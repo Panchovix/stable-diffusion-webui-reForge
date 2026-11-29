@@ -16,7 +16,7 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 
 ### (Suggested) Clean install.
 
-For this, you will need Python (Python 3.7 up to 3.12 works fine, 3.13 still has some issues)
+For this, you will need Python 3.11 or 3.12 (3.13 still has some issues)
 If you know what you are doing, you can install Forge/reForge using same method as SD-WebUI. (Install Git, Python, Git Clone the reForge repo `https://github.com/Panchovix/stable-diffusion-webui-reForge.git` and then run webui-user.bat):
 
 ```bash

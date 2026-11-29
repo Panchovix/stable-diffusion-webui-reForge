@@ -42,18 +42,17 @@ def check_python_version():
     minor = sys.version_info.minor
     micro = sys.version_info.micro
 
-    # Only show warning if Python version is < 3.7 or >= 3.14
-    if not (major == 3 and 7 <= minor <= 13):
+    if not (major == 3 and 11 <= minor <= 13):
         errors.print_error_explanation(f"""
 INCOMPATIBLE PYTHON VERSION
 
-This program is tested with 3.10.6 Python, but you have {major}.{minor}.{micro}.
+This program is tested with 3.12 Python, but you have {major}.{minor}.{micro}.
 If you encounter an error with "RuntimeError: Couldn't install torch." message,
 or any other error regarding unsuccessful package (library) installation,
-please downgrade (or upgrade) to the latest version of 3.10 Python
+please downgrade (or upgrade) to the latest version of 3.12 Python
 and delete current Python and "venv" folder in WebUI's directory.
 
-You can download 3.10 Python from here: https://www.python.org/downloads/release/python-3106/
+You can download 3.12 Python from here: https://www.python.org/downloads/
 
 {"Alternatively, use a binary release of WebUI: https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/tag/v1.0.0-pre" if is_windows else ""}
 
@@ -368,8 +367,8 @@ def get_cuda_comp_cap():
         return 0.0
 
 def prepare_environment():
-    torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu128")
-    torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.9.0 torchvision --extra-index-url {torch_index_url}")
+    torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu134")
+    torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.15.0 torchvision==0.29.2 --extra-index-url {torch_index_url}")
     if args.use_ipex:
         if platform.system() == "Windows":
             # The "Nuullll/intel-extension-for-pytorch" wheels were built from IPEX source for Intel Arc GPU: https://github.com/intel/intel-extension-for-pytorch/tree/xpu-main
@@ -393,8 +392,8 @@ def prepare_environment():
     requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")
     requirements_file_for_npu = os.environ.get('REQS_FILE_FOR_NPU', "requirements_npu.txt")
 
-    xformers_package = os.environ.get('XFORMERS_PACKAGE', '--index-url https://download.pytorch.org/whl/cu128 xformers==0.0.33.post1')
-    clip_package = os.environ.get('CLIP_PACKAGE', "https://github.com/openai/CLIP/archive/d50d76daa670286dd6cacf3bcd80b5e4823fc8e1.zip")
+    xformers_package = os.environ.get('XFORMERS_PACKAGE', '--index-url https://download.pytorch.org/whl/cu134 xformers==0.0.36 mslk==1.4.0')
+    clip_package = os.environ.get('CLIP_PACKAGE', "https://github.com/openai/CLIP/archive/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6.zip")
     openclip_package = os.environ.get('OPENCLIP_PACKAGE', "https://github.com/mlfoundations/open_clip/archive/bb6e834e9c70d9c27d0dc3ecedeebeaeb1ffad6b.zip")
 
     assets_repo = os.environ.get('ASSETS_REPO', "https://github.com/AUTOMATIC1111/stable-diffusion-webui-assets.git")
@@ -444,17 +443,16 @@ def prepare_environment():
 
     # Ensure build dependencies are installed before any package that might need them
     def ensure_build_dependencies():
-        """Ensure essential build tools are available"""
         if not is_installed("wheel"):
             run_pip("install wheel", "wheel")
-        # Check setuptools version compatibility
+        # <81 because pytorch_lightning 1.9.4 and modules/images.py still import pkg_resources
         try:
-            setuptools_version = run(f'"{python}" -c "import setuptools; print(setuptools.__version__)"', None, None).strip()
-            if setuptools_version >= "70":
-                run_pip("install setuptools==69.5.1", "setuptools")
+            setuptools_version = tuple(int(part) for part in importlib.metadata.version("setuptools").split(".")[:3])
+            setuptools_ok = setuptools_version < (81,)
         except Exception:
-            # If setuptools check fails, install compatible version
-            run_pip("install setuptools==69.5.1", "setuptools")
+            setuptools_ok = False
+        if not setuptools_ok:
+            run_pip('install "setuptools<81"', "setuptools")
     # Install build dependencies early
     ensure_build_dependencies()
 

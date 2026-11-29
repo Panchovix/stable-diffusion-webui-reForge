@@ -1,4 +1,4 @@
-setuptools==69.5.1  # temp fix for compatibility with some old packages
+setuptools>=77.0.3,<81  # torch 2.15 needs >=77.0.3, pkg_resources warns in 81 and is gone in 82
 GitPython==3.1.32
 pillow==10.4.0
 accelerate==0.21.0
