@@ -1,3 +1,4 @@
+import torch
 from modules.sd_hijack_clip import FrozenCLIPEmbedderWithCustomWords
 from ldm_patched.modules import model_management
 from modules import sd_models
@@ -11,6 +12,20 @@ def move_clip_to_gpu():
 
     model_management.load_model_gpu(sd_models.model_data.sd_model.forge_objects.clip.patcher)
     return
+
+
+class ClipSlot(torch.nn.Module):
+    def __init__(self, tokenizer, transformer, layer, layer_idx, return_pooled=None, text_projection=None):
+        super().__init__()
+        self.tokenizer = tokenizer
+        self.transformer = transformer
+        self.layer = layer
+        self.layer_idx = layer_idx
+        if return_pooled is not None:
+            self.return_pooled = return_pooled
+        self.max_length = 77
+        if text_projection is not None:
+            self.text_projection = text_projection
 
 
 class CLIP_SD_15_L(FrozenCLIPEmbedderWithCustomWords):
