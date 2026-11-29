@@ -6,16 +6,11 @@ The name "Forge" is inspired from "Minecraft Forge". This project is aimed at be
 
 ReForge will have some work and is WIP to update to latest samplers, model supports and more.
 
-# Forge2/reForge2
+# Branches
 
-* newmain_newforge: Based on latest forge2 (gradio4, flux, etc) with some small changes that I plan to add very slowly. For now it has python 3.12 support, sage/flash attention support, all the samplers and schedulers from reForge (1), and recently, support for CFG++ samplers.
-
-# Other branches:
-* main: Main branch with multiple changes and updates. But not stable as main-old branch.
-* dev: Similar to main but with more unstable changes. I.e. using comfy/ldm_patched backend for sd1.x and sdxl instead of A1111.
-* dev2: More unstable than dev, for now same as dev.
-* experimental: same as dev2 but with gradio 4.
-* main-old: Branch with old forge backend. Possibly the most stable and older one (2025-03)
+* main: Main branch.
+* dev: Development branch. Changes land here first and then go to main.
+* dev-gradio4: Gradio 4 port. It will be merged step by step until it reaches main.
 
 # Installing Forge/reForge
 
