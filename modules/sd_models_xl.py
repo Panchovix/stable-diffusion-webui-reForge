@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import torch
 
 import sgm.models.diffusion
@@ -15,8 +16,6 @@ from modules_forge.forge_clip import move_clip_to_gpu
 def get_learned_conditioning(self: sgm.models.diffusion.DiffusionEngine, batch: prompt_parser.SdConditioning | list[str]):
     move_clip_to_gpu()
 
-    for embedder in self.conditioner.embedders:
-        embedder.ucg_rate = 0.0
 
     width = getattr(batch, 'width', 1024) or 1024
     height = getattr(batch, 'height', 1024) or 1024
@@ -55,39 +54,69 @@ sgm.models.diffusion.DiffusionEngine.apply_model = apply_model
 sgm.models.diffusion.DiffusionEngine.get_first_stage_encoding = get_first_stage_encoding
 
 
-def encode_embedding_init_text(self: sgm.modules.GeneralConditioner, init_text, nvpt):
-    res = []
+class SizeEmbedder(torch.nn.Module):
+    def __init__(self, input_key, outdim):
+        super().__init__()
+        self.input_key = input_key
+        self.outdim = outdim
 
-    for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'encode_embedding_init_text')]:
-        encoded = embedder.encode_embedding_init_text(init_text, nvpt)
-        res.append(encoded)
-
-    return torch.cat(res, dim=1)
-
-
-def tokenize(self: sgm.modules.GeneralConditioner, texts):
-    for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'tokenize')]:
-        return embedder.tokenize(texts)
-
-    raise AssertionError('no tokenizer available')
+    def forward(self, x):
+        b, dims = x.shape
+        half = self.outdim // 2
+        freqs = torch.exp(-math.log(10000) * torch.arange(start=0, end=half, dtype=torch.float32) / half).to(device=x.device)
+        args = x.reshape(b * dims)[:, None].float() * freqs[None]
+        emb = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
+        return emb.reshape(b, dims * self.outdim)
 
 
+class Conditioner(torch.nn.Module):
+    def __init__(self, embedders):
+        super().__init__()
+        self.embedders = torch.nn.ModuleList(embedders)
+        self.wrapped = torch.nn.Module()
 
-def process_texts(self, texts):
-    for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'process_texts')]:
-        return embedder.process_texts(texts)
+    def forward(self, batch, force_zero_embeddings=None):
+        force_zero_embeddings = force_zero_embeddings or []
+        output = {}
+        for embedder in self.embedders:
+            with torch.no_grad():
+                emb_out = embedder(batch[embedder.input_key])
+            if not isinstance(emb_out, (list, tuple)):
+                emb_out = [emb_out]
+            for emb in emb_out:
+                key, dim = ('crossattn', 2) if emb.dim() == 3 else ('vector', 1)
+                if embedder.input_key in force_zero_embeddings:
+                    emb = torch.zeros_like(emb)
+                output[key] = torch.cat((output[key], emb), dim) if key in output else emb
+        return output
+
+    def encode_embedding_init_text(self, init_text, nvpt):
+        res = []
+        for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'encode_embedding_init_text')]:
+            res.append(embedder.encode_embedding_init_text(init_text, nvpt))
+        return torch.cat(res, dim=1)
+
+    def tokenize(self, texts):
+        for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'tokenize')]:
+            return embedder.tokenize(texts)
+        raise AssertionError('no tokenizer available')
+
+    def process_texts(self, texts):
+        for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'process_texts')]:
+            return embedder.process_texts(texts)
+
+    def get_target_prompt_token_count(self, token_count):
+        for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'get_target_prompt_token_count')]:
+            return embedder.get_target_prompt_token_count(token_count)
 
 
-def get_target_prompt_token_count(self, token_count):
-    for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'get_target_prompt_token_count')]:
-        return embedder.get_target_prompt_token_count(token_count)
-
-
-# those additions to GeneralConditioner make it possible to use it as model.cond_stage_model from SD1.5 in exist
-sgm.modules.GeneralConditioner.encode_embedding_init_text = encode_embedding_init_text
-sgm.modules.GeneralConditioner.tokenize = tokenize
-sgm.modules.GeneralConditioner.process_texts = process_texts
-sgm.modules.GeneralConditioner.get_target_prompt_token_count = get_target_prompt_token_count
+def make_conditioner(embedders):
+    own = []
+    for embedder in embedders:
+        if type(embedder).__name__ == 'ConcatTimestepEmbedderND':
+            embedder = SizeEmbedder(embedder.input_key, embedder.outdim)
+        own.append(embedder)
+    return Conditioner(own)
 
 
 def extend_sdxl(model):
@@ -104,7 +133,6 @@ def extend_sdxl(model):
     discretization = sgm.modules.diffusionmodules.discretizer.LegacyDDPMDiscretization()
     model.alphas_cumprod = torch.asarray(discretization.alphas_cumprod, device=devices.device, dtype=torch.float32)
 
-    model.conditioner.wrapped = torch.nn.Module()
 
 
 sgm.modules.attention.print = shared.ldm_print

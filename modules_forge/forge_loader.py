@@ -13,7 +13,7 @@ from omegaconf import OmegaConf
 from modules.sd_models_config import find_checkpoint_config
 from modules.shared import cmd_opts
 from modules import sd_hijack
-from modules.sd_models_xl import extend_sdxl
+from modules.sd_models_xl import extend_sdxl, make_conditioner
 from ldm.util import instantiate_from_config
 from modules_forge import forge_clip
 from modules_forge.unet_patcher import UnetPatcher
@@ -487,6 +487,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
                 continue
             conditioner.embedders[i] = embedder
             text_cond_models.append(embedder)
+        conditioner = make_conditioner(conditioner.embedders)
+        sd_model.conditioner = conditioner
         if len(text_cond_models) == 1:
             sd_model.cond_stage_model = text_cond_models[0]
         else:
