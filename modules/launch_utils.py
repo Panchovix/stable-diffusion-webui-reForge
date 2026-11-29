@@ -362,9 +362,15 @@ def get_cuda_comp_cap():
     Blackwell consumer GPUs should return 12.0 data-center GPUs should return 10.0
     """
     try:
-        return max(map(float, subprocess.check_output(['nvidia-smi', '--query-gpu=compute_cap', '--format=noheader,csv'], text=True).splitlines()))
+        return max(map(float, subprocess.check_output(['nvidia-smi', '--query-gpu=compute_cap', '--format=noheader,csv'], text=True, timeout=30).splitlines()))
     except Exception as _:
         return 0.0
+
+def needs_legacy_torch():
+    """True when every NVIDIA GPU is older than Turing: CUDA 13 wheels have no kernels for them."""
+    if 'TORCH_COMMAND' in os.environ or 'TORCH_INDEX_URL' in os.environ or args.use_ipex:
+        return False
+    return 0 < get_cuda_comp_cap() < 7.5
 
 def prepare_environment():
     torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu134")
@@ -429,6 +435,9 @@ def prepare_environment():
     print(f"Commit hash: {commit}")
 
     if args.reinstall_torch or not is_installed("torch") or not is_installed("torchvision"):
+        if needs_legacy_torch():
+            print("GPU older than Turing detected: installing torch 2.14.1 (cu126), the last build that supports it")
+            torch_command = "pip install torch==2.14.1 torchvision==0.29.1 --extra-index-url https://download.pytorch.org/whl/cu126"
         run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
         startup_timer.record("install torch")
 
@@ -465,8 +474,15 @@ def prepare_environment():
         startup_timer.record("install open_clip")
 
     if (not is_installed("xformers") or args.reinstall_xformers) and args.xformers:
-        run_pip(f"install -U -I --no-deps {xformers_package}", "xformers")
-        startup_timer.record("install xformers")
+        try:
+            torch_version = importlib.metadata.version("torch")
+        except Exception:
+            torch_version = None
+        if 'XFORMERS_PACKAGE' not in os.environ and not (torch_version or "").startswith("2.15."):
+            print(f"Skipping xformers: the default package needs torch 2.15, installed torch is {torch_version}. Set XFORMERS_PACKAGE to install a matching build.")
+        else:
+            run_pip(f"install -U -I --no-deps {xformers_package}", "xformers")
+            startup_timer.record("install xformers")
 
     if not is_installed("ngrok") and args.ngrok:
         run_pip("install ngrok", "ngrok")
