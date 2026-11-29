@@ -801,6 +801,7 @@ class VAE:
         return pixel_samples
 
     def decode(self, samples_in, vae_options={}):
+        self.throw_exception_if_invalid()
         # Forge extensions (e.g. LayerDiffuse) hook decoding through
         # ModelPatcher.set_model_vae_decode_wrapper(); honour it here.
         wrapper = self.patcher.model_options.get("model_vae_decode_wrapper", None)
@@ -897,6 +898,7 @@ class VAE:
         return samples
 
     def encode(self, pixel_samples):
+        self.throw_exception_if_invalid()
         # Counterpart of set_model_vae_encode_wrapper(), see decode().
         wrapper = self.patcher.model_options.get("model_vae_encode_wrapper", None)
         if wrapper is not None:
