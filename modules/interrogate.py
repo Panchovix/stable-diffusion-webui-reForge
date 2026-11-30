@@ -101,7 +101,7 @@ class InterrogateModels:
 
     def load_blip_model(self):
         self.create_fake_fairscale()
-        import models.blip
+        from modules.blip import blip
 
         files = modelloader.load_models(
             model_path=os.path.join(paths.models_path, "BLIP"),
@@ -110,7 +110,7 @@ class InterrogateModels:
             download_name='model_base_caption_capfilt_large.pth',
         )
 
-        blip_model = models.blip.blip_decoder(pretrained=files[0], image_size=blip_image_eval_size, vit='base', med_config=os.path.join(paths.paths["BLIP"], "configs", "med_config.json"))
+        blip_model = blip.blip_decoder(pretrained=files[0], image_size=blip_image_eval_size, vit='base', med_config=os.path.join(os.path.dirname(blip.__file__), "med_config.json"))
         blip_model.eval()
 
         return blip_model
