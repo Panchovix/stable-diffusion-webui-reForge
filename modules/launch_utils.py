@@ -584,6 +584,10 @@ def configure_forge_reference_checkout(a1111_home: Path):
 
 def start():
     print(f"Launching {'API server' if '--nowebui' in sys.argv else 'Web UI'} with arguments: {shlex.join(sys.argv[1:])}")
+    try:
+        import setuptools  # noqa: F401, loads the distutils shim that gradio needs on a fresh venv
+    except ImportError:
+        pass
     import webui
     if '--nowebui' in sys.argv:
         webui.api_only()
