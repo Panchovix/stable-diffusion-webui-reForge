@@ -1040,17 +1040,20 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     # p.sd_model can switch to the refiner during p.sample, so keep the patched model
                     ztsnr_model = p.sd_model
                     ztsnr_model_sampling = ztsnr_model.forge_objects.unet.get_model_object('model_sampling')
-                    ztsnr_model.sigmas_original = ztsnr_model_sampling.sigmas
-                    ztsnr_model.alphas_cumprod_original = ztsnr_model.alphas_cumprod
+                    ztsnr_sigmas = ztsnr_model_sampling.sigmas
+                    ztsnr_alphas_cumprod = ztsnr_model.alphas_cumprod
+                    ztsnr_model.sigmas_original = ztsnr_sigmas
+                    ztsnr_model.alphas_cumprod_original = ztsnr_alphas_cumprod
                     if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
                         sd_models.apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
                     ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(ztsnr_model.forge_objects.unet.model.device))
 
                 samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
             finally:
-                if ztsnr_model_sampling is not None:
-                    ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, ztsnr_model.sigmas_original)
-                    ztsnr_model.alphas_cumprod = ztsnr_model.alphas_cumprod_original
+                # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
+                if ztsnr_model_sampling is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
+                    ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, ztsnr_sigmas)
+                    ztsnr_model.alphas_cumprod = ztsnr_alphas_cumprod
                     del ztsnr_model.sigmas_original
                     del ztsnr_model.alphas_cumprod_original
 
