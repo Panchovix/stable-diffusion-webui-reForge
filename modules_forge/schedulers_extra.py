@@ -8,7 +8,6 @@ import torch
 from functools import partial
 import math
 import logging
-from modules import shared
 import numpy as np
 import scipy.stats
 import numpy
@@ -114,8 +113,8 @@ def linear_quadratic_schedule(model_sampling, steps, threshold_noise=0.025, line
     return torch.FloatTensor(sigma_schedule) * model_sampling.sigma_max.cpu()
 
 
-def get_sigmas_karras(model_sampling, steps, device='cpu'):
-    rho = shared.opts.reforge_karras_rho
+def get_sigmas_karras(model_sampling, steps, device='cpu', reforge_karras_rho=None):
+    rho = reforge_karras_rho
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     logging.info(f"[Karras Debug] get_sigmas_karras called:")
@@ -127,8 +126,8 @@ def get_sigmas_karras(model_sampling, steps, device='cpu'):
     return result
 
 
-def get_sigmas_exponential(model_sampling, steps, device='cpu'):
-    shrink_factor = shared.opts.reforge_exponential_shrink_factor
+def get_sigmas_exponential(model_sampling, steps, device='cpu', reforge_exponential_shrink_factor=None):
+    shrink_factor = reforge_exponential_shrink_factor
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     sigmas = torch.linspace(math.log(sigma_max), math.log(sigma_min), steps, device=device).exp()
@@ -136,16 +135,16 @@ def get_sigmas_exponential(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def get_sigmas_polyexponential(model_sampling, steps, device='cpu'):
-    rho = shared.opts.reforge_polyexponential_rho
+def get_sigmas_polyexponential(model_sampling, steps, device='cpu', reforge_polyexponential_rho=None):
+    rho = reforge_polyexponential_rho
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     return k_diffusion_sampling.get_sigmas_polyexponential(steps, sigma_min, sigma_max, rho, device)
 
 
-def get_sigmas_ays_custom(model_sampling, steps, device='cpu'):
+def get_sigmas_ays_custom(model_sampling, steps, device='cpu', reforge_ays_custom_sigmas=None):
     try:
-        sigmas_str = shared.opts.reforge_ays_custom_sigmas
+        sigmas_str = reforge_ays_custom_sigmas
         sigmas_values = sigmas_str.strip('[]').split(',')
         sigmas = np.array([float(x.strip()) for x in sigmas_values])
         
@@ -159,8 +158,8 @@ def get_sigmas_ays_custom(model_sampling, steps, device='cpu'):
         return normal_scheduler(model_sampling, steps)
 
 
-def cosine_scheduler(model_sampling, steps, device='cpu'):
-    sf = shared.opts.reforge_cosine_sf_factor
+def cosine_scheduler(model_sampling, steps, device='cpu', reforge_cosine_sf_factor=None):
+    sf = reforge_cosine_sf_factor
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     sigmas = torch.zeros(steps, device=device)
@@ -174,8 +173,8 @@ def cosine_scheduler(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def cosexpblend_scheduler(model_sampling, steps, device='cpu'):
-    decay = shared.opts.reforge_cosexpblend_exp_decay
+def cosexpblend_scheduler(model_sampling, steps, device='cpu', reforge_cosexpblend_exp_decay=None):
+    decay = reforge_cosexpblend_exp_decay
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     sigmas = []
@@ -193,8 +192,8 @@ def cosexpblend_scheduler(model_sampling, steps, device='cpu'):
     return torch.FloatTensor(sigmas).to(device)
 
 
-def phi_scheduler(model_sampling, steps, device='cpu'):
-    power = shared.opts.reforge_phi_power
+def phi_scheduler(model_sampling, steps, device='cpu', reforge_phi_power=None):
+    power = reforge_phi_power
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     sigmas = torch.zeros(steps, device=device)
@@ -207,9 +206,9 @@ def phi_scheduler(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def get_sigmas_laplace(model_sampling, steps, device='cpu'):
-    mu = shared.opts.reforge_laplace_mu
-    beta = shared.opts.reforge_laplace_beta
+def get_sigmas_laplace(model_sampling, steps, device='cpu', reforge_laplace_mu=None, reforge_laplace_beta=None):
+    mu = reforge_laplace_mu
+    beta = reforge_laplace_beta
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     epsilon = 1e-5 # avoid log(0)
@@ -220,8 +219,8 @@ def get_sigmas_laplace(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def get_sigmas_karras_dynamic(model_sampling, steps, device='cpu'):
-    rho = shared.opts.reforge_karras_dynamic_rho
+def get_sigmas_karras_dynamic(model_sampling, steps, device='cpu', reforge_karras_dynamic_rho=None):
+    rho = reforge_karras_dynamic_rho
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     ramp = torch.linspace(0, 1, steps, device=device)
@@ -233,8 +232,8 @@ def get_sigmas_karras_dynamic(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def get_sigmas_sinusoidal_sf(model_sampling, steps, device='cpu'):
-    sf = shared.opts.reforge_sinusoidal_sf_factor
+def get_sigmas_sinusoidal_sf(model_sampling, steps, device='cpu', reforge_sinusoidal_sf_factor=None):
+    sf = reforge_sinusoidal_sf_factor
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     x = torch.linspace(0, 1, steps, device=device)
@@ -244,8 +243,8 @@ def get_sigmas_sinusoidal_sf(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def get_sigmas_invcosinusoidal_sf(model_sampling, steps, device='cpu'):
-    sf = shared.opts.reforge_invcosinusoidal_sf_factor
+def get_sigmas_invcosinusoidal_sf(model_sampling, steps, device='cpu', reforge_invcosinusoidal_sf_factor=None):
+    sf = reforge_invcosinusoidal_sf_factor
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     x = torch.linspace(0, 1, steps, device=device)
@@ -255,8 +254,8 @@ def get_sigmas_invcosinusoidal_sf(model_sampling, steps, device='cpu'):
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
 
-def get_sigmas_react_cosinusoidal_dynsf(model_sampling, steps, device='cpu'):
-    sf = shared.opts.reforge_react_cosinusoidal_dynsf_factor
+def get_sigmas_react_cosinusoidal_dynsf(model_sampling, steps, device='cpu', reforge_react_cosinusoidal_dynsf_factor=None):
+    sf = reforge_react_cosinusoidal_dynsf_factor
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
     x = torch.linspace(0, 1, steps, device=device)
@@ -300,7 +299,7 @@ SCHEDULER_HANDLERS = {
 }
 
 
-def calculate_sigmas(model_sampling: object, scheduler_name: str, steps: int, is_sdxl: bool = False) -> torch.Tensor:
+def calculate_sigmas(model_sampling: object, scheduler_name: str, steps: int, is_sdxl: bool = False, **kwargs) -> torch.Tensor:
     # Debug: Check what model_sampling object we're getting
     logging.info(f"[Scheduler Debug] calculate_sigmas called with:")
     logging.info(f"[Scheduler Debug]   model_sampling type: {type(model_sampling).__name__}")
@@ -318,7 +317,7 @@ def calculate_sigmas(model_sampling: object, scheduler_name: str, steps: int, is
     sigma_max = float(model_sampling.sigma_max)
 
     if handler.use_ms:
-        return handler.handler(model_sampling, steps)
+        return handler.handler(model_sampling, steps, **kwargs)
     elif handler.needs_sdxl:
         return handler.handler(n=steps, sigma_min=sigma_min, sigma_max=sigma_max, is_sdxl=is_sdxl)
     else:

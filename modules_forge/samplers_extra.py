@@ -18,12 +18,10 @@ import comfy.model_patcher
 import comfy.model_sampling
 import comfy.k_diffusion.sampling
 import torchdiffeq
-import modules.shared
 from torch import no_grad, FloatTensor
 from typing import Protocol, Optional, Dict, Any, TypedDict, NamedTuple, List
 from itertools import pairwise
 from comfy.model_sampling import CONST
-from modules.shared import opts
 import numpy as np
 
 from modules.sd_samplers_kdiffusion_smea import Rescaler
@@ -114,10 +112,10 @@ def to_d(x, sigma, denoised):
     return (x - denoised) / append_dims(sigma, x.ndim)
 
 
-def get_ancestral_step(sigma_from, sigma_to, eta=None):
+def get_ancestral_step(sigma_from, sigma_to, eta=None, ancestral_eta=None):
     """Calculates the noise level (sigma_down) to step down to and the amount
     of noise to add (sigma_up) when doing an ancestral sampling step."""
-    eta = eta if eta is not None else opts.ancestral_eta
+    eta = eta if eta is not None else ancestral_eta
     if not eta:
         return sigma_to, 0.
     sigma_up = min(sigma_to, eta * (sigma_to ** 2 * (sigma_from ** 2 - sigma_to ** 2) / sigma_from ** 2) ** 0.5)
@@ -373,11 +371,11 @@ def offset_first_sigma_for_snr(sigmas, model_sampling, percent_offset=1e-4):
 
 
 @torch.no_grad()
-def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None):
+def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None, euler_og_s_churn=None, euler_og_s_tmin=None, euler_og_s_noise=None):
     """Implements Algorithm 2 (Euler steps) from Karras et al. (2022)."""
-    s_churn = modules.shared.opts.euler_og_s_churn
-    s_tmin = modules.shared.opts.euler_og_s_tmin
-    s_noise = modules.shared.opts.euler_og_s_noise
+    s_churn = euler_og_s_churn
+    s_tmin = euler_og_s_tmin
+    s_noise = euler_og_s_noise
     s_tmax = float('inf')
 
     extra_args = {} if extra_args is None else extra_args
@@ -404,12 +402,12 @@ def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None)
 
 
 @torch.no_grad()
-def sample_euler_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_euler_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, euler_ancestral_og_eta=None, euler_ancestral_og_s_noise=None):
     if hasattr(model, 'model_sampling') and isinstance(model.model_sampling, CONST):
         return sample_euler_ancestral_RF(model, x, sigmas, extra_args, callback, disable, eta, s_noise, noise_sampler)
     """Ancestral sampling with Euler method steps."""
-    eta = modules.shared.opts.euler_ancestral_og_eta
-    s_noise = modules.shared.opts.euler_ancestral_og_s_noise
+    eta = euler_ancestral_og_eta
+    s_noise = euler_ancestral_og_s_noise
 
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
@@ -460,12 +458,12 @@ def sample_euler_ancestral_RF(model, x, sigmas, extra_args=None, callback=None, 
 
 
 @torch.no_grad()
-def sample_euler_a2(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_euler_a2(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, euler_a2_eta=None, euler_a2_s_noise=None, euler_a2_extrapolation=None):
     """Euler ancestral sampler that averages two noise paths and extrapolates along their mean direction."""
     extra_args = {} if extra_args is None else extra_args
-    eta = extra_args.get("eta", modules.shared.opts.euler_a2_eta)
-    s_noise = extra_args.get("s_noise", modules.shared.opts.euler_a2_s_noise)
-    extrapolation = extra_args.get("extrapolation", modules.shared.opts.euler_a2_extrapolation)
+    eta = extra_args.get("eta", euler_a2_eta)
+    s_noise = extra_args.get("s_noise", euler_a2_s_noise)
+    extrapolation = extra_args.get("extrapolation", euler_a2_extrapolation)
 
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -507,11 +505,11 @@ def sample_euler_a2(model, x, sigmas, extra_args=None, callback=None, disable=No
 
 
 @torch.no_grad()
-def sample_heun(model, x, sigmas, extra_args=None, callback=None, disable=None):
+def sample_heun(model, x, sigmas, extra_args=None, callback=None, disable=None, heun_og_s_churn=None, heun_og_s_tmin=None, heun_og_s_noise=None):
     """Implements Algorithm 2 (Heun steps) from Karras et al. (2022)."""
-    s_churn = modules.shared.opts.heun_og_s_churn
-    s_tmin = modules.shared.opts.heun_og_s_tmin
-    s_noise = modules.shared.opts.heun_og_s_noise
+    s_churn = heun_og_s_churn
+    s_tmin = heun_og_s_tmin
+    s_noise = heun_og_s_noise
     s_tmax = float('inf')
 
     extra_args = {} if extra_args is None else extra_args
@@ -547,9 +545,9 @@ def sample_heun(model, x, sigmas, extra_args=None, callback=None, disable=None):
 
 
 @torch.no_grad()
-def sample_dpm_2_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=None, noise_sampler=None):
+def sample_dpm_2_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=None, noise_sampler=None, dpm2_ancestral_s_noise=None):
     """Ancestral sampling with DPM-Solver second-order steps."""
-    s_noise = modules.shared.opts.dpm2_ancestral_s_noise if s_noise is None else s_noise
+    s_noise = dpm2_ancestral_s_noise if s_noise is None else s_noise
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -576,9 +574,9 @@ def sample_dpm_2_ancestral(model, x, sigmas, extra_args=None, callback=None, dis
 
 
 @torch.no_grad()
-def sample_dpmpp_2s_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
-    eta = modules.shared.opts.dpm_2s_ancestral_og_eta
-    s_noise = modules.shared.opts.dpm_2s_ancestral_og_s_noise
+def sample_dpmpp_2s_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpm_2s_ancestral_og_eta=None, dpm_2s_ancestral_og_s_noise=None):
+    eta = dpm_2s_ancestral_og_eta
+    s_noise = dpm_2s_ancestral_og_s_noise
     """Ancestral sampling with DPM-Solver++(2S) second-order steps."""
 
     extra_args = {} if extra_args is None else extra_args
@@ -665,12 +663,12 @@ def sample_dpmpp_2s_ancestral_RF(model, x, sigmas, extra_args=None, callback=Non
 
 
 @torch.no_grad()
-def sample_dpmpp_sde_classic(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_dpmpp_sde_classic(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpmpp_sde_og_eta=None, dpmpp_sde_og_s_noise=None, dpmpp_sde_og_r=None):
     """DPM-Solver++ (stochastic)."""
     # Older and faster DPM++ SDE version.
-    eta = modules.shared.opts.dpmpp_sde_og_eta
-    s_noise = modules.shared.opts.dpmpp_sde_og_s_noise
-    r = modules.shared.opts.dpmpp_sde_og_r
+    eta = dpmpp_sde_og_eta
+    s_noise = dpmpp_sde_og_s_noise
+    r = dpmpp_sde_og_r
     
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     seed = extra_args.get("seed", None)
@@ -711,11 +709,11 @@ def sample_dpmpp_sde_classic(model, x, sigmas, extra_args=None, callback=None, d
 
 
 @torch.no_grad()
-def sample_dpmpp_sde(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_dpmpp_sde(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpmpp_sde_og_eta=None, dpmpp_sde_og_s_noise=None, dpmpp_sde_og_r=None):
     """DPM-Solver++ (stochastic)."""
-    eta = modules.shared.opts.dpmpp_sde_og_eta
-    s_noise = modules.shared.opts.dpmpp_sde_og_s_noise
-    r = modules.shared.opts.dpmpp_sde_og_r
+    eta = dpmpp_sde_og_eta
+    s_noise = dpmpp_sde_og_s_noise
+    r = dpmpp_sde_og_r
     
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     seed = extra_args.get("seed", None)
@@ -794,11 +792,11 @@ def sample_dpmpp_2m(model, x, sigmas, extra_args=None, callback=None, disable=No
 
 
 @torch.no_grad()
-def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpmpp_2m_sde_og_eta=None, dpmpp_2m_sde_og_s_noise=None, dpmpp_2m_sde_og_solver_type=None):
     """DPM-Solver++(2M) SDE."""
-    eta = modules.shared.opts.dpmpp_2m_sde_og_eta
-    s_noise = modules.shared.opts.dpmpp_2m_sde_og_s_noise
-    solver_type = modules.shared.opts.dpmpp_2m_sde_og_solver_type
+    eta = dpmpp_2m_sde_og_eta
+    s_noise = dpmpp_2m_sde_og_s_noise
+    solver_type = dpmpp_2m_sde_og_solver_type
     
     if len(sigmas) <= 1:
         return x
@@ -851,10 +849,10 @@ def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
 
 
 @torch.no_grad()
-def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpmpp_3m_sde_og_eta=None, dpmpp_3m_sde_og_s_noise=None):
     """DPM-Solver++(3M) SDE."""
-    eta = modules.shared.opts.dpmpp_3m_sde_og_eta
-    s_noise = modules.shared.opts.dpmpp_3m_sde_og_s_noise
+    eta = dpmpp_3m_sde_og_eta
+    s_noise = dpmpp_3m_sde_og_s_noise
     
     if len(sigmas) <= 1:
         return x
@@ -971,10 +969,10 @@ def sample_lcm(model, x, sigmas, extra_args=None, callback=None, disable=None, n
 
 
 @torch.no_grad()
-def sample_heunpp2(model, x, sigmas, extra_args=None, callback=None, disable=None):
-    s_churn = modules.shared.opts.heunpp2_s_churn
-    s_tmin = modules.shared.opts.heunpp2_s_tmin
-    s_noise = modules.shared.opts.heunpp2_s_noise
+def sample_heunpp2(model, x, sigmas, extra_args=None, callback=None, disable=None, heunpp2_s_churn=None, heunpp2_s_tmin=None, heunpp2_s_noise=None):
+    s_churn = heunpp2_s_churn
+    s_tmin = heunpp2_s_tmin
+    s_noise = heunpp2_s_noise
     s_tmax = float('inf')
     
     extra_args = {} if extra_args is None else extra_args
@@ -1022,8 +1020,8 @@ def sample_heunpp2(model, x, sigmas, extra_args=None, callback=None, disable=Non
     return x
 
 
-def sample_ipndm(model, x, sigmas, extra_args=None, callback=None, disable=None):
-    max_order = modules.shared.opts.ipndm_max_order
+def sample_ipndm(model, x, sigmas, extra_args=None, callback=None, disable=None, ipndm_max_order=None):
+    max_order = ipndm_max_order
     
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
@@ -1057,8 +1055,8 @@ def sample_ipndm(model, x, sigmas, extra_args=None, callback=None, disable=None)
     return x_next
 
 
-def sample_ipndm_v(model, x, sigmas, extra_args=None, callback=None, disable=None):
-    max_order = modules.shared.opts.ipndm_v_max_order
+def sample_ipndm_v(model, x, sigmas, extra_args=None, callback=None, disable=None, ipndm_v_max_order=None):
+    max_order = ipndm_v_max_order
     
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
@@ -1116,9 +1114,9 @@ def sample_ipndm_v(model, x, sigmas, extra_args=None, callback=None, disable=Non
 
 
 @torch.no_grad()
-def sample_deis(model, x, sigmas, extra_args=None, callback=None, disable=None):
-    max_order = modules.shared.opts.deis_max_order
-    deis_mode = modules.shared.opts.deis_mode
+def sample_deis(model, x, sigmas, extra_args=None, callback=None, disable=None, deis_max_order=None, deis_mode=None):
+    max_order = deis_max_order
+    deis_mode = deis_mode
     
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
@@ -1182,10 +1180,10 @@ def sample_euler_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disabl
 
 
 @torch.no_grad()
-def sample_euler_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_euler_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, euler_ancestral_cfg_pp_eta=None, euler_ancestral_cfg_pp_s_noise=None):
     """Ancestral sampling with Euler method steps."""
-    eta = modules.shared.opts.euler_ancestral_cfg_pp_eta
-    s_noise = modules.shared.opts.euler_ancestral_cfg_pp_s_noise
+    eta = euler_ancestral_cfg_pp_eta
+    s_noise = euler_ancestral_cfg_pp_s_noise
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -1228,10 +1226,10 @@ def sample_euler_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback=No
 
 
 @torch.no_grad()
-def sample_dpmpp_2s_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_dpmpp_2s_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpmpp_2s_ancestral_cfg_pp_eta=None, dpmpp_2s_ancestral_cfg_pp_s_noise=None):
     """Ancestral sampling with DPM-Solver++(2S) second-order steps and CFG++."""
-    eta = modules.shared.opts.dpmpp_2s_ancestral_cfg_pp_eta
-    s_noise = modules.shared.opts.dpmpp_2s_ancestral_cfg_pp_s_noise
+    eta = dpmpp_2s_ancestral_cfg_pp_eta
+    s_noise = dpmpp_2s_ancestral_cfg_pp_s_noise
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -1273,10 +1271,10 @@ def sample_dpmpp_2s_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback
 
 
 @torch.no_grad()
-def sample_dpmpp_2s_ancestral_cfg_pp_dyn(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=None, s_noise=None, noise_sampler=None):
+def sample_dpmpp_2s_ancestral_cfg_pp_dyn(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=None, s_noise=None, noise_sampler=None, dpmpp_2s_ancestral_dyn_eta=None, dpmpp_2s_ancestral_dyn_s_noise=None):
     """Ancestral sampling with DPM-Solver++(2S) second-order steps."""
-    eta = modules.shared.opts.dpmpp_2s_ancestral_dyn_eta if eta is None else eta
-    s_noise = modules.shared.opts.dpmpp_2s_ancestral_dyn_s_noise if s_noise is None else s_noise
+    eta = dpmpp_2s_ancestral_dyn_eta if eta is None else eta
+    s_noise = dpmpp_2s_ancestral_dyn_s_noise if s_noise is None else s_noise
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -1319,12 +1317,12 @@ def sample_dpmpp_2s_ancestral_cfg_pp_dyn(model, x, sigmas, extra_args=None, call
 
 
 @torch.no_grad()
-def sample_dpmpp_2s_ancestral_cfg_pp_intern(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=None, s_noise=None, noise_sampler=None):
+def sample_dpmpp_2s_ancestral_cfg_pp_intern(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=None, s_noise=None, noise_sampler=None, dpmpp_2s_ancestral_intern_eta=None, dpmpp_2s_ancestral_intern_s_noise=None):
     if hasattr(model, 'model_sampling') and isinstance(model.model_sampling, CONST):
         return sample_dpmpp_2s_ancestral_RF(model, x, sigmas, extra_args, callback, disable, eta, s_noise, noise_sampler)
     """Ancestral sampling with DPM-Solver++(2S) second-order steps."""
-    eta = modules.shared.opts.dpmpp_2s_ancestral_intern_eta if eta is None else eta
-    s_noise = modules.shared.opts.dpmpp_2s_ancestral_intern_s_noise if s_noise is None else s_noise
+    eta = dpmpp_2s_ancestral_intern_eta if eta is None else eta
+    s_noise = dpmpp_2s_ancestral_intern_s_noise if s_noise is None else s_noise
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -1434,11 +1432,11 @@ def sample_dpmpp_2m_cfg_pp(model, x, sigmas, extra_args=None, callback=None, dis
 
 
 @torch.no_grad()
-def sample_dpmpp_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+def sample_dpmpp_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, dpmpp_sde_cfg_pp_eta=None, dpmpp_sde_cfg_pp_s_noise=None, dpmpp_sde_cfg_pp_r=None):
     """DPM-Solver++ (stochastic) with CFG++."""
-    eta = modules.shared.opts.dpmpp_sde_cfg_pp_eta
-    s_noise = modules.shared.opts.dpmpp_sde_cfg_pp_s_noise
-    r = modules.shared.opts.dpmpp_sde_cfg_pp_r
+    eta = dpmpp_sde_cfg_pp_eta
+    s_noise = dpmpp_sde_cfg_pp_s_noise
+    r = dpmpp_sde_cfg_pp_r
     
     if len(sigmas) <= 1:
         return x
@@ -1500,10 +1498,10 @@ def sample_ode(model, x, sigmas, extra_args=None, callback=None, disable=None, s
 
 
 @torch.no_grad()
-def sample_dpmpp_3m_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=None, s_noise=None, noise_sampler=None):
+def sample_dpmpp_3m_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=None, s_noise=None, noise_sampler=None, dpmpp_3m_sde_cfg_pp_eta=None, dpmpp_3m_sde_cfg_pp_s_noise=None):
     """DPM-Solver++(3M) SDE."""
-    eta = modules.shared.opts.dpmpp_3m_sde_cfg_pp_eta if eta is None else eta
-    s_noise = modules.shared.opts.dpmpp_3m_sde_cfg_pp_s_noise if s_noise is None else s_noise
+    eta = dpmpp_3m_sde_cfg_pp_eta if eta is None else eta
+    s_noise = dpmpp_3m_sde_cfg_pp_s_noise if s_noise is None else s_noise
 
     if len(sigmas) <= 1:
         return x
@@ -1574,11 +1572,14 @@ def sample_dpmpp_2m_dy(
     s_noise=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    dpmpp_2m_dy_s_noise=None,
+    dpmpp_2m_dy_s_dy_pow=None,
+    dpmpp_2m_dy_s_extra_steps=None,
 ):
     """DPM-Solver++(2M) with dynamic thresholding."""
-    s_noise = modules.shared.opts.dpmpp_2m_dy_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.dpmpp_2m_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.dpmpp_2m_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
+    s_noise = dpmpp_2m_dy_s_noise if s_noise is None else s_noise
+    s_dy_pow = dpmpp_2m_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = dpmpp_2m_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
     sigma_fn = lambda t: t.neg().exp()
@@ -1625,13 +1626,18 @@ def sample_dpmpp_2m_sde_dy(
     solver_type=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    dpmpp_2m_sde_dy_eta=None,
+    dpmpp_2m_sde_dy_s_noise=None,
+    dpmpp_2m_sde_dy_solver_type=None,
+    dpmpp_2m_sde_dy_s_dy_pow=None,
+    dpmpp_2m_sde_dy_s_extra_steps=None,
 ):
     """DPM-Solver++(2M) SDE with dynamic thresholding."""
-    eta = modules.shared.opts.dpmpp_2m_sde_dy_eta if eta is None else eta
-    s_noise = modules.shared.opts.dpmpp_2m_sde_dy_s_noise if s_noise is None else s_noise
-    solver_type = modules.shared.opts.dpmpp_2m_sde_dy_solver_type if solver_type is None else solver_type
-    s_dy_pow = modules.shared.opts.dpmpp_2m_sde_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.dpmpp_2m_sde_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
+    eta = dpmpp_2m_sde_dy_eta if eta is None else eta
+    s_noise = dpmpp_2m_sde_dy_s_noise if s_noise is None else s_noise
+    solver_type = dpmpp_2m_sde_dy_solver_type if solver_type is None else solver_type
+    s_dy_pow = dpmpp_2m_sde_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = dpmpp_2m_sde_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
     if len(sigmas) <= 1:
         return x
 
@@ -1700,12 +1706,16 @@ def sample_dpmpp_3m_sde_dy(
     noise_sampler=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    dpmpp_3m_sde_dy_eta=None,
+    dpmpp_3m_sde_dy_s_noise=None,
+    dpmpp_3m_sde_dy_s_dy_pow=None,
+    dpmpp_3m_sde_dy_s_extra_steps=None,
 ):
     """DPM-Solver++(3M) SDE with dynamic thresholding."""
-    eta = modules.shared.opts.dpmpp_3m_sde_dy_eta if eta is None else eta
-    s_noise = modules.shared.opts.dpmpp_3m_sde_dy_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.dpmpp_3m_sde_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.dpmpp_3m_sde_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
+    eta = dpmpp_3m_sde_dy_eta if eta is None else eta
+    s_noise = dpmpp_3m_sde_dy_s_noise if s_noise is None else s_noise
+    s_dy_pow = dpmpp_3m_sde_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = dpmpp_3m_sde_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
 
     if len(sigmas) <= 1:
         return x
@@ -1778,10 +1788,13 @@ def sample_dpmpp_3m_dy(
     noise_sampler=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    dpmpp_3m_dy_s_noise=None,
+    dpmpp_3m_dy_s_dy_pow=None,
+    dpmpp_3m_dy_s_extra_steps=None,
 ):
-    s_noise = modules.shared.opts.dpmpp_3m_dy_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.dpmpp_3m_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.dpmpp_3m_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
+    s_noise = dpmpp_3m_dy_s_noise if s_noise is None else s_noise
+    s_dy_pow = dpmpp_3m_dy_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = dpmpp_3m_dy_s_extra_steps if s_extra_steps is None else s_extra_steps
     return sample_dpmpp_3m_sde_dy(
         model,
         x,
@@ -1865,13 +1878,18 @@ def sample_euler_dy_cfg_pp(
     s_noise=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    euler_dy_cfg_pp_s_churn=None,
+    euler_dy_cfg_pp_s_tmin=None,
+    euler_dy_cfg_pp_s_noise=None,
+    euler_dy_cfg_pp_s_dy_pow=None,
+    euler_dy_cfg_pp_s_extra_steps=None,
 ):
     """Euler with dynamic thresholding and CFG++."""
-    s_churn = modules.shared.opts.euler_dy_cfg_pp_s_churn if s_churn is None else s_churn
-    s_tmin = modules.shared.opts.euler_dy_cfg_pp_s_tmin if s_tmin is None else s_tmin
-    s_noise = modules.shared.opts.euler_dy_cfg_pp_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.euler_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.euler_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps
+    s_churn = euler_dy_cfg_pp_s_churn if s_churn is None else s_churn
+    s_tmin = euler_dy_cfg_pp_s_tmin if s_tmin is None else s_tmin
+    s_noise = euler_dy_cfg_pp_s_noise if s_noise is None else s_noise
+    s_dy_pow = euler_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = euler_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
 
@@ -1949,13 +1967,18 @@ def sample_euler_smea_dy_cfg_pp(
     s_noise=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    euler_smea_dy_cfg_pp_s_churn=None,
+    euler_smea_dy_cfg_pp_s_tmin=None,
+    euler_smea_dy_cfg_pp_s_noise=None,
+    euler_smea_dy_cfg_pp_s_dy_pow=None,
+    euler_smea_dy_cfg_pp_s_extra_steps=None,
 ):
     """Euler with SMEA, dynamic thresholding and CFG++."""
-    s_churn = modules.shared.opts.euler_smea_dy_cfg_pp_s_churn if s_churn is None else s_churn
-    s_tmin = modules.shared.opts.euler_smea_dy_cfg_pp_s_tmin if s_tmin is None else s_tmin
-    s_noise = modules.shared.opts.euler_smea_dy_cfg_pp_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.euler_smea_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.euler_smea_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps
+    s_churn = euler_smea_dy_cfg_pp_s_churn if s_churn is None else s_churn
+    s_tmin = euler_smea_dy_cfg_pp_s_tmin if s_tmin is None else s_tmin
+    s_noise = euler_smea_dy_cfg_pp_s_noise if s_noise is None else s_noise
+    s_dy_pow = euler_smea_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = euler_smea_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
 
@@ -2006,12 +2029,16 @@ def sample_euler_ancestral_dy_cfg_pp(
     noise_sampler=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    euler_ancestral_dy_cfg_pp_eta=None,
+    euler_ancestral_dy_cfg_pp_s_noise=None,
+    euler_ancestral_dy_cfg_pp_s_dy_pow=None,
+    euler_ancestral_dy_cfg_pp_s_extra_steps=None,
 ):
     """Euler ancestral with dynamic thresholding and CFG++."""
-    eta = modules.shared.opts.euler_ancestral_dy_cfg_pp_eta if eta is None else eta
-    s_noise = modules.shared.opts.euler_ancestral_dy_cfg_pp_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.euler_ancestral_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.euler_ancestral_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps
+    eta = euler_ancestral_dy_cfg_pp_eta if eta is None else eta
+    s_noise = euler_ancestral_dy_cfg_pp_s_noise if s_noise is None else s_noise
+    s_dy_pow = euler_ancestral_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = euler_ancestral_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     noise_sampler = default_noise_sampler(x, seed=seed) if noise_sampler is None else noise_sampler
@@ -2062,11 +2089,14 @@ def sample_dpmpp_2m_dy_cfg_pp(
     s_noise=None,
     s_dy_pow=None,
     s_extra_steps=None,
+    dpmpp_2m_dy_cfg_pp_s_noise=None,
+    dpmpp_2m_dy_cfg_pp_s_dy_pow=None,
+    dpmpp_2m_dy_cfg_pp_s_extra_steps=None,
 ):
     """DPM-Solver++(2M) with dynamic thresholding and CFG++."""
-    s_noise = modules.shared.opts.dpmpp_2m_dy_cfg_pp_s_noise if s_noise is None else s_noise
-    s_dy_pow = modules.shared.opts.dpmpp_2m_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
-    s_extra_steps = modules.shared.opts.dpmpp_2m_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps    
+    s_noise = dpmpp_2m_dy_cfg_pp_s_noise if s_noise is None else s_noise
+    s_dy_pow = dpmpp_2m_dy_cfg_pp_s_dy_pow if s_dy_pow is None else s_dy_pow
+    s_extra_steps = dpmpp_2m_dy_cfg_pp_s_extra_steps if s_extra_steps is None else s_extra_steps    
     """DPM-Solver++(2M)."""
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
@@ -2547,14 +2577,18 @@ def sample_Kohaku_LoNyu_Yog(
     s_tmax=float('inf'), 
     s_noise=None, 
     noise_sampler=None, 
-    eta=None
+    eta=None,
+    kohaku_lonyu_yog_s_churn=None,
+    kohaku_lonyu_yog_s_tmin=None,
+    kohaku_lonyu_yog_s_noise=None,
+    kohaku_lonyu_yog_eta=None
 ):
     """Kohaku_LoNyu_Yog sampler with configurable parameters"""
     # Get values from shared options if not provided
-    s_churn = modules.shared.opts.kohaku_lonyu_yog_s_churn if s_churn is None else s_churn
-    s_tmin = modules.shared.opts.kohaku_lonyu_yog_s_tmin if s_tmin is None else s_tmin
-    s_noise = modules.shared.opts.kohaku_lonyu_yog_s_noise if s_noise is None else s_noise
-    eta = modules.shared.opts.kohaku_lonyu_yog_eta if eta is None else eta
+    s_churn = kohaku_lonyu_yog_s_churn if s_churn is None else s_churn
+    s_tmin = kohaku_lonyu_yog_s_tmin if s_tmin is None else s_tmin
+    s_noise = kohaku_lonyu_yog_s_noise if s_noise is None else s_noise
+    eta = kohaku_lonyu_yog_eta if eta is None else eta
 
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
@@ -2599,14 +2633,18 @@ def sample_kohaku_lonyu_yog_cfg_pp(
     s_tmax=float('inf'), 
     s_noise=None, 
     noise_sampler=None, 
-    eta=None
+    eta=None,
+    kohaku_lonyu_yog_s_cfgpp_churn=None,
+    kohaku_lonyu_yog_s_cfgpp_tmin=None,
+    kohaku_lonyu_yog_s_cfgpp_noise=None,
+    kohaku_lonyu_yog_cfgpp_eta=None
 ):
     """Kohaku_LoNyu_Yog sampler with CFG++ implementation"""
     # Get values from shared options if not provided
-    s_churn = modules.shared.opts.kohaku_lonyu_yog_s_cfgpp_churn if s_churn is None else s_churn
-    s_tmin = modules.shared.opts.kohaku_lonyu_yog_s_cfgpp_tmin if s_tmin is None else s_tmin
-    s_noise = modules.shared.opts.kohaku_lonyu_yog_s_cfgpp_noise if s_noise is None else s_noise
-    eta = modules.shared.opts.kohaku_lonyu_yog_cfgpp_eta if eta is None else eta
+    s_churn = kohaku_lonyu_yog_s_cfgpp_churn if s_churn is None else s_churn
+    s_tmin = kohaku_lonyu_yog_s_cfgpp_tmin if s_tmin is None else s_tmin
+    s_noise = kohaku_lonyu_yog_s_cfgpp_noise if s_noise is None else s_noise
+    eta = kohaku_lonyu_yog_cfgpp_eta if eta is None else eta
 
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
@@ -2659,17 +2697,17 @@ def sample_kohaku_lonyu_yog_cfg_pp(
     return x
 
 
-def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None):
+def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None, custom_sampler_name=None, custom_sampler_eta=None, custom_sampler_s_noise=None, custom_sampler_solver_type=None, custom_sampler_r=None, custom_cfg_conds=None, custom_cfg_cond2_negative=None, **sampler_kwargs):
     """Custom sampler that uses configurations from shared options"""
     
     # Get sampler parameters from shared options
-    sampler_name = modules.shared.opts.custom_sampler_name
-    eta = modules.shared.opts.custom_sampler_eta
-    s_noise = modules.shared.opts.custom_sampler_s_noise
-    solver_type = modules.shared.opts.custom_sampler_solver_type
-    r = modules.shared.opts.custom_sampler_r
-    cfg_scale = modules.shared.opts.custom_cfg_conds
-    cfg_scale2 = modules.shared.opts.custom_cfg_cond2_negative
+    sampler_name = custom_sampler_name
+    eta = custom_sampler_eta
+    s_noise = custom_sampler_s_noise
+    solver_type = custom_sampler_solver_type
+    r = custom_sampler_r
+    cfg_scale = custom_cfg_conds
+    cfg_scale2 = custom_cfg_cond2_negative
 
     # Get the appropriate sampler function
     sampler_functions = {
@@ -2740,7 +2778,7 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
         kwargs["r"] = r
 
     # Call the sampler
-    return sampler_function(**kwargs)
+    return sampler_function(**kwargs, **sampler_kwargs)
 
 
 _vendored = comfy.k_diffusion.sampling

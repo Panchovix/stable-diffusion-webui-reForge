@@ -12,6 +12,7 @@ from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 import k_diff.k_diffusion
 from k_diff.k_diffusion import sampling
 from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser
+from modules_forge import sampler_options
 
 
 samplers_k_diffusion = [
@@ -130,6 +131,11 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         self.model_wrap_cfg = CFGDenoiserKDiffusion(self)
         self.model_wrap = self.model_wrap_cfg.inner_model
+
+    def initialize(self, p):
+        extra_params_kwargs = super().initialize(p)
+        extra_params_kwargs.update(sampler_options.sampler_kwargs(self.func))
+        return extra_params_kwargs
 
     def get_sigmas(self, p, steps):
         discard_next_to_last_sigma = self.config is not None and self.config.options.get('discard_next_to_last_sigma', False)
