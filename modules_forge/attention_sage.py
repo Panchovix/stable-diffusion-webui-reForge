@@ -1,0 +1,78 @@
+import functools
+import importlib.util
+import logging
+
+import torch
+
+import comfy.ldm.modules.attention as comfy_attention
+
+
+def available():
+    return importlib.util.find_spec("sageattention") is not None
+
+
+@functools.cache
+def _sage_kernel(device):
+    from sageattention import (
+        sageattn,
+        sageattn_qk_int8_pv_fp16_cuda,
+        sageattn_qk_int8_pv_fp16_triton,
+        sageattn_qk_int8_pv_fp8_cuda,
+        sageattn_qk_int8_pv_fp8_cuda_sm90,
+    )
+    major, minor = torch.cuda.get_device_capability(device)
+    arch = major * 10 + minor
+    if arch in (120, 121):
+        return functools.partial(sageattn_qk_int8_pv_fp8_cuda, qk_quant_gran="per_warp", pv_accum_dtype="fp32+fp16")
+    if arch == 89:
+        return functools.partial(sageattn_qk_int8_pv_fp8_cuda, pv_accum_dtype="fp32+fp16")
+    if arch == 90:
+        return functools.partial(sageattn_qk_int8_pv_fp8_cuda_sm90, pv_accum_dtype="fp32+fp32")
+    if arch == 86:
+        return sageattn_qk_int8_pv_fp16_triton
+    if arch == 80:
+        return functools.partial(sageattn_qk_int8_pv_fp16_cuda, pv_accum_dtype="fp32")
+    return sageattn
+
+
+def _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, **kwargs):
+    if tensor_layout == "NHD":
+        q, k, v = map(lambda t: t.transpose(1, 2), (q, k, v))
+    return comfy_attention.attention_pytorch(q, k, v, heads, mask=mask, skip_reshape=True, skip_output_reshape=skip_output_reshape, **kwargs)
+
+
+def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
+    if q.device.type != "cuda" or kwargs.get("scale") is not None or kwargs.get("enable_gqa") or kwargs.get("low_precision_attention") is False:
+        return comfy_attention.attention_pytorch(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+    if skip_reshape:
+        b, _, _, dim_head = q.shape
+        tensor_layout = "HND"
+    else:
+        b, _, dim_head = q.shape
+        dim_head //= heads
+        q, k, v = map(lambda t: t.view(b, -1, heads, dim_head), (q, k, v))
+        tensor_layout = "NHD"
+
+    if mask is not None or dim_head > 128 or q.dtype not in (torch.float16, torch.bfloat16):
+        return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
+
+    try:
+        out = _sage_kernel(q.device)(q, k, v, tensor_layout=tensor_layout, is_causal=False)
+    except Exception as e:
+        logging.error("Error running sage attention: {}, using pytorch attention instead.".format(e))
+        return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
+    if tensor_layout == "HND":
+        if not skip_output_reshape:
+            out = out.transpose(1, 2).reshape(b, -1, heads * dim_head)
+    else:
+        if skip_output_reshape:
+            out = out.transpose(1, 2)
+        else:
+            out = out.reshape(b, -1, heads * dim_head)
+    return out
+
+
+def register():
+    if "sage_reforge" not in comfy_attention.REGISTERED_ATTENTION_FUNCTIONS:
+        comfy_attention.register_attention_function("sage_reforge", attention_sage_reforge)

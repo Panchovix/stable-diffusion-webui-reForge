@@ -267,6 +267,13 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     unet = UnetPatcher.from_model_patcher(out[0])
     if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
         model_management.load_models_gpu([unet], force_full_load=True)
+    if args.use_sage_attention:
+        from modules_forge import attention_sage
+        if attention_sage.available():
+            attention_sage.register()
+            unet.set_model_optimized_attention(attention_sage.attention_sage_reforge)
+        else:
+            print("Sage attention requested but the sageattention package is not available, using the default attention")
     forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
     texts, sizes = model_family(forge_objects.unet.model.model_config)
