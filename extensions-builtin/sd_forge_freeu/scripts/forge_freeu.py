@@ -7,7 +7,7 @@ from typing import Any
 from functools import partial
 
 from modules import script_callbacks, scripts
-from ldm_patched.contrib.nodes_freelunch import FreeU_V2
+from modules_forge.nodes_frozen.nodes_freelunch import FreeU_V2
 
 
 opFreeU_V2 = FreeU_V2()
