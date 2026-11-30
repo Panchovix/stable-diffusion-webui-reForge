@@ -1,6 +1,7 @@
 import torch
 import contextlib
 import os
+import json
 from comfy import model_management
 
 import comfy.model_patcher
@@ -12,6 +13,8 @@ from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
 from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model
 from modules_forge.unet_patcher import UnetPatcher
 from comfy.model_base import model_sampling, ModelType, SD3
+from comfy.ops import get_disabled_quant_formats
+from comfy.quant_ops import QUANT_ALGOS
 
 from modules_forge.args_parser import args
 
@@ -194,6 +197,37 @@ UNSUPPORTED = {
     'cond_stage_model.roberta.embeddings.word_embeddings.weight': 'AltDiffusion',
 }
 
+UNET_DTYPES = {
+    'fp16': torch.float16,
+    'bf16': torch.bfloat16,
+    'fp8_e4m3fn': torch.float8_e4m3fn,
+    'fp8_e5m2': torch.float8_e5m2,
+}
+
+
+def unet_dtype_option():
+    from modules import shared
+    return getattr(shared.opts, 'sd_unet_dtype', 'Automatic')
+
+
+def check_quant_formats(sd, metadata, filename):
+    formats = {json.loads(t.cpu().numpy().tobytes()).get('format') for k, t in sd.items() if k.endswith('.comfy_quant')}
+    if metadata and '_quantization_metadata' in metadata:
+        formats.update(conf.get('format') for conf in json.loads(metadata['_quantization_metadata']).get('layers', {}).values())
+    unknown = sorted(str(f) for f in formats if f not in QUANT_ALGOS)
+    if unknown:
+        raise RuntimeError(f'{filename} uses quantization formats this backend does not support: {", ".join(unknown)} (supported: {", ".join(QUANT_ALGOS)})')
+
+
+def weights_info(model, selected, load_device):
+    formats = sorted({m.quant_format for m in model.diffusion_model.modules() if getattr(m, 'quant_format', None)})
+    disabled = get_disabled_quant_formats(load_device) if formats else set()
+    modes = {f: 'emulated' if f in disabled else 'native' for f in formats}
+    dtype = str(model.get_dtype()).removeprefix('torch.')
+    shown = selected != 'Automatic' or modes or dtype not in ('float16', 'bfloat16', 'float32')
+    text = ', '.join([dtype] + [f'{f} {mode}' for f, mode in modes.items()]) if shown else None
+    return {'quant_config': model.model_config.quant_config, 'dtype': dtype, 'formats': modes, 'selected': selected, 'text': text}
+
 
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=None):
@@ -231,19 +265,26 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         should_skip_clip = False
     
     sd = _comfy.convert_checkpoint(state_dict)
+    check_quant_formats(sd, metadata, checkpoint_info.filename)
     load_device = model_management.get_torch_device()
     model_options = {"load_device": load_device, "offload_device": model_management.unet_offload_device()}
+    selected_dtype = unet_dtype_option()
+    if selected_dtype in UNET_DTYPES:
+        model_options["dtype"] = UNET_DTYPES[selected_dtype]
     with _comfy.cuda_device_context(load_device):
-        out = _comfy.load_state_dict_guess_config(
-            sd,
-            output_vae=True,
-            output_clip=not should_skip_clip,  # Skip CLIP loading if we'll replace it anyway
-            output_clipvision=True,
-            embedding_directory=cmd_opts.embeddings_dir,
-            output_model=True,
-            model_options=model_options,
-            metadata=metadata
-        )
+        try:
+            out = _comfy.load_state_dict_guess_config(
+                sd,
+                output_vae=True,
+                output_clip=not should_skip_clip,  # Skip CLIP loading if we'll replace it anyway
+                output_clipvision=True,
+                embedding_directory=cmd_opts.embeddings_dir,
+                output_model=True,
+                model_options=model_options,
+                metadata=metadata
+            )
+        except (KeyError, ValueError) as e:
+            raise RuntimeError(f'Could not load the weights of {checkpoint_info.filename}: {type(e).__name__}: {e}') from e
     if out is None or out[0] is None or out[0].model.model_config is None:
         raise RuntimeError(f'Could not detect a supported model in {checkpoint_info.filename}{model_detection_error_hint(checkpoint_info.filename, state_dict)}')
     unet = UnetPatcher.from_model_patcher(out[0])
@@ -305,6 +346,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         sd_model.forge_objects.unet.model.model_sampling = model_sampling(sd_model.forge_objects.unet.model.model_config, ModelType.V_PREDICTION)
     
     sd_model.ztsnr = ztsnr
+    sd_model.weights_info = weights_info(forge_objects.unet.model, selected_dtype, load_device)
 
     sd_model.is_sd3 = False
     sd_model.latent_channels = forge_objects.unet.model.latent_format.latent_channels
