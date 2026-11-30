@@ -36,6 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
+from modules_forge import sampling_host
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -1030,6 +1031,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                         or force_apply_ztsnr
                     )
                     and p is not None
+                    and opts.sampling_host_mode != "nativo"
                 ):
                     # p.sd_model can switch to the refiner during p.sample, so keep the patched model
                     ztsnr_model = p.sd_model
@@ -1042,7 +1044,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                         sd_models.apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
                     ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(ztsnr_model.forge_objects.unet.model.device))
 
-                samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
+                if opts.sampling_host_mode == "a1111":
+                    samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
+                else:
+                    samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
             finally:
                 # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
                 if ztsnr_model_sampling is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
@@ -1072,7 +1077,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
 
             x_samples_ddim = torch.stack(x_samples_ddim).float()
-            x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
+            if opts.sampling_host_mode != "nativo":
+                x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
 
             del samples_ddim
 

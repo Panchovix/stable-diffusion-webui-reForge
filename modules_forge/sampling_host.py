@@ -91,3 +91,49 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
         else:
             samples = model.process_latent_out(last_x0)
     return samples.to(device=comfy.model_management.intermediate_device(), dtype=comfy.model_management.intermediate_dtype())
+
+
+def sample_processing(p, mode):
+    import torch
+    import comfy.samplers
+    from modules import prompt_parser, sd_samplers, sd_samplers_kdiffusion, sd_schedulers
+    from modules.processing import DecodedSamples
+    from modules_forge import sampling_link
+
+    init_latent = getattr(p, "init_latent", None)
+    if getattr(p, "enable_hr", False) or mode not in ("nativo", "nativo-ab") or mode == "nativo-ab" and init_latent is not None:
+        raise NotImplementedError(f"sampling host mode {mode!r} does not cover this generation")
+    p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+    unet = p.sd_model.forge_objects.unet
+    if init_latent is None:
+        latent, denoise, mask = torch.zeros([p.batch_size, 4, p.height // 8, p.width // 8]), 1.0, None
+    else:
+        latent, denoise, mask = unet.model.process_latent_out(init_latent.float().cpu()), p.denoising_strength, p.nmask
+
+    def conds(clip):
+        if mode == "nativo-ab":
+            return [[prompt_parser.reconstruct_multicond_batch(p.c, 0)[1], {}]], [[prompt_parser.reconstruct_cond_batch(p.uc, 0), {}]]
+        if len(set(p.prompts)) > 1 or len(set(p.negative_prompts)) > 1:
+            raise NotImplementedError("native sampling takes one prompt and one negative prompt per batch")
+        return [clip.encode_from_tokens_scheduled(clip.tokenize(text)) for text in (p.prompts[0], p.negative_prompts[0])]
+
+    if mode == "nativo":
+        sampler = next((funcname.removeprefix("sample_") + ("_" + options["solver_type"] if "solver_type" in options else "")
+                        for label, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
+                        if label == p.sampler_name and isinstance(funcname, str)), p.sampler_name)
+        scheduler = sd_schedulers.schedulers_map[p.scheduler].name
+        scheduler = {"automatic": "normal", "ddim": "ddim_uniform"}.get(scheduler, scheduler)
+        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, p.steps, denoise, sampler=sampler)
+        noise = None
+    else:
+        a1111 = sd_samplers.create_sampler(p.sampler_name, p.sd_model)
+        a1111.scheduler_name = p.scheduler
+        sigmas = a1111.get_sigmas(p, p.steps)
+        sampler = comfy.samplers.KSAMPLER(a1111.func, extra_options=a1111.initialize(p))
+        noise = p.rng.next()
+
+    seed = None if p.seed is None else p.seeds[0]
+    samples = sample_native(unet, *conds(p.sd_model.forge_objects.clip), latent, seed=seed, sampler=sampler, steps=p.steps,
+                            sigmas=sigmas, cfg=p.cfg_scale, denoise_mask=mask, noise=noise)
+    images = p.sd_model.forge_objects.vae.decode(samples).movedim(-1, 1)
+    return DecodedSamples(images * 2.0 - 1.0 if mode == "nativo-ab" else images)
