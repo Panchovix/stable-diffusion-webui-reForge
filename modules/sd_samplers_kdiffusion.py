@@ -16,7 +16,7 @@ if opts.sd_sampling == "A1111":
 elif opts.sd_sampling == "ldm patched (Comfy)":
     import ldm_patched.k_diffusion
     from modules_forge import samplers_extra as sampling
-    from ldm_patched.k_diffusion.external import CompVisDenoiser, CompVisVDenoiser
+    from k_diff.k_diffusion.external import CompVisDenoiser, CompVisVDenoiser
 
 
 samplers_k_diffusion = [

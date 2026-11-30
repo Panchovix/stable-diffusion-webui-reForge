@@ -19,6 +19,10 @@ class ForgeModel(sd_models_types.WebuiSdModel):
             self.dtype = dtype
         return super().to(*args, **kwargs)
 
+    @property
+    def model_sampling(self):
+        return self.forge_objects.unet.get_model_object("model_sampling")
+
     def get_learned_conditioning(self, c):
         if self.is_sdxl:
             return sd_models_xl.get_learned_conditioning(self, c)
