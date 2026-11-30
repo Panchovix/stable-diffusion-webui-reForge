@@ -7,6 +7,7 @@ The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of Co
 * `transformers` 4.57.6 and `huggingface_hub` 0.36.2, and `comfy-kitchen` and `comfy-aimdo` are installed. Extensions that pin an older `transformers` may conflict.
 * Pinned memory, async weight offload and dynamic VRAM are off by default, unlike ComfyUI. `--pin-shared-memory` and `--async-offload` turn the first two on.
 * `--cuda-stream`, `--use-sage-attention3`, `--always-normal-vram`, `--disable-ipex-hijack`, `--nightly-builds` and `--directml` print a warning and do nothing. `--fast` without arguments enables `fp16_accumulation`, `fp8_matrix_mult` and `cublas_ops` (not `autotune`), and `--allow-fp16-accumulation` is passed as `--fast fp16_accumulation`.
+* `--torch-compile` prints a notice that compilation is not available on the comfy backend yet and runs without compiling.
 * The `[LORA] Loaded ...` print of the old backend is gone.
 * `extra_weight_calculators['fooocus']`, already unused, is removed.
 * `safer_set_attr` is removed: an error in `set_attr` is raised instead of being swallowed.
@@ -16,6 +17,7 @@ The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of Co
 * A checkpoint without a detectable UNet, or without CLIP and without a separate text encoder, fails to load with a readable error.
 * The "Comfy" sampler names and the alternative samplers outside the overlay (`lms`, `dpm_2`, `dpmpp_2m`, `dpm_fast`, `dpm_adaptive`, `ddpm`, `er_sde`, `res_multistep*`, `sa_solver*`, `seeds_2/3`, `gradient_estimation*`, `exp_heun_2_x0*`) run the ComfyUI implementation and their seeds can change. The noise still comes from the WebUI seed.
 * `edit_strength` (weighted `AND`) is computed with a different floating point order, so it is not bit exact, and a change to `args["input"]` made by a pre-CFG function is no longer propagated.
+* With the CFG hooks, `post_cfg` functions now receive `cond_denoised` already extrapolated by the `AND` weights instead of the weighted average (only the builtin Mahiro extension reads it).
 * With `--use-sage-attention` only the UNet uses sage. IP-Adapter, reference, SAG and extensions that call `optimized_attention` directly get PyTorch attention, so their images change without an error.
 * `SDXL_flux2` checkpoints in diffusers format are no longer detected. Its latent scale and shift move from the VAE to `process_in`/`process_out`: code that calls `vae.encode` and then `process_in` gets the same latents, code that uses `vae.encode` alone gets unscaled latents.
 * The text encoder selector also lists standalone CLIP files, loaded through `comfy.sd.load_clip`. A text encoder from another model family fails with a readable error.
