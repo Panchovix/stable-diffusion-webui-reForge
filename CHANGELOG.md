@@ -1,3 +1,31 @@
+## reForge: comfy backend
+
+The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of ComfyUI 026ed501 (see the Backend section of the README). The A1111 sampler names and the 36 samplers of the reForge overlay keep their previous code.
+
+### Behavior changes:
+* Every cond carries a stable `uuid` during a generation, and the current patcher (the refiner's after a switch) is cleaned up when sampling ends, also after an error. ControlNet with a refiner no longer stays attached.
+* `transformers` 4.57.6 and `huggingface_hub` 0.36.2, and `comfy-kitchen` and `comfy-aimdo` are installed. Extensions that pin an older `transformers` may conflict.
+* Pinned memory, async weight offload and dynamic VRAM are off by default, unlike ComfyUI. `--pin-shared-memory` and `--async-offload` turn the first two on.
+* `--cuda-stream`, `--use-sage-attention3`, `--always-normal-vram`, `--disable-ipex-hijack`, `--nightly-builds` and `--directml` print a warning and do nothing. `--fast` without arguments enables `fp16_accumulation`, `fp8_matrix_mult` and `cublas_ops` (not `autotune`), and `--allow-fp16-accumulation` is passed as `--fast fp16_accumulation`.
+* The `[LORA] Loaded ...` print of the old backend is gone.
+* `extra_weight_calculators['fooocus']`, already unused, is removed.
+* `safer_set_attr` is removed: an error in `set_attr` is raised instead of being swallowed.
+* `import ldm_patched.*` from an extension still works through a compatibility alias that warns once per module. `ldm_patched.pfn`, `contrib.external`, `modules.args_parser`, `modules.checkpoint_pickle`, `_ATTN_PRECISION` and anything the new backend does not have fail to import.
+* A foreign `comfy` package on `sys.path` stops the startup with a message.
+* `ModelPatcher.clone` copies the lists and dicts of `model_options` but not the objects inside `transformer_options`: those objects (such as the IP-Adapter attention patch) are shared between a patcher and its clones. Two IP-Adapter units in one generation give the same result as before.
+* A checkpoint without a detectable UNet, or without CLIP and without a separate text encoder, fails to load with a readable error.
+* The "Comfy" sampler names and the alternative samplers outside the overlay (`lms`, `dpm_2`, `dpmpp_2m`, `dpm_fast`, `dpm_adaptive`, `ddpm`, `er_sde`, `res_multistep*`, `sa_solver*`, `seeds_2/3`, `gradient_estimation*`, `exp_heun_2_x0*`) run the ComfyUI implementation and their seeds can change. The noise still comes from the WebUI seed.
+* `edit_strength` (weighted `AND`) is computed with a different floating point order, so it is not bit exact, and a change to `args["input"]` made by a pre-CFG function is no longer propagated.
+* With `--use-sage-attention` only the UNet uses sage. IP-Adapter, reference, SAG and extensions that call `optimized_attention` directly get PyTorch attention, so their images change without an error.
+* `SDXL_flux2` checkpoints in diffusers format are no longer detected. Its latent scale and shift move from the VAE to `process_in`/`process_out`: code that calls `vae.encode` and then `process_in` gets the same latents, code that uses `vae.encode` alone gets unscaled latents.
+* The text encoder selector also lists standalone CLIP files, loaded through `comfy.sd.load_clip`. A text encoder from another model family fails with a readable error.
+* The "FP8 weight" and "Cache FP16 weight for LoRA" options are replaced by "Diffusion model dtype" (Automatic, fp16, bf16, fp8_e4m3fn, fp8_e5m2). Old infotexts with "FP8 weight" are read and ignored, new ones write "Weights format". A checkpoint with an unknown quantization format fails with a readable error. With a LoRA on fp8 weights and partial offload, the computation runs dequantized.
+* Zero terminal SNR with the advanced model sampling script in Flux mode no longer fails.
+* `--use-ipex` stops the launcher with a message that points to the `main` branch.
+* With a CUDA 12.6 torch (GPUs older than Turing), comfy-kitchen warns on every startup that its kernels need CUDA 13.0 and runs in eager mode.
+* Python 3.15 is not supported: Gradio 3.41.2 blocks it.
+
+
 ## 1.10.1
 
 ### Bug Fixes:

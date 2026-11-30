@@ -127,7 +127,7 @@ def get_ancestral_step(sigma_from, sigma_to, eta=None):
 
 def default_noise_sampler(x, seed=None):
     if seed is not None:
-        # ComfyUI path (see ldm_patched/modules/samplers.py:1163): an explicit
+        # ComfyUI path (see comfy/samplers.py:1230): an explicit
         # seed is supplied via extra_args. Build a fresh torch.Generator and
         # use torch.randn with it. This branch is byte-identical to the
         # previous implementation so the Comfy sampling path is untouched.
@@ -143,7 +143,7 @@ def default_noise_sampler(x, seed=None):
     # A1111 backend for a long time via k_diff.k_diffusion.sampling, which
     # already uses torch.randn_like. Switching this branch to torch.randn_like
     # extends the same reproducibility path to AlterSamplers, which always
-    # route through ldm_patched.k_diffusion.sampling regardless of backend.
+    # route through modules_forge.samplers_extra regardless of backend.
     return lambda sigma, sigma_next: torch.randn_like(x)
 
 

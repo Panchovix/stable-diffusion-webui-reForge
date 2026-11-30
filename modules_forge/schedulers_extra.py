@@ -44,16 +44,8 @@ def ddim_scheduler(model_sampling, steps):
 
 def normal_scheduler(model_sampling, steps, sgm=False, floor=False):
     s = model_sampling
-    logging.info(f"[Normal Scheduler Debug] normal_scheduler called:")
-    logging.info(f"[Normal Scheduler Debug]   model_sampling type: {type(s).__name__}")
-    logging.info(f"[Normal Scheduler Debug]   sigma_min: {s.sigma_min}, sigma_max: {s.sigma_max}")
-    logging.info(f"[Normal Scheduler Debug]   shift: {getattr(s, 'shift', 'N/A')}")
-    logging.info(f"[Normal Scheduler Debug]   multiplier: {getattr(s, 'multiplier', 'N/A')}")
-    logging.info(f"[Normal Scheduler Debug]   sgm: {sgm}, steps: {steps}")
     start = s.timestep(s.sigma_max)
     end = s.timestep(s.sigma_min)
-
-    logging.info(f"[Normal Scheduler Debug]   timestep(sigma_max): {start}, timestep(sigma_min): {end}")
 
     append_zero = True
     if sgm:
@@ -68,8 +60,6 @@ def normal_scheduler(model_sampling, steps, sgm=False, floor=False):
     for x in range(len(timesteps)):
         ts = timesteps[x]
         sigs.append(float(s.sigma(ts)))
-
-    logging.info(f"[Normal Scheduler Debug]   Generated {len(sigs)} sigmas, first 3: {sigs[:3]}, last 3: {sigs[-3:]}")
 
     if append_zero:
         sigs += [0.0]

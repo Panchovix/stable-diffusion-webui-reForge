@@ -157,7 +157,7 @@ class FlowMatchingDenoiser(torch.nn.Module):
         model_output = self.inner_model.apply_model(x, sigma, **kwargs)
 
         # For CONST/flow matching: denoised = x - sigma * model_output
-        # This matches the CONST.calculate_denoised in ldm_patched/modules/model_sampling.py
+        # This matches the CONST.calculate_denoised in comfy/model_sampling.py
         sigma_reshaped = sigma.view(sigma.shape[:1] + (1,) * (model_output.ndim - 1))
         denoised = x - model_output * sigma_reshaped
 

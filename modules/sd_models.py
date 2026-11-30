@@ -17,7 +17,6 @@ from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
 import modules_forge.ops as forge_ops
-from comfy.ops import manual_cast
 from comfy import model_management as model_management
 import comfy.model_patcher
 import weakref

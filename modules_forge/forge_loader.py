@@ -4,15 +4,13 @@ import os
 import json
 from comfy import model_management
 
-import comfy.model_patcher
-
 from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
 from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model
 from modules_forge.unet_patcher import UnetPatcher
-from comfy.model_base import model_sampling, ModelType, SD3
+from comfy.model_base import model_sampling, ModelType
 from comfy.ops import get_disabled_quant_formats
 from comfy.quant_ops import QUANT_ALGOS
 
