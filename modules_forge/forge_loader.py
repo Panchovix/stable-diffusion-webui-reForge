@@ -15,7 +15,7 @@ from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, make_conditioner
 from ldm.util import instantiate_from_config
-from modules_forge import forge_clip
+from modules_forge import forge_clip, forge_model
 from modules_forge.unet_patcher import UnetPatcher
 from ldm_patched.modules.model_base import model_sampling, ModelType, SD3
 import logging
@@ -401,6 +401,40 @@ def wrap_clip(clip, name, wrapper, source):
     return wrapper(slot, sd_hijack.model_hijack)
 
 
+LDM_TARGETS = (
+    'ldm.models.diffusion.ddpm.LatentDiffusion',
+    'ldm.models.diffusion.ddpm.LatentInpaintDiffusion',
+    'modules.models.diffusion.ddpm_edit.LatentDiffusion',
+)
+LDM_TEXT = {
+    'ldm.modules.encoders.modules.FrozenCLIPEmbedder': ('clip_l', forge_clip.CLIP_SD_15_L),
+    'ldm.modules.encoders.modules.FrozenOpenCLIPEmbedder': ('clip_h', forge_clip.CLIP_SD_21_H),
+}
+
+
+def text_spec(config, table):
+    name, wrapper = table[config.target]
+    params = config.get('params', {})
+    layer = params.get('layer', 'last')
+    layer_idx = params.get('layer_idx') if name == 'clip_l' else {'last': 0, 'penultimate': 1}[layer]
+    return name, wrapper, types.SimpleNamespace(layer=layer, layer_idx=layer_idx)
+
+
+def ldm_text(model_config):
+    params = model_config.params
+    cond_stage = params.get('cond_stage_config')
+    if (
+        model_config.get('target') not in LDM_TARGETS
+        or params.get('beta_schedule', 'linear') != 'linear'
+        or params.get('conditioning_key') not in ('crossattn', 'hybrid')
+        or any(params.get(key) is not None for key in ('given_betas', 'cond_stage_forward', 'ckpt_path'))
+        or not OmegaConf.is_dict(cond_stage)
+        or cond_stage.get('target') not in LDM_TEXT
+    ):
+        return None
+    return text_spec(cond_stage, LDM_TEXT)
+
+
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     is_sd3 = 'model.diffusion_model.x_embedder.proj.weight' in state_dict
@@ -416,8 +450,12 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
             a1111_config.model.params.unet_config.target = 'modules_forge.forge_loader.FakeObject'
         if hasattr(a1111_config.model.params, 'first_stage_config'):
             a1111_config.model.params.first_stage_config.target = 'modules_forge.forge_loader.FakeObject'
-        with no_clip():
-            sd_model = instantiate_from_config(a1111_config.model)
+        text = ldm_text(a1111_config.model)
+        if text is not None:
+            sd_model = forge_model.make_ldm_model(a1111_config.model.params)
+        else:
+            with no_clip():
+                sd_model = instantiate_from_config(a1111_config.model)
     else:
         sd_model = torch.nn.Module() 
     
@@ -474,7 +512,9 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     
     conditioner = getattr(sd_model, 'conditioner', None)
 
-    if conditioner:
+    if text is not None:
+        sd_model.cond_stage_model = wrap_clip(forge_objects.clip, *text)
+    elif conditioner:
         text_cond_models = []
         for i in range(len(conditioner.embedders)):
             embedder = conditioner.embedders[i]
