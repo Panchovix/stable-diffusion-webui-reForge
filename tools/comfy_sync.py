@@ -21,7 +21,6 @@ UPSTREAM = os.path.join(REPO, "comfy_upstream.txt")
 REQUIREMENTS = os.path.join(REPO, "requirements_versions.txt")
 VENDORED = ["comfy", "node_helpers.py"]
 SCAN_DIRS = ["modules", "modules_forge", "extensions-builtin", "ldm", "sgm"]
-DEAD_CODE = ["modules/models/sd3/"]
 UPSTREAM_KEYS = ["commit", "describe", "date", "comfy_kitchen", "comfy_aimdo", "transformers", "huggingface_hub", "node_helpers_sha256"]
 PINS = {"comfy-kitchen": "comfy_kitchen", "comfy-aimdo": "comfy_aimdo", "transformers": "transformers", "huggingface-hub": "huggingface_hub"}
 THIRD_PARTY = [
@@ -503,8 +502,7 @@ def scan_file(path):
             head = chain.split(".")[0] if chain else None
             if head in aliases:
                 wanted.append((aliases[head] + chain[len(head):], node.lineno))
-    level = "yellow" if any(rel.startswith(d) for d in DEAD_CODE) else "red"
-    problems = sorted({(level, f"{rel}:{line} {first_missing(dotted)} does not exist in comfy/") for dotted, line in wanted if not exists(dotted)})
+    problems = sorted({("red", f"{rel}:{line} {first_missing(dotted)} does not exist in comfy/") for dotted, line in wanted if not exists(dotted)})
     return len(wanted), problems
 
 
