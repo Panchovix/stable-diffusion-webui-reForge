@@ -34,6 +34,8 @@ class VAEDecode:
         return (images, )
 
 def common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent, denoise=1.0, disable_noise=False, start_step=None, last_step=None, force_full_denoise=False):
+    from modules_forge import sampling_host, sampling_link
+
     latent_image = latent["samples"]
     latent_image = comfy.sample.fix_empty_latent_channels(model, latent_image)
 
@@ -48,10 +50,15 @@ def common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, 
         noise_mask = latent["noise_mask"]
 
     callback = modules_forge.nodes_frozen.latent_visualization.prepare_callback(model, steps)
-    disable_pbar = not comfy.utils.PROGRESS_BAR_ENABLED
-    samples = comfy.sample.sample(model, noise, steps, cfg, sampler_name, scheduler, positive, negative, latent_image,
-                                  denoise=denoise, disable_noise=disable_noise, start_step=start_step, last_step=last_step,
-                                  force_full_denoise=force_full_denoise, noise_mask=noise_mask, callback=callback, disable_pbar=disable_pbar, seed=seed)
+    sigmas = sampling_link.native_sigmas(model.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler_name)
+    if last_step is not None and last_step < len(sigmas) - 1:
+        sigmas = sigmas[:last_step + 1]
+        if force_full_denoise:
+            sigmas[-1] = 0
+    if start_step is not None:
+        sigmas = sigmas[start_step:] if start_step < len(sigmas) - 1 else sigmas[:0]
+    samples = sampling_host.sample_native(model, positive, negative, latent_image, seed=seed, sampler=sampler_name, steps=steps, sigmas=sigmas,
+                                          cfg=cfg, denoise_mask=noise_mask, noise=noise, callback=callback, interruptible=False)
     out = latent.copy()
     out["samples"] = samples
     return (out, )

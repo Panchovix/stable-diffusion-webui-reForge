@@ -45,12 +45,18 @@ class Family:
     sizes: list
     latent_channels: int
     spacial_downscale_ratio: int
+    sampling_mode: str
 
 
 def register():
     models = comfy.supported_models.models
     if SDXL_flux2 not in models:
         models.insert(models.index(comfy.supported_models.SDXL), SDXL_flux2)
+
+
+def sampling_mode(model_config):
+    a1111 = isinstance(model_config, (comfy.supported_models.SD15, comfy.supported_models.SDXL, comfy.supported_models.SDXLRefiner)) or type(model_config) is comfy.supported_models.SD20
+    return 'a1111' if a1111 else 'native'
 
 
 def describe(model_config):
@@ -72,4 +78,5 @@ def describe(model_config):
         sizes=sizes,
         latent_channels=model_config.latent_format.latent_channels,
         spacial_downscale_ratio=model_config.latent_format.spacial_downscale_ratio,
+        sampling_mode=sampling_mode(model_config),
     )
