@@ -25,16 +25,21 @@ class ForgeModel(sd_models_types.WebuiSdModel):
         return self.cond_stage_model(c)
 
     def apply_model(self, x, t, cond, **kwargs):
+        unet = self.forge_objects.unet.model
+        dtype = unet.manual_cast_dtype or unet.get_dtype()
         if self.is_sdxl:
             if self.model.diffusion_model.in_channels == 9:
                 x = torch.cat([x] + cond['c_concat'], dim=1)
             x = torch.cat((x, cond.get("concat", torch.Tensor([]).type_as(x))), dim=1)
-            return self.model.diffusion_model(x, timesteps=t, context=cond.get("crossattn", None), y=cond.get("vector", None), **kwargs)
+            context, y = cond.get("crossattn", None), cond.get("vector", None)
+            context = context.to(dtype) if context is not None else None
+            y = y.to(dtype) if y is not None else None
+            return self.model.diffusion_model(x.to(dtype), timesteps=t, context=context, y=y, **kwargs).float()
         if not isinstance(cond, dict):
             cond = {'c_crossattn': cond if isinstance(cond, list) else [cond]}
         if self.model.conditioning_key == 'hybrid':
             x = torch.cat([x] + cond['c_concat'], dim=1)
-        return self.model.diffusion_model(x, t, context=torch.cat(cond['c_crossattn'], 1))
+        return self.model.diffusion_model(x.to(dtype), t, context=torch.cat(cond['c_crossattn'], 1).to(dtype)).float()
 
 
 def make_ldm_model(parameterization, in_channels):
