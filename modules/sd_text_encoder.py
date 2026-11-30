@@ -7,6 +7,7 @@ from modules import script_callbacks, shared, paths
 from modules.timer import Timer
 import comfy.utils
 import comfy.model_detection
+import comfy.sd
 from comfy.sd import CLIP
 
 # Global state for text encoder management
@@ -22,6 +23,7 @@ class TextEncoderInfo:
     model_name: str
     hash: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+    filenames: Optional[list] = None
     
     @property
     def name_for_extra(self):
@@ -72,6 +74,12 @@ class CheckpointTextEncoder(SdTextEncoder):
         self.te_info = te_info
         self.clip_model = None
         
+    def _load_standalone_clip(self, filenames, timer):
+        self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
+        timer.record("load standalone text encoder")
+        print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
+        return self.clip_model
+
     def _load_clip_from_checkpoint(self):
         """Load CLIP model from checkpoint file"""
         if self.clip_model is not None:
@@ -80,6 +88,9 @@ class CheckpointTextEncoder(SdTextEncoder):
         timer = Timer()
         
         try:
+            if self.te_info.filenames:
+                return self._load_standalone_clip(self.te_info.filenames, timer)
+
             # Load state dict from file
             state_dict, metadata = comfy.utils.load_torch_file(
                 self.te_info.filename, return_metadata=True
@@ -93,7 +104,8 @@ class CheckpointTextEncoder(SdTextEncoder):
             )
             
             if model_config is None:
-                raise RuntimeError(f"Could not detect model type for text encoder: {self.te_info.filename}")
+                del state_dict, metadata
+                return self._load_standalone_clip([self.te_info.filename], timer)
             
             timer.record("detect model type")
             
@@ -244,6 +256,12 @@ def list_text_encoders():
             option = CheckpointTextEncoderOption(te_info)
             text_encoder_options.append(option)
     
+    for name in sorted(os.listdir(te_dir)) if os.path.isdir(te_dir) else []:
+        folder = os.path.join(te_dir, name)
+        files = sorted(os.path.join(folder, x) for x in os.listdir(folder) if x.lower().endswith('.safetensors')) if os.path.isdir(folder) else []
+        if len(files) == 2:
+            text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} (L+G)", model_name=name, filenames=files)))
+
     # Allow extensions to add their own text encoder options
     new_options = script_callbacks.list_text_encoders_callback()
     text_encoder_options.extend(new_options)
