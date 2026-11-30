@@ -116,8 +116,7 @@ def check_versions():
 You are running torch {torch.__version__}.
 The program is tested to work with torch {expected_torch_version}.
 To reinstall the desired version, run with commandline flag --reinstall-torch.
-Beware that this will cause a lot of large files to be downloaded, as well as
-there are reports of issues with training tab on the latest version.
+Beware that this will cause a lot of large files to be downloaded.
 
 Use --skip-version-check commandline argument to disable this check.
         """.strip())

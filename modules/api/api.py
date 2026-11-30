@@ -25,7 +25,6 @@ from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusion
 from PIL import Image, PngImagePlugin
 from modules.sd_models_config import find_checkpoint_config_near_filename
 from modules.realesrgan_model import get_realesrgan_models
-from modules import devices
 from typing import Any
 import piexif
 import piexif.helper
