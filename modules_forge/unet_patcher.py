@@ -4,7 +4,6 @@ from comfy.model_patcher import ModelPatcher
 from comfy.weight_adapter.lora import LoRAAdapter
 from comfy.sampler_helpers import convert_cond
 from comfy.samplers import encode_model_conds
-from modules_forge.args_parser import args
 
 
 class UnetPatcher(ModelPatcher):
@@ -14,7 +13,6 @@ class UnetPatcher(ModelPatcher):
         self.extra_preserved_memory_during_sampling = 0
         self.extra_model_patchers_during_sampling = []
         self.extra_concat_condition = None
-        self.compiled = False
 
     @classmethod
     def from_model_patcher(cls, mp):
@@ -26,7 +24,6 @@ class UnetPatcher(ModelPatcher):
         n.extra_preserved_memory_during_sampling = self.extra_preserved_memory_during_sampling
         n.extra_model_patchers_during_sampling = self.extra_model_patchers_during_sampling.copy()
         n.extra_concat_condition = self.extra_concat_condition
-        n.compiled = self.compiled
         return n
 
     def add_extra_preserved_memory_during_sampling(self, memory_in_bytes: int):
@@ -59,99 +56,6 @@ class UnetPatcher(ModelPatcher):
 
         self.add_extra_model_patcher_during_sampling(patcher)
         return patcher
-    
-    # LoRAs don't work (again)
-    def compile_model(self, backend="inductor"):
-        """Compile the self model using torch.compile"""
-        if not hasattr(torch, 'compile'):
-            print("torch.compile not available - requires PyTorch 2.0 or newer")
-            return
-        
-        try:
-            torch_version = torch.__version__.split('.')
-            if int(torch_version[0]) < 2:
-                print(f"torch.compile requires PyTorch 2.0 or newer. Current version: {torch.__version__}")
-                return
-
-            import torch._dynamo as dynamo
-            dynamo.config.suppress_errors = True
-            dynamo.config.verbose = True
-            dynamo.config.cache_size_limit = 32
-
-            # Get the actual model to compile
-            if hasattr(self.model, 'diffusion_model'):
-                real_model = self.model.diffusion_model
-            else:
-                real_model = self.model
-
-            # Check if any individual options are enabled
-            has_custom_options = any([
-                args.torch_compile_epilogue_fusion,
-                args.torch_compile_max_autotune,
-                args.torch_compile_fallback_random,
-                args.torch_compile_shape_padding,
-                args.torch_compile_cudagraphs,
-                args.torch_compile_trace,
-                args.torch_compile_graph_diagram
-            ])
-
-            if backend == "cudagraphs":
-                # Simplified settings for cudagraphs
-                compile_settings = {
-                    "backend": backend,
-                    "fullgraph": True,
-                    "dynamic": True,
-                }
-            else:  # inductor and other backends
-                compile_settings = {
-                    "backend": backend,
-                    "fullgraph": False,
-                    "dynamic": True,
-                }
-
-                if has_custom_options:
-                    # If any custom options are specified, use options instead of mode
-                    options = {}
-                    if args.torch_compile_epilogue_fusion:
-                        options["epilogue_fusion"] = True
-                    if args.torch_compile_max_autotune:
-                        options["max_autotune"] = True
-                    if args.torch_compile_fallback_random:
-                        options["fallback_random"] = True
-                    if args.torch_compile_shape_padding:
-                        options["shape_padding"] = True
-                    if args.torch_compile_cudagraphs:
-                        options["triton.cudagraphs"] = True
-                    if args.torch_compile_trace:
-                        options["trace.enabled"] = True
-                    if args.torch_compile_graph_diagram:
-                        options["trace.graph_diagram"] = True
-
-                    compile_settings["options"] = options
-                else:
-                    # If no custom options, use the selected mode
-                    compile_settings["mode"] = args.torch_compile_mode
-
-            print(f"Compiling model using torch.compile with settings: {compile_settings}")
-
-            # Store settings for later recompilation if needed
-            real_model.compile_settings = compile_settings
-            
-            try:
-                compiled_model = torch.compile(real_model, **compile_settings)
-                if hasattr(self.model, 'diffusion_model'):
-                    self.model.diffusion_model = compiled_model
-                else:
-                    self.model = compiled_model
-                print("Model compilation successful with dynamic shapes support")
-                return True
-            except Exception as e:
-                print(f"Warning: torch.compile failed with error: {str(e)}")
-                print("Falling back to uncompiled model")
-                return False
-        except Exception as e:
-            print(f"Error during model compilation: {str(e)}")
-            return False
 
     def add_patched_controlnet(self, cnet):
         cnet.set_previous_controlnet(self.controlnet_linked_list)

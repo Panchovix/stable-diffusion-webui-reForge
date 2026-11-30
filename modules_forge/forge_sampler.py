@@ -1,7 +1,6 @@
 import math
 import torch
 from comfy.conds import CONDRegular, CONDCrossAttn
-from comfy.samplers import sampling_function
 from comfy import model_management
 
 
@@ -51,66 +50,6 @@ def cond_from_a1111_to_patched_ldm_weighted(cond, weights):
         results += h
 
     return results
-
-
-def forge_sample(self, denoiser_params, cond_scale, cond_composition):
-    model = self.inner_model.inner_model.forge_objects.unet.model
-    control = self.inner_model.inner_model.forge_objects.unet.controlnet_linked_list
-    extra_concat_condition = self.inner_model.inner_model.forge_objects.unet.extra_concat_condition
-    x = denoiser_params.x
-    timestep = denoiser_params.sigma
-    uncond = cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
-    cond = cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_cond, cond_composition)
-    model_options = self.inner_model.inner_model.forge_objects.unet.model_options
-    seed = self.p.seeds[0]
-
-    if extra_concat_condition is not None:
-        image_cond_in = extra_concat_condition
-    else:
-        image_cond_in = denoiser_params.image_cond
-
-    if isinstance(image_cond_in, torch.Tensor):
-        if image_cond_in.shape[0] == x.shape[0] \
-                and image_cond_in.shape[2] == x.shape[2] \
-                and image_cond_in.shape[3] == x.shape[3]:
-            for i in range(len(uncond)):
-                uncond[i]['model_conds']['c_concat'] = CONDRegular(image_cond_in)
-            for i in range(len(cond)):
-                cond[i]['model_conds']['c_concat'] = CONDRegular(image_cond_in)
-
-    if control is not None:
-        for h in cond + uncond:
-            h['control'] = control
-
-    # Handle skip_uncond
-    skip_uncond = getattr(self, 'skip_uncond', False)
-    if skip_uncond:
-        uncond = None
-
-    # Handle is_edit_model
-    is_edit_model = getattr(self, 'is_edit_model', False)
-    if is_edit_model:
-        image_cfg_scale = getattr(self, 'image_cfg_scale', None)
-        model_options['image_cfg_scale'] = image_cfg_scale
-
-    # Handle mask and init_latent
-    mask = getattr(self, 'mask', None)
-    init_latent = getattr(self, 'init_latent', None)
-    if mask is not None and init_latent is not None:
-        model_options['mask'] = mask
-        model_options['init_latent'] = init_latent
-
-    for modifier in model_options.get('conditioning_modifiers', []):
-        model, x, timestep, uncond, cond, cond_scale, model_options, seed = modifier(model, x, timestep, uncond, cond, cond_scale, model_options, seed)
-
-    denoised = sampling_function(model, x, timestep, uncond, cond, cond_scale, model_options, seed)
-
-    # Handle mask_before_denoising
-    if getattr(self, 'mask_before_denoising', False) and mask is not None:
-        denoised = denoised * (1 - mask) + init_latent * mask
-
-    return denoised
-
 
 
 def sampling_prepare(unet, x):
