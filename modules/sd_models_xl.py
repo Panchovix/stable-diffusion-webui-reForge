@@ -20,7 +20,7 @@ def get_learned_conditioning(self, batch: prompt_parser.SdConditioning | list[st
     is_negative_prompt = getattr(batch, 'is_negative_prompt', False)
     aesthetic_score = shared.opts.sdxl_refiner_low_aesthetic_score if is_negative_prompt else shared.opts.sdxl_refiner_high_aesthetic_score
 
-    devices_args = dict(device=self.forge_objects.clip.patcher.model.device, dtype=model_management.text_encoder_dtype())
+    devices_args = dict(device=devices.device, dtype=model_management.text_encoder_dtype())
 
     sdxl_conds = {
         "txt": batch,
