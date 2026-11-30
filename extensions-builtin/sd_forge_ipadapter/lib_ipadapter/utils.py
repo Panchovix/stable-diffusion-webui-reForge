@@ -1,7 +1,7 @@
 import re
 import torch
 import os
-import ldm_patched.utils.path_utils
+import modules_forge.path_utils
 from ldm_patched.modules.clip_vision import clip_preprocess, Output
 import ldm_patched.modules.utils
 import ldm_patched.modules.model_management as model_management
@@ -12,7 +12,7 @@ except ImportError:
 
 def get_clipvision_file(preset):
     preset = preset.lower()
-    clipvision_list = ldm_patched.utils.path_utils.get_filename_list("clip_vision")
+    clipvision_list = modules_forge.path_utils.get_filename_list("clip_vision")
 
     if preset.startswith("vit-g"):
         pattern = r'(ViT.bigG.14.*39B.b160k|ipadapter.*sdxl|sdxl.*model)\.(bin|safetensors)'
@@ -22,13 +22,13 @@ def get_clipvision_file(preset):
         pattern = r'(ViT.H.14.*s32B.b79K|ipadapter.*sd15|sd1.?5.*model)\.(bin|safetensors)'
     clipvision_file = [e for e in clipvision_list if re.search(pattern, e, re.IGNORECASE)]
 
-    clipvision_file = ldm_patched.utils.path_utils.get_full_path("clip_vision", clipvision_file[0]) if clipvision_file else None
+    clipvision_file = modules_forge.path_utils.get_full_path("clip_vision", clipvision_file[0]) if clipvision_file else None
 
     return clipvision_file
 
 def get_ipadapter_file(preset, is_sdxl):
     preset = preset.lower()
-    ipadapter_list = ldm_patched.utils.path_utils.get_filename_list("ipadapter")
+    ipadapter_list = modules_forge.path_utils.get_filename_list("ipadapter")
     is_insightface = False
     lora_pattern = None
 
@@ -115,14 +115,14 @@ def get_ipadapter_file(preset, is_sdxl):
         raise Exception(f"invalid type '{preset}'")
 
     ipadapter_file = [e for e in ipadapter_list if re.search(pattern, e, re.IGNORECASE)]
-    ipadapter_file = ldm_patched.utils.path_utils.get_full_path("ipadapter", ipadapter_file[0]) if ipadapter_file else None
+    ipadapter_file = modules_forge.path_utils.get_full_path("ipadapter", ipadapter_file[0]) if ipadapter_file else None
 
     return ipadapter_file, is_insightface, lora_pattern
 
 def get_lora_file(pattern):
-    lora_list = ldm_patched.utils.path_utils.get_filename_list("loras")
+    lora_list = modules_forge.path_utils.get_filename_list("loras")
     lora_file = [e for e in lora_list if re.search(pattern, e, re.IGNORECASE)]
-    lora_file = ldm_patched.utils.path_utils.get_full_path("loras", lora_file[0]) if lora_file else None
+    lora_file = modules_forge.path_utils.get_full_path("loras", lora_file[0]) if lora_file else None
 
     return lora_file
 
@@ -160,7 +160,7 @@ def insightface_loader(provider, model_name='buffalo_l'):
     except ImportError as e:
         raise Exception(e)
 
-    path = os.path.join(ldm_patched.utils.path_utils.models_dir, "insightface")
+    path = os.path.join(modules_forge.path_utils.models_dir, "insightface")
     model = FaceAnalysis(name=model_name, root=path, providers=[provider + 'ExecutionProvider',])
     model.prepare(ctx_id=0, det_size=(640, 640))
     return model

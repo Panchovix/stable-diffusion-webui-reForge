@@ -12,7 +12,7 @@ import ldm_patched.modules.model_management
 from ldm_patched.modules.controlnet import ControlNet
 from ldm_patched.modules.clip_vision import clip_preprocess
 from ldm_patched.ldm.modules.attention import optimized_attention
-from ldm_patched.utils import path_utils as folder_paths
+from modules_forge import path_utils as folder_paths
 
 from torch import nn
 from PIL import Image

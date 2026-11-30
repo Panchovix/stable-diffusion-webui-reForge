@@ -9,7 +9,7 @@ import modules.safe  # noqa: F401
 sys.path.insert(0, script_path)
 
 
-import ldm_patched.utils.path_utils as ldm_patched_path_utils
+import modules_forge.path_utils as ldm_patched_path_utils
 
 ldm_patched_path_utils.base_path = data_path
 ldm_patched_path_utils.models_dir = models_path
