@@ -916,6 +916,10 @@ class SdModelData:
 
     def set_sd_model(self, v, already_loaded=False):
         self.sd_model = v
+        if v is not None:
+            db = sd_hijack.model_hijack.embedding_db
+            if db.expected_shape != db.get_expected_shape():
+                db.load_textual_inversion_embeddings(force_reload=True)
         if already_loaded:
             sd_vae.base_vae = getattr(v, "base_vae", None)
             sd_vae.loaded_vae_file = getattr(v, "loaded_vae_file", None)
