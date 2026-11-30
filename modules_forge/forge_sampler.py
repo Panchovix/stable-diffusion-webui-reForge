@@ -130,6 +130,8 @@ def sampling_prepare(unet, x):
         models=[unet] + additional_model_patchers,
         memory_required=unet_inference_memory + additional_inference_memory)
 
+    unet.pre_run()
+
     real_model = unet.model
 
     percent_to_timestep_function = lambda p: real_model.model_sampling.percent_to_sigma(p)
@@ -143,5 +145,6 @@ def sampling_prepare(unet, x):
 def sampling_cleanup(unet):
     for cnet in unet.list_controlnets():
         cnet.cleanup()
+    unet.cleanup()
     cleanup_cache()
     return

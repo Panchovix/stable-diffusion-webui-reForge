@@ -1,5 +1,6 @@
 from modules.shared import opts
 import torch
+import uuid
 from modules import prompt_parser, sd_samplers_common
 import modules.shared as shared
 from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
@@ -40,6 +41,7 @@ class CFGDenoiser(torch.nn.Module):
         self.steps = None
         self.total_steps = None
         self.step = 0
+        self.cond_uuids = {}
         self.image_cfg_scale = None
         self.padded_cond_uncond = False
         self.padded_cond_uncond_v0 = False
@@ -216,6 +218,9 @@ class CFGDenoiser(torch.nn.Module):
 
         uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
         cond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_cond, cond_composition)
+        for kind, patched in (("uncond", uncond_patched), ("cond", cond_patched)):
+            for i, c in enumerate(patched):
+                c['uuid'] = self.cond_uuids.setdefault((kind, i), uuid.uuid4())
 
         if extra_concat_condition is not None:
             image_cond_in = extra_concat_condition
