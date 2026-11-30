@@ -386,7 +386,7 @@ def prepare_environment():
     if args.use_ipex:
         errors.print_error_explanation("""
 Intel XPU (--use-ipex) and DirectML are not supported by the reforge_comfy backend.
-Use the main branch for them: git checkout main
+Use the lts branch for them: git checkout lts
 """)
         sys.exit(1)
     requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")

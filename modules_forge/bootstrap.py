@@ -71,7 +71,7 @@ def translate(args, cpu):
     for name in IGNORED:
         value = getattr(args, name)
         if value is not None and value is not False:
-            logging.warning("--%s has no effect on the reforge_comfy backend and is ignored", name.replace("_", "-"))
+            logging.warning("--%s has no effect on the reforge_comfy backend and is ignored%s", name.replace("_", "-"), ", use the lts branch for DirectML" if name == "directml" else "")
     return argv
 
 
