@@ -71,7 +71,7 @@ def translate(args, cpu):
     for name in IGNORED:
         value = getattr(args, name)
         if value is not None and value is not False:
-            logging.warning("--%s has no effect on the comfy backend and is ignored", name.replace("_", "-"))
+            logging.warning("--%s has no effect on the reforge_comfy backend and is ignored", name.replace("_", "-"))
     return argv
 
 
@@ -95,7 +95,7 @@ def parse_comfy_args(argv_groups):
             argv += group
         else:
             logging.warning("comfy has no %s option, it is skipped", group[0])
-    print("comfy backend args:", " ".join(argv))
+    print("reforge_comfy backend args:", " ".join(argv))
 
     saved = sys.argv
     comfy.options.enable_args_parsing()
@@ -136,7 +136,7 @@ def initialize():
     device = model_management.get_torch_device()
     torch.zeros((1, 1)).to(device, torch.float32)
     model_management.soft_empty_cache()
-    print(f"comfy backend: device {device}, vram state {model_management.vram_state.name}, "
+    print(f"reforge_comfy backend: device {device}, vram state {model_management.vram_state.name}, "
           f"attention {attention.optimized_attention.__name__}, streams {model_management.NUM_STREAMS}, "
           f"pinned memory {not model_management.DISABLE_PINNED_MEMORY}")
 

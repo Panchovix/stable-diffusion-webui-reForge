@@ -17,9 +17,9 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 ### (Suggested) Clean install.
 
 For this, you will need Python 3.12 (recommended) or 3.11. On Linux, 3.13 and 3.14 also work, but they build numpy (and pillow on 3.14) from source, so you need gcc and the Python development headers. 3.15 is not supported until the move away from Gradio 3.41.2, which needs numpy 1 and pillow older than 11 (scipy for 3.15 needs numpy 2).
-The launcher installs torch 2.15.0 with CUDA 13.4 (cu134). The comfy backend needs torch 2.7 or newer, and its optimized CUDA kernels (comfy-kitchen) need a CUDA 13.0 (cu130) or newer build.
+The launcher installs torch 2.15.0 with CUDA 13.4 (cu134). The reforge_comfy backend needs torch 2.7 or newer, and its optimized CUDA kernels (comfy-kitchen) need a CUDA 13.0 (cu130) or newer build.
 NVIDIA GPUs older than the RTX 20 / GTX 16 series (Maxwell, Pascal, Volta) get torch 2.14.1 with CUDA 12.6 automatically: xformers is not available on them, and the comfy-kitchen CUDA kernels are disabled with a warning on every startup.
-DirectML and Intel Arc (IPEX) are not supported by the comfy backend: use the `main` branch for them. `--use-ipex` stops the launcher with that message and `--directml` is ignored with a warning.
+DirectML and Intel Arc (IPEX) are not supported by the reforge_comfy backend: use the `main` branch for them. `--use-ipex` stops the launcher with that message and `--directml` is ignored with a warning.
 If you know what you are doing, you can install Forge/reForge using same method as SD-WebUI. (Install Git, Python, Git Clone the reForge repo `https://github.com/Panchovix/stable-diffusion-webui-reForge.git` and then run webui-user.bat):
 
 ```bash

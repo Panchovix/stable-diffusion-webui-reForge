@@ -1,4 +1,4 @@
-## reForge: comfy backend
+## reForge: reforge_comfy backend
 
 The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of ComfyUI 026ed501 (see the Backend section of the README). The A1111 sampler names and the 36 samplers of the reForge overlay keep their previous code.
 
@@ -7,7 +7,7 @@ The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of Co
 * `transformers` 4.57.6 and `huggingface_hub` 0.36.2, and `comfy-kitchen` and `comfy-aimdo` are installed. Extensions that pin an older `transformers` may conflict.
 * Pinned memory, async weight offload and dynamic VRAM are off by default, unlike ComfyUI. `--pin-shared-memory` and `--async-offload` turn the first two on.
 * `--cuda-stream`, `--use-sage-attention3`, `--always-normal-vram`, `--disable-ipex-hijack`, `--nightly-builds` and `--directml` print a warning and do nothing. `--fast` without arguments enables `fp16_accumulation`, `fp8_matrix_mult` and `cublas_ops` (not `autotune`), and `--allow-fp16-accumulation` is passed as `--fast fp16_accumulation`.
-* `--torch-compile` prints a notice that compilation is not available on the comfy backend yet and runs without compiling.
+* `--torch-compile` prints a notice that compilation is not available on the reforge_comfy backend yet and runs without compiling.
 * The `[LORA] Loaded ...` print of the old backend is gone.
 * `extra_weight_calculators['fooocus']`, already unused, is removed.
 * `safer_set_attr` is removed: an error in `set_attr` is raised instead of being swallowed.

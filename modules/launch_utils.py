@@ -385,7 +385,7 @@ def prepare_environment():
     torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.15.0 torchvision==0.29.2 --extra-index-url {torch_index_url}")
     if args.use_ipex:
         errors.print_error_explanation("""
-Intel XPU (--use-ipex) and DirectML are not supported by the comfy backend.
+Intel XPU (--use-ipex) and DirectML are not supported by the reforge_comfy backend.
 Use the main branch for them: git checkout main
 """)
         sys.exit(1)
