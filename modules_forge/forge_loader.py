@@ -439,6 +439,9 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     if parameterization is None:
         parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
+    for module in (forge_objects.unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), forge_objects.vae.first_stage_model):
+        if module is not None:
+            module.requires_grad_(False)
     if sizes:
         sd_model = forge_model.ForgeModel()
     else:

@@ -279,6 +279,7 @@ def _load_vae_dict(model, vae_dict_1):
         device = getattr(forge_vae, "device", None)
         rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)
         rebuilt.throw_exception_if_invalid()
+        rebuilt.first_stage_model.requires_grad_(False)
 
         # Preserve packing behavior driven by the UNet model config (needed for flux2 packed latents).
         try:
