@@ -439,6 +439,7 @@ class StableDiffusionProcessing:
             opts.fp8_storage,
             opts.cache_fp16_weight,
             opts.emphasis,
+            opts.use_old_emphasis_implementation,
         )
 
     def _minimal_clip_skip(self):
