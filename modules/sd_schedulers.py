@@ -14,6 +14,7 @@ elif shared.opts.sd_sampling == "ldm patched (Comfy)":
     import ldm_patched.k_diffusion
     from ldm_patched.k_diffusion.sampling import append_zero
     from ldm_patched.k_diffusion import sampling
+    from modules_forge import samplers_extra
 
 def to_d(x, sigma, denoised):
     """Converts a denoiser output to a Karras ODE derivative."""
@@ -24,6 +25,7 @@ if shared.opts.sd_sampling == "A1111":
     k_diff.k_diffusion.sampling.to_d = to_d
 elif shared.opts.sd_sampling == "ldm patched (Comfy)":
     ldm_patched.k_diffusion.sampling.to_d = to_d
+    samplers_extra.to_d = to_d
 
 
 @dataclasses.dataclass

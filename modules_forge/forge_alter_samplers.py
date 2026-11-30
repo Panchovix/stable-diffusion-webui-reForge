@@ -1,8 +1,8 @@
 import torch
 from modules import sd_samplers_kdiffusion, sd_samplers_common
 
-from ldm_patched.k_diffusion import sampling as k_diffusion_sampling
-from ldm_patched.modules.samplers import calculate_sigmas
+from modules_forge import samplers_extra as k_diffusion_sampling
+from modules_forge.schedulers_extra import calculate_sigmas
 from modules import shared
 
 

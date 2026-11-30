@@ -10,7 +10,7 @@ from modules import extra_networks
 if opts.sd_sampling == "A1111":
     from k_diff.k_diffusion import sampling
 elif opts.sd_sampling == "ldm patched (Comfy)":
-    from ldm_patched.k_diffusion import sampling as sampling
+    from modules_forge import samplers_extra as sampling
 
 SamplerDataTuple = namedtuple('SamplerData', ['name', 'constructor', 'aliases', 'options'])
 
@@ -350,6 +350,9 @@ class Sampler:
             _ldm_patched_sampling = None
         if _ldm_patched_sampling is not None and _ldm_patched_sampling is not sampling:
             _ldm_patched_sampling.torch = TorchHijack(p)
+        from modules_forge import samplers_extra as _samplers_extra
+        if _samplers_extra is not sampling:
+            _samplers_extra.torch = TorchHijack(p)
 
         extra_params_kwargs = {}
         for param_name in self.extra_params:

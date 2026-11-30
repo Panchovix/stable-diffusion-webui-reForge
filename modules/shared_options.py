@@ -5,7 +5,7 @@ from modules import localization, ui_components, shared_items, shared, interroga
 from modules.paths_internal import models_path, script_path, data_path, sd_configs_path, sd_default_config, sd_model_file, default_sd_model_file, extensions_dir, extensions_builtin_dir, default_output_dir  # noqa: F401
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
-from ldm_patched.k_diffusion import sampling as k_diffusion_sampling
+from modules_forge import samplers_extra as k_diffusion_sampling
 
 options_templates = {}
 hide_dirs = shared.hide_dirs
