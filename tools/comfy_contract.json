@@ -60,11 +60,30 @@
   "comfy.model_patcher.ModelPatcher.pre_run": "ef0baa168c728933f46674c81d94cf06ee92fd31d23deea0f30286ec9e7431a7",
   "comfy.model_patcher.ModelPatcher.prepare_state": "62f86bfa10e523d5fc19ccb83c70a034dee8701f06e2e240adb6d806d7f66e0b",
   "comfy.model_patcher.ModelPatcher.set_model_optimized_attention": "c8c3777446c397df1eca1101527547c8742eb10657ea00cfce5b42bed418d21a",
+  "comfy.model_sampling.CONST.noise_scaling": "e3b70daca16106c6fad90fb413e0229d7d82f84c1adc49e0be9b48697a4e4e8d",
+  "comfy.model_sampling.EPS.noise_scaling": "696a653214d7f851c1abef5f0c13ed450c6f9e7bc4b329bae7f998b8b931e3a4",
+  "comfy.model_sampling.ModelSamplingDiscrete._register_schedule": "83316d0d9dfaa9b792a299e6a8ccf3b831ffaef554ea91294818894b2034d9f3",
+  "comfy.model_sampling.ModelSamplingDiscrete.set_sigmas": "e1ce33db1bfe281dc1c261e52cadcae4a1a7529a61b66384e44588fa9b0d782f",
+  "comfy.model_sampling.rescale_zero_terminal_snr_sigmas": "393bd50f850a2a4bb3eddd15a284a105f114897799ad13110971ba834b951cbf",
   "comfy.ops.pick_operations": "16dd5f5805e166d11a8539d78c62fbe34e5d2fcb4a40ae3c48c99ef3941486e2",
+  "comfy.sample.fix_empty_latent_channels": "96e102cce6c44f8a6681bf6a8b1a896a2f91819726bf341748e712384c6d3fa1",
+  "comfy.sample.prepare_noise": "fb8028f7775e64319b0be42e752d22a6534576c259d0bc0d1574fe2fdf6b5b4e",
+  "comfy.sample.sample_custom": "c6658311d10234bb7b349af713451df63bac1593dceadb3e469ae87bc923e333",
+  "comfy.sampler_helpers._prepare_sampling": "0b3d898aa44db36a00fe818a4b2e0a5033f61bfe89f478a5e534529cb7077b45",
+  "comfy.sampler_helpers.prepare_model_patcher": "aa02c52899ed46f22b4d5bc19941bc13b7dfbb838f81ff585915b93e4a72e5d7",
+  "comfy.sampler_helpers.prepare_sampling": "22d7ff05c510bf66f3e3def139a793b8b1ed3ededd5f56a9bacf6a64e7730537",
+  "comfy.samplers.CFGGuider.inner_sample": "7d6bd2b2962f34843827d635059e11b8b061846c26e263916ecb491a3d669ca0",
+  "comfy.samplers.CFGGuider.outer_sample": "d7c7591a30e9d2109601e6babe528143c291fc5d3deab941ff4fc8e4d3f7c7c1",
+  "comfy.samplers.CFGGuider.predict_noise": "35ed440a186960abb86f9ee81277cb03f4f3b6c0e786bf851554f0996ee37b5c",
+  "comfy.samplers.CFGGuider.sample": "7aade8310df7f6f2df07af6c59bfb4fe9033ac2a8818c384ce38dd7f2edea120",
+  "comfy.samplers.KSAMPLER.sample": "6ae3de845f41b981afb37b72feddd44a1535e45bfb8d56d59aa91f43d8202bc1",
+  "comfy.samplers.Sampler.max_denoise": "b7d77b0456c3c516f37bf5f38b36693a8fbbd23c1f26cf111e60d36fc478dbe0",
   "comfy.samplers._calc_cond_batch": "896c0685a58034d8c70652ae4adff8bf75ddc804f0c6c11ef1b043444c26a1ff",
   "comfy.samplers.calc_cond_batch": "f42edaea3d4111107cf9817fa8239812f4bef243855ac233724beb89be479609",
+  "comfy.samplers.calculate_sigmas": "76fc50b0637150a0d4c551c838bda2e3edf1a561815b4b5a3730756c490e1e01",
   "comfy.samplers.cfg_function": "dc6e5b26dd4c0caca997ee6a6b7a6299a8ed232a2d0fca0c80d19f59087b3d66",
   "comfy.samplers.get_area_and_mult": "dbe1d73fc788ef886bbcd63f2eabe528981fde66b5eb5b07da56b630197a94da",
+  "comfy.samplers.process_conds": "b19fda51daab716f688169d6f1c4b8b8c4e138344aa3c34bfa4cdbf051331142",
   "comfy.samplers.sampling_function": "b3208bf0c3a8c0670e0bd45e3dc3e1c0c6879106afb42fbc6d88e11f3c9fbd08",
   "comfy.sd.VAE.__init__": "0b3fd15f5c3a81467c505de6ee43b09f72af743a44ab8a1aa332acc5077f55db",
   "comfy.sd.load_state_dict_guess_config": "1926edc9e2d6bf34e64d52264ff92d9d8efe7b268e00189a8aafa802cbd39fc1",
@@ -128,6 +147,7 @@
   "comfy.ldm.modules.attention.register_attention_function"
  ],
  "python": "3.12",
+ "recipes": {},
  "signatures": {
   "comfy.checkpoint_convert.convert_checkpoint": {
    "kind": "function",
@@ -437,6 +457,868 @@
     ]
    ]
   },
+  "comfy.model_sampling.CONST.inverse_noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "latent",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.CONST.noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "max_denoise",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_sampling.EPS.inverse_noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "latent",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.EPS.noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "max_denoise",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_config",
+     "pos",
+     "None"
+    ],
+    [
+     "zsnr",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete._register_schedule": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "given_betas",
+     "pos",
+     "None"
+    ],
+    [
+     "beta_schedule",
+     "pos",
+     "'linear'"
+    ],
+    [
+     "timesteps",
+     "pos",
+     "1000"
+    ],
+    [
+     "linear_start",
+     "pos",
+     "0.0001"
+    ],
+    [
+     "linear_end",
+     "pos",
+     "0.02"
+    ],
+    [
+     "cosine_s",
+     "pos",
+     "0.008"
+    ],
+    [
+     "zsnr",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete.set_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete.sigma": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "timestep",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete.timestep": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.rescale_zero_terminal_snr_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "sigmas",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sample.fix_empty_latent_channels": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "downscale_ratio_spacial",
+     "pos",
+     "None"
+    ],
+    [
+     "downscale_ratio_temporal",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.sample.prepare_noise": {
+   "kind": "function",
+   "params": [
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "seed",
+     "pos",
+     null
+    ],
+    [
+     "noise_inds",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.sample.sample_custom": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "cfg",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "positive",
+     "pos",
+     null
+    ],
+    [
+     "negative",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "noise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.sampler_helpers._prepare_sampling": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise_shape",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     "None"
+    ],
+    [
+     "force_full_load",
+     "pos",
+     "False"
+    ],
+    [
+     "force_offload",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.sampler_helpers.cleanup_models": {
+   "kind": "function",
+   "params": [
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "models",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sampler_helpers.prepare_model_patcher": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sampler_helpers.prepare_sampling": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise_shape",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     "None"
+    ],
+    [
+     "force_full_load",
+     "pos",
+     "False"
+    ],
+    [
+     "force_offload",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_patcher",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.inner_sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     null
+    ],
+    [
+     "callback",
+     "pos",
+     null
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     null
+    ],
+    [
+     "seed",
+     "pos",
+     null
+    ],
+    [
+     "latent_shapes",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.outer_sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ],
+    [
+     "latent_shapes",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.predict_noise": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "x",
+     "pos",
+     null
+    ],
+    [
+     "timestep",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.set_cfg": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "cfg",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.set_conds": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "positive",
+     "pos",
+     null
+    ],
+    [
+     "negative",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.KSAMPLER": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sampler_function",
+     "pos",
+     null
+    ],
+    [
+     "extra_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "inpaint_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.samplers.KSAMPLER.sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_wrap",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "extra_args",
+     "pos",
+     null
+    ],
+    [
+     "callback",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     "None"
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     "None"
+    ],
+    [
+     "scheduler",
+     "pos",
+     "None"
+    ],
+    [
+     "denoise",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler.calculate_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler.set_steps": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ],
+    [
+     "denoise",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.SAMPLER_NAMES": {
+   "kind": "value"
+  },
+  "comfy.samplers.Sampler": {
+   "kind": "class",
+   "params": null
+  },
+  "comfy.samplers.Sampler.max_denoise": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_wrap",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ]
+   ]
+  },
   "comfy.samplers.calc_cond_uncond_batch": {
    "kind": "function",
    "params": [
@@ -467,6 +1349,101 @@
     ],
     [
      "model_options",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.calculate_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "model_sampling",
+     "pos",
+     null
+    ],
+    [
+     "scheduler_name",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.cast_to_load_options": {
+   "kind": "function",
+   "params": [
+    [
+     "model_options",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.process_conds": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     "None"
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ],
+    [
+     "latent_shapes",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.sampler_object": {
+   "kind": "function",
+   "params": [
+    [
+     "name",
      "pos",
      null
     ]

@@ -67,6 +67,47 @@ BODIES = [
     "comfy.model_management.LoadedModel.is_dead",
     "comfy.model_management.cleanup_models_gc",
 ]
+HOST_BODIES = [
+    "comfy.samplers.CFGGuider.sample",
+    "comfy.samplers.CFGGuider.outer_sample",
+    "comfy.samplers.CFGGuider.inner_sample",
+    "comfy.samplers.CFGGuider.predict_noise",
+    "comfy.samplers.Sampler.max_denoise",
+    "comfy.samplers.KSAMPLER.sample",
+    "comfy.samplers.process_conds",
+    "comfy.samplers.calculate_sigmas",
+    "comfy.sampler_helpers.prepare_sampling",
+    "comfy.sampler_helpers._prepare_sampling",
+    "comfy.sampler_helpers.prepare_model_patcher",
+    "comfy.sample.prepare_noise",
+    "comfy.sample.sample_custom",
+    "comfy.sample.fix_empty_latent_channels",
+    "comfy.model_sampling.ModelSamplingDiscrete._register_schedule",
+    "comfy.model_sampling.ModelSamplingDiscrete.set_sigmas",
+    "comfy.model_sampling.rescale_zero_terminal_snr_sigmas",
+    "comfy.model_sampling.EPS.noise_scaling",
+    "comfy.model_sampling.CONST.noise_scaling",
+]
+HOST_SIGNATURES = [
+    "comfy.samplers.CFGGuider",
+    "comfy.samplers.CFGGuider.set_conds",
+    "comfy.samplers.CFGGuider.set_cfg",
+    "comfy.samplers.Sampler",
+    "comfy.samplers.KSAMPLER",
+    "comfy.samplers.KSampler",
+    "comfy.samplers.KSampler.calculate_sigmas",
+    "comfy.samplers.KSampler.set_steps",
+    "comfy.samplers.SAMPLER_NAMES",
+    "comfy.samplers.sampler_object",
+    "comfy.samplers.cast_to_load_options",
+    "comfy.sampler_helpers.cleanup_models",
+    "comfy.model_sampling.ModelSamplingDiscrete",
+    "comfy.model_sampling.ModelSamplingDiscrete.timestep",
+    "comfy.model_sampling.ModelSamplingDiscrete.sigma",
+    "comfy.model_sampling.EPS.inverse_noise_scaling",
+    "comfy.model_sampling.CONST.inverse_noise_scaling",
+]
+RECIPE_KEYS = ["source", "symbol", "commit", "body_hash", "local_delta"]
 ALIAS_MODULES = [
     "modules", "modules.model_management", "modules.model_patcher", "modules.samplers", "modules.sd", "modules.utils",
     "modules.ops", "modules.lora", "modules.sd1_clip", "modules.sdxl_clip", "modules.clip_model", "modules.clip_vision",
@@ -318,6 +359,32 @@ def body_hash(dotted):
     return hashlib.sha256(ast.unparse(node).encode("utf-8")).hexdigest(), (os.path.relpath(path, REPO).replace(os.sep, "/"), node.lineno, node.end_lineno)
 
 
+def recipe_hash(clone, commit, source, symbol):
+    if not git(["ls-tree", commit, "--", source], cwd=clone).strip():
+        return None, None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        module = ast.parse(git(["show", f"{commit}:{source}"], cwd=clone), filename=source)
+    node, body = None, module.body
+    for name in symbol.split("."):
+        if node is not None and not isinstance(node, ast.ClassDef):
+            return None, None
+        node = _find(body, name)
+        if node is None:
+            return None, None
+        body = node.body if isinstance(node, ast.ClassDef) else []
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return None, None
+    return hashlib.sha256(ast.unparse(node).encode("utf-8")).hexdigest(), (node.lineno, node.end_lineno)
+
+
+def contract_recipes():
+    if not os.path.isfile(CONTRACT):
+        return {}
+    with open(CONTRACT, encoding="utf-8") as f:
+        return json.load(f).get("recipes", {})
+
+
 def load_alias():
     spec = importlib.util.spec_from_file_location("comfy_sync_alias", os.path.join(REPO, "modules_forge", "compat", "ldm_patched_alias.py"))
     module = importlib.util.module_from_spec(spec)
@@ -355,11 +422,12 @@ def build_contract():
     return {
         "comfy": {"commit": info.get("commit"), "describe": info.get("describe")},
         "python": "%d.%d" % sys.version_info[:2],
-        "signatures": {name: signature(name) for name in sorted(set(facade_symbols() + THIRD_PARTY))},
-        "bodies": {name: body_hash(name)[0] for name in BODIES},
+        "signatures": {name: signature(name) for name in sorted(set(facade_symbols() + THIRD_PARTY + HOST_BODIES + HOST_SIGNATURES))},
+        "bodies": {name: body_hash(name)[0] for name in BODIES + HOST_BODIES},
         "alias": {name: alias.target_for(name) for name in names},
         "hot_patches": list(HOT_PATCHES),
         "flags": bootstrap_flags(),
+        "recipes": contract_recipes(),
     }
 
 
@@ -460,6 +528,31 @@ def check_contract(report, clone=None, old=None, new=None):
         report.add(level, "imports", message)
     report.add("ok", "contract", f"{len(contract['signatures'])} signatures, {len(contract['bodies'])} bodies, {len(contract['alias'])} alias entries, "
                f"{len(contract['hot_patches'])} hot patches, {len(contract['flags'])} flags, {checked} comfy references")
+
+
+def check_recipes(report, clone, commit, old=None):
+    recipes = contract_recipes()
+    if recipes and clone is None:
+        report.add("yellow", "recipes", f"no --clone given: {len(recipes)} recipes were not compared with upstream")
+        return
+    problems = 0
+    for name, recipe in sorted(recipes.items()):
+        missing = [key for key in RECIPE_KEYS if key not in recipe]
+        if missing:
+            report.add("red", "recipes", f"{name} lacks {', '.join(missing)}")
+            problems += 1
+            continue
+        after, where = recipe_hash(clone, commit, recipe["source"], recipe["symbol"])
+        if after is None:
+            report.add("red", "recipes", f"{name}: {recipe['symbol']} is missing in {recipe['source']} at {commit[:10]}")
+            problems += 1
+        elif after != recipe["body_hash"]:
+            report.add("yellow", "recipes", f"{name}: {recipe['symbol']} changed upstream ({recipe['source']}:{where[0]})")
+            problems += 1
+            if old and old != commit:
+                print(git(["log", "--format=%h %as %s", f"-L{where[0]},{where[1]}:{recipe['source']}", f"{old}..{commit}"], cwd=clone))
+    if not problems:
+        report.add("ok", "recipes", f"{len(recipes)} recipes" + (f" identical to {commit[:10]}" if recipes else ""))
 
 
 def dotted_name(node):
@@ -692,6 +785,7 @@ def sync(args):
     check_verbatim(report, clone, commit)
     check_flags_diff(report, clone, old, commit)
     check_contract(report, clone, old, commit)
+    check_recipes(report, clone, commit, old)
     if not args.no_runtime:
         check_runtime(report, args.python)
     status = report.finish()
@@ -704,9 +798,12 @@ def sync(args):
 def check(args):
     if args.write:
         write_contract()
+    clone = os.path.abspath(args.clone) if args.clone else None
+    commit = read_upstream()["commit"]
     report = Report()
-    check_verbatim(report, os.path.abspath(args.clone) if args.clone else None, read_upstream()["commit"])
+    check_verbatim(report, clone, commit)
     check_contract(report)
+    check_recipes(report, clone, commit)
     if not args.no_runtime:
         check_runtime(report, args.python)
     return report.finish()
@@ -722,7 +819,7 @@ def main():
             sub.add_argument("--clone", required=True, help="ComfyUI clone, only fetched")
             sub.add_argument("--no-fetch", action="store_true")
         else:
-            sub.add_argument("--clone", help="ComfyUI clone to compare comfy/ with, never fetched")
+            sub.add_argument("--clone", help="ComfyUI clone to compare comfy/ and the recipes with, never fetched")
             sub.add_argument("--write", action="store_true", help="regenerate tools/comfy_contract.json from the current tree first")
         sub.add_argument("--no-runtime", action="store_true", help="skip the CPU import of the backend")
         sub.add_argument("--python", default=sys.executable, help="interpreter of the WebUI venv for the CPU import")
