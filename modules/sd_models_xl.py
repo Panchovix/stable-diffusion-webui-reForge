@@ -109,15 +109,6 @@ class Conditioner(torch.nn.Module):
             return embedder.get_target_prompt_token_count(token_count)
 
 
-def make_conditioner(embedders):
-    own = []
-    for embedder in embedders:
-        if type(embedder).__name__ == 'ConcatTimestepEmbedderND':
-            embedder = SizeEmbedder(embedder.input_key, embedder.outdim)
-        own.append(embedder)
-    return Conditioner(own)
-
-
 def extend_sdxl(model, parameterization):
     """this adds a bunch of parameters to make SDXL model look a bit more like SD1.5 to the rest of the codebase."""
 

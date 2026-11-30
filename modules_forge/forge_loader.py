@@ -13,16 +13,13 @@ from omegaconf import OmegaConf
 from modules.sd_models_config import find_checkpoint_config
 from modules.shared import cmd_opts
 from modules import sd_hijack
-from modules.sd_models_xl import extend_sdxl, make_conditioner, Conditioner, SizeEmbedder
-from ldm.util import instantiate_from_config
+from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
 from modules_forge import forge_clip, forge_model
 from modules_forge.unet_patcher import UnetPatcher
 from ldm_patched.modules.model_base import model_sampling, ModelType, SD3
 import logging
 import types
 
-import open_clip
-from transformers import CLIPTextModel, CLIPTokenizer
 from ldm_patched.modules.args_parser import args
 
 
@@ -158,19 +155,6 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
         return forge_objects  # Fall back to original
 
 
-class FakeObject:
-    def __init__(self, *args, **kwargs):
-        super().__init__()
-        self.visual = None
-        return
-
-    def eval(self, *args, **kwargs):
-        return self
-
-    def parameters(self, *args, **kwargs):
-        return []
-
-
 class ForgeSD:
     def __init__(self, unet, clip, vae, clipvision):
         self.unet = unet
@@ -186,24 +170,6 @@ class ForgeSD:
             self.clipvision
         )
 
-
-@contextlib.contextmanager
-def no_clip():
-    backup_openclip = open_clip.create_model_and_transforms
-    backup_CLIPTextModel = CLIPTextModel.from_pretrained
-    backup_CLIPTokenizer = CLIPTokenizer.from_pretrained
-
-    try:
-        open_clip.create_model_and_transforms = lambda *args, **kwargs: (FakeObject(), None, None)
-        CLIPTextModel.from_pretrained = lambda *args, **kwargs: FakeObject()
-        CLIPTokenizer.from_pretrained = lambda *args, **kwargs: FakeObject()
-        yield
-
-    finally:
-        open_clip.create_model_and_transforms = backup_openclip
-        CLIPTextModel.from_pretrained = backup_CLIPTextModel
-        CLIPTokenizer.from_pretrained = backup_CLIPTokenizer
-    return
 
 def model_detection_error_hint(path, state_dict):
     filename = os.path.basename(path)
@@ -451,30 +417,19 @@ def sgm_embedders(model_config):
 
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
-    is_sd3 = 'model.diffusion_model.x_embedder.proj.weight' in state_dict
     ztsnr = 'ztsnr' in state_dict
     timer.record("forge solving config")
     
-    if not is_sd3:
-        a1111_config_filename = find_checkpoint_config(state_dict, checkpoint_info)
-        a1111_config = OmegaConf.load(a1111_config_filename)
-        if hasattr(a1111_config.model.params, 'network_config'):
-            a1111_config.model.params.network_config.target = 'modules_forge.forge_loader.FakeObject'
-        if hasattr(a1111_config.model.params, 'unet_config'):
-            a1111_config.model.params.unet_config.target = 'modules_forge.forge_loader.FakeObject'
-        if hasattr(a1111_config.model.params, 'first_stage_config'):
-            a1111_config.model.params.first_stage_config.target = 'modules_forge.forge_loader.FakeObject'
-        text = ldm_text(a1111_config.model)
-        embedders = sgm_embedders(a1111_config.model)
-        if text is not None:
-            sd_model = forge_model.make_ldm_model(a1111_config.model.params)
-        elif embedders is not None:
-            sd_model = forge_model.ForgeModel()
-        else:
-            with no_clip():
-                sd_model = instantiate_from_config(a1111_config.model)
+    a1111_config_filename = find_checkpoint_config(state_dict, checkpoint_info)
+    a1111_config = OmegaConf.load(a1111_config_filename)
+    text = ldm_text(a1111_config.model)
+    embedders = sgm_embedders(a1111_config.model)
+    if text is not None:
+        sd_model = forge_model.make_ldm_model(a1111_config.model.params)
+    elif embedders is not None:
+        sd_model = forge_model.ForgeModel()
     else:
-        sd_model = torch.nn.Module() 
+        raise RuntimeError(f"Unsupported model config {a1111_config_filename} (target: {a1111_config.model.get('target')}). Only SD1, SD2 and SDXL configs with a linear beta schedule and their stock text encoders can be loaded; depth2img, unCLIP, AltDiffusion and SD3 are not supported.")
     
     timer.record("forge instantiate config")
     
@@ -546,31 +501,6 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
         conditioner = Conditioner(own)
         sd_model.conditioner = conditioner
         sd_model.cond_stage_model = text_cond_models[0] if len(text_cond_models) == 1 else conditioner
-    elif conditioner:
-        text_cond_models = []
-        for i in range(len(conditioner.embedders)):
-            embedder = conditioner.embedders[i]
-            typename = type(embedder).__name__
-            if typename == 'FrozenCLIPEmbedder':  # SDXL Clip L
-                embedder = wrap_clip(forge_objects.clip, 'clip_l', forge_clip.CLIP_SD_XL_L, embedder)
-            elif typename == 'FrozenOpenCLIPEmbedder2':  # SDXL Clip G
-                embedder = wrap_clip(forge_objects.clip, 'clip_g', forge_clip.CLIP_SD_XL_G, embedder)
-            else:
-                continue
-            conditioner.embedders[i] = embedder
-            text_cond_models.append(embedder)
-        conditioner = make_conditioner(conditioner.embedders)
-        sd_model.conditioner = conditioner
-        if len(text_cond_models) == 1:
-            sd_model.cond_stage_model = text_cond_models[0]
-        else:
-            sd_model.cond_stage_model = conditioner
-    elif type(sd_model.cond_stage_model).__name__ == 'FrozenCLIPEmbedder':  # SD15 Clip
-        sd_model.cond_stage_model = wrap_clip(forge_objects.clip, 'clip_l', forge_clip.CLIP_SD_15_L, sd_model.cond_stage_model)
-    elif type(sd_model.cond_stage_model).__name__ == 'FrozenOpenCLIPEmbedder':  # SD21 Clip
-        sd_model.cond_stage_model = wrap_clip(forge_objects.clip, 'clip_h', forge_clip.CLIP_SD_21_H, sd_model.cond_stage_model)
-    else:
-        raise NotImplementedError('Bad Clip Class Name:' + type(sd_model.cond_stage_model).__name__)
 
     timer.record("forge set components")
     sd_model_hash = checkpoint_info.calculate_shorthash()
@@ -581,16 +511,16 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     
     sd_model.ztsnr = ztsnr
 
-    sd_model.is_sd3 = is_sd3
+    sd_model.is_sd3 = False
     # Prefer latent channels from the loaded Forge UNet if available (handles SDXL_flux2 with 32ch latents).
     if hasattr(forge_objects, "unet") and hasattr(forge_objects.unet.model, "latent_channels"):
         sd_model.latent_channels = forge_objects.unet.model.latent_channels
     else:
-        sd_model.latent_channels = 16 if is_sd3 else 4
-    sd_model.is_sdxl = conditioner is not None and not is_sd3
+        sd_model.latent_channels = 4
+    sd_model.is_sdxl = conditioner is not None
     sd_model.is_sdxl_inpaint = sd_model.is_sdxl and forge_objects.unet.model.diffusion_model.in_channels == 9
-    sd_model.is_sd2 = not sd_model.is_sdxl and not is_sd3 and hasattr(sd_model.cond_stage_model, 'model')
-    sd_model.is_sd1 = not sd_model.is_sdxl and not sd_model.is_sd2 and not is_sd3
+    sd_model.is_sd2 = not sd_model.is_sdxl and hasattr(sd_model.cond_stage_model, 'model')
+    sd_model.is_sd1 = not sd_model.is_sdxl and not sd_model.is_sd2
     sd_model.is_ssd = sd_model.is_sdxl and 'model.diffusion_model.middle_block.1.transformer_blocks.0.attn1.to_q.weight' not in sd_model.state_dict().keys()
     
     if sd_model.is_sdxl:
