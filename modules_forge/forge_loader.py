@@ -13,7 +13,7 @@ from omegaconf import OmegaConf
 from modules.sd_models_config import find_checkpoint_config
 from modules.shared import cmd_opts
 from modules import sd_hijack
-from modules.sd_models_xl import extend_sdxl, make_conditioner
+from modules.sd_models_xl import extend_sdxl, make_conditioner, Conditioner, SizeEmbedder
 from ldm.util import instantiate_from_config
 from modules_forge import forge_clip, forge_model
 from modules_forge.unet_patcher import UnetPatcher
@@ -410,6 +410,11 @@ LDM_TEXT = {
     'ldm.modules.encoders.modules.FrozenCLIPEmbedder': ('clip_l', forge_clip.CLIP_SD_15_L),
     'ldm.modules.encoders.modules.FrozenOpenCLIPEmbedder': ('clip_h', forge_clip.CLIP_SD_21_H),
 }
+SGM_TEXT = {
+    'sgm.modules.encoders.modules.FrozenCLIPEmbedder': ('clip_l', forge_clip.CLIP_SD_XL_L),
+    'sgm.modules.encoders.modules.FrozenOpenCLIPEmbedder2': ('clip_g', forge_clip.CLIP_SD_XL_G),
+}
+SGM_SIZE = 'sgm.modules.encoders.modules.ConcatTimestepEmbedderND'
 
 
 def text_spec(config, table):
@@ -435,6 +440,15 @@ def ldm_text(model_config):
     return text_spec(cond_stage, LDM_TEXT)
 
 
+def sgm_embedders(model_config):
+    if model_config.get('target') != 'sgm.models.diffusion.DiffusionEngine':
+        return None
+    embedders = OmegaConf.select(model_config, 'params.conditioner_config.params.emb_models')
+    if not embedders or any('input_key' not in e or e.get('target') not in (*SGM_TEXT, SGM_SIZE) for e in embedders):
+        return None
+    return embedders
+
+
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     is_sd3 = 'model.diffusion_model.x_embedder.proj.weight' in state_dict
@@ -451,8 +465,11 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
         if hasattr(a1111_config.model.params, 'first_stage_config'):
             a1111_config.model.params.first_stage_config.target = 'modules_forge.forge_loader.FakeObject'
         text = ldm_text(a1111_config.model)
+        embedders = sgm_embedders(a1111_config.model)
         if text is not None:
             sd_model = forge_model.make_ldm_model(a1111_config.model.params)
+        elif embedders is not None:
+            sd_model = forge_model.ForgeModel()
         else:
             with no_clip():
                 sd_model = instantiate_from_config(a1111_config.model)
@@ -514,6 +531,21 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
 
     if text is not None:
         sd_model.cond_stage_model = wrap_clip(forge_objects.clip, *text)
+    elif embedders is not None:
+        text_cond_models = []
+        own = []
+        for config in embedders:
+            if config.target in SGM_TEXT:
+                name, wrapper, source = text_spec(config, SGM_TEXT)
+                source.return_pooled = config.get('params', {}).get('always_return_pooled', False)
+                embedder = wrap_clip(forge_objects.clip, name, wrapper, source)
+                text_cond_models.append(embedder)
+            else:
+                embedder = SizeEmbedder(config.input_key, config.params.outdim)
+            own.append(embedder)
+        conditioner = Conditioner(own)
+        sd_model.conditioner = conditioner
+        sd_model.cond_stage_model = text_cond_models[0] if len(text_cond_models) == 1 else conditioner
     elif conditioner:
         text_cond_models = []
         for i in range(len(conditioner.embedders)):
@@ -562,7 +594,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     sd_model.is_ssd = sd_model.is_sdxl and 'model.diffusion_model.middle_block.1.transformer_blocks.0.attn1.to_q.weight' not in sd_model.state_dict().keys()
     
     if sd_model.is_sdxl:
-        extend_sdxl(sd_model)
+        scaling = OmegaConf.select(a1111_config, 'model.params.denoiser_config.params.scaling_config.target') or ''
+        extend_sdxl(sd_model, 'v' if scaling.endswith('.VScaling') else 'eps')
     
     sd_model.sd_model_hash = sd_model_hash
     sd_model.sd_model_checkpoint = checkpoint_info.filename

@@ -1,6 +1,6 @@
 import torch
 
-from modules import sd_models_types
+from modules import sd_models_types, sd_models_xl
 from modules_forge import forge_schedule
 
 
@@ -20,9 +20,16 @@ class ForgeModel(sd_models_types.WebuiSdModel):
         return super().to(*args, **kwargs)
 
     def get_learned_conditioning(self, c):
+        if self.is_sdxl:
+            return sd_models_xl.get_learned_conditioning(self, c)
         return self.cond_stage_model(c)
 
-    def apply_model(self, x, t, cond):
+    def apply_model(self, x, t, cond, **kwargs):
+        if self.is_sdxl:
+            if self.model.diffusion_model.in_channels == 9:
+                x = torch.cat([x] + cond['c_concat'], dim=1)
+            x = torch.cat((x, cond.get("concat", torch.Tensor([]).type_as(x))), dim=1)
+            return self.model.diffusion_model(x, timesteps=t, context=cond.get("crossattn", None), y=cond.get("vector", None), **kwargs)
         if not isinstance(cond, dict):
             cond = {'c_crossattn': cond if isinstance(cond, list) else [cond]}
         if self.model.conditioning_key == 'hybrid':

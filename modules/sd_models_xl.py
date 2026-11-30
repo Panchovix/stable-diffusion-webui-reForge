@@ -4,12 +4,11 @@ import math
 import torch
 
 import sgm.models.diffusion
-import sgm.modules.diffusionmodules.denoiser_scaling
-import sgm.modules.diffusionmodules.discretizer
 from modules import devices, shared, prompt_parser
 from modules import torch_utils
 
 import ldm_patched.modules.model_management as model_management
+from modules_forge import forge_schedule
 from modules_forge.forge_clip import move_clip_to_gpu
 
 
@@ -119,7 +118,7 @@ def make_conditioner(embedders):
     return Conditioner(own)
 
 
-def extend_sdxl(model):
+def extend_sdxl(model, parameterization):
     """this adds a bunch of parameters to make SDXL model look a bit more like SD1.5 to the rest of the codebase."""
 
     dtype = torch_utils.get_param(model.model.diffusion_model).dtype
@@ -128,10 +127,9 @@ def extend_sdxl(model):
     model.cond_stage_key = 'txt'
     # model.cond_stage_model will be set in sd_hijack
 
-    model.parameterization = "v" if isinstance(model.denoiser.scaling, sgm.modules.diffusionmodules.denoiser_scaling.VScaling) else "eps"
+    model.parameterization = parameterization
 
-    discretization = sgm.modules.diffusionmodules.discretizer.LegacyDDPMDiscretization()
-    model.alphas_cumprod = torch.asarray(discretization.alphas_cumprod, device=devices.device, dtype=torch.float32)
+    model.alphas_cumprod = torch.asarray(forge_schedule.make_alphas_cumprod(0.00085, 0.0120, 1000), device=devices.device, dtype=torch.float32)
 
 
 
