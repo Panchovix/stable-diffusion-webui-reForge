@@ -7,7 +7,7 @@ from modules import devices, images, sd_vae_approx, sd_samplers, sd_vae_taesd, s
 from modules.shared import opts, state
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 from modules import extra_networks
-from k_diff.k_diffusion import sampling
+from modules_forge.sampling_host import scoped_torch_hijack
 
 SamplerDataTuple = namedtuple('SamplerData', ['name', 'constructor', 'aliases', 'options'])
 
@@ -305,7 +305,8 @@ class Sampler:
         state.sampling_step = 0
 
         try:
-            return func()
+            with scoped_torch_hijack(TorchHijack(self.p)):
+                return func()
         except RecursionError:
             print(
                 'Encountered RecursionError during sampling, returning last latent. '
@@ -329,24 +330,6 @@ class Sampler:
         self.model_wrap_cfg.image_cfg_scale = getattr(p, 'image_cfg_scale', None)
         self.eta = p.eta if p.eta is not None else getattr(opts, self.eta_option_field, 0.0)
         self.s_min_uncond = getattr(p, 's_min_uncond', 0.0)
-
-        sampling.torch = TorchHijack(p)
-
-        # AlterSamplers (modules_forge/forge_alter_samplers.py) unconditionally
-        # bind to functions from comfy.k_diffusion.sampling, so the hijack
-        # above lands on k_diff.k_diffusion.sampling and AlterSamplers miss
-        # it. Also install the hijack on the comfy module when it is a
-        # distinct module object, so the randn_like intercept applies to the
-        # sampler functions AlterSamplers actually call.
-        try:
-            from comfy.k_diffusion import sampling as _comfy_sampling
-        except ImportError:
-            _comfy_sampling = None
-        if _comfy_sampling is not None and _comfy_sampling is not sampling:
-            _comfy_sampling.torch = TorchHijack(p)
-        from modules_forge import samplers_extra as _samplers_extra
-        if _samplers_extra is not sampling:
-            _samplers_extra.torch = TorchHijack(p)
 
         extra_params_kwargs = {}
         for param_name in self.extra_params:
