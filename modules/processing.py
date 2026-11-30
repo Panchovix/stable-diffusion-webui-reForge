@@ -30,7 +30,7 @@ import modules.images as images
 import modules.styles
 import modules.sd_models as sd_models
 import modules.sd_vae as sd_vae
-from comfy.model_sampling import rescale_zero_terminal_snr_sigmas
+from comfy.model_sampling import ModelSamplingDiscrete, rescale_zero_terminal_snr_sigmas
 
 from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
@@ -1040,7 +1040,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 p.sd_model.alphas_cumprod_original = p.sd_model.alphas_cumprod
                 if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
                     sd_models.apply_alpha_schedule_override(p.sd_model, p, force_apply=force_apply_ztsnr)
-                p.sd_model.forge_objects.unet.model.model_sampling.set_sigmas(rescale_zero_terminal_snr_sigmas(p.sd_model.forge_objects.unet.model.model_sampling.sigmas).to(p.sd_model.forge_objects.unet.model.device))
+                ModelSamplingDiscrete.set_sigmas(p.sd_model.forge_objects.unet.model.model_sampling, rescale_zero_terminal_snr_sigmas(p.sd_model.forge_objects.unet.model.model_sampling.sigmas).to(p.sd_model.forge_objects.unet.model.device))
 
             samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
 
@@ -1051,7 +1051,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 print("Warning: samples_ddim is None. Skipping latent processing.")
 
             if hasattr(p.sd_model, 'sigmas_original'):
-                p.sd_model.forge_objects.unet.model.model_sampling.set_sigmas(p.sd_model.sigmas_original)
+                ModelSamplingDiscrete.set_sigmas(p.sd_model.forge_objects.unet.model.model_sampling, p.sd_model.sigmas_original)
             if hasattr(p.sd_model, 'alphas_cumprod_original'):
                 p.sd_model.alphas_cumprod = p.sd_model.alphas_cumprod_original
 
