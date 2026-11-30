@@ -1212,12 +1212,7 @@ def unload_model_weights(model=None):
         
     print(f"Unloading model weights for {model.sd_checkpoint_info.title}")
     
-    if hasattr(model, 'model_unload'):
-        model.model_unload()
-    elif hasattr(model, 'to') and hasattr(model, 'offload_device'):
-        model.to(model.offload_device)
-    else:
-        model.to('cpu')
+    model_management.unload_all_models()
     
     model_management.soft_empty_cache(force=True)
     gc.collect()
