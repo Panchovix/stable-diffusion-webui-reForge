@@ -1026,32 +1026,36 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
                 and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][3]
             )
-            if (
-                (
-                    opts.sd_noise_schedule == "Zero Terminal SNR"
-                    or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
-                    or force_apply_ztsnr
-                )
-                and p is not None
-            ):
-                p.sd_model.sigmas_original = p.sd_model.forge_objects.unet.model.model_sampling.sigmas
-                p.sd_model.alphas_cumprod_original = p.sd_model.alphas_cumprod
-                if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
-                    sd_models.apply_alpha_schedule_override(p.sd_model, p, force_apply=force_apply_ztsnr)
-                ModelSamplingDiscrete.set_sigmas(p.sd_model.forge_objects.unet.model.model_sampling, rescale_zero_terminal_snr_sigmas(p.sd_model.forge_objects.unet.model.model_sampling.sigmas).to(p.sd_model.forge_objects.unet.model.device))
+            ztsnr_model_sampling = None
+            try:
+                if (
+                    (
+                        opts.sd_noise_schedule == "Zero Terminal SNR"
+                        or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
+                        or force_apply_ztsnr
+                    )
+                    and p is not None
+                ):
+                    ztsnr_model_sampling = p.sd_model.forge_objects.unet.get_model_object('model_sampling')
+                    p.sd_model.sigmas_original = ztsnr_model_sampling.sigmas
+                    p.sd_model.alphas_cumprod_original = p.sd_model.alphas_cumprod
+                    if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
+                        sd_models.apply_alpha_schedule_override(p.sd_model, p, force_apply=force_apply_ztsnr)
+                    ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(p.sd_model.forge_objects.unet.model.device))
 
-            samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
+                samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
+            finally:
+                if ztsnr_model_sampling is not None:
+                    ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, p.sd_model.sigmas_original)
+                    p.sd_model.alphas_cumprod = p.sd_model.alphas_cumprod_original
+                    del p.sd_model.sigmas_original
+                    del p.sd_model.alphas_cumprod_original
 
             if samples_ddim is not None:
                 for x_sample in samples_ddim:
                     p.latents_after_sampling.append(x_sample)
             else:
                 print("Warning: samples_ddim is None. Skipping latent processing.")
-
-            if hasattr(p.sd_model, 'sigmas_original'):
-                ModelSamplingDiscrete.set_sigmas(p.sd_model.forge_objects.unet.model.model_sampling, p.sd_model.sigmas_original)
-            if hasattr(p.sd_model, 'alphas_cumprod_original'):
-                p.sd_model.alphas_cumprod = p.sd_model.alphas_cumprod_original
 
             if p.scripts is not None:
                 ps = scripts.PostSampleArgs(samples_ddim)

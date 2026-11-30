@@ -185,6 +185,7 @@ class AdvancedModelSamplingScript(scripts.Script):
         self.flux_base_shift = 0.5
         self.flux_width = 1024
         self.flux_height = 1024
+        self.alphas_cumprod_restore = None
 
     sorting_priority = 15
 
@@ -345,6 +346,17 @@ class AdvancedModelSamplingScript(scripts.Script):
                 continuous_v_sigma_max, continuous_v_sigma_min, stable_cascade_shift, sd3_shift, aura_flow_shift,
                 flux_max_shift, flux_base_shift, flux_width, flux_height)
 
+    def process(self, p, *args):
+        for sd_model in (p.sd_model, shared.sd_model):
+            if getattr(getattr(sd_model, 'create_denoiser', None), 'advanced_model_sampling', False):
+                del sd_model.create_denoiser
+
+        if self.alphas_cumprod_restore is not None:
+            sd_model, original, patched = self.alphas_cumprod_restore
+            self.alphas_cumprod_restore = None
+            if getattr(sd_model, 'alphas_cumprod', None) is patched:
+                sd_model.alphas_cumprod = original
+
     def process_before_every_sampling(self, p, *args, **kwargs):
         if len(args) >= 16:
             (self.enabled, self.sampling_mode, self.discrete_sampling, self.discrete_zsnr, self.continuous_edm_sampling,
@@ -459,6 +471,7 @@ class AdvancedModelSamplingScript(scripts.Script):
                     logging.info(f"[Advanced Sampling] create_flow_denoiser called - sigma range: {new_denoiser.sigma_min} - {new_denoiser.sigma_max}")
                     return new_denoiser
 
+                create_flow_denoiser.advanced_model_sampling = True
                 sd_model.create_denoiser = create_flow_denoiser
 
                 # Also patch shared.sd_model if different
@@ -483,7 +496,12 @@ class AdvancedModelSamplingScript(scripts.Script):
 
                 # Update the model's alphas_cumprod
                 if hasattr(sd_model, 'alphas_cumprod'):
+                    original = sd_model.alphas_cumprod
+                    restore = self.alphas_cumprod_restore
+                    if restore is not None and restore[0] is sd_model and restore[2] is original:
+                        original = restore[1]
                     sd_model.alphas_cumprod = new_alphas_cumprod.cpu()
+                    self.alphas_cumprod_restore = (sd_model, original, sd_model.alphas_cumprod)
                     logging.info(f"[Advanced Sampling] Updated alphas_cumprod, new sigma range: {patched_sampling.sigma_min} - {patched_sampling.sigma_max}")
 
         except Exception as e:
