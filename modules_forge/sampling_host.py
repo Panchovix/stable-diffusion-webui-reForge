@@ -1,3 +1,4 @@
+import collections
 import contextlib
 
 
@@ -93,10 +94,31 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     return samples.to(device=comfy.model_management.intermediate_device(), dtype=comfy.model_management.intermediate_dtype())
 
 
+Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform"], defaults=[None])
+
+
+def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None):
+    import torch
+    import comfy.nested_tensor
+    from modules import shared
+
+    for index, stage in enumerate(stages):
+        if stage.transform is not None:
+            latent = stage.transform(latent)
+        if index > 0:
+            noise = comfy.nested_tensor.NestedTensor([torch.zeros_like(t) for t in latent.unbind()]) if latent.is_nested else torch.zeros_like(latent)
+        latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, sampler=stage.sampler,
+                               steps=len(stage.sigmas) - 1, sigmas=stage.sigmas, cfg=stage.cfg, denoise_mask=denoise_mask,
+                               noise=noise, callback=callback)
+        if shared.state.interrupted or shared.state.skipped:
+            break
+    return latent
+
+
 def sample_processing(p, mode):
     import torch
     import comfy.samplers
-    from modules import prompt_parser, sd_samplers, sd_samplers_kdiffusion, sd_schedulers
+    from modules import extra_networks, prompt_parser, sd_models, sd_samplers, sd_samplers_kdiffusion, sd_schedulers
     from modules.processing import DecodedSamples
     from modules_forge import sampling_link
 
@@ -132,8 +154,26 @@ def sample_processing(p, mode):
         sampler = comfy.samplers.KSAMPLER(a1111.func, extra_options=a1111.initialize(p))
         noise = p.rng.next()
 
+    steps = len(sigmas) - 1
+    switch = steps
+    if p.refiner_checkpoint_info is not None and p.refiner_checkpoint_info != p.sd_model.sd_checkpoint_info:
+        switch = next((i for i in range(steps) if p.refiner_switch_at is None or i / steps >= p.refiner_switch_at), steps)
+
+    def stages():
+        if switch > 0:
+            yield Stage(unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[:switch + 1])
+        if switch < steps:
+            p.extra_generation_params["Refiner"] = p.refiner_checkpoint_info.short_title
+            p.extra_generation_params["Refiner switch at"] = p.refiner_switch_at
+            with sd_models.SkipWritingToConfig():
+                sd_models.reload_model_weights(info=p.refiner_checkpoint_info)
+            if not p.disable_extra_networks:
+                extra_networks.activate(p, p.extra_network_data)
+            p.setup_conds()
+            p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+            yield Stage(p.sd_model.forge_objects.unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[switch:])
+
     seed = None if p.seed is None else p.seeds[0]
-    samples = sample_native(unet, *conds(p.sd_model.forge_objects.clip), latent, seed=seed, sampler=sampler, steps=p.steps,
-                            sigmas=sigmas, cfg=p.cfg_scale, denoise_mask=mask, noise=noise)
+    samples = sample_stages(stages(), latent, seed=seed, noise=noise, denoise_mask=mask)
     images = p.sd_model.forge_objects.vae.decode(samples).movedim(-1, 1)
     return DecodedSamples(images * 2.0 - 1.0 if mode == "nativo-ab" else images)
