@@ -135,13 +135,13 @@ def default_noise_sampler(x, seed=None):
 
     # WebUI path: no explicit seed. Route through torch.randn_like so that
     # modules/sd_samplers_common.py::TorchHijack (installed on this module's
-    # `torch` attribute in Sampler.initialize) can intercept the call and
+    # `torch` attribute during Sampler.launch_sampling) can intercept the call and
     # return seeded noise from p.rng.next(). Regular WebUI k-diffusion
     # samplers have used this hijack-based reproducibility mechanism on the
     # A1111 backend for a long time via k_diff.k_diffusion.sampling, which
     # already uses torch.randn_like. Switching this branch to torch.randn_like
     # extends the same reproducibility path to AlterSamplers, which always
-    # route through modules_forge.samplers_extra regardless of backend.
+    # route through modules_forge.samplers_extra.
     return lambda sigma, sigma_next: torch.randn_like(x)
 
 
