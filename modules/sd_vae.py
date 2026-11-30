@@ -245,15 +245,6 @@ def _load_vae_dict(model, vae_dict_1):
     if target_first_stage is None:
         target_first_stage = model.first_stage_model
 
-    # Capture optional Flux2 latent BN stats for the wrapper (Comfy-style weights sometimes store these as bn.* buffers).
-    if forge_vae is not None and hasattr(forge_vae, "set_latent_bn_stats"):
-        if "bn.running_mean" in vae_dict_1 and "bn.running_var" in vae_dict_1:
-            forge_vae.set_latent_bn_stats(vae_dict_1["bn.running_mean"], vae_dict_1["bn.running_var"])
-            print("VAE load: detected bn.* latent stats (ignored for compatibility).")
-        else:
-            # Prevent stale stats when switching VAEs.
-            forge_vae.set_latent_bn_stats(None, None)
-
     state_dict_to_load = vae_dict_1
     if any(k.startswith("bn.") for k in vae_dict_1.keys()):
         # The underlying AutoencoderKL does not define a `bn` module; strip these keys before strict loading.

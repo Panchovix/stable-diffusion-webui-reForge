@@ -148,3 +148,6 @@ def initialize():
     for key in ('HF_HOME', 'HF_DATASETS_CACHE', 'HUGGINGFACE_HUB_CACHE', 'HUGGINGFACE_ASSETS_CACHE', 'HF_HUB_CACHE'):
         if key not in os.environ:
             os.environ[key] = diffusers_dir
+
+    from modules_forge import families
+    families.register()

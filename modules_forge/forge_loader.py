@@ -2,7 +2,6 @@ import torch
 import contextlib
 import os
 from ldm_patched.modules import model_management
-from ldm_patched.modules import supported_models
 
 import ldm_patched.modules.model_patcher
 
@@ -10,10 +9,9 @@ from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
-from modules_forge import _comfy, forge_clip, forge_memory, forge_model
+from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model
 from modules_forge.unet_patcher import UnetPatcher
 from ldm_patched.modules.model_base import model_sampling, ModelType, SD3
-import types
 
 from modules_forge.args_parser import args
 
@@ -195,22 +193,6 @@ UNSUPPORTED = {
     'embedder.model.ln_final.weight': 'unCLIP',
     'cond_stage_model.roberta.embeddings.word_embeddings.weight': 'AltDiffusion',
 }
-TEXT_SD1 = ('clip_l', forge_clip.CLIP_SD_15_L, types.SimpleNamespace(layer='last', layer_idx=None))
-TEXT_SD2 = ('clip_h', forge_clip.CLIP_SD_21_H, types.SimpleNamespace(layer='penultimate', layer_idx=1))
-TEXT_XL_L = ('clip_l', forge_clip.CLIP_SD_XL_L, types.SimpleNamespace(layer='hidden', layer_idx=11, return_pooled=False))
-TEXT_XL_G = ('clip_g', forge_clip.CLIP_SD_XL_G, types.SimpleNamespace(layer='penultimate', layer_idx=1, return_pooled=True))
-
-
-def model_family(model_config):
-    if isinstance(model_config, supported_models.SDXLRefiner):
-        return [TEXT_XL_G], ['original_size_as_tuple', 'crop_coords_top_left', 'aesthetic_score']
-    if isinstance(model_config, supported_models.SDXL):
-        return [TEXT_XL_L, TEXT_XL_G], ['original_size_as_tuple', 'crop_coords_top_left', 'target_size_as_tuple']
-    if type(model_config) is supported_models.SD20:
-        return [TEXT_SD2], []
-    if isinstance(model_config, supported_models.SD15):
-        return [TEXT_SD1], []
-    raise RuntimeError(f'Unsupported model type: {type(model_config).__name__}')
 
 
 @torch.no_grad()
@@ -276,7 +258,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
             print("Sage attention requested but the sageattention package is not available, using the default attention")
     forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
-    texts, sizes = model_family(forge_objects.unet.model.model_config)
+    family = families.describe(forge_objects.unet.model.model_config)
+    texts, sizes = family.texts, family.sizes
     if parameterization is None:
         parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
