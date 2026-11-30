@@ -34,11 +34,6 @@
 #export K_DIFFUSION_PACKAGE=""
 #export GFPGAN_PACKAGE=""
 
-# Fixed git commits
-#export STABLE_DIFFUSION_COMMIT_HASH=""
-#export CODEFORMER_COMMIT_HASH=""
-#export BLIP_COMMIT_HASH=""
-
 # Uncomment to enable accelerated launch
 #export ACCELERATE="True"
 

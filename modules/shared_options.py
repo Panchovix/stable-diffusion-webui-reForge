@@ -233,7 +233,7 @@ options_templates.update(options_section(('sd_sampling', "SD Sampling backend fo
     ).info(
         """<p>Choose the SD sampling backend for A1111:</p>
         <p><strong>A restart of the UI is required for changes to apply effect.</strong></p>
-        <p><strong>A1111:</strong> Uses the implementation found on repositories/k_diffusion to use on A1111 samplers. It can help to reproduce old seeds and get some desired outputs, but code hasn't been updated in a while.<br>
+        <p><strong>A1111:</strong> Uses the implementation found on k_diff/k_diffusion to use on A1111 samplers. It can help to reproduce old seeds and get some desired outputs, but code hasn't been updated in a while.<br>
         <p><strong>ldm patched (Comfy):</strong> Uses the implementation of ldm_patched.k_diffusion to use on A1111 samplers. It does add more determinism and optimizations to samplers. Uses latest code but can change the results not as expected<br>
         """
     ),

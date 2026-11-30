@@ -33,6 +33,8 @@ cd stable-diffusion-webui-reForge
 git pull
 ```
 
+The launcher no longer clones or reads `repositories/stable-diffusion-stability-ai`, `generative-models`, `k-diffusion`, `BLIP` or `stable-diffusion-webui-assets`: what is still needed ships with the repository, and those five folders left by an older install can be deleted. Other folders under `repositories/` were created by extensions and still belong to them.
+
 ### If using Windows 7 and/or CUDA 11.x
 
 For this, way to install is a bit different, since it uses another req file. We will rename the original req file to a backup, and then copy the legacy one renmaed as the original, to keep updates working.
