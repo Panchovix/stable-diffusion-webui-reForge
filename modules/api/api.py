@@ -152,6 +152,7 @@ def api_middleware(app: FastAPI):
     except Exception:
         pass
 
+    app.middleware_stack = None  # the server may already be serving requests
     @app.middleware("http")
     async def log_and_time(req: Request, call_next):
         ts = time.time()
@@ -188,6 +189,7 @@ def api_middleware(app: FastAPI):
                 errors.report(message, exc_info=True)
         return JSONResponse(status_code=vars(e).get('status_code', 500), content=jsonable_encoder(err))
 
+    app.middleware_stack = None
     @app.middleware("http")
     async def exception_handling(request: Request, call_next):
         try:
@@ -202,6 +204,7 @@ def api_middleware(app: FastAPI):
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, e: HTTPException):
         return handle_exception(request, e)
+    app.middleware_stack = None
 
 
 class Api:
