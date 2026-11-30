@@ -292,9 +292,6 @@ def list_extensions_builtin(settings_file):
 
 
 def run_extensions_installers(settings_file):
-    if not os.path.isdir(extensions_dir):
-        return
-
     with startup_timer.subcategory("run extensions installers"):
         for dirname_extension in list_extensions(settings_file):
             logging.debug(f"Installing {dirname_extension}")
