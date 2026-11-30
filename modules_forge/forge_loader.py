@@ -399,7 +399,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     ztsnr = 'ztsnr' in state_dict
     timer.record("forge solving config")
     
-    parameterization = find_parameterization(state_dict, checkpoint_info)
+    parameterization = find_parameterization(checkpoint_info)
     
     timer.record("forge instantiate config")
     
@@ -436,6 +436,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     )
     
     texts, sizes = model_family(forge_objects.unet.model.model_config)
+    if parameterization is None:
+        parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
     if sizes:
         sd_model = forge_model.ForgeModel()
