@@ -12,11 +12,11 @@ from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 if opts.sd_sampling == "A1111":
     import k_diff.k_diffusion
     from k_diff.k_diffusion import sampling
-    from k_diff.k_diffusion.external import CompVisDenoiser, CompVisVDenoiser
+    from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser
 elif opts.sd_sampling == "ldm patched (Comfy)":
     import comfy.k_diffusion
     from modules_forge import samplers_extra as sampling
-    from k_diff.k_diffusion.external import CompVisDenoiser, CompVisVDenoiser
+    from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser
 
 
 samplers_k_diffusion = [
