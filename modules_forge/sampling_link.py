@@ -1,3 +1,5 @@
+import copy
+
 import torch
 from torch import nn
 
@@ -138,3 +140,24 @@ class CompVisVDenoiser(DiscreteVDDPMDenoiser):
 
     def get_v(self, x, t, cond, **kwargs):
         return self.inner_model.apply_model(x, t, cond)
+
+
+def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None):
+    import comfy.samplers
+
+    model_sampling = copy.deepcopy(model_sampling).to("cpu")
+    discard_penultimate = sampler in comfy.samplers.KSampler.DISCARD_PENULTIMATE_SIGMA_SAMPLERS
+
+    def calculate(n):
+        if discard_penultimate:
+            n += 1
+        sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, n)
+        if discard_penultimate:
+            sigmas = torch.cat([sigmas[:-2], sigmas[-1:]])
+        return sigmas
+
+    if denoise is None or denoise > 0.9999:
+        return calculate(steps)
+    if denoise <= 0.0:
+        return torch.FloatTensor([])
+    return calculate(int(steps / denoise))[-(steps + 1):]

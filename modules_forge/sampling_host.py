@@ -16,3 +16,78 @@ def scoped_torch_hijack(hijack):
     finally:
         for module, original in zip(modules, originals):
             module.torch = original
+
+
+def native_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
+    import comfy.model_management
+
+    real_model, conds, models = executor(model, noise_shape, conds, model_options=model_options, force_full_load=force_full_load, force_offload=force_offload)
+    extra_models = getattr(model, "extra_model_patchers_during_sampling", [])
+    extra_memory = getattr(model, "extra_preserved_memory_during_sampling", 0)
+    if extra_models or extra_memory or "memory_peak_estimation_modifier" in model_options:
+        estimate = model_options.get("memory_peak_estimation_modifier", model.memory_required)
+        memory = estimate([noise_shape[0] * 2] + list(noise_shape[1:])) + extra_memory
+        comfy.model_management.load_models_gpu([model] + models + extra_models, memory_required=memory, force_full_load=force_full_load)
+    return real_model, conds, models
+
+
+def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
+                  cfg, denoise_mask=None, noise=None, callback=None):
+    import comfy.model_management
+    import comfy.model_patcher
+    import comfy.nested_tensor
+    import comfy.patcher_extension
+    import comfy.sample
+    import comfy.samplers
+    import comfy.utils
+    from modules import shared
+    from modules.sd_samplers_common import InterruptedException
+    from modules_forge import sampling_link
+
+    if not isinstance(seed, int):
+        raise TypeError(f"native sampling needs an integer seed, got {seed!r}")
+    sampler_name = None
+    if isinstance(sampler, str):
+        if sampler not in comfy.samplers.SAMPLER_NAMES:
+            raise ValueError(f"unknown sampler for native sampling: {sampler!r}")
+        sampler_name, sampler = sampler, comfy.samplers.sampler_object(sampler)
+
+    latent = comfy.sample.fix_empty_latent_channels(unet, latent)
+    if noise is None:
+        noise = comfy.sample.prepare_noise(latent, seed)
+    if sigmas is None:
+        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler_name)
+
+    guider = comfy.samplers.CFGGuider(unet)
+    guider.model_options = comfy.model_patcher.create_model_options_clone(guider.model_options)
+    comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING, "sampling_host",
+                                                 native_prepare_sampling, guider.model_options, is_model_options=True)
+    guider.set_conds(positive, negative)
+    guider.set_cfg(cfg)
+
+    last_x0 = None
+
+    def step_callback(step, x0, x, total_steps):
+        nonlocal last_x0
+        last_x0 = x0
+        shared.state.sampling_step = step
+        shared.state.sampling_steps = total_steps
+        if not x0.is_nested and x0.ndim == 4:
+            shared.state.current_latent = x0
+        if callback is not None:
+            callback(step, x0, x, total_steps)
+        if shared.state.interrupted or shared.state.skipped:
+            raise InterruptedException
+
+    try:
+        samples = guider.sample(noise, latent, sampler, sigmas, denoise_mask=denoise_mask, callback=step_callback, seed=seed)
+    except InterruptedException:
+        if last_x0 is None:
+            raise
+        model = guider.model_patcher.model
+        if last_x0.is_nested:
+            packed, shapes = comfy.utils.pack_latents(last_x0.unbind())
+            samples = comfy.nested_tensor.NestedTensor(comfy.utils.unpack_latents(model.process_latent_out(packed), shapes))
+        else:
+            samples = model.process_latent_out(last_x0)
+    return samples.to(device=comfy.model_management.intermediate_device(), dtype=comfy.model_management.intermediate_dtype())
