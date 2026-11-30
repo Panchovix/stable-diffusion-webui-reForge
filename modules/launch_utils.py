@@ -42,11 +42,11 @@ def check_python_version():
     minor = sys.version_info.minor
     micro = sys.version_info.micro
 
-    if not (major == 3 and 11 <= minor <= 13):
+    if not (major == 3 and 11 <= minor <= 14):
         errors.print_error_explanation(f"""
 INCOMPATIBLE PYTHON VERSION
 
-This program is tested with 3.12 Python, but you have {major}.{minor}.{micro}.
+This program is tested with 3.12 Python and supports 3.11 to 3.14, but you have {major}.{minor}.{micro}.
 If you encounter an error with "RuntimeError: Couldn't install torch." message,
 or any other error regarding unsuccessful package (library) installation,
 please downgrade (or upgrade) to the latest version of 3.12 Python
@@ -325,11 +325,16 @@ def requirements_met(requirements_file):
     """
 
     import importlib.metadata
+    import packaging.markers
     import packaging.version
 
     with open(requirements_file, "r", encoding="utf8") as file:
         for line in file:
+            line, _, marker = line.partition("#")[0].partition(";")
             if line.strip() == "":
+                continue
+
+            if marker.strip() and not packaging.markers.Marker(marker.strip()).evaluate():
                 continue
 
             m = re.match(re_requirement, line)
@@ -500,6 +505,9 @@ def prepare_environment():
 
     if not os.path.isfile(requirements_file):
         requirements_file = os.path.join(script_path, requirements_file)
+
+    if sys.version_info >= (3, 14) and platform.system() != "Windows":
+        os.environ.setdefault('CFLAGS', '-Wno-error=incompatible-pointer-types')
 
     if not requirements_met(requirements_file):
         run_pip(f"install -r \"{requirements_file}\"", "requirements")

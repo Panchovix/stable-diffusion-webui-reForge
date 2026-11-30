@@ -16,7 +16,7 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 
 ### (Suggested) Clean install.
 
-For this, you will need Python 3.11 or 3.12 (3.13 still has some issues)
+For this, you will need Python 3.12 (recommended) or 3.11. On Linux, 3.13 and 3.14 also work, but they build numpy (and pillow on 3.14) from source, so you need gcc and the Python development headers. 3.15 is not supported yet.
 NVIDIA GPUs older than the RTX 20 / GTX 16 series (Maxwell, Pascal, Volta) get torch 2.14.1 with CUDA 12.6 automatically, and xformers is not available on them.
 If you know what you are doing, you can install Forge/reForge using same method as SD-WebUI. (Install Git, Python, Git Clone the reForge repo `https://github.com/Panchovix/stable-diffusion-webui-reForge.git` and then run webui-user.bat):
 
