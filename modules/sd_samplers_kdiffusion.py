@@ -231,6 +231,9 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             noise_sampler = self.create_noise_sampler(x, sigmas, p)
             extra_params_kwargs['noise_sampler'] = noise_sampler
 
+        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
+            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+
         if opts.sd_sampling == "A1111":
             if self.config.options.get('solver_type', None) == 'heun':
                 extra_params_kwargs['solver_type'] = 'heun'
@@ -288,6 +291,9 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         if self.config.options.get('brownian_noise', False):
             noise_sampler = self.create_noise_sampler(x, sigmas, p)
             extra_params_kwargs['noise_sampler'] = noise_sampler
+
+        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
+            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
 
         if opts.sd_sampling == "A1111":
             if self.config.options.get('solver_type', None) == 'heun':

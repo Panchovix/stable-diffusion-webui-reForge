@@ -210,10 +210,12 @@ class CFGDenoiser(torch.nn.Module):
         model = self.inner_model.inner_model.forge_objects.unet.model
         control = self.inner_model.inner_model.forge_objects.unet.controlnet_linked_list
         extra_concat_condition = self.inner_model.inner_model.forge_objects.unet.extra_concat_condition
-        model_options = self.inner_model.inner_model.forge_objects.unet.model_options
+        model_options = dict(self.inner_model.inner_model.forge_objects.unet.model_options)
         if kwargs.get('model_options', None):
-            model_options = model_options.copy()
             model_options.update(kwargs['model_options'])
+        model_options["sampler_pre_cfg_function"] = list(model_options.get("sampler_pre_cfg_function", [])) + [forge_sampler.edit_strength_pre_cfg]
+        if opts.epsilon_scaling_enabled:
+            model_options["sampler_post_cfg_function"] = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
         seed = self.p.seeds[0]
 
         uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)

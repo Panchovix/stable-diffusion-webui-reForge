@@ -1,3 +1,4 @@
+import math
 import torch
 from ldm_patched.modules.conds import CONDRegular, CONDCrossAttn
 from ldm_patched.modules.samplers import sampling_function
@@ -146,3 +147,22 @@ def sampling_cleanup(unet):
         cnet.cleanup()
     unet.cleanup()
     return
+
+
+def edit_strength_pre_cfg(args):
+    out = args["conds_out"]
+    if "sampler_cfg_function" in args["model_options"]:
+        return out
+    strength = sum(item.get('strength', 1) for item in args["conds"][0])
+    if math.isclose(strength, 1.0):
+        return out
+    return [out[1] + (out[0] - out[1]) * strength] + list(out[1:])
+
+
+def epsilon_scaling_post_cfg(args):
+    from modules import shared
+    factor = shared.opts.epsilon_scaling_factor
+    if math.isclose(factor, 0.0):
+        factor = 1e-9
+    x = args["input"]
+    return x - (x - args["denoised"]) / factor
