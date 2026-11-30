@@ -239,6 +239,9 @@ class Options:
         if isinstance(self.data.get('ui_reorder'), str) and self.data.get('ui_reorder') and "ui_reorder_list" not in self.data:
             self.data['ui_reorder_list'] = [i.strip() for i in self.data.get('ui_reorder').split(',')]
 
+        if self.data.get('sd_sampling') == "ldm patched (Comfy)":
+            print('Warning: the "ldm patched (Comfy)" sampling backend saved in the settings no longer exists, A1111 samplers use the A1111 implementation', file=sys.stderr)
+
         bad_settings = 0
         for k, v in self.data.items():
             info = self.data_labels.get(k, None)
