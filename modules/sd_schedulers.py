@@ -6,26 +6,16 @@ import math
 
 from modules import shared
 
-if shared.opts.sd_sampling == "A1111":
-    import k_diff.k_diffusion
-    from k_diff.k_diffusion.sampling import append_zero
-    from k_diff.k_diffusion import sampling
-elif shared.opts.sd_sampling == "ldm patched (Comfy)":
-    import comfy.k_diffusion
-    from comfy.k_diffusion.sampling import append_zero
-    from comfy.k_diffusion import sampling
-    from modules_forge import samplers_extra
+import k_diff.k_diffusion
+from k_diff.k_diffusion.sampling import append_zero
+from k_diff.k_diffusion import sampling
 
 def to_d(x, sigma, denoised):
     """Converts a denoiser output to a Karras ODE derivative."""
     return (x - denoised) / sigma
 
 
-if shared.opts.sd_sampling == "A1111":
-    k_diff.k_diffusion.sampling.to_d = to_d
-elif shared.opts.sd_sampling == "ldm patched (Comfy)":
-    comfy.k_diffusion.sampling.to_d = to_d
-    samplers_extra.to_d = to_d
+k_diff.k_diffusion.sampling.to_d = to_d
 
 
 @dataclasses.dataclass

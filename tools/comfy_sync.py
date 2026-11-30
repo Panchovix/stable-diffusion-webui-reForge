@@ -79,7 +79,6 @@ ALIAS_MODULES = [
 ]
 HOT_PATCHES = [
     "comfy.k_diffusion.sampling.torch",
-    "comfy.k_diffusion.sampling.to_d",
     "comfy.supported_models.models",
     "comfy.ldm.modules.attention.register_attention_function",
 ]

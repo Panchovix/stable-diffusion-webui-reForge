@@ -9,14 +9,9 @@ from modules.shared import opts
 import modules.shared as shared
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 
-if opts.sd_sampling == "A1111":
-    import k_diff.k_diffusion
-    from k_diff.k_diffusion import sampling
-    from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser
-elif opts.sd_sampling == "ldm patched (Comfy)":
-    import comfy.k_diffusion
-    from modules_forge import samplers_extra as sampling
-    from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser
+import k_diff.k_diffusion
+from k_diff.k_diffusion import sampling
+from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser
 
 
 samplers_k_diffusion = [
@@ -234,11 +229,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
             extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
 
-        if opts.sd_sampling == "A1111":
-            if self.config.options.get('solver_type', None) == 'heun':
-                extra_params_kwargs['solver_type'] = 'heun'
-        else:
-            pass
+        if self.config.options.get('solver_type', None) == 'heun':
+            extra_params_kwargs['solver_type'] = 'heun'
 
         self.model_wrap_cfg.init_latent = x
         self.last_latent = x
@@ -295,11 +287,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
             extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
 
-        if opts.sd_sampling == "A1111":
-            if self.config.options.get('solver_type', None) == 'heun':
-                extra_params_kwargs['solver_type'] = 'heun'
-        else:
-            pass
+        if self.config.options.get('solver_type', None) == 'heun':
+            extra_params_kwargs['solver_type'] = 'heun'
 
         self.last_latent = x
         self.sampler_extra_args = {

@@ -7,10 +7,7 @@ from modules import devices, images, sd_vae_approx, sd_samplers, sd_vae_taesd, s
 from modules.shared import opts, state
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 from modules import extra_networks
-if opts.sd_sampling == "A1111":
-    from k_diff.k_diffusion import sampling
-elif opts.sd_sampling == "ldm patched (Comfy)":
-    from modules_forge import samplers_extra as sampling
+from k_diff.k_diffusion import sampling
 
 SamplerDataTuple = namedtuple('SamplerData', ['name', 'constructor', 'aliases', 'options'])
 
@@ -336,14 +333,11 @@ class Sampler:
         sampling.torch = TorchHijack(p)
 
         # AlterSamplers (modules_forge/forge_alter_samplers.py) unconditionally
-        # bind to functions from comfy.k_diffusion.sampling regardless of
-        # opts.sd_sampling, so when the A1111 backend is selected above the
-        # hijack lands on k_diff.k_diffusion.sampling and AlterSamplers miss
+        # bind to functions from comfy.k_diffusion.sampling, so the hijack
+        # above lands on k_diff.k_diffusion.sampling and AlterSamplers miss
         # it. Also install the hijack on the comfy module when it is a
         # distinct module object, so the randn_like intercept applies to the
-        # sampler functions AlterSamplers actually call. When the Comfy
-        # backend is selected `sampling` already IS that module and this is a
-        # no-op.
+        # sampler functions AlterSamplers actually call.
         try:
             from comfy.k_diffusion import sampling as _comfy_sampling
         except ImportError:
@@ -409,10 +403,7 @@ class Sampler:
         if shared.opts.no_dpmpp_sde_batch_determinism:
             return None
 
-        if opts.sd_sampling == "A1111":
-            from k_diff.k_diffusion.sampling import BrownianTreeNoiseSampler
-        elif opts.sd_sampling == "ldm patched (Comfy)":
-            from comfy.k_diffusion.sampling import BrownianTreeNoiseSampler
+        from k_diff.k_diffusion.sampling import BrownianTreeNoiseSampler
         sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
         current_iter_seeds = p.all_seeds[p.iteration * p.batch_size:(p.iteration + 1) * p.batch_size]
         return BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=current_iter_seeds)

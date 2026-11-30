@@ -581,9 +581,8 @@ class AdvancedModelSamplingScript(scripts.Script):
                     noise_sampler = sampler.create_noise_sampler(x, sigmas, p)
                     extra_params_kwargs['noise_sampler'] = noise_sampler
 
-                if opts.sd_sampling == "A1111":
-                    if sampler.config.options.get('solver_type', None) == 'heun':
-                        extra_params_kwargs['solver_type'] = 'heun'
+                if sampler.config.options.get('solver_type', None) == 'heun':
+                    extra_params_kwargs['solver_type'] = 'heun'
 
                 sampler.model_wrap_cfg.init_latent = x
                 sampler.last_latent = x

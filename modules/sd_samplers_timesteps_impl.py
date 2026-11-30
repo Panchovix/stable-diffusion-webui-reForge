@@ -3,10 +3,7 @@ import tqdm
 import numpy as np
 
 from modules import shared
-if shared.opts.sd_sampling == "A1111":
-    from k_diff.k_diffusion import sampling
-elif shared.opts.sd_sampling == "ldm patched (Comfy)":
-    from comfy.k_diffusion import sampling as sampling
+from k_diff.k_diffusion import sampling
 from modules.models.diffusion.uni_pc import uni_pc
 from modules.torch_utils import float64
 

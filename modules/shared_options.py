@@ -220,21 +220,6 @@ For img2img, VAE is used to process user's input image before the sampling, and 
     "sd_vae_decode_method": OptionInfo("Full", "VAE type for decode", gr.Radio, {"choices": ["Full", "TAESD"]}, infotext='VAE Decoder').info("method to decode latent to image"),
 }))
 
-options_templates.update(options_section(('sd_sampling', "SD Sampling backend for A1111 samplers", "sd"), {
-    "sd_sampling": OptionInfo(
-        "A1111",
-        "SD Sampling Backend for A1111 samplers",
-        gr.Radio,
-        lambda: {"choices": ["A1111", "ldm patched (Comfy)"]}
-    ).info(
-        """<p>Choose the SD sampling backend for A1111:</p>
-        <p><strong>A restart of the UI is required for changes to apply effect.</strong></p>
-        <p><strong>A1111:</strong> Uses the implementation found on k_diff/k_diffusion to use on A1111 samplers. It can help to reproduce old seeds and get some desired outputs, but code hasn't been updated in a while.<br>
-        <p><strong>ldm patched (Comfy):</strong> Uses the implementation of comfy.k_diffusion to use on A1111 samplers. It does add more determinism and optimizations to samplers. Uses latest code but can change the results not as expected<br>
-        """
-    ),
-}))
-
 options_templates.update(options_section(('epsilon_scaling', "Epsilon Scaling", "sd"), {
     "epsilon_scaling_enabled": OptionInfo(False, "Enable epsilon scaling").info("Scale the guided prediction to mitigate exposure bias during sampling."),
     "epsilon_scaling_factor": OptionInfo(1.005, "Epsilon scaling factor", gr.Slider, {"minimum": 0.5, "maximum": 1.5, "step": 0.001}).info("Noise scaling multiplier from 'Elucidating the Exposure Bias in Diffusion Models'."),

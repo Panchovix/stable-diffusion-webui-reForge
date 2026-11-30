@@ -263,15 +263,12 @@ class StableDiffusionProcessing:
         self.pixels_after_sampling = []
         self.modified_noise = None
 
-    if opts.sd_sampling == "A1111":
-        def fill_fields_from_opts(self):
-            self.s_min_uncond = self.s_min_uncond if self.s_min_uncond is not None else opts.s_min_uncond
-            self.s_churn = self.s_churn if self.s_churn is not None else opts.s_churn
-            self.s_tmin = self.s_tmin if self.s_tmin is not None else opts.s_tmin
-            self.s_tmax = (self.s_tmax if self.s_tmax is not None else opts.s_tmax) or float('inf')
-            self.s_noise = self.s_noise if self.s_noise is not None else opts.s_noise
-    else:
-        pass
+    def fill_fields_from_opts(self):
+        self.s_min_uncond = self.s_min_uncond if self.s_min_uncond is not None else opts.s_min_uncond
+        self.s_churn = self.s_churn if self.s_churn is not None else opts.s_churn
+        self.s_tmin = self.s_tmin if self.s_tmin is not None else opts.s_tmin
+        self.s_tmax = (self.s_tmax if self.s_tmax is not None else opts.s_tmax) or float('inf')
+        self.s_noise = self.s_noise if self.s_noise is not None else opts.s_noise
 
     @property
     def sd_model(self):
@@ -928,10 +925,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     apply_circular_forge(p.sd_model, p.tiling)
     modules.sd_hijack.model_hijack.clear_comments()
 
-    if opts.sd_sampling == "A1111":
-        p.fill_fields_from_opts()
-    else:
-        pass
+    p.fill_fields_from_opts()
     p.setup_prompts()
 
     if isinstance(seed, list):
