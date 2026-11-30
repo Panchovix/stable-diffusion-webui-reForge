@@ -37,13 +37,13 @@ class ForgeModel(sd_models_types.WebuiSdModel):
         return self.model.diffusion_model(x, t, context=torch.cat(cond['c_crossattn'], 1))
 
 
-def make_ldm_model(params):
+def make_ldm_model(parameterization, in_channels):
     model = ForgeModel()
-    model.parameterization = params.get('parameterization', 'eps')
-    model.model.conditioning_key = params.conditioning_key
-    model.cond_stage_key = params.get('cond_stage_key', 'image')
-    schedule = (params.get('linear_start', 1e-4), params.get('linear_end', 2e-2), params.timesteps)
-    model.num_timesteps = int(params.timesteps)
+    model.parameterization = parameterization
+    model.model.conditioning_key = 'hybrid' if in_channels in (8, 9) else 'crossattn'
+    model.cond_stage_key = 'edit' if in_channels == 8 else 'txt'
+    schedule = (0.00085, 0.0120, 1000)
+    model.num_timesteps = 1000
     model.register_buffer('betas', torch.tensor(forge_schedule.make_betas(*schedule), dtype=torch.float32))
     model.register_buffer('alphas_cumprod', torch.tensor(forge_schedule.make_alphas_cumprod(*schedule), dtype=torch.float32))
     return model

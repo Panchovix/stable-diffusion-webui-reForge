@@ -3,14 +3,14 @@ import contextlib
 import os
 from ldm_patched.modules import model_management
 from ldm_patched.modules import model_detection
+from ldm_patched.modules import supported_models
 
 from ldm_patched.modules.sd import VAE, CLIP, load_model_weights
 import ldm_patched.modules.model_patcher
 import ldm_patched.modules.utils
 import ldm_patched.modules.clip_vision
 
-from omegaconf import OmegaConf
-from modules.sd_models_config import find_checkpoint_config
+from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
@@ -367,69 +367,39 @@ def wrap_clip(clip, name, wrapper, source):
     return wrapper(slot, sd_hijack.model_hijack)
 
 
-LDM_TARGETS = (
-    'ldm.models.diffusion.ddpm.LatentDiffusion',
-    'ldm.models.diffusion.ddpm.LatentInpaintDiffusion',
-    'modules.models.diffusion.ddpm_edit.LatentDiffusion',
-)
-LDM_TEXT = {
-    'ldm.modules.encoders.modules.FrozenCLIPEmbedder': ('clip_l', forge_clip.CLIP_SD_15_L),
-    'ldm.modules.encoders.modules.FrozenOpenCLIPEmbedder': ('clip_h', forge_clip.CLIP_SD_21_H),
+UNSUPPORTED = {
+    'model.diffusion_model.x_embedder.proj.weight': 'SD3 and other DiT',
+    'depth_model.model.pretrained.act_postprocess3.0.project.0.bias': 'depth2img',
+    'embedder.model.ln_final.weight': 'unCLIP',
+    'cond_stage_model.roberta.embeddings.word_embeddings.weight': 'AltDiffusion',
 }
-SGM_TEXT = {
-    'sgm.modules.encoders.modules.FrozenCLIPEmbedder': ('clip_l', forge_clip.CLIP_SD_XL_L),
-    'sgm.modules.encoders.modules.FrozenOpenCLIPEmbedder2': ('clip_g', forge_clip.CLIP_SD_XL_G),
-}
-SGM_SIZE = 'sgm.modules.encoders.modules.ConcatTimestepEmbedderND'
+TEXT_SD1 = ('clip_l', forge_clip.CLIP_SD_15_L, types.SimpleNamespace(layer='last', layer_idx=None))
+TEXT_SD2 = ('clip_h', forge_clip.CLIP_SD_21_H, types.SimpleNamespace(layer='penultimate', layer_idx=1))
+TEXT_XL_L = ('clip_l', forge_clip.CLIP_SD_XL_L, types.SimpleNamespace(layer='hidden', layer_idx=11, return_pooled=False))
+TEXT_XL_G = ('clip_g', forge_clip.CLIP_SD_XL_G, types.SimpleNamespace(layer='penultimate', layer_idx=1, return_pooled=True))
 
 
-def text_spec(config, table):
-    name, wrapper = table[config.target]
-    params = config.get('params', {})
-    layer = params.get('layer', 'last')
-    layer_idx = params.get('layer_idx') if name == 'clip_l' else {'last': 0, 'penultimate': 1}[layer]
-    return name, wrapper, types.SimpleNamespace(layer=layer, layer_idx=layer_idx)
-
-
-def ldm_text(model_config):
-    params = model_config.params
-    cond_stage = params.get('cond_stage_config')
-    if (
-        model_config.get('target') not in LDM_TARGETS
-        or params.get('beta_schedule', 'linear') != 'linear'
-        or params.get('conditioning_key') not in ('crossattn', 'hybrid')
-        or any(params.get(key) is not None for key in ('given_betas', 'cond_stage_forward', 'ckpt_path'))
-        or not OmegaConf.is_dict(cond_stage)
-        or cond_stage.get('target') not in LDM_TEXT
-    ):
-        return None
-    return text_spec(cond_stage, LDM_TEXT)
-
-
-def sgm_embedders(model_config):
-    if model_config.get('target') != 'sgm.models.diffusion.DiffusionEngine':
-        return None
-    embedders = OmegaConf.select(model_config, 'params.conditioner_config.params.emb_models')
-    if not embedders or any('input_key' not in e or e.get('target') not in (*SGM_TEXT, SGM_SIZE) for e in embedders):
-        return None
-    return embedders
+def model_family(model_config):
+    if isinstance(model_config, supported_models.SDXLRefiner):
+        return [TEXT_XL_G], ['original_size_as_tuple', 'crop_coords_top_left', 'aesthetic_score']
+    if isinstance(model_config, supported_models.SDXL):
+        return [TEXT_XL_L, TEXT_XL_G], ['original_size_as_tuple', 'crop_coords_top_left', 'target_size_as_tuple']
+    if type(model_config) is supported_models.SD20:
+        return [TEXT_SD2], []
+    if isinstance(model_config, supported_models.SD15):
+        return [TEXT_SD1], []
+    raise RuntimeError(f'Unsupported model type: {type(model_config).__name__}')
 
 
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
+    for key, name in UNSUPPORTED.items():
+        if key in state_dict:
+            raise RuntimeError(f'{name} checkpoints are not supported')
     ztsnr = 'ztsnr' in state_dict
     timer.record("forge solving config")
     
-    a1111_config_filename = find_checkpoint_config(state_dict, checkpoint_info)
-    a1111_config = OmegaConf.load(a1111_config_filename)
-    text = ldm_text(a1111_config.model)
-    embedders = sgm_embedders(a1111_config.model)
-    if text is not None:
-        sd_model = forge_model.make_ldm_model(a1111_config.model.params)
-    elif embedders is not None:
-        sd_model = forge_model.ForgeModel()
-    else:
-        raise RuntimeError(f"Unsupported model config {a1111_config_filename} (target: {a1111_config.model.get('target')}). Only SD1, SD2 and SDXL configs with a linear beta schedule and their stock text encoders can be loaded; depth2img, unCLIP, AltDiffusion and SD3 are not supported.")
+    parameterization = find_parameterization(state_dict, checkpoint_info)
     
     timer.record("forge instantiate config")
     
@@ -465,7 +435,12 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
         output_model=True
     )
     
+    texts, sizes = model_family(forge_objects.unet.model.model_config)
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
+    if sizes:
+        sd_model = forge_model.ForgeModel()
+    else:
+        sd_model = forge_model.make_ldm_model(parameterization, forge_objects.unet.model.diffusion_model.in_channels)
     sd_model.first_stage_model = forge_objects.vae.first_stage_model
     sd_model.model.diffusion_model = forge_objects.unet.model.diffusion_model
     sd_model.forge_objects = forge_objects
@@ -482,25 +457,14 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
         timer.record("model compilation complete")
     timer.record("forge load real models")
     
-    conditioner = getattr(sd_model, 'conditioner', None)
-
-    if text is not None:
-        sd_model.cond_stage_model = wrap_clip(forge_objects.clip, *text)
-    elif embedders is not None:
-        text_cond_models = []
-        own = []
-        for config in embedders:
-            if config.target in SGM_TEXT:
-                name, wrapper, source = text_spec(config, SGM_TEXT)
-                source.return_pooled = config.get('params', {}).get('always_return_pooled', False)
-                embedder = wrap_clip(forge_objects.clip, name, wrapper, source)
-                text_cond_models.append(embedder)
-            else:
-                embedder = SizeEmbedder(config.input_key, config.params.outdim)
-            own.append(embedder)
-        conditioner = Conditioner(own)
+    embedders = [wrap_clip(forge_objects.clip, *text) for text in texts]
+    if sizes:
+        conditioner = Conditioner(embedders + [SizeEmbedder(key, 256) for key in sizes])
         sd_model.conditioner = conditioner
-        sd_model.cond_stage_model = text_cond_models[0] if len(text_cond_models) == 1 else conditioner
+        sd_model.cond_stage_model = embedders[0] if len(embedders) == 1 else conditioner
+    else:
+        conditioner = None
+        sd_model.cond_stage_model = embedders[0]
 
     timer.record("forge set components")
     sd_model_hash = checkpoint_info.calculate_shorthash()
@@ -524,8 +488,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
     sd_model.is_ssd = sd_model.is_sdxl and 'model.diffusion_model.middle_block.1.transformer_blocks.0.attn1.to_q.weight' not in sd_model.state_dict().keys()
     
     if sd_model.is_sdxl:
-        scaling = OmegaConf.select(a1111_config, 'model.params.denoiser_config.params.scaling_config.target') or ''
-        extend_sdxl(sd_model, 'v' if scaling.endswith('.VScaling') else 'eps')
+        extend_sdxl(sd_model, parameterization)
     
     sd_model.sd_model_hash = sd_model_hash
     sd_model.sd_model_checkpoint = checkpoint_info.filename
