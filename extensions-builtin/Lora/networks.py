@@ -12,8 +12,8 @@ import torch
 from typing import Union
 
 from modules import shared, sd_models, errors, scripts
-from ldm_patched.modules.utils import load_torch_file
-from ldm_patched.modules.sd import load_lora_for_models
+from comfy.utils import load_torch_file
+from comfy.sd import load_lora_for_models
 
 
 @functools.lru_cache(maxsize=5)

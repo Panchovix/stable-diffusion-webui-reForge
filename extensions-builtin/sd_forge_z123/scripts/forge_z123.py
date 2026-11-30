@@ -10,7 +10,7 @@ from modules.ui_components import ResizeHandleRow
 from modules import shared
 
 from modules_forge.forge_util import numpy_to_pytorch, pytorch_to_numpy
-from ldm_patched.modules.sd import load_checkpoint_guess_config
+from comfy.sd import load_checkpoint_guess_config
 from modules_forge.nodes_frozen.nodes_stable3d import StableZero123_Conditioning
 from modules_forge.nodes_frozen.nodes import KSampler, VAEDecode
 

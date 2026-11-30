@@ -3,7 +3,7 @@ import torch
 import modules.devices as devices
 
 from modules import scripts
-from ldm_patched.modules import model_management
+from comfy import model_management
 from modules_forge import forge_memory
 
 

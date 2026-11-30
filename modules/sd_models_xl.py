@@ -6,7 +6,7 @@ import torch
 from modules import devices, shared, prompt_parser
 from modules import torch_utils
 
-import ldm_patched.modules.model_management as model_management
+import comfy.model_management as model_management
 from modules_forge import forge_schedule
 from modules_forge.forge_clip import move_clip_to_gpu
 

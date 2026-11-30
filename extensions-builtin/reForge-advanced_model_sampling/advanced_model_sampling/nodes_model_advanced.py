@@ -1,5 +1,5 @@
 import torch
-from ldm_patched.modules import model_sampling, latent_formats
+from comfy import model_sampling, latent_formats
 
 class LCM(model_sampling.EPS):
     def calculate_denoised(self, sigma, model_output, model_input):

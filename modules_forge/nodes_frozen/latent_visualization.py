@@ -2,9 +2,9 @@ import torch
 from PIL import Image
 from modules_forge.args_parser import args, LatentPreviewMethod
 from comfy.taesd.taesd import TAESD
-import ldm_patched.modules.model_management
+import comfy.model_management
 from modules_forge import path_utils
-import ldm_patched.modules.utils
+import comfy.utils
 import logging
 
 MAX_PREVIEW_RESOLUTION = args.preview_size
@@ -15,7 +15,7 @@ def preview_to_image(latent_image):
                             )
         if False:
                 latents_ubyte = latents_ubyte.to(dtype=torch.uint8)
-        latents_ubyte = latents_ubyte.to(device="cpu", dtype=torch.uint8, non_blocking=ldm_patched.modules.model_management.device_supports_non_blocking(latent_image.device))
+        latents_ubyte = latents_ubyte.to(device="cpu", dtype=torch.uint8, non_blocking=comfy.model_management.device_supports_non_blocking(latent_image.device))
 
         return Image.fromarray(latents_ubyte.numpy())
 
@@ -95,7 +95,7 @@ def prepare_callback(model, steps, x0_output_dict=None):
 
     previewer = get_previewer(model.load_device, model.model.latent_format)
 
-    pbar = ldm_patched.modules.utils.ProgressBar(steps)
+    pbar = comfy.utils.ProgressBar(steps)
     def callback(step, x0, x, total_steps):
         if x0_output_dict is not None:
             x0_output_dict["x0"] = x0

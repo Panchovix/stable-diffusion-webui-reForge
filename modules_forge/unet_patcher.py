@@ -1,9 +1,9 @@
 import torch
 
-from ldm_patched.modules.model_patcher import ModelPatcher
-from ldm_patched.modules.weight_adapter.lora import LoRAAdapter
-from ldm_patched.modules.sampler_helpers import convert_cond
-from ldm_patched.modules.samplers import encode_model_conds
+from comfy.model_patcher import ModelPatcher
+from comfy.weight_adapter.lora import LoRAAdapter
+from comfy.sampler_helpers import convert_cond
+from comfy.samplers import encode_model_conds
 from modules_forge.args_parser import args
 
 

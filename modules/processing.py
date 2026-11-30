@@ -30,7 +30,7 @@ import modules.images as images
 import modules.styles
 import modules.sd_models as sd_models
 import modules.sd_vae as sd_vae
-from ldm_patched.modules.model_sampling import rescale_zero_terminal_snr_sigmas
+from comfy.model_sampling import rescale_zero_terminal_snr_sigmas
 
 from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType

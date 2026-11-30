@@ -11,18 +11,18 @@ from torch import nn
 import torchsde
 from tqdm.auto import trange, tqdm
 
-from ldm_patched.modules import utils
-from ldm_patched.k_diffusion import deis
-from ldm_patched.k_diffusion import sa_solver
-import ldm_patched.modules.model_patcher
-import ldm_patched.modules.model_sampling
-import ldm_patched.k_diffusion.sampling
+from comfy import utils
+from comfy.k_diffusion import deis
+from comfy.k_diffusion import sa_solver
+import comfy.model_patcher
+import comfy.model_sampling
+import comfy.k_diffusion.sampling
 import torchdiffeq
 import modules.shared
 from torch import no_grad, FloatTensor
 from typing import Protocol, Optional, Dict, Any, TypedDict, NamedTuple, List
 from itertools import pairwise
-from ldm_patched.modules.model_sampling import CONST
+from comfy.model_sampling import CONST
 from modules.shared import opts
 import numpy as np
 
@@ -347,7 +347,7 @@ class BrownianTreeNoiseSampler:
 
 def sigma_to_half_log_snr(sigma, model_sampling):
     """Convert sigma to half-logSNR log(alpha_t / sigma_t)."""
-    if isinstance(model_sampling, ldm_patched.modules.model_sampling.CONST):
+    if isinstance(model_sampling, comfy.model_sampling.CONST):
         # log((1 - t) / t) = log((1 - sigma) / sigma)
         return sigma.logit().neg()
     return sigma.log().neg()
@@ -355,7 +355,7 @@ def sigma_to_half_log_snr(sigma, model_sampling):
 
 def half_log_snr_to_sigma(half_log_snr, model_sampling):
     """Convert half-logSNR log(alpha_t / sigma_t) to sigma."""
-    if isinstance(model_sampling, ldm_patched.modules.model_sampling.CONST):
+    if isinstance(model_sampling, comfy.model_sampling.CONST):
         # 1 / (1 + exp(half_log_snr))
         return half_log_snr.neg().sigmoid()
     return half_log_snr.neg().exp()
@@ -365,7 +365,7 @@ def offset_first_sigma_for_snr(sigmas, model_sampling, percent_offset=1e-4):
     """Adjust the first sigma to avoid invalid logSNR."""
     if len(sigmas) <= 1:
         return sigmas
-    if isinstance(model_sampling, ldm_patched.modules.model_sampling.CONST):
+    if isinstance(model_sampling, comfy.model_sampling.CONST):
         if sigmas[0] >= 1:
             sigmas = sigmas.clone()
             sigmas[0] = model_sampling.percent_to_sigma(percent_offset)
@@ -1167,7 +1167,7 @@ def sample_euler_cfg_pp(model, x, sigmas, extra_args=None, callback=None, disabl
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
 
     s_in = x.new_ones([x.shape[0]])
     for i in trange(len(sigmas) - 1, disable=disable):
@@ -1201,7 +1201,7 @@ def sample_euler_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback=No
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
 
     s_in = x.new_ones([x.shape[0]])
     for i in trange(len(sigmas) - 1, disable=disable):
@@ -1242,7 +1242,7 @@ def sample_dpmpp_2s_ancestral_cfg_pp(model, x, sigmas, extra_args=None, callback
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
     s_in = x.new_ones([x.shape[0]])
     sigma_fn = lambda t: t.neg().exp()
     t_fn = lambda sigma: sigma.log().neg()
@@ -1287,7 +1287,7 @@ def sample_dpmpp_2s_ancestral_cfg_pp_dyn(model, x, sigmas, extra_args=None, call
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
 
     s_in = x.new_ones([x.shape[0]])
     sigma_fn = lambda t: t.neg().exp()
@@ -1335,7 +1335,7 @@ def sample_dpmpp_2s_ancestral_cfg_pp_intern(model, x, sigmas, extra_args=None, c
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
 
     s_in = x.new_ones([x.shape[0]])
     sigma_fn = lambda t: t.neg().exp()
@@ -1415,7 +1415,7 @@ def sample_dpmpp_2m_cfg_pp(model, x, sigmas, extra_args=None, callback=None, dis
         return args["denoised"]
     
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
     for i in trange(len(sigmas) - 1, disable=disable):
         denoised = model(x, sigmas[i] * s_in, **extra_args)
         if callback is not None:
@@ -1453,7 +1453,7 @@ def sample_dpmpp_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None, di
         return args["denoised"]
     
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
     
     s_in = x.new_ones([x.shape[0]])
     sigma_fn = lambda t: t.neg().exp()
@@ -1523,7 +1523,7 @@ def sample_dpmpp_3m_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None,
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(model_options, post_cfg_function, disable_cfg1_optimization=True)
 
     for i in trange(len(sigmas) - 1, disable=disable):
         denoised = model(x, sigmas[i] * s_in, **extra_args)
@@ -1806,7 +1806,7 @@ def dy_sampling_step_cfg_pp(x, model, sigma_next, i, sigma, sigma_hat, callback,
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
 
@@ -1882,7 +1882,7 @@ def sample_euler_dy_cfg_pp(
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
 
@@ -1917,7 +1917,7 @@ def smea_sampling_step_cfg_pp(x, model, sigma_next, i, sigma, sigma_hat, callbac
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
 
@@ -1966,7 +1966,7 @@ def sample_euler_smea_dy_cfg_pp(
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
 
@@ -2023,7 +2023,7 @@ def sample_euler_ancestral_dy_cfg_pp(
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
 
@@ -2083,7 +2083,7 @@ def sample_dpmpp_2m_dy_cfg_pp(
         return args["denoised"]
 
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
 
@@ -2620,7 +2620,7 @@ def sample_kohaku_lonyu_yog_cfg_pp(
         return args["denoised"]
     
     model_options = extra_args.get("model_options", {}).copy()
-    extra_args["model_options"] = ldm_patched.modules.model_patcher.set_model_options_post_cfg_function(
+    extra_args["model_options"] = comfy.model_patcher.set_model_options_post_cfg_function(
         model_options, post_cfg_function, disable_cfg1_optimization=True
     )
     
@@ -2743,7 +2743,7 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
     return sampler_function(**kwargs)
 
 
-_vendored = ldm_patched.k_diffusion.sampling
+_vendored = comfy.k_diffusion.sampling
 
 
 def __getattr__(name):

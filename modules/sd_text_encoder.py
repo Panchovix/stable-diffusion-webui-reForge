@@ -5,9 +5,9 @@ from dataclasses import dataclass
 
 from modules import script_callbacks, shared, paths
 from modules.timer import Timer
-import ldm_patched.modules.utils
-import ldm_patched.modules.model_detection
-from ldm_patched.modules.sd import CLIP
+import comfy.utils
+import comfy.model_detection
+from comfy.sd import CLIP
 
 # Global state for text encoder management
 text_encoder_options = []
@@ -81,14 +81,14 @@ class CheckpointTextEncoder(SdTextEncoder):
         
         try:
             # Load state dict from file
-            state_dict, metadata = ldm_patched.modules.utils.load_torch_file(
+            state_dict, metadata = comfy.utils.load_torch_file(
                 self.te_info.filename, return_metadata=True
             )
             timer.record("load state dict")
             
             # Detect model configuration
-            diffusion_model_prefix = ldm_patched.modules.model_detection.unet_prefix_from_state_dict(state_dict)
-            model_config = ldm_patched.modules.model_detection.model_config_from_unet(
+            diffusion_model_prefix = comfy.model_detection.unet_prefix_from_state_dict(state_dict)
+            model_config = comfy.model_detection.model_config_from_unet(
                 state_dict, diffusion_model_prefix, metadata=metadata
             )
             
@@ -109,7 +109,7 @@ class CheckpointTextEncoder(SdTextEncoder):
             timer.record("process clip state dict")
             
             # Create CLIP model
-            parameters = ldm_patched.modules.utils.calculate_parameters(clip_sd)
+            parameters = comfy.utils.calculate_parameters(clip_sd)
             embedding_directory = shared.cmd_opts.embeddings_dir
             
             clip = CLIP(

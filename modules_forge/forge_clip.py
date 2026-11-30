@@ -1,7 +1,7 @@
 import types
 import torch
 from modules.sd_hijack_clip import FrozenCLIPEmbedderWithCustomWords
-from ldm_patched.modules import model_management
+from comfy import model_management
 from modules import sd_models
 from modules.shared import opts
 

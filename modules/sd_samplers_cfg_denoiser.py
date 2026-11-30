@@ -6,8 +6,8 @@ import modules.shared as shared
 from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
 from modules_forge import forge_sampler
-from ldm_patched.modules.conds import CONDRegular
-from ldm_patched.modules.samplers import sampling_function
+from comfy.conds import CONDRegular
+from comfy.samplers import sampling_function
 
 
 def catenate_conds(conds):

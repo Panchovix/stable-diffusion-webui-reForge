@@ -2,8 +2,8 @@ import torch
 
 from modules_forge.supported_preprocessor import Preprocessor, PreprocessorParameter
 from modules_forge.shared import add_supported_preprocessor
-from ldm_patched.modules.samplers import sampling_function
-import ldm_patched.ldm.modules.attention as attention
+from comfy.samplers import sampling_function
+import comfy.ldm.modules.attention as attention
 
 
 def sdp(q, k, v, transformer_options):

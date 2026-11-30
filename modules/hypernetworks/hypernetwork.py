@@ -4,7 +4,7 @@ import inspect
 
 import torch
 from einops import rearrange, repeat
-from ldm_patched.ldm.util import default
+from comfy.ldm.util import default
 from modules import devices, shared, hashes, errors
 from torch import einsum
 from torch.nn.init import normal_, xavier_normal_, xavier_uniform_, kaiming_normal_, kaiming_uniform_, zeros_

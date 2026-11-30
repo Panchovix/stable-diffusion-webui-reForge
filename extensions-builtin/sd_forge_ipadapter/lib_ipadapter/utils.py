@@ -2,9 +2,9 @@ import re
 import torch
 import os
 import modules_forge.path_utils
-from ldm_patched.modules.clip_vision import clip_preprocess, Output
-import ldm_patched.modules.utils
-import ldm_patched.modules.model_management as model_management
+from comfy.clip_vision import clip_preprocess, Output
+import comfy.utils
+import comfy.model_management as model_management
 try:
     import torchvision.transforms.v2 as T
 except ImportError:
@@ -127,7 +127,7 @@ def get_lora_file(pattern):
     return lora_file
 
 def ipadapter_model_loader(file):
-    model = ldm_patched.modules.utils.load_torch_file(file, safe_load=True)
+    model = comfy.utils.load_torch_file(file, safe_load=True)
 
     if file.lower().endswith(".safetensors"):
         st_model = {"image_proj": {}, "ip_adapter": {}}

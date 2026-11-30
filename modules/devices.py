@@ -1,6 +1,6 @@
 import contextlib
 import torch
-import ldm_patched.modules.model_management as model_management
+import comfy.model_management as model_management
 
 
 def has_xpu() -> bool:

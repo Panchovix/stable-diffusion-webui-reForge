@@ -345,7 +345,7 @@ class Sampler:
         # backend is selected `sampling` already IS that module and this is a
         # no-op.
         try:
-            from ldm_patched.k_diffusion import sampling as _ldm_patched_sampling
+            from comfy.k_diffusion import sampling as _ldm_patched_sampling
         except ImportError:
             _ldm_patched_sampling = None
         if _ldm_patched_sampling is not None and _ldm_patched_sampling is not sampling:
@@ -412,7 +412,7 @@ class Sampler:
         if opts.sd_sampling == "A1111":
             from k_diff.k_diffusion.sampling import BrownianTreeNoiseSampler
         elif opts.sd_sampling == "ldm patched (Comfy)":
-            from ldm_patched.k_diffusion.sampling import BrownianTreeNoiseSampler
+            from comfy.k_diffusion.sampling import BrownianTreeNoiseSampler
         sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
         current_iter_seeds = p.all_seeds[p.iteration * p.batch_size:(p.iteration + 1) * p.batch_size]
         return BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=current_iter_seeds)

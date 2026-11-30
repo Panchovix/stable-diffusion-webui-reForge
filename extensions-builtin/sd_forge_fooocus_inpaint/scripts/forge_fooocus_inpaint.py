@@ -5,10 +5,10 @@ import copy
 from modules_forge.shared import add_supported_control_model
 from modules_forge.supported_controlnet import ControlModelPatcher
 from modules_forge.forge_sampler import sampling_prepare
-from ldm_patched.modules.utils import load_torch_file
-from ldm_patched.modules import model_patcher
-from ldm_patched.modules.model_management import cast_to_device, current_loaded_models
-from ldm_patched.modules.lora import model_lora_keys_unet
+from comfy.utils import load_torch_file
+from comfy import model_patcher
+from comfy.model_management import cast_to_device, current_loaded_models
+from comfy.lora import model_lora_keys_unet
 
 
 def is_model_loaded(model):

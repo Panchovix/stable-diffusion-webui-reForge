@@ -4,7 +4,7 @@
 
 from modules_forge.nodes_frozen import nodes
 import torch
-import ldm_patched.modules.utils
+import comfy.utils
 
 
 class SVD_img2vid_Conditioning:
@@ -30,7 +30,7 @@ class SVD_img2vid_Conditioning:
     def encode(self, clip_vision, init_image, vae, width, height, video_frames, motion_bucket_id, fps, augmentation_level):
         output = clip_vision.encode_image(init_image)
         pooled = output.image_embeds.unsqueeze(0)
-        pixels = ldm_patched.modules.utils.common_upscale(init_image.movedim(-1,1), width, height, "bilinear", "center").movedim(1,-1)
+        pixels = comfy.utils.common_upscale(init_image.movedim(-1,1), width, height, "bilinear", "center").movedim(1,-1)
         encode_pixels = pixels[:,:,:,:3]
         if augmentation_level > 0:
             encode_pixels += torch.randn_like(pixels) * augmentation_level

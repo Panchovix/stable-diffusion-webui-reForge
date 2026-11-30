@@ -3,7 +3,7 @@ import collections
 from dataclasses import dataclass
 
 from modules import paths, shared, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
-from ldm_patched.modules import diffusers_convert
+from comfy import diffusers_convert
 
 import glob
 from copy import deepcopy
@@ -265,7 +265,7 @@ def _load_vae_dict(model, vae_dict_1):
         # (e.g. flux2/BN VAEs) and make sure Forge references are updated too.
         print(f"VAE load: state_dict mismatch, rebuilding VAE wrapper ({type(e).__name__}: {e})")
 
-        from ldm_patched.modules import sd as ldm_sd
+        from comfy import sd as ldm_sd
 
         device = getattr(forge_vae, "device", None)
         rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)

@@ -8,7 +8,7 @@ from modules import scripts
 from modules.shared_cmd_options import cmd_opts
 from modules_forge.shared import supported_preprocessors
 from modules.modelloader import load_file_from_url
-from ldm_patched.modules.controlnet import load_controlnet
+from comfy.controlnet import load_controlnet
 from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.forge_util import numpy_to_pytorch
 from modules_forge.shared import controlnet_dir

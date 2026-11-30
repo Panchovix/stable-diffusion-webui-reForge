@@ -5,8 +5,8 @@ import torch
 import numpy as np
 
 from modules import modelloader, paths, deepbooru_model, images, shared
-from ldm_patched.modules import model_management
-from ldm_patched.modules.model_patcher import ModelPatcher
+from comfy import model_management
+from comfy.model_patcher import ModelPatcher
 
 
 re_special = re.compile(r'([\\()])')

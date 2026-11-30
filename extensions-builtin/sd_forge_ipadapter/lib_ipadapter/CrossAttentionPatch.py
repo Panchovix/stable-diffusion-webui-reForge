@@ -1,7 +1,7 @@
 import torch
 import math
 import torch.nn.functional as F
-from ldm_patched.ldm.modules.attention import optimized_attention
+from comfy.ldm.modules.attention import optimized_attention
 from .utils import tensor_to_size
 
 class Attn2Replace:

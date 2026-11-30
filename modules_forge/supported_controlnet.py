@@ -1,10 +1,10 @@
 import os
 import torch
-from ldm_patched.modules.controlnet import ControlLora, ControlNet, load_t2i_adapter, ControlBase
-from ldm_patched.modules.model_patcher import ModelPatcher
-from ldm_patched.modules import model_management, utils, ops, model_detection
-from ldm_patched.controlnet import cldm
-from ldm_patched.modules.ops import manual_cast
+from comfy.controlnet import ControlLora, ControlNet, load_t2i_adapter, ControlBase
+from comfy.model_patcher import ModelPatcher
+from comfy import model_management, utils, ops, model_detection
+from comfy.cldm import cldm
+from comfy.ops import manual_cast
 from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.shared import add_supported_control_model
 

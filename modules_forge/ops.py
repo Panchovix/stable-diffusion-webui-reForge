@@ -1,7 +1,7 @@
 import time
 import torch
 import contextlib
-from ldm_patched.modules import model_management
+from comfy import model_management
 
 
 @contextlib.contextmanager

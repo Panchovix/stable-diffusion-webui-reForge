@@ -1,4 +1,4 @@
-import ldm_patched.modules.model_base
+import comfy.model_base
 import torch
 
 class RescaleCFG:

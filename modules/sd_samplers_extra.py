@@ -4,7 +4,7 @@ from modules.shared import opts
 if opts.sd_sampling == "A1111":
     from k_diff.k_diffusion import sampling
 elif opts.sd_sampling == "ldm patched (Comfy)":
-    from ldm_patched.k_diffusion import sampling as sampling
+    from comfy.k_diffusion import sampling as sampling
 
 
 @torch.no_grad()
@@ -19,7 +19,7 @@ def restart_sampler(model, x, sigmas, extra_args=None, callback=None, disable=No
     if opts.sd_sampling == "A1111":
         from k_diff.k_diffusion.sampling import to_d, get_sigmas_karras
     elif opts.sd_sampling == "ldm patched (Comfy)":
-        from ldm_patched.k_diffusion.sampling import to_d, get_sigmas_karras
+        from comfy.k_diffusion.sampling import to_d, get_sigmas_karras
 
     def heun_step(x, old_sigma, new_sigma, second_order=True):
         nonlocal step_id

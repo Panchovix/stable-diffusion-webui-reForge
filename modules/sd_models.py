@@ -17,14 +17,14 @@ from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
 import modules_forge.ops as forge_ops
-from ldm_patched.modules.ops import manual_cast
-from ldm_patched.modules import model_management as model_management
-import ldm_patched.modules.model_patcher
+from comfy.ops import manual_cast
+from comfy import model_management as model_management
+import comfy.model_patcher
 import weakref
 import logging as log
 
-import ldm_patched.modules.utils
-from ldm_patched.modules.patcher_extension import PatcherInjection
+import comfy.utils
+from comfy.patcher_extension import PatcherInjection
 
 # Create VAE structure preservation class
 class VAEStructurePreserver(PatcherInjection):
@@ -683,7 +683,7 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
             metadata = read_safetensors_header_metadata(checkpoint_info.filename)
         else:
             # Direct file loading to device
-            res, metadata = ldm_patched.modules.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
+            res, metadata = comfy.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
     else:
         # For regular checkpoints
         res = torch.load(

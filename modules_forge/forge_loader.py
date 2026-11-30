@@ -1,9 +1,9 @@
 import torch
 import contextlib
 import os
-from ldm_patched.modules import model_management
+from comfy import model_management
 
-import ldm_patched.modules.model_patcher
+import comfy.model_patcher
 
 from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
@@ -11,7 +11,7 @@ from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
 from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model
 from modules_forge.unet_patcher import UnetPatcher
-from ldm_patched.modules.model_base import model_sampling, ModelType, SD3
+from comfy.model_base import model_sampling, ModelType, SD3
 
 from modules_forge.args_parser import args
 

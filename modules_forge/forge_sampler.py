@@ -1,8 +1,8 @@
 import math
 import torch
-from ldm_patched.modules.conds import CONDRegular, CONDCrossAttn
-from ldm_patched.modules.samplers import sampling_function
-from ldm_patched.modules import model_management
+from comfy.conds import CONDRegular, CONDCrossAttn
+from comfy.samplers import sampling_function
+from comfy import model_management
 
 
 def cond_from_a1111_to_patched_ldm(cond):

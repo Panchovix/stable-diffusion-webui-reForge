@@ -11,8 +11,8 @@ from torchvision import transforms
 from torchvision.transforms.functional import InterpolationMode
 
 from modules import devices, paths, shared, modelloader, errors
-from ldm_patched.modules import model_management
-from ldm_patched.modules.model_patcher import ModelPatcher
+from comfy import model_management
+from comfy.model_patcher import ModelPatcher
 
 
 blip_image_eval_size = 384

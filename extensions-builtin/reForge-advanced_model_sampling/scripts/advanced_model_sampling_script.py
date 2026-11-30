@@ -5,7 +5,7 @@ import gradio as gr
 import torch
 from modules import scripts, shared
 from modules.shared import opts
-from ldm_patched.modules import model_sampling
+from comfy import model_sampling
 from advanced_model_sampling.nodes_model_advanced import (
     ModelSamplingDiscrete, ModelSamplingContinuousEDM, ModelSamplingContinuousV,
     ModelSamplingStableCascade, ModelSamplingSD3, ModelSamplingAuraFlow, ModelSamplingFlux

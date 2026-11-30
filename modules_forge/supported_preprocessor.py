@@ -2,10 +2,10 @@ import cv2
 import torch
 
 from modules_forge.shared import add_supported_preprocessor, preprocessor_dir
-from ldm_patched.modules import model_management
-from ldm_patched.modules.model_patcher import ModelPatcher
+from comfy import model_management
+from comfy.model_patcher import ModelPatcher
 from modules_forge.forge_util import resize_image_with_pad
-import ldm_patched.modules.clip_vision
+import comfy.clip_vision
 from modules.modelloader import load_file_from_url
 from modules_forge.forge_util import numpy_to_pytorch
 
@@ -130,7 +130,7 @@ class PreprocessorClipVision(Preprocessor):
         if ckpt_path in PreprocessorClipVision.global_cache:
             self.clipvision = PreprocessorClipVision.global_cache[ckpt_path]
         else:
-            self.clipvision = ldm_patched.modules.clip_vision.load(ckpt_path)
+            self.clipvision = comfy.clip_vision.load(ckpt_path)
             PreprocessorClipVision.global_cache[ckpt_path] = self.clipvision
 
         # Set up the model patcher for the CLIP vision model

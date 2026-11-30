@@ -6,7 +6,7 @@ import random
 import string
 import cv2
 
-from ldm_patched.modules import model_management
+from comfy import model_management
 
 
 def prepare_free_memory(aggressive=False):

@@ -7,11 +7,11 @@ import math
 import time
 from cachetools import LRUCache
 
-import ldm_patched.modules.utils
-import ldm_patched.modules.model_management
-from ldm_patched.modules.controlnet import ControlNet
-from ldm_patched.modules.clip_vision import clip_preprocess
-from ldm_patched.ldm.modules.attention import optimized_attention
+import comfy.utils
+import comfy.model_management
+from comfy.controlnet import ControlNet
+from comfy.clip_vision import clip_preprocess
+from comfy.ldm.modules.attention import optimized_attention
 from modules_forge import path_utils as folder_paths
 from modules_forge import forge_memory
 
@@ -193,11 +193,11 @@ def image_add_noise(image, noise):
 
 def zeroed_hidden_states(clip_vision, batch_size):
     image = torch.zeros([batch_size, 224, 224, 3])
-    ldm_patched.modules.model_management.load_model_gpu(clip_vision.patcher)
+    comfy.model_management.load_model_gpu(clip_vision.patcher)
     pixel_values = clip_preprocess(image.to(clip_vision.load_device)).float()
     output = clip_vision.model(pixel_values=pixel_values, intermediate_output=-2)
     intermediate = output[1] if len(output) >= 3 else output[0]
-    return intermediate.to(ldm_patched.modules.model_management.intermediate_device())
+    return intermediate.to(comfy.model_management.intermediate_device())
 
 def min_(tensor_list):
     # return the element-wise min of the tensor list.
@@ -576,7 +576,7 @@ class IPAdapterModelLoader:
     def load_ipadapter_model(self, ipadapter_file):
         ckpt_path = folder_paths.get_full_path("ipadapter", ipadapter_file)
 
-        model = ldm_patched.modules.utils.load_torch_file(ckpt_path, safe_load=True)
+        model = comfy.utils.load_torch_file(ckpt_path, safe_load=True)
 
         if ckpt_path.lower().endswith(".safetensors"):
             st_model = {"image_proj": {}, "ip_adapter": {}}
@@ -687,8 +687,8 @@ class IPAdapterApply:
             
         apply_ipadapter_start = time.perf_counter()
 
-        self.dtype = torch.float16 if ldm_patched.modules.model_management.should_use_fp16() else torch.float32
-        self.device = ldm_patched.modules.model_management.get_torch_device()
+        self.dtype = torch.float16 if comfy.model_management.should_use_fp16() else torch.float32
+        self.device = comfy.model_management.get_torch_device()
         self.weight = weight
         self.is_full = "proj.3.weight" in ipadapter["image_proj"]
         self.is_portrait = "proj.2.weight" in ipadapter["image_proj"] and not "proj.3.weight" in ipadapter["image_proj"] and not "0.to_q_lora.down.weight" in ipadapter["ip_adapter"]
@@ -1062,17 +1062,17 @@ class IPAdapterEncoder:
         
         if image_2 is not None:
             if image_1.shape[1:] != image_2.shape[1:]:
-                image_2 = ldm_patched.modules.utils.common_upscale(image_2.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
+                image_2 = comfy.utils.common_upscale(image_2.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
             image = torch.cat((image, image_2), dim=0)
             weight += [weight_2]*image_2.shape[0]
         if image_3 is not None:
             if image.shape[1:] != image_3.shape[1:]:
-                image_3 = ldm_patched.modules.utils.common_upscale(image_3.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
+                image_3 = comfy.utils.common_upscale(image_3.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
             image = torch.cat((image, image_3), dim=0)
             weight += [weight_3]*image_3.shape[0]
         if image_4 is not None:
             if image.shape[1:] != image_4.shape[1:]:
-                image_4 = ldm_patched.modules.utils.common_upscale(image_4.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
+                image_4 = comfy.utils.common_upscale(image_4.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
             image = torch.cat((image, image_4), dim=0)
             weight += [weight_4]*image_4.shape[0]
         

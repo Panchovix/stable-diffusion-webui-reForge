@@ -6,7 +6,7 @@ from modules import shared
 if shared.opts.sd_sampling == "A1111":
     from k_diff.k_diffusion import sampling
 elif shared.opts.sd_sampling == "ldm patched (Comfy)":
-    from ldm_patched.k_diffusion import sampling as sampling
+    from comfy.k_diffusion import sampling as sampling
 from modules.models.diffusion.uni_pc import uni_pc
 from modules.torch_utils import float64
 
