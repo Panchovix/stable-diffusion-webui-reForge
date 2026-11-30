@@ -1,0 +1,712 @@
+{
+ "alias": {
+  "ldm_patched.contrib.nodes": "modules_forge.nodes_frozen.nodes",
+  "ldm_patched.contrib.nodes_freelunch": "modules_forge.nodes_frozen.nodes_freelunch",
+  "ldm_patched.contrib.nodes_hypertile": "modules_forge.nodes_frozen.nodes_hypertile",
+  "ldm_patched.contrib.nodes_model_downscale": "modules_forge.nodes_frozen.nodes_model_downscale",
+  "ldm_patched.contrib.nodes_photomaker": "modules_forge.nodes_frozen.nodes_photomaker",
+  "ldm_patched.contrib.nodes_sag": "modules_forge.nodes_frozen.nodes_sag",
+  "ldm_patched.contrib.nodes_stable3d": "modules_forge.nodes_frozen.nodes_stable3d",
+  "ldm_patched.contrib.nodes_tomesd": "modules_forge.nodes_frozen.nodes_tomesd",
+  "ldm_patched.contrib.nodes_video_model": "modules_forge.nodes_frozen.nodes_video_model",
+  "ldm_patched.controlnet": "comfy.cldm",
+  "ldm_patched.controlnet.cldm": "comfy.cldm.cldm",
+  "ldm_patched.k_diffusion": "comfy.k_diffusion",
+  "ldm_patched.k_diffusion.deis": "comfy.k_diffusion.deis",
+  "ldm_patched.k_diffusion.sa_solver": "comfy.k_diffusion.sa_solver",
+  "ldm_patched.k_diffusion.sampling": "comfy.k_diffusion.sampling",
+  "ldm_patched.k_diffusion.utils": "comfy.k_diffusion.utils",
+  "ldm_patched.ldm": "comfy.ldm",
+  "ldm_patched.ldm.modules.attention": "comfy.ldm.modules.attention",
+  "ldm_patched.ldm.modules.diffusionmodules.openaimodel": "comfy.ldm.modules.diffusionmodules.openaimodel",
+  "ldm_patched.ldm.util": "comfy.ldm.util",
+  "ldm_patched.modules": "comfy",
+  "ldm_patched.modules.clip_model": "comfy.clip_model",
+  "ldm_patched.modules.clip_vision": "comfy.clip_vision",
+  "ldm_patched.modules.conds": "comfy.conds",
+  "ldm_patched.modules.controlnet": "comfy.controlnet",
+  "ldm_patched.modules.latent_formats": "comfy.latent_formats",
+  "ldm_patched.modules.lora": "comfy.lora",
+  "ldm_patched.modules.model_base": "comfy.model_base",
+  "ldm_patched.modules.model_detection": "comfy.model_detection",
+  "ldm_patched.modules.model_management": "comfy.model_management",
+  "ldm_patched.modules.model_patcher": "comfy.model_patcher",
+  "ldm_patched.modules.model_sampling": "comfy.model_sampling",
+  "ldm_patched.modules.ops": "comfy.ops",
+  "ldm_patched.modules.patcher_extension": "comfy.patcher_extension",
+  "ldm_patched.modules.sampler_helpers": "comfy.sampler_helpers",
+  "ldm_patched.modules.samplers": "comfy.samplers",
+  "ldm_patched.modules.sd": "comfy.sd",
+  "ldm_patched.modules.sd1_clip": "comfy.sd1_clip",
+  "ldm_patched.modules.sdxl_clip": "comfy.sdxl_clip",
+  "ldm_patched.modules.supported_models": "comfy.supported_models",
+  "ldm_patched.modules.supported_models_base": "comfy.supported_models_base",
+  "ldm_patched.modules.text_encoders": "comfy.text_encoders",
+  "ldm_patched.modules.utils": "comfy.utils",
+  "ldm_patched.modules.weight_adapter": "comfy.weight_adapter",
+  "ldm_patched.utils.path_utils": "modules_forge.path_utils"
+ },
+ "bodies": {
+  "comfy.clip_model.CLIPEmbeddings.forward": "c36773231d6774dce3eaab5a1612c0d456a949f990fda488cb23425cc573219a",
+  "comfy.clip_model.CLIPTextModel_.forward": "4565354fd260f5f046096611412210219726cf2e81a758a5e7f2feb95da1ebb9",
+  "comfy.k_diffusion.sampling.default_noise_sampler": "ff99eda51ce1ef93d2c5508045840100f7cd18726278a7dca5d812aaca8871f2",
+  "comfy.ldm.modules.attention.optimized_attention_for_device": "16e58e81fead33767c8f8b77002681e3e45a9642e5a2cee05cc428ff2b76d614",
+  "comfy.ldm.modules.attention.wrap_attn": "5158656fa2d94c1d0c1e5cf01937570083490030006fb684b4c85f0a6357de01",
+  "comfy.model_detection.model_config_from_unet_config": "2e3e3091359bb92bde9f3b76c3bfbce0cfe762ec44ef758b28392e8eae3a94c1",
+  "comfy.model_management.LoadedModel.is_dead": "3f1fd506778d1e02c66de145e26a67e239e9ea4e49a810ae2ffb4ce5446649a1",
+  "comfy.model_management.cleanup_models_gc": "847e5f48fea3a65f2c126c701d8847e3fa5cf8012b1a635e8a93a5ac4ba1a086",
+  "comfy.model_patcher.ModelPatcher.cleanup": "19183babd4d54f26756522297b6f31fe86789dfd45b08c843749d3cc3c4b5122",
+  "comfy.model_patcher.ModelPatcher.clone": "23a9bb023ac552ae8e267f5ed7e60678655012726a26e7bf44007d6f7e2d3c93",
+  "comfy.model_patcher.ModelPatcher.pre_run": "ef0baa168c728933f46674c81d94cf06ee92fd31d23deea0f30286ec9e7431a7",
+  "comfy.model_patcher.ModelPatcher.prepare_state": "62f86bfa10e523d5fc19ccb83c70a034dee8701f06e2e240adb6d806d7f66e0b",
+  "comfy.model_patcher.ModelPatcher.set_model_optimized_attention": "c8c3777446c397df1eca1101527547c8742eb10657ea00cfce5b42bed418d21a",
+  "comfy.ops.pick_operations": "16dd5f5805e166d11a8539d78c62fbe34e5d2fcb4a40ae3c48c99ef3941486e2",
+  "comfy.samplers._calc_cond_batch": "896c0685a58034d8c70652ae4adff8bf75ddc804f0c6c11ef1b043444c26a1ff",
+  "comfy.samplers.calc_cond_batch": "f42edaea3d4111107cf9817fa8239812f4bef243855ac233724beb89be479609",
+  "comfy.samplers.cfg_function": "dc6e5b26dd4c0caca997ee6a6b7a6299a8ed232a2d0fca0c80d19f59087b3d66",
+  "comfy.samplers.get_area_and_mult": "dbe1d73fc788ef886bbcd63f2eabe528981fde66b5eb5b07da56b630197a94da",
+  "comfy.samplers.sampling_function": "b3208bf0c3a8c0670e0bd45e3dc3e1c0c6879106afb42fbc6d88e11f3c9fbd08",
+  "comfy.sd.VAE.__init__": "0b3fd15f5c3a81467c505de6ee43b09f72af743a44ab8a1aa332acc5077f55db",
+  "comfy.sd.load_state_dict_guess_config": "1926edc9e2d6bf34e64d52264ff92d9d8efe7b268e00189a8aafa802cbd39fc1",
+  "comfy.supported_models_base.BASE.__getattr__": "c8bfa5064d091ef8abe299c07d4687f49eeb03da545dd9791810039b1a3369f0",
+  "comfy.utils.deepcopy_list_dict": "ce3d7203fe20af3a33fa56f3c78780a1c282f6f05f40e34a04954ebfb123fd31",
+  "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
+ },
+ "comfy": {
+  "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+  "describe": "v0.46.0-64-g026ed501"
+ },
+ "flags": [
+  "--async-offload",
+  "--bf16-text-enc",
+  "--bf16-unet",
+  "--bf16-vae",
+  "--cpu",
+  "--cpu-vae",
+  "--deterministic",
+  "--disable-async-offload",
+  "--disable-dynamic-vram",
+  "--disable-mmap",
+  "--disable-nvml-pressure",
+  "--disable-pinned-memory",
+  "--disable-smart-memory",
+  "--disable-xformers",
+  "--dont-upcast-attention",
+  "--fast",
+  "--force-channels-last",
+  "--force-fp16",
+  "--force-fp32",
+  "--force-upcast-attention",
+  "--fp16-text-enc",
+  "--fp16-unet",
+  "--fp16-vae",
+  "--fp32-text-enc",
+  "--fp32-unet",
+  "--fp32-vae",
+  "--fp64-unet",
+  "--fp8_e4m3fn-text-enc",
+  "--fp8_e4m3fn-unet",
+  "--fp8_e5m2-text-enc",
+  "--fp8_e5m2-unet",
+  "--fp8_e8m0fnu-unet",
+  "--gpu-only",
+  "--highvram",
+  "--lowvram",
+  "--mmap-torch-files",
+  "--novram",
+  "--oneapi-device-selector",
+  "--reserve-vram",
+  "--supports-fp8-compute",
+  "--use-flash-attention",
+  "--use-pytorch-cross-attention",
+  "--use-quad-cross-attention",
+  "--use-split-cross-attention"
+ ],
+ "hot_patches": [
+  "comfy.k_diffusion.sampling.torch",
+  "comfy.k_diffusion.sampling.to_d",
+  "comfy.supported_models.models",
+  "comfy.ldm.modules.attention.register_attention_function"
+ ],
+ "python": "3.12",
+ "signatures": {
+  "comfy.checkpoint_convert.convert_checkpoint": {
+   "kind": "function",
+   "params": [
+    [
+     "state_dict",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.clip_vision.clip_preprocess": {
+   "kind": "function",
+   "params": [
+    [
+     "image",
+     "pos",
+     null
+    ],
+    [
+     "size",
+     "pos",
+     "224"
+    ],
+    [
+     "mean",
+     "pos",
+     "[0.48145466, 0.4578275, 0.40821073]"
+    ],
+    [
+     "std",
+     "pos",
+     "[0.26862954, 0.26130258, 0.27577711]"
+    ],
+    [
+     "crop",
+     "pos",
+     "True"
+    ]
+   ],
+   "via": "comfy.clip_model.clip_preprocess"
+  },
+  "comfy.ldm.modules.attention.BasicTransformerBlock": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "dim",
+     "pos",
+     null
+    ],
+    [
+     "n_heads",
+     "pos",
+     null
+    ],
+    [
+     "d_head",
+     "pos",
+     null
+    ],
+    [
+     "dropout",
+     "pos",
+     "0.0"
+    ],
+    [
+     "context_dim",
+     "pos",
+     "None"
+    ],
+    [
+     "gated_ff",
+     "pos",
+     "True"
+    ],
+    [
+     "checkpoint",
+     "pos",
+     "True"
+    ],
+    [
+     "ff_in",
+     "pos",
+     "False"
+    ],
+    [
+     "inner_dim",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_self_attn",
+     "pos",
+     "False"
+    ],
+    [
+     "disable_temporal_crossattention",
+     "pos",
+     "False"
+    ],
+    [
+     "switch_temporal_ca_to_sa",
+     "pos",
+     "False"
+    ],
+    [
+     "attn_precision",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "operations",
+     "pos",
+     "ops"
+    ]
+   ]
+  },
+  "comfy.ldm.modules.attention.CrossAttention": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "query_dim",
+     "pos",
+     null
+    ],
+    [
+     "context_dim",
+     "pos",
+     "None"
+    ],
+    [
+     "heads",
+     "pos",
+     "8"
+    ],
+    [
+     "dim_head",
+     "pos",
+     "64"
+    ],
+    [
+     "dropout",
+     "pos",
+     "0.0"
+    ],
+    [
+     "attn_precision",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "operations",
+     "pos",
+     "ops"
+    ]
+   ]
+  },
+  "comfy.ldm.modules.attention.optimized_attention": {
+   "kind": "value"
+  },
+  "comfy.ldm.modules.diffusionmodules.openaimodel": {
+   "kind": "module"
+  },
+  "comfy.model_management": {
+   "kind": "module"
+  },
+  "comfy.model_management.cast_to_device": {
+   "kind": "function",
+   "params": [
+    [
+     "tensor",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "dtype",
+     "pos",
+     null
+    ],
+    [
+     "copy",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_management.cuda_device_context": {
+   "kind": "function",
+   "params": [
+    [
+     "device",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_management.current_loaded_models": {
+   "kind": "value"
+  },
+  "comfy.model_patcher.ModelPatcher": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "load_device",
+     "pos",
+     null
+    ],
+    [
+     "offload_device",
+     "pos",
+     null
+    ],
+    [
+     "size",
+     "pos",
+     "0"
+    ],
+    [
+     "weight_inplace_update",
+     "pos",
+     "False"
+    ],
+    [
+     "fast_disk",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_patcher.set_model_options_patch_replace": {
+   "kind": "function",
+   "params": [
+    [
+     "model_options",
+     "pos",
+     null
+    ],
+    [
+     "patch",
+     "pos",
+     null
+    ],
+    [
+     "name",
+     "pos",
+     null
+    ],
+    [
+     "block_name",
+     "pos",
+     null
+    ],
+    [
+     "number",
+     "pos",
+     null
+    ],
+    [
+     "transformer_index",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.calc_cond_uncond_batch": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "cond",
+     "pos",
+     null
+    ],
+    [
+     "uncond",
+     "pos",
+     null
+    ],
+    [
+     "x_in",
+     "pos",
+     null
+    ],
+    [
+     "timestep",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sd.VAE": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sd",
+     "pos",
+     "None"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "config",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "metadata",
+     "pos",
+     "None"
+    ],
+    [
+     "no_init",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.sd.load_state_dict_guess_config": {
+   "kind": "function",
+   "params": [
+    [
+     "sd",
+     "pos",
+     null
+    ],
+    [
+     "output_vae",
+     "pos",
+     "True"
+    ],
+    [
+     "output_clip",
+     "pos",
+     "True"
+    ],
+    [
+     "output_clipvision",
+     "pos",
+     "False"
+    ],
+    [
+     "embedding_directory",
+     "pos",
+     "None"
+    ],
+    [
+     "output_model",
+     "pos",
+     "True"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "te_model_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "metadata",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_dynamic",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.sdxl_clip.SDXLClipG": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "'cpu'"
+    ],
+    [
+     "max_length",
+     "pos",
+     "77"
+    ],
+    [
+     "freeze",
+     "pos",
+     "True"
+    ],
+    [
+     "layer",
+     "pos",
+     "'penultimate'"
+    ],
+    [
+     "layer_idx",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.sdxl_clip.SDXLClipModel": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "'cpu'"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.sdxl_clip.SDXLRefinerClipModel": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "'cpu'"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.utils.bislerp": {
+   "kind": "function",
+   "params": [
+    [
+     "samples",
+     "pos",
+     null
+    ],
+    [
+     "width",
+     "pos",
+     null
+    ],
+    [
+     "height",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.utils.load_torch_file": {
+   "kind": "function",
+   "params": [
+    [
+     "ckpt",
+     "pos",
+     null
+    ],
+    [
+     "safe_load",
+     "pos",
+     "False"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "return_metadata",
+     "pos",
+     "False"
+    ]
+   ]
+  }
+ }
+}

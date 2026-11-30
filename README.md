@@ -80,6 +80,29 @@ If you got stuck in a merge to resolve conflicts, you can go back with `git merg
 
 Pre-done package is planned, but I'm not sure how to do it. Any PR or help with this is appreciated.
 
+# Backend: comfy/
+
+reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbatim copy of ComfyUI at the commit named in `comfy_upstream.txt`, under the GPL-3.0 (full text in `LICENSE-ComfyUI`, also listed in `html/licenses.html`).
+
+- Nothing under `comfy/` or `node_helpers.py` is edited by hand. What reForge needs on top of the backend lives in `modules_forge/`: the bootstrap that translates the reForge flags into `comfy/cli_args.py` flags, the loader, the model families, sage attention and the sampler overlay.
+- `ldm_patched.*` is kept only as a compatibility alias for third-party extensions (`modules_forge/compat/ldm_patched_alias.py`). It returns the same `comfy` module objects, logs a warning once per module and will be removed.
+- The complete list of runtime patches on the `comfy` namespace:
+  - `comfy.k_diffusion.sampling.torch` is replaced by `TorchHijack` while sampling, so the noise follows the WebUI seeds (`modules/sd_samplers_common.py`).
+  - `comfy.k_diffusion.sampling.to_d` is replaced when the sampling backend option is "ldm patched (Comfy)" (`modules/sd_schedulers.py`).
+  - `SDXL_flux2` is inserted in `comfy.supported_models.models` (`modules_forge/families.py`).
+  - The `sage_reforge` attention is registered through `comfy.ldm.modules.attention.register_attention_function` (`modules_forge/attention_sage.py`).
+
+### Syncing with upstream
+
+`tools/comfy_sync.py` runs with the WebUI venv and imports the backend on the CPU only. It needs a ComfyUI clone, which it only reads (and fetches, in `sync`).
+
+    python tools/comfy_sync.py check --clone PATH_TO_COMFYUI
+    python tools/comfy_sync.py sync REF --clone PATH_TO_COMFYUI
+
+`check` verifies that `comfy/` and `node_helpers.py` match the commit in `comfy_upstream.txt` entry by entry (mode, blob and path), compares the tree with the contracts in `tools/comfy_contract.json` (signatures of the backend symbols used by reForge and by third-party extensions, hashes of the function bodies reForge depends on, the `ldm_patched` alias table, the runtime patches above and the flags passed by the bootstrap), checks that every `comfy.*` name used in `modules/`, `modules_forge/`, `extensions-builtin/`, `ldm/` and `sgm/` exists, and imports the backend on the CPU (`--no-runtime` skips this). It exits with 1 when something is red. Yellow is something to read, not a failure: new parameters with a default, new upstream flags, or a contract function whose body changed.
+
+`sync REF` runs on a clean, separate worktree. It stops if upstream needs a newer torch than the launcher installs, replaces `comfy/`, `node_helpers.py` and `LICENSE-ComfyUI` with `git archive REF`, raises `comfy-kitchen`, `comfy-aimdo`, `transformers` and `huggingface_hub` in `requirements_versions.txt` only when upstream raised the floor, rewrites `comfy_upstream.txt`, and runs the checks against the new commit, printing the upstream flags that changed and the `git log -L` of every contract function whose body changed. The sync commit, `Backend: sync comfy/ to <describe>`, contains only those files. Whatever the checks force to change in reForge goes in a separate commit after it, together with `check --write`, which regenerates `tools/comfy_contract.json`. Before pushing, generate on the GPU and compare against the previous reference.
+
 # Forge/reForge Backend
 
 Forge/reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything now.
