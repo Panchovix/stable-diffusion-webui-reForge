@@ -8,6 +8,7 @@ from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callb
 from modules_forge import forge_sampler
 from comfy.conds import CONDRegular
 from comfy.samplers import sampling_function
+from comfy.patcher_extension import merge_nested_dicts
 
 
 def catenate_conds(conds):
@@ -206,13 +207,16 @@ class CFGDenoiser(torch.nn.Module):
         elif shared.opts.pad_cond_uncond and cond.shape[1] != uncond.shape[1]:
             cond, uncond = self.pad_cond_uncond(cond, uncond)
 
-        # Use forge_sample
         model = self.inner_model.inner_model.forge_objects.unet.model
         control = self.inner_model.inner_model.forge_objects.unet.controlnet_linked_list
         extra_concat_condition = self.inner_model.inner_model.forge_objects.unet.extra_concat_condition
         model_options = dict(self.inner_model.inner_model.forge_objects.unet.model_options)
         if kwargs.get('model_options', None):
             model_options.update(kwargs['model_options'])
+        transformer_options = dict(model_options.get("transformer_options", {}))
+        transformer_options["wrappers"] = merge_nested_dicts(transformer_options.get("wrappers", {}), self.inner_model.inner_model.forge_objects.unet.wrappers)
+        transformer_options["callbacks"] = merge_nested_dicts(transformer_options.get("callbacks", {}), self.inner_model.inner_model.forge_objects.unet.callbacks)
+        model_options["transformer_options"] = transformer_options
         model_options["sampler_pre_cfg_function"] = list(model_options.get("sampler_pre_cfg_function", [])) + [forge_sampler.edit_strength_pre_cfg]
         if opts.epsilon_scaling_enabled:
             model_options["sampler_post_cfg_function"] = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
