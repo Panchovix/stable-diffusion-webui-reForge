@@ -2,7 +2,6 @@ import torch
 from ldm_patched.modules.conds import CONDRegular, CONDCrossAttn
 from ldm_patched.modules.samplers import sampling_function
 from ldm_patched.modules import model_management
-from ldm_patched.modules.ops import cleanup_cache
 
 
 def cond_from_a1111_to_patched_ldm(cond):
@@ -146,5 +145,4 @@ def sampling_cleanup(unet):
     for cnet in unet.list_controlnets():
         cnet.cleanup()
     unet.cleanup()
-    cleanup_cache()
     return

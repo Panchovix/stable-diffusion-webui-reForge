@@ -4,7 +4,7 @@ from ldm_patched.modules.model_patcher import ModelPatcher
 from ldm_patched.modules.weight_adapter.lora import LoRAAdapter
 from ldm_patched.modules.sampler_helpers import convert_cond
 from ldm_patched.modules.samplers import encode_model_conds
-from ldm_patched.modules.args_parser import args
+from modules_forge.args_parser import args
 
 
 class UnetPatcher(ModelPatcher):
@@ -15,6 +15,10 @@ class UnetPatcher(ModelPatcher):
         self.extra_model_patchers_during_sampling = []
         self.extra_concat_condition = None
         self.compiled = False
+
+    @classmethod
+    def from_model_patcher(cls, mp):
+        return cls(mp.model, mp.load_device, mp.offload_device, mp.size, weight_inplace_update=mp.weight_inplace_update, fast_disk=mp.fast_disk)
 
     def clone(self, *args, **kwargs):
         n = super().clone(*args, **kwargs)

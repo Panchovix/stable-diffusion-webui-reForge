@@ -26,10 +26,6 @@ import logging as log
 import ldm_patched.modules.utils
 from ldm_patched.modules.patcher_extension import PatcherInjection
 
-# Store original functions
-original_set_attr = ldm_patched.modules.utils.set_attr
-original_set_attr_param = ldm_patched.modules.utils.set_attr_param
-
 # Create VAE structure preservation class
 class VAEStructurePreserver(PatcherInjection):
     """Injection that preserves VAE structure during model unloading"""
@@ -62,42 +58,6 @@ class VAEStructurePreserver(PatcherInjection):
     def eject(self, model_patcher):
         # Nothing needed on ejection
         pass
-
-# Safer versions of the attribute setting functions
-def safer_set_attr(obj, attr, value):
-    """A safer version of set_attr that checks for None objects and missing attributes"""
-    try:
-        attrs = attr.split(".")
-        for name in attrs[:-1]:
-            if obj is None:
-                return None
-            if not hasattr(obj, name):
-                return None
-            obj = getattr(obj, name)
-            
-        if obj is None:
-            return None
-            
-        prev = getattr(obj, attrs[-1], None)
-        setattr(obj, attrs[-1], value)  # Just set the value directly, don't convert to Parameter
-        return prev  # Return previous value instead of deleting it
-    except Exception as e:
-        # print(f"Error in safer_set_attr for {attr}: {str(e)}")
-        return None
-
-def safer_set_attr_param(obj, attr, value):
-    """A safer version of set_attr_param that handles None values and missing attributes"""
-    try:
-        if value is None:
-            return None
-        return safer_set_attr(obj, attr, torch.nn.Parameter(value, requires_grad=False))
-    except Exception as e:
-        # print(f"Error in safer_set_attr_param for {attr}: {str(e)}")
-        return None
-
-# Replace the original functions
-ldm_patched.modules.utils.set_attr = safer_set_attr
-ldm_patched.modules.utils.set_attr_param = safer_set_attr_param
 
 # Add a validation function for the VAE
 def validate_and_fix_vae(sd_model):
@@ -720,12 +680,10 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
                 # Move tensors to target device
                 res = {k: v.to(device) for k, v in res.items()}
                 del data  # Immediately delete raw data
+            metadata = read_safetensors_header_metadata(checkpoint_info.filename)
         else:
             # Direct file loading to device
-            res = safetensors.torch.load_file(
-                checkpoint_info.filename, 
-                device=device
-            )
+            res, metadata = ldm_patched.modules.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
     else:
         # For regular checkpoints
         res = torch.load(
@@ -733,9 +691,15 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
             map_location=shared.weight_load_location or model_management.get_torch_device()
         )
         res = get_state_dict_from_checkpoint(res)
+        metadata = None
     
     timer.record("load weights from disk")
-    return res
+    return res, metadata
+
+
+def read_safetensors_header_metadata(filename):
+    with safetensors.safe_open(filename, "pt") as f:
+        return f.metadata()
 
 
 class SkipWritingToConfig:
@@ -1072,11 +1036,12 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     try:
         if already_loaded_state_dict is not None:
             state_dict = already_loaded_state_dict
+            metadata = read_safetensors_header_metadata(checkpoint_info.filename) if checkpoint_info.is_safetensors else None
         else:
-            state_dict = get_checkpoint_state_dict(checkpoint_info, timer)
+            state_dict, metadata = get_checkpoint_state_dict(checkpoint_info, timer)
 
         # Load the model
-        sd_model = forge_loader.load_model_for_a1111(timer=timer, checkpoint_info=checkpoint_info, state_dict=state_dict)
+        sd_model = forge_loader.load_model_for_a1111(timer=timer, checkpoint_info=checkpoint_info, state_dict=state_dict, metadata=metadata)
         sd_model.filename = checkpoint_info.filename
     finally:
         # Always clear state dict, even on failure

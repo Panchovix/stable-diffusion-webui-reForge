@@ -4,6 +4,7 @@ import modules.devices as devices
 
 from modules import scripts
 from ldm_patched.modules import model_management
+from modules_forge import forge_memory
 
 
 class NeverOOMForForge(scripts.Script):
@@ -64,9 +65,9 @@ class NeverOOMForForge(scripts.Script):
             print(f'Encode:\t x:{encoder_tile_size}\t y:{encoder_tile_size}')
             print(f'Decode:\t x:{decoder_tile_size}\t y:{decoder_tile_size}')
 
-        model_management.VAE_ALWAYS_TILED = vae_enabled
-        model_management.VAE_ENCODE_TILE_SIZE_X = model_management.VAE_ENCODE_TILE_SIZE_Y = encoder_tile_size
-        model_management.VAE_DECODE_TILE_SIZE_X = model_management.VAE_DECODE_TILE_SIZE_Y = decoder_tile_size
+        forge_memory.VAE_ALWAYS_TILED = vae_enabled
+        forge_memory.VAE_ENCODE_TILE_SIZE_X = forge_memory.VAE_ENCODE_TILE_SIZE_Y = encoder_tile_size
+        forge_memory.VAE_DECODE_TILE_SIZE_X = forge_memory.VAE_DECODE_TILE_SIZE_Y = decoder_tile_size
         if self.previous_unet_enabled != unet_enabled:
             model_management.unload_all_models()
             if unet_enabled:

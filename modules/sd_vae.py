@@ -281,17 +281,6 @@ def _load_vae_dict(model, vae_dict_1):
         rebuilt.throw_exception_if_invalid()
         rebuilt.first_stage_model.requires_grad_(False)
 
-        # Preserve packing behavior driven by the UNet model config (needed for flux2 packed latents).
-        try:
-            model_config = model.forge_objects.unet.model.model_config if hasattr(model, "forge_objects") else None
-            if model_config is not None and hasattr(model_config, "packed_vae_latent_channels"):
-                rebuilt.set_packed_latents(
-                    model_config.packed_vae_latent_channels,
-                    getattr(model_config, "packed_vae_spatial_factor", 2),
-                )
-        except Exception as pack_e:
-            print(f"VAE load: warning, could not apply packed-latent settings ({pack_e})")
-
         if hasattr(model, "forge_objects") and getattr(model.forge_objects, "vae", None) is not None:
             model.forge_objects.vae = rebuilt
             if hasattr(model, "forge_objects_original") and getattr(model.forge_objects_original, "vae", None) is not None:

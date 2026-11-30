@@ -3,7 +3,6 @@ import argparse
 import enum
 import os
 from typing import Optional
-import ldm_patched.modules.options
 
 
 class EnumAction(argparse.Action):
@@ -194,10 +193,7 @@ def is_valid_directory(path: Optional[str]) -> Optional[str]:
         raise argparse.ArgumentTypeError(f"{path} is not a valid directory.")
     return path
 
-if ldm_patched.modules.options.args_parsing:
-    args = parser.parse_args()
-else:
-    args = parser.parse_args([])
+args = parser.parse_args([])
 
 if args.is_windows_embedded_python:
     args.in_browser = True

@@ -1,7 +1,7 @@
 import torch
 from PIL import Image
-from ldm_patched.modules.args_parser import args, LatentPreviewMethod
-from ldm_patched.taesd.taesd import TAESD
+from modules_forge.args_parser import args, LatentPreviewMethod
+from comfy.taesd.taesd import TAESD
 import ldm_patched.modules.model_management
 from modules_forge import path_utils
 import ldm_patched.modules.utils

@@ -13,6 +13,7 @@ from ldm_patched.modules.controlnet import ControlNet
 from ldm_patched.modules.clip_vision import clip_preprocess
 from ldm_patched.ldm.modules.attention import optimized_attention
 from modules_forge import path_utils as folder_paths
+from modules_forge import forge_memory
 
 from torch import nn
 from PIL import Image
@@ -282,7 +283,7 @@ class IPAdapter(nn.Module):
                            clip_embeddings_dim, clip_extra_context_tokens,
                            is_sdxl, is_plus, is_full, is_faceid, is_instant_id)
 
-            if ldm_patched.modules.model_management.enable_ipadapter_layer_cache():
+            if forge_memory.enable_ipadapter_layer_cache():
                 cls._cache[model_filename] = instance
 
             return instance

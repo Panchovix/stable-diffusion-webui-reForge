@@ -127,5 +127,4 @@ class FooocusInpaintPatcher(ControlModelPatcher):
         return
 
 
-model_patcher.extra_weight_calculators['fooocus'] = calculate_weight_fooocus
 add_supported_control_model(FooocusInpaintPatcher)

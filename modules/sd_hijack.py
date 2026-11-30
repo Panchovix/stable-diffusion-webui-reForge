@@ -170,11 +170,11 @@ class EmbeddingsWithFixes(torch.nn.Module):
         self.textual_inversion_key = textual_inversion_key
         self.weight = self.wrapped.weight
 
-    def forward(self, input_ids):
+    def forward(self, input_ids, **kwargs):
         batch_fixes = self.embeddings.fixes
         self.embeddings.fixes = None
 
-        inputs_embeds = self.wrapped(input_ids)
+        inputs_embeds = self.wrapped(input_ids, **kwargs)
 
         if batch_fixes is None or len(batch_fixes) == 0 or max([len(x) for x in batch_fixes]) == 0:
             return inputs_embeds

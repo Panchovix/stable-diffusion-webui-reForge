@@ -110,7 +110,8 @@ class ControlNetPatcher(ControlModelPatcher):
 
         controlnet_config.pop("out_channels")
         controlnet_config["hint_channels"] = controlnet_data["{}input_hint_block.0.weight".format(prefix)].shape[1]
-        control_model = cldm.ControlNet(**controlnet_config)
+        with model_management.cuda_device_context(load_device):
+            control_model = cldm.ControlNet(**controlnet_config)
 
         if pth:
             if 'difference' in controlnet_data:
