@@ -3,7 +3,6 @@ from __future__ import annotations
 import math
 import torch
 
-import sgm.models.diffusion
 from modules import devices, shared, prompt_parser
 from modules import torch_utils
 
@@ -12,7 +11,7 @@ from modules_forge import forge_schedule
 from modules_forge.forge_clip import move_clip_to_gpu
 
 
-def get_learned_conditioning(self: sgm.models.diffusion.DiffusionEngine, batch: prompt_parser.SdConditioning | list[str]):
+def get_learned_conditioning(self, batch: prompt_parser.SdConditioning | list[str]):
     move_clip_to_gpu()
 
 
@@ -37,7 +36,7 @@ def get_learned_conditioning(self: sgm.models.diffusion.DiffusionEngine, batch: 
     return c
 
 
-def apply_model(self: sgm.models.diffusion.DiffusionEngine, x, t, cond, *args, **kwargs):
+def apply_model(self, x, t, cond, *args, **kwargs):
     if self.model.diffusion_model.in_channels == 9:
         x = torch.cat([x] + cond['c_concat'], dim=1)
 
@@ -46,11 +45,6 @@ def apply_model(self: sgm.models.diffusion.DiffusionEngine, x, t, cond, *args, *
 
 def get_first_stage_encoding(self, x):  # SDXL's encode_first_stage does everything so get_first_stage_encoding is just there for compatibility
     return x
-
-
-sgm.models.diffusion.DiffusionEngine.get_learned_conditioning = get_learned_conditioning
-sgm.models.diffusion.DiffusionEngine.apply_model = apply_model
-sgm.models.diffusion.DiffusionEngine.get_first_stage_encoding = get_first_stage_encoding
 
 
 class SizeEmbedder(torch.nn.Module):
@@ -121,14 +115,3 @@ def extend_sdxl(model, parameterization):
     model.parameterization = parameterization
 
     model.alphas_cumprod = torch.asarray(forge_schedule.make_alphas_cumprod(0.00085, 0.0120, 1000), device=devices.device, dtype=torch.float32)
-
-
-
-sgm.modules.attention.print = shared.ldm_print
-sgm.modules.diffusionmodules.model.print = shared.ldm_print
-sgm.modules.diffusionmodules.openaimodel.print = shared.ldm_print
-sgm.modules.encoders.modules.print = shared.ldm_print
-
-# this gets the code to load the vanilla attention that we override
-sgm.modules.attention.SDP_IS_AVAILABLE = True
-sgm.modules.attention.XFORMERS_IS_AVAILABLE = False
