@@ -324,7 +324,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     if hasattr(forge_objects, '_separate_te_loaded'):
         sd_model._separate_te_loaded = True
     if args.torch_compile:
-        print("--torch-compile is not available on the reforge_comfy backend yet: the model runs without torch.compile")
+        from modules_forge import torch_compile
+        torch_compile.apply(forge_objects.unet, args)
     timer.record("forge load real models")
     
     embedders = [wrap_clip(forge_objects.clip, *text) for text in texts]

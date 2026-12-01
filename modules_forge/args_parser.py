@@ -89,15 +89,15 @@ fpte_group.add_argument("--bf16-text-enc", action="store_true", help="Store text
 parser.add_argument("--disable-ipex-hijack", action="store_true")
 
 parser.add_argument("--torch-compile", action='store_true', help="Enable torch.compile for potential speedups")
-parser.add_argument("--torch-compile-backend", type=str, default="inductor", choices=["inductor", "cudagraphs"], help="Backend for torch.compile")
+parser.add_argument("--torch-compile-backend", type=str, default="inductor", choices=["inductor", "cudagraphs"], help="Backend for torch.compile. The cudagraphs backend is not used with sage attention")
 parser.add_argument("--torch-compile-mode", type=str, default="default", 
                     choices=["default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"], 
-                    help="Compilation mode for torch.compile. Only applies to inductor backend")
+                    help="Compilation mode for torch.compile. Only applies to inductor backend. reduce-overhead and max-autotune run without CUDA graphs unless --torch-compile-cudagraphs is given")
 parser.add_argument("--torch-compile-epilogue-fusion", action='store_true', help="Enable epilogue fusion (requires max-autotune)")
 parser.add_argument("--torch-compile-max-autotune", action='store_true', help="Enable max autotune")
 parser.add_argument("--torch-compile-fallback-random", action='store_true', help="Enable fallback random")
 parser.add_argument("--torch-compile-shape-padding", action='store_true', help="Enable shape padding")
-parser.add_argument("--torch-compile-cudagraphs", action='store_true', help="Enable CUDA graphs")
+parser.add_argument("--torch-compile-cudagraphs", action='store_true', help="Enable CUDA graphs in the inductor backend. Ignored with sage attention")
 parser.add_argument("--torch-compile-trace", action='store_true', help="Enable tracing")
 parser.add_argument("--torch-compile-graph-diagram", action='store_true', help="Enable graph diagram")
 

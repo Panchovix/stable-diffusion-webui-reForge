@@ -1,0 +1,116 @@
+import inspect
+import logging
+import os
+
+import torch
+
+import comfy.utils
+from comfy.patcher_extension import WrappersMP
+from comfy.quant_ops import QUANT_ALGOS
+from modules.paths_internal import data_path
+from modules_forge import attention_sage, block_modifiers
+
+COMPILE_KEY = "torch.compile"
+RECOMPILE_LIMIT = 64
+STEP_KEYS = ("sample_sigmas", "cond_or_uncond", "uuids", "sigmas")
+FLAG_OPTIONS = {
+    "epilogue_fusion": "torch_compile_epilogue_fusion",
+    "max_autotune": "torch_compile_max_autotune",
+    "fallback_random": "torch_compile_fallback_random",
+    "shape_padding": "torch_compile_shape_padding",
+    "triton.cudagraphs": "torch_compile_cudagraphs",
+    "trace.enabled": "torch_compile_trace",
+    "trace.graph_diagram": "torch_compile_graph_diagram",
+}
+
+
+def skip_step_guards(guard_entries):
+    return [not ("transformer_options" in entry.name and any(f"['{key}']" in entry.name for key in STEP_KEYS)) for entry in guard_entries]
+
+
+def mark_spatial_dims_dynamic(module, args):
+    if args[0].ndim == 4:
+        torch._dynamo.mark_dynamic(args[0], [2, 3])
+
+
+def eager_reason(model, transformer_options):
+    if block_modifiers.active(transformer_options):
+        return "block modifiers are set"
+    if getattr(model, "model_lowvram", False):
+        return "the model is partially loaded (lowvram)"
+    patcher = getattr(model, "current_patcher", None)
+    if patcher is not None and patcher.weight_wrapper_patches:
+        return "weight wrapper patches are set"
+    return None
+
+
+class CompiledApplyModel:
+    def __init__(self, compiled):
+        self.compiled = compiled
+        self.eager_reason = None
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __call__(self, executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
+        reason = eager_reason(executor.class_obj, transformer_options)
+        if reason != self.eager_reason:
+            self.eager_reason = reason
+            if reason is not None:
+                logging.warning("torch.compile: %s, running without torch.compile until that changes", reason)
+        if reason is not None:
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        original = comfy.utils.set_attr(executor.class_obj, "diffusion_model", self.compiled)
+        try:
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        finally:
+            comfy.utils.set_attr(executor.class_obj, "diffusion_model", original)
+
+
+def compile_kwargs(cmd_args, sage):
+    backend = cmd_args.torch_compile_backend
+    if backend == "cudagraphs":
+        if sage:
+            logging.warning("torch.compile: the cudagraphs backend is not used with sage attention, the model runs without torch.compile")
+            return None
+        options = {}
+    else:
+        from torch._inductor import list_mode_options
+
+        mode = cmd_args.torch_compile_mode
+        options = dict(list_mode_options(mode))
+        options.update({key: True for key, flag in FLAG_OPTIONS.items() if getattr(cmd_args, flag)})
+        if sage or not cmd_args.torch_compile_cudagraphs:
+            if options.get("triton.cudagraphs"):
+                sources = ([f"mode {mode}"] if list_mode_options(mode).get("triton.cudagraphs") else []) + (["--torch-compile-cudagraphs"] if cmd_args.torch_compile_cudagraphs else [])
+                reason = "sage attention is active" if sage else "--torch-compile-cudagraphs is not set"
+                logging.warning("torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)", " and ".join(sources), reason)
+            options["triton.cudagraphs"] = False
+    print(f"torch.compile: {backend} backend, options {options}")
+    options["guard_filter_fn"] = skip_step_guards
+    limit = {"recompile_limit": RECOMPILE_LIMIT} if "recompile_limit" in inspect.signature(torch.compile).parameters else {}
+    return dict(backend=backend, options=options, dynamic=None, **limit)
+
+
+def apply(unet, cmd_args):
+    w4a8 = sorted({m.quant_format for m in unet.model.diffusion_model.modules() if QUANT_ALGOS.get(getattr(m, "quant_format", None), {}).get("comfy_tensor_layout") == "AsymW4A8Int8Layout"})
+    if w4a8:
+        logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
+        return
+    kwargs = compile_kwargs(cmd_args, cmd_args.use_sage_attention and attention_sage.available())
+    if kwargs is None:
+        return
+    import torch._dynamo
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    if os.environ.get("TORCHINDUCTOR_CACHE_DIR", default_cache_dir()) == default_cache_dir():
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(data_path, "cache", "inductor")
+    if hasattr(torch._dynamo.config, "recompile_limit"):
+        torch._dynamo.config.recompile_limit = RECOMPILE_LIMIT
+        torch._dynamo.config.accumulated_recompile_limit = 512
+    else:
+        torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
+    compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
+    compiled.register_forward_pre_hook(mark_spatial_dims_dynamic)
+    unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled))
