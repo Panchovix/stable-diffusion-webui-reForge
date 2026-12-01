@@ -353,14 +353,7 @@ class Sampler:
         extra_params_kwargs = {}
         for param_name in self.extra_params:
             if hasattr(p, param_name) and param_name in inspect.signature(self.func).parameters:
-                value = getattr(p, param_name)
-                # With the ldm patched (Comfy) backend p.fill_fields_from_opts() leaves s_churn and
-                # the rest None; a sampler comparing it (DPM2: s_churn > 0) then fails. Use the
-                # sampler's own default; the settings are applied over it below.
-                if value is None:
-                    value = getattr(self, param_name, None)
-                if value is not None:
-                    extra_params_kwargs[param_name] = value
+                extra_params_kwargs[param_name] = getattr(p, param_name)
 
         # Handle eta parameter
         if 'eta' in inspect.signature(self.func).parameters:

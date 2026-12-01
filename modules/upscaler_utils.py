@@ -48,9 +48,11 @@ def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
             except RuntimeError as error:
                 # "Prefer half-precision upscalers" turns a model that has no fp16 into bf16, but
                 # some architectures do not run in it: spandrel's DAT builds its shifted-window
-                # mask in float32, and its attention then meets bf16 values. Such a model is put
+                # mask in float32, and its attention then meets bf16 values (CUDA: "expected scalar
+                # type Float but found BFloat16"; CPU: "expected m1 and m2 to have the same dtype").
+                # The retry is once only, as the model is no longer in bf16. Such a model is put
                 # back in float32 for good and the patch is made again.
-                if param.dtype != torch.bfloat16 or "scalar type" not in str(error) or not hasattr(model, "float"):
+                if param.dtype != torch.bfloat16 or not hasattr(model, "float"):
                     raise
                 logger.warning("Upscaler model does not run in bfloat16, using float32: %s", error)
                 model.float()
