@@ -1,5 +1,7 @@
 import contextlib
 import copy
+import hashlib
+import logging
 import weakref
 
 import torch
@@ -7,6 +9,10 @@ from torch import nn
 
 from comfy.model_sampling import ModelSamplingDiscrete, rescale_zero_terminal_snr_sigmas
 from k_diff.k_diffusion import sampling, utils
+
+logger = logging.getLogger(__name__)
+_generations = {}
+_pristine_hashes = weakref.WeakKeyDictionary()
 
 
 class DiscreteSchedule(nn.Module):
@@ -185,7 +191,7 @@ def rescale_zero_terminal_snr_abar(alphas_cumprod):
     return alphas_bar
 
 
-def apply_alpha_schedule_override(sd_model, p=None, force_apply=False):
+def apply_alpha_schedule_override(sd_model, alphas_cumprod, p=None, force_apply=False):
     """
     Applies an override to the alpha schedule of the model according to settings.
     - downcasts the alpha schedule to half precision
@@ -193,10 +199,10 @@ def apply_alpha_schedule_override(sd_model, p=None, force_apply=False):
     """
     from modules import shared
 
-    if not hasattr(sd_model, 'alphas_cumprod') or not hasattr(sd_model, 'alphas_cumprod_original'):
+    if not hasattr(sd_model, 'alphas_cumprod'):
         return
 
-    sd_model.alphas_cumprod = sd_model.alphas_cumprod_original.to(shared.device)
+    sd_model.alphas_cumprod = alphas_cumprod.to(shared.device)
 
     if shared.opts.use_downcasted_alpha_bar:
         if p is not None:
@@ -215,9 +221,42 @@ def table_device():
     return devices.device
 
 
+def doble_ztsnr(rescale, model_sampling):
+    return bool(rescale and getattr(model_sampling, 'zsnr', False))
+
+
+def tabla_al_crear(override, img2img):
+    return bool(override and img2img)
+
+
+def ztsnr_solo_base(base, model):
+    return model is base
+
+
+def ams_no_refiner(ams, refiner):
+    return bool(ams and refiner)
+
+
+def sigmas_hash(sigmas):
+    return hashlib.sha256(sigmas.numpy().tobytes()).hexdigest()
+
+
+def patch_unet(p):
+    ztsnr = _generations.get(id(p))
+    if ztsnr is None or not ztsnr_solo_base(ztsnr[0](), p.sd_model):
+        return
+    unet = p.sd_model.forge_objects.unet.clone()
+    unet.add_object_patch('model_sampling', ztsnr[1])
+    p.sd_model.forge_objects.unet = unet
+    # tables created earlier read model_sampling through the patcher they captured: repoint it when it resolves to the pristine
+    model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
+    if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.get_model_object('model_sampling') is ztsnr[2]():
+        model_wrap.model_patcher = unet
+
+
 @contextlib.contextmanager
 def generation(p):
-    from modules import sd_models
+    from modules import processing, sd_models
     from modules.shared import opts
 
     advanced_model_sampling_script = next((x for x in p.scripts.alwayson_scripts if x.name == 'advanced model sampling for reforge'), None)
@@ -226,36 +265,55 @@ def generation(p):
         and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
         and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][3]
     )
+    ams = advanced_model_sampling_script is not None and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
+    rescale = (
+        (
+            opts.sd_noise_schedule == "Zero Terminal SNR"
+            or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
+            or force_apply_ztsnr
+        )
+        and p is not None
+        and opts.sampling_host_mode != "nativo"
+    )
+    override = rescale and not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False)
+    pristine = p.sd_model.forge_objects.unet.get_model_object('model_sampling') if rescale else None
+    refiner = getattr(p, 'refiner_checkpoint_info', None)
+    logger.debug(
+        "sampling_link: ztsnr_solo_base=%s doble_ztsnr=%s tabla_al_crear=%s ams_no_refiner=%s",
+        p.sd_model.sd_checkpoint_info.title if rescale else None,
+        doble_ztsnr(rescale, pristine),
+        tabla_al_crear(override, isinstance(p, processing.StableDiffusionProcessingImg2Img)),
+        ams_no_refiner(ams, refiner is not None and refiner != p.sd_model.sd_checkpoint_info),
+    )
     ztsnr_model = None
     ztsnr_model_sampling = None
+    ztsnr_alphas_cumprod = None
     try:
-        if (
-            (
-                opts.sd_noise_schedule == "Zero Terminal SNR"
-                or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
-                or force_apply_ztsnr
-            )
-            and p is not None
-            and opts.sampling_host_mode != "nativo"
-        ):
+        if rescale:
             # p.sd_model can switch to the refiner during p.sample, so keep the patched model
             ztsnr_model = p.sd_model
-            ztsnr_model_sampling = ztsnr_model.forge_objects.unet.get_model_object('model_sampling')
-            ztsnr_sigmas = ztsnr_model_sampling.sigmas
             ztsnr_alphas_cumprod = ztsnr_model.alphas_cumprod
-            ztsnr_model.sigmas_original = ztsnr_sigmas
-            ztsnr_model.alphas_cumprod_original = ztsnr_alphas_cumprod
-            if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
-                apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
+            if override:
+                apply_alpha_schedule_override(ztsnr_model, ztsnr_alphas_cumprod, p, force_apply=force_apply_ztsnr)
+            sigmas = pristine.sigmas.to("cpu", torch.float32, copy=True)
+            pristine_hash = sigmas_hash(sigmas)
+            if _pristine_hashes.setdefault(pristine, pristine_hash) != pristine_hash:
+                logger.warning("model_sampling was written in place after it was first read: %s, now %s", _pristine_hashes[pristine], pristine_hash)
+                _pristine_hashes[pristine] = pristine_hash
+            ztsnr_model_sampling = copy.deepcopy(pristine)
             # fixed devices by rule: rescale on a CPU fp32 copy, table and its log on table_device()
-            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas.to("cpu", torch.float32, copy=True)).to(table_device()))
+            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(sigmas).to(table_device()))
+            _generations[id(p)] = (weakref.ref(ztsnr_model), ztsnr_model_sampling, weakref.ref(pristine))
             ztsnr_model = weakref.ref(ztsnr_model)
         yield
     finally:
+        _generations.pop(id(p), None)
         # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
         ztsnr_model = ztsnr_model() if isinstance(ztsnr_model, weakref.ref) else ztsnr_model
-        if ztsnr_model_sampling is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
-            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, ztsnr_sigmas)
+        if ztsnr_alphas_cumprod is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
             ztsnr_model.alphas_cumprod = ztsnr_alphas_cumprod
-            del ztsnr_model.sigmas_original
-            del ztsnr_model.alphas_cumprod_original
+            unet = ztsnr_model.forge_objects.unet
+            if ztsnr_model_sampling is not None and unet.object_patches.get('model_sampling') is ztsnr_model_sampling:
+                unet = unet.clone()
+                del unet.object_patches['model_sampling']
+                ztsnr_model.forge_objects.unet = unet

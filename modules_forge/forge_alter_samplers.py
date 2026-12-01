@@ -196,7 +196,7 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             # Default to 'normal' if not available
             matched_scheduler = 'normal'
 
-        model_sampling = copy.deepcopy(self.unet.model.model_sampling).to(table_device())
+        model_sampling = copy.deepcopy(self.model.forge_objects.unet.get_model_object('model_sampling')).to(table_device())
         try:
             if use_turbo:
                 # Use Turbo scheduler

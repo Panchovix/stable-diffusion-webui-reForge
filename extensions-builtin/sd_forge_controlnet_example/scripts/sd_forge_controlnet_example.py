@@ -119,8 +119,8 @@ class ControlNetExampleForge(scripts.Script):
         # The advanced_sigma_weighting allows you to dynamically compute control
         # weights given diffusion timestep (sigma).
         # For example below code can softly make beginning steps stronger than ending steps.
-        sigma_max = unet.model.model_sampling.sigma_max
-        sigma_min = unet.model.model_sampling.sigma_min
+        sigma_max = unet.get_model_object('model_sampling').sigma_max
+        sigma_min = unet.get_model_object('model_sampling').sigma_min
         advanced_sigma_weighting = lambda s: (s - sigma_min) / (sigma_max - sigma_min)
 
         # You can even input a tensor to mask all control injections

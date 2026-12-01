@@ -126,6 +126,7 @@ def sample_processing(p, mode):
     if getattr(p, "enable_hr", False) or mode not in ("nativo", "nativo-ab") or mode == "nativo-ab" and init_latent is not None:
         raise NotImplementedError(f"sampling host mode {mode!r} does not cover this generation")
     p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+    sampling_link.patch_unet(p)
     unet = p.sd_model.forge_objects.unet
     if init_latent is None:
         latent, denoise, mask = torch.zeros([p.batch_size, 4, p.height // 8, p.width // 8]), 1.0, None
