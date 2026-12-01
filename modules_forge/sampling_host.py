@@ -232,6 +232,8 @@ def a1111_guider(unet):
 def sample_a1111(sampler, unet, x, sigmas, kwargs, *, seed):
     import torch
 
+    if sigmas.shape[-1] == 0:
+        return sampler.func(sampler.model_wrap_cfg, x, extra_args=sampler.sampler_extra_args, disable=False, callback=sampler.callback_state, **kwargs)
     a1111_sampler = a1111_sampler_class()(sampler, kwargs)
     a1111_guider(unet).sample(x, torch.zeros_like(x), a1111_sampler, sigmas, seed=seed)
     if a1111_sampler.result is None:

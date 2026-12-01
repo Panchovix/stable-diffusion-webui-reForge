@@ -8,7 +8,7 @@ from modules.script_callbacks import ExtraNoiseParams, extra_noise_callback
 from modules.shared import opts
 import modules.shared as shared
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
-from modules_forge import sampling_link
+from modules_forge import sampling_link, sampling_host
 
 
 samplers_timesteps = [
@@ -101,7 +101,8 @@ class CompVisSampler(sd_samplers_common.Sampler):
         return timesteps
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
-        sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        unet = self.model_wrap.inner_model.forge_objects.unet
+        sampling_prepare(unet, x=x)
 
         moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
 
@@ -142,7 +143,7 @@ class CompVisSampler(sd_samplers_common.Sampler):
         }
 
         try:
-            samples = self.launch_sampling(t_enc + 1, lambda: self.func(self.model_wrap_cfg, xi, extra_args=self.sampler_extra_args, disable=False, callback=self.callback_state, **extra_params_kwargs))
+            samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, timesteps_sched, extra_params_kwargs, seed=p.seeds[0]))
         finally:
             sampling_cleanup(shared.sd_model.forge_objects.unet)
             sampling_link.restore_alphas_cumprod(moved)
@@ -152,7 +153,8 @@ class CompVisSampler(sd_samplers_common.Sampler):
         return samples
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
-        sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        unet = self.model_wrap.inner_model.forge_objects.unet
+        sampling_prepare(unet, x=x)
 
         moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
 
@@ -174,7 +176,7 @@ class CompVisSampler(sd_samplers_common.Sampler):
             's_min_uncond': self.s_min_uncond
         }
         try:
-            samples = self.launch_sampling(steps, lambda: self.func(self.model_wrap_cfg, x, extra_args=self.sampler_extra_args, disable=False, callback=self.callback_state, **extra_params_kwargs))
+            samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, timesteps, extra_params_kwargs, seed=p.seeds[0]))
         finally:
             sampling_cleanup(shared.sd_model.forge_objects.unet)
             sampling_link.restore_alphas_cumprod(moved)

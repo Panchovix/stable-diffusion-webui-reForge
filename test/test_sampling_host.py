@@ -125,6 +125,12 @@ def run_checks():
     except RuntimeError:
         skipped = True
     checks["empty side channel raises"] = skipped and calls["func"] == []
+
+    calls["prepare"].clear()
+    sampler = ToySampler(toy_func, x)
+    empty = sigmas[:0]
+    result = sampling_host.sample_a1111(sampler, new_unet(seen_wrapper), x, empty, {"sigmas": empty}, seed=1)
+    checks["empty table runs the function outside the guider"] = result is x and calls["prepare"] == [] and calls["func"][-1]["model"] is sampler.model_wrap_cfg and calls["func"][-1]["disable"] is False and not hasattr(sampler.model_wrap_cfg, "sample_sigmas")
     return checks
 
 
