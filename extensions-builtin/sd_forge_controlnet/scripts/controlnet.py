@@ -512,11 +512,12 @@ class ControlNetForForgeOfficial(scripts.Script):
             'output': [0.0] * 12
         }
 
-        if unit.control_mode == external_code.ControlMode.CONTROL.value:
+        # The unit's mode is an enum by now (external_code.to_processing_unit); a string from elsewhere still counts.
+        if unit.control_mode in (external_code.ControlMode.CONTROL, external_code.ControlMode.CONTROL.value):
             params.model.positive_advanced_weighting = soft_weighting.copy()
             params.model.negative_advanced_weighting = zero_weighting.copy()
 
-        if unit.control_mode == external_code.ControlMode.PROMPT.value:
+        if unit.control_mode in (external_code.ControlMode.PROMPT, external_code.ControlMode.PROMPT.value):
             params.model.positive_advanced_weighting = soft_weighting.copy()
             params.model.negative_advanced_weighting = soft_weighting.copy()
 
