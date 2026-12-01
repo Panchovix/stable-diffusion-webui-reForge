@@ -35,6 +35,16 @@ def _sage_kernel(device):
     return sageattn
 
 
+@torch.library.custom_op("reforge::sageattn", mutates_args=())
+def _sageattn_op(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, tensor_layout: str) -> torch.Tensor:
+    return _sage_kernel(q.device)(q, k, v, tensor_layout=tensor_layout, is_causal=False).contiguous()
+
+
+@_sageattn_op.register_fake
+def _sageattn_fake(q, k, v, tensor_layout):
+    return q.new_empty((*q.shape[:-1], v.shape[-1]))
+
+
 def _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, **kwargs):
     if tensor_layout == "NHD":
         q, k, v = map(lambda t: t.transpose(1, 2), (q, k, v))
@@ -57,11 +67,14 @@ def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_
     if mask is not None or dim_head > 128 or q.dtype not in (torch.float16, torch.bfloat16):
         return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
 
-    try:
-        out = _sage_kernel(q.device)(q, k, v, tensor_layout=tensor_layout, is_causal=False)
-    except Exception as e:
-        logging.error("Error running sage attention: {}, using pytorch attention instead.".format(e))
-        return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
+    if torch.compiler.is_compiling():
+        out = torch.ops.reforge.sageattn(q, k, v, tensor_layout)
+    else:
+        try:
+            out = _sage_kernel(q.device)(q, k, v, tensor_layout=tensor_layout, is_causal=False)
+        except Exception as e:
+            logging.error("Error running sage attention: {}, using pytorch attention instead.".format(e))
+            return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
     if tensor_layout == "HND":
         if not skip_output_reshape:
             out = out.transpose(1, 2).reshape(b, -1, heads * dim_head)
