@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import hashlib
+import weakref
 from dataclasses import dataclass, field
 
 import torch
@@ -1043,6 +1044,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
                         sd_models.apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
                     ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(ztsnr_model.forge_objects.unet.model.device))
+                    ztsnr_model = weakref.ref(ztsnr_model)
 
                 if opts.sampling_host_mode == "a1111":
                     samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
@@ -1050,6 +1052,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
             finally:
                 # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
+                ztsnr_model = ztsnr_model() if isinstance(ztsnr_model, weakref.ref) else ztsnr_model
                 if ztsnr_model_sampling is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
                     ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, ztsnr_sigmas)
                     ztsnr_model.alphas_cumprod = ztsnr_alphas_cumprod
@@ -1450,6 +1453,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             else:
                 decoded_samples = None
 
+        self.sampler = None
         with sd_models.SkipWritingToConfig():
             sd_models.reload_model_weights(info=self.hr_checkpoint_info)
 

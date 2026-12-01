@@ -1007,6 +1007,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 complete_model_teardown(loaded_model)
                 break
 
+    loaded_model = None
     # Enforce model limit
     while len(model_data.loaded_sd_models) >= shared.opts.sd_checkpoints_limit:
         unload_first_loaded_model()

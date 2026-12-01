@@ -1,7 +1,8 @@
 from modules.shared import opts
 import torch
 import uuid
-from modules import prompt_parser, sd_samplers_common
+import gc
+from modules import prompt_parser, sd_samplers_common, sd_models
 import modules.shared as shared
 from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
@@ -79,6 +80,11 @@ class CFGDenoiser(torch.nn.Module):
         c, uc = self.p.get_conds()
         self.sampler.sampler_extra_args['cond'] = c
         self.sampler.sampler_extra_args['uncond'] = uc
+        if getattr(self.sampler.model_wrap, 'inner_model', None) not in sd_models.model_data.loaded_sd_models:
+            self.sampler.model_wrap = self.inner_model
+            if hasattr(self.sampler, 'unet'):
+                self.sampler.model, self.sampler.unet = shared.sd_model, shared.sd_model.forge_objects.unet
+            gc.collect()
 
     def pad_cond_uncond(self, cond, uncond):
         empty = shared.sd_model.cond_stage_model_empty_prompt
