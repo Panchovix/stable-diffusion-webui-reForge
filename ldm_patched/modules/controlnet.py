@@ -63,6 +63,72 @@ class StrengthType(Enum):
     CONSTANT = 1
     LINEAR_UP = 2
 
+def get_at(array, index, default=None):
+    return array[index] if 0 <= index < len(array) else default
+
+
+def compute_controlnet_weighting(control, cnet):
+    # Forge's weighting of a ControlNet's own control (backend/patcher/controlnet.py there):
+    # the control modes (positive/negative_advanced_weighting), the per-frame and per-sigma
+    # weights, and a unit's mask, all set by modules_forge.controlnet.apply_controlnet_advanced.
+    # cond_mark is 1 for the uncond part of the batch, built from the pass's cond_or_uncond.
+    positive_advanced_weighting = getattr(cnet, 'positive_advanced_weighting', None)
+    negative_advanced_weighting = getattr(cnet, 'negative_advanced_weighting', None)
+    advanced_frame_weighting = getattr(cnet, 'advanced_frame_weighting', None)
+    advanced_sigma_weighting = getattr(cnet, 'advanced_sigma_weighting', None)
+    advanced_mask_weighting = getattr(cnet, 'advanced_mask_weighting', None)
+
+    if positive_advanced_weighting is None and negative_advanced_weighting is None \
+            and advanced_frame_weighting is None and advanced_sigma_weighting is None \
+            and advanced_mask_weighting is None:
+        return control
+
+    transformer_options = getattr(cnet, 'transformer_options', None) or {}
+    cond_or_uncond = transformer_options.get('cond_or_uncond') or [0]
+    sigmas = transformer_options.get('sigmas')
+
+    for k, v in control.items():
+        for i in range(len(v)):
+            control_signal = control[k][i]
+
+            if not isinstance(control_signal, torch.Tensor):
+                continue
+
+            B, C, H, W = control_signal.shape
+            per_chunk = max(1, B // len(cond_or_uncond))
+            cond_mark = torch.tensor([float(part) for part in cond_or_uncond], device=control_signal.device,
+                                     dtype=control_signal.dtype).repeat_interleave(per_chunk)[:B]
+
+            positive_weight = 1.0
+            negative_weight = 1.0
+            sigma_weight = 1.0
+            frame_weight = 1.0
+
+            if positive_advanced_weighting is not None:
+                positive_weight = get_at(positive_advanced_weighting.get(k, []), i, 1.0)
+
+            if negative_advanced_weighting is not None:
+                negative_weight = get_at(negative_advanced_weighting.get(k, []), i, 1.0)
+
+            if advanced_sigma_weighting is not None and sigmas is not None:
+                sigma_weight = torch.cat([advanced_sigma_weighting(sigmas)] * len(cond_or_uncond)).to(control_signal)[:B]
+
+            if advanced_frame_weighting is not None:
+                frame_weight = torch.tensor(list(advanced_frame_weighting) * len(cond_or_uncond)).to(control_signal)[:B]
+
+            final_weight = positive_weight * (1.0 - cond_mark) + negative_weight * cond_mark
+            final_weight = final_weight * sigma_weight * frame_weight
+
+            if isinstance(advanced_mask_weighting, torch.Tensor):
+                mask = advanced_mask_weighting
+                if mask.shape[0] != 1 and B % mask.shape[0] == 0:
+                    mask = mask.repeat(B // mask.shape[0], 1, 1, 1)
+                control_signal = control_signal * torch.nn.functional.interpolate(mask.to(control_signal), size=(H, W), mode='bilinear')
+
+            control[k][i] = control_signal * final_weight[:, None, None, None]
+
+    return control
+
 class ControlBase:
     def __init__(self):
         self.cond_hint_original = None
@@ -84,6 +150,15 @@ class ControlBase:
         self.extra_concat = None
         self.extra_hooks: HookGroup = None
         self.preprocess_image = lambda a: a
+        # Set by modules_forge.controlnet.apply_controlnet_advanced (the control modes, a unit's
+        # mask) and applied in control_merge, as Forge does; the pass's transformer_options are
+        # kept by get_control for them.
+        self.positive_advanced_weighting = None
+        self.negative_advanced_weighting = None
+        self.advanced_frame_weighting = None
+        self.advanced_sigma_weighting = None
+        self.advanced_mask_weighting = None
+        self.transformer_options = {}
 
     def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
         self.cond_hint_original = cond_hint
@@ -145,6 +220,11 @@ class ControlBase:
         c.extra_concat_orig = self.extra_concat_orig.copy()
         c.extra_hooks = self.extra_hooks.clone() if self.extra_hooks else None
         c.preprocess_image = self.preprocess_image
+        c.positive_advanced_weighting = self.positive_advanced_weighting
+        c.negative_advanced_weighting = self.negative_advanced_weighting
+        c.advanced_frame_weighting = self.advanced_frame_weighting
+        c.advanced_sigma_weighting = self.advanced_sigma_weighting
+        c.advanced_mask_weighting = self.advanced_mask_weighting
 
     def inference_memory_requirements(self, dtype):
         if self.previous_controlnet is not None:
@@ -174,6 +254,8 @@ class ControlBase:
                         x = x.to(output_dtype)
 
                 out[key].append(x)
+
+        out = compute_controlnet_weighting(out, self)
 
         if control_prev is not None:
             for x in ['input', 'middle', 'output']:
@@ -215,6 +297,7 @@ class ControlNet(ControlBase):
         self.preprocess_image = preprocess_image
 
     def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        self.transformer_options = transformer_options or {}  # for compute_controlnet_weighting
         control_prev = None
         if self.previous_controlnet is not None:
             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
@@ -767,6 +850,7 @@ class T2IAdapter(ControlBase):
         return width, height
 
     def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        self.transformer_options = transformer_options or {}  # for compute_controlnet_weighting
         control_prev = None
         if self.previous_controlnet is not None:
             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
