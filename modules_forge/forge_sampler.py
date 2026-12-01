@@ -53,6 +53,8 @@ def cond_from_a1111_to_patched_ldm_weighted(cond, weights):
 
 
 def sampling_prepare(unet, x):
+    from modules_forge import torch_compile
+
     B, C, H, W = x.shape
 
     memory_estimation_function = unet.model_options.get('memory_peak_estimation_modifier', unet.memory_required)
@@ -65,9 +67,10 @@ def sampling_prepare(unet, x):
         additional_inference_memory += unet.controlnet_linked_list.inference_memory_requirements(unet.model_dtype())
         additional_model_patchers += unet.controlnet_linked_list.get_models()
 
-    model_management.load_models_gpu(
-        models=[unet] + additional_model_patchers,
-        memory_required=unet_inference_memory + additional_inference_memory)
+    with torch_compile.uniform_grad_mode(unet):
+        model_management.load_models_gpu(
+            models=[unet] + additional_model_patchers,
+            memory_required=unet_inference_memory + additional_inference_memory)
 
     unet.pre_run()
 

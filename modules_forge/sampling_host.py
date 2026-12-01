@@ -22,14 +22,16 @@ def scoped_torch_hijack(hijack):
 
 def native_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
     import comfy.model_management
+    from modules_forge import torch_compile
 
-    real_model, conds, models = executor(model, noise_shape, conds, model_options=model_options, force_full_load=force_full_load, force_offload=force_offload)
-    extra_models = getattr(model, "extra_model_patchers_during_sampling", [])
-    extra_memory = getattr(model, "extra_preserved_memory_during_sampling", 0)
-    if extra_models or extra_memory or "memory_peak_estimation_modifier" in model_options:
-        estimate = model_options.get("memory_peak_estimation_modifier", model.memory_required)
-        memory = estimate([noise_shape[0] * 2] + list(noise_shape[1:])) + extra_memory
-        comfy.model_management.load_models_gpu([model] + models + extra_models, memory_required=memory, force_full_load=force_full_load)
+    with torch_compile.uniform_grad_mode(model):
+        real_model, conds, models = executor(model, noise_shape, conds, model_options=model_options, force_full_load=force_full_load, force_offload=force_offload)
+        extra_models = getattr(model, "extra_model_patchers_during_sampling", [])
+        extra_memory = getattr(model, "extra_preserved_memory_during_sampling", 0)
+        if extra_models or extra_memory or "memory_peak_estimation_modifier" in model_options:
+            estimate = model_options.get("memory_peak_estimation_modifier", model.memory_required)
+            memory = estimate([noise_shape[0] * 2] + list(noise_shape[1:])) + extra_memory
+            comfy.model_management.load_models_gpu([model] + models + extra_models, memory_required=memory, force_full_load=force_full_load)
     return real_model, conds, models
 
 

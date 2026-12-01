@@ -1,3 +1,4 @@
+import contextlib
 import inspect
 import logging
 import os
@@ -8,7 +9,7 @@ import comfy.utils
 from comfy.patcher_extension import WrappersMP
 from comfy.quant_ops import QUANT_ALGOS
 from modules.paths_internal import data_path
-from modules_forge import attention_sage, block_modifiers
+from modules_forge import block_modifiers
 
 COMPILE_KEY = "torch.compile"
 RECOMPILE_LIMIT = 64
@@ -45,8 +46,9 @@ def eager_reason(model, transformer_options):
 
 
 class CompiledApplyModel:
-    def __init__(self, compiled):
+    def __init__(self, compiled, cudagraphs):
         self.compiled = compiled
+        self.cudagraphs = cudagraphs
         self.eager_reason = None
 
     def __deepcopy__(self, memo):
@@ -62,6 +64,9 @@ class CompiledApplyModel:
             return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
         original = comfy.utils.set_attr(executor.class_obj, "diffusion_model", self.compiled)
         try:
+            if self.cudagraphs:
+                torch.compiler.cudagraph_mark_step_begin()
+                return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs).clone()
             return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
         finally:
             comfy.utils.set_attr(executor.class_obj, "diffusion_model", original)
@@ -97,6 +102,8 @@ def apply(unet, cmd_args):
     if w4a8:
         logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
         return
+    from modules_forge import attention_sage
+
     kwargs = compile_kwargs(cmd_args, cmd_args.use_sage_attention and attention_sage.available())
     if kwargs is None:
         return
@@ -113,4 +120,14 @@ def apply(unet, cmd_args):
     compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
     compiled.register_forward_pre_hook(mark_spatial_dims_dynamic)
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
-    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled))
+    cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs))
+
+
+@contextlib.contextmanager
+def uniform_grad_mode(patcher):
+    if patcher.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY):
+        with torch.inference_mode(False), torch.no_grad():
+            yield
+    else:
+        yield
