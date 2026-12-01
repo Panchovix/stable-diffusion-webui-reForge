@@ -1,9 +1,11 @@
+import copy
 import torch
 from modules import sd_samplers_kdiffusion, sd_samplers_common
 
 from modules_forge import samplers_extra as k_diffusion_sampling
 from modules_forge.schedulers_extra import calculate_sigmas
 from modules_forge import sampler_options
+from modules_forge.sampling_link import table_device
 from modules import shared
 
 
@@ -194,18 +196,19 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             # Default to 'normal' if not available
             matched_scheduler = 'normal'
 
+        model_sampling = copy.deepcopy(self.unet.model.model_sampling).to(table_device())
         try:
             if use_turbo:
                 # Use Turbo scheduler
                 timesteps = torch.flip(torch.arange(1, steps + 1) * float(1000.0 / steps) - 1, (0,)).round().long().clip(0, 999)
-                sigmas = self.unet.model.model_sampling.sigma(timesteps)
+                sigmas = model_sampling.sigma(timesteps)
                 sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
             else:
-                sigmas = calculate_sigmas(self.unet.model.model_sampling, matched_scheduler, steps, is_sdxl=getattr(self.model, "is_sdxl", False), **sampler_options.scheduler_kwargs(matched_scheduler))
+                sigmas = calculate_sigmas(model_sampling, matched_scheduler, steps, is_sdxl=getattr(self.model, "is_sdxl", False), **sampler_options.scheduler_kwargs(matched_scheduler))
         except Exception as e:
             print(f"Error calculating sigmas for scheduler {matched_scheduler}: {str(e)}")
             print("Falling back to normal scheduler")
-            sigmas = calculate_sigmas(self.unet.model.model_sampling, "normal", steps, is_sdxl=getattr(self.model, "is_sdxl", False))
+            sigmas = calculate_sigmas(model_sampling, "normal", steps, is_sdxl=getattr(self.model, "is_sdxl", False))
 
         if sigmas is None:
             raise ValueError(f"Invalid scheduler: {self.scheduler_name}")

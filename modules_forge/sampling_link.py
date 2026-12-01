@@ -87,8 +87,8 @@ class DiscreteEpsDDPMDenoiser(DiscreteSchedule):
 class CompVisDenoiser(DiscreteEpsDDPMDenoiser):
     """A wrapper for CompVis diffusion models."""
 
-    def __init__(self, model, quantize=False, device='cpu'):
-        super().__init__(model, model.alphas_cumprod, quantize=quantize)
+    def __init__(self, model, quantize=False, device=None):
+        super().__init__(model, model.alphas_cumprod.to(device=device), quantize=quantize)
 
         # Add model_patcher for compatibility with Comfy samplers (DPM++ SDE, etc.)
         # This allows samplers to access model_sampling via model.inner_model.model_patcher.get_model_object('model_sampling')
@@ -133,8 +133,8 @@ class DiscreteVDDPMDenoiser(DiscreteSchedule):
 class CompVisVDenoiser(DiscreteVDDPMDenoiser):
     """A wrapper for CompVis diffusion models that output v."""
 
-    def __init__(self, model, quantize=False, device='cpu'):
-        super().__init__(model, model.alphas_cumprod, quantize=quantize)
+    def __init__(self, model, quantize=False, device=None):
+        super().__init__(model, model.alphas_cumprod.to(device=device), quantize=quantize)
 
         if hasattr(model, 'forge_objects') and hasattr(model.forge_objects, 'unet'):
             self.model_patcher = model.forge_objects.unet
