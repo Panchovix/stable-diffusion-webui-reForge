@@ -288,7 +288,12 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     unet = UnetPatcher.from_model_patcher(out[0])
     if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
         model_management.load_models_gpu([unet], force_full_load=True)
-    if args.use_sage_attention:
+    if args.use_sage_attention3:
+        from modules_forge import attention_sage3
+        sage3 = attention_sage3.function(unet.load_device)
+        if sage3 is not None:
+            unet.set_model_optimized_attention(sage3)
+    elif args.use_sage_attention:
         from modules_forge import attention_sage
         if attention_sage.available():
             attention_sage.register()

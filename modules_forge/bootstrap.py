@@ -45,7 +45,7 @@ FLAGS = [
 VALUE_FLAGS = [("reserve_vram", "--reserve-vram"), ("oneapi_device_selector", "--oneapi-device-selector")]
 VRAM_FLAGS = {"--gpu-only", "--highvram", "--lowvram", "--novram"}
 FAST_DEFAULT = ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops"]
-IGNORED = ["always_normal_vram", "use_sage_attention3", "cuda_stream", "directml", "disable_ipex_hijack", "nightly_builds"]
+IGNORED = ["always_normal_vram", "cuda_stream", "directml", "disable_ipex_hijack", "nightly_builds"]
 
 
 def translate(args, cpu):

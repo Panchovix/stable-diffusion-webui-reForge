@@ -104,9 +104,15 @@ def apply(unet, cmd_args):
         return
     from modules_forge import attention_sage
 
-    kwargs = compile_kwargs(cmd_args, cmd_args.use_sage_attention and attention_sage.available())
+    sage3 = None
+    if cmd_args.use_sage_attention3:
+        from modules_forge import attention_sage3
+        sage3 = attention_sage3.function(unet.load_device)
+    kwargs = compile_kwargs(cmd_args, (cmd_args.use_sage_attention and attention_sage.available()) or sage3 is not None)
     if kwargs is None:
         return
+    if sage3 is not None:
+        attention_sage3.compile_through_op()
     import torch._dynamo
     from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 
