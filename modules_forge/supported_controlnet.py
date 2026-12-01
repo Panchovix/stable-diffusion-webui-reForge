@@ -78,6 +78,10 @@ class ControlNetPatcher(ControlModelPatcher):
             for k in diffusers_keys:
                 if k in controlnet_data:
                     new_sd[diffusers_keys[k]] = controlnet_data.pop(k)
+            if "control_add_embedding.linear_1.bias" in controlnet_data:  # union ControlNet (xinsir), as ldm_patched loads it
+                controlnet_config["union_controlnet_num_control_type"] = controlnet_data["task_embedding"].shape[0]
+                for k in list(controlnet_data.keys()):
+                    new_sd[k.replace('.attn.in_proj_', '.attn.in_proj.')] = controlnet_data.pop(k)
             leftover_keys = controlnet_data.keys()
             if len(leftover_keys) > 0:
                 print("leftover keys:", leftover_keys)
