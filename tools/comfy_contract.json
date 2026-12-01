@@ -77,6 +77,9 @@
   "comfy.samplers.CFGGuider.predict_noise": "35ed440a186960abb86f9ee81277cb03f4f3b6c0e786bf851554f0996ee37b5c",
   "comfy.samplers.CFGGuider.sample": "7aade8310df7f6f2df07af6c59bfb4fe9033ac2a8818c384ce38dd7f2edea120",
   "comfy.samplers.KSAMPLER.sample": "6ae3de845f41b981afb37b72feddd44a1535e45bfb8d56d59aa91f43d8202bc1",
+  "comfy.samplers.KSampler.calculate_sigmas": "52a1cd797cde5c7b532e810723f6cd604c17cfcc686b1ad0f17668d003891f51",
+  "comfy.samplers.KSampler.sample": "abbe8777d2312f94c97686ff80b4f324fd651334bcf19a5625b5c1b066cdad72",
+  "comfy.samplers.KSampler.set_steps": "295b4aeaee55cac34930f2dd106b7ad40540e8301d99f168ea1c54d8236dc1ae",
   "comfy.samplers.Sampler.max_denoise": "b7d77b0456c3c516f37bf5f38b36693a8fbbd23c1f26cf111e60d36fc478dbe0",
   "comfy.samplers._calc_cond_batch": "896c0685a58034d8c70652ae4adff8bf75ddc804f0c6c11ef1b043444c26a1ff",
   "comfy.samplers.calc_cond_batch": "f42edaea3d4111107cf9817fa8239812f4bef243855ac233724beb89be479609",
@@ -1269,6 +1272,81 @@
      "steps",
      "pos",
      null
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler.sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "positive",
+     "pos",
+     null
+    ],
+    [
+     "negative",
+     "pos",
+     null
+    ],
+    [
+     "cfg",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     "None"
+    ],
+    [
+     "start_step",
+     "pos",
+     "None"
+    ],
+    [
+     "last_step",
+     "pos",
+     "None"
+    ],
+    [
+     "force_full_denoise",
+     "pos",
+     "False"
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "sigmas",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
     ]
    ]
   },
