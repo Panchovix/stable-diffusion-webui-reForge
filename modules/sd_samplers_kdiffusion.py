@@ -12,7 +12,7 @@ from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 import k_diff.k_diffusion
 from k_diff.k_diffusion import sampling
 from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table, lazy_table
-from modules_forge import sampler_options
+from modules_forge import sampler_options, sampling_host
 
 
 samplers_k_diffusion = [
@@ -188,7 +188,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         return sigmas.cpu()
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
-        sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        unet = self.model_wrap.inner_model.forge_objects.unet
+        sampling_prepare(unet, x=x)
         lazy_table(self.model_wrap)
 
         self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
@@ -245,7 +246,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         }
 
         try:
-            samples = self.launch_sampling(t_enc + 1, lambda: self.func(self.model_wrap_cfg, xi, extra_args=self.sampler_extra_args, disable=False, callback=self.callback_state, **extra_params_kwargs))
+            samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
         finally:
             sampling_cleanup(shared.sd_model.forge_objects.unet)
 
@@ -254,7 +255,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         return samples
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
-        sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        unet = self.model_wrap.inner_model.forge_objects.unet
+        sampling_prepare(unet, x=x)
         lazy_table(self.model_wrap)
 
         self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
@@ -303,7 +305,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         }
 
         try:
-            samples = self.launch_sampling(steps, lambda: self.func(self.model_wrap_cfg, x, extra_args=self.sampler_extra_args, disable=False, callback=self.callback_state, **extra_params_kwargs))
+            samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
         finally:
             sampling_cleanup(shared.sd_model.forge_objects.unet)
 

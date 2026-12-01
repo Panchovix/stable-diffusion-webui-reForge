@@ -55,6 +55,7 @@ class CFGDenoiser(torch.nn.Module):
         self.cond_scale_miltiplier = 1.0
         self.need_last_noise_uncond = False
         self.last_noise_uncond = None
+        self.sample_sigmas = None
 
     @property
     def inner_model(self):
@@ -222,6 +223,8 @@ class CFGDenoiser(torch.nn.Module):
         transformer_options = dict(model_options.get("transformer_options", {}))
         transformer_options["wrappers"] = merge_nested_dicts(transformer_options.get("wrappers", {}), self.inner_model.inner_model.forge_objects.unet.wrappers)
         transformer_options["callbacks"] = merge_nested_dicts(transformer_options.get("callbacks", {}), self.inner_model.inner_model.forge_objects.unet.callbacks)
+        if self.sample_sigmas is not None:
+            transformer_options["sample_sigmas"] = self.sample_sigmas
         model_options["transformer_options"] = transformer_options
         model_options["sampler_pre_cfg_function"] = list(model_options.get("sampler_pre_cfg_function", [])) + [forge_sampler.edit_strength_pre_cfg]
         if opts.epsilon_scaling_enabled:
