@@ -1,5 +1,7 @@
 import torch
 
+from modules_forge import block_modifiers
+
 
 def apply_controlnet_advanced(
         unet,
@@ -69,6 +71,86 @@ def apply_controlnet_advanced(
         assert B > 0 and C == 1 and H > 0 and W > 0
     cnet.advanced_mask_weighting = advanced_mask_weighting
     m = unet.clone()
-    m.add_patched_controlnet(cnet)
+    m.add_patched_controlnet(HookedControl(cnet))
     return m
 
+
+def merge_previous_control(out, control_prev):
+    if control_prev is not None:
+        for x in ['input', 'middle', 'output']:
+            o = out[x]
+            for i in range(len(control_prev[x])):
+                prev_val = control_prev[x][i]
+                if i >= len(o):
+                    o.append(prev_val)
+                elif prev_val is not None:
+                    if o[i] is None:
+                        o[i] = prev_val
+                    else:
+                        o[i] = prev_val + o[i]
+    return out
+
+
+class ControlModelFunction:
+    def __init__(self, wrapper, model, inner_model):
+        self.wrapper = wrapper
+        self.model = model
+        self.inner_model = inner_model
+        self.dtype = inner_model.dtype
+
+    def __call__(self, x, hint, timesteps, context, y=None, **kwargs):
+        return self.wrapper(x=x, hint=hint, timesteps=timesteps, context=context, y=y, model=self.model, inner_model=self.inner_model, **kwargs)
+
+
+class HookedControl:
+    def __init__(self, control):
+        self.control = control
+        self.previous_controlnet = None
+
+    def __getattr__(self, name):
+        if name == 'control':
+            raise AttributeError(name)
+        return getattr(self.control, name)
+
+    def set_previous_controlnet(self, controlnet):
+        self.previous_controlnet = controlnet
+        return self
+
+    def pre_run(self, model, percent_to_timestep_function):
+        self.control.pre_run(model, percent_to_timestep_function)
+
+    def cleanup(self):
+        self.control.cleanup()
+
+    def get_models(self):
+        previous = [] if self.previous_controlnet is None else self.previous_controlnet.get_models()
+        return previous + self.control.get_models()
+
+    def inference_memory_requirements(self, dtype):
+        previous = 0 if self.previous_controlnet is None else self.previous_controlnet.inference_memory_requirements(dtype)
+        return previous + self.control.inference_memory_requirements(dtype)
+
+    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        control_prev = None
+        if self.previous_controlnet is not None:
+            control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+
+        transformer_options = dict(transformer_options)
+        block_modifiers.cond_marks(transformer_options)
+        cond = dict(cond, transformer_options=transformer_options)
+        for modifier in transformer_options.get('controlnet_conditioning_modifiers', []):
+            x_noisy, t, cond, batched_number = modifier(self.control, x_noisy, t, cond, batched_number)
+
+        wrapper = transformer_options.get('controlnet_model_function_wrapper', None)
+        inner_model = getattr(self.control, 'control_model', None)
+        if wrapper is not None and inner_model is not None:
+            self.control.control_model = ControlModelFunction(wrapper, self.control, inner_model)
+        try:
+            control = self.control.get_control(x_noisy, t, cond, batched_number, transformer_options)
+        finally:
+            if wrapper is not None and inner_model is not None:
+                self.control.control_model = inner_model
+
+        if control is None:
+            return control_prev
+        return merge_previous_control(control, control_prev)

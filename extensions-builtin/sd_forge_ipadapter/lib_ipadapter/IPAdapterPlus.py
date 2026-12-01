@@ -831,7 +831,7 @@ class IPAdapterApply:
                 if (
                     not isinstance(cnet, ControlNet) or
                     # model_file_name is None for Control LoRA.
-                    cnet.control_model.model_file_name is None or
+                    getattr(cnet.control_model, "model_file_name", None) is None or
                     "instant_id" not in cnet.control_model.model_file_name.lower()
                 ):
                     return x_noisy, t, cond, batched_number

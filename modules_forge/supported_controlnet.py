@@ -125,6 +125,7 @@ class ControlNetPatcher(ControlModelPatcher):
         else:
             missing, unexpected = control_model.load_state_dict(controlnet_data, strict=False)
         print(missing, unexpected)
+        control_model.model_file_name = os.path.basename(ckpt_path)
 
         global_average_pooling = False
         filename = os.path.splitext(ckpt_path)[0]
