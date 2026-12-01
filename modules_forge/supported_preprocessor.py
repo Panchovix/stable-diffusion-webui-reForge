@@ -49,7 +49,6 @@ class Preprocessor:
             load_device=load_device,
             offload_device=offload_device,
             weight_inplace_update=kwargs.get('weight_inplace_update', False),
-            current_device=kwargs.get('current_device', None)
         )
         return self.model_patcher
 
