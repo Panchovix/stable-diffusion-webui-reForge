@@ -1,5 +1,6 @@
 import collections
 import contextlib
+import functools
 
 
 @contextlib.contextmanager
@@ -179,3 +180,60 @@ def sample_processing(p, mode):
     samples = sample_stages(stages(), latent, seed=seed, noise=noise, denoise_mask=mask)
     images = p.sd_model.forge_objects.vae.decode(samples).movedim(-1, 1)
     return DecodedSamples(images * 2.0 - 1.0 if mode == "nativo-ab" else images)
+
+
+def a1111_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
+    return model.model, conds, []
+
+
+@functools.cache
+def a1111_sampler_class():
+    import comfy.samplers
+    from modules.sd_samplers_common import InterruptedException
+
+    class A1111Sampler(comfy.samplers.Sampler):
+        def __init__(self, sampler, kwargs):
+            self.sampler = sampler
+            self.kwargs = kwargs
+            self.result = None
+
+        def sample(self, model_wrap, sigmas, extra_args, callback, noise, latent_image=None, denoise_mask=None, disable_pbar=False):
+            s = self.sampler
+            model_wrap_cfg = s.model_wrap_cfg
+            model_wrap_cfg.sample_sigmas = extra_args["model_options"]["transformer_options"]["sample_sigmas"]
+            try:
+                self.result = s.func(model_wrap_cfg, noise, extra_args=s.sampler_extra_args, disable=disable_pbar, callback=s.callback_state, **self.kwargs)
+            except RecursionError:
+                print(
+                    'Encountered RecursionError during sampling, returning last latent. '
+                    'rho >5 with a polyexponential scheduler may cause this error. '
+                    'You should try to use a smaller rho value instead.'
+                )
+                self.result = s.last_latent
+            except InterruptedException:
+                self.result = s.last_latent
+            return self.result
+
+    return A1111Sampler
+
+
+def a1111_guider(unet):
+    import comfy.model_patcher
+    import comfy.patcher_extension
+    import comfy.samplers
+
+    guider = comfy.samplers.CFGGuider(unet)
+    guider.model_options = comfy.model_patcher.create_model_options_clone(unet.model_options)
+    comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING, "sampling_host",
+                                                 a1111_prepare_sampling, guider.model_options, is_model_options=True)
+    return guider
+
+
+def sample_a1111(sampler, unet, x, sigmas, kwargs, *, seed):
+    import torch
+
+    a1111_sampler = a1111_sampler_class()(sampler, kwargs)
+    a1111_guider(unet).sample(x, torch.zeros_like(x), a1111_sampler, sigmas, seed=seed)
+    if a1111_sampler.result is None:
+        raise RuntimeError("CFGGuider.sample returned without running the A1111 sampler: a sampler_sample wrapper skipped the call")
+    return a1111_sampler.result
