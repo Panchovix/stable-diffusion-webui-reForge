@@ -473,10 +473,12 @@ class ControlNetForForgeOfficial(scripts.Script):
 
         if is_hr_pass:
             cond = torch.split(params.control_cond_for_hr_fix, p.batch_size)[p.iteration] if isinstance(params.control_cond_for_hr_fix, torch.Tensor) else params.control_cond_for_hr_fix
-            mask = params.control_mask_for_hr_fix
+            # The mask has a row for every image of the job (batch_size * n_iter), as cond has:
+            # this iteration gets its own rows.
+            mask = torch.split(params.control_mask_for_hr_fix, p.batch_size)[p.iteration] if isinstance(params.control_mask_for_hr_fix, torch.Tensor) else params.control_mask_for_hr_fix
         else:
             cond = torch.split(params.control_cond, p.batch_size)[p.iteration] if isinstance(params.control_cond, torch.Tensor) else params.control_cond
-            mask = params.control_mask
+            mask = torch.split(params.control_mask, p.batch_size)[p.iteration] if isinstance(params.control_mask, torch.Tensor) else params.control_mask
 
         kwargs.update(dict(
             unit=unit,
