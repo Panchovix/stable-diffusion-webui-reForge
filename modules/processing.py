@@ -6,7 +6,6 @@ import math
 import os
 import sys
 import hashlib
-import weakref
 from dataclasses import dataclass, field
 
 import torch
@@ -31,13 +30,12 @@ import modules.images as images
 import modules.styles
 import modules.sd_models as sd_models
 import modules.sd_vae as sd_vae
-from comfy.model_sampling import ModelSamplingDiscrete, rescale_zero_terminal_snr_sigmas
 
 from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import sampling_host
+from modules_forge import sampling_host, sampling_link
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -1016,48 +1014,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.n_iter > 1:
                 shared.state.job = f"Batch {n+1} out of {p.n_iter}"
 
-            advanced_model_sampling_script = next((x for x in p.scripts.alwayson_scripts if x.name == 'advanced model sampling for reforge'), None)
-            force_apply_ztsnr = (
-                advanced_model_sampling_script is not None
-                and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
-                and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][3]
-            )
-            ztsnr_model = None
-            ztsnr_model_sampling = None
-            try:
-                if (
-                    (
-                        opts.sd_noise_schedule == "Zero Terminal SNR"
-                        or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
-                        or force_apply_ztsnr
-                    )
-                    and p is not None
-                    and opts.sampling_host_mode != "nativo"
-                ):
-                    # p.sd_model can switch to the refiner during p.sample, so keep the patched model
-                    ztsnr_model = p.sd_model
-                    ztsnr_model_sampling = ztsnr_model.forge_objects.unet.get_model_object('model_sampling')
-                    ztsnr_sigmas = ztsnr_model_sampling.sigmas
-                    ztsnr_alphas_cumprod = ztsnr_model.alphas_cumprod
-                    ztsnr_model.sigmas_original = ztsnr_sigmas
-                    ztsnr_model.alphas_cumprod_original = ztsnr_alphas_cumprod
-                    if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
-                        sd_models.apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
-                    ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(ztsnr_model.forge_objects.unet.model.device))
-                    ztsnr_model = weakref.ref(ztsnr_model)
-
+            with sampling_link.generation(p):
                 if opts.sampling_host_mode == "a1111":
                     samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
                 else:
                     samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
-            finally:
-                # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
-                ztsnr_model = ztsnr_model() if isinstance(ztsnr_model, weakref.ref) else ztsnr_model
-                if ztsnr_model_sampling is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
-                    ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, ztsnr_sigmas)
-                    ztsnr_model.alphas_cumprod = ztsnr_alphas_cumprod
-                    del ztsnr_model.sigmas_original
-                    del ztsnr_model.alphas_cumprod_original
 
             if samples_ddim is not None:
                 for x_sample in samples_ddim:

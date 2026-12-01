@@ -1,8 +1,11 @@
+import contextlib
 import copy
+import weakref
 
 import torch
 from torch import nn
 
+from comfy.model_sampling import ModelSamplingDiscrete, rescale_zero_terminal_snr_sigmas
 from k_diff.k_diffusion import sampling, utils
 
 
@@ -161,3 +164,91 @@ def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None):
     if denoise <= 0.0:
         return torch.FloatTensor([])
     return calculate(int(steps / denoise))[-(steps + 1):]
+
+
+def rescale_zero_terminal_snr_abar(alphas_cumprod):
+    alphas_bar_sqrt = alphas_cumprod.sqrt()
+
+    # Store old values.
+    alphas_bar_sqrt_0 = alphas_bar_sqrt[0].clone()
+    alphas_bar_sqrt_T = alphas_bar_sqrt[-1].clone()
+
+    # Shift so the last timestep is zero.
+    alphas_bar_sqrt -= (alphas_bar_sqrt_T)
+
+    # Scale so the first timestep is back to the old value.
+    alphas_bar_sqrt *= alphas_bar_sqrt_0 / (alphas_bar_sqrt_0 - alphas_bar_sqrt_T)
+
+    # Convert alphas_bar_sqrt to betas
+    alphas_bar = alphas_bar_sqrt ** 2  # Revert sqrt
+    alphas_bar[-1] = 4.8973451890853435e-08
+    return alphas_bar
+
+
+def apply_alpha_schedule_override(sd_model, p=None, force_apply=False):
+    """
+    Applies an override to the alpha schedule of the model according to settings.
+    - downcasts the alpha schedule to half precision
+    - rescales the alpha schedule to have zero terminal SNR
+    """
+    from modules import shared
+
+    if not hasattr(sd_model, 'alphas_cumprod') or not hasattr(sd_model, 'alphas_cumprod_original'):
+        return
+
+    sd_model.alphas_cumprod = sd_model.alphas_cumprod_original.to(shared.device)
+
+    if shared.opts.use_downcasted_alpha_bar:
+        if p is not None:
+            p.extra_generation_params['Downcast alphas_cumprod'] = shared.opts.use_downcasted_alpha_bar
+        sd_model.alphas_cumprod = sd_model.alphas_cumprod.half().to(shared.device)
+
+    if shared.opts.sd_noise_schedule == "Zero Terminal SNR" or (hasattr(sd_model, 'ztsnr') and sd_model.ztsnr) or force_apply:
+        if p is not None and shared.opts.sd_noise_schedule != "Default":
+            p.extra_generation_params['Noise Schedule'] = shared.opts.sd_noise_schedule
+        sd_model.alphas_cumprod = rescale_zero_terminal_snr_abar(sd_model.alphas_cumprod).to(shared.device)
+
+
+@contextlib.contextmanager
+def generation(p):
+    from modules import sd_models
+    from modules.shared import opts
+
+    advanced_model_sampling_script = next((x for x in p.scripts.alwayson_scripts if x.name == 'advanced model sampling for reforge'), None)
+    force_apply_ztsnr = (
+        advanced_model_sampling_script is not None
+        and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
+        and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][3]
+    )
+    ztsnr_model = None
+    ztsnr_model_sampling = None
+    try:
+        if (
+            (
+                opts.sd_noise_schedule == "Zero Terminal SNR"
+                or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
+                or force_apply_ztsnr
+            )
+            and p is not None
+            and opts.sampling_host_mode != "nativo"
+        ):
+            # p.sd_model can switch to the refiner during p.sample, so keep the patched model
+            ztsnr_model = p.sd_model
+            ztsnr_model_sampling = ztsnr_model.forge_objects.unet.get_model_object('model_sampling')
+            ztsnr_sigmas = ztsnr_model_sampling.sigmas
+            ztsnr_alphas_cumprod = ztsnr_model.alphas_cumprod
+            ztsnr_model.sigmas_original = ztsnr_sigmas
+            ztsnr_model.alphas_cumprod_original = ztsnr_alphas_cumprod
+            if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
+                apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
+            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(ztsnr_model.forge_objects.unet.model.device))
+            ztsnr_model = weakref.ref(ztsnr_model)
+        yield
+    finally:
+        # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
+        ztsnr_model = ztsnr_model() if isinstance(ztsnr_model, weakref.ref) else ztsnr_model
+        if ztsnr_model_sampling is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
+            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, ztsnr_sigmas)
+            ztsnr_model.alphas_cumprod = ztsnr_alphas_cumprod
+            del ztsnr_model.sigmas_original
+            del ztsnr_model.alphas_cumprod_original
