@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import inspect
 import logging
 import os
@@ -97,7 +98,15 @@ def compile_kwargs(cmd_args, sage):
     return dict(backend=backend, options=options, dynamic=None, **limit)
 
 
+@functools.cache
+def warn_unsupported_attention():
+    logging.warning("torch.compile: split and sub-quadratic attention are not supported under compile, running eager")
+
+
 def apply(unet, cmd_args):
+    if cmd_args.attention_split or cmd_args.attention_quad:
+        warn_unsupported_attention()
+        return
     w4a8 = sorted({m.quant_format for m in unet.model.diffusion_model.modules() if QUANT_ALGOS.get(getattr(m, "quant_format", None), {}).get("comfy_tensor_layout") == "AsymW4A8Int8Layout"})
     if w4a8:
         logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
