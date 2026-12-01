@@ -48,8 +48,8 @@ def own_returns(nodes):
 def unwrap(value):
     if isinstance(value, ast.Tuple) and len(value.elts) == 1:
         return value.elts[0]
-    if isinstance(value, ast.Call) and ast.unparse(value.func) == "io.NodeOutput" and len(value.args) == 1 and not value.keywords:
-        return value.args[0]
+    if isinstance(value, ast.Call) and ast.unparse(value.func) in ("io.NodeOutput", "IO.NodeOutput") and value.args and not value.keywords:
+        return value.args[0] if len(value.args) == 1 else ast.Tuple(elts=value.args, ctx=ast.Load())
     return value
 
 

@@ -2,8 +2,7 @@
 
 
 
-import torch
-import comfy.utils
+from modules_forge.comfy_recipes.model_downscale import patch_model_add_downscale
 
 class PatchModelAddDownscale:
     upscale_methods = ["bicubic", "nearest-exact", "bilinear", "area", "bislerp"]
@@ -24,29 +23,7 @@ class PatchModelAddDownscale:
     CATEGORY = "model_patches/unet"
 
     def patch(self, model, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method):
-        model_sampling = model.get_model_object("model_sampling")
-        sigma_start = model_sampling.percent_to_sigma(start_percent)
-        sigma_end = model_sampling.percent_to_sigma(end_percent)
-
-        def input_block_patch(h, transformer_options):
-            if transformer_options["block"][1] == block_number:
-                sigma = transformer_options["sigmas"][0].item()
-                if sigma <= sigma_start and sigma >= sigma_end:
-                    h = comfy.utils.common_upscale(h, round(h.shape[-1] * (1.0 / downscale_factor)), round(h.shape[-2] * (1.0 / downscale_factor)), downscale_method, "disabled")
-            return h
-
-        def output_block_patch(h, hsp, transformer_options):
-            if h.shape[2] != hsp.shape[2]:
-                h = comfy.utils.common_upscale(h, hsp.shape[-1], hsp.shape[-2], upscale_method, "disabled")
-            return h, hsp
-
-        m = model.clone()
-        if downscale_after_skip:
-            m.set_model_input_block_patch_after_skip(input_block_patch)
-        else:
-            m.set_model_input_block_patch(input_block_patch)
-        m.set_model_output_block_patch(output_block_patch)
-        return (m, )
+        return (patch_model_add_downscale(model, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method), )
 
 # Original code and file from ComfyUI, https://github.com/comfyanonymous/ComfyUI
 NODE_CLASS_MAPPINGS = {

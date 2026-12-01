@@ -11,11 +11,10 @@ from modules import shared
 
 from modules_forge.forge_util import numpy_to_pytorch, pytorch_to_numpy
 from comfy.sd import load_checkpoint_guess_config
-from modules_forge.nodes_frozen.nodes_stable3d import StableZero123_Conditioning
+from modules_forge.comfy_recipes import stable3d
 from modules_forge.nodes_frozen.nodes import KSampler, VAEDecode
 
 
-opStableZero123_Conditioning = StableZero123_Conditioning()
 opKSampler = KSampler()
 opVAEDecode = VAEDecode()
 
@@ -41,7 +40,7 @@ def predict(filename, width, height, batch_size, elevation, azimuth,
     model, _, vae, clip_vision = \
         load_checkpoint_guess_config(filename, output_vae=True, output_clip=False, output_clipvision=True)
     init_image = numpy_to_pytorch(input_image)
-    positive, negative, latent_image = opStableZero123_Conditioning.encode(
+    positive, negative, latent_image = stable3d.stable_zero123_conditioning(
         clip_vision, init_image, vae, width, height, batch_size, elevation, azimuth)
     output_latent = opKSampler.sample(model, sampling_seed, sampling_steps, sampling_cfg,
                                       sampling_sampler_name, sampling_scheduler, positive,

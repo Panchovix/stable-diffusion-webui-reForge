@@ -1,10 +1,7 @@
 import gradio as gr
 
 from modules import scripts
-from modules_forge.nodes_frozen.nodes_hypertile import HyperTile
-
-
-opHyperTile = HyperTile()
+from modules_forge.comfy_recipes import hypertile
 
 
 class HyperTileForForge(scripts.Script):
@@ -35,7 +32,7 @@ class HyperTileForForge(scripts.Script):
 
         unet = p.sd_model.forge_objects.unet
 
-        unet = opHyperTile.patch(unet, tile_size, swap_size, max_depth, scale_depth)[0]
+        unet = hypertile.hypertile(unet, tile_size, swap_size, max_depth, scale_depth)
 
         p.sd_model.forge_objects.unet = unet
 

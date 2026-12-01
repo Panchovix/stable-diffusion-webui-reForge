@@ -1225,10 +1225,10 @@ def apply_token_merging(sd_model, token_merging_ratio):
 
     print(f'token_merging_ratio = {token_merging_ratio}')
 
-    from modules_forge.nodes_frozen.nodes_tomesd import TomePatcher
+    from modules_forge.comfy_recipes import tomesd
 
-    sd_model.forge_objects.unet = TomePatcher().patch(
-        model=sd_model.forge_objects.unet,
+    sd_model.forge_objects.unet = tomesd.tome_patch_model(
+        unet=sd_model.forge_objects.unet,
         ratio=token_merging_ratio
     )
 

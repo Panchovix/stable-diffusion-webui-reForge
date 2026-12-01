@@ -7,10 +7,7 @@ from typing import Any
 from functools import partial
 
 from modules import script_callbacks, scripts
-from modules_forge.nodes_frozen.nodes_freelunch import FreeU_V2
-
-
-opFreeU_V2 = FreeU_V2()
+from modules_forge.comfy_recipes import freelunch
 
 
 # def Fourier_filter(x, threshold, scale):
@@ -92,7 +89,7 @@ class FreeUForForge(scripts.Script):
         unet = p.sd_model.forge_objects.unet
 
         # unet = set_freeu_v2_patch(unet, freeu_b1, freeu_b2, freeu_s1, freeu_s2)
-        unet = opFreeU_V2.patch(unet, freeu_b1, freeu_b2, freeu_s1, freeu_s2)[0]
+        unet = freelunch.freeu_v2(unet, freeu_b1, freeu_b2, freeu_s1, freeu_s2)
 
         p.sd_model.forge_objects.unet = unet
 

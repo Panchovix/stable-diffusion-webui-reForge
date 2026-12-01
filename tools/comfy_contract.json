@@ -151,6 +151,41 @@
  ],
  "python": "3.12",
  "recipes": {
+  "freelunch.Fourier_filter": {
+   "body_hash": "3571b01127dc918920c3b3f5a99be705cd6c4676d69872aa76e34844404a2583",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_freelunch.py",
+   "symbol": "Fourier_filter"
+  },
+  "freelunch.freeu": {
+   "body_hash": "fafe4b024b897cd3174c5007f4f7e9111b217e11b1f3083a644b8f8ced278f94",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_freelunch.py",
+   "symbol": "FreeU.execute"
+  },
+  "freelunch.freeu_v2": {
+   "body_hash": "ccf274406d10d272b21c0eecb4103f4585c91717a665c5cda138d43704b18fbe",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_freelunch.py",
+   "symbol": "FreeU_V2.execute"
+  },
+  "hypertile.hypertile": {
+   "body_hash": "e78712d29eb188123292dd0abed15ce45c152df032674e41b40ea8a8ef1235c5",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_hypertile.py",
+   "symbol": "HyperTile.execute"
+  },
+  "hypertile.random_divisor": {
+   "body_hash": "e506b90c3ac3adaf2d70159117a2cafc779b5179a390c727e5e5f2400cbb65ef",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_hypertile.py",
+   "symbol": "random_divisor"
+  },
   "mahiro.mahiro": {
    "body_hash": "91c391b8917e3fb2d8de3e3108852341b0857a950ee0f77ef71efc5becb7ad6d",
    "commit": "026ed501",
@@ -234,6 +269,142 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_model_advanced.py",
    "symbol": "RescaleCFG.patch"
+  },
+  "model_downscale.patch_model_add_downscale": {
+   "body_hash": "c21f3b512759030ea339ffbeaa787f1ad561856a376ded8bced1f8168d8b8a39",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_downscale.py",
+   "symbol": "PatchModelAddDownscale.execute"
+  },
+  "photomaker.FuseModule": {
+   "body_hash": "84d4fe1aaeec999ae6cb9e205cc19f04be2f87eb332a85489ec0a229d5a76812",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "FuseModule"
+  },
+  "photomaker.MLP": {
+   "body_hash": "15846ad0ea144c213257cea3dacaa43531876bb20ac4e04a0bc7f19a410abb22",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "MLP"
+  },
+  "photomaker.PhotoMakerIDEncoder": {
+   "body_hash": "4d6b3faaf1002412859caf8f384e69d493219b1235d34e3cf5a5e91ee99313ff",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "PhotoMakerIDEncoder"
+  },
+  "photomaker.photomaker_encode": {
+   "body_hash": "172138cdf9b053ee97685779065ca3eb7e15687808f18cfad1f0c9488134dba9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "PhotoMakerEncode.execute"
+  },
+  "sag.attention_basic_with_sim": {
+   "body_hash": "35691720704f816b1be0abe5ddcc7d57c20e1a5dd985cab26e13a347d432963e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "attention_basic_with_sim"
+  },
+  "sag.create_blur_map": {
+   "body_hash": "7b79ef2db4d3cb4845dc3570c035903c7be3ccb9bc723fcd9a71780320100751",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "create_blur_map"
+  },
+  "sag.gaussian_blur_2d": {
+   "body_hash": "d161945747cc37e21a654d169617a2019f2209d0a215cbdd318b761f31527d5e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "gaussian_blur_2d"
+  },
+  "sag.self_attention_guidance": {
+   "body_hash": "ad46fd872abf437bfb549d1e7e711b21778511a1d9df188c00f17b5ea621b66f",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "d866be7a3b9c079794def7705034e66db23da73e8945e0eca79026f3af426122",
+    "note": "reForge keeps the guard `if uncond is None or uncond_attn is None: return cfg_result` in post_cfg_function: with NGMS (s_min_uncond) or skip early cond the step has no uncond and no recorded attention, and the pin body would fail"
+   },
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "SelfAttentionGuidance.execute"
+  },
+  "stable3d.camera_embeddings": {
+   "body_hash": "f75554495af06de4ef70573f8d51cc3b1f2855a6710efc4f99cbce2fee35c0a0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_stable3d.py",
+   "symbol": "camera_embeddings"
+  },
+  "stable3d.stable_zero123_conditioning": {
+   "body_hash": "31fdd147d77aefabee52d948093521cac575b129d510897f69b8cb51d2fbb73d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_stable3d.py",
+   "symbol": "StableZero123_Conditioning.execute"
+  },
+  "stable3d.stable_zero123_conditioning_batched": {
+   "body_hash": "8b84345e2390a2d19c4789c4661f9d6c2a09a87d17baa97263a96450fbb8fc6b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_stable3d.py",
+   "symbol": "StableZero123_Conditioning_Batched.execute"
+  },
+  "tomesd.bipartite_soft_matching_random2d": {
+   "body_hash": "cb92243f3ce5bd0a33ce9a02a530a8485c2327c94078aaf552840ba74ad5c0bf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "bipartite_soft_matching_random2d"
+  },
+  "tomesd.do_nothing": {
+   "body_hash": "61313872995fb65ccbc3a689d5b3423566b20b652fc1f0bf29738f82e6a8cfee",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "do_nothing"
+  },
+  "tomesd.get_functions": {
+   "body_hash": "3ad76e3f6c9bc2f1258d89af29aa25639522b9e3d92d67135c11eda07940061e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "get_functions"
+  },
+  "tomesd.mps_gather_workaround": {
+   "body_hash": "41b078551d9d9139417ed0aa40227f5fd2f80a4464b5cbd7570f3a81c5488f6b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "mps_gather_workaround"
+  },
+  "tomesd.tome_patch_model": {
+   "body_hash": "671eb917922e7b3844c1f1ef093b5cb47cca7c1218791f995584f68d729521c7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "TomePatchModel.execute"
+  },
+  "video_model.svd_img2vid_conditioning": {
+   "body_hash": "7bcfd42d1a289c61ad31f4013db36bc7cbff7225068a6ed03e64ef5ab7517d17",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_video_model.py",
+   "symbol": "SVD_img2vid_Conditioning.encode"
+  },
+  "video_model.video_linear_cfg_guidance": {
+   "body_hash": "28ffc27f8d81ca5596edb311e5516808dccb5c939cdb98b40f054f3899323118",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_video_model.py",
+   "symbol": "VideoLinearCFGGuidance.patch"
   }
  },
  "signatures": {

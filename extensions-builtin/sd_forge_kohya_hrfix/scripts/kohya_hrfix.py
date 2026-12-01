@@ -1,10 +1,7 @@
 import gradio as gr
 
 from modules import scripts
-from modules_forge.nodes_frozen.nodes_model_downscale import PatchModelAddDownscale
-
-
-opPatchModelAddDownscale = PatchModelAddDownscale()
+from modules_forge.comfy_recipes import model_downscale
 
 
 class KohyaHRFixForForge(scripts.Script):
@@ -39,7 +36,7 @@ class KohyaHRFixForForge(scripts.Script):
 
         unet = p.sd_model.forge_objects.unet
 
-        unet = opPatchModelAddDownscale.patch(unet, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method)[0]
+        unet = model_downscale.patch_model_add_downscale(unet, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method)
 
         p.sd_model.forge_objects.unet = unet
 
