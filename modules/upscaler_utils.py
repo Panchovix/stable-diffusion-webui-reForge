@@ -43,7 +43,20 @@ def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
         tensor = pil_image_to_torch_bgr(img).unsqueeze(0)  # add batch dimension
         tensor = tensor.to(device=param.device, dtype=param.dtype)
         with devices.without_autocast():
-            return torch_bgr_to_pil_image(model(tensor))
+            try:
+                return torch_bgr_to_pil_image(model(tensor))
+            except RuntimeError as error:
+                # "Prefer half-precision upscalers" turns a model that has no fp16 into bf16, but
+                # some architectures do not run in it: spandrel's DAT builds its shifted-window
+                # mask in float32, and its attention then meets bf16 values (CUDA: "expected scalar
+                # type Float but found BFloat16"; CPU: "expected m1 and m2 to have the same dtype").
+                # The retry is once only, as the model is no longer in bf16. Such a model is put
+                # back in float32 for good and the patch is made again.
+                if param.dtype != torch.bfloat16 or not hasattr(model, "float"):
+                    raise
+                logger.warning("Upscaler model does not run in bfloat16, using float32: %s", error)
+                model.float()
+                return torch_bgr_to_pil_image(model(tensor.float()))
 
 
 def upscale_with_model(
