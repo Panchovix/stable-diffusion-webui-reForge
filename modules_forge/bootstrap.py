@@ -48,11 +48,17 @@ FAST_DEFAULT = ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops"]
 IGNORED = ["always_normal_vram", "cuda_stream", "directml", "disable_ipex_hijack", "nightly_builds"]
 
 
+def xformers_requested(args):
+    return getattr(args, "xformers", False) or getattr(args, "force_enable_xformers", False)
+
+
 def translate(args, cpu):
     argv = [["--cpu"]] if cpu else []
     for name, flag in FLAGS:
         if getattr(args, name) and [flag] not in argv and not (cpu and flag in VRAM_FLAGS):
             argv.append([flag])
+    if not xformers_requested(args) and ["--disable-xformers"] not in argv:
+        argv.append(["--disable-xformers"])
     for name, flag in VALUE_FLAGS:
         if getattr(args, name) is not None:
             argv.append([flag, str(getattr(args, name))])
@@ -73,6 +79,24 @@ def translate(args, cpu):
         if value is not None and value is not False:
             logging.warning("--%s has no effect on the reforge_comfy backend and is ignored%s", name.replace("_", "-"), ", use the lts branch for DirectML" if name == "directml" else "")
     return argv
+
+
+def enable_mslk_xformers(args, model_management):
+    if not xformers_requested(args) or model_management.XFORMERS_IS_AVAILABLE:
+        return
+    if model_management.args.disable_xformers or model_management.args.use_pytorch_cross_attention:
+        return
+    try:
+        import xformers
+        import xformers.ops
+    except Exception:
+        return
+    if not hasattr(xformers.ops, "memory_efficient_attention"):
+        return
+    model_management.XFORMERS_IS_AVAILABLE = True
+    model_management.XFORMERS_VERSION = xformers.__version__
+    model_management.XFORMERS_ENABLED_VAE = False
+    logging.warning("xformers %s detected through mslk, the VAE keeps pytorch attention", xformers.__version__)
 
 
 def check_comfy_path():
@@ -131,6 +155,7 @@ def initialize():
     ldm_patched_alias.install()
 
     import comfy.model_management as model_management
+    enable_mslk_xformers(args, model_management)
     import comfy.ldm.modules.attention as attention
 
     device = model_management.get_torch_device()
