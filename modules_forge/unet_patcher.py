@@ -4,6 +4,7 @@ from comfy.model_patcher import ModelPatcher
 from comfy.weight_adapter.lora import LoRAAdapter
 from comfy.sampler_helpers import convert_cond
 from comfy.samplers import encode_model_conds
+from modules_forge import block_modifiers
 
 
 class UnetPatcher(ModelPatcher):
@@ -144,10 +145,12 @@ class UnetPatcher(ModelPatcher):
 
     def add_block_modifier(self, modifier, ensure_uniqueness=False):
         self.append_transformer_option('block_modifiers', modifier, ensure_uniqueness)
+        block_modifiers.register(self)
         return
 
     def add_block_inner_modifier(self, modifier, ensure_uniqueness=False):
         self.append_transformer_option('block_inner_modifiers', modifier, ensure_uniqueness)
+        block_modifiers.register(self)
         return
 
     def add_controlnet_conditioning_modifier(self, modifier, ensure_uniqueness=False):

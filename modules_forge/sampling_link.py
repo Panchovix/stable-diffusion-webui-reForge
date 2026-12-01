@@ -291,6 +291,37 @@ def sigmas_hash(sigmas):
     return hashlib.sha256(sigmas.numpy().tobytes()).hexdigest()
 
 
+def modify_alphas_cumprod(p, modifiers):
+    import comfy.model_sampling
+
+    sd_model = p.sd_model
+    pristine = sd_model.forge_objects.unet.get_model_object('model_sampling')
+    if not isinstance(pristine, comfy.model_sampling.ModelSamplingDiscrete):
+        return None
+    original = sd_model.alphas_cumprod
+    alphas_cumprod = original
+    for modifier in modifiers:
+        alphas_cumprod = modifier(alphas_cumprod)
+    model_sampling = copy.deepcopy(pristine)
+    ModelSamplingDiscrete.set_sigmas(model_sampling, (((1 - alphas_cumprod) / alphas_cumprod) ** 0.5).to(table_device(), torch.float32))
+    sd_model.alphas_cumprod = alphas_cumprod
+    _generations[id(p)] = (weakref.ref(sd_model), model_sampling, weakref.ref(pristine))
+    return weakref.ref(sd_model), original, model_sampling
+
+
+def restore_modified_alphas_cumprod(modified):
+    from modules import sd_models
+
+    sd_model, original, model_sampling = modified[0](), modified[1], modified[2]
+    if sd_model in sd_models.model_data.loaded_sd_models:
+        sd_model.alphas_cumprod = original
+        unet = sd_model.forge_objects.unet
+        if unet.object_patches.get('model_sampling') is model_sampling:
+            unet = unet.clone()
+            del unet.object_patches['model_sampling']
+            sd_model.forge_objects.unet = unet
+
+
 def patch_unet(p):
     ztsnr = _generations.get(id(p))
     if ztsnr is None or not ztsnr_solo_base(ztsnr[0](), p.sd_model):
@@ -334,6 +365,8 @@ def generation(p):
     ztsnr_model = None
     ztsnr_model_sampling = None
     ztsnr_alphas_cumprod = None
+    modifiers = p.sd_model.forge_objects.unet.model_options.get('alphas_cumprod_modifiers', [])
+    modified = None
     try:
         if rescale:
             # p.sd_model can switch to the refiner during p.sample, so keep the patched model
@@ -351,9 +384,13 @@ def generation(p):
             ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(sigmas).to(table_device()))
             _generations[id(p)] = (weakref.ref(ztsnr_model), ztsnr_model_sampling, weakref.ref(pristine))
             ztsnr_model = weakref.ref(ztsnr_model)
+        if modifiers:
+            modified = modify_alphas_cumprod(p, modifiers)
         yield
     finally:
         _generations.pop(id(p), None)
+        if modified is not None:
+            restore_modified_alphas_cumprod(modified)
         # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
         ztsnr_model = ztsnr_model() if isinstance(ztsnr_model, weakref.ref) else ztsnr_model
         if ztsnr_alphas_cumprod is not None and ztsnr_model in sd_models.model_data.loaded_sd_models:
