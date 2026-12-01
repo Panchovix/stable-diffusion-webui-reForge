@@ -696,6 +696,13 @@ def sample_heun(model, x, sigmas, extra_args=None, callback=None, disable=None):
 @torch.no_grad()
 def sample_dpm_2(model, x, sigmas, extra_args=None, callback=None, disable=None, s_churn=0., s_tmin=0., s_tmax=float('inf'), s_noise=1.):
     """A sampler inspired by DPM-Solver-2 and Algorithm 2 from Karras et al. (2022)."""
+    # With sd_sampling other than A1111, p.fill_fields_from_opts() leaves these None, as for
+    # dpm_2_ancestral and dpm_fast: they are read from the settings here.
+    opts = modules.shared.opts
+    s_churn = opts.s_churn if s_churn is None else s_churn
+    s_tmin = opts.s_tmin if s_tmin is None else s_tmin
+    s_tmax = (opts.s_tmax or float('inf')) if s_tmax is None else s_tmax
+    s_noise = opts.s_noise if s_noise is None else s_noise
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
     for i in trange(len(sigmas) - 1, disable=disable):
