@@ -11,7 +11,7 @@ from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 
 import k_diff.k_diffusion
 from k_diff.k_diffusion import sampling
-from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table
+from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table, lazy_table
 from modules_forge import sampler_options
 
 
@@ -77,12 +77,7 @@ class CFGDenoiserKDiffusion(sd_samplers_cfg_denoiser.CFGDenoiser):
     @property
     def inner_model(self):
         if self.model_wrap is None:
-            denoiser_constructor = getattr(shared.sd_model, 'create_denoiser', None)
-
-            if denoiser_constructor is not None:
-                self.model_wrap = denoiser_constructor()
-            else:
-                self.model_wrap = a1111_table(shared.sd_model)
+            self.model_wrap = a1111_table(shared.sd_model)
 
         return self.model_wrap
 
@@ -137,6 +132,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         return extra_params_kwargs
 
     def get_sigmas(self, p, steps):
+        lazy_table(self.model_wrap)
         discard_next_to_last_sigma = self.config is not None and self.config.options.get('discard_next_to_last_sigma', False)
         if opts.always_discard_next_to_last_sigma and not discard_next_to_last_sigma:
             discard_next_to_last_sigma = True
@@ -193,6 +189,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        lazy_table(self.model_wrap)
 
         self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
         self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
@@ -258,6 +255,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        lazy_table(self.model_wrap)
 
         self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
         self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)

@@ -228,6 +228,19 @@ def a1111_table(sd_model):
     return denoiser(sd_model, quantize=opts.enable_quantization, device=table_device())
 
 
+def lazy_table(model_wrap):
+    import comfy.model_sampling
+
+    unet = getattr(getattr(model_wrap.inner_model, 'forge_objects', None), 'unet', None)
+    model_sampling = None if unet is None else unet.get_model_object('model_sampling')
+    if model_sampling is None or isinstance(model_sampling, comfy.model_sampling.ModelSamplingDiscrete):
+        return
+    sigmas = model_sampling.sigmas.to(table_device(), copy=True)
+    model_wrap.sigmas = sigmas
+    model_wrap.log_sigmas = sigmas.log()
+    model_wrap.model_patcher = unet
+
+
 def lcm_alphas_cumprod(alphas_cumprod, timesteps, original_timesteps):
     skip_steps = timesteps // original_timesteps
     alphas_cumprod_valid = torch.zeros((original_timesteps), dtype=torch.float32, device=table_device())
@@ -270,6 +283,10 @@ def ams_no_refiner(ams, refiner):
     return bool(ams and refiner)
 
 
+def ztsnr_ams_discreto(mode, zsnr):
+    return bool(mode == "Discrete" and zsnr)
+
+
 def sigmas_hash(sigmas):
     return hashlib.sha256(sigmas.numpy().tobytes()).hexdigest()
 
@@ -292,13 +309,8 @@ def generation(p):
     from modules import processing, sd_models
     from modules.shared import opts
 
-    advanced_model_sampling_script = next((x for x in p.scripts.alwayson_scripts if x.name == 'advanced model sampling for reforge'), None)
-    force_apply_ztsnr = (
-        advanced_model_sampling_script is not None
-        and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
-        and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][3]
-    )
-    ams = advanced_model_sampling_script is not None and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
+    ams = getattr(p, 'advanced_model_sampling', None)
+    force_apply_ztsnr = ams is not None and ztsnr_ams_discreto(*ams)
     rescale = (
         (
             opts.sd_noise_schedule == "Zero Terminal SNR"
@@ -312,11 +324,12 @@ def generation(p):
     pristine = p.sd_model.forge_objects.unet.get_model_object('model_sampling') if rescale else None
     refiner = getattr(p, 'refiner_checkpoint_info', None)
     logger.debug(
-        "sampling_link: ztsnr_solo_base=%s doble_ztsnr=%s tabla_al_crear=%s ams_no_refiner=%s",
+        "sampling_link: ztsnr_solo_base=%s doble_ztsnr=%s tabla_al_crear=%s ams_no_refiner=%s ztsnr_ams_discreto=%s",
         p.sd_model.sd_checkpoint_info.title if rescale else None,
         doble_ztsnr(rescale, pristine),
         tabla_al_crear(override, isinstance(p, processing.StableDiffusionProcessingImg2Img)),
         ams_no_refiner(ams, refiner is not None and refiner != p.sd_model.sd_checkpoint_info),
+        force_apply_ztsnr,
     )
     ztsnr_model = None
     ztsnr_model_sampling = None
