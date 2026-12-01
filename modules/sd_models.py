@@ -994,6 +994,8 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 model_data.loaded_sd_models.remove(loaded_model)
                 model_data.loaded_sd_models.insert(0, loaded_model)
                 model_data.set_sd_model(loaded_model, already_loaded=True)
+                while len(model_data.loaded_sd_models) > max(shared.opts.sd_checkpoints_limit, 1):
+                    unload_first_loaded_model()
                 return loaded_model
     else:
         # For forced reload, remove any existing model with the same filename first
