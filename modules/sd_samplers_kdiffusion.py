@@ -203,7 +203,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         sigma_sched = sigmas[steps - t_enc - 1:]
 
         x = x.to(noise)
-        xi = x + noise * sigma_sched[0]
+        xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
 
         if opts.img2img_extra_noise > 0:
             p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
@@ -270,7 +270,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             p.extra_generation_params["SGM noise multiplier"] = True
             x = x * torch.sqrt(1.0 + sigmas[0] ** 2.0)
         else:
-            x = x * sigmas[0]
+            x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
 
         extra_params_kwargs = self.initialize(p)
         parameters = inspect.signature(self.func).parameters
