@@ -209,6 +209,12 @@ def apply_alpha_schedule_override(sd_model, p=None, force_apply=False):
         sd_model.alphas_cumprod = rescale_zero_terminal_snr_abar(sd_model.alphas_cumprod).to(shared.device)
 
 
+def table_device():
+    from modules import devices
+
+    return devices.device
+
+
 @contextlib.contextmanager
 def generation(p):
     from modules import sd_models
@@ -241,7 +247,8 @@ def generation(p):
             ztsnr_model.alphas_cumprod_original = ztsnr_alphas_cumprod
             if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
                 apply_alpha_schedule_override(ztsnr_model, p, force_apply=force_apply_ztsnr)
-            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas).to(ztsnr_model.forge_objects.unet.model.device))
+            # fixed devices by rule: rescale on a CPU fp32 copy, table and its log on table_device()
+            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(ztsnr_model_sampling.sigmas.to("cpu", torch.float32, copy=True)).to(table_device()))
             ztsnr_model = weakref.ref(ztsnr_model)
         yield
     finally:
