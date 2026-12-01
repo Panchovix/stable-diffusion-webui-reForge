@@ -221,6 +221,39 @@ def table_device():
     return devices.device
 
 
+def a1111_table(sd_model):
+    from modules.shared import opts
+
+    denoiser = CompVisVDenoiser if sd_model.parameterization == "v" else CompVisDenoiser
+    return denoiser(sd_model, quantize=opts.enable_quantization, device=table_device())
+
+
+def lcm_alphas_cumprod(alphas_cumprod, timesteps, original_timesteps):
+    skip_steps = timesteps // original_timesteps
+    alphas_cumprod_valid = torch.zeros((original_timesteps), dtype=torch.float32, device=table_device())
+    for x in range(original_timesteps):
+        alphas_cumprod_valid[original_timesteps - 1 - x] = alphas_cumprod[timesteps - 1 - x * skip_steps]
+    return alphas_cumprod_valid
+
+
+def table_model_sampling(model_sampling):
+    return copy.deepcopy(model_sampling).to(table_device())
+
+
+def move_alphas_cumprod(sd_model, device):
+    alphas_cumprod = sd_model.alphas_cumprod
+    sd_model.alphas_cumprod = alphas_cumprod.to(device)
+    return weakref.ref(sd_model), alphas_cumprod, sd_model.alphas_cumprod
+
+
+def restore_alphas_cumprod(moved):
+    from modules import sd_models
+
+    sd_model, alphas_cumprod, moved_alphas_cumprod = moved[0](), moved[1], moved[2]
+    if sd_model in sd_models.model_data.loaded_sd_models and sd_model.alphas_cumprod is moved_alphas_cumprod:
+        sd_model.alphas_cumprod = alphas_cumprod
+
+
 def doble_ztsnr(rescale, model_sampling):
     return bool(rescale and getattr(model_sampling, 'zsnr', False))
 

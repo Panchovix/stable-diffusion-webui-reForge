@@ -1,11 +1,10 @@
-import copy
 import torch
 from modules import sd_samplers_kdiffusion, sd_samplers_common
 
 from modules_forge import samplers_extra as k_diffusion_sampling
 from modules_forge.schedulers_extra import calculate_sigmas
 from modules_forge import sampler_options
-from modules_forge.sampling_link import table_device
+from modules_forge.sampling_link import table_model_sampling
 from modules import shared
 
 
@@ -196,7 +195,7 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             # Default to 'normal' if not available
             matched_scheduler = 'normal'
 
-        model_sampling = copy.deepcopy(self.model.forge_objects.unet.get_model_object('model_sampling')).to(table_device())
+        model_sampling = table_model_sampling(self.model.forge_objects.unet.get_model_object('model_sampling'))
         try:
             if use_turbo:
                 # Use Turbo scheduler

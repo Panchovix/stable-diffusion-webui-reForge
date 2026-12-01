@@ -11,7 +11,7 @@ from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 
 import k_diff.k_diffusion
 from k_diff.k_diffusion import sampling
-from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, table_device
+from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table
 from modules_forge import sampler_options
 
 
@@ -82,8 +82,7 @@ class CFGDenoiserKDiffusion(sd_samplers_cfg_denoiser.CFGDenoiser):
             if denoiser_constructor is not None:
                 self.model_wrap = denoiser_constructor()
             else:
-                denoiser = CompVisVDenoiser if shared.sd_model.parameterization == "v" else CompVisDenoiser
-                self.model_wrap = denoiser(shared.sd_model, quantize=shared.opts.enable_quantization, device=table_device())
+                self.model_wrap = a1111_table(shared.sd_model)
 
         return self.model_wrap
 

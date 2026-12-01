@@ -1,7 +1,7 @@
 import torch
 
 from k_diff.k_diffusion import utils, sampling
-from modules_forge.sampling_link import DiscreteEpsDDPMDenoiser, table_device
+from modules_forge.sampling_link import DiscreteEpsDDPMDenoiser, lcm_alphas_cumprod
 from k_diff.k_diffusion.sampling import default_noise_sampler, trange
 
 from modules import shared, sd_samplers_cfg_denoiser, sd_samplers_kdiffusion, sd_samplers_common
@@ -13,9 +13,7 @@ class LCMCompVisDenoiser(DiscreteEpsDDPMDenoiser):
         original_timesteps = 50     # LCM Original Timesteps (default=50, for current version of LCM)
         self.skip_steps = timesteps // original_timesteps
 
-        alphas_cumprod_valid = torch.zeros((original_timesteps), dtype=torch.float32, device=table_device())
-        for x in range(original_timesteps):
-            alphas_cumprod_valid[original_timesteps - 1 - x] = model.alphas_cumprod[timesteps - 1 - x * self.skip_steps]
+        alphas_cumprod_valid = lcm_alphas_cumprod(model.alphas_cumprod, timesteps, original_timesteps)
 
         super().__init__(model, alphas_cumprod_valid, quantize=None)
 

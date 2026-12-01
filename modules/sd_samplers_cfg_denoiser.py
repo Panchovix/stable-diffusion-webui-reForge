@@ -127,7 +127,7 @@ class CFGDenoiser(torch.nn.Module):
         original_x_dtype = x.dtype
 
         if self.classic_ddim_eps_estimation:
-            acd = self.inner_model.inner_model.alphas_cumprod
+            acd = self.inner_model.inner_model.alphas_cumprod.to(sigma.device)
             fake_sigmas = ((1 - acd) / acd) ** 0.5
             real_sigma = fake_sigmas[sigma.round().long().clip(0, int(fake_sigmas.shape[0]))]
             real_sigma_data = 1.0
