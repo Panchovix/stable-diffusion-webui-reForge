@@ -151,9 +151,10 @@ def sample_processing(p, mode):
     else:
         a1111 = sd_samplers.create_sampler(p.sampler_name, p.sd_model)
         a1111.scheduler_name = p.scheduler
+        noise = p.rng.next()
+        sd_samplers_kdiffusion.sampling_prepare(unet, x=noise)
         sigmas = a1111.get_sigmas(p, p.steps)
         sampler = comfy.samplers.KSAMPLER(a1111.func, extra_options=a1111.initialize(p))
-        noise = p.rng.next()
 
     steps = len(sigmas) - 1
     switch = steps
