@@ -151,6 +151,13 @@
  ],
  "python": "3.12",
  "recipes": {
+  "mahiro.mahiro": {
+   "body_hash": "91c391b8917e3fb2d8de3e3108852341b0857a950ee0f77ef71efc5becb7ad6d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_mahiro.py",
+   "symbol": "Mahiro.execute"
+  },
   "model_advanced.LCM": {
    "body_hash": "a61e46c0abfc9fc3dd7859ad88b5d86db12e1d3f13e474a387e301f621b28410",
    "commit": "026ed501",

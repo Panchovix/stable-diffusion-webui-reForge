@@ -1,8 +1,9 @@
 import logging
 import sys
+import traceback
 import gradio as gr
 from modules import scripts, script_callbacks
-from mahiro.nodes_mahiro import Mahiro
+from modules_forge.comfy_recipes import mahiro
 from functools import partial
 from typing import Any
 
@@ -51,7 +52,7 @@ class MahiroCFGScript(scripts.Script):
             p.sd_model.forge_objects.unet = unet
             return
 
-        unet = Mahiro().patch(unet)[0]
+        unet = mahiro.mahiro(unet)
         p.sd_model.forge_objects.unet = unet
         p.extra_generation_params.update({
             "mahiro_cfg_enabled": True,
