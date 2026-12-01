@@ -393,6 +393,13 @@ def load_alias():
     return module
 
 
+def load_recipes_check():
+    spec = importlib.util.spec_from_file_location("comfy_sync_recipes_check", os.path.join(REPO, "tools", "recipes_check.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def facade_symbols():
     out = []
     for node in tree(os.path.join(REPO, "modules_forge", "_comfy.py")).body:
@@ -552,8 +559,14 @@ def check_recipes(report, clone, commit, old=None):
             problems += 1
             if old and old != commit:
                 print(git(["log", "--format=%h %as %s", f"-L{where[0]},{where[1]}:{recipe['source']}", f"{old}..{commit}"], cwd=clone))
+    complete = {name: recipe for name, recipe in recipes.items() if all(key in recipe for key in RECIPE_KEYS)}
+    if complete:
+        for level, message in load_recipes_check().verify(clone, complete):
+            if level != "ok":
+                report.add(level, "recipes", message)
+                problems += 1
     if not problems:
-        report.add("ok", "recipes", f"{len(recipes)} recipes" + (f" identical to {commit[:10]}" if recipes else ""))
+        report.add("ok", "recipes", f"{len(recipes)} recipes" + (f" identical to {commit[:10]}, local copies match their origin" if recipes else ""))
 
 
 def dotted_name(node):

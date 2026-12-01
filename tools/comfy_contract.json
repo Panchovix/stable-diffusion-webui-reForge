@@ -150,7 +150,85 @@
   "comfy.ldm.modules.attention.register_attention_function"
  ],
  "python": "3.12",
- "recipes": {},
+ "recipes": {
+  "model_advanced.LCM": {
+   "body_hash": "a61e46c0abfc9fc3dd7859ad88b5d86db12e1d3f13e474a387e301f621b28410",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "LCM"
+  },
+  "model_advanced.ModelSamplingDiscreteDistilled": {
+   "body_hash": "735dbf2c2a2c35beb3142af77398a4cee3ab88c137b31ccef7466786ab4f1ba7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingDiscreteDistilled"
+  },
+  "model_advanced.model_noise_scale": {
+   "body_hash": "de5b44003600216bae2c8842dfdc608bba7b03d35569842b9934d92109c75a9f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelNoiseScale.patch"
+  },
+  "model_advanced.model_sampling_aura_flow": {
+   "body_hash": "88307ce5c189cb6489f119e7587645465581822ce6b6923feb2ba3c7c2b212f7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingAuraFlow.patch_aura"
+  },
+  "model_advanced.model_sampling_continuous_edm": {
+   "body_hash": "e82f5a2ab95395f6d48f193449de1716ee8f02b4ee3b56448670e0073fe88dae",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingContinuousEDM.patch"
+  },
+  "model_advanced.model_sampling_continuous_v": {
+   "body_hash": "bda5144a19432f153fe578debfb67924e9ed11e5438b00d072aca881dae53e0f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingContinuousV.patch"
+  },
+  "model_advanced.model_sampling_discrete": {
+   "body_hash": "475e6ba3cfc1c8213eea0f36c6e4b214ce57620ec889f3a3eff5ac3f5c5b77a4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingDiscrete.patch"
+  },
+  "model_advanced.model_sampling_flux": {
+   "body_hash": "22feb4518539b0904c5516023836d904ceb589ba28cda2122ec98c31fb76bc36",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingFlux.patch"
+  },
+  "model_advanced.model_sampling_sd3": {
+   "body_hash": "535267ee8906f20694bb1e178fc92f46e91f79b7ace78aa7f5280036dfe34298",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingSD3.patch"
+  },
+  "model_advanced.model_sampling_stable_cascade": {
+   "body_hash": "d26b2849d13c550d97da13debeafa8da286cdb7cde9250271d127fcba2aa8385",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingStableCascade.patch"
+  },
+  "model_advanced.rescale_cfg": {
+   "body_hash": "02b576f5a727bb9cb5238071a8c60f943e93792226706892064be49425d452ef",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "RescaleCFG.patch"
+  }
+ },
  "signatures": {
   "comfy.checkpoint_convert.convert_checkpoint": {
    "kind": "function",
