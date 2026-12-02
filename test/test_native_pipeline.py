@@ -120,7 +120,7 @@ def run_checks():
     checks["MOSS-Image hints: MOSS_IMAGE text encoder type, literal route, size multiple 16 and defaults"] = (role_loader.clip_type(moss), moss.te_expected, moss.text_route, moss.size_multiple, moss.defaults) == (comfy.sd.CLIPType.MOSS_IMAGE, "moss_image.te", "literal", 16, {"steps": 25, "cfg": 2.5, "sampler": "er_sde", "scheduler": "simple", "recipes": {"slg": {"double_layers": "", "single_layers": "22", "start_percent": 0.0, "end_percent": 0.5}}})
     first, second, lines = fitted("MOSSImage", 1000, 1000)
     checks["MOSS-Image: 1000x1000 rounds up to 1008x1008 with a notice"] = first == (1008, 1008, None) and lines == ["Notice: MOSS-Image uses sides that are multiples of 16: 1000x1000 runs as 1008x1008"] and native("MOSSImage", 1008, 1008) == [[1, 128, 63, 63]]
-    checks["MOSS-Image: the default sampler label ER SDE reaches sample_native as er_sde"] = native_pipeline.sampler_name(types.SimpleNamespace(sampler_name="ER SDE")) == moss.defaults["sampler"]
+    checks["MOSS-Image: the default sampler label ER SDE reaches sample_native as er_sde"] = native_pipeline.sampler_name("ER SDE") == moss.defaults["sampler"]
 
     import numpy
     import comfy.nested_tensor
@@ -455,6 +455,132 @@ def run_checks():
     checks["toy model in CPU: with AND the output is uncond + cfg * sum w_i (e_i - uncond), counting only the active part of an edited prompt"] = a1111 and uncond_ok
     checks["toy model in CPU: at CFG 1 with weights not adding up to 1 the output is the weighted mean, with a notice"] = cfg1 and mean_lines == ["Notice: Anima averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to 1.6"] and unit_lines == []
     checks["toy model in CPU: a CFG function on the model gets the weighted mean, with a notice"] = cfg_fn and function_lines == ["Notice: Anima averages the AND parts by their weights: a CFG function replaces the A1111 formula"]
+
+    from modules import sd_samplers, sd_schedulers
+    from modules_forge.comfy_recipes import model_advanced
+
+    offered, offered_schedulers = native_pipeline.samplers(), native_pipeline.schedulers()
+    checks["samplers offered to native families: every one reaches a ComfyUI sampler, the A1111 timestep samplers and LCM do not appear"] = (
+        all(native_pipeline.sampler_name(x) in comfy.samplers.SAMPLER_NAMES for x in offered)
+        and not {"DDIM", "PLMS", "UniPC", "LCM", "Restart", "Euler Dy"} & set(offered) and {"Euler", "Euler a", "ER SDE", "DPM++ 2M", "Heun", "RES Multistep"} <= set(offered))
+    checks["schedulers offered to native families: the ones calculate_sigmas knows, Automatic as normal"] = offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta"]
+    known = []
+    for x in sd_schedulers.schedulers:
+        try:
+            sampling_link.native_sigmas(anima_sampling, native_pipeline.scheduler_name(x.name), 8)
+            known.append(x.label)
+        except ValueError:
+            pass
+    checks["calculate_sigmas takes exactly the offered schedulers"] = known == offered_schedulers
+
+    def cpu_unet(name, model_type=comfy.model_base.ModelType.FLOW, settings=None):
+        config = by_name[name]({"disable_unet_model_creation": True})
+        if settings is not None:
+            config.sampling_settings = dict(config.sampling_settings, **settings)
+        model = comfy.model_base.BaseModel(config, model_type, device=torch.device("cpu"))
+        model.diffusion_model = ToyDiT()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class LatentVAE:
+        def __init__(self):
+            self.calls = []
+
+        def decode(self, latent):
+            self.calls.append(("decode", list(latent.shape)))
+            return latent[:, :3].movedim(1, -1).clamp(-1, 1) * 0.5 + 0.5
+
+        def encode(self, pixels):
+            self.calls.append(("encode", list(pixels.shape)))
+            pooled = torch.nn.functional.avg_pool2d(pixels.movedim(-1, 1) * 2 - 1, 8)
+            return pooled.repeat(1, 6, 1, 1)[:, :16].unsqueeze(2)
+
+    def toy_p(prompts, negatives=None, name="Anima", **fields):
+        objects = types.SimpleNamespace(unet=cpu_unet(name), clip=ToyEncoder(), vae=LatentVAE())
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=dataclasses.replace(family[name]), forge_objects=objects), prompts=list(prompts),
+                                  negative_prompts=list(negatives or ["neg"] * len(prompts)), seeds=[12345 + i for i in range(len(prompts))], steps=4, cfg_scale=4.0,
+                                  sampler_name="Euler", scheduler="Simple", batch_size=len(prompts), width=32, height=32, scripts=None, extra_generation_params={},
+                                  recipes=None, shift=None, frames=None)
+        for key, value in fields.items():
+            setattr(p, key, value)
+        return p
+
+    def toy_generate(p):
+        calls.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            images = native_pipeline.generate(p)
+        return images, [round(c[0][0], 6) for c in calls], out.getvalue().splitlines()
+
+    original_calculate = comfy.samplers.calculate_sigmas
+    seen_schedulers, refused = [], []
+
+    def spy_calculate(model_sampling, scheduler, steps):
+        seen_schedulers.append(scheduler)
+        return original_calculate(model_sampling, scheduler, steps)
+
+    comfy.samplers.calculate_sigmas = spy_calculate
+    try:
+        for scheduler in [x.label for x in sd_schedulers.schedulers if x.label not in offered_schedulers]:
+            try:
+                toy_generate(toy_p(["cat"], scheduler=scheduler))
+            except ValueError as e:
+                refused.append(str(e) == f"Schedule type {scheduler} is not available for Anima: native sampling takes the ComfyUI schedulers")
+        for sampler in ("DDIM", "PLMS", "UniPC", "LCM", "Restart"):
+            try:
+                toy_generate(toy_p(["cat"], sampler_name=sampler))
+            except ValueError as e:
+                refused.append(str(e) == f"Sampler {sampler} is not available for Anima: native sampling takes the ComfyUI samplers")
+    finally:
+        comfy.samplers.calculate_sigmas = original_calculate
+    checks["toy generate: an A1111-only scheduler or sampler stops with a legible error and never reaches calculate_sigmas"] = len(refused) == len(sd_schedulers.schedulers) - len(offered_schedulers) + 5 and all(refused) and seen_schedulers == []
+    native_model = types.SimpleNamespace(is_sdxl=False, family=family["Anima"])
+    try:
+        sd_samplers.create_sampler("DDIM", native_model)
+        filtered = False
+    except Exception as e:
+        filtered = str(e) == "Sampler DDIM is not supported for Anima"
+    checks["create_sampler: a sampler not offered to a native family is refused like no_sdxl"] = filtered
+
+    def class_sampling(name, model_type, **settings):
+        config = by_name[name]({})
+        config.sampling_settings = dict(config.sampling_settings, **settings)
+        return comfy.model_base.model_sampling(config, model_type)
+
+    shift_ok = []
+    for name, value in (("Anima", 5.0), ("Anima", 1.5), ("MOSSImage", 3.0), ("MOSSImage", 7.0)):
+        unet = cpu_unet(name)
+        p = types.SimpleNamespace(shift=value, extra_generation_params={}, width=512, height=512)
+        ms = native_pipeline.shift(p, family[name], unet).get_model_object("model_sampling")
+        ref = class_sampling(name, comfy.model_base.ModelType.FLOW, shift=value)
+        grid = sampling_link.native_sigmas(ref, "simple", 8)[:-1]
+        shift_ok.append(ms.multiplier == ref.multiplier == 1.0 and torch.equal(ms.sigmas, ref.sigmas) and torch.equal(ms.timestep(grid), ref.timestep(grid))
+                        and torch.equal(sampling_link.native_sigmas(ms, "simple", 8), sampling_link.native_sigmas(ref, "simple", 8)) and p.extra_generation_params == {"Shift": value})
+    checks["shift: on Anima and MOSS-Image the sigmas and timestep(sigma) equal the class model_sampling with the same shift, multiplier 1.0 kept"] = all(shift_ok)
+    unet = cpu_unet("Anima")
+    wrong = model_advanced.model_sampling_sd3(unet, 5.0).get_model_object("model_sampling")
+    grid = sampling_link.native_sigmas(wrong, "simple", 8)[:-1]
+    checks["control: the recipe with its default multiplier 1000 keeps the sigmas and scales timestep(sigma) by 1000"] = torch.equal(wrong.timestep(grid), grid * 1000) and torch.equal(grid, sampling_link.native_sigmas(class_sampling("Anima", comfy.model_base.ModelType.FLOW, shift=5.0), "simple", 8)[:-1])
+    same = [native_pipeline.shift(types.SimpleNamespace(shift=value, extra_generation_params={}), family["Anima"], unet) is unet for value in (None, 3.0, 3)]
+    checks["shift: none or the class shift leaves the unet as it is"] = all(same)
+    unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)
+    p = types.SimpleNamespace(shift=1.3, extra_generation_params={}, width=1024, height=768)
+    ms = native_pipeline.shift(p, family["Krea2"], unet).get_model_object("model_sampling")
+    ref = class_sampling("Krea2", comfy.model_base.ModelType.FLUX, shift=1.3)
+    checks["mu: on a flux model_sampling the value is the mu of ModelSamplingFlux with max and base shift equal"] = isinstance(ms, comfy.model_sampling.ModelSamplingFlux) and ms.shift == 1.3 and torch.equal(ms.sigmas, ref.sigmas) and p.extra_generation_params == {"Mu": 1.3}
+
+    def ams(shift):
+        def process_before_every_sampling(p, **kwargs):
+            p.sd_model.forge_objects.unet = model_advanced.model_sampling_aura_flow(p.sd_model.forge_objects.unet, shift)
+        return types.SimpleNamespace(process_before_every_sampling=process_before_every_sampling)
+
+    def sigmas_of(name, value):
+        return [round(float(s), 6) for s in sampling_link.native_sigmas(class_sampling(name, comfy.model_base.ModelType.FLOW, shift=value), "simple", 4)[:-1]]
+
+    _, plain, _ = toy_generate(toy_p(["cat"]))
+    _, shifted, _ = toy_generate(toy_p(["cat"], shift=5.0))
+    p = toy_p(["cat"], shift=5.0, scripts=ams(2.0))
+    _, overridden, _ = toy_generate(p)
+    checks["toy generate: the timesteps the model sees follow the class shift, the requested shift, and AMS over the requested shift"] = plain == sigmas_of("Anima", 3.0) and shifted == sigmas_of("Anima", 5.0) and overridden == sigmas_of("Anima", 2.0) and p.extra_generation_params.get("Shift") == 5.0
     return checks
 
 

@@ -20,25 +20,67 @@ def pending(step):
     raise NotImplementedError(f'native pipeline not implemented yet for {step}')
 
 
-def sampler_name(p):
+def sampler_name(sampler):
     import comfy.samplers
     from modules import sd_samplers, sd_samplers_kdiffusion
 
     name = next((funcname.removeprefix("sample_") + ("_" + options["solver_type"] if "solver_type" in options else "")
                  for title, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
-                 if title == p.sampler_name and isinstance(funcname, str)), None)
+                 if title == sampler and isinstance(funcname, str)), None)
     if name is not None:
         return name
-    config = sd_samplers.all_samplers_map.get(p.sampler_name)
-    names = [p.sampler_name, *(config.aliases if config is not None else []), p.sampler_name.lower().replace(' ', '_')]
-    return next((x for x in names if x in comfy.samplers.SAMPLER_NAMES), p.sampler_name)
+    config = sd_samplers.all_samplers_map.get(sampler)
+    names = [sampler, *(config.aliases if config is not None else []), sampler.lower().replace(' ', '_')]
+    return next((x for x in names if x in comfy.samplers.SAMPLER_NAMES), sampler)
 
 
-def scheduler_name(p):
+def scheduler_name(scheduler):
     from modules import sd_schedulers
 
-    name = sd_schedulers.schedulers_map[p.scheduler].name
+    name = sd_schedulers.schedulers_map[scheduler].name
     return {"automatic": "normal", "ddim": "ddim_uniform"}.get(name, name)
+
+
+def samplers():
+    import comfy.samplers
+    from modules import sd_samplers, sd_samplers_lcm, sd_samplers_timesteps
+
+    timesteps = {x.name for x in sd_samplers_timesteps.samplers_data_timesteps + sd_samplers_lcm.samplers_data_lcm}
+    return [x.name for x in sd_samplers.all_samplers if x.name not in timesteps and sampler_name(x.name) in comfy.samplers.SAMPLER_NAMES]
+
+
+def schedulers():
+    import comfy.samplers
+    from modules import sd_schedulers
+
+    return [x.label for x in sd_schedulers.schedulers if scheduler_name(x.name) in comfy.samplers.SCHEDULER_HANDLERS]
+
+
+def check(family, sampler, scheduler):
+    from modules import sd_schedulers
+
+    if sampler not in samplers():
+        raise ValueError(f'Sampler {sampler} is not available for {label(family)}: native sampling takes the ComfyUI samplers')
+    known = sd_schedulers.schedulers_map.get(scheduler)
+    if known is None or known.label not in schedulers():
+        raise ValueError(f'Schedule type {scheduler} is not available for {label(family)}: native sampling takes the ComfyUI schedulers')
+
+
+def shift(p, family, unet):
+    import comfy.model_sampling
+    from modules_forge.comfy_recipes import model_advanced
+
+    value, base = getattr(p, 'shift', None), unet.get_model_object('model_sampling')
+    if value is None or value == getattr(base, 'shift', None):
+        return unet
+    if isinstance(base, comfy.model_sampling.ModelSamplingFlux):
+        p.extra_generation_params['Mu'] = value
+        return model_advanced.model_sampling_flux(unet, value, value, p.width, p.height)
+    if isinstance(base, comfy.model_sampling.ModelSamplingDiscreteFlow):
+        p.extra_generation_params['Shift'] = value
+        return model_advanced.model_sampling_sd3(unet, value, multiplier=base.multiplier)
+    notice(p, f'{label(family)} takes no shift: {value} does not apply')
+    return unet
 
 
 def conds(p, clip):
@@ -236,6 +278,7 @@ def generate(p):
     from modules_forge import prompt_route, sampling_host, sampling_link
 
     family = p.sd_model.family
+    check(family, p.sampler_name, p.scheduler)
     if getattr(p, 'init_images', None) is not None:
         pending(f'img2img ({label(family)})')
     if getattr(p, 'enable_hr', False):
@@ -244,15 +287,17 @@ def generate(p):
     scheduled = conds(p, objects.clip)
     positive, negative = (prompt_route.flat(x) for x in scheduled)
     latent = empty_latent(family, p.batch_size, *fit(p, family))
+    p.sd_model.forge_objects.unet = shift(p, family, objects.unet)
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
-    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler_name(p), p.steps, sampler=sampler_name(p))
+    sampler, scheduler = sampler_name(p.sampler_name), scheduler_name(p.scheduler)
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, p.steps, sampler=sampler)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
     if len(scheduled[0]) > 1:
         unet = composable(p, family, unet)
-    samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
-                                          steps=p.steps, scheduler=scheduler_name(p), sigmas=sigmas, cfg=p.cfg_scale,
+    samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler,
+                                          steps=p.steps, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
                                           preview=live_preview(p, family, unet))
     return DecodedSamples(images(p, decode(objects.vae, samples)))

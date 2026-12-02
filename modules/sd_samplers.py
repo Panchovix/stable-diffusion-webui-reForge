@@ -8,6 +8,7 @@ from modules import sd_samplers_kdiffusion, sd_samplers_timesteps, sd_samplers_l
 samples_to_image_grid = sd_samplers_common.samples_to_image_grid
 sample_to_image = sd_samplers_common.sample_to_image
 from modules_forge import forge_alter_samplers
+from modules_forge import native_pipeline
 
 all_samplers = [
     *sd_samplers_kdiffusion.samplers_data_k_diffusion,
@@ -39,6 +40,9 @@ def create_sampler(name, model, scheduler=None):
 
     if model.is_sdxl and config.options.get("no_sdxl", False):
         raise Exception(f"Sampler {config.name} is not supported for SDXL")
+
+    if native_pipeline.applies(model) and config.name not in native_pipeline.samplers():
+        raise Exception(f"Sampler {config.name} is not supported for {native_pipeline.label(model.family)}")
 
     sampler = config.constructor(model)
     sampler.config = config
