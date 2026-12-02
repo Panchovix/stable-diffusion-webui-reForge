@@ -148,15 +148,26 @@ StableDiffusionImg2ImgProcessingAPI = PydanticModelGenerator(
     ]
 ).generate_model()
 
+class MediaItem(BaseModel):
+    data: str = Field(title="Data", description="the file in base64: an mp4 with h264 video and, when the model makes sound, an aac audio track for a video, a flac file for an audio")
+    mime: str = Field(title="MIME type", description="video/mp4 for a video, audio/flac for an audio")
+    fps: Optional[float] = Field(default=None, title="FPS", description="frames per second of a video")
+    frames: Optional[int] = Field(default=None, title="Frames", description="number of frames of a video")
+    sample_rate: Optional[int] = Field(default=None, title="Sample rate", description="sample rate of an audio or of the audio track of a video, null for a video without sound")
+
 class TextToImageResponse(BaseModel):
     images: list[str] = Field(default=None, title="Image", description="The generated image in base64 format.")
     parameters: dict
     info: str
+    videos: list[MediaItem] = Field(default=[], title="Videos", description="one per image of a video model, whose first frame is that image in images")
+    audios: list[MediaItem] = Field(default=[], title="Audios", description="the results of a model that makes only audio")
 
 class ImageToImageResponse(BaseModel):
     images: list[str] = Field(default=None, title="Image", description="The generated image in base64 format.")
     parameters: dict
     info: str
+    videos: list[MediaItem] = Field(default=[], title="Videos", description="one per image of a video model, whose first frame is that image in images")
+    audios: list[MediaItem] = Field(default=[], title="Audios", description="the results of a model that makes only audio")
 
 class ExtrasBaseRequest(BaseModel):
     resize_mode: Literal[0, 1] = Field(default=0, title="Resize Mode", description="Sets the resize mode: 0 to upscale by upscaling_resize amount, 1 to upscale up to upscaling_resize_h x upscaling_resize_w.")

@@ -229,6 +229,16 @@ def images(p, pixels):
     return pixels.reshape(-1, *pixels.shape[-3:]).movedim(-1, 1)
 
 
+def media(p, index, infotext):
+    from modules_forge.media import FPS, MediaResult
+
+    frames = getattr(p, 'native_frames', None) or []
+    if index >= len(frames):
+        return []
+    fps = getattr(p, 'fps', None) or (p.sd_model.family.frames_rule or {}).get('fps') or FPS
+    return [MediaResult('video', frames[index], fps, infotext=infotext)]
+
+
 def preview_image(x0, latent_format):
     import torch
     from PIL import Image

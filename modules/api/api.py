@@ -30,7 +30,7 @@ import piexif
 import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
-from modules_forge import family_controls
+from modules_forge import family_controls, media
 
 def script_name_to_index(name, scripts):
     try:
@@ -125,6 +125,20 @@ def api_extra_images(processed):
             image = Image.fromarray(image)
         images.append(image)
     return images
+
+
+def api_media(processed):
+    out = {'videos': [], 'audios': []}
+    for result in getattr(processed, 'media', None) or []:
+        if result.path is None:
+            continue
+        with open(result.path, 'rb') as file:
+            data = base64.b64encode(file.read()).decode()
+        video = result.kind != 'audio'
+        out['videos' if video else 'audios'].append(models.MediaItem(
+            data=data, mime=media.mime(result), fps=float(result.fps) if video else None, frames=len(result.frames) if video else None,
+            sample_rate=None if result.audio is None else int(result.sample_rate)))
+    return out
 
 
 def encode_pil_to_base64(image):
@@ -520,7 +534,7 @@ class Api:
 
         b64images = list(map(encode_pil_to_base64, processed.images + api_extra_images(processed))) if send_images else []
 
-        return models.TextToImageResponse(images=b64images, parameters=vars(txt2imgreq), info=processed.js())
+        return models.TextToImageResponse(images=b64images, parameters=vars(txt2imgreq), info=processed.js(), **(api_media(processed) if send_images else {}))
 
     def img2imgapi(self, img2imgreq: models.StableDiffusionImg2ImgProcessingAPI):
         task_id = img2imgreq.force_task_id or create_task_id("img2img")
@@ -597,7 +611,7 @@ class Api:
             img2imgreq.init_images = None
             img2imgreq.mask = None
 
-        return models.ImageToImageResponse(images=b64images, parameters=vars(img2imgreq), info=processed.js())
+        return models.ImageToImageResponse(images=b64images, parameters=vars(img2imgreq), info=processed.js(), **(api_media(processed) if send_images else {}))
 
     def extras_single_image_api(self, req: models.ExtrasSingleImageRequest):
         reqDict = setUpscalers(req)
