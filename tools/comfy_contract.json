@@ -265,6 +265,34 @@
    "source": "comfy_extras/nodes_lt_audio.py",
    "symbol": "LTXVEmptyLatentAudio.execute"
   },
+  "lt_guider.Guider_LTXAVDualCFG": {
+   "body_hash": "eb0f459057596799ad224a27180c551cb56c320b5d985da11a265488fbeea505",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "Guider_LTXAVDualCFG"
+  },
+  "lt_guider.dual_cfg_guider": {
+   "body_hash": "cca7e16db68e51aba1d3209905e2d81bfe5a7d3ca9f0f62d85ccbf31b26db6b6",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVDualCFGGuider.execute"
+  },
+  "lt_guider.modality_guidance": {
+   "body_hash": "253e866a2b9b80295adcbfbb81dc8ff3df99083245f560e4554786969336b073",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVModalityGuidance.execute"
+  },
+  "lt_guider.spatio_temporal_guidance": {
+   "body_hash": "702a6d9256b6336bceac0fd3aefb6deb6a6573fad55169848e8a51d1ed7ce37f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVSpatioTemporalGuidance.execute"
+  },
   "lt_upsampler.ltxv_latent_upsampler": {
    "body_hash": "8e1a72c3a61e4457eeedef83a60470f13ced245ac72f86dfbd2fcbc8860ea03c",
    "commit": "026ed501",

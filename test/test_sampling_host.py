@@ -141,8 +141,10 @@ def run_guider_checks():
     import comfy.patcher_extension
     import comfy.sample
     import comfy.samplers
+    import comfy.nested_tensor
     import comfy.supported_models
     from modules_forge import sampling_host
+    from modules_forge.comfy_recipes import lt_guider
 
     class ToyDiT(torch.nn.Module):
         dtype = torch.float32
@@ -211,6 +213,77 @@ def run_guider_checks():
             for sampler in ("euler", "euler_ancestral") for g in (None, plain)]
     checks["a factory of CFGGuider with the same conds and cfg gives the latent of sample_native without a guider"] = (
         torch.equal(runs[0], runs[1]) and torch.equal(runs[2], runs[3]) and not torch.equal(runs[0], runs[2]) and runs[0].abs().sum() > 0)
+
+    passes, cfgs = [], []
+    original_batch, original_cfg = comfy.samplers.calc_cond_batch, comfy.samplers.cfg_function
+
+    def spy_batch(model, conds, x, timestep, model_options):
+        options = model_options.get("transformer_options", {})
+        passes.append(tuple(c is not None for c in conds) + tuple(sorted(k for k in ("stg_self_attn_blocks", "a2v_cross_attn", "v2a_cross_attn") if k in options)))
+        if "stg_self_attn_blocks" in options:
+            passes[-1] += (options["stg_self_attn_blocks"],)
+        return original_batch(model, conds, x, timestep, model_options)
+
+    def spy_cfg(model, cond_pred, uncond_pred, cond_scale, x, timestep, model_options={}, **kwargs):
+        result = original_cfg(model, cond_pred, uncond_pred, cond_scale, x, timestep, model_options=model_options, **kwargs)
+        cfgs.append((cond_pred, uncond_pred, x, result, model_options.get("disable_cfg1_optimization", False), "sampler_cfg_function" in model_options))
+        return result
+
+    video, audio = torch.zeros([1, 128, 2, 2, 2]), torch.zeros([1, 8, 5, 16])
+    v = video[0].numel()
+
+    def av(guider=None, cfg=1.0, latent=None, unet=None):
+        passes.clear()
+        cfgs.clear()
+        latent = comfy.nested_tensor.NestedTensor([video, audio]) if latent is None else latent
+        unet = toy_unet(comfy.supported_models.LTXAV, comfy.model_base.ModelType.FLUX) if unet is None else unet
+        out = sampling_host.sample_native(unet, pos, neg, latent, seed=12345, sampler="euler_ancestral", steps=3, scheduler="simple", cfg=cfg, guider=guider)
+        return torch.cat([t.flatten() for t in out.unbind()]) if out.is_nested else out, list(passes), list(cfgs)
+
+    def dual(video_cfg, audio_cfg):
+        return lambda unet: lt_guider.dual_cfg_guider(unet, pos, neg, video_cfg, audio_cfg)
+
+    comfy.samplers.calc_cond_batch, comfy.samplers.cfg_function = spy_batch, spy_cfg
+    try:
+        built = dual(3.0, 7.0)(toy_unet())
+        one, one_passes, _ = av(dual(1.0, 1.0))
+        plain_one, plain_one_passes, _ = av(cfg=1.0)
+        three, three_passes, _ = av(dual(3.0, 3.0))
+        plain_three, plain_three_passes, _ = av(cfg=3.0)
+        _, split_passes, split = av(dual(3.0, 7.0))
+        _, low_passes, low = av(dual(1.0, 7.0))
+        flat_latent = torch.zeros([1, 128, 2, 2, 2])
+        flat_dual = av(dual(3.0, 7.0), latent=flat_latent)
+        flat_three = av(cfg=3.0, latent=flat_latent)
+        stg_unet = lt_guider.spatio_temporal_guidance(toy_unet(comfy.supported_models.LTXAV, comfy.model_base.ModelType.FLUX), 1.0, "29", 0.0, 1.0)
+        _, stg_passes, _ = av(dual(3.0, 7.0), unet=stg_unet)
+        modality_unet = lt_guider.modality_guidance(toy_unet(comfy.supported_models.LTXAV, comfy.model_base.ModelType.FLUX), 3.0, 0.0, 1.0)
+        _, modality_passes, _ = av(dual(3.0, 7.0), unet=modality_unet)
+        _, modality_off_passes, _ = av(dual(3.0, 7.0), unet=lt_guider.modality_guidance(toy_unet(comfy.supported_models.LTXAV, comfy.model_base.ModelType.FLUX), 1.0, 0.0, 1.0))
+    finally:
+        comfy.samplers.calc_cond_batch, comfy.samplers.cfg_function = original_batch, original_cfg
+
+    def scaled(record, video_cfg, audio_cfg):
+        cond, uncond, _, result, _, _ = record
+        expected = torch.cat([(uncond + (cond - uncond) * video_cfg)[..., :v], (uncond + (cond - uncond) * audio_cfg)[..., v:]], dim=-1)
+        return torch.allclose(result, expected, rtol=1e-5, atol=1e-5)
+
+    checks["LTXVDualCFGGuider recipe: the Guider_LTXAVDualCFG of the pin with the conds, video_cfg, audio_cfg and the larger one as cfg"] = (
+        type(built) is lt_guider.Guider_LTXAVDualCFG and isinstance(built, comfy.samplers.CFGGuider) and (built.video_cfg, built.audio_cfg, built.cfg) == (3.0, 7.0, 7.0)
+        and torch.equal(built.original_conds["positive"][0]["cross_attn"], pos[0][0]) and torch.equal(built.original_conds["negative"][0]["cross_attn"], neg[0][0]))
+    checks["dual CFG at 1 and 1 without STG on the nested AV latent: the latent of CFGGuider at CFG 1, the cond pass only"] = (
+        torch.equal(one, plain_one) and one_passes == plain_one_passes == [(True, False)] * 3 and one.abs().sum() > 0)
+    checks["dual CFG at 3 and 3: the pin falls back to CFGGuider at 3, same latent, a cond and an uncond pass every step"] = (
+        torch.equal(three, plain_three) and three_passes == plain_three_passes == [(True, True)] * 3 and not torch.equal(three, one))
+    checks["dual CFG at 3 and 7: cond and uncond every step through its cfg function, the video part of the packed latent at 3 and the audio part at 7"] = (
+        split_passes == [(True, True)] * 3 and len(split) == 3 and all(r[2].shape[-1] == v + audio[0].numel() and r[4] and r[5] and scaled(r, 3.0, 7.0) for r in split))
+    checks["dual CFG at 1 and 7: the uncond pass still runs, the video part is the cond prediction and the audio part at 7"] = (
+        low_passes == [(True, True)] * 3 and all(r[4] and scaled(r, 1.0, 7.0) for r in low))
+    checks["dual CFG at 3 and 7 on a latent that is not nested runs as CFGGuider at the video scale, as in the pin"] = (
+        torch.equal(flat_dual[0], flat_three[0]) and flat_dual[1] == flat_three[1] == [(True, True)] * 3 and not any(r[5] for r in flat_dual[2]))
+    checks["STG recipe at 1 on block 29: one more cond pass every step with stg_self_attn_blocks {29}, modality at 3 one with the a2v and v2a cross attention off, at 1 none"] = (
+        stg_passes == [(True, True), (True, "stg_self_attn_blocks", frozenset({29}))] * 3
+        and modality_passes == [(True, True), (True, "a2v_cross_attn", "v2a_cross_attn")] * 3 and modality_off_passes == [(True, True)] * 3)
     return checks
 
 
