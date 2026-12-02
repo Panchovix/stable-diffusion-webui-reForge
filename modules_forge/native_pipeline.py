@@ -45,8 +45,40 @@ def conds(p, clip):
     pending('the text route')
 
 
-def empty_latent(p, family):
-    pending('the empty latent')
+def latent_frames(family, frames):
+    rule = family.frames_rule
+    if not frames or rule is None:
+        return 1
+    step, offset, ratio = rule['step'], rule['offset'], family.latent['temporal']
+    return (frames - offset) // step * ((step - 1) // ratio + 1) + (offset - 1) // ratio + 1
+
+
+def fit(p, family):
+    multiple = family.size_multiple or 1
+    width, height = (-(-side // multiple) * multiple for side in (p.width, p.height))
+    if (width, height) != (p.width, p.height):
+        notice(p, f'{label(family)} uses sides that are multiples of {multiple}: {p.width}x{p.height} runs as {width}x{height}')
+        p.width, p.height = width, height
+    rule, frames = family.frames_rule, getattr(p, 'frames', None)
+    if not frames or rule is None:
+        return width, height, None
+    aligned = max(frames, rule['offset'])
+    aligned += -(aligned - rule['offset']) % rule['step']
+    if aligned != frames:
+        notice(p, f"{label(family)} makes {rule['step']}k+{rule['offset']} frames: {frames} frames run as {aligned}")
+        p.frames = aligned
+    return width, height, aligned
+
+
+def empty_latent(family, batch_size, width, height, frames=None):
+    import torch
+
+    latent = family.latent
+    if latent['dimensions'] not in (2, 3):
+        pending(f"{latent['dimensions']}D latents ({label(family)})")
+    ratio = latent['spatial']
+    time = [latent_frames(family, frames)] if latent['dimensions'] == 3 else []
+    return torch.zeros([batch_size, latent['channels'], *time, height // ratio, width // ratio])
 
 
 def decode(vae, samples):
@@ -64,7 +96,7 @@ def generate(p):
         pending(f'hires fix ({label(family)})')
     objects = p.sd_model.forge_objects
     positive, negative = conds(p, objects.clip)
-    latent = empty_latent(p, family)
+    latent = empty_latent(family, p.batch_size, *fit(p, family))
     samples = sampling_host.sample_native(objects.unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
                                           steps=p.steps, scheduler=scheduler_name(p), cfg=p.cfg_scale)
     return DecodedSamples(decode(objects.vae, samples))
