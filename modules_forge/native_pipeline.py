@@ -351,6 +351,32 @@ def references(p, family):
     return encoder
 
 
+def rewrite(prompt, done):
+    from modules import extra_networks
+
+    text = extra_networks.parse_prompt(prompt)[0]
+    return done[text] + ''.join(m.group(0) for m in extra_networks.re_extra_net.finditer(prompt)) if text in done else prompt
+
+
+def enhanced_info(key):
+    from modules import extra_networks
+    from modules_forge import family_ui
+
+    return lambda prompt_text='', **kwargs: family_ui.enhanced.get(extra_networks.parse_prompt(prompt_text)[0].strip(), {}).get(key)
+
+
+def enhance(p, family):
+    from modules_forge import family_ui
+
+    for name, function, args in active(p, family, 'prompt')[:1]:
+        done = {x: family_ui.enhance_prompt(x, p.sd_model, **args) for x in dict.fromkeys(p.prompts) if x.strip() not in family_ui.enhanced}
+        for key in ('prompts', 'hr_prompts', 'all_prompts', 'all_hr_prompts'):
+            if getattr(p, key, None):
+                setattr(p, key, [rewrite(x, done) for x in getattr(p, key)])
+    if family_ui.enhanced:
+        p.extra_generation_params.update({key: enhanced_info(key) for key in ('Prompt enhancer', 'Original prompt')})
+
+
 def composable_pre_cfg(args):
     import math
 
@@ -452,6 +478,7 @@ def generate(p):
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
         if getattr(p, 'firstpass_image', None) is not None:
             pending(f'hires fix of a finished image ({label(family)})')
+    enhance(p, family)
     objects = p.sd_model.forge_objects
     groups = batches(p.prompts, p.negative_prompts)
     scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps) for g in groups]

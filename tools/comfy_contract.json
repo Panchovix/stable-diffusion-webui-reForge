@@ -378,6 +378,36 @@
    "source": "comfy_extras/nodes_stable3d.py",
    "symbol": "StableZero123_Conditioning_Batched.execute"
   },
+  "textgen._generate_text": {
+   "body_hash": "0c6047612384c440771a51e224642408873cbfb660b77d5476ea0c08e76a3a14",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "1b4949e20f61309cdf90c1da80b9031ea16cee4bd766fecb7cb13719b6014c4a",
+    "note": "no server.PromptServer: the generated ids are decoded once, with no progress text to a web client"
+   },
+   "source": "comfy_extras/nodes_textgen.py",
+   "symbol": "_generate_text"
+  },
+  "textgen.text_generate_ltx2_prompt": {
+   "body_hash": "08bf543ad802a0ec24ac3974e0a73f6d79cc5fa0b1511bdab836dc636d4f1771",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "f12107b855f2a87302ae10f6093ab0c50c4db5adaf51f8b3775e3e55baa9e5fa",
+    "note": "super().execute is TextGenerateV2.execute through TextGenerate: the recipe text_generate_v2, called as execute, whose tuple replaces out.args"
+   },
+   "source": "comfy_extras/nodes_textgen.py",
+   "symbol": "TextGenerateLTX2Prompt.execute"
+  },
+  "textgen.text_generate_v2": {
+   "body_hash": "dea334caa5407fe383689547e696c78bb1d5eb5dc17350a3167a236dfd0e9941",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "3ac8684387d423f47e11093d92492a3aa615b594e99dda5c5b6b4f438658edea",
+    "note": "no node layer: node_id is None instead of the hidden unique_id, _generate_text does not use it"
+   },
+   "source": "comfy_extras/nodes_textgen.py",
+   "symbol": "TextGenerateV2.execute"
+  },
   "tomesd.bipartite_soft_matching_random2d": {
    "body_hash": "cb92243f3ce5bd0a33ce9a02a530a8485c2327c94078aaf552840ba74ad5c0bf",
    "commit": "026ed501",

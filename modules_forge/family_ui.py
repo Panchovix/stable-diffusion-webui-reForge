@@ -99,3 +99,40 @@ def takes_references(family=None):
 
 def set_reference_images(p, *images):
     p.reference_images = [image for image in images if image is not None] or None
+
+
+enhanced = {}
+
+
+def has_enhancer(family=None):
+    from modules_forge import family_hints
+    family = loaded_family() if family is None else family
+    return family is not None and any(family_hints.RECIPES.get(name, {}).get('applies_to') == 'prompt' for name in family.recipes)
+
+
+def enhancer_options(max_length=512, seed=0, sampling='on', temperature=0.7, top_k=64, top_p=0.95, min_p=0.05, repetition_penalty=1.05, presence_penalty=0.0, **options):
+    # the inputs of TextGenerateV2 with its defaults, the sampling mode flat as in the API
+    mode = {'sampling_mode': sampling}
+    if sampling == 'on':
+        mode.update(temperature=temperature, top_k=top_k, top_p=top_p, min_p=min_p, repetition_penalty=repetition_penalty, presence_penalty=presence_penalty, seed=seed)
+    return dict(options, max_length=max_length, sampling_mode=mode)
+
+
+def enhance_prompt(prompt, sd_model=None, **args):
+    import torch
+    from modules import sd_models
+    from modules_forge import family_hints, native_pipeline
+    sd_model = sd_models.model_data.sd_model if sd_model is None else sd_model
+    family = getattr(sd_model, 'family', None)
+    name = next((x for x in getattr(family, 'recipes', ()) if family_hints.RECIPES.get(x, {}).get('applies_to') == 'prompt'), None)
+    if name is None:
+        raise ValueError(f"{native_pipeline.label(family) if family is not None else 'The loaded model'} has no prompt enhancer")
+    options = enhancer_options(**args)
+    objects = getattr(sd_model, 'forge_objects_original', None) or sd_model.forge_objects
+    with torch.inference_mode():
+        text, _ = native_pipeline.call(name, native_pipeline.recipe(name), objects.clip, prompt, **options)
+    if not text:
+        return prompt
+    mode = options['sampling_mode']
+    enhanced[text] = {'Prompt enhancer': f"seed {mode['seed']}, max length {options['max_length']}" if 'seed' in mode else f"no sampling, max length {options['max_length']}", 'Original prompt': prompt}
+    return text

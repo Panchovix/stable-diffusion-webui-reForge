@@ -784,6 +784,77 @@ def run_checks():
     p.hr_prompts, p.hr_negative_prompts = ["cat", "dog"], ["neg", "neg"]
     out, seen, _ = toy_generate(p)
     checks["toy generate hires: the second pass also takes one prompt per image"] = len(seen) == 4 + 3 * 2 and [sorted(c[1]) for c in calls][4:] == [sorted([markers[x], -1.0]) for x in ("cat", "dog") for _ in range(3)]
+
+    import ast
+    from modules_forge.comfy_recipes import textgen
+
+    class TextClip(ToyEncoder):
+        def __init__(self, output, prompt_end="</think>\n\n"):
+            self.output, self.prompt_end, self.seen = output, prompt_end, []
+
+        def tokenize(self, text, **kwargs):
+            if not kwargs:
+                return text
+            self.seen.append(("tokenize", text, kwargs))
+            return {"qwen35": [[(k, 1.0) for k in range(5)]]}
+
+        def generate(self, tokens, **kwargs):
+            self.seen.append(("generate", kwargs))
+            return [7, 8, 9]
+
+        def decode(self, ids, skip_special_tokens=True):
+            return self.output if ids == [7, 8, 9] else self.prompt_end
+
+    def generated(output, prompt_end="</think>\n\n"):
+        return textgen.text_generate_v2(TextClip(output, prompt_end), "a cat", 64, {"sampling_mode": "on", "seed": 1})
+
+    tree = ast.parse(open(textgen.__file__).read())
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    imports = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    checks["enhancer: the recipe has no server.PromptServer and no progress text"] = not {"PromptServer", "server", "send_progress_text", "stream_generated_tokens"} & names and imports == ["from __future__ import annotations"]
+    checks["enhancer: output without </think> after a prompt that closes the think block is the whole text, with no reasoning"] = generated(" A ginger cat on a wooden table. ") == ("A ginger cat on a wooden table.", "")
+    checks["enhancer: with </think> the text is what follows it and the reasoning what comes before"] = generated("plan the scene</think>\n\nA ginger cat.") == ("A ginger cat.", "plan the scene")
+    checks["enhancer: without </think> after a prompt that opens the think block, or after an opened <think>, the output is reasoning cut by max_length"] = generated("cut reasoning", "<think>\n") == ("", "cut reasoning") and generated("<think>cut off") == ("", "cut off")
+    gemma4, gemma3 = TextClip("Style: x"), TextClip("")
+    gemma4.tokenizer = types.SimpleNamespace(clip_name="gemma4_12b")
+    gemma3.tokenizer = types.SimpleNamespace(clip_name="gemma3_12b")
+    ltx4 = textgen.text_generate_ltx2_prompt(gemma4, "a cat", 64, {"sampling_mode": "off"})
+    ltx3 = textgen.text_generate_ltx2_prompt(gemma3, "a cat", 64, {"sampling_mode": "off"})
+    checks["enhancer: the LTX2 prompt recipe formats the Gemma 4 and Gemma 3 turns and falls back to the prompt on an empty output"] = (
+        ltx4 == ("Style: x", "") and gemma4.seen[0][1] == f"<|turn>system\n{textgen.LTX24_T2V_SYSTEM_PROMPT.strip()}<turn|>\n<|turn>user\nuser prompt: a cat<turn|>\n<|turn>model\n<|channel>final\n"
+        and ltx3 == ("a cat", "") and gemma3.seen[0][1].startswith("<start_of_turn>system\nYou are a Creative Assistant.") and gemma3.seen[0][1].endswith("<start_of_turn>user\n\nUser Raw Input Prompt: a cat.<end_of_turn>\n<start_of_turn>model\n"))
+    family_ui.enhanced.clear()
+    clip = TextClip(" A ginger cat. ")
+    text = family_ui.enhance_prompt("cat", types.SimpleNamespace(family=moss, forge_objects=types.SimpleNamespace(clip=clip)), max_length=64, seed=3)
+    checks["enhancer hook: flat arguments become the TextGenerateV2 inputs with its defaults, the result is remembered with its seed, length and original"] = (
+        text == "A ginger cat." and clip.seen[1] == ("generate", dict(do_sample=True, max_length=64, temperature=0.7, top_k=64, top_p=0.95, min_p=0.05, repetition_penalty=1.05, presence_penalty=0.0, seed=3, mtp=True))
+        and clip.seen[0][2]["thinking"] is False and clip.seen[0][2]["system_prompt"] == "" and family_ui.enhanced == {"A ginger cat.": {"Prompt enhancer": "seed 3, max length 64", "Original prompt": "cat"}})
+    errors = []
+    for model, args in ((types.SimpleNamespace(family=moss, forge_objects=types.SimpleNamespace(clip=clip)), {"foo": 1}), (types.SimpleNamespace(family=family["Anima"], forge_objects=None), {})):
+        try:
+            family_ui.enhance_prompt("cat", model, **args)
+        except ValueError as e:
+            errors.append(str(e))
+    empty = family_ui.enhance_prompt("cat", types.SimpleNamespace(family=moss, forge_objects=types.SimpleNamespace(clip=TextClip("  "))))
+    checks["enhancer hook: unknown arguments and a family without an enhancer give legible errors, an empty output keeps the prompt, the button shows only with an enhancer"] = (
+        errors == ["recipe enhancer: got an unexpected keyword argument 'foo'", "Anima has no prompt enhancer"] and empty == "cat" and list(family_ui.enhanced) == ["A ginger cat."]
+        and family_ui.has_enhancer(moss) and not family_ui.has_enhancer(family["Anima"]))
+    family_ui.enhanced.clear()
+    p = toy_p(["cat"], recipes={"enhancer": {"max_length": 16, "seed": 5}}, iteration=0, all_prompts=["cat<lora:x:1>"], hr_prompts=["cat"], all_hr_prompts=["cat<lora:x:1>"])
+    p.sd_model.family = dataclasses.replace(family["Anima"], recipes=("enhancer",))
+    p.sd_model.forge_objects.clip = TextClip("A ginger cat.")
+    toy_generate(p)
+    first, contexts = [x[0] for x in p.sd_model.forge_objects.clip.seen], [sorted(c[1]) for c in calls]
+    info = {key: p.extra_generation_params[key](prompt_text=p.all_prompts[0], index=0) for key in ("Prompt enhancer", "Original prompt")}
+    toy_generate(p)
+    checks["toy generate: recipes.enhancer rewrites the prompt before the encode, keeps the LoRA tags in the infotext prompt and runs once"] = (
+        first == ["tokenize", "generate"] and p.prompts == p.hr_prompts == ["A ginger cat."] and p.all_prompts == p.all_hr_prompts == ["A ginger cat.<lora:x:1>"]
+        and len(contexts) == 4 and all(c == sorted([markers["A ginger cat."], -1.0]) for c in contexts) and info == {"Prompt enhancer": "seed 5, max length 16", "Original prompt": "cat"}
+        and [x[0] for x in p.sd_model.forge_objects.clip.seen] == first)
+    p = toy_p(["dog"])
+    toy_generate(p)
+    checks["toy generate: without the enhancer the prompt is left as it is and the infotext has no enhancer fields for it"] = p.prompts == ["dog"] and p.extra_generation_params["Original prompt"](prompt_text="dog") is None
+    family_ui.enhanced.clear()
     return checks
 
 
