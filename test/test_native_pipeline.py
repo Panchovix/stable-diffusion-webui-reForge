@@ -1836,6 +1836,14 @@ def run_checks():
         [x[2]["strength"] for x in entries(i2v_one, "frame")] == [0.7] and list(entries(i2v_one, "frame")[0][2]["latent"]["samples"].shape) == [1, 128, 2, 4, 8]
         and last_error is None and last_lines == ["Notice: LTX-2 has no frame recipe that takes last frame: left out"] and "preprocess" not in tags(i2v_off) and "frame" in tags(i2v_off)
         and list(lt.ltxv_preprocess(odd, 18).shape) == [1, 32, 46, 3] and torch.equal(lt.ltxv_preprocess(odd, 0), odd) and torch.equal(lt.ltxv_preprocess(odd, 18), lt.ltxv_preprocess(odd, 18)))
+    def frame_lines(**fields):
+        p, out = toy_p(["a cat"], name="LTXAV", width=256, height=128, first_frame=first_ltx, **fields), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            native_pipeline.video(p, p.sd_model.family)
+        return out.getvalue().splitlines()
+    left_frames = ["Notice: LTX-2 takes the first and last frames only in a video from its video recipe: they are left out"]
+    checks["a first frame LTX does not sample in stages, a still image of 1 frame or none or an img2img, is left out with a notice, a video in stages takes it with no such notice"] = (
+        frame_lines(frames=1) == frame_lines(frames=None) == frame_lines(frames=9, init_latent=torch.zeros([1, 128, 2, 4, 8])) == left_frames and frame_lines(frames=9) == [])
     last_ltx = Image.fromarray(numpy.random.default_rng(7).integers(0, 256, (80, 120, 3), dtype=numpy.uint8))
     flf_p, flf, flf_lines, flf_error = staged_run(first_frame=first_ltx, last_frame=last_ltx)
     guides = entries(flf, "guide")

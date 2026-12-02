@@ -455,7 +455,9 @@ def video(p, family):
     width, height, length = fit(p, family) if found else (None, None, None)
     accepts = inspect.signature(listed[0][1]).parameters if listed else {}
     takes = accepts if length is not None else {}
-    if family.stages is None and any(x is not None for key, x in frames.items() if key not in takes):
+    # as in generate: when it samples in stages its frame recipes take the frames
+    in_stages = family.stages is not None and getattr(p, 'init_latent', None) is None and fit(p, family)[2] is not None
+    if not in_stages and any(x is not None for key, x in frames.items() if key not in takes):
         notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
     left = [f'reference_{key}' for key, x in refs.items() if x and f'ref_{key}' not in takes and (key != 'images' or 'ref_images' in accepts)]
     if left:
