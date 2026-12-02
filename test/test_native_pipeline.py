@@ -885,7 +885,7 @@ def run_checks():
             return torch.arange(torch.Size(size).numel(), dtype=torch.float32).reshape(size).remainder(97) - 48
 
     def av_generate(streams, audio_vae=None, roles=None):
-        p = toy_p(["cat"], name="MiniMaxH3", frames=22, fps=None, is_api=True)
+        p = toy_p(["cat"], name="MiniMaxH3", seed=12345, frames=22, fps=None, is_api=True)
         p.sd_model.forge_objects = types.SimpleNamespace(unet=p.sd_model.forge_objects.unet, clip=ToyEncoder(), vae=ToyVAE(), audio_vae=audio_vae)
         if roles is not None:
             p.sd_model.family = dataclasses.replace(p.sd_model.family, roles=roles)
@@ -979,7 +979,7 @@ def run_checks():
         and limited_img2img(["a"], 2) == (1, 2, None, ["Notice: MiniMax H3 Image takes a batch size of at most 1: batch size 2 with batch count 1 runs as batch size 1 with batch count 2"]))
 
     frames_latents = []
-    p = toy_p(["cat"], name="MiniMaxH3", frames=20, fps=None, is_api=True)
+    p = toy_p(["cat"], name="MiniMaxH3", seed=12345, frames=20, fps=None, is_api=True)
     p.sd_model.forge_objects = types.SimpleNamespace(unet=p.sd_model.forge_objects.unet, clip=ToyEncoder(), vae=ToyVAE(), audio_vae=None)
     original_passes = native_pipeline.passes
     native_pipeline.passes = lambda p, family, unet, latent, *args, **kwargs: frames_latents.append(list(latent.shape)) or comfy.nested_tensor.NestedTensor(streams)
@@ -994,6 +994,67 @@ def run_checks():
     checks["frames: 20 frames run as 22 with one notice, the latent has the 7 latent frames of 22 and the infotext writes the final frames"] = (
         p.frames == 22 and out.getvalue().splitlines() == ["Notice: MiniMax H3 makes 17k+5 frames: 20 frames run as 22"] and frames_latents == [[1, 32, 7, 2, 2]] * 2
         and info["Frames"] == 22 and info["FPS"] == 24)
+
+    import inspect
+    import comfy.ldm.minimax.model
+    from modules_forge import family_controls
+
+    h3, h3i = family["MiniMaxH3"], family["MiniMaxH3Image"]
+
+    def h3_empty(width, height, frames):
+        fmt = by_name["MiniMaxH3"].latent_format()
+        latent = comfy.sample.fix_empty_latent_channels(types.SimpleNamespace(get_model_object=lambda key: fmt), native_pipeline.empty_latent(h3, 1, width, height, frames))
+        return [list(t.shape) for t in latent.unbind()]
+
+    checks["MiniMaxH3 hints: av at 24 fps on 17k+5, audio VAE role, 20 steps of RES Multistep and simple at CFG 1, literal route, sides of 32, batch 1, integer seed, no config asked of the video DiT"] = (
+        h3.kind == "av" and h3.frames_rule == {"step": 17, "offset": 5, "fps": 24} and h3.roles["audio_vae"] == "minimax_h3_audio_vae_fp32" and h3.text_route == "literal"
+        and h3.defaults == {"steps": 20, "cfg": 1.0, "sampler": "res_multistep", "scheduler": "simple"} and native_pipeline.sampler_name("RES Multistep") == "res_multistep"
+        and h3.size_multiple == 32 and h3.max_batch == 1 and h3.seed_required and h3.required is None and "shift_av" in h3.recipes and "shift_av" not in h3i.recipes and not h3i.seed_required)
+    checks["MiniMaxH3: the default video is the nominal 5 s, 124 frames at 24 fps"] = family_controls.video_defaults(h3)[1:] == (124, 24)
+    checks["MiniMaxH3: 512x288 with 22 frames gives the nested latent ComfyUI saved for t2va-22f, video [1, 24, 7, 18, 32] and audio [1, 32, 2, 37]"] = h3_empty(512, 288, 22) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]]
+
+    def av_sampling(**settings):
+        return class_sampling("MiniMaxH3", comfy.model_base.ModelType.FLOW_AV, **settings)
+
+    h3_unet = cpu_unet("MiniMaxH3", comfy.model_base.ModelType.FLOW_AV)
+    dit = inspect.signature(comfy.ldm.minimax.model.MiniMaxH3Model.__init__).parameters
+    shifted = []
+    for video, audio in ((12.0, 3.0), (10.0, 3.0), (12.0, 4.0)):
+        patched = native_pipeline.recipes(types.SimpleNamespace(recipes={"shift_av": {"shift_video": video, "shift_audio": audio}}), h3, h3_unet)
+        ms, ref = patched.get_model_object("model_sampling"), av_sampling(shift=video, audio_shift=audio)
+        grid = sampling_link.native_sigmas(ref, "simple", 8)[:-1]
+        options = patched.model_options["transformer_options"]
+        shifted.append(patched is not h3_unet and isinstance(ms, comfy.model_sampling.ModelSamplingAV) and torch.equal(ms.sigmas, ref.sigmas) and torch.equal(ms.timestep(grid), ref.timestep(grid))
+                       and torch.equal(sampling_link.native_sigmas(ms, "simple", 8), sampling_link.native_sigmas(ref, "simple", 8)) and ms.audio_scale == ref.audio_scale == video / audio
+                       and (options["minimax_h3_sigma_shift_video"], options["minimax_h3_sigma_shift_audio"]) == (video, audio))
+    base = h3_unet.get_model_object("model_sampling")
+    checks["shift_av: MiniMaxH3SigmaShift sets the sampler schedule and the DiT shifts together, equal to the class model_sampling with the same video and audio shifts"] = all(shifted) and base.shift == 12.0 and base.audio_shift == 3.0 and "minimax_h3_sigma_shift_video" not in h3_unet.model_options.get("transformer_options", {})
+    grid = sampling_link.native_sigmas(base, "simple", 8)[:-1]
+    patched = native_pipeline.recipes(types.SimpleNamespace(recipes={"shift_av": {"shift_video": 12.0, "shift_audio": 3.0}}), h3, h3_unet)
+    ms = patched.get_model_object("model_sampling")
+    checks["shift_av at 12 and 3 is the class schedule and the DiT defaults: the oracle graphs carry no shift node, so it is off by default"] = (
+        torch.equal(ms.sigmas, base.sigmas) and torch.equal(ms.timestep(grid), base.timestep(grid)) and ms.audio_scale == base.audio_scale == 4.0
+        and (dit["sigma_shift_video"].default, dit["sigma_shift_audio"].default) == (12.0, 3.0) and native_pipeline.recipes(types.SimpleNamespace(recipes=None), h3, h3_unet) is h3_unet)
+    toy, lines = ToyUnet([]), io.StringIO()
+    errors = []
+    with contextlib.redirect_stdout(lines):
+        kept = native_pipeline.recipes(types.SimpleNamespace(recipes={"shift_av": {"shift_video": 12.0, "shift_audio": 3.0}}), h3i, toy)
+        try:
+            native_pipeline.recipes(types.SimpleNamespace(recipes={"shift_av": True}), h3, h3_unet)
+        except ValueError as e:
+            errors.append(str(e))
+    checks["shift_av never reaches MiniMaxH3Image and its PDD grid: requested, it is skipped with a notice, true without shifts is a legible error"] = (
+        kept is toy and toy.calls == [] and lines.getvalue().splitlines() == ["Notice: MiniMax H3 Image has no recipe shift_av: skipped"] and errors == ["recipe shift_av: missing a required argument: 'shift_video'"])
+    refused = []
+    for name in ("MiniMaxH3", "Anima"):
+        p = toy_p(["cat"], name=name, seed=None, sampler_name="RES Multistep", cfg_scale=1.0)
+        p.sd_model.forge_objects.clip = RefClip()
+        try:
+            toy_generate(p)
+            refused.append(None)
+        except ValueError as e:
+            refused.append((str(e), p.sd_model.forge_objects.clip.seen, list(calls)))
+    checks["MiniMaxH3: a null seed stops with a legible error before the encode and the sampling, other families take it as random"] = refused == [("MiniMax H3 needs an integer seed, -1 for a random one: the request has none", [], []), None]
     return checks
 
 

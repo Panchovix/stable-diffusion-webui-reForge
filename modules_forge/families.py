@@ -71,6 +71,7 @@ class Family:
     clip_type: str = None
     label: str = None
     max_batch: int = None
+    seed_required: bool = False
     defaults: dict = None
     variants: dict = None
     recipes: tuple = ()

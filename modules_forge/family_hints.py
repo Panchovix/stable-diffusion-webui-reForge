@@ -19,6 +19,7 @@ RECIPES = {
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
     'enhancer': {'function': 'textgen.text_generate_v2', 'applies_to': 'prompt'},
+    'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
 }
 
 REJECTED = {
@@ -73,6 +74,7 @@ HINTS = {
         'size_multiple': 32,
         'frames_rule': {'step': 17, 'offset': 5, 'fps': 24},
         'max_batch': 1,
+        'seed_required': True,
         'defaults': {'steps': 20, 'cfg': 1.0, 'sampler': 'res_multistep', 'scheduler': 'simple'},
         'variants': {'fl2va': {'match': 'fl2va'}, 'ref2va': {'match': 'ref2va'}},
         'recipes': ('shift_av', 't2va', 'fl2va', 'ref2va'),

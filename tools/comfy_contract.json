@@ -207,6 +207,13 @@
    "source": "comfy_extras/nodes_mahiro.py",
    "symbol": "Mahiro.execute"
   },
+  "minimax_h3.minimax_h3_sigma_shift": {
+   "body_hash": "977b524c1973ca936544a98e4f97c313cb2ef4da4b63cf8b6b3c2e63fb91ed42",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3SigmaShift.execute"
+  },
   "model_advanced.LCM": {
    "body_hash": "a61e46c0abfc9fc3dd7859ad88b5d86db12e1d3f13e474a387e301f621b28410",
    "commit": "026ed501",

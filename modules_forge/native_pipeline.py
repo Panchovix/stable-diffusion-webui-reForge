@@ -551,6 +551,8 @@ def generate(p):
 
     family = p.sd_model.family
     check(family, p.sampler_name, p.scheduler)
+    if family.seed_required and p.seed is None:
+        raise ValueError(f'{label(family)} needs an integer seed, -1 for a random one: the request has none')
     hires_fix = getattr(p, 'enable_hr', False)
     if hires_fix:
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
