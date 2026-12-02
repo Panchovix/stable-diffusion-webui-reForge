@@ -291,7 +291,9 @@ def get_text_encoder_option(option=None):
         return None  # Use checkpoint's built-in text encoder
         
     # Find by label
-    return next((x for x in text_encoder_options if x.label == option), None)
+    from modules_forge import family_ui
+    found = next((x for x in text_encoder_options if x.label == option), None)
+    return found if found is None or family_ui.text_encoder_fits(found) else None
 
 def apply_text_encoder(option=None):
     """Apply a text encoder option"""

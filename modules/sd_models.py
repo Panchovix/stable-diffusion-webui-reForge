@@ -18,6 +18,7 @@ import numpy as np
 from modules_forge import forge_loader
 from modules_forge import forge_model
 from modules_forge import role_loader
+from modules_forge import family_ui
 import modules_forge.ops as forge_ops
 from comfy import model_management as model_management
 import comfy.model_patcher
@@ -199,6 +200,7 @@ class CheckpointInfo:
         old_title = self.title
         self.title = f'{self.name} [{self.shorthash}]'
         self.short_title = f'{self.name_for_extra} [{self.shorthash}]'
+        family_ui.tag(self)
 
         replace_key(checkpoints_list, old_title, self.title, self)
         self.register()
@@ -258,6 +260,7 @@ def list_models():
                 continue
             checkpoint_info = CheckpointInfo(entry['file'])
             checkpoint_info.family = model_index.family(entry)
+            family_ui.tag(checkpoint_info)
             if checkpoint_info.title not in checkpoints_list:
                 checkpoint_info.register()
 

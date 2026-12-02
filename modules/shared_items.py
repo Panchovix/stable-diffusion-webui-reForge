@@ -27,8 +27,9 @@ def postprocessing_scripts(filter_out_extra_only=False, filter_out_main_ui_only=
 
 def sd_vae_items():
     import modules.sd_vae
+    from modules_forge import family_ui
 
-    return ["Automatic", "None"] + list(modules.sd_vae.vae_dict)
+    return family_ui.vae_items() or ["Automatic", "None"] + list(modules.sd_vae.vae_dict)
 
 
 def refresh_vae_list():
@@ -57,8 +58,9 @@ def refresh_unet_list():
 
 def sd_text_encoder_items():
     import modules.sd_text_encoder
+    from modules_forge import family_ui
 
-    return ["Automatic"] + [x.label for x in modules.sd_text_encoder.text_encoder_options] + ["None"]
+    return family_ui.text_encoder_items() or ["Automatic"] + [x.label for x in modules.sd_text_encoder.text_encoder_options] + ["None"]
 
 
 def refresh_text_encoder_list():

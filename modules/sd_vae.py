@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from modules import paths, shared, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
 from comfy import diffusers_convert
+from modules_forge import family_ui
 
 import glob
 from copy import deepcopy
@@ -109,7 +110,7 @@ def refresh_vae_list():
 
 
 def find_vae(name):
-    return next((path for filename, path in vae_dict.items() if name and os.path.splitext(filename)[0] == name), None)
+    return next((path for filename, path in vae_dict.items() if name and os.path.splitext(filename)[0] == name), None) or family_ui.role_file('vae', name)
 
 
 def find_vae_near_checkpoint(checkpoint_file):
@@ -139,7 +140,7 @@ def resolve_vae_from_setting() -> VaeResolution:
     if shared.opts.sd_vae == "None":
         return VaeResolution()
 
-    vae_from_options = vae_dict.get(shared.opts.sd_vae, None)
+    vae_from_options = vae_dict.get(shared.opts.sd_vae, None) or family_ui.role_file('vae', shared.opts.sd_vae)
     if vae_from_options is not None:
         return VaeResolution(vae_from_options, 'specified in settings')
 
@@ -207,6 +208,9 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
 
     if vae_file and vae_file == getattr(model, 'vae_rejected', None):
         model.vae_rejected = vae_file = None
+
+    if vae_file and not isinstance(model, forge_model.NativeModel) and not family_ui.vae_fits(vae_file, model):
+        vae_file = None
 
     if vae_file:
         if isinstance(model, forge_model.NativeModel):

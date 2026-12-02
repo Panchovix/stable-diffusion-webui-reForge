@@ -119,14 +119,14 @@ def te_model(option):
 def text_encoder_option(family, checkpoint_info, fallback=True):
     from modules import sd_text_encoder, shared
     options = sd_text_encoder.text_encoder_options
-    selected = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
+    selected = getattr(shared.opts, 'sd_text_encoder', None) or 'Automatic'
     roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
     preferred = (family.roles or {}).get('text_encoder')
     automatic = next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
     if selected not in ('Automatic', 'None'):
         option = next((x for x in options if x.label == selected), None)
         if option is None:
-            raise RuntimeError(f"Text encoder '{selected}' not found")
+            raise RuntimeError(f"Text encoder '{selected}' not found: put {selected.removeprefix('TE: ')}.safetensors in models/text_encoders or choose another one in the Text Encoder setting")
         reference = te_model(automatic) if automatic is not None else None
         found = te_model(option)
         if reference is None or found == reference:
@@ -176,7 +176,7 @@ def vae_file(family, role, checkpoint_info):
     path = path or sd_vae.find_vae(preferred)
     if path is None:
         needed = f'{preferred}.safetensors' if preferred else 'a VAE'
-        raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {needed} in models/VAE or choose one in the VAE setting')
+        raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {needed} in models/VAE or models/vae or choose one in the VAE setting')
     return path
 
 
@@ -198,7 +198,8 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
         if fallback is None or os.path.realpath(fallback) == os.path.realpath(path):
             raise
         print(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
-        parts['vae'], parts['vae_rejected'] = load_vae(fallback, family), path
+        parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
+    print(f'Loaded VAE {os.path.basename(path)} by role')
     if 'audio_vae' in (family.roles or {}):
         parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
     return parts

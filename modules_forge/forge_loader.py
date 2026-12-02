@@ -8,7 +8,7 @@ from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
-from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model, role_loader
+from modules_forge import _comfy, families, family_ui, forge_clip, forge_memory, forge_model, role_loader
 from modules_forge.unet_patcher import UnetPatcher
 from comfy.model_base import model_sampling, ModelType
 from comfy.ops import get_disabled_quant_formats
@@ -46,6 +46,9 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
             else:
                 # User explicitly selected a specific TE
                 matching_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+                if matching_te and family is None and not family_ui.text_encoder_fits(matching_te):
+                    print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(matching_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
+                    return forge_objects
                 if matching_te:
                     # Check if the selected TE is the same as the checkpoint
                     if checkpoint_info and matching_te.te_info.model_name == checkpoint_info.model_name:
@@ -288,7 +291,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         # If explicitly set to use a separate TE, also skip
         elif text_encoder_option != 'None' and text_encoder_option != 'Automatic':
             separate_option = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
-            if separate_option:
+            if separate_option and family_ui.text_encoder_fits(separate_option):
                 should_skip_clip = True
                 print(f"Skipping checkpoint CLIP loading - will use separate TE: {text_encoder_option}")
     except Exception as e:
