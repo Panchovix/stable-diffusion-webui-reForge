@@ -36,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import native_pipeline, sampling_host, sampling_link
+from modules_forge import media, native_pipeline, sampling_host, sampling_link
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -1155,7 +1155,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 if opts.enable_pnginfo:
                     image.info["parameters"] = text
                 output_images.append(image)
-                media_results += native_pipeline.media(p, i, text)
+                media_results += native_pipeline.media(p, i, text, getattr(image, 'already_saved_as', None) if save_samples else None)
 
                 if mask_for_overlay is not None:
                     if opts.return_mask or opts.save_mask:
@@ -1212,6 +1212,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         extra_images_list=p.extra_result_images,
         media=media_results,
     )
+    media.remember(p, res)
 
     if p.scripts is not None:
         p.scripts.postprocess(p, res)

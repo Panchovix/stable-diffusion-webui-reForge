@@ -1,6 +1,9 @@
 import dataclasses
 import io
 import math
+import os
+import tempfile
+import types
 from fractions import Fraction
 
 # frames per second when neither the request nor the family hints set one
@@ -9,6 +12,8 @@ BT709_NCL = 1
 LAYOUTS = {1: 'mono', 2: 'stereo', 6: '5.1'}
 EIGHT_BIT = ('yuvj420p', 'yuvj422p', 'yuvj444p', 'rgb24', 'rgba', 'pal8')
 FLOAT_PLANES = ('gbrpf16le', 'gbrpf16be', 'gbrapf16le', 'gbrapf16be', 'grayf16le', 'grayf16be', 'gbrpf32le', 'gbrpf32be', 'gbrapf32le', 'gbrapf32be', 'grayf32le', 'grayf32be')
+# files of the last generation from the UI, for the video and audio outputs under the gallery
+latest = types.SimpleNamespace(key=None, files=[])
 
 
 @dataclasses.dataclass
@@ -92,6 +97,35 @@ def encode(result):
     buffer = io.BytesIO()
     (flac if result.kind == 'audio' else mp4)(result, buffer, result.infotext)
     return buffer.getvalue()
+
+
+def extension(result):
+    return '.flac' if result.kind == 'audio' else '.mp4'
+
+
+def save(result, path):
+    (flac if result.kind == 'audio' else mp4)(result, path, result.infotext)
+    result.path = path
+    return path
+
+
+def temp_file(result):
+    from modules import shared
+
+    folder = shared.opts.temp_dir or os.environ.get('GRADIO_TEMP_DIR') or tempfile.gettempdir()
+    os.makedirs(folder, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, suffix=extension(result), delete=False) as file:
+        return file.name
+
+
+def remember(p, processed):
+    if not getattr(p, 'is_api', False):
+        latest.key = (processed.job_timestamp, list(processed.infotexts))
+        latest.files = [(result.kind, result.path) for result in processed.media if result.path is not None]
+
+
+def recall(job_timestamp, infotexts):
+    return latest.files if latest.key == (job_timestamp, infotexts) else []
 
 
 class Orientation:

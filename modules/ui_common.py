@@ -152,6 +152,18 @@ def save_files(js_data, images, do_make_zip, index):
     return gr.File.update(value=fullfns, visible=True), plaintext_to_html(f"Saved: {filenames[0]}")
 
 
+def media_outputs(generation_info):
+    from modules_forge import media
+    try:
+        info = json.loads(generation_info)
+    except Exception:
+        info = {}
+    found = media.recall(info.get("job_timestamp"), info.get("infotexts"))
+    video = next((path for kind, path in found if kind != "audio"), None)
+    audio = next((path for kind, path in found if kind == "audio"), None)
+    return gr.update(value=video, visible=video is not None), gr.update(value=audio, visible=audio is not None)
+
+
 @dataclasses.dataclass
 class OutputPanel:
     gallery = None
@@ -159,6 +171,9 @@ class OutputPanel:
     infotext = None
     html_log = None
     button_upscale = None
+    video = None
+    audio = None
+    media_args = None
 
 
 def create_output_panel(tabname, outdir, toprow=None):
@@ -185,6 +200,9 @@ def create_output_panel(tabname, outdir, toprow=None):
         with gr.Column(variant='panel', elem_id=f"{tabname}_results_panel"):
             with gr.Group(elem_id=f"{tabname}_gallery_container"):
                 res.gallery = gr.Gallery(label='Output', show_label=False, elem_id=f"{tabname}_gallery", columns=4, preview=True, height=shared.opts.gallery_height or None)
+            if tabname != "extras":
+                res.video = gr.Video(label='Video', interactive=False, visible=False, elem_id=f"{tabname}_video")
+                res.audio = gr.Audio(label='Audio', interactive=False, visible=False, elem_id=f"{tabname}_audio")
 
             with gr.Row(elem_id=f"image_buttons_{tabname}", elem_classes="image-buttons"):
                 open_folder_button = ToolButton(folder_symbol, elem_id=f'{tabname}_open_folder', visible=not shared.cmd_opts.hide_ui_dir_config, tooltip="Open images output directory.")
@@ -221,6 +239,7 @@ def create_output_panel(tabname, outdir, toprow=None):
                     res.html_log = gr.HTML(elem_id=f'html_log_{tabname}', elem_classes="html-log")
 
                     res.generation_info = gr.Textbox(visible=False, elem_id=f'generation_info_{tabname}')
+                    res.media_args = dict(fn=media_outputs, inputs=[res.generation_info], outputs=[res.video, res.audio], show_progress=False)
                     if tabname == 'txt2img' or tabname == 'img2img':
                         generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
                         generation_info_button.click(

@@ -15,7 +15,7 @@ from typing import NamedTuple
 from pathlib import Path
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 from modules import cmd_args, errors
-from modules.paths_internal import script_path, extensions_dir, extensions_builtin_dir
+from modules.paths_internal import script_path, extensions_dir, extensions_builtin_dir, data_path
 from modules.timer import startup_timer
 from modules import logging_config
 from modules_forge import forge_version
@@ -34,6 +34,7 @@ dir_repos = "repositories"
 default_command_live = (os.environ.get('WEBUI_LAUNCH_LIVE_OUTPUT') == "1")
 
 os.environ.setdefault('GRADIO_ANALYTICS_ENABLED', 'False')
+os.environ.setdefault('GRADIO_TEMP_DIR', os.path.join(data_path, 'tmp', 'gradio'))
 
 
 def check_python_version():

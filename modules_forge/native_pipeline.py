@@ -229,14 +229,25 @@ def images(p, pixels):
     return pixels.reshape(-1, *pixels.shape[-3:]).movedim(-1, 1)
 
 
-def media(p, index, infotext):
-    from modules_forge.media import FPS, MediaResult
+def fps(p):
+    from modules_forge.media import FPS
+
+    return getattr(p, 'fps', None) or (p.sd_model.family.frames_rule or {}).get('fps') or FPS
+
+
+def media(p, index, infotext, saved=None):
+    import os
+    from modules_forge import media
 
     frames = getattr(p, 'native_frames', None) or []
     if index >= len(frames):
         return []
-    fps = getattr(p, 'fps', None) or (p.sd_model.family.frames_rule or {}).get('fps') or FPS
-    return [MediaResult('video', frames[index], fps, infotext=infotext)]
+    result = media.MediaResult('video', frames[index], fps(p), infotext=infotext)
+    if saved is not None:
+        media.save(result, os.path.splitext(saved)[0] + media.extension(result))
+    elif not getattr(p, 'is_api', False):
+        media.save(result, media.temp_file(result))
+    return [result]
 
 
 def preview_image(x0, latent_format):
@@ -434,8 +445,24 @@ def infotext(p):
     import os
     from modules import sd_text_encoder
 
+    family = p.sd_model.family
     encoder = getattr(getattr(sd_text_encoder.current_text_encoder_option, 'te_info', None), 'filename', None)
-    return {'Family': p.sd_model.family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': os.path.basename(encoder) if encoder else None, 'Sampling mode': 'native'}
+    out = {'Family': family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': os.path.basename(encoder) if encoder else None, 'Sampling mode': 'native'}
+    if family.kind in ('video', 'av'):
+        out.update({'Frames': getattr(p, 'frames', None), 'FPS': fps(p)})
+    if 'audio_vae' in (family.roles or {}):
+        out['Audio VAE'] = audio_vae(p, family)
+    return out
+
+
+def audio_vae(p, family):
+    import os
+    from modules_forge import role_loader
+
+    try:
+        return os.path.basename(role_loader.vae_file(family, 'audio_vae', p.sd_model.sd_checkpoint_info))
+    except Exception:
+        return None
 
 
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None):

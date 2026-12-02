@@ -432,8 +432,8 @@ def create_ui():
                 show_progress=False,
             )
 
-            toprow.prompt.submit(**txt2img_args)
-            toprow.submit.click(**txt2img_args)
+            toprow.prompt.submit(**txt2img_args).then(**output_panel.media_args)
+            toprow.submit.click(**txt2img_args).then(**output_panel.media_args)
 
             output_panel.button_upscale.click(
                 fn=wrap_gradio_gpu_call(modules.txt2img.txt2img_upscale, extra_outputs=[None, '', '']),
@@ -802,8 +802,8 @@ def create_ui():
                 outputs=[toprow.prompt, dummy_component],
             )
 
-            toprow.prompt.submit(**img2img_args)
-            toprow.submit.click(**img2img_args)
+            toprow.prompt.submit(**img2img_args).then(**output_panel.media_args)
+            toprow.submit.click(**img2img_args).then(**output_panel.media_args)
 
             res_switch_btn.click(fn=None, _js="function(){switchWidthHeight('img2img')}", inputs=None, outputs=None, show_progress=False)
 

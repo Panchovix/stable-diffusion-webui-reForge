@@ -4,11 +4,15 @@ import types
 import gradio as gr
 
 from modules import shared
+from modules_forge import media
 
 ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler'}
 INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler'}
 CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
 SIZE_STEP = 8
+VIDEO_KINDS = ('video', 'av')
+# seconds of the default video length, rounded up to the frames rule
+VIDEO_SECONDS = 5
 tabs = {}
 parts = {}
 clip_options = {}
@@ -137,19 +141,54 @@ def create(elem_id):
             enhance = gr.Button('Enhance prompt', elem_id=elem_id('family_enhance'))
             max_length = gr.Slider(label='Max tokens', minimum=16, maximum=4096, step=16, value=512, elem_id=elem_id('family_enhance_max_length'))
             enhance_seed = gr.Number(label='Seed', value=0, precision=0, elem_id=elem_id('family_enhance_seed'))
+    with gr.Accordion('Video', open=True, visible=False, elem_id=elem_id('family_video')) as video:
+        with FormRow():
+            frames = gr.Number(label='Frames', value=1, precision=0, minimum=1, elem_id=elem_id('family_frames'))
+            fps = gr.Number(label='FPS', value=media.FPS, minimum=0.01, elem_id=elem_id('family_fps'))
+            duration = gr.HTML(value='', elem_id=elem_id('family_duration'))
+        with FormRow():
+            first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
+            last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
     paste_fields = [
         PasteField(variant, 'Variant', api='variant'),
         PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
+        PasteField(frames, 'Frames', api='frames'),
+        PasteField(fps, 'FPS', api='fps'),
     ]
     return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, references=references, enhancer=enhancer,
-                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, inputs=[variant, shift, mu_by_resolution, *images], paste_fields=paste_fields)
+                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, video=video, frames=frames, fps=fps, duration=duration,
+                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, *images], paste_fields=paste_fields)
 
 
-def setup(p, variant, shift, mu_by_resolution, *images):
+def frames_run(rule, frames):
+    aligned = max(int(frames), rule['offset'])
+    return aligned + -(aligned - rule['offset']) % rule['step']
+
+
+def video_defaults(family):
+    rule = family.frames_rule or {'step': 1, 'offset': 1}
+    rate = rule.get('fps') or media.FPS
+    return rule, frames_run(rule, round(VIDEO_SECONDS * rate)), rate
+
+
+def duration_text(frames, fps):
+    family = loaded()[1]
+    if family is None or family.kind not in VIDEO_KINDS or not frames or not fps:
+        return ''
+    rule = video_defaults(family)[0]
+    aligned = frames_run(rule, frames)
+    note = '' if aligned == int(frames) else f"{int(frames)} frames run as {aligned} ({rule['step']}k+{rule['offset']}), "
+    return f'<p>{note}{aligned / fps:.2f} s</p>'
+
+
+def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, *images):
     from modules_forge import family_ui
     model, family, sampling = loaded()
     if family is None:
         return
+    if family.kind in VIDEO_KINDS:
+        p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
+        p.first_frame, p.last_frame = first_frame, last_frame
     if family_ui.takes_references(family):
         family_ui.set_reference_images(p, *images)
     if variant in (family.variants or {}):
@@ -197,6 +236,8 @@ def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_sche
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
     controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
     controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+    for control in (controls.frames, controls.fps):
+        control.change(fn=duration_text, inputs=[controls.frames, controls.fps], outputs=[controls.duration], show_progress=False)
     if prompt is not None:
         controls.enhance.click(fn=wrap_queued_call(enhance), inputs=[prompt, controls.max_length, controls.enhance_seed], outputs=[prompt], show_progress=False)
 
@@ -229,6 +270,7 @@ def outputs():
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
+        found += [tab.controls.video, tab.controls.frames, tab.controls.fps, tab.controls.duration]
     return found
 
 
@@ -264,6 +306,16 @@ def refresh(previous, *values):
         step = family.size_multiple if family is not None and family.size_multiple else SIZE_STEP
         out[tab.width] = out[tab.height] = gr.update(step=step)
         out[tab.seed_extra] = gr.update(visible=True) if family is None else gr.update(visible=False, value=False)
+        video = family is not None and family.kind in VIDEO_KINDS
+        out[c.video] = gr.update(visible=video)
+        out[c.frames] = out[c.fps] = out[c.duration] = gr.update()
+        if video:
+            # every update of a gr.Number sends its step, 1 when it is not given
+            rule, frames, rate = video_defaults(family)
+            out[c.frames] = gr.update(minimum=rule['offset'], step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh else {}))
+        if video and fresh:
+            out[c.fps] = gr.update(value=rate)
+            out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')
         out[tab.sampler] = pick(current.get(tab.sampler), choices[0], preferred[0], keep=family is None)
         out[tab.scheduler] = pick(current.get(tab.scheduler), choices[1], preferred[1], keep=family is None)
         if tab.hr_sampler is not None:

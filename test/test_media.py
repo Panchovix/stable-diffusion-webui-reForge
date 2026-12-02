@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import importlib
 import io
 import json
@@ -133,6 +134,114 @@ def run_checks(data):
         checks["API: send_images false sends no images, videos or audios"] = status == 200 and body["images"] == [] and body["videos"] == [] and body["audios"] == []
     finally:
         api.process_images = original
+    checks.update(output_checks(data, by_name, video, audio, text))
+    return checks
+
+
+def output_checks(data, by_name, video, audio, text):
+    import av
+    import gradio as gr
+    import torch
+    from PIL import Image
+    from modules import images, processing, sd_models, shared, ui_common
+    from modules_forge import families, family_controls, media, native_pipeline
+
+    checks = {}
+    temp = os.path.join(data, "tmp", "gradio")
+    checks["GRADIO_TEMP_DIR under the data dir when it is not set"] = os.environ.get("GRADIO_TEMP_DIR") == temp
+
+    def described(name):
+        return families.describe(by_name[name])
+
+    def stub(name):
+        return types.SimpleNamespace(family=described(name), sd_checkpoint_info=types.SimpleNamespace(title=f"{name}.safetensors [0] [{name}]", filename=f"/models/{name}.safetensors"),
+                                     forge_objects_original=types.SimpleNamespace(unet=types.SimpleNamespace(get_model_object=lambda key: None)))
+
+    def probe(path):
+        with av.open(path) as container:
+            v = container.streams.video[0]
+            a = container.streams.audio[0] if container.streams.audio else None
+            return (v.codec_context.name, v.average_rate, v.frames, round(float(v.duration * v.time_base), 4), a.codec_context.name if a else None,
+                    a.codec_context.sample_rate if a else None, container.metadata.get("comment"))
+
+    outdir = os.path.join(data, "outputs", "txt2img-images")
+    sd_models.model_data.sd_model = stub("MiniMaxH3")
+    p = processing.StableDiffusionProcessingTxt2Img(prompt="a cat", width=64, height=48, outpath_samples=outdir)
+    p.native_frames, p.frames = [video], 25
+    first = Image.fromarray(video[0].numpy())
+    images.save_image(first, outdir, "", 1, "a cat", "png", info=text, p=p)
+    saved = native_pipeline.media(p, 0, text, first.already_saved_as)[0]
+    checks["output: the mp4 of a saved image goes to the output folder with the name of its first frame PNG"] = (
+        saved.path == os.path.splitext(first.already_saved_as)[0] + ".mp4" and os.path.isfile(saved.path) and probe(saved.path) == ("h264", 24, 25, round(25 / 24, 4), None, None, text))
+    unsaved = native_pipeline.media(p, 0, text)[0]
+    p.is_api = True
+    api_result = native_pipeline.media(p, 0, text)[0]
+    checks["output: an unsaved video from the UI goes to a temp file under the data dir, from the API it stays in memory"] = (
+        unsaved.path is not None and unsaved.path.startswith(temp + os.sep) and os.path.isfile(unsaved.path) and api_result.path is None)
+
+    av_result = media.MediaResult("av", video, 24.0, audio, 44100, infotext=text)
+    media.save(av_result, os.path.join(outdir, "av-check.mp4"))
+    flac_result = media.MediaResult("audio", audio=audio, sample_rate=44100, infotext=text)
+    media.save(flac_result, os.path.join(outdir, "audio-check.flac"))
+    ui_p = types.SimpleNamespace(is_api=False)
+    shown = processing.Processed(processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat"), [first], seed=1, info=text, infotexts=[text], media=[av_result, flac_result])
+    media.remember(ui_p, shown)
+    video_update, audio_update = ui_common.media_outputs(shown.js())
+    served = gr.Video().postprocess(video_update["value"])[0]["name"]
+    heard = gr.Audio().postprocess(audio_update["value"])["name"]
+    with open(served, "rb") as a, open(av_result.path, "rb") as b:
+        same = a.read() == b.read()
+    checks["UI: the video and the audio of the last generation are shown, Gradio serves a copy under the data dir without re-encoding"] = (
+        video_update["visible"] and audio_update["visible"] and video_update["value"] == av_result.path and audio_update["value"] == flac_result.path
+        and served.startswith(temp + os.sep) and heard.startswith(temp + os.sep) and same)
+    checks["UI: the served mp4 has h264 and aac, the fps, every frame and the length of the video"] = probe(served) == ("h264", 24, 25, round(25 / 24, 4), "aac", 44100, text)
+    other = json.loads(shown.js())
+    other["infotexts"] = ["another generation"]
+    hidden = ui_common.media_outputs(json.dumps(other)), ui_common.media_outputs("")
+    sd = processing.Processed(processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat"), [first], seed=1, info=text, infotexts=[text])
+    media.remember(ui_p, sd)
+    hidden += (ui_common.media_outputs(sd.js()),)
+    media.remember(types.SimpleNamespace(is_api=True), shown)
+    checks["UI: nothing is shown for another generation, an error, an image result, and the API does not replace what the UI shows"] = (
+        all(not v["visible"] and not a["visible"] for v, a in hidden) and not ui_common.media_outputs(shown.js())[0]["visible"])
+
+    p = processing.StableDiffusionProcessingTxt2Img(prompt="a cat", frames=22)
+    video_info = native_pipeline.infotext(p)
+    sd_models.model_data.sd_model = stub("Anima")
+    image_info = native_pipeline.infotext(processing.StableDiffusionProcessingTxt2Img(prompt="a cat"))
+    sd_models.model_data.sd_model = None
+    checks["infotext: Frames, FPS and Audio VAE only for families with video or audio"] = (
+        video_info.get("Frames") == 22 and video_info.get("FPS") == 24 and "Audio VAE" in video_info and not {"Frames", "FPS", "Audio VAE"} & set(image_info))
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        same_rule = all(family_controls.frames_run(described(n).frames_rule, f) == native_pipeline.fit(types.SimpleNamespace(width=64, height=64, frames=f), described(n))[2] for n in ("MiniMaxH3", "LTXAV") for f in (1, 5, 20, 22, 90, 120, 362))
+    checks["Video accordion: the frames run as the native pipeline rounds them, 5 seconds by default"] = (
+        same_rule and family_controls.video_defaults(described("MiniMaxH3"))[1:] == (124, 24) and family_controls.video_defaults(described("LTXAV"))[1:] == (121, media.FPS))
+
+    tab = family_controls.tabs["txt2img"]
+    values = [None] * len(family_controls.watched)
+    states = {}
+    for name in ("MiniMaxH3", "LTXAV", "Anima", "MOSSImage"):
+        sd_models.model_data.sd_model = stub(name)
+        out = family_controls.refresh(None, *values)
+        again = family_controls.refresh(out[family_controls.memo.state], *values)[tab.controls.frames]
+        states[name] = (out[tab.controls.video].get("visible"), out[tab.controls.frames].get("value"), out[tab.controls.fps].get("value"), family_controls.duration_text(20, 24),
+                        out[tab.controls.frames].get("step"), again.get("step"), "value" in again)
+    sd_models.model_data.sd_model = None
+    checks["Video accordion: shown with the defaults of the descriptor for video families, hidden for image families"] = (
+        states["MiniMaxH3"][:3] == (True, 124, 24) and states["LTXAV"][:3] == (True, 121, media.FPS) and states["Anima"][0] is False and states["MOSSImage"][0] is False
+        and states["MiniMaxH3"][3] == "<p>20 frames run as 22 (17k+5), 0.92 s</p>" and states["Anima"][3] == "")
+    checks["Video accordion: the frames step of the rule also when the checkpoint did not change, the value only when it did"] = states["MiniMaxH3"][4:] == (17, 17, False) and states["LTXAV"][4:] == (8, 8, False)
+
+    p = processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat")
+    sd_models.model_data.sd_model = stub("MiniMaxH3")
+    family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, None, None, None)
+    video_p = (p.frames, p.fps, p.first_frame, p.last_frame)
+    p = processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat")
+    sd_models.model_data.sd_model = stub("Anima")
+    family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, None, None, None)
+    sd_models.model_data.sd_model = None
+    checks["Family script: frames, FPS, first and last frame reach p only for video families"] = video_p == (40, 12.5, first, None) and (p.frames, p.fps, p.first_frame) == (None, None, None)
     return checks
 
 
@@ -140,6 +249,8 @@ def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
         sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data, "--no-download-sd-model", "--api"]
+        os.environ.pop("GRADIO_TEMP_DIR", None)
+        importlib.import_module("modules.launch_utils")
         from modules_forge import bootstrap
         bootstrap.initialize()
         from modules import shared_init
