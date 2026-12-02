@@ -1,7 +1,10 @@
 import os
 
+import torch
+
 import comfy.model_management
 import comfy.sd
+import comfy.supported_models
 import comfy.utils
 from modules_forge import _comfy, model_index
 
@@ -98,6 +101,36 @@ def text_encoder_option(family, checkpoint_info):
     raise RuntimeError(f'{family.label or family.name} needs a text encoder: put {needed} in models/text_encoders or choose one in the Text Encoder setting')
 
 
+def latent_stream(family):
+    fmt = next(cls for cls in comfy.supported_models.models if cls.__name__ == family.cls).latent_format()
+    latent = fmt.fix_empty_latent(torch.zeros([1, fmt.latent_channels] + [1] * fmt.latent_dimensions))
+    return (latent.unbind()[0] if latent.is_nested else latent).shape[1], fmt.latent_dimensions
+
+
+def load_vae(path, family=None):
+    from modules_forge import forge_loader
+    sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
+    forge_loader.check_quant_formats(sd, metadata, path)
+    vae = comfy.sd.VAE(sd=sd, metadata=metadata)
+    vae.throw_exception_if_invalid()
+    if family is not None:
+        channels, dimensions = latent_stream(family)
+        if (vae.latent_channels, vae.latent_dim) != (channels, dimensions):
+            raise RuntimeError(f'The VAE {os.path.basename(path)} makes latents with {vae.latent_channels} channels in {vae.latent_dim} dimensions, but {family.label or family.name} uses {channels} channels in {dimensions} dimensions')
+    return vae
+
+
+def vae_file(family, role, checkpoint_info):
+    from modules import sd_vae
+    preferred = (family.roles or {}).get(role)
+    path = sd_vae.resolve_vae(checkpoint_info.filename).vae if role == 'vae' else None
+    path = path or sd_vae.find_vae(preferred)
+    if path is None:
+        needed = f'{preferred}.safetensors' if preferred else 'a VAE'
+        raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {needed} in models/VAE or choose one in the VAE setting')
+    return path
+
+
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     load_device = comfy.model_management.get_torch_device()
     options = model_options(state_dict, metadata, selected_dtype, load_device)
@@ -107,4 +140,7 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     encoder.option = option
     encoder._load_clip_from_checkpoint()
     parts['text_encoder'] = encoder
+    parts['vae'] = load_vae(vae_file(family, 'vae', checkpoint_info), family)
+    if 'audio_vae' in (family.roles or {}):
+        parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
     return parts

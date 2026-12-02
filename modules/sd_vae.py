@@ -107,6 +107,10 @@ def refresh_vae_list():
     vae_dict.update(dict(sorted(vae_dict.items(), key=lambda item: shared.natural_sort_key(item[0]))))
 
 
+def find_vae(name):
+    return next((path for filename, path in vae_dict.items() if name and os.path.splitext(filename)[0] == name), None)
+
+
 def find_vae_near_checkpoint(checkpoint_file):
     checkpoint_path = os.path.basename(checkpoint_file).rsplit('.', 1)[0]
     for vae_file in vae_dict.values():

@@ -19,6 +19,8 @@ ST_DTYPES = {"F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bflo
              "BOOL": "bool", "F8_E4M3": "float8_e4m3fn", "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu"}
 CPU_BYTES = {"F64": 8, "F32": 4, "F16": 4, "BF16": 4, "I64": 8, "I32": 4, "I16": 2, "U16": 2, "U32": 4, "U64": 8}
 REAL_NUMEL = 256
+VAE_ATTRS = ("latent_channels", "latent_dim", "downscale_ratio", "upscale_ratio", "output_channels",
+             "working_dtypes", "not_video", "disable_offload", "extra_1d_channel", "crop_input", "pad_channel_value")
 
 
 def initialize(data):
@@ -175,6 +177,45 @@ def te_info(clip, family, paths, with_sd=True):
     return out
 
 
+def vae_info(vae):
+    out = {"first_stage_model": type(vae.first_stage_model).__name__, "vae_dtype": dtype_name(vae.vae_dtype)}
+    for k in VAE_ATTRS:
+        if hasattr(vae, k):
+            out[k] = jsonable(getattr(vae, k))
+    out["state_dict"] = sd_list(vae.first_stage_model)
+    return out
+
+
+def load_vae(path, family, mode, margin):
+    import comfy.sd
+    from modules_forge import role_loader
+    if mode == "real":
+        guard = ram_guard([path], margin)
+        return role_loader.load_vae(path, family), guard
+    with meta_mode(comfy.sd.VAE):
+        return role_loader.load_vae(path, family), None
+
+
+def vae_decode(a):
+    import torch
+    from safetensors import safe_open
+    family = family_of(a.familia)
+    src = os.path.join(a.inputs, "vae_decode", "vae_decode.safetensors")
+    with safe_open(src, framework="pt", device="cpu") as f:
+        vin = f.get_tensor("vae_in").clone()
+    with torch.inference_mode():
+        vae, _ = load_vae(a.vae, family, "real", a.margen_ram)
+        decoded = vae.decode(vin)
+        images = decoded.reshape(-1, *decoded.shape[-3:]) if decoded.ndim == 5 else decoded
+        tensors = {"vae_in": vin, "decoded": decoded, "pixels": images.movedim(-1, 1) * 2.0 - 1.0}
+        if decoded.ndim == 5:
+            tensors["images"] = images
+        tensors = {k: v.detach().to("cpu", torch.float32) for k, v in tensors.items()}
+    path = save_st(a.out, "vae_decode", tensors)
+    print("vae_decode", path, {k: list(v.shape) for k, v in tensors.items()}, "vae", type(vae.first_stage_model).__name__, dtype_name(vae.vae_dtype))
+    return 0
+
+
 def family_of(path):
     from modules_forge import model_index
     entry = model_index.scan(path)
@@ -290,6 +331,20 @@ def estructura(a):
             tiempos["text_encoder"] = round(time.time() - t, 1)
             del clip
             gc.collect()
+        for role, path in (("vae", a.vae), ("vae_audio", a.vae_audio)):
+            if not path:
+                continue
+            mode = "real" if role in real else "meta"
+            out["origen"][role] = file_origin(path, mode)
+            t = time.time()
+            family = family_of(a.familia or a.diffusion_model) if role == "vae" and (a.familia or a.diffusion_model) else None
+            vae, guard = load_vae(path, family, mode, a.margen_ram)
+            if guard:
+                out["origen"][role]["ram"] = guard
+            out[role] = vae_info(vae)
+            tiempos[role] = round(time.time() - t, 1)
+            del vae
+            gc.collect()
     out["origen"]["segundos"] = tiempos
     os.makedirs(os.path.dirname(os.path.abspath(a.salida)), exist_ok=True)
     with open(a.salida, "w") as f:
@@ -311,7 +366,15 @@ def main():
     e.add_argument("--diffusion-model")
     e.add_argument("--text-encoder", action="append")
     e.add_argument("--familia")
+    e.add_argument("--vae")
+    e.add_argument("--vae-audio")
     e.add_argument("--margen-ram", type=float, default=60.0)
+    v = sub.add_parser("vae_decode")
+    v.add_argument("--out", required=True)
+    v.add_argument("--inputs", required=True)
+    v.add_argument("--vae", required=True)
+    v.add_argument("--familia", required=True)
+    v.add_argument("--margen-ram", type=float, default=60.0)
     c = sub.add_parser("cond")
     c.add_argument("--out", required=True)
     c.add_argument("--text-encoder", action="append", required=True)
@@ -322,7 +385,7 @@ def main():
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as data:
         initialize(data)
-        return {"estructura": estructura, "cond": cond}[a.cmd](a)
+        return {"estructura": estructura, "cond": cond, "vae_decode": vae_decode}[a.cmd](a)
 
 
 if __name__ == "__main__":
