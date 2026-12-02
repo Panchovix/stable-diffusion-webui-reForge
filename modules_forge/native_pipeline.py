@@ -83,20 +83,20 @@ def shift(p, family, unet):
     return unet
 
 
-def conds(p, clip):
+def conds(p, clip, prompts, negatives, steps):
     from modules import shared
     from modules_forge import prompt_route
 
     family = p.sd_model.family
     route = prompt_route.route(p.sd_model)
     p.extra_generation_params['Text route'] = route
-    if len(set(p.prompts)) > 1 or len(set(p.negative_prompts)) > 1:
+    if len(set(prompts)) > 1 or len(set(negatives)) > 1:
         notice(p, f'{label(family)} takes one prompt per batch for now: the first prompt and negative prompt go to every image')
-    prompt, negative = p.prompts[0], p.negative_prompts[0]
+    prompt, negative = prompts[0], negatives[0]
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
     old = shared.opts.use_old_scheduling
-    scheduled = [prompt_route.encode_prompt(clip, route, prompt, p.steps, old), [prompt_route.encode_schedule(clip, route, negative, p.steps, old)]]
+    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old), [prompt_route.encode_schedule(clip, route, negative, steps, old)]]
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
@@ -164,6 +164,34 @@ def init_latent(p, pixels, mask=None):
         notice(p, f'{label(p.sd_model.family)} keeps the original masked content: latent noise and latent nothing do not apply')
     p.denoise_mask = None if mask is None else noise_mask(mask)
     return latent
+
+
+def upscale(p, family, vae, latent):
+    import numpy
+    import torch
+    import comfy.utils
+    from PIL import Image
+    from modules import images as image_utils
+    from modules.processing import opt_f
+
+    multiple, ratio = family.size_multiple or 1, family.latent['spatial']
+    width, height = (-(-side // multiple) * multiple for side in (p.hr_upscale_to_x, p.hr_upscale_to_y))
+    if (width, height) != (p.hr_upscale_to_x, p.hr_upscale_to_y):
+        notice(p, f'{label(family)} uses sides that are multiples of {multiple}: the hires pass at {p.hr_upscale_to_x}x{p.hr_upscale_to_y} runs as {width}x{height}')
+        p.hr_upscale_to_x, p.hr_upscale_to_y = width, height
+    mode = p.latent_scale_mode
+    if mode is None:
+        pixels = images(p, decode(vae, latent)).movedim(1, -1).cpu().numpy()
+        resized = [image_utils.resize_image(0, Image.fromarray((255. * x).astype(numpy.uint8)), width, height, upscaler_name=p.hr_upscaler) for x in pixels]
+        latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
+    elif mode['antialias']:
+        flat = latent.squeeze(2) if latent.ndim == 5 else latent
+        flat = torch.nn.functional.interpolate(flat, size=(height // ratio, width // ratio), mode=mode['mode'], antialias=True)
+        latent = flat.unsqueeze(2) if latent.ndim == 5 else flat
+    else:
+        latent = comfy.utils.common_upscale(latent, width // ratio, height // ratio, mode['mode'], 'disabled')
+    x, y = (t * opt_f // ratio for t in (p.truncate_x, p.truncate_y))
+    return latent[..., y // 2:latent.shape[-2] - (y + 1) // 2, x // 2:latent.shape[-1] - (x + 1) // 2]
 
 
 def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8):
@@ -279,14 +307,14 @@ def composable_pre_cfg(args):
     return [out[1] + (out[0] - out[1]) * strength] + list(out[1:])
 
 
-def composable(p, family, unet):
+def composable(p, family, unet, parts, cfg):
     import math
     from modules_forge import prompt_route
 
-    total = sum(weight for _, weight in prompt_route.subprompts(p.prompts[0]))
+    total = sum(prompt_route.flat([part])[0][1]['strength'] for part in parts)
     if not math.isclose(total, 1.0) and 'sampler_cfg_function' in unet.model_options:
         notice(p, f'{label(family)} averages the AND parts by their weights: a CFG function replaces the A1111 formula')
-    elif not math.isclose(total, 1.0) and math.isclose(p.cfg_scale, 1.0) and not unet.model_options.get('disable_cfg1_optimization', False):
+    elif not math.isclose(total, 1.0) and math.isclose(cfg, 1.0) and not unet.model_options.get('disable_cfg1_optimization', False):
         notice(p, f'{label(family)} averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to {total:g}')
     unet = unet.clone()
     unet.set_model_sampler_pre_cfg_function(composable_pre_cfg)
@@ -301,16 +329,47 @@ def infotext(p):
     return {'Family': p.sd_model.family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': os.path.basename(encoder) if encoder else None, 'Sampling mode': 'native'}
 
 
-def generate(p):
-    from modules.processing import DecodedSamples
+def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None):
     from modules_forge import prompt_route, sampling_host, sampling_link
+
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
+    for x in scheduled[0] + scheduled[1]:
+        prompt_route.set_ranges(x, sigmas)
+    if len(scheduled[0]) > 1:
+        unet = composable(p, family, unet, scheduled[0], cfg)
+    positive, negative = (prompt_route.flat(x) for x in scheduled)
+    return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
+                                       sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet))
+
+
+def hires(p, family, unet, objects, latent):
+    from modules import shared
+
+    if getattr(p, 'hr_checkpoint_info', None) is not None:
+        notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
+    latent = upscale(p, family, objects.vae, latent)
+    steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
+    p.extra_generation_params['Hires CFG Scale'] = cfg
+    shared.state.nextjob()
+    scheduled = conds(p, objects.clip, p.hr_prompts, p.hr_negative_prompts, steps)
+    return sample(p, family, unet, scheduled, latent, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
+                  scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength)
+
+
+def generate(p):
+    from modules import shared
+    from modules.processing import DecodedSamples
+    from modules_forge import prompt_route
 
     family = p.sd_model.family
     check(family, p.sampler_name, p.scheduler)
-    if getattr(p, 'enable_hr', False):
-        pending(f'hires fix ({label(family)})')
+    hires_fix = getattr(p, 'enable_hr', False)
+    if hires_fix:
+        check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
+        if getattr(p, 'firstpass_image', None) is not None:
+            pending(f'hires fix of a finished image ({label(family)})')
     objects = p.sd_model.forge_objects
-    scheduled = conds(p, objects.clip)
+    scheduled = conds(p, objects.clip, p.prompts, p.negative_prompts, p.steps)
     positive, negative = (prompt_route.flat(x) for x in scheduled)
     size, init = fit(p, family), getattr(p, 'init_latent', None)
     latent = empty_latent(family, p.batch_size, *size) if init is None else init
@@ -318,13 +377,8 @@ def generate(p):
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
-    sampler, scheduler = sampler_name(p.sampler_name), scheduler_name(p.scheduler)
-    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, p.steps, 1.0 if init is None else p.denoising_strength, sampler=sampler)
-    for x in scheduled[0] + scheduled[1]:
-        prompt_route.set_ranges(x, sigmas)
-    if len(scheduled[0]) > 1:
-        unet = composable(p, family, unet)
-    samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler,
-                                          steps=p.steps, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
-                                          denoise_mask=getattr(p, 'denoise_mask', None), preview=live_preview(p, family, unet))
+    samples = sample(p, family, unet, scheduled, latent, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
+                     1.0 if init is None else p.denoising_strength, mask=getattr(p, 'denoise_mask', None))
+    if hires_fix and not (shared.state.interrupted or shared.state.skipped):
+        samples = hires(p, family, unet, objects, samples)
     return DecodedSamples(images(p, decode(objects.vae, samples)))

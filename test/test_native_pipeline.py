@@ -429,7 +429,7 @@ def run_checks():
         p = types.SimpleNamespace(prompts=[prompt], cfg_scale=cfg)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            unet = native_pipeline.composable(p, family["Anima"], unet)
+            unet = native_pipeline.composable(p, family["Anima"], unet, scheduled[0], cfg)
         results.clear()
         sampling_host.sample_native(unet, *(prompt_route.flat(x) for x in scheduled), torch.zeros([1, 16, 1, 4, 4]), seed=12345, sampler="euler", steps=8, sigmas=sigmas, cfg=cfg)
         expected = []
@@ -623,6 +623,51 @@ def run_checks():
     out, _, _ = toy_generate(p)
     kept = native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), init[:1]))[0]
     checks["toy generate inpaint: the unmasked half keeps the init latent through the pin's denoise mask, the masked half is sampled"] = torch.allclose(out[0][..., 2:], kept[..., 2:], atol=1e-5) and not torch.allclose(out[0][..., :2], kept[..., :2], atol=1e-2)
+
+    from modules import shared as webui_shared
+
+    def hires_p(name, width, height, upscaler="Latent", **fields):
+        p = toy_p(["cat"], name=name, enable_hr=True, hr_upscale_to_x=width, hr_upscale_to_y=height, truncate_x=0, truncate_y=0, hr_upscaler=upscaler,
+                  latent_scale_mode=webui_shared.latent_upscale_modes.get(upscaler), hr_second_pass_steps=3, hr_cfg=0.0, hr_prompts=["cat"], hr_negative_prompts=["neg"],
+                  hr_sampler_name=None, hr_scheduler=None, denoising_strength=0.5)
+        for key, value in fields.items():
+            setattr(p, key, value)
+        return p
+
+    lat5, lat4 = torch.randn([2, 16, 1, 8, 8]), torch.randn([1, 128, 4, 4])
+    lines = io.StringIO()
+    with contextlib.redirect_stdout(lines):
+        up5 = native_pipeline.upscale(hires_p("Anima", 96, 96), family["Anima"], None, lat5)
+        up4 = native_pipeline.upscale(hires_p("MOSSImage", 96, 96), family["MOSSImage"], None, lat4)
+        anti = native_pipeline.upscale(hires_p("Anima", 96, 96, "Latent (bicubic antialiased)"), family["Anima"], None, lat5)
+        p = hires_p("Anima", 100, 90)
+        rounded = native_pipeline.upscale(p, family["Anima"], None, lat5)
+    checks["hires: the latent upscale is comfy.utils.common_upscale to the target over the descriptor ratio, 5D with T = 1 and 4D, antialiased modes as A1111 on the frames"] = (
+        torch.equal(up5, comfy.utils.common_upscale(lat5, 12, 12, "bilinear", "disabled")) and list(up5.shape) == [2, 16, 1, 12, 12]
+        and torch.equal(up4, comfy.utils.common_upscale(lat4, 6, 6, "bilinear", "disabled"))
+        and torch.equal(anti, torch.nn.functional.interpolate(lat5.squeeze(2), size=(12, 12), mode="bicubic", antialias=True).unsqueeze(2)))
+    checks["hires: a target that is not a multiple of the family size rounds up with a notice"] = list(rounded.shape) == [2, 16, 1, 12, 14] and (p.hr_upscale_to_x, p.hr_upscale_to_y) == (112, 96) and lines.getvalue().splitlines() == ["Notice: Anima uses sides that are multiples of 16: the hires pass at 100x90 runs as 112x96"]
+
+    p = hires_p("Anima", 48, 48)
+    out, seen, _ = toy_generate(p)
+    first_unet, second_unet = cpu_unet("Anima"), cpu_unet("Anima")
+    scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat", 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
+    first = sampling_host.sample_native(first_unet, *(prompt_route.flat(x) for x in scheduled), torch.zeros([1, 16, 1, 4, 4]), seed=12345, sampler="euler", steps=4, scheduler="simple", cfg=4.0)
+    pin = comfy.samplers.KSampler(second_unet, steps=3, device="cpu", sampler="euler", scheduler="simple", denoise=0.5).sigmas
+    scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat", 3), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 3)]]
+    second = sampling_host.sample_native(second_unet, *(prompt_route.flat(x) for x in scheduled), comfy.utils.common_upscale(first, 6, 6, "bilinear", "disabled"), seed=12345, sampler="euler", steps=3, sigmas=pin, cfg=4.0)
+    checks["toy generate hires: a second pass on the latent upscaled like LatentUpscale, with the hires steps and denoise of the pin's KSampler and the batch noise of the same seed"] = (
+        len(seen) == 7 and seen[4:] == [round(float(s), 6) for s in pin[:-1]] and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), second))[0])
+        and list(out[0].shape) == [3, 6, 6] and p.extra_generation_params.get("Hires CFG Scale") == 4.0)
+    p = hires_p("Anima", 48, 48, "None")
+    out, seen, _ = toy_generate(p)
+    checks["toy generate hires with an image upscaler (None, a PIL resize): decode, resize and encode per image before the second pass"] = len(seen) == 7 and list(out[0].shape) == [3, 6, 6] and [c[0] for c in p.sd_model.forge_objects.vae.calls] == ["decode", "encode", "decode"]
+    try:
+        toy_generate(hires_p("Anima", 48, 48, firstpass_image=object()))
+        refused = False
+    except NotImplementedError as e:
+        refused = "hires fix of a finished image" in str(e)
+    checks["toy generate hires: the upscale of a finished image stops with a legible error"] = refused
     return checks
 
 
