@@ -1,4 +1,6 @@
+import json
 import os
+import struct
 
 import torch
 
@@ -15,6 +17,33 @@ def native_diffusion_model(filename):
         return None
     family = model_index.family(entry)
     return family if family.sampling_mode == 'native' else None
+
+
+def rejection(path):
+    from modules_forge import family_hints
+    if not path.lower().endswith(model_index.HEADERS):
+        return None
+    with open(path, 'rb', buffering=0) as f:
+        head = f.read(8)
+        if head[:4] == b'GGUF':
+            return family_hints.REJECTED['gguf']
+        size = struct.unpack('<Q', head)[0] if len(head) == 8 else 0
+        header = model_index.attempt(lambda: json.loads(model_index.read_exact(f, size))) if 0 < size <= comfy.utils._SAFETENSORS_MAX_HEADER_SIZE else None
+    if not isinstance(header, dict):
+        return None
+    if any(key.endswith('.quant_state.bitsandbytes__nf4') for key in header):
+        return family_hints.REJECTED['nf4']
+    if any(key.rsplit('.', 1)[-1] in ('proj_down', 'smooth_factor', 'wscales') for key in header) or 'svdquant' in str((header.get('__metadata__') or {}).get('quantization_config')):
+        return family_hints.REJECTED['svdquant']
+    entry = model_index.attempt(model_index.detect, path, dict(header), 8 + size)
+    forbidden = model_index.family(entry).forbidden if entry and entry.get('cls') else None
+    return next((text for prefix, text in (forbidden or {}).items() if any(key.startswith(prefix) for key in header)), None)
+
+
+def reject(path):
+    reason = rejection(path)
+    if reason is not None:
+        raise RuntimeError(f'{os.path.basename(path)}: {reason}')
 
 
 def quantized(sd, metadata):

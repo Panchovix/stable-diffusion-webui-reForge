@@ -17,6 +17,7 @@ from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
 from modules_forge import forge_model
+from modules_forge import role_loader
 import modules_forge.ops as forge_ops
 from comfy import model_management as model_management
 import comfy.model_patcher
@@ -953,6 +954,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     global model_data
 
     checkpoint_info = checkpoint_info or select_checkpoint()
+    role_loader.reject(checkpoint_info.filename)
     timer = Timer()
 
     # Check if the model is already loaded (skip this check if forced_reload is True)

@@ -13,6 +13,12 @@ CLIPTYPE = {
 # lowercase names that refer to a family in code, read by tools/comfy_sync.py nofam-regex
 IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav', 'ltxv')
 
+REJECTED = {
+    'nf4': 'bitsandbytes NF4 is not supported: the pinned ComfyUI has no NF4 layers, use a bf16, fp8 or nvfp4 file',
+    'svdquant': 'SVDQuant is not supported: the pinned ComfyUI has no SVDQuant layers',
+    'gguf': 'GGUF is not supported yet: the pinned ComfyUI does not load GGUF files',
+}
+
 HINTS = {
     'Anima': {
         'label': 'Anima',
