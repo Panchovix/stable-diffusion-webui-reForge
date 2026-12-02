@@ -648,6 +648,56 @@ def run_checks():
     ref = class_sampling("Krea2", comfy.model_base.ModelType.FLUX, shift=1.3)
     checks["mu: on a flux model_sampling the value is the mu of ModelSamplingFlux with max and base shift equal"] = isinstance(ms, comfy.model_sampling.ModelSamplingFlux) and ms.shift == 1.3 and torch.equal(ms.sigmas, ref.sigmas) and p.extra_generation_params == {"Mu": 1.3}
 
+    from modules_forge import family_controls
+
+    krea2 = family["Krea2"]
+    raw_mu = krea2.variants["raw"]["mu_by_resolution"]
+    checks["Krea2 hints: KREA2 text encoder type, literal route, sides of 16, Turbo 8 steps at CFG 1 with mu 1.15, Raw 52 steps at CFG 4.5 with the mu of upstream by resolution, euler simple"] = (
+        (role_loader.clip_type(krea2), krea2.te_expected, krea2.text_route, krea2.size_multiple) == (comfy.sd.CLIPType.KREA2, "krea2.te", "literal", 16)
+        and krea2.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler", "scheduler": "simple"} and krea2.variants["turbo"] == {"match": "turbo", "defaults": {"steps": 8, "cfg": 1.0, "shift": 1.15}}
+        and krea2.variants["raw"]["defaults"] == {"steps": 52, "cfg": 4.5} and raw_mu == {"mu_min": 0.5, "mu_max": 1.15, "x1": 256, "x2": 6400})
+    checks["mu by resolution: Raw at 1024x1024 is 0.90625, at 512x512 the 0.58125 of the t2i-raw-bf16 graph, 0.5 and 1.15 at the 256 and 1280 px ends"] = [native_pipeline.resolution_mu(raw_mu, s, s) for s in (1024, 512, 256, 1280)] == [0.90625, 0.58125, 0.5, 1.15]
+    unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)
+
+    def krea2_shift(variant, **fields):
+        p = types.SimpleNamespace(**dict(dict(shift=None, mu_by_resolution=None, extra_generation_params={}, width=1024, height=1024), **fields))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ms = native_pipeline.shift(p, krea2, unet, variant).get_model_object("model_sampling")
+        return ms, p.extra_generation_params, out.getvalue().splitlines()
+
+    ms, info, lines = krea2_shift("raw", width=512, height=512)
+    node = model_advanced.model_sampling_flux(unet, 0.58125, 0.58125, 512, 512).get_model_object("model_sampling")
+    ref = class_sampling("Krea2", comfy.model_base.ModelType.FLUX, shift=0.58125)
+    checks["mu by resolution: Raw at 512x512 is ModelSamplingFlux of the graph with max_shift = base_shift = 0.58125, shift equal to mu, the same sigmas and timesteps, Mu in the infotext"] = (
+        isinstance(ms, comfy.model_sampling.ModelSamplingFlux) and ms.shift == node.shift == ref.shift == 0.58125 and torch.equal(ms.sigmas, node.sigmas) and torch.equal(ms.sigmas, ref.sigmas)
+        and torch.equal(sampling_link.native_sigmas(ms, "simple", 12), sampling_link.native_sigmas(node, "simple", 12)) and torch.equal(ms.timestep(ms.sigmas), node.timestep(node.sigmas)) and info == {"Mu": 0.58125} and lines == [])
+    switched = [krea2_shift(*args, **fields) for args, fields in (
+        (("raw",), {}), (("raw",), {"mu_by_resolution": False}), (("raw",), {"shift": 1.15}), (("raw",), {"shift": 0.7}), (("raw",), {"shift": 0.7, "mu_by_resolution": False}),
+        (("turbo",), {}), (("turbo",), {"mu_by_resolution": True}), (("turbo",), {"shift": 1.3}), (("None",), {}), ((None,), {"mu_by_resolution": True}))]
+    checks["mu by resolution: on by default for Raw, off by the request, over the shift with a notice unless it is the class one, Turbo and no variant keep 1.15 with a notice when asked"] = [(ms.shift, info, lines) for ms, info, lines in switched] == [
+        (0.90625, {"Mu": 0.90625}, []), (1.15, {}, []), (0.90625, {"Mu": 0.90625}, []),
+        (0.90625, {"Mu": 0.90625}, ["Notice: Krea 2 takes its mu from the image size, 0.90625 at 1024x1024: the shift 0.7 does not apply"]), (0.7, {"Mu": 0.7}, []),
+        (1.15, {}, []), (1.15, {}, ["Notice: Krea 2 takes no mu by resolution with this model: mu_by_resolution does not apply"]), (1.3, {"Mu": 1.3}, []), (1.15, {}, []),
+        (1.15, {}, ["Notice: Krea 2 takes no mu by resolution with this model: mu_by_resolution does not apply"])]
+    names = {name: family_controls.detect_variant(krea2, f"/x/{name}.safetensors") for name in ("krea2_turbo_nvfp4", "krea2_turbo_bf16", "krea2_raw_bf16", "krea2_other")}
+
+    def krea2_generate(**fields):
+        p = toy_p(["cat"], name="Krea2", **fields)
+        p.sd_model.forge_objects.unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)
+        p.sd_model.sd_checkpoint_info = types.SimpleNamespace(filename="/x/krea2_raw_bf16.safetensors")
+        return p, toy_generate(p)[1]
+
+    def flux_sigmas(mu):
+        return [round(float(s), 6) for s in sampling_link.native_sigmas(class_sampling("Krea2", comfy.model_base.ModelType.FLUX, shift=mu), "simple", 4)[:-1]]
+
+    named, named_seen = krea2_generate()
+    raw_seen, turbo_seen, off_seen = (krea2_generate(**fields)[1] for fields in ({"variant": "raw"}, {"variant": "turbo"}, {"mu_by_resolution": False}))
+    checks["Krea2 variant by the DiT name with the request variant over it: a raw DiT samples at its mu by resolution, Turbo and mu_by_resolution false at 1.15"] = (
+        names == {"krea2_turbo_nvfp4": "turbo", "krea2_turbo_bf16": "turbo", "krea2_raw_bf16": "raw", "krea2_other": "None"}
+        and named_seen == raw_seen == flux_sigmas(native_pipeline.resolution_mu(raw_mu, 32, 32)) and named.extra_generation_params["Mu"] == native_pipeline.resolution_mu(raw_mu, 32, 32)
+        and turbo_seen == off_seen == flux_sigmas(1.15) and turbo_seen != raw_seen)
+
     def ams(shift):
         def process_before_every_sampling(p, **kwargs):
             p.sd_model.forge_objects.unet = model_advanced.model_sampling_aura_flow(p.sd_model.forge_objects.unet, shift)

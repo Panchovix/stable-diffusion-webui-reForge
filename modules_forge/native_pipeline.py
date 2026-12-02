@@ -66,12 +66,24 @@ def check(family, sampler, scheduler):
         raise ValueError(f'Schedule type {scheduler} is not available for {label(family)}: native sampling takes the ComfyUI schedulers')
 
 
-def shift(p, family, unet):
+def resolution_mu(spec, width, height):
+    return spec['mu_min'] + (spec['mu_max'] - spec['mu_min']) * (width * height / 256 - spec['x1']) / (spec['x2'] - spec['x1'])
+
+
+def shift(p, family, unet, variant=None):
     import comfy.model_sampling
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
 
     value, base = getattr(p, 'shift', None), unet.get_model_object('model_sampling')
+    spec, wanted = family_controls.mu_default(family, variant), getattr(p, 'mu_by_resolution', None)
+    if wanted and spec is None:
+        notice(p, f'{label(family)} takes no mu by resolution with this model: mu_by_resolution does not apply')
+    elif spec is not None and wanted is not False:
+        mu = resolution_mu(spec, p.width, p.height)
+        if value is not None and value not in (mu, getattr(base, 'shift', None)):
+            notice(p, f'{label(family)} takes its mu from the image size, {mu:g} at {p.width}x{p.height}: the shift {value} does not apply')
+        value = mu
     if value is None or value == getattr(base, 'shift', None):
         return unet
     if isinstance(base, comfy.model_sampling.ModelSamplingFlux):
@@ -818,7 +830,7 @@ def generate(p):
     positive, negative = (prompt_route.flat(x) for x in scheduled[0])
     size, init = fit(p, family), getattr(p, 'init_latent', None)
     latent = init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
-    p.sd_model.forge_objects.unet = shift(p, family, objects.unet)
+    p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)

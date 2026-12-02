@@ -83,10 +83,12 @@ HINTS = {
         'label': 'Krea 2',
         'kind': 'image',
         'text_route': 'literal',
+        'size_multiple': 16,
         'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple'},
         'variants': {
-            'turbo': {'match': 'turbo', 'defaults': {'steps': 8, 'cfg': 1.0}},
-            'raw': {'match': 'raw', 'defaults': {'steps': 52, 'cfg': 4.5}},
+            'turbo': {'match': 'turbo', 'defaults': {'steps': 8, 'cfg': 1.0, 'shift': 1.15}},
+            # mu of upstream, linear in the 16x16 px image tokens: x1 and x2 are the tokens of 256x256 and 1280x1280
+            'raw': {'match': 'raw', 'defaults': {'steps': 52, 'cfg': 4.5}, 'mu_by_resolution': {'mu_min': 0.5, 'mu_max': 1.15, 'x1': 256, 'x2': 6400}},
         },
         'recipes': ('style_ref', 'enhancer'),
         'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'qwen_image_vae'},
