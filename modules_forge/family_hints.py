@@ -14,7 +14,8 @@ CLIPTYPE = {
 IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav', 'ltxv')
 
 # recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills, the
-# arguments the CFG of the request fills, and for a frame recipe the frames it takes and the recipes its images go through,
+# arguments the CFG of the request fills, for a frame or guide recipe the frames it takes and the recipes its images go
+# through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
 # and whether a video recipe takes reference images
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
@@ -38,6 +39,13 @@ RECIPES = {
     'i2v': {'function': 'lt.ltxv_img_to_video_inplace', 'applies_to': 'frame', 'frames': ('first_frame',), 'images': ('i2v_resize', 'lt_preprocess')},
     'i2v_resize': {'function': 'post_processing.scale_longer_dimension', 'applies_to': 'frame_image'},
     'lt_preprocess': {'function': 'lt.ltxv_preprocess', 'applies_to': 'frame_image'},
+    'flf2v': {
+        'function': 'lt.ltxv_add_guide', 'applies_to': 'guide', 'frames': ('first_frame', 'last_frame'), 'images': ('flf2v_resize', 'lt_preprocess'),
+        'stages': 1, 'sampler': 'flf2v_sampler', 'crop': 'lt_crop_guides',
+    },
+    'flf2v_resize': {'function': 'post_processing.scale_dimensions', 'applies_to': 'frame_image'},
+    'flf2v_sampler': {'function': 'custom_sampler.sampler_euler_ancestral', 'applies_to': 'sampler'},
+    'lt_crop_guides': {'function': 'lt.ltxv_crop_guides', 'applies_to': 'latent'},
 }
 
 REJECTED = {
@@ -127,6 +135,7 @@ HINTS = {
             'recipes': {
                 'lt_conditioning': {}, 'manual_sigmas': {}, 'lt_dual_cfg': {}, 'lt_stages': {},
                 'i2v': {'strength': (0.7, 1.0)}, 'i2v_resize': {'longer_size': 1536, 'scale_method': 'lanczos'}, 'lt_preprocess': {'img_compression': 18},
+                'flf2v': {'strength': 0.7}, 'flf2v_resize': {'scale_method': 'nearest-exact', 'crop': 'center'}, 'flf2v_sampler': {'eta': 0.0, 's_noise': 1.0},
             },
         },
         'variants': {
@@ -140,7 +149,7 @@ HINTS = {
                 'stage_lora': 'ltx-2.5-22b-distilled-lora-450-bf16',
             },
         },
-        'recipes': ('lt_conditioning', 'manual_sigmas', 'lt_scheduler', 'lt_dual_cfg', 'lt_stages', 'i2v', 'i2v_resize', 'lt_preprocess', 'flf2v'),
+        'recipes': ('lt_conditioning', 'manual_sigmas', 'lt_scheduler', 'lt_dual_cfg', 'lt_stages', 'i2v', 'i2v_resize', 'lt_preprocess', 'flf2v', 'flf2v_resize', 'flf2v_sampler'),
         'stages': {
             'latent': ('lt_video_latent', 'lt_audio_latent'), 'concat': 'lt_concat', 'separate': 'lt_separate', 'scale': 2,
             'sigmas': ('1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0', '0.85, 0.725, 0.4219, 0.0'), 'noise_seeds': (None, 42),

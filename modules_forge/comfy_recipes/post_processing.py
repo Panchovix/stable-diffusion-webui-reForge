@@ -1,7 +1,7 @@
 # Recipes from ComfyUI comfy_extras/nodes_post_processing.py at 026ed501 (is_image, init_image_mask_input and
-# finalize_image_mask_input, lines 272-289, and scale_longer_dimension, lines 316-334), copied as they are: the resize
-# of ResizeImageMaskNode (lines 417-517) with resize_type scale longer dimension. tools/comfy_contract.json keeps the
-# hash of every upstream body.
+# finalize_image_mask_input, lines 272-289, scale_dimensions, lines 301-314, and scale_longer_dimension, lines 316-334),
+# copied as they are: the resizes of ResizeImageMaskNode (lines 417-517) with resize_type scale dimensions and scale
+# longer dimension. tools/comfy_contract.json keeps the hash of every upstream body.
 import torch
 
 import comfy.utils
@@ -24,6 +24,21 @@ def finalize_image_mask_input(input: torch.Tensor, is_type_image: bool) -> torch
         input = input.movedim(1, -1)
     else:
         input = input.squeeze(1)
+    return input
+
+def scale_dimensions(input: torch.Tensor, width: int, height: int, scale_method: str, crop: str="disabled") -> torch.Tensor:
+    if width == 0 and height == 0:
+        return input
+    is_type_image = is_image(input)
+    input = init_image_mask_input(input, is_type_image)
+
+    if width == 0:
+        width = max(1, round(input.shape[-1] * height / input.shape[-2]))
+    elif height == 0:
+        height = max(1, round(input.shape[-2] * width / input.shape[-1]))
+
+    input = comfy.utils.common_upscale(input, width, height, scale_method, crop)
+    input = finalize_image_mask_input(input, is_type_image)
     return input
 
 def scale_longer_dimension(input: torch.Tensor, longer_size: int, scale_method: str) -> torch.Tensor:

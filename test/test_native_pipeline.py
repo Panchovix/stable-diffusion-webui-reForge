@@ -1491,7 +1491,8 @@ def run_checks():
     checks["LTXAV hints: av at 24 fps on 8k+1, sides of 64, audio VAE and latent upscaler roles, Euler a at CFG 1 with LTXVConditioning, ManualSigmas, the dual CFG guider and two stages on by default, distilled 8 + 3 steps and dev 8 steps at CFG 3 with LTXVScheduler, audio CFG 7 and one stage, literal route, sigmas from a table, its audio decode and tiled decode declared, no batch limit and no seed asked"] = (
         ltx.kind == "av" and ltx.frames_rule == {"step": 8, "offset": 1, "fps": 24} and ltx.size_multiple == 64 and ltx.text_route == "literal" and ltx.shift_kind == "table"
         and set(ltx.roles) == {"text_encoder", "vae", "audio_vae", "latent_upscaler"} and ltx.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler_ancestral", "recipes": {"lt_conditioning": {}, "manual_sigmas": {}, "lt_dual_cfg": {}, "lt_stages": {}, "i2v": {"strength": (0.7, 1.0)},
-                                                                                       "i2v_resize": {"longer_size": 1536, "scale_method": "lanczos"}, "lt_preprocess": {"img_compression": 18}}}
+                                                                                       "i2v_resize": {"longer_size": 1536, "scale_method": "lanczos"}, "lt_preprocess": {"img_compression": 18}, "flf2v": {"strength": 0.7},
+                                                                                       "flf2v_resize": {"scale_method": "nearest-exact", "crop": "center"}, "flf2v_sampler": {"eta": 0.0, "s_noise": 1.0}}}
         and ltx.variants == {"distilled": {"match": "distilled", "defaults": {"steps": 8, "cfg": 1.0}, "stage_steps": [8, 3]},
                              "dev": {"match": "dev", "defaults": {"steps": 8, "cfg": 3.0, "recipes": {"manual_sigmas": None, "lt_scheduler": {"max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1}, "lt_dual_cfg": {"audio_cfg": 7.0}, "lt_stages": None}},
                                      "stage_lora": "ltx-2.5-22b-distilled-lora-450-bf16"}}
@@ -1674,7 +1675,8 @@ def run_checks():
     spied = {"video_latent": (lt, "empty_ltxv_latent_video"), "audio_latent": (lt_audio, "ltxv_empty_latent_audio"), "concat": (lt, "ltxv_concat_av_latent"), "separate": (lt, "ltxv_separate_av_latent"),
              "upsample": (lt_upsampler, "ltxv_latent_upsampler"), "sigmas": (custom_sampler, "manual_sigmas"), "scheduler": (lt, "ltxv_scheduler"), "guider": (lt_guider, "dual_cfg_guider"),
              "sample": (sampling_host, "sample_native"), "audio_decode": (lt_audio, "ltxv_audio_vae_decode"), "frame": (lt, "ltxv_img_to_video_inplace"),
-             "resize": (post_processing, "scale_longer_dimension"), "preprocess": (lt, "ltxv_preprocess")}
+             "resize": (post_processing, "scale_longer_dimension"), "preprocess": (lt, "ltxv_preprocess"), "guide": (lt, "ltxv_add_guide"), "crop": (lt, "ltxv_crop_guides"),
+             "resize_dims": (post_processing, "scale_dimensions"), "ancestral": (custom_sampler, "sampler_euler_ancestral")}
 
     def staged_run(**fields):
         log, error, out = [], None, io.StringIO()
@@ -1701,10 +1703,11 @@ def run_checks():
                 setattr(module, name, originals[tag])
         return p, log, [x for x in out.getvalue().splitlines() if "live previews" not in x], error
 
-    def advanced(latent, seed, sigmas, positive, negative, cfgs=(1.0, 1.0)):
+    def advanced(latent, seed, sigmas, positive, negative, cfgs=(1.0, 1.0), sampler=None):
         # SamplerCustomAdvanced of the pin with RandomNoise, LTXVDualCFGGuider and KSamplerSelect euler_ancestral
         guider = lt_guider.dual_cfg_guider(cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX), positive, negative, *cfgs)
-        samples = guider.sample(comfy.sample.prepare_noise(latent["samples"], seed), latent["samples"], comfy.samplers.sampler_object("euler_ancestral"), sigmas, denoise_mask=latent.get("noise_mask"), seed=seed)
+        sampler = comfy.samplers.sampler_object("euler_ancestral") if sampler is None else sampler
+        samples = guider.sample(comfy.sample.prepare_noise(latent["samples"], seed), latent["samples"], sampler, sigmas, denoise_mask=latent.get("noise_mask"), seed=seed)
         out = {k: v for k, v in latent.items() if k not in ("downscale_ratio_spacial", "downscale_ratio_temporal")}
         out["samples"] = samples.to(comfy.model_management.intermediate_device())
         return out
@@ -1808,6 +1811,29 @@ def run_checks():
         [x[2]["strength"] for x in entries(i2v_one, "frame")] == [0.7] and list(entries(i2v_one, "frame")[0][2]["latent"]["samples"].shape) == [1, 128, 2, 4, 8]
         and last_error is None and last_lines == ["Notice: LTX-2 has no frame recipe that takes last frame: left out"] and "preprocess" not in tags(i2v_off) and "frame" in tags(i2v_off)
         and list(lt.ltxv_preprocess(odd, 18).shape) == [1, 32, 46, 3] and torch.equal(lt.ltxv_preprocess(odd, 0), odd) and torch.equal(lt.ltxv_preprocess(odd, 18), lt.ltxv_preprocess(odd, 18)))
+    last_ltx = Image.fromarray(numpy.random.default_rng(7).integers(0, 256, (80, 120, 3), dtype=numpy.uint8))
+    flf_p, flf, flf_lines, flf_error = staged_run(first_frame=first_ltx, last_frame=last_ltx)
+    guides = entries(flf, "guide")
+    framed = [lt.ltxv_preprocess(post_processing.scale_dimensions(native_pipeline.picture(x), 256, 128, "nearest-exact", "center"), 18) for x in (first_ltx, last_ltx)]
+    stage_vae, flf_sampled = flf_p.sd_model.forge_objects.vae, entries(flf, "sample")[0]
+    guided = lt.ltxv_add_guide(guides[0][1][0], guides[0][1][1], stage_vae, lt.empty_ltxv_latent_video(256, 128, 9, 1), framed[0], 0, 0.7)
+    guided = lt.ltxv_add_guide(guided[0], guided[1], stage_vae, guided[2], framed[1], -1, 0.7)
+    graph = advanced(lt.ltxv_concat_av_latent(guided[2], lt_audio.ltxv_empty_latent_audio(9, 24, 1, ltx_audio_vae)), 12345, custom_sampler.manual_sigmas("1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"),
+                     guided[0], guided[1], sampler=custom_sampler.sampler_euler_ancestral(0.0, 1.0))
+    graph_video, graph_audio = lt.ltxv_separate_av_latent(graph)
+    cropped = lt.ltxv_crop_guides(guided[0], guided[1], graph_video)
+    final = entries(flf, "concat")[-1][3]["samples"]
+    checks["flf2v: both frames loaded like LoadImage, ResizeImageMaskNode to the video size with nearest-exact and center crop and LTXVPreprocess at 18, LTXVAddGuide at frame 0 and -1 with 0.7 chained on the conds and the full size latent, then the concat, as flf2v.json"] = (
+        flf_error is None and tags(flf) == ["resize_dims", "preprocess", "resize_dims", "preprocess", "video_latent", "audio_latent", "guide", "guide", "ancestral", "concat", "sigmas", "guider", "sample", "separate", "crop", "concat", "audio_decode"]
+        and [x[2] for x in entries(flf, "resize_dims")] == [{"width": 256, "height": 128, "scale_method": "nearest-exact", "crop": "center"}] * 2 and all(torch.equal(x[3], y) for x, y in zip(entries(flf, "preprocess"), framed))
+        and [(x[2]["frame_idx"], x[2]["strength"]) for x in guides] == [(0, 0.7), (-1, 0.7)] and guides[1][1][:2] == guides[0][3][:2] and guides[1][2]["latent"] is guides[0][3][2]
+        and entries(flf, "video_latent")[0][1] == (256, 128, 9, 1) and entries(flf, "guider")[0][2]["positive"] is guides[1][3][0] and entries(flf, "guider")[0][2]["negative"] is guides[1][3][1] and flf_lines == [])
+    checks["flf2v: one stage even with lt_stages on, SamplerEulerAncestral with eta 0 and s_noise 1 in place of the request sampler, the guide noise mask, LTXVCropGuides after the separate, and the latent equal to the flf2v.json graph run with the pin calls"] = (
+        entries(flf, "ancestral")[0][2] == {"eta": 0.0, "s_noise": 1.0} and isinstance(flf_sampled[2]["sampler"], comfy.samplers.KSAMPLER) and flf_sampled[2]["sampler"].extra_options == {"eta": 0.0, "s_noise": 1.0}
+        and flf_sampled[2]["seed"] == 12345 and flf_sampled[2]["steps"] == 8 and stream_shapes(flf_sampled[1][3])[0] == [1, 128, 4, 4, 8]
+        and flf_sampled[2]["denoise_mask"].unbind()[0][0, 0, :, 0, 0].tolist() == [1.0, 1.0, 0.30000001192092896, 0.30000001192092896]
+        and equal(flf_sampled[3], graph["samples"]) and entries(flf, "crop")[0][1][:2] == guides[1][3][:2] and torch.equal(final.unbind()[0], cropped[2]["samples"]) and stream_shapes(final)[0] == [1, 128, 2, 4, 8]
+        and torch.equal(final.unbind()[1], graph_audio["samples"]) and flf_p.sd_model.forge_objects.vae.calls[0][0] == [1, 128, 2, 4, 8])
     return checks
 
 

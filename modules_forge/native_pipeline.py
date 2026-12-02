@@ -670,7 +670,7 @@ def frame_images(p, family, name, width, height):
 def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
     import inspect
     from modules import shared
-    from modules_forge import prompt_route, sampling_host
+    from modules_forge import family_hints, prompt_route, sampling_host
 
     plan, (width, height, length) = family.stages, size
     if len(scheduled) > 1:
@@ -681,23 +681,32 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
     count = args.pop('stages', len(plan['sigmas'])) if found else 1
     if count not in range(1, len(plan['sigmas']) + 1):
         raise ValueError(f"recipe {name}: {label(family)} samples in 1 to {len(plan['sigmas'])} stages, not {count!r}")
+    frame = frame_recipe(p, family, ('frame', 'guide'))
+    guide = family_hints.RECIPES[frame[0]] if frame is not None and family_hints.RECIPES[frame[0]]['applies_to'] == 'guide' else None
+    count = min(count, guide.get('stages', count)) if guide is not None else count
     tables = stage_sigmas(p, family, count)
     sigma_name, sigma_function, sigma_args = (active(p, family, 'sigmas') or [(None, None, {})])[0]
     takes = inspect.signature(sigma_function).parameters if sigma_function is not None else {}
     if getattr(p, 'stage_sigmas', None) is not None and 'sigmas' not in takes:
         notice(p, f'{label(family)} takes its sigmas from its {sigma_name or "scheduler"}: stage_sigmas does not apply')
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
-    factory = guider(p, family, positive, negative, p.cfg_scale)
-    frame = frame_recipe(p, family, ('frame',))
     images = frame_images(p, family, frame[0], width, height) if frame is not None else []
     scale = plan['scale'] ** (count - 1)
     video = recipe(plan['latent'][0])(width // scale, height // scale, length, p.batch_size)
     audio = recipe(plan['latent'][1])(length, fps(p), p.batch_size, objects.audio_vae)
+    if guide is not None:
+        for key, image in zip(guide['frames'], images):
+            fixed = {'vae': objects.vae, 'latent': video, 'image': image, 'frame_idx': {'first_frame': 0, 'last_frame': -1}[key]}
+            positive, negative, video = call(frame[0], frame[1], positive, negative, **keywords(frame[0], fixed, frame[2]))
+        picked = chosen(p, family).get(guide.get('sampler'))
+        if picked is not None and guide['sampler'] in family.recipes:
+            sampler = call(guide['sampler'], recipe(guide['sampler']), **picked)
+    factory = guider(p, family, positive, negative, p.cfg_scale)
     for index in range(count):
         if index > 0:
             video, audio = recipe(plan['separate'])(latent)
             video = call(name, upscaler, **keywords(name, {'samples': video, 'upscale_model': objects.latent_upscaler(), 'vae': objects.vae}, args))
-        if frame is not None:
+        if frame is not None and guide is None:
             # a list argument of a frame recipe holds one value per stage
             stage = {key: value[index] if isinstance(value, (list, tuple)) else value for key, value in frame[2].items()}
             video = call(frame[0], frame[1], **keywords(frame[0], {'vae': objects.vae, 'image': images[0], 'latent': video}, stage))
@@ -714,6 +723,10 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
         latent = dict({key: value for key, value in latent.items() if key not in ('downscale_ratio_spacial', 'downscale_ratio_temporal')}, samples=samples)
         if shared.state.interrupted or shared.state.skipped:
             break
+    if guide is not None:
+        video, audio = recipe(plan['separate'])(latent)
+        positive, negative, video = recipe(guide['crop'])(positive, negative, video)
+        latent = recipe(plan['concat'])(video, audio)
     return latent['samples']
 
 

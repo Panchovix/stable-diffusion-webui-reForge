@@ -165,6 +165,13 @@
    "source": "comfy_extras/nodes_custom_sampler.py",
    "symbol": "ManualSigmas.execute"
   },
+  "custom_sampler.sampler_euler_ancestral": {
+   "body_hash": "6a22e96ebe199978c67711621eedb9172d3a248bc6a18b00de69e3743eed5cc4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_custom_sampler.py",
+   "symbol": "SamplerEulerAncestral.execute"
+  },
   "edit_model.reference_latent": {
    "body_hash": "542439dc315aac7a7be304805006243a48a16ea9a486b37c87a509d8d3d51a86",
    "commit": "026ed501",
@@ -217,6 +224,50 @@
    "source": "comfy_extras/nodes_hypertile.py",
    "symbol": "random_divisor"
   },
+  "lt._append_guide_attention_entry": {
+   "body_hash": "33f1aaf498685c146c04e18ec69beddfd37add611a7e93d656b93fe2277f9623",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "_append_guide_attention_entry"
+  },
+  "lt.add_keyframe_index": {
+   "body_hash": "65434cae0a7f70b03cbbb2a6b799f4f2ab510426aa2e43d840eab48a3bad0db6",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "d0f0e7693ab97cdec4f8ec605afd2683c44d0f05d2a754df6f60d27216e8f105",
+    "note": "the class method as a module function: cls.PATCHIFIER is the module constant PATCHIFIER"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.add_keyframe_index"
+  },
+  "lt.append_keyframe": {
+   "body_hash": "772f49948b7328bec9e5f9ee6203e971b31895107280e23a168be1bc4e86da86",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "fe54107f2d2d3f3eaa1dd040db19d4ecfb59a00763a55f12c863f528a499e578",
+    "note": "the class method as a module function: cls.add_keyframe_index is the module function add_keyframe_index"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.append_keyframe"
+  },
+  "lt.attach_guide_latent": {
+   "body_hash": "44e7eddaa077e7ba624fc65b5b759b2187fc9ff8e9664a4dafe20d3d18642d6e",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "42afb88cf07eb2c557922266f880be5808b8ac7f4da1f06091dbfe9a7bb52775",
+    "note": "the class method as a module function: cls.dilate_latent and cls.append_keyframe are the module functions of the same name"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.attach_guide_latent"
+  },
+  "lt.conditioning_get_any_value": {
+   "body_hash": "264e0ffbf17b357ff722a21446b5367ec44e9cc56dd28ceba3196e23d4de6718",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "conditioning_get_any_value"
+  },
   "lt.decode_single_frame": {
    "body_hash": "0acf3a671a0a2318c23ed42ae8fa9fd30f824899efe80bf3459c620ef981d297",
    "commit": "026ed501",
@@ -224,12 +275,26 @@
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "decode_single_frame"
   },
+  "lt.dilate_latent": {
+   "body_hash": "60d0cd1ce4d7d5d4cc224c74448f7504d430f9e59cbc6875ea137fcaf37719e9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.dilate_latent"
+  },
   "lt.empty_ltxv_latent_video": {
    "body_hash": "f85cf3d9cac855b065b0d726a4588718916cb097b52fdf2ce81a0593886f0af1",
    "commit": "026ed501",
    "local_delta": null,
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "EmptyLTXVLatentVideo.execute"
+  },
+  "lt.encode": {
+   "body_hash": "b798d174c0ca4489cea64e7c34ae63cb3998fc3d5ae0c9a730d0862ec23da1ca",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.encode"
   },
   "lt.encode_single_frame": {
    "body_hash": "d4a9066bf9b8477dd853e2e1ee6c5a3421b3d1dedafe442862f53fa2af9bad18",
@@ -248,12 +313,43 @@
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVConcatAVLatent.fit_audio"
   },
+  "lt.get_keyframe_idxs": {
+   "body_hash": "883bf8b1983939478b5b3d80d90e4f0fa34347f0d77512ae7b2ad3e2b54dedb0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "get_keyframe_idxs"
+  },
+  "lt.get_latent_index": {
+   "body_hash": "dc9024a648d7e94ab649c7f24886c21333d9d76f257f63da79e591dab6ced006",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.get_latent_index"
+  },
   "lt.get_noise_mask": {
    "body_hash": "c51a5a3d0686eb6cfd8c5af56193521b892c64d137849143b4dfa81cd0d9e964",
    "commit": "026ed501",
    "local_delta": null,
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "get_noise_mask"
+  },
+  "lt.get_reference_downscale_factor": {
+   "body_hash": "687c0bcd30760b66d4470d95bf0c96913fa149d5ec6adf8037338f920ae54491",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.get_reference_downscale_factor"
+  },
+  "lt.ltxv_add_guide": {
+   "body_hash": "d5d8663c85443e649a243be4a9dc8a51fabb0742f668c7becd01ae102eeefe7e",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "7a4f4100d57c01d7c8d4769b15faeb301ba9662b97b85861759224a586c78396",
+    "note": "cls.get_reference_downscale_factor, cls.encode, cls.get_latent_index and cls.attach_guide_latent are the module functions of the same name"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.execute"
   },
   "lt.ltxv_concat_av_latent": {
    "body_hash": "63a1ac08fe7faf6dce24cc9780118ab8d2ce398423a491c7b681a7e8c259e41b",
@@ -271,6 +367,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVConditioning.execute"
+  },
+  "lt.ltxv_crop_guides": {
+   "body_hash": "fc02b6e57999ae9219925a9667fa2ffbc5c780e3dc979f7eb8cdd1efb446e5d3",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVCropGuides.execute"
   },
   "lt.ltxv_img_to_video_inplace": {
    "body_hash": "ccfe4bd7ef13021eb2b7962aaec31ffe794c80c399c0d3624997c6ae08980a0c",
@@ -614,6 +717,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_post_processing.py",
    "symbol": "is_image"
+  },
+  "post_processing.scale_dimensions": {
+   "body_hash": "50a2ab1be9a7af99f7a219ba0913f7920f0caa01735c594bdd9b64bf0ae34ecf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "scale_dimensions"
   },
   "post_processing.scale_longer_dimension": {
    "body_hash": "b8a7857d36413013ca4e542888963916462dbefe6d2ca10ab78edfbe6d5fab4c",
