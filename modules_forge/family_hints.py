@@ -16,13 +16,16 @@ IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav',
 # recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills, the
 # arguments the CFG of the request fills, for a frame or guide recipe the frames it takes and the recipes its images go
 # through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
-# and whether a video recipe takes reference images
+# whether a video recipe takes reference images, and the choices of an argument that is a list in the node
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
     'qwen_edit_plus': {'function': 'qwen.text_encode_qwen_image_edit_plus', 'applies_to': 'encode'},
-    'style_ref': {'function': 'flux.flux_kontext_multi_reference_latent_method', 'applies_to': 'cond', 'value': 'reference_latents_method'},
+    'style_ref': {
+        'function': 'flux.flux_kontext_multi_reference_latent_method', 'applies_to': 'cond', 'value': 'reference_latents_method',
+        'choices': {'reference_latents_method': ('offset', 'index', 'uxo/uno', 'index_timestep_zero', 'index_timestep_zero_isolated', 'index_timestep_zero_text_start')},
+    },
     'enhancer': {'function': 'textgen.text_generate_v2', 'applies_to': 'prompt'},
     'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
     'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},

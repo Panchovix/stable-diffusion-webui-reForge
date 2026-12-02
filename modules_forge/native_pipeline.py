@@ -383,6 +383,10 @@ def chosen(p, family):
                 raise ValueError(f'recipe {name}: takes true, null or a dictionary of arguments, not {args!r}')
             args = {value: args}
         out[name] = None if args is None or args is False else dict(out.get(name) or {}, **({} if args is True else args))
+    for name, args in out.items():
+        for key, allowed in family_hints.RECIPES.get(name, {}).get('choices', {}).items():
+            if args is not None and key in args and args[key] not in allowed:
+                raise ValueError(f'recipe {name}: {key} takes one of {", ".join(allowed)}, not {args[key]!r}')
     return out
 
 
