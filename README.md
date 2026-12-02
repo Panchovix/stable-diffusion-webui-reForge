@@ -59,44 +59,59 @@ MOSS-Image and Anima generate and are verified against ComfyUI. Next in the list
 | MOSS-Image | DiT in `models/diffusion_models`, text encoder `qwen3.5_9b_bf16` in `models/text_encoders`, VAE `flux2-vae_small` in `models/VAE` | none, the DiT loads in fp8 with the Diffusion model dtype setting | txt2img, img2img, inpaint, hires fix, batches, LoRA, `AND`, edit with up to three reference images, prompt enhancer. Defaults 25 steps, CFG 2.5, er_sde, Simple, sides multiple of 16 | `slg` (skip layer guidance, on by default), `edit` (the LoRA layouts of ComfyUI's MOSS-Image edit node, `Moss-Image-Edit` by default), `enhancer` | the prompt reaches the encoder as written, so A1111 emphasis and prompt editing do not apply. The prompt enhancer has no system prompt by default |
 | Anima | DiT in `models/diffusion_models`, text encoder `qwen_3_06b_base` in `models/text_encoders`, VAE `qwen_image_vae` in `models/VAE` | `turbo` (detected from the file name, defaults 8 steps and CFG 1), the 2.9B preview loads as Anima, the DiT loads in fp8 with the Diffusion model dtype setting | txt2img, img2img, inpaint, hires fix, batches, LoRA, emphasis `(word:1.2)`, prompt editing `[a:b:0.5]`, alternation `[a\|b]`, `AND` with weights, `BREAK` as text. Defaults 30 steps, CFG 4, Euler, Simple, sides multiple of 16 | none | Anima 3.8B (`anima_v2_connector`) is not supported yet, its load stops with that message |
 
-# Forge/reForge Backend
+# reForge-comfy backend
 
-Forge/reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything now.
+reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything to the backend now (`--no-half` only keeps the upscalers in fp32).
 
-Without any cmd flag, Forge/reForge can run SDXL with 4GB vram and SD1.5 with 2GB vram.
+Without any cmd flag, reForge can run SDXL with 4GB vram and SD1.5 with 2GB vram.
+
+The flags below are defined in `modules_forge/args_parser.py` and `modules/cmd_args.py`. `modules_forge/bootstrap.py` translates most of them into `comfy/cli_args.py` flags and prints the result at startup as `reforge_comfy backend args:`.
 
 **Some flags that you may still pay attention to:** 
 
-1. `--always-offload-from-vram` (This flag will make things **slower** but less risky). This option will let Forge/reForge always unload models from VRAM. This can be useful if you use multiple software together and want Forge/reForge to use less VRAM and give some VRAM to other software, or when you are using some old extensions that will compete vram with Forge/reForge, or (very rarely) when you get OOM.
+1. `--always-offload-from-vram` (This flag will make things **slower** but less risky). Unloads models from VRAM to RAM after use instead of keeping them there (`--disable-smart-memory` in the backend). This can be useful if you use multiple software together and want reForge to use less VRAM and give some VRAM to other software, or when you are using some old extensions that will compete vram with reForge, or (very rarely) when you get OOM.
 
-2. `--cuda-malloc` (This flag will make things **faster** but more risky). This will ask pytorch to use *cudaMallocAsync* for tensor malloc. On some profilers I can observe performance gain at millisecond level, but the real speed up on most my devices are often unnoticed (about or less than 0.1 second per image). This cannot be set as default because many users reported issues that the async malloc will crash the program. Users need to enable this cmd flag at their own risk.
+2. `--cuda-malloc` (This flag will make things **faster** but more risky). This will ask pytorch to use *cudaMallocAsync* for tensor malloc (skipped on GPUs known not to support it). The real speed up is often small, and many users reported that the async malloc crashes the program, so it is not the default. Users need to enable this cmd flag at their own risk.
 
-3. `--cuda-stream` (This flag will make things **faster** but more risky). This will use pytorch CUDA streams (a special type of thread on GPU) to move models and compute tensors simultaneously. This can almost eliminate all model moving time, and speed up SDXL on 30XX/40XX devices with small VRAM (eg, RTX 4050 6GB, RTX 3060 Laptop 6GB, etc) by about 15\% to 25\%. However, this unfortunately cannot be set as default because I observe higher possibility of pure black images (Nan outputs) on 2060, and higher chance of OOM on 1080 and 2060. When the resolution is large, there is a chance that the computation time of one single attention layer is longer than the time for moving entire model to GPU. When that happens, the next attention layer will OOM since the GPU is filled with the entire model, and no remaining space is available for computing another attention layer. Most overhead detecting methods are not robust enough to be reliable on old devices (in my tests). Users need to enable this cmd flag at their own risk.
+3. `--pin-shared-memory` (This flag will make things **faster** but more risky). Lets the backend keep offloaded weights in pinned (page-locked) RAM, which moves them to the GPU faster. Without this flag reForge disables pinned memory. Pinned memory cannot be swapped out, so on systems with little RAM it can run out.
 
-4. `--pin-shared-memory` (This flag will make things **faster** but more risky). Effective only when used together with `--cuda-stream`. This will offload modules to Shared GPU Memory instead of system RAM when offloading models. On some 30XX/40XX devices with small VRAM (eg, RTX 4050 6GB, RTX 3060 Laptop 6GB, etc), I can observe significant (at least 20\%) speed-up for SDXL. However, this unfortunately cannot be set as default because the OOM of Shared GPU Memory is a much more severe problem than common GPU memory OOM. Pytorch does not provide any robust method to unload or detect Shared GPU Memory. Once the Shared GPU Memory OOM, the entire program will crash (observed with SDXL on GTX 1060/1050/1066), and there is no dynamic method to prevent or recover from the crash. Users need to enable this cmd flag at their own risk.
+4. `--async-offload`. Offloads weights asynchronously, on two streams, while the GPU computes. Off by default in reForge.
 
-Some extra flags that can help with performance or save VRAM, or more, depending of your needs. Most of them are found on modules_forge/args_parser.py and on the normal A1111 path (modules/cmd_args.py):
+Some extra flags that can help with performance or save VRAM, or more, depending of your needs:
 
-    --disable-xformers
-        Disables xformers, to use other attentions like SDP.
+(attention, only one of `--attention-*`, `--use-sage-attention`, `--use-sage-attention3` and `--use-flash-attention` at a time)
+
+    --xformers
+        Use xformers. The launcher installs it, see docs/advanced_install.md. Without this flag xformers is disabled.
     --use-sage-attention
-        Uses SAGE attention implementation, from https://github.com/thu-ml/SageAttention. You need to install the library separately, as it needs triton.
+        Use SageAttention, from https://github.com/thu-ml/SageAttention, on the diffusion model. Install the sageattention package in the venv separately, without it the default attention is used.
+    --use-sage-attention3
+        Use SageAttention 3. Needs the sageattn3 package and a Blackwell GPU, otherwise the default attention is used with a warning.
+    --use-flash-attention
+        Use FlashAttention. Needs the flash-attn package, startup stops without it.
     --attention-split
-        Use the split cross attention optimization. Ignored when xformers is used.
+        Use the split cross attention optimization.
     --attention-quad
-        Use the sub-quadratic cross attention optimization . Ignored when xformers is used.
+        Use the sub-quadratic cross attention optimization.
     --attention-pytorch
-        Use the new pytorch 2.0 cross attention function.
-    --disable-attention-upcast
-        Disable all upcasting of attention. Should be unnecessary except for debugging.
-    --force-channels-last
-        Force channels last format when inferencing the models.
-    --disable-cuda-malloc
-        Disable cudaMallocAsync.
-    --gpu-device-id
-        Set the id of the cuda device this instance will use.
+        Use PyTorch's scaled dot product attention.
     --force-upcast-attention
         Force enable attention upcasting.
+    --disable-attention-upcast
+        Disable all upcasting of attention. Should be unnecessary except for debugging.
+
+(performance)
+
+    --fast [fp16_accumulation fp8_matrix_mult cublas_ops]
+        Enable untested optimizations that can lower quality. With no arguments it enables all of them.
+    --allow-fp16-accumulation
+        Enable FP16 accumulation in cuBLAS operations (same as --fast fp16_accumulation).
+    --torch-compile
+        Compile the diffusion model with torch.compile. The --torch-compile-* flags tune it. The model families above run in eager mode.
+    --force-channels-last
+        Force channels last format when inferencing the models.
+    --cuda-device
+        Set the id of the cuda device this instance will use.
 
 (VRAM related)
 
@@ -104,14 +119,14 @@ Some extra flags that can help with performance or save VRAM, or more, depending
         Store and run everything (text encoders/CLIP models, etc... on the GPU).
     --always-high-vram
         By default models will be unloaded to CPU memory after being used. This option keeps them in GPU memory.
-    --always-normal-vram
-        Used to force normal vram use if lowvram gets automatically enabled.
     --always-low-vram
         Split the unet in parts to use less vram.
     --always-no-vram
         When lowvram isn't enough.
     --always-cpu
         To use the CPU for everything (slow).
+    --reserve-vram
+        Amount of VRAM in GB to leave for the OS and other software.
 
 (float point type)
 
@@ -124,16 +139,34 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --vae-in-fp16
     --vae-in-fp32
     --vae-in-bf16
+    --vae-in-cpu
     --clip-in-fp8-e4m3fn
     --clip-in-fp8-e5m2
     --clip-in-fp16
     --clip-in-fp32
+    --bf16-text-enc
 
-(rare platforms)
+(model folders, for the model families)
 
-    --directml
-    --disable-ipex-hijack
+    --diffusion-models-dir
+        Extra folders with diffusion models, besides models/diffusion_models and models/unet.
+    --text-encoders-dir
+        Extra folders with text encoders, besides models/text_encoders, models/text_encoder and models/clip.
+    --vae-dir
+        Extra folder with VAE files, besides models/VAE and models/vae.
+
+(other)
+
     --pytorch-deterministic
+        Make pytorch use slower deterministic algorithms when it can. This might not make images deterministic in all cases.
+
+(ignored with a warning, kept so old command lines still start)
+
+    --directml (use the lts branch for DirectML)
+    --disable-ipex-hijack
+    --cuda-stream
+    --always-normal-vram
+    --nightly-builds
 
 # Lora ctl (Control)
 
