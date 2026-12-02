@@ -79,7 +79,9 @@ def run_checks():
         "embedding:x a": "embedding:x a",
     }
     checks["weighted route: A1111 emphasis reserialized in ComfyUI syntax with the repr of the final weight"] = all(prompt_route.serialize(k) == v for k, v in weighted.items())
-    checks["the BREAK mark is written as text, never as (BREAK:-1)"] = not any("(BREAK:-1)" in prompt_route.serialize(k) for k in (*weighted, "BREAK", "a BREAK", "BREAK a", "(BREAK:-1) a"))
+    checks["the BREAK mark is written as text with no weight, never as (BREAK:-1), also inside a weighted group"] = not any("(BREAK" in prompt_route.serialize(k) for k in (*weighted, "BREAK", "a BREAK", "BREAK a", "(BREAK:-1) a", "(a BREAK b:1.2)", "(BREAK)", "[a BREAK b]", "(a BREAK b:x2.5)"))
+    spacing = {"a, BREAK, b": "a, BREAK, b", "a,BREAK,b": "a,BREAK,b", "a\nBREAK\nb": "a\nBREAK\nb", "a  BREAK  b": "a  BREAK  b", "(a BREAK b:1.2)": "(a:1.2) BREAK (b:1.2)", "(BREAK:-1) a": "BREAK a"}
+    checks["BREAK reaches the encoder with the spacing as written"] = all(prompt_route.serialize(k) == v for k, v in spacing.items())
 
     class ToyClip:
         def __init__(self, weight):
@@ -105,7 +107,8 @@ def run_checks():
     checks["literal route: the prompt reaches clip.tokenize byte for byte"] = literal_clip.seen == [prompt]
     checks["weighted route: clip.tokenize gets the reserialized text"] = weighted_clip.seen == [prompt_route.serialize(prompt)]
     checks["AND and BREAK give their notices, the literal route also the emphasis notice, plain text none"] = (
-        prompt_route.notices("weighted", "X", "a AND b BREAK c", "n") == ["X takes AND as text: composable prompts do not apply to native families yet", "X takes BREAK as text: it only splits prompts for CLIP"]
+        prompt_route.notices("weighted", "X", "a AND b BREAK c", "n") == ["X splits the prompt at AND into 2 parts weighted as in A1111, one pass of the model each: write and in lower case to keep the word", "X takes BREAK as text: it only splits prompts for CLIP"]
+        and prompt_route.notices("literal", "X", "a AND b:-1", "n AND m") == ["X takes AND as text: the weights of its parts add up to 0", "X takes AND in the negative prompt as text"]
         and prompt_route.notices("literal", "X", "a (b:1.2)", "n") == ["X passes the prompt to its text encoder as written: A1111 emphasis and prompt editing do not apply"]
         and prompt_route.notices("literal", "X", "a BREAK b", "n") == ["X takes BREAK as text: it only splits prompts for CLIP"]
         and prompt_route.notices("weighted", "X", "a (b:1.2)", "n") == prompt_route.notices("literal", "X", "plain text", "n") == [])
@@ -376,7 +379,7 @@ def run_checks():
         ranges = [{k: v for k, v in extra.items() if k.startswith("timestep")} for x in scheduled for _, entries in x for _, extra in entries]
         calls.clear()
         areas.clear()
-        samples = sampling_host.sample_native(unet, *(prompt_route.flat(x) for x in scheduled), torch.zeros([1, 16, 1, 4, 4]), seed=12345, sampler=sampler, steps=8, sigmas=sigmas, cfg=4.0)
+        samples = sampling_host.sample_native(unet, *(prompt_route.flat([x]) for x in scheduled), torch.zeros([1, 16, 1, 4, 4]), seed=12345, sampler=sampler, steps=8, sigmas=sigmas, cfg=4.0)
         return samples, scheduled[0], ranges
 
     comfy.samplers.get_area_and_mult = spy
@@ -394,6 +397,64 @@ def run_checks():
         comfy.samplers.get_area_and_mult = original
     checks["toy model in CPU: timestep_start and timestep_end reach get_area_and_mult as set, every step sees its part (Euler, DPM++ 2M, ER SDE)"] = all(keys_ok) and all(steps_ok) and len(steps_ok) == 6
     checks["toy model in CPU: two parts with the same text give the same latent as one plain prompt"] = torch.equal(twin, plain)
+
+    parts = prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat AND [dog:fox:4]:0.6", 8)
+    checks["AND: one schedule per part with strength w_i on every part of its editing, no strength without AND"] = (
+        [[extra.get("strength") for _, extra in prompt_route.flat([x])] for x in parts] == [[1.0], [0.6, 0.6]]
+        and [extra for _, extra in prompt_route.flat(prompt_route.encode_prompt(ToyEncoder(), "weighted", "[cat:dog:4]", 8))] == [{}, {}])
+    clip = types.SimpleNamespace(seen=[])
+    clip.tokenize = lambda text: clip.seen.append(text) or text
+    clip.encode_from_tokens_scheduled = lambda text: [[torch.zeros([1, 2, 4]), {}]]
+    rejected = prompt_route.encode_prompt(clip, "literal", "a AND b:-1", 8)
+    clip.seen.clear()
+    literal = prompt_route.encode_prompt(clip, "literal", "x AND [y:z:4]:0.5", 8)
+    checks["AND: weights adding up to 0 or less leave the prompt as one text, the literal route takes each part as written"] = (
+        len(rejected) == 1 and prompt_route.flat(rejected)[0][1] == {} and clip.seen == ["x", " [y:z:4]"] and [len(x) for x in literal] == [1, 1])
+
+    results = []
+
+    def spy_cfg(model, cond_pred, uncond_pred, cond_scale, x, timestep, **kwargs):
+        result = original_cfg(model, cond_pred, uncond_pred, cond_scale, x, timestep, **kwargs)
+        results.append((x.double(), float(timestep[0]), uncond_pred.double(), cond_scale, result.double()))
+        return result
+
+    def sample_and(prompt, cfg, cfg_function=None):
+        unet = toy_unet()
+        if cfg_function is not None:
+            unet.set_model_sampler_cfg_function(cfg_function)
+        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), "simple", 8, sampler="euler")
+        scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", prompt, 8), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 8)]]
+        for x in scheduled[0] + scheduled[1]:
+            prompt_route.set_ranges(x, sigmas)
+        p = types.SimpleNamespace(prompts=[prompt], cfg_scale=cfg)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            unet = native_pipeline.composable(p, family["Anima"], unet)
+        results.clear()
+        sampling_host.sample_native(unet, *(prompt_route.flat(x) for x in scheduled), torch.zeros([1, 16, 1, 4, 4]), seed=12345, sampler="euler", steps=8, sigmas=sigmas, cfg=cfg)
+        expected = []
+        for step, (x, sigma, uncond, _, _) in enumerate(results):
+            preds = [(x - sigma * (0.5 * x + s[a1111_part(s, step)][1][0][0][0, 0, 0].item()), s[0][1][0][1]["strength"]) for s in scheduled[0]]
+            total = sum(w for _, w in preds)
+            expected.append((uncond + cfg * sum(w * (e - uncond) for e, w in preds), sum(w * e for e, w in preds) / total))
+        return expected, out.getvalue().splitlines()
+
+    original_cfg = comfy.samplers.cfg_function
+    comfy.samplers.cfg_function = spy_cfg
+    try:
+        formula, lines = sample_and("cat AND [dog:fox:4]:0.6", 4.0)
+        a1111 = len(results) == 8 and all(torch.allclose(r[4], f, rtol=1e-5, atol=1e-5) for r, (f, _) in zip(results, formula)) and lines == []
+        uncond_ok = all(torch.allclose(r[2], r[0] - r[1] * (0.5 * r[0] - 1.0), rtol=1e-5, atol=1e-5) for r in results)
+        mean, mean_lines = sample_and("cat AND [dog:fox:4]:0.6", 1.0)
+        cfg1 = len(results) == 8 and all(torch.allclose(r[4], m, rtol=1e-5, atol=1e-5) for r, (_, m) in zip(results, mean))
+        _, unit_lines = sample_and("cat:0.4 AND dog:0.6", 1.0)
+        function, function_lines = sample_and("cat AND dog:0.6", 4.0, cfg_function=lambda args: args["cond"])
+        cfg_fn = all(torch.allclose(r[4], m, rtol=1e-5, atol=1e-5) for r, (_, m) in zip(results, function))
+    finally:
+        comfy.samplers.cfg_function = original_cfg
+    checks["toy model in CPU: with AND the output is uncond + cfg * sum w_i (e_i - uncond), counting only the active part of an edited prompt"] = a1111 and uncond_ok
+    checks["toy model in CPU: at CFG 1 with weights not adding up to 1 the output is the weighted mean, with a notice"] = cfg1 and mean_lines == ["Notice: Anima averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to 1.6"] and unit_lines == []
+    checks["toy model in CPU: a CFG function on the model gets the weighted mean, with a notice"] = cfg_fn and function_lines == ["Notice: Anima averages the AND parts by their weights: a CFG function replaces the A1111 formula"]
     return checks
 
 

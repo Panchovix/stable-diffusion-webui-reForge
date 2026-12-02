@@ -53,8 +53,9 @@ def conds(p, clip):
     prompt, negative = p.prompts[0], p.negative_prompts[0]
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
-    scheduled = [prompt_route.encode_schedule(clip, route, text, p.steps, shared.opts.use_old_scheduling) for text in (prompt, negative)]
-    if any(len(x) > 1 for x in scheduled):
+    old = shared.opts.use_old_scheduling
+    scheduled = [prompt_route.encode_prompt(clip, route, prompt, p.steps, old), [prompt_route.encode_schedule(clip, route, negative, p.steps, old)]]
+    if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
 
@@ -195,6 +196,33 @@ def recipes(p, family, unet):
     return unet
 
 
+def composable_pre_cfg(args):
+    import math
+
+    out = args['conds_out']
+    if args['conds'][1] is None or 'sampler_cfg_function' in args['model_options']:
+        return out
+    sigma = args['sigma'][0]
+    strength = sum(c.get('strength', 1.0) for c in args['conds'][0] if not ('timestep_start' in c and sigma > c['timestep_start'] or 'timestep_end' in c and sigma < c['timestep_end']))
+    if math.isclose(strength, 1.0):
+        return out
+    return [out[1] + (out[0] - out[1]) * strength] + list(out[1:])
+
+
+def composable(p, family, unet):
+    import math
+    from modules_forge import prompt_route
+
+    total = sum(weight for _, weight in prompt_route.subprompts(p.prompts[0]))
+    if not math.isclose(total, 1.0) and 'sampler_cfg_function' in unet.model_options:
+        notice(p, f'{label(family)} averages the AND parts by their weights: a CFG function replaces the A1111 formula')
+    elif not math.isclose(total, 1.0) and math.isclose(p.cfg_scale, 1.0) and not unet.model_options.get('disable_cfg1_optimization', False):
+        notice(p, f'{label(family)} averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to {total:g}')
+    unet = unet.clone()
+    unet.set_model_sampler_pre_cfg_function(composable_pre_cfg)
+    return unet
+
+
 def infotext(p):
     import os
     from modules import sd_text_encoder
@@ -220,8 +248,10 @@ def generate(p):
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
     sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler_name(p), p.steps, sampler=sampler_name(p))
-    for x in scheduled:
+    for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
+    if len(scheduled[0]) > 1:
+        unet = composable(p, family, unet)
     samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
                                           steps=p.steps, scheduler=scheduler_name(p), sigmas=sigmas, cfg=p.cfg_scale,
                                           preview=live_preview(p, family, unet))

@@ -3,7 +3,7 @@ import re
 from modules import prompt_parser
 
 PROBE = '(reforge:1.5) x'
-re_marks = re.compile(r'\b(AND|BREAK)\b')
+re_break = re.compile(r'\s*\bBREAK\b\s*')
 
 
 def token_weights(tokens):
@@ -30,14 +30,17 @@ def escape(text):
 
 
 def serialize(prompt):
-    text, after_break = '', False
+    # each BREAK goes through parse_prompt_attention as a private use character and comes back as written, with no weight
+    marks = {chr(0xE000 + k): mark for k, mark in enumerate(re_break.findall(prompt))}
+    parts = re_break.split(prompt)
+    prompt = parts[0] + ''.join(mark + part for mark, part in zip(marks, parts[1:]))
+    text = ''
     for segment, weight in prompt_parser.parse_prompt_attention(prompt):
-        if segment == 'BREAK' and weight == -1:
-            text += ' BREAK' if text else 'BREAK'
-            after_break = True
-        elif segment:
-            text += (' ' if after_break else '') + (escape(segment) if weight == 1.0 else f'({escape(segment)}:{weight!r})')
-            after_break = False
+        for part in re.split(f"([{''.join(marks)}])", segment) if marks else [segment]:
+            if part in marks:
+                text += marks[part]
+            elif part:
+                text += escape(part) if weight == 1.0 else f'({escape(part)}:{weight!r})'
     return text
 
 
@@ -64,8 +67,28 @@ def encode_schedule(clip, route, prompt, steps, old_scheduling=False):
     return out
 
 
-def flat(scheduled):
-    return [entry for _, entries in scheduled for entry in entries]
+def subprompts(prompt):
+    if not prompt_parser.re_AND.search(prompt):
+        return None
+    indexes, texts, _ = prompt_parser.get_multicond_prompt_list([prompt])
+    return [(texts[index], weight) for index, weight in indexes[0]]
+
+
+def encode_prompt(clip, route, prompt, steps, old_scheduling=False):
+    parts = subprompts(prompt)
+    if parts is None or sum(weight for _, weight in parts) <= 0:
+        return [encode_schedule(clip, route, prompt, steps, old_scheduling)]
+    out = []
+    for part, weight in parts:
+        scheduled = encode_schedule(clip, route, part, steps, old_scheduling)
+        for _, extra in flat([scheduled]):
+            extra['strength'] = weight
+        out.append(scheduled)
+    return out
+
+
+def flat(schedules):
+    return [entry for scheduled in schedules for _, entries in scheduled for entry in entries]
 
 
 def set_ranges(scheduled, sigmas):
@@ -80,10 +103,17 @@ def set_ranges(scheduled, sigmas):
                 extra['timestep_end'] = edges[k]
 
 
-def notices(route, name, *prompts):
-    marks = sorted({mark for prompt in prompts for mark in re_marks.findall(prompt)})
-    out = [f'{name} takes AND as text: composable prompts do not apply to native families yet' if mark == 'AND' else
-           f'{name} takes BREAK as text: it only splits prompts for CLIP' for mark in marks]
-    if route == 'literal' and any(weight != 1.0 and (segment, weight) != ('BREAK', -1) for prompt in prompts for segment, weight in prompt_parser.parse_prompt_attention(prompt)):
+def notices(route, name, prompt, negative=''):
+    out = []
+    parts = subprompts(prompt)
+    if parts is not None:
+        total = sum(weight for _, weight in parts)
+        out.append(f'{name} splits the prompt at AND into {len(parts)} parts weighted as in A1111, one pass of the model each: write and in lower case to keep the word' if total > 0 else
+                   f'{name} takes AND as text: the weights of its parts add up to {total:g}')
+    if prompt_parser.re_AND.search(negative):
+        out.append(f'{name} takes AND in the negative prompt as text')
+    if re_break.search(prompt) or re_break.search(negative):
+        out.append(f'{name} takes BREAK as text: it only splits prompts for CLIP')
+    if route == 'literal' and any(weight != 1.0 and (segment, weight) != ('BREAK', -1) for text in (prompt, negative) for segment, weight in prompt_parser.parse_prompt_attention(text)):
         out.append(f'{name} passes the prompt to its text encoder as written: A1111 emphasis and prompt editing do not apply')
     return out
