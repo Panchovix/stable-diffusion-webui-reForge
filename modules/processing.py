@@ -1697,7 +1697,10 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         self.image_cfg_scale: float = self.image_cfg_scale if shared.sd_model.cond_stage_key == "edit" else None
 
-        self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
+        if native_pipeline.applies(self.sd_model):
+            native_pipeline.fit(self, self.sd_model.family)
+        else:
+            self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
         crop_region = None
 
         image_mask = self.image_mask
@@ -1819,6 +1822,10 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         image = torch.from_numpy(batch_images)
         image = image.to(shared.device, dtype=torch.float32)
+
+        if native_pipeline.applies(self.sd_model):
+            self.init_latent = native_pipeline.init_latent(self, image)
+            return
 
         if opts.sd_vae_encode_method != 'Full':
             self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method

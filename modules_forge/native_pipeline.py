@@ -138,6 +138,23 @@ def empty_latent(family, batch_size, width, height, frames=None):
     return torch.zeros([batch_size, latent['channels'], *time, height // ratio, width // ratio])
 
 
+def encode(vae, pixels):
+    import torch
+
+    pixels = pixels.movedim(1, -1).to(device='cpu', dtype=torch.float32).contiguous()
+    return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
+
+
+def init_latent(p, pixels):
+    import comfy.utils
+
+    latent = encode(p.sd_model.forge_objects.vae, pixels)
+    if p.resize_mode == 3:
+        ratio = p.sd_model.family.latent['spatial']
+        latent = comfy.utils.common_upscale(latent, p.width // ratio, p.height // ratio, 'bilinear', 'disabled')
+    return latent
+
+
 def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8):
     # VAEDecodeTiled.decode of nodes.py in the pin, with the node defaults
     if tile_size < overlap * 4:
@@ -279,20 +296,19 @@ def generate(p):
 
     family = p.sd_model.family
     check(family, p.sampler_name, p.scheduler)
-    if getattr(p, 'init_images', None) is not None:
-        pending(f'img2img ({label(family)})')
     if getattr(p, 'enable_hr', False):
         pending(f'hires fix ({label(family)})')
     objects = p.sd_model.forge_objects
     scheduled = conds(p, objects.clip)
     positive, negative = (prompt_route.flat(x) for x in scheduled)
-    latent = empty_latent(family, p.batch_size, *fit(p, family))
+    size, init = fit(p, family), getattr(p, 'init_latent', None)
+    latent = empty_latent(family, p.batch_size, *size) if init is None else init
     p.sd_model.forge_objects.unet = shift(p, family, objects.unet)
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
     sampler, scheduler = sampler_name(p.sampler_name), scheduler_name(p.scheduler)
-    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, p.steps, sampler=sampler)
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, p.steps, 1.0 if init is None else p.denoising_strength, sampler=sampler)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
     if len(scheduled[0]) > 1:

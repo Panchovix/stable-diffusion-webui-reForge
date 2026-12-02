@@ -490,7 +490,7 @@ def run_checks():
             return latent[:, :3].movedim(1, -1).clamp(-1, 1) * 0.5 + 0.5
 
         def encode(self, pixels):
-            self.calls.append(("encode", list(pixels.shape)))
+            self.calls.append(("encode", list(pixels.shape), pixels.device.type, pixels.dtype, pixels.is_contiguous()))
             pooled = torch.nn.functional.avg_pool2d(pixels.movedim(-1, 1) * 2 - 1, 8)
             return pooled.repeat(1, 6, 1, 1)[:, :16].unsqueeze(2)
 
@@ -581,6 +581,25 @@ def run_checks():
     p = toy_p(["cat"], shift=5.0, scripts=ams(2.0))
     _, overridden, _ = toy_generate(p)
     checks["toy generate: the timesteps the model sees follow the class shift, the requested shift, and AMS over the requested shift"] = plain == sigmas_of("Anima", 3.0) and shifted == sigmas_of("Anima", 5.0) and overridden == sigmas_of("Anima", 2.0) and p.extra_generation_params.get("Shift") == 5.0
+
+    vae = LatentVAE()
+    pixels = torch.rand([2, 3, 32, 32])
+    both = native_pipeline.encode(vae, pixels)
+    alone = torch.cat([native_pipeline.encode(vae, pixels[i:i + 1]) for i in range(2)])
+    checks["img2img: the encode of a batch of 2 equals two single encodes, one VAE call per image with [1, H, W, 3] float32 contiguous on the CPU like LoadImage"] = torch.equal(both, alone) and list(both.shape) == [2, 16, 1, 4, 4] and vae.calls == [("encode", [1, 32, 32, 3], "cpu", torch.float32, True)] * 4
+    p = toy_p(["cat"], resize_mode=3, width=64, height=48)
+    p.sd_model.forge_objects.vae = vae
+    stretched = native_pipeline.init_latent(p, pixels[:1])
+    checks["img2img: the latent upscale resize mode scales the latent by the descriptor ratio"] = torch.equal(stretched, comfy.utils.common_upscale(both[:1], 8, 6, "bilinear", "disabled")) and list(stretched.shape) == [1, 16, 1, 6, 8]
+    init = native_pipeline.encode(vae, pixels)
+    p = toy_p(["cat", "cat"], init_latent=init, denoising_strength=0.6)
+    out, seen, _ = toy_generate(p)
+    pin = comfy.samplers.KSampler(cpu_unet("Anima"), steps=4, device="cpu", sampler="euler", scheduler="simple", denoise=0.6).sigmas
+    direct_unet = cpu_unet("Anima")
+    scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat", 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
+    direct = sampling_host.sample_native(direct_unet, *(prompt_route.flat(x) for x in scheduled), init, seed=12345, sampler="euler", steps=4, sigmas=pin, cfg=4.0)
+    checks["toy generate img2img: steps and denoise as the pin's KSampler with the same steps and denoise, sampled from the encoded latent with the batch noise"] = (
+        seen == [round(float(s), 6) for s in pin[:-1]] and len(seen) == 4 and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct))[0]))
     return checks
 
 
