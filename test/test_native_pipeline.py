@@ -61,6 +61,54 @@ def run_checks():
     checks["MiniMaxH3 frames follow 17k+5: 20 -> 22"] = first == (832, 480, 22) and lines == ["Notice: MiniMax H3 makes 17k+5 frames: 20 frames run as 22"]
     first, second, lines = fitted("Anima", 512, 512, 33)
     checks["frames do not apply to an image family, sides already fit"] = first == (512, 512, None) and lines == []
+
+    from modules_forge import prompt_route
+
+    weighted = {
+        "(gato:1.3)": "(gato:1.3)",
+        "1girl, solo, (cat:1.3) ears, sitting on a wooden table, [dog], ((a:1.2)), looking at viewer, masterpiece, best quality":
+            "1girl, solo, (cat:1.3) ears, sitting on a wooden table, (dog:0.9090909090909091), (a:1.32), looking at viewer, masterpiece, best quality",
+        "a ((cat)) b": "a (cat:1.2100000000000002) b",
+        "a [cat] b": "a (cat:0.9090909090909091) b",
+        "a \\(literal\\) paren": "a \\(literal\\) paren",
+        "a cat)": "a cat\\)",
+        "(nested (inner:1.2) outer:0.8)": "(nested :0.8)(inner:0.96)( outer:0.8)",
+        "1girl, solo, cat ears, BREAK sitting on a wooden table": "1girl, solo, cat ears, BREAK sitting on a wooden table",
+        "a BREAK BREAK b": "a BREAK BREAK b",
+        "a AND b:0.6": "a AND b:0.6",
+        "embedding:x a": "embedding:x a",
+    }
+    checks["weighted route: A1111 emphasis reserialized in ComfyUI syntax with the repr of the final weight"] = all(prompt_route.serialize(k) == v for k, v in weighted.items())
+    checks["the BREAK mark is written as text, never as (BREAK:-1)"] = not any("(BREAK:-1)" in prompt_route.serialize(k) for k in (*weighted, "BREAK", "a BREAK", "BREAK a", "(BREAK:-1) a"))
+
+    class ToyClip:
+        def __init__(self, weight):
+            self.weight, self.seen = weight, []
+
+        def tokenize(self, text):
+            self.seen.append(text)
+            return {"a": [[(1, 1.0), (2, self.weight)]], "template": "x"}
+
+        def encode_from_tokens_scheduled(self, tokens):
+            return tokens
+
+    weighted_clip, literal_clip = ToyClip(1.5), ToyClip(1.0)
+    checks["the probe tokenizes (reforge:1.5) x: a weight other than 1 means weighted"] = (prompt_route.probe(weighted_clip), prompt_route.probe(literal_clip)) == ("weighted", "literal") and weighted_clip.seen == [prompt_route.PROBE]
+    unhinted = types.SimpleNamespace(family=types.SimpleNamespace(text_route=None), forge_objects=types.SimpleNamespace(clip=weighted_clip))
+    hinted = types.SimpleNamespace(family=family["MOSSImage"], forge_objects=types.SimpleNamespace(clip=weighted_clip))
+    checks["without a hint the probe sets the route on the descriptor, with a hint the hint wins"] = prompt_route.route(unhinted) == unhinted.family.text_route == "weighted" and prompt_route.route(hinted) == "literal"
+    literal_clip.seen.clear()
+    prompt = "a cat, (x:1.3) \\(b\\) embedding:x [y] BREAK z"
+    prompt_route.encode(literal_clip, "literal", prompt)
+    weighted_clip.seen.clear()
+    prompt_route.encode(weighted_clip, "weighted", prompt)
+    checks["literal route: the prompt reaches clip.tokenize byte for byte"] = literal_clip.seen == [prompt]
+    checks["weighted route: clip.tokenize gets the reserialized text"] = weighted_clip.seen == [prompt_route.serialize(prompt)]
+    checks["AND and BREAK give their notices, the literal route also the emphasis notice, plain text none"] = (
+        prompt_route.notices("weighted", "X", "a AND b BREAK c", "n") == ["X takes AND as text: composable prompts do not apply to native families yet", "X takes BREAK as text: it only splits prompts for CLIP"]
+        and prompt_route.notices("literal", "X", "a (b:1.2)", "n") == ["X passes the prompt to its text encoder as written: A1111 emphasis and prompt editing do not apply"]
+        and prompt_route.notices("literal", "X", "a BREAK b", "n") == ["X takes BREAK as text: it only splits prompts for CLIP"]
+        and prompt_route.notices("weighted", "X", "a (b:1.2)", "n") == prompt_route.notices("literal", "X", "plain text", "n") == [])
     return checks
 
 

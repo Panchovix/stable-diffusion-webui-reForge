@@ -42,7 +42,17 @@ def scheduler_name(p):
 
 
 def conds(p, clip):
-    pending('the text route')
+    from modules_forge import prompt_route
+
+    family = p.sd_model.family
+    route = prompt_route.route(p.sd_model)
+    p.extra_generation_params['Text route'] = route
+    if len(set(p.prompts)) > 1 or len(set(p.negative_prompts)) > 1:
+        notice(p, f'{label(family)} takes one prompt per batch for now: the first prompt and negative prompt go to every image')
+    prompt, negative = p.prompts[0], p.negative_prompts[0]
+    for text in prompt_route.notices(route, label(family), prompt, negative):
+        notice(p, text)
+    return [prompt_route.encode(clip, route, text) for text in (prompt, negative)]
 
 
 def latent_frames(family, frames):
