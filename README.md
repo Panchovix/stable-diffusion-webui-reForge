@@ -2,7 +2,7 @@
 
 Stable Diffusion WebUI Forge/reForge is a platform on top of [Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui) (based on [Gradio](https://www.gradio.app/)) to make development easier, optimize resource management, speed up inference, and study experimental features.
 
-The `dev` branch already runs on the ComfyUI backend: `comfy/` is a verbatim copy of ComfyUI at a pinned commit, with the WebUI samplers, prompt syntax, extensions and API kept on top, and the same images as before for SD1, SD2 and SDXL. On top of that it generates natively with new model families, MOSS-Image, Anima and MiniMax H3 (video with audio) so far, loaded by role from `models/diffusion_models`, `models/text_encoders` and `models/VAE`. It is under active development and needs Python 3.12 or 3.11 and a recent torch: to try it, `git checkout dev` and read its README and CHANGELOG.
+The `dev` branch already runs on the ComfyUI backend: `comfy/` is a verbatim copy of ComfyUI at a pinned commit, with the WebUI samplers, prompt syntax, extensions and API kept on top, and the same images as before for SD1, SD2 and SDXL. On top of that it generates natively with new model families, MOSS-Image, Anima, MiniMax H3 and LTX 2.5 (video with audio) so far, loaded by role from `models/diffusion_models`, `models/text_encoders` and `models/VAE`. It is under active development and needs Python 3.12 or 3.11 and a recent torch: to try it, `git checkout dev` and read its README and CHANGELOG.
 
 The name "Forge" is inspired from "Minecraft Forge". This project is aimed at becoming SD WebUI's Forge.
 
