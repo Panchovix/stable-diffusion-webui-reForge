@@ -155,6 +155,9 @@ class StableDiffusionModelHijack:
         self.extra_generation_params = {}
 
     def get_prompt_lengths(self, text, cond_stage_model):
+        if not hasattr(cond_stage_model, 'process_texts'):
+            token_count = max(sum(map(len, chunks)) for chunks in cond_stage_model.tokenize(text).values())
+            return token_count, token_count
         _, token_count = cond_stage_model.process_texts([text])
         return token_count, cond_stage_model.get_target_prompt_token_count(token_count)
 

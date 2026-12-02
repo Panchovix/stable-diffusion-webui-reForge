@@ -227,13 +227,38 @@ def weights_info(model, selected, load_device):
     return {'quant_config': model.model_config.quant_config, 'dtype': dtype, 'formats': modes, 'selected': selected, 'text': text}
 
 
+def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device):
+    unet = forge_objects.unet
+    family = families.describe(unet.model.model_config, model=unet.model, clip=forge_objects.clip)
+    for module in (unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), getattr(forge_objects.vae, 'first_stage_model', None)):
+        if module is not None:
+            module.requires_grad_(False)
+    if args.torch_compile and not family.compile_verified:
+        print(f'{family.label or family.name} has no compile window yet, it runs in eager')
+    sd_model = forge_model.NativeModel(family, forge_objects)
+    sd_model.sd_model_hash = checkpoint_info.calculate_shorthash()
+    sd_model.sd_model_checkpoint = checkpoint_info.filename
+    sd_model.sd_checkpoint_info = checkpoint_info
+    sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device)
+    timer.record("forge native model")
+    return sd_model
+
+
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=None):
     family = role_loader.native_diffusion_model(checkpoint_info.filename)
     if family is not None:
-        role_loader.load_roles(checkpoint_info, family, state_dict, metadata, unet_dtype_option())
+        from modules import sd_text_encoder
+        selected_dtype = unet_dtype_option()
+        parts = role_loader.load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype)
         timer.record("forge load by role")
-        raise RuntimeError(f'{checkpoint_info.filename}: {family.label or family.name} diffusion model, its parts load by role but native families have no model facade yet')
+        encoder = parts['text_encoder']
+        sd_text_encoder.current_text_encoder_option, sd_text_encoder.current_text_encoder = encoder.option, encoder
+        forge_objects = ForgeSD(UnetPatcher.from_model_patcher(parts['diffusion_model']), encoder.clip_model, parts['vae'], None)
+        forge_objects.audio_vae = parts.get('audio_vae')
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
+        sd_model._separate_te_loaded = True
+        return sd_model
     for key, name in UNSUPPORTED.items():
         if key in state_dict:
             raise RuntimeError(f'{name} checkpoints are not supported')
@@ -308,6 +333,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
     family = families.describe(forge_objects.unet.model.model_config)
+    if family.sampling_mode == 'native':
+        return native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device)
     texts, sizes = family.texts, family.sizes
     if parameterization is None:
         parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'

@@ -1,3 +1,5 @@
+import contextlib
+
 import torch
 
 from modules import sd_models_types, sd_models_xl
@@ -44,6 +46,49 @@ class ForgeModel(sd_models_types.WebuiSdModel):
         if self.model.conditioning_key == 'hybrid':
             x = torch.cat([x] + cond['c_concat'], dim=1)
         return self.model.diffusion_model(x.to(dtype), t, context=torch.cat(cond['c_crossattn'], 1).to(dtype)).float()
+
+
+class NativeModel(ForgeModel):
+    def __init__(self, family, forge_objects):
+        super().__init__()
+        self.family = family
+        self.forge_objects = forge_objects
+        self.forge_objects_original = forge_objects.shallow_copy()
+        self.forge_objects_after_applying_lora = forge_objects.shallow_copy()
+        self.model.diffusion_model = forge_objects.unet.model.diffusion_model
+        self.first_stage_model = getattr(forge_objects.vae, 'first_stage_model', None)
+        self.cond_stage_model = forge_objects.clip
+        self.cond_stage_key = 'crossattn'
+        self.latent_channels = family.latent_channels
+        self.is_sd1 = self.is_sd2 = self.is_sdxl = self.is_sd3 = self.is_sdxl_inpaint = self.is_ssd = False
+        self.ztsnr = False
+        self.tiling_enabled = False
+        self.current_lora_hash = str([])
+
+    def get_learned_conditioning(self, c):
+        raise RuntimeError(f'{self.family.label or self.family.name} is a native family: its prompts go through the native sampling path, the A1111 conditioning path does not apply to it')
+
+    def ema_scope(self, *args, **kwargs):
+        return contextlib.nullcontext()
+
+    def get_first_stage_encoding(self, x):
+        return x
+
+    @torch.inference_mode()
+    def decode_first_stage(self, x):
+        sample = self.forge_objects.vae.decode(self.forge_objects.unet.model.latent_format.process_out(x))
+        sample = sample.reshape(-1, *sample.shape[-3:])
+        return (sample.movedim(-1, 1) * 2.0 - 1.0).to(x)
+
+    @torch.inference_mode()
+    def encode_first_stage(self, x):
+        vae = self.forge_objects.vae
+        pixels = x.movedim(1, -1) * 0.5 + 0.5
+        if vae.latent_dim == 3 and not vae.not_video:
+            sample = torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
+        else:
+            sample = vae.encode(pixels)
+        return self.forge_objects.unet.model.latent_format.process_in(sample).to(x)
 
 
 def make_ldm_model(parameterization, in_channels):

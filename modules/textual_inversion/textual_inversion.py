@@ -135,6 +135,8 @@ class EmbeddingDatabase:
         return embedding
 
     def get_expected_shape(self):
+        if not hasattr(shared.sd_model.cond_stage_model, 'encode_embedding_init_text'):
+            return None
         devices.torch_npu_set_device()
         vec = shared.sd_model.cond_stage_model.encode_embedding_init_text(",", 1)
         return vec.shape[1]

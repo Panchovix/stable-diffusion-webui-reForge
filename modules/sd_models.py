@@ -16,6 +16,7 @@ from modules import paths, shared, modelloader, devices, script_callbacks, sd_va
 from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
+from modules_forge import forge_model
 import modules_forge.ops as forge_ops
 from comfy import model_management as model_management
 import comfy.model_patcher
@@ -1040,7 +1041,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
             print(f"Warning: Error applying text encoder: {e}")
 
         with torch.no_grad():
-            sd_model.cond_stage_model_empty_prompt = get_empty_cond(sd_model)
+            sd_model.cond_stage_model_empty_prompt = None if isinstance(sd_model, forge_model.NativeModel) else get_empty_cond(sd_model)
         timer.record("calculate empty prompt")
 
         print(f"Model {checkpoint_info.title} loaded in {timer.summary()}.")
