@@ -855,6 +855,22 @@ def run_checks():
     toy_generate(p)
     checks["toy generate: without the enhancer the prompt is left as it is and the infotext has no enhancer fields for it"] = p.prompts == ["dog"] and p.extra_generation_params["Original prompt"](prompt_text="dog") is None
     family_ui.enhanced.clear()
+
+    from modules import extra_networks
+
+    tagged = {
+        "a cat on a table <lora:x:1>": "a cat on a table",
+        "a cat <lora:x:1> on a table": "a cat on a table",
+        "keep the subject unchanged, <lora:x:1>": "keep the subject unchanged",
+        "a cat <lora:x:1>, on a table": "a cat, on a table",
+        "a cat <lora:a:1>, <lora:b:0.5>, on a table <lora:c:1>": "a cat, on a table",
+        "a cat ,  on a table, ": "a cat ,  on a table, ",
+    }
+    native_model, sd_model = types.SimpleNamespace(family=family["MOSSImage"]), types.SimpleNamespace(family=None)
+    texts, data = native_pipeline.parse_prompts(native_model, list(tagged))
+    sd_texts, sd_data = native_pipeline.parse_prompts(sd_model, list(tagged))
+    checks["native prompts lose the space and comma an extra network tag leaves at the end or before punctuation, other separators are kept"] = texts == list(tagged.values()) and data == sd_data
+    checks["SD prompts keep the text A1111 leaves after removing the tags"] = sd_texts == extra_networks.parse_prompts(list(tagged))[0] == ["a cat on a table ", "a cat  on a table", "keep the subject unchanged, ", "a cat , on a table", "a cat , , on a table ", "a cat ,  on a table, "]
     return checks
 
 

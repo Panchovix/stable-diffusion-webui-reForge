@@ -351,10 +351,26 @@ def references(p, family):
     return encoder
 
 
+def untag(prompt):
+    import re
+    from modules import extra_networks
+
+    text = re.sub(rf'\s*(?:{extra_networks.re_extra_net.pattern}\s*)+', '\0', prompt)
+    text = re.sub(r'^[\s,]*\0[\s,]*|[\s,]*\0[\s,]*$|,?\0(?=[,.;:!?])', '', text)
+    return text.replace('\0', ' ')
+
+
+def parse_prompts(sd_model, prompts):
+    from modules import extra_networks
+
+    texts, data = extra_networks.parse_prompts(prompts)
+    return [untag(x) for x in prompts] if applies(sd_model) else texts, data
+
+
 def rewrite(prompt, done):
     from modules import extra_networks
 
-    text = extra_networks.parse_prompt(prompt)[0]
+    text = untag(prompt)
     return done[text] + ''.join(m.group(0) for m in extra_networks.re_extra_net.finditer(prompt)) if text in done else prompt
 
 

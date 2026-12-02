@@ -589,7 +589,7 @@ class StableDiffusionProcessing:
         return self.c, self.uc
 
     def parse_extra_network_prompts(self):
-        self.prompts, self.extra_network_data = extra_networks.parse_prompts(self.prompts)
+        self.prompts, self.extra_network_data = native_pipeline.parse_prompts(self.sd_model, self.prompts)
 
     def save_samples(self) -> bool:
         """Returns whether generated images need to be written to disk"""
@@ -1642,7 +1642,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             self.hr_prompts = self.all_hr_prompts[self.iteration * self.batch_size:(self.iteration + 1) * self.batch_size]
             self.hr_negative_prompts = self.all_hr_negative_prompts[self.iteration * self.batch_size:(self.iteration + 1) * self.batch_size]
 
-            self.hr_prompts, self.hr_extra_network_data = extra_networks.parse_prompts(self.hr_prompts)
+            self.hr_prompts, self.hr_extra_network_data = native_pipeline.parse_prompts(self.sd_model, self.hr_prompts)
 
         return res
 
