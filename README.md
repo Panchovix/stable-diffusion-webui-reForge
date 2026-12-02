@@ -119,6 +119,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | Family | Files by role | Variants | What works | Recipes | Known limits |
 |---|---|---|---|---|---|
 | MOSS-Image | DiT in `models/diffusion_models`, text encoder `qwen3.5_9b_bf16` in `models/text_encoders`, VAE `flux2-vae_small` in `models/VAE` | none, the DiT loads in fp8 with the Diffusion model dtype setting | txt2img, img2img, inpaint, hires fix, batches, LoRA, `AND`, edit with up to three reference images, prompt enhancer. Defaults 25 steps, CFG 2.5, er_sde, Simple, sides multiple of 16 | `slg` (skip layer guidance, on by default), `edit` (the LoRA layouts of ComfyUI's MOSS-Image edit node, `Moss-Image-Edit` by default), `enhancer` | the prompt reaches the encoder as written, so A1111 emphasis and prompt editing do not apply. The prompt enhancer has no system prompt by default |
+| Anima | DiT in `models/diffusion_models`, text encoder `qwen_3_06b_base` in `models/text_encoders`, VAE `qwen_image_vae` in `models/VAE` | `turbo` (detected from the file name, defaults 8 steps and CFG 1), the 2.9B preview loads as Anima, the DiT loads in fp8 with the Diffusion model dtype setting | txt2img, img2img, inpaint, hires fix, batches, LoRA, emphasis `(word:1.2)`, prompt editing `[a:b:0.5]`, alternation `[a\|b]`, `AND` with weights, `BREAK` as text. Defaults 30 steps, CFG 4, Euler, Simple, sides multiple of 16 | none | Anima 3.8B (`anima_v2_connector`) is not supported yet, its load stops with that message |
 
 # Forge/reForge Backend
 
