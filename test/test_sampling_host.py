@@ -134,6 +134,86 @@ def run_checks():
     return checks
 
 
+def run_guider_checks():
+    import torch
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.patcher_extension
+    import comfy.sample
+    import comfy.samplers
+    import comfy.supported_models
+    from modules_forge import sampling_host
+
+    class ToyDiT(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+
+        def forward(self, x, t, context=None, **kwargs):
+            return x * self.scale + context[:, 0, 0].reshape(-1, *[1] * (x.ndim - 1))
+
+    def toy_unet(config=comfy.supported_models.SD15, model_type=comfy.model_base.ModelType.EPS):
+        model = comfy.model_base.BaseModel(config({"disable_unet_model_creation": True}), model_type, device=torch.device("cpu"))
+        model.diffusion_model = ToyDiT()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    seen = []
+
+    class FakeGuider(comfy.samplers.CFGGuider):
+        def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
+            seen.append(("sample", self, noise, latent_image, sampler, sigmas, seed, callback is not None))
+            return latent_image + 1
+
+    def factory(unet):
+        guider = FakeGuider(unet)
+        guider.set_conds(own, own)
+        guider.set_cfg(7.0)
+        seen.append(("factory", unet, guider))
+        return guider
+
+    checks = {}
+    pos, neg, own = ([[torch.full([1, 2, 4], v), {}]] for v in (1.0, -1.0, 3.0))
+    latent = torch.zeros([1, 4, 8, 8])
+    sigmas = torch.tensor([14.6, 3.0, 0.0])
+    unet = toy_unet()
+    options_before = repr(unet.model_options)
+    result = sampling_host.sample_native(unet, pos, neg, latent, seed=12345, sampler="euler", steps=2, sigmas=sigmas, cfg=5.0, guider=factory)
+    sample = [x for x in seen if x[0] == "sample"]
+    guider = seen[0][2]
+    checks["a guider factory is called once with the unet and the sample of its guider is the one that runs"] = (
+        [x[0] for x in seen] == ["factory", "sample"] and seen[0][1] is unet and sample[0][1] is guider and torch.equal(result, latent + 1)
+        and torch.equal(sample[0][2], comfy.sample.prepare_noise(latent, 12345)) and sample[0][3] is latent and sample[0][5] is sigmas
+        and sample[0][6] == 12345 and sample[0][7] and type(sample[0][4]).__name__ == "KSAMPLER")
+    checks["the guider of a factory keeps its conds and cfg, sample_native does not set them"] = (
+        guider.cfg == 7.0 and torch.equal(guider.original_conds["positive"][0]["cross_attn"], own[0][0]) and torch.equal(guider.original_conds["negative"][0]["cross_attn"], own[0][0]))
+    wrappers = guider.model_options["transformer_options"]["wrappers"][comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING]
+    checks["the guider of a factory gets the prepare_sampling wrapper of sampling_host on a clone, the unet model_options untouched"] = (
+        list(wrappers) == ["sampling_host"] and wrappers["sampling_host"] == [sampling_host.native_prepare_sampling] and repr(unet.model_options) == options_before)
+
+    stage = sampling_host.Stage(unet, pos, neg, 5.0, "euler", sigmas)
+    seen.clear()
+    units = [toy_unet(), toy_unet()]
+    staged = sampling_host.sample_stages([stage._replace(unet=units[0], guider=factory), stage._replace(unet=units[1], sigmas=sigmas[1:], guider=factory)], latent, seed=12345)
+    checks["Stage takes a guider, None by default, and sample_stages hands it to sample_native with the unet of the stage"] = (
+        stage.guider is None and stage.transform is None and [x[0] for x in seen] == ["factory", "sample", "factory", "sample"]
+        and seen[0][1] is units[0] and seen[2][1] is units[1] and torch.equal(staged, latent + 2))
+
+    def plain(unet):
+        guider = comfy.samplers.CFGGuider(unet)
+        guider.set_conds(pos, neg)
+        guider.set_cfg(5.0)
+        return guider
+
+    noise = torch.randn([1, 4, 8, 8], generator=torch.Generator().manual_seed(1))
+    runs = [sampling_host.sample_native(toy_unet(), pos, neg, latent, seed=12345, sampler=sampler, steps=2, sigmas=sigmas, cfg=5.0, noise=noise, guider=g)
+            for sampler in ("euler", "euler_ancestral") for g in (None, plain)]
+    checks["a factory of CFGGuider with the same conds and cfg gives the latent of sample_native without a guider"] = (
+        torch.equal(runs[0], runs[1]) and torch.equal(runs[2], runs[3]) and not torch.equal(runs[0], runs[2]) and runs[0].abs().sum() > 0)
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     importlib.import_module("modules_forge.sampling_host")
@@ -146,6 +226,7 @@ def main():
         shared_init.initialize()
         importlib.import_module("modules.processing")
         checks = {"importing sampling_host does not load comfy.samplers": lazy}
+        checks.update(run_guider_checks())
         checks.update(run_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)

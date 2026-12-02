@@ -36,7 +36,7 @@ def native_prepare_sampling(executor, model, noise_shape, conds, model_options=N
 
 
 def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
-                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None):
+                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None):
     import comfy.model_management
     import comfy.model_patcher
     import comfy.nested_tensor
@@ -62,12 +62,15 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     if sigmas is None:
         sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler_name)
 
-    guider = comfy.samplers.CFGGuider(unet)
+    if guider is None:
+        guider = comfy.samplers.CFGGuider(unet)
+        guider.set_conds(positive, negative)
+        guider.set_cfg(cfg)
+    else:
+        guider = guider(unet)
     guider.model_options = comfy.model_patcher.create_model_options_clone(guider.model_options)
     comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING, "sampling_host",
                                                  native_prepare_sampling, guider.model_options, is_model_options=True)
-    guider.set_conds(positive, negative)
-    guider.set_cfg(cfg)
 
     last_x0 = None
 
@@ -99,7 +102,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     return samples.to(device=comfy.model_management.intermediate_device(), dtype=comfy.model_management.intermediate_dtype())
 
 
-Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform"], defaults=[None])
+Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform", "guider"], defaults=[None, None])
 
 
 def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None):
@@ -114,7 +117,7 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
             noise = comfy.nested_tensor.NestedTensor([torch.zeros_like(t) for t in latent.unbind()]) if latent.is_nested else torch.zeros_like(latent)
         latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, sampler=stage.sampler,
                                steps=len(stage.sigmas) - 1, sigmas=stage.sigmas, cfg=stage.cfg, denoise_mask=denoise_mask,
-                               noise=noise, callback=callback)
+                               noise=noise, callback=callback, guider=stage.guider)
         if shared.state.interrupted or shared.state.skipped:
             break
     return latent
