@@ -72,6 +72,7 @@ class Family:
     label: str = None
     max_batch: int = None
     seed_required: bool = False
+    audio_decode: str = None
     defaults: dict = None
     variants: dict = None
     recipes: tuple = ()

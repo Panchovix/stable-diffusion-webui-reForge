@@ -200,6 +200,54 @@
    "source": "comfy_extras/nodes_hypertile.py",
    "symbol": "random_divisor"
   },
+  "lt.empty_ltxv_latent_video": {
+   "body_hash": "f85cf3d9cac855b065b0d726a4588718916cb097b52fdf2ce81a0593886f0af1",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "EmptyLTXVLatentVideo.execute"
+  },
+  "lt.fit_audio": {
+   "body_hash": "2e9198fa73d4c9d6c441fb6cc0fd2e1e1e95962d5f9dd5bfb0a9f1d4b55f9f6c",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "0d8fc7f2fd6f7697bb0cfe4fb08c64b28881647e205aff18551b9bdaa71fd078",
+    "note": "the static method LTXVConcatAVLatent.fit_audio as a module function: the check takes the first parameter of a method as its self"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVConcatAVLatent.fit_audio"
+  },
+  "lt.ltxv_concat_av_latent": {
+   "body_hash": "63a1ac08fe7faf6dce24cc9780118ab8d2ce398423a491c7b681a7e8c259e41b",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "c9b35fa2416acc0e4d4144596c4ac6b435321bb4915236a43530619e731519d5",
+    "note": "cls.fit_audio is the module function fit_audio"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVConcatAVLatent.execute"
+  },
+  "lt.ltxv_conditioning": {
+   "body_hash": "8e2c5c35d13e4dc8feda5521072886bd1efc13261bbe17edbf2f753220ac2fd5",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVConditioning.execute"
+  },
+  "lt.ltxv_separate_av_latent": {
+   "body_hash": "8fff434ceab95e854b3ada6d33e02760144d10d6cd25009c691e54fa2f668e18",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVSeparateAVLatent.execute"
+  },
+  "lt_audio.ltxv_empty_latent_audio": {
+   "body_hash": "49640d0dd39a888b36c8f52e3412d39c34d178d5ffb8912d13410a1c0961f17f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt_audio.py",
+   "symbol": "LTXVEmptyLatentAudio.execute"
+  },
   "mahiro.mahiro": {
    "body_hash": "91c391b8917e3fb2d8de3e3108852341b0857a950ee0f77ef71efc5becb7ad6d",
    "commit": "026ed501",

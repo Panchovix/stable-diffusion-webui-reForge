@@ -23,6 +23,7 @@ RECIPES = {
     'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},
     'image_pdd': {'function': 'minimax_h3.minimax_h3_image_conditioning', 'applies_to': 'image'},
     'ref2va': {'function': 'minimax_h3.minimax_h3_reference_to_video', 'applies_to': 'video', 'references': True},
+    'lt_conditioning': {'function': 'lt.ltxv_conditioning', 'applies_to': 'conditioning'},
 }
 
 REJECTED = {
@@ -104,18 +105,22 @@ HINTS = {
         'nested': True,
         'te_expected': 'lt.ltxav_te',
         'text_route': 'literal',
-        'size_multiple': 32,
+        'size_multiple': 64,
+        'frames_rule': {'step': 8, 'offset': 1, 'fps': 24},
+        'shift_kind': 'table',
+        'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler_ancestral', 'recipes': {'lt_conditioning': {}}},
         'variants': {
-            'distilled': {'match': 'distilled', 'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler_ancestral'}},
-            'dev': {'match': 'dev', 'defaults': {'steps': 30, 'cfg': 3.0}},
+            'distilled': {'match': 'distilled', 'defaults': {'steps': 8, 'cfg': 1.0}, 'stage_steps': [8, 3]},
+            'dev': {'match': 'dev', 'defaults': {'steps': 8, 'cfg': 3.0}, 'stage_lora': 'ltx-2.5-22b-distilled-lora-450-bf16'},
         },
-        'recipes': ('lt_av', 'lt_stages', 'i2v', 'flf2v', 'dev'),
+        'recipes': ('lt_conditioning', 'lt_av', 'lt_stages', 'i2v', 'flf2v', 'dev'),
         'roles': {
             'text_encoder': 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot',
             'vae': 'ltx-2.5-video-vae-bf16',
             'audio_vae': 'ltx-2.5-audio-vae-bf16',
             'latent_upscaler': 'ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0',
         },
+        'audio_decode': 'lt_audio_decode',
         'required': {'diffusion_model': 'config', 'audio_vae': 'config'},
         'compile_verified': False,
         'verified': False,

@@ -44,7 +44,7 @@ def run_checks():
     checks["a class and its instance give the same descriptor"] = all(families.describe(by_name[n]) == families.describe(by_name[n](dict(by_name[n].unet_config))) for n in sorted(A1111 | {"MiniMaxH3", "WAN21_T2V", "StableAudio"}))
 
     xl, wan, audio, av, flux2 = (described[n] for n in ("SDXL", "WAN21_T2V", "StableAudio", "MiniMaxH3", "Flux2"))
-    checks["fields that need the built model or text encoder are None at index time"] = all(getattr(f, k) is None for f in described.values() for k in ("arch", "model_type", "shift_kind")) and all(f.text_route is None for n, f in described.items() if "text_route" not in family_hints.HINTS.get(n, {})) and all(f.caps["unet_blocks"] is None and f.caps["flow"] is None for f in described.values())
+    checks["fields that need the built model or text encoder are None at index time"] = all(getattr(f, k) is None for f in described.values() for k in ("arch", "model_type")) and all(getattr(f, k) is None for n, f in described.items() for k in ("text_route", "shift_kind") if k not in family_hints.HINTS.get(n, {})) and all(f.caps["unet_blocks"] is None and f.caps["flow"] is None for f in described.values())
     checks["SDXL: image, size multiple 8, CLIP text, expected TE from clip_target"] = (xl.kind, xl.size_multiple, xl.text_kind, xl.te_expected, xl.preview, xl.frames_rule, xl.nested) == ("image", 8, "clip", "sdxl_clip.SDXLClipModel", "factors", None, False)
     checks["WAN21_T2V: video latent, 4k+1 frames, size multiple 16, shift from sampling_settings"] = (wan.kind, wan.latent, wan.frames_rule, wan.size_multiple, wan.shift_default, wan.multiplier, wan.te_expected, wan.text_kind) == ("video", {"channels": 16, "dimensions": 3, "spatial": 8, "temporal": 4}, {"step": 4, "offset": 1, "fps": None}, 16, 8.0, None, "wan.te", None)
     checks["StableAudio: audio latent without size multiple"] = (audio.kind, audio.size_multiple, audio.frames_rule, audio.caps["latent_dims"]) == ("audio", None, None, 3)
@@ -75,10 +75,10 @@ def run_checks():
 
     families_now = {cls.__name__: families.describe(cls) for cls in models}
     anima, moss, krea2, h3, h3i, ltx = (families_now[n] for n in ("Anima", "MOSSImage", "Krea2", "MiniMaxH3", "MiniMaxH3Image", "LTXAV"))
-    checks["the hint wins over the derived value"] = (moss.size_multiple, ltx.size_multiple, ltx.te_expected, ltx.nested, ltx.kind, h3.frames_rule) == (16, 32, "lt.ltxav_te", True, "av", {"step": 17, "offset": 5, "fps": 24})
+    checks["the hint wins over the derived value"] = (moss.size_multiple, ltx.size_multiple, ltx.te_expected, ltx.nested, ltx.kind, h3.frames_rule) == (16, 64, "lt.ltxav_te", True, "av", {"step": 17, "offset": 5, "fps": 24})
     checks["CLIP types from the table, None for the rest"] = all(families_now[n].clip_type == family_hints.CLIPTYPE.get(n) for n in families_now) and (moss.clip_type, krea2.clip_type, ltx.clip_type, h3i.clip_type, anima.clip_type, h3.clip_type) == ("MOSS_IMAGE", "KREA2", "LTXV", "MINIMAX", None, None)
     checks["image kind by hint on a 3D latent: no frames rule, 5D latent kept"] = all((f.kind, f.frames_rule, f.caps["latent_dims"]) == ("image", None, 5) for f in (anima, krea2, h3i))
-    checks["derived frames rule after the hints: LTXAV 8k+1"] = ltx.frames_rule == {"step": 8, "offset": 1, "fps": None} and ltx.caps["nested"]
+    checks["frames rule of LTXAV from the hints: the derived 8k+1 at 24 fps"] = ltx.frames_rule == {"step": 8, "offset": 1, "fps": 24} and ltx.caps["nested"]
     checks["non generative classes are kind other"] = {n for n, f in families_now.items() if f.kind == "other"} == {n for n, h in family_hints.HINTS.items() if h.get("kind") == "other"}
     checks["priority families unverified until their windows"] = all(not f.verified and not f.compile_verified for f in families_now.values())
     checks["the a1111 descriptors keep the hint fields at their defaults"] = all((f.clip_type, f.label, f.defaults, f.verified) == (None, None, None, False) for n, f in families_now.items() if n in A1111)

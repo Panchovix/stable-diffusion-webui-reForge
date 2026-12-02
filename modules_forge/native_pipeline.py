@@ -236,7 +236,10 @@ def decode_audio(p, family, objects, samples):
     p.native_audio, vae = [], getattr(objects, 'audio_vae', None)
     if 'audio_vae' not in (family.roles or {}) or vae is None or not samples.is_nested or len(samples.unbind()) < 2:
         return
-    out = audio.vae_decode_audio(vae, {'samples': samples})
+    function = audio.vae_decode_audio if family.audio_decode is None else recipe(family.audio_decode)
+    if function is None:
+        raise ValueError(f'{label(family)} decodes its audio with its {family.audio_decode} recipe, not available yet')
+    out = function(audio_vae=vae, samples={'samples': samples})
     p.native_audio, p.native_sample_rate = [x.float().cpu() for x in out['waveform']], out['sample_rate']
 
 
@@ -607,6 +610,8 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
     if len(scheduled[0]) > 1:
         unet = composable(p, family, unet, scheduled[0], cfg)
     positive, negative = (prompt_route.flat(x) for x in scheduled)
+    for name, function, args in active(p, family, 'conditioning'):
+        positive, negative = call(name, function, positive, negative, **keywords(name, {'frame_rate': fps(p)}, args))
     return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet))
 

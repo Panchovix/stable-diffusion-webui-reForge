@@ -57,7 +57,7 @@ def run_checks():
     first, second, lines = fitted("MOSSImage", 520, 512)
     checks["520x512 rounds up to 528x512 with one notice per generation"] = first == second == (528, 512, None) and lines == ["Notice: MOSS-Image uses sides that are multiples of 16: 520x512 runs as 528x512"]
     first, second, lines = fitted("LTXAV", 500, 300, 90)
-    checks["frames round up to the frames rule with a notice: LTXAV 90 -> 97, sides to 32"] = first == second == (512, 320, 97) and len(lines) == 2 and lines[1] == "Notice: LTX-2 makes 8k+1 frames: 90 frames run as 97"
+    checks["frames round up to the frames rule with a notice: LTXAV 90 -> 97, sides to 64"] = first == second == (512, 320, 97) and len(lines) == 2 and lines[1] == "Notice: LTX-2 makes 8k+1 frames: 90 frames run as 97"
     first, second, lines = fitted("MiniMaxH3", 832, 480, 20)
     checks["MiniMaxH3 frames follow 17k+5: 20 -> 22"] = first == (832, 480, 22) and lines == ["Notice: MiniMax H3 makes 17k+5 frames: 20 frames run as 22"]
     first, second, lines = fitted("Anima", 512, 512, 33)
@@ -1483,6 +1483,109 @@ def run_checks():
         reloaded = str(e)
     checks["models by role are built in inference mode like the loaders of the pin: a quantized text encoder unloaded in part inside the generation reloads and encodes the same"] = (
         modes == [True, True, True] and all(type(layer.weight).__name__ == "QuantizedTensor" and layer.layout_type == "TensorWiseINT8Layout" for layer in te.model) and reloaded is True)
+
+    import comfy.ldm.lightricks.vae.audio_vae
+    from modules_forge.comfy_recipes import lt, lt_audio
+
+    ltx = family["LTXAV"]
+    checks["LTXAV hints: av at 24 fps on 8k+1, sides of 64, audio VAE and latent upscaler roles, Euler a at CFG 1 with LTXVConditioning on by default, distilled 8 + 3 steps and dev 8 steps at CFG 3 with its stage 2 LoRA, literal route, sigmas from a table, its audio decode declared, no batch limit and no seed asked"] = (
+        ltx.kind == "av" and ltx.frames_rule == {"step": 8, "offset": 1, "fps": 24} and ltx.size_multiple == 64 and ltx.text_route == "literal" and ltx.shift_kind == "table"
+        and set(ltx.roles) == {"text_encoder", "vae", "audio_vae", "latent_upscaler"} and ltx.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler_ancestral", "recipes": {"lt_conditioning": {}}}
+        and ltx.variants == {"distilled": {"match": "distilled", "defaults": {"steps": 8, "cfg": 1.0}, "stage_steps": [8, 3]}, "dev": {"match": "dev", "defaults": {"steps": 8, "cfg": 3.0}, "stage_lora": "ltx-2.5-22b-distilled-lora-450-bf16"}}
+        and native_pipeline.sampler_name("Euler a") == "euler_ancestral" and ltx.max_batch is None and not ltx.seed_required and ltx.audio_decode == "lt_audio_decode"
+        and ltx.required == {"diffusion_model": "config", "audio_vae": "config"} and native_pipeline.recipe("lt_conditioning") is lt.ltxv_conditioning and family["MiniMaxH3"].audio_decode is None)
+
+    # the config of ltx-2.5-audio-vae-bf16 with fewer channels, random weights: the real AudioVAE and comfy.sd.VAE code
+    ltx_audio_config = json.dumps({
+        "audio_vae": {"model": {"params": {"ddconfig": {"double_z": True, "mel_bins": 64, "z_channels": 8, "resolution": 256, "downsample_time": False, "in_channels": 2, "out_ch": 2, "ch": 8, "ch_mult": [1, 2, 4], "num_res_blocks": 1,
+                                                        "attn_resolutions": [], "dropout": 0.0, "mid_block_add_attention": False, "norm_type": "pixel", "causality_axis": "height"}, "sampling_rate": 16000}},
+                      "preprocessing": {"audio": {"sampling_rate": 16000, "max_wav_value": 32768.0, "duration": 5.12, "stereo": True, "causal_padding": 3}, "stft": {"filter_length": 1024, "hop_length": 160, "win_length": 1024, "causal": True},
+                                        "mel": {"n_mel_channels": 64, "mel_fmin": 0, "mel_fmax": 8000}}},
+        "vocoder": {"vocoder": {"upsample_initial_channel": 64, "resblock": "AMP1", "upsample_rates": [5, 2, 2, 2, 2, 2], "resblock_kernel_sizes": [3], "upsample_kernel_sizes": [11, 4, 4, 4, 4, 4], "resblock_dilation_sizes": [[1, 3, 5]],
+                                "stereo": True, "use_tanh_at_final": False, "activation": "snakebeta", "use_bias_at_final": False},
+                    "bwe": {"upsample_initial_channel": 32, "resblock": "AMP1", "upsample_rates": [6, 5, 2, 2, 2], "resblock_kernel_sizes": [3], "upsample_kernel_sizes": [12, 11, 4, 4, 4], "resblock_dilation_sizes": [[1, 3, 5]],
+                            "stereo": True, "use_tanh_at_final": False, "activation": "snakebeta", "use_bias_at_final": False, "apply_final_activation": False, "input_sampling_rate": 16000, "output_sampling_rate": 48000,
+                            "hop_length": 80, "n_fft": 512, "win_size": 512, "num_mels": 64}}})
+    torch.manual_seed(0)
+    ltx_audio_vae = comfy.sd.VAE(sd=comfy.ldm.lightricks.vae.audio_vae.AudioVAE(metadata={"config": ltx_audio_config}).state_dict(), metadata={"config": ltx_audio_config})
+    ltx_video = lt.empty_ltxv_latent_video(512, 320, 33, 1)
+    ltx_sound = lt_audio.ltxv_empty_latent_audio(33, 24, 1, ltx_audio_vae)
+    ltx_av = lt.ltxv_concat_av_latent(ltx_video, ltx_sound)
+    ltx_parts = lt.ltxv_separate_av_latent(ltx_av)
+    checks["LTXAV: EmptyLTXVLatentVideo, LTXVEmptyLatentAudio and LTXVConcatAVLatent at 512x320, 33 frames and 24 fps give the zeros ComfyUI saved for t2v-1etapa, video [1, 128, 5, 10, 16] and audio [1, 8, 34, 16], and LTXVSeparateAVLatent splits them back"] = (
+        stream_shapes(ltx_av["samples"]) == [[1, 128, 5, 10, 16], [1, 8, 34, 16]] and not any(x.any() for x in ltx_av["samples"].unbind()) and "noise_mask" not in ltx_av
+        and (ltx_av["downscale_ratio_spacial"], ltx_av["type"]) == (32, "audio") and all(torch.equal(a["samples"], b["samples"]) for a, b in zip(ltx_parts, (ltx_video, ltx_sound)))
+        and list(native_pipeline.empty_latent(ltx, 1, 512, 320, 33).shape) == [1, 128, 5, 10, 16])
+    fitted_audio = [lt.ltxv_concat_av_latent(ltx_av, {"samples": torch.ones([1, 8, n, 16])})["samples"].unbind() for n in (30, 40)]
+    checks["LTXVConcatAVLatent over an AV latent keeps its video and fits the new audio to its length: a shorter one padded with zeros, a longer one cut"] = (
+        all(torch.equal(v, ltx_video["samples"]) and list(a.shape) == [1, 8, 34, 16] for v, a in fitted_audio)
+        and fitted_audio[0][1][:, :, :30].eq(1).all() and fitted_audio[0][1][:, :, 30:].eq(0).all() and fitted_audio[1][1].eq(1).all())
+
+    def ltx_generate(**fields):
+        seen = []
+        p = toy_p(["a cat"], name="LTXAV", sampler_name="Euler a", cfg_scale=1.0, width=64, height=64, **fields)
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            seen.append((positive, negative))
+            return latent
+
+        original_native, sampling_host.sample_native = sampling_host.sample_native, spy_native
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                native_pipeline.generate(p)
+        except ValueError as e:
+            seen.append(str(e))
+        finally:
+            sampling_host.sample_native = original_native
+        return p, seen
+
+    _, rated = ltx_generate()
+    _, rated_25 = ltx_generate(fps=25.0)
+    _, unrated = ltx_generate(recipes={"lt_conditioning": None})
+    _, clashed = ltx_generate(recipes={"lt_conditioning": {"frame_rate": 30}})
+    plain_pos, plain_neg = unrated[0]
+    direct = lt.ltxv_conditioning(plain_pos, plain_neg, 24)
+    checks["LTXVConditioning: the positive and the negative reach the sampler with the frame_rate of the hints, the requested fps wins, null turns it off and a frame_rate argument is a legible error"] = (
+        [[extra.get("frame_rate") for _, extra in cond] for cond in rated[0]] == [[24], [24]] and [[extra.get("frame_rate") for _, extra in cond] for cond in rated_25[0]] == [[25.0], [25.0]]
+        and all(torch.equal(a[0], b[0]) and a[1] == b[1] for x, y in zip(rated[0], direct) for a, b in zip(x, y))
+        and not any("frame_rate" in extra for cond in unrated[0] for _, extra in cond) and clashed == ["recipe lt_conditioning: multiple values for argument 'frame_rate'"])
+
+    ltx_streams = comfy.nested_tensor.NestedTensor((torch.zeros([1, 128, 5, 2, 2]), torch.zeros([1, 8, 34, 16])))
+    declared, heard = [], []
+    original_recipe = native_pipeline.recipe
+
+    def stand_in(audio_vae, samples):
+        heard.append((audio_vae, samples["samples"]))
+        return {"waveform": torch.zeros([1, 2, 4]), "sample_rate": 48000}
+
+    p = types.SimpleNamespace()
+    try:
+        native_pipeline.decode_audio(p, ltx, types.SimpleNamespace(audio_vae="audio vae"), ltx_streams)
+    except ValueError as e:
+        declared.append(str(e))
+    native_pipeline.recipe = lambda name: stand_in if name == "lt_audio_decode" else original_recipe(name)
+    try:
+        native_pipeline.decode_audio(p, ltx, types.SimpleNamespace(audio_vae="audio vae"), ltx_streams)
+        h3_vae = ToyAudioVAE(audio_sample_rate=32000)
+        native_pipeline.decode_audio(types.SimpleNamespace(), family["MiniMaxH3"], types.SimpleNamespace(audio_vae=h3_vae), comfy.nested_tensor.NestedTensor(streams))
+    finally:
+        native_pipeline.recipe = original_recipe
+    checks["audio decode by the recipe the family declares: LTX-2 by lt_audio_decode, a legible error until it is registered, MiniMax H3 declares none and keeps VAEDecodeAudio"] = (
+        declared == ["LTX-2 decodes its audio with its lt_audio_decode recipe, not available yet"] and len(heard) == 1 and heard[0][0] == "audio vae" and heard[0][1] is ltx_streams
+        and (len(p.native_audio), p.native_sample_rate) == (1, 48000) and h3_vae.calls == [("decode", [1, 32, 2, 37])])
+
+    def ltx_file(folder, name, metadata):
+        sd = {"adaln_single.emb.timestep_embedder.linear_1.bias": torch.zeros([8]), "audio_adaln_single.linear.weight": torch.zeros([8, 8]), "transformer_blocks.0.attn2.to_k.weight": torch.zeros([64, 32])}
+        path = os.path.join(folder, name)
+        safetensors.torch.save_file(sd, path, metadata=metadata)
+        return path
+
+    with tempfile.TemporaryDirectory() as folder:
+        ltx_files = [ltx_file(folder, "ltx_config.safetensors", {"config": json.dumps({"transformer": {}})}), ltx_file(folder, "ltx_nvfp4_bare.safetensors", {"_quantization_metadata": json.dumps({"format_version": "1.0", "layers": {}})})]
+        ltx_scanned = [(model_index.scan(x)["role"], model_index.scan(x)["cls"]) for x in ltx_files]
+        ltx_rejected = [role_loader.rejection(x) for x in ltx_files]
+    checks["LTXAV: a diffusion model without config, like an nvfp4 file with only its quantization metadata, is refused by the generic required check before loading"] = (
+        ltx_scanned == [("diffusion_model", "LTXAV")] * 2 and ltx_rejected == [None, "LTX-2 needs the config metadata of its diffusion model, which this file does not have"])
     return checks
 
 

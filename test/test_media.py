@@ -59,8 +59,8 @@ def run_checks(data):
         len(first) == len(second) == 1 and first[0].kind == "video" and first[0].frames is video and first[0].fps == 24 and first[0].infotext == text
         and second[0].frames.shape[0] == 5 and native_pipeline.media(h3, 2, text) == [])
     h3.fps = 12.5
-    ltx = types.SimpleNamespace(sd_model=model("LTXAV"), fps=None, native_frames=[video])
-    checks["video: the requested fps wins, a family without fps in its hints takes media.FPS"] = native_pipeline.media(h3, 0, text)[0].fps == 12.5 and native_pipeline.media(ltx, 0, text)[0].fps == media.FPS
+    wan = types.SimpleNamespace(sd_model=model("WAN21_T2V"), fps=None, native_frames=[video])
+    checks["video: the requested fps wins, a family without fps in its hints takes media.FPS"] = native_pipeline.media(h3, 0, text)[0].fps == 12.5 and native_pipeline.media(wan, 0, text)[0].fps == media.FPS
 
     blob = os.path.join(data, "fabricated.mp4")
     with open(blob, "wb") as file:
