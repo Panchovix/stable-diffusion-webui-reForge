@@ -1490,7 +1490,8 @@ def run_checks():
     ltx = family["LTXAV"]
     checks["LTXAV hints: av at 24 fps on 8k+1, sides of 64, audio VAE and latent upscaler roles, Euler a at CFG 1 with LTXVConditioning, ManualSigmas, the dual CFG guider and two stages on by default, distilled 8 + 3 steps and dev 8 steps at CFG 3 with LTXVScheduler, audio CFG 7 and one stage, literal route, sigmas from a table, its audio decode and tiled decode declared, no batch limit and no seed asked"] = (
         ltx.kind == "av" and ltx.frames_rule == {"step": 8, "offset": 1, "fps": 24} and ltx.size_multiple == 64 and ltx.text_route == "literal" and ltx.shift_kind == "table"
-        and set(ltx.roles) == {"text_encoder", "vae", "audio_vae", "latent_upscaler"} and ltx.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler_ancestral", "recipes": {"lt_conditioning": {}, "manual_sigmas": {}, "lt_dual_cfg": {}, "lt_stages": {}}}
+        and set(ltx.roles) == {"text_encoder", "vae", "audio_vae", "latent_upscaler"} and ltx.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler_ancestral", "recipes": {"lt_conditioning": {}, "manual_sigmas": {}, "lt_dual_cfg": {}, "lt_stages": {}, "i2v": {"strength": (0.7, 1.0)},
+                                                                                       "i2v_resize": {"longer_size": 1536, "scale_method": "lanczos"}, "lt_preprocess": {"img_compression": 18}}}
         and ltx.variants == {"distilled": {"match": "distilled", "defaults": {"steps": 8, "cfg": 1.0}, "stage_steps": [8, 3]},
                              "dev": {"match": "dev", "defaults": {"steps": 8, "cfg": 3.0, "recipes": {"manual_sigmas": None, "lt_scheduler": {"max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1}, "lt_dual_cfg": {"audio_cfg": 7.0}, "lt_stages": None}},
                                      "stage_lora": "ltx-2.5-22b-distilled-lora-450-bf16"}}
@@ -1648,7 +1649,7 @@ def run_checks():
 
     import comfy.model_management
     from modules import processing
-    from modules_forge.comfy_recipes import custom_sampler, lt_guider
+    from modules_forge.comfy_recipes import custom_sampler, lt_guider, post_processing
 
     class StageVAE:
         def __init__(self):
@@ -1660,13 +1661,20 @@ def run_checks():
         def spacial_compression_decode(self):
             return 32
 
+        downscale_index_formula = (8, 32, 32)
+
+        def encode(self, pixels):
+            pooled = torch.nn.functional.avg_pool2d(pixels[:1 + (pixels.shape[0] - 1) // 8].movedim(-1, 1).float(), 32)
+            return torch.cat([pooled * (k + 1) / 43.0 for k in range(43)], dim=1)[:, :128].movedim(0, 1).unsqueeze(0)
+
         def decode_tiled(self, latent, **kwargs):
             self.calls.append((list(latent.shape), kwargs))
             return torch.zeros([latent.shape[0], (latent.shape[2] - 1) * 8 + 1, latent.shape[3] * 32, latent.shape[4] * 32, 3])
 
     spied = {"video_latent": (lt, "empty_ltxv_latent_video"), "audio_latent": (lt_audio, "ltxv_empty_latent_audio"), "concat": (lt, "ltxv_concat_av_latent"), "separate": (lt, "ltxv_separate_av_latent"),
              "upsample": (lt_upsampler, "ltxv_latent_upsampler"), "sigmas": (custom_sampler, "manual_sigmas"), "scheduler": (lt, "ltxv_scheduler"), "guider": (lt_guider, "dual_cfg_guider"),
-             "sample": (sampling_host, "sample_native"), "audio_decode": (lt_audio, "ltxv_audio_vae_decode")}
+             "sample": (sampling_host, "sample_native"), "audio_decode": (lt_audio, "ltxv_audio_vae_decode"), "frame": (lt, "ltxv_img_to_video_inplace"),
+             "resize": (post_processing, "scale_longer_dimension"), "preprocess": (lt, "ltxv_preprocess")}
 
     def staged_run(**fields):
         log, error, out = [], None, io.StringIO()
@@ -1770,6 +1778,36 @@ def run_checks():
         and dev_manual_lines == ["Notice: LTX-2 takes its sigmas from its lt_scheduler: stage_sigmas does not apply"]
         and typed.stage_sigmas == ["1, 0.5, 0", [0.6, 0.3, 0.0]] and models.StableDiffusionTxt2ImgProcessingAPI.__fields__["stage_sigmas"].field_info.description
         and "stage_sigmas" in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and "stage_sigmas" in {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)})
+    first_ltx = Image.fromarray(numpy.random.default_rng(5).integers(0, 256, (64, 96, 3), dtype=numpy.uint8))
+    i2v_p, i2v, i2v_lines, i2v_error = staged_run(first_frame=first_ltx)
+    prepared = lt.ltxv_preprocess(post_processing.scale_longer_dimension(native_pipeline.picture(first_ltx), 1536, "lanczos"), 18)
+    positive_i2v, negative_i2v = (entries(i2v, "guider")[0][2][k] for k in ("positive", "negative"))
+    stage_vae = i2v_p.sd_model.forge_objects.vae
+    graph_audio = lt_audio.ltxv_empty_latent_audio(9, 24, 1, ltx_audio_vae)
+    graph = lt.ltxv_concat_av_latent(lt.ltxv_img_to_video_inplace(stage_vae, prepared, lt.empty_ltxv_latent_video(128, 64, 9, 1), 0.7, False), graph_audio)
+    graph = advanced(graph, 12345, custom_sampler.manual_sigmas("1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"), positive_i2v, negative_i2v)
+    graph_one = graph
+    graph_video, graph_audio = lt.ltxv_separate_av_latent(graph)
+    graph_video = lt.ltxv_img_to_video_inplace(stage_vae, prepared, lt_upsampler.ltxv_latent_upsampler(graph_video, upscale_model, stage_vae), 1.0, False)
+    graph = advanced(lt.ltxv_concat_av_latent(graph_video, graph_audio), 42, custom_sampler.manual_sigmas("0.85, 0.725, 0.4219, 0.0"), positive_i2v, negative_i2v)
+    framed = entries(i2v, "frame")
+    masks = [x[2]["denoise_mask"] for x in entries(i2v, "sample")]
+    checks["i2v: the first frame loaded like LoadImage, ResizeImageMaskNode to a longer side of 1536 with lanczos and LTXVPreprocess at 18 once, LTXVImgToVideoInplace at 0.7 on the half size latent before the concat and at 1.0 on the upsampled one, as i2v.json"] = (
+        i2v_error is None and tags(i2v) == ["resize", "preprocess", "video_latent", "audio_latent", "frame", "concat", "sigmas", "guider", "sample", "separate", "upsample", "frame", "concat", "sigmas", "guider", "sample", "audio_decode"]
+        and entries(i2v, "resize")[0][2] == {"longer_size": 1536, "scale_method": "lanczos"} and list(entries(i2v, "resize")[0][3].shape) == [1, 1024, 1536, 3] and entries(i2v, "preprocess")[0][2] == {"img_compression": 18}
+        and torch.equal(entries(i2v, "preprocess")[0][3], prepared) and [x[2]["strength"] for x in framed] == [0.7, 1.0] and all(torch.equal(x[2]["image"], prepared) and x[2]["vae"] is stage_vae for x in framed)
+        and list(framed[0][2]["latent"]["samples"].shape) == [1, 128, 2, 2, 4] and torch.equal(framed[1][2]["latent"]["samples"], entries(i2v, "upsample")[0][3]["samples"]) and i2v_lines == [])
+    checks["i2v: the noise mask of LTXVImgToVideoInplace reaches each stage nested with the audio ones, 0.3 then 0 on the first latent frame, and the stages equal the i2v.json graph run with the pin calls"] = (
+        all(m.is_nested for m in masks) and [m.unbind()[0][0, 0, :, 0, 0].tolist() for m in masks] == [[0.30000001192092896, 1.0], [0.0, 1.0]] and all(bool(m.unbind()[1].eq(1).all()) for m in masks)
+        and equal(entries(i2v, "sample")[0][3], graph_one["samples"]) and equal(entries(i2v, "sample")[1][3], graph["samples"]))
+    _, i2v_one, _, _ = staged_run(first_frame=first_ltx, recipes={"lt_stages": 1})
+    _, _, last_lines, last_error = staged_run(last_frame=first_ltx)
+    _, i2v_off, _, _ = staged_run(first_frame=first_ltx, recipes={"lt_preprocess": None})
+    odd = torch.rand([1, 33, 47, 3], generator=torch.Generator().manual_seed(6))
+    checks["i2v in one stage: LTXVImgToVideoInplace once at 0.7 on the full size latent, a last frame alone is left out with a notice, lt_preprocess null skips the h264 preprocess, which crops to even sides and keeps crf 0 as is"] = (
+        [x[2]["strength"] for x in entries(i2v_one, "frame")] == [0.7] and list(entries(i2v_one, "frame")[0][2]["latent"]["samples"].shape) == [1, 128, 2, 4, 8]
+        and last_error is None and last_lines == ["Notice: LTX-2 has no frame recipe that takes last frame: left out"] and "preprocess" not in tags(i2v_off) and "frame" in tags(i2v_off)
+        and list(lt.ltxv_preprocess(odd, 18).shape) == [1, 32, 46, 3] and torch.equal(lt.ltxv_preprocess(odd, 0), odd) and torch.equal(lt.ltxv_preprocess(odd, 18), lt.ltxv_preprocess(odd, 18)))
     return checks
 
 

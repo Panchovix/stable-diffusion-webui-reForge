@@ -1,11 +1,17 @@
-# Recipes from ComfyUI comfy_extras/nodes_lt.py at 026ed501 (EmptyLTXVLatentVideo, lines 63-86, LTXVConditioning,
-# lines 699-720, LTXVScheduler, lines 768-831, LTXVConcatAVLatent with its static method fit_audio, lines 903-975, and
-# LTXVSeparateAVLatent, lines 978-1008). Each recipe is the node method named above it without the node layer: the latent
-# ones take and return the latent dicts of the node, the conditioning one takes and returns the positive and the
-# negative, the scheduler returns the sigmas. fit_audio is a module function here, declared as the local_delta of it and
-# of the concat. tools/comfy_contract.json keeps the hash of every upstream body.
+# Recipes from ComfyUI comfy_extras/nodes_lt.py at 026ed501 (EmptyLTXVLatentVideo, lines 63-86, LTXVImgToVideoInplace,
+# lines 133-177, video_vae_downscale_factors and get_noise_mask, lines 217-237, LTXVConditioning, lines 699-720,
+# LTXVScheduler, lines 768-831, encode_single_frame, decode_single_frame and preprocess, lines 833-871, LTXVPreprocess,
+# lines 874-899, LTXVConcatAVLatent with its static method fit_audio, lines 903-975, and LTXVSeparateAVLatent, lines
+# 978-1008). The helpers are copied as they are. Each recipe is the node method named above it without the node layer:
+# the latent ones take and return the latent dicts of the node, the conditioning one takes and returns the positive and
+# the negative, the scheduler returns the sigmas, the preprocess takes and returns the images. fit_audio is a module
+# function here, declared as the local_delta of it and of the concat. tools/comfy_contract.json keeps the hash of every
+# upstream body.
 import math
+from io import BytesIO
 
+import av
+import numpy as np
 import torch
 
 import comfy.model_management
@@ -18,6 +24,56 @@ import node_helpers
 def empty_ltxv_latent_video(width, height, length, batch_size=1):
     latent = torch.zeros([batch_size, 128, ((length - 1) // 8) + 1, height // 32, width // 32], device=comfy.model_management.intermediate_device())
     return {"samples": latent, "downscale_ratio_spacial": 32}
+
+
+# LTXVImgToVideoInplace.execute
+def ltxv_img_to_video_inplace(vae, image, latent, strength, bypass=False):
+    if bypass:
+        return latent
+
+    samples = latent["samples"].clone()
+    _, height_scale_factor, width_scale_factor = video_vae_downscale_factors(vae)
+
+    _, _, _, latent_height, latent_width = samples.shape
+    width = latent_width * width_scale_factor
+    height = latent_height * height_scale_factor
+
+    if image.shape[1] != height or image.shape[2] != width:
+        pixels = comfy.utils.common_upscale(image.movedim(-1, 1), width, height, "bilinear", "center").movedim(1, -1)
+    else:
+        pixels = image
+    encode_pixels = pixels[:, :, :, :3]
+    t = vae.encode(encode_pixels)
+
+    samples[:, :, :t.shape[2]] = t
+
+    conditioning_latent_frames_mask = get_noise_mask(latent)
+    conditioning_latent_frames_mask[:, :, :t.shape[2]] = 1.0 - strength
+
+    return {"samples": samples, "noise_mask": conditioning_latent_frames_mask}
+
+
+def video_vae_downscale_factors(vae):
+    # Image and audio VAEs leave this unset; without the check the nodes fail with an unpack TypeError.
+    factors = getattr(vae, "downscale_index_formula", None)
+    if factors is None:
+        raise ValueError("This node needs a video VAE, such as the LTXV VAE. The connected VAE does not encode video.")
+    return factors
+
+
+def get_noise_mask(latent):
+    noise_mask = latent.get("noise_mask", None)
+    latent_image = latent["samples"]
+    if noise_mask is None:
+        batch_size, _, latent_length, _, _ = latent_image.shape
+        noise_mask = torch.ones(
+            (batch_size, 1, latent_length, 1, 1),
+            dtype=torch.float32,
+            device=latent_image.device,
+        )
+    else:
+        noise_mask = noise_mask.clone()
+    return noise_mask
 
 
 # LTXVConditioning.execute
@@ -59,6 +115,55 @@ def ltxv_scheduler(steps, max_shift, base_shift, stretch, terminal, latent=None)
         sigmas[non_zero_mask] = stretched
 
     return sigmas
+
+
+def encode_single_frame(output_file, image_array: np.ndarray, crf):
+    container = av.open(output_file, "w", format="mp4")
+    try:
+        stream = container.add_stream(
+            "libx264", rate=1, options={"crf": str(crf), "preset": "veryfast"}
+        )
+        stream.height = image_array.shape[0]
+        stream.width = image_array.shape[1]
+        av_frame = av.VideoFrame.from_ndarray(image_array, format="rgb24").reformat(
+            format="yuv420p"
+        )
+        container.mux(stream.encode(av_frame))
+        container.mux(stream.encode())
+    finally:
+        container.close()
+
+
+def decode_single_frame(video_file):
+    container = av.open(video_file)
+    try:
+        stream = next(s for s in container.streams if s.type == "video")
+        frame = next(container.decode(stream))
+    finally:
+        container.close()
+    return frame.to_ndarray(format="rgb24")
+
+
+def preprocess(image: torch.Tensor, crf=29):
+    if crf == 0:
+        return image
+
+    image_array = (image[:(image.shape[0] // 2) * 2, :(image.shape[1] // 2) * 2] * 255.0).byte().cpu().numpy()
+    with BytesIO() as output_file:
+        encode_single_frame(output_file, image_array, crf)
+        video_bytes = output_file.getvalue()
+    with BytesIO(video_bytes) as video_file:
+        image_array = decode_single_frame(video_file)
+    tensor = torch.tensor(image_array, dtype=image.dtype, device=image.device) / 255.0
+    return tensor
+
+
+# LTXVPreprocess.execute
+def ltxv_preprocess(image, img_compression):
+    output_images = []
+    for i in range(image.shape[0]):
+        output_images.append(preprocess(image[i], img_compression))
+    return torch.stack(output_images)
 
 
 # LTXVConcatAVLatent.fit_audio, a static method of the node, as a module function

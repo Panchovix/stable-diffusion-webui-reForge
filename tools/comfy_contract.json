@@ -217,12 +217,26 @@
    "source": "comfy_extras/nodes_hypertile.py",
    "symbol": "random_divisor"
   },
+  "lt.decode_single_frame": {
+   "body_hash": "0acf3a671a0a2318c23ed42ae8fa9fd30f824899efe80bf3459c620ef981d297",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "decode_single_frame"
+  },
   "lt.empty_ltxv_latent_video": {
    "body_hash": "f85cf3d9cac855b065b0d726a4588718916cb097b52fdf2ce81a0593886f0af1",
    "commit": "026ed501",
    "local_delta": null,
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "EmptyLTXVLatentVideo.execute"
+  },
+  "lt.encode_single_frame": {
+   "body_hash": "d4a9066bf9b8477dd853e2e1ee6c5a3421b3d1dedafe442862f53fa2af9bad18",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "encode_single_frame"
   },
   "lt.fit_audio": {
    "body_hash": "2e9198fa73d4c9d6c441fb6cc0fd2e1e1e95962d5f9dd5bfb0a9f1d4b55f9f6c",
@@ -233,6 +247,13 @@
    },
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVConcatAVLatent.fit_audio"
+  },
+  "lt.get_noise_mask": {
+   "body_hash": "c51a5a3d0686eb6cfd8c5af56193521b892c64d137849143b4dfa81cd0d9e964",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "get_noise_mask"
   },
   "lt.ltxv_concat_av_latent": {
    "body_hash": "63a1ac08fe7faf6dce24cc9780118ab8d2ce398423a491c7b681a7e8c259e41b",
@@ -251,6 +272,20 @@
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVConditioning.execute"
   },
+  "lt.ltxv_img_to_video_inplace": {
+   "body_hash": "ccfe4bd7ef13021eb2b7962aaec31ffe794c80c399c0d3624997c6ae08980a0c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVImgToVideoInplace.execute"
+  },
+  "lt.ltxv_preprocess": {
+   "body_hash": "3528057a4f11083148ddf7a2b8ce186c164b85711b5b497b90653b4da10538d7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVPreprocess.execute"
+  },
   "lt.ltxv_scheduler": {
    "body_hash": "a1f4b18a62f8f1753343ec721220a2e2c92eac4751df839cae09837fd1fdde4c",
    "commit": "026ed501",
@@ -264,6 +299,20 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVSeparateAVLatent.execute"
+  },
+  "lt.preprocess": {
+   "body_hash": "f0900d37132f2e49489c0e6789171dc2ae5b7e2f153b26f2b62c0db9629fd780",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "preprocess"
+  },
+  "lt.video_vae_downscale_factors": {
+   "body_hash": "bc2e99e4b5bf29cb1006347d7d86f2678d59b09d2fa731c510a8385c1d58fb20",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "video_vae_downscale_factors"
   },
   "lt_audio.ltxv_audio_vae_decode": {
    "body_hash": "da1ca3b27f8244a51403f263353ee590511d4859a62d1d932c02fecb1d7379d8",
@@ -544,6 +593,34 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_photomaker.py",
    "symbol": "PhotoMakerEncode.execute"
+  },
+  "post_processing.finalize_image_mask_input": {
+   "body_hash": "83b29332e104a613449964a840589ea221517aeaddd0de97cd163281625e1208",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "finalize_image_mask_input"
+  },
+  "post_processing.init_image_mask_input": {
+   "body_hash": "6d08f4d004d3329e21ae1426ba9bcb28bfa0bbe464072c5b0f5f128f10152463",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "init_image_mask_input"
+  },
+  "post_processing.is_image": {
+   "body_hash": "29dba45bddaa44c85c31363936a5eb1942745b306b15f67cb4c1a7828a34057a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "is_image"
+  },
+  "post_processing.scale_longer_dimension": {
+   "body_hash": "b8a7857d36413013ca4e542888963916462dbefe6d2ca10ab78edfbe6d5fab4c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "scale_longer_dimension"
   },
   "sag.attention_basic_with_sim": {
    "body_hash": "35691720704f816b1be0abe5ddcc7d57c20e1a5dd985cab26e13a347d432963e",

@@ -455,7 +455,7 @@ def video(p, family):
     width, height, length = fit(p, family) if found else (None, None, None)
     accepts = inspect.signature(listed[0][1]).parameters if listed else {}
     takes = accepts if length is not None else {}
-    if any(x is not None for key, x in frames.items() if key not in takes):
+    if family.stages is None and any(x is not None for key, x in frames.items() if key not in takes):
         notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
     left = [f'reference_{key}' for key, x in refs.items() if x and f'ref_{key}' not in takes and (key != 'images' or 'ref_images' in accepts)]
     if left:
@@ -640,6 +640,33 @@ def stage_sigmas(p, family, count):
     return [x if isinstance(x, str) else ', '.join(str(float(v)) for v in x) for x in tables]
 
 
+def frame_recipe(p, family, kinds):
+    from modules_forge import family_hints
+
+    given = tuple(key for key in ('first_frame', 'last_frame') if getattr(p, key, None) is not None)
+    found = next((x for kind in kinds for x in active(p, family, kind) if family_hints.RECIPES[x[0]]['frames'] == given), None)
+    if given and found is None:
+        notice(p, f"{label(family)} has no frame recipe that takes {' and '.join(x.replace('_', ' ') for x in given)}: left out")
+    return found
+
+
+def frame_images(p, family, name, width, height):
+    import inspect
+    from modules_forge import family_hints
+
+    out, recipes = [], chosen(p, family)
+    for key in family_hints.RECIPES[name]['frames']:
+        image = read_input(key, picture, getattr(p, key))
+        for step in family_hints.RECIPES[name].get('images', ()):
+            if recipes.get(step) is None or step not in family.recipes:
+                continue
+            function = recipe(step)
+            sizes = {k: v for k, v in (('width', width), ('height', height)) if k in inspect.signature(function).parameters}
+            image = call(step, function, image, **keywords(step, sizes, recipes[step]))
+        out.append(image)
+    return out
+
+
 def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
     import inspect
     from modules import shared
@@ -661,15 +688,20 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
         notice(p, f'{label(family)} takes its sigmas from its {sigma_name or "scheduler"}: stage_sigmas does not apply')
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
     factory = guider(p, family, positive, negative, p.cfg_scale)
+    frame = frame_recipe(p, family, ('frame',))
+    images = frame_images(p, family, frame[0], width, height) if frame is not None else []
     scale = plan['scale'] ** (count - 1)
     video = recipe(plan['latent'][0])(width // scale, height // scale, length, p.batch_size)
     audio = recipe(plan['latent'][1])(length, fps(p), p.batch_size, objects.audio_vae)
-    latent = recipe(plan['concat'])(video, audio)
     for index in range(count):
         if index > 0:
             video, audio = recipe(plan['separate'])(latent)
             video = call(name, upscaler, **keywords(name, {'samples': video, 'upscale_model': objects.latent_upscaler(), 'vae': objects.vae}, args))
-            latent = recipe(plan['concat'])(video, audio)
+        if frame is not None:
+            # a list argument of a frame recipe holds one value per stage
+            stage = {key: value[index] if isinstance(value, (list, tuple)) else value for key, value in frame[2].items()}
+            video = call(frame[0], frame[1], **keywords(frame[0], {'vae': objects.vae, 'image': images[0], 'latent': video}, stage))
+        latent = recipe(plan['concat'])(video, audio)
         fixed = {key: value for key, value in (('sigmas', tables[index]), ('steps', p.steps), ('latent', latent)) if key in takes}
         sigmas = None if sigma_function is None else call(sigma_name, sigma_function, **keywords(sigma_name, fixed, sigma_args))
         if index == 0 and sigmas is not None and 'steps' not in takes and len(sigmas) - 1 != p.steps:
