@@ -1,5 +1,6 @@
 from __future__ import annotations
 from modules.shared import opts
+import contextlib
 import json
 import logging
 import math
@@ -35,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import sampling_host, sampling_link
+from modules_forge import native_pipeline, sampling_host, sampling_link
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -137,7 +138,7 @@ class StableDiffusionProcessing:
     sd_model: object = None
     outpath_samples: str = None
     outpath_grids: str = None
-    prompt: str = ""
+    prompt: str | list = ""
     prompt_for_display: str = None
     negative_prompt: str = ""
     styles: list[str] = None
@@ -179,6 +180,14 @@ class StableDiffusionProcessing:
     token_merging_ratio_hr = 0
     disable_extra_networks: bool = False
     firstpass_image: Image = None
+    variant: str = None
+    recipes: dict = None
+    shift: float = None
+    mu_by_resolution: bool = None
+    frames: int = None
+    fps: float = None
+    first_frame: str = None
+    last_frame: str = None
 
     scripts_value: scripts.ScriptRunner = field(default=None, init=False)
     script_args_value: list = field(default=None, init=False)
@@ -995,7 +1004,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
 
-            p.setup_conds()
+            native = native_pipeline.applies(p.sd_model)
+            if not native:
+                p.setup_conds()
 
             p.extra_generation_params.update(model_hijack.extra_generation_params)
 
@@ -1014,8 +1025,10 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.n_iter > 1:
                 shared.state.job = f"Batch {n+1} out of {p.n_iter}"
 
-            with sampling_link.generation(p):
-                if opts.sampling_host_mode == "a1111":
+            with sampling_link.generation(p) if not native else contextlib.nullcontext():
+                if native:
+                    samples_ddim = native_pipeline.generate(p)
+                elif opts.sampling_host_mode == "a1111":
                     samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
                 else:
                     samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
@@ -1041,7 +1054,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
 
             x_samples_ddim = torch.stack(x_samples_ddim).float()
-            if opts.sampling_host_mode != "nativo":
+            if opts.sampling_host_mode != "nativo" and not native:
                 x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
 
             del samples_ddim
