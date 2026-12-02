@@ -104,6 +104,9 @@ def warn_unsupported_attention():
 
 
 def apply(unet, cmd_args):
+    if unet.is_dynamic():
+        logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
+        return
     if cmd_args.attention_split or cmd_args.attention_quad:
         warn_unsupported_attention()
         return

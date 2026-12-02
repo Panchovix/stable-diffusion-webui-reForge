@@ -1,0 +1,231 @@
+import contextlib
+import importlib
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COPIES_CONTROL_LIB = ("comfy.memory_management", "comfy.model_management", "comfy_aimdo.model_vbar", "comfy_aimdo.host_buffer", "comfy_aimdo.vram_buffer", "comfy_aimdo.model_mmap")
+OPT_OUT = ["--disable-dynamic-vram", "--disable-nvml-pressure", "--disable-async-offload", "--disable-pinned-memory"]
+BEFORE_DYNAMIC_VRAM = [["--disable-xformers"], ["--disable-async-offload"], ["--disable-pinned-memory"], ["--disable-dynamic-vram"], ["--disable-nvml-pressure"]]
+
+
+@contextlib.contextmanager
+def warnings_logged():
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logging.getLogger().addHandler(handler)
+    try:
+        yield records
+    finally:
+        logging.getLogger().removeHandler(handler)
+
+
+def run_checks(seen_at_init):
+    import torch
+    import comfy.cli_args
+    import comfy.memory_management
+    import comfy.model_patcher
+    import comfy_aimdo.control
+    import comfy_aimdo.host_buffer
+    from modules import sd_models_xl, sd_vae
+    from modules_forge import args_parser, bootstrap, torch_compile, unet_patcher
+
+    checks = {}
+
+    def translate(*flags, cpu=False):
+        with warnings_logged() as records:
+            argv = bootstrap.translate(args_parser.parser.parse_args(list(flags)), cpu)
+        return argv, [r.getMessage() for r in records if r.levelno == logging.WARNING]
+
+    default, notes = translate()
+    checks["translate: by default no flag turns off dynamic VRAM, NVML pressure, async offload or pinned memory, as ComfyUI on Nvidia"] = default == [["--disable-xformers"]] and notes == []
+    checks["translate: the four opt-out flags give the backend argv reForge passed before dynamic VRAM"] = translate(*OPT_OUT) == (BEFORE_DYNAMIC_VRAM, [])
+    single = {flag: [flag] for flag in ("--disable-dynamic-vram", "--enable-dynamic-vram", "--fast-disk", "--disable-fast-disk", "--disable-comfy-compiler",
+                                        "--disable-async-offload", "--disable-pinned-memory", "--disable-nvml-pressure")}
+    checks["translate: each dynamic VRAM and memory flag reaches the backend as the same comfy flag"] = all(translate(flag)[0] == [["--disable-xformers"], out] for flag, out in single.items())
+    checks["translate: --vram-headroom passes its GB and --async-offload is the explicit --async-offload 2"] = (
+        translate("--vram-headroom", "1.5")[0] == [["--disable-xformers"], ["--vram-headroom", "1.5"]]
+        and translate("--async-offload")[0] == [["--disable-xformers"], ["--async-offload", "2"]])
+    known = comfy.cli_args.parser._option_string_actions
+    checks["translate: comfy/cli_args.py knows every flag the translation can pass"] = all(flag in known for flag in list(single) + ["--vram-headroom", "--async-offload"])
+    argv, notes = translate("--pin-shared-memory")
+    checks["translate: --pin-shared-memory passes nothing and warns once that pinned memory is the default"] = argv == default and len(notes) == 1 and "--pin-shared-memory has no effect" in notes[0]
+    lowvram = [translate(flag) for flag in ("--lowvram", "--medvram", "--medvram-sdxl")]
+    checks["translate: the A1111 --lowvram, --medvram and --medvram-sdxl pass nothing and warn with the ignored notice and the dynamic VRAM hint"] = all(
+        argv == default and len(notes) == 1 and "has no effect on the reforge_comfy backend and is ignored" in notes[0] and "--always-low-vram with --disable-dynamic-vram" in notes[0]
+        for argv, notes in lowvram)
+    checks["translate: on CPU --enable-dynamic-vram is dropped like the VRAM modes"] = translate("--enable-dynamic-vram", cpu=True)[0] == [["--cpu"], ["--disable-xformers"]]
+    compiled, notes = translate("--torch-compile")
+    checks["translate: --torch-compile disables dynamic VRAM with a warning, not with --enable-dynamic-vram, --disable-dynamic-vram or on CPU"] = (
+        compiled == [["--disable-xformers"], ["--disable-dynamic-vram"]] and len(notes) == 1
+        and translate("--torch-compile", "--enable-dynamic-vram")[0] == [["--disable-xformers"], ["--enable-dynamic-vram"]]
+        and translate("--torch-compile", "--disable-dynamic-vram") == ([["--disable-xformers"], ["--disable-dynamic-vram"]], [])
+        and translate("--torch-compile", cpu=True) == ([["--cpu"], ["--disable-xformers"]], []))
+
+    with mock.patch.dict(os.environ, {"SD_WEBUI_LOG_LEVEL": "debug"}):
+        from_env = bootstrap.console_log_level(types.SimpleNamespace(loglevel=None))
+        from_arg = bootstrap.console_log_level(types.SimpleNamespace(loglevel="error"))
+    with mock.patch.dict(os.environ, {"SD_WEBUI_LOG_LEVEL": ""}):
+        default_level = bootstrap.console_log_level(types.SimpleNamespace())
+        warn = bootstrap.console_log_level(types.SimpleNamespace(loglevel="warn"))
+    checks["log level of aimdo: --loglevel, then SD_WEBUI_LOG_LEVEL, INFO by default, WARN read as WARNING"] = (from_env, from_arg, default_level, warn) == ("DEBUG", "ERROR", "INFO", "WARNING")
+
+    checks["control.init runs before comfy.memory_management, comfy.model_management and the comfy_aimdo modules that copy control.lib are imported"] = seen_at_init.get("imported") == []
+
+    def comfy_args(**kw):
+        base = dict(enable_dynamic_vram=False, disable_dynamic_vram=False, highvram=False, gpu_only=False, novram=False, cpu=False,
+                    vram_headroom=0, reserve_vram=None, disable_nvml_pressure=False)
+        return types.SimpleNamespace(**dict(base, **kw))
+
+    def init(args):
+        calls = []
+        with mock.patch.object(comfy.cli_args, "args", args), mock.patch.object(comfy_aimdo.control, "init", lambda **kw: calls.append(kw)):
+            bootstrap.init_aimdo(args)
+        return calls
+
+    checks["init_aimdo: control.init as main.py of the pin, the --reserve-vram GB as simple_vram_headroom in bytes and NVML pressure unless disabled, not with dynamic VRAM off or on CPU"] = (
+        init(comfy_args()) == [{"simple_vram_headroom": None, "nvml_pressure": True}]
+        and init(comfy_args(reserve_vram=2.5, disable_nvml_pressure=True)) == [{"simple_vram_headroom": int(2.5 * 1024 ** 3), "nvml_pressure": False}]
+        and init(comfy_args(disable_dynamic_vram=True)) == [] and init(comfy_args(cpu=True)) == [] and init(comfy_args(highvram=True)) == [])
+
+    def gpu(nvidia=True, amd=False, rocm=(0, 0), torch_version=(2, 15), devices=(0,)):
+        return types.SimpleNamespace(is_nvidia=lambda: nvidia, is_amd=lambda: amd, rocm_version=rocm, torch_version_numeric=torch_version,
+                                     get_all_torch_devices=lambda: [types.SimpleNamespace(index=i) for i in devices])
+
+    def enable(args, model_management, level="INFO", initialized=True, legacy=False):
+        calls = []
+
+        def init_devices(ids):
+            ids = list(ids)
+            if legacy and any(isinstance(x, tuple) for x in ids):
+                raise TypeError("legacy protocol")
+            calls.append(("init_devices", ids))
+            return initialized
+
+        logs = {f"set_log_{name}": (lambda name=name: calls.append(name)) for name in ("debug", "info", "warning", "error", "critical")}
+        with contextlib.ExitStack() as stack, warnings_logged() as records:
+            stack.enter_context(mock.patch.object(comfy.cli_args, "args", args))
+            stack.enter_context(mock.patch.object(comfy_aimdo.control, "init_devices", init_devices))
+            for name, function in logs.items():
+                stack.enter_context(mock.patch.object(comfy_aimdo.control, name, function))
+            stack.enter_context(mock.patch.object(comfy.model_patcher, "CoreModelPatcher", comfy.model_patcher.ModelPatcher))
+            stack.enter_context(mock.patch.object(comfy.memory_management, "aimdo_enabled", False))
+            enabled = bootstrap.enable_dynamic_vram(args, model_management, level)
+            state = (comfy.model_patcher.CoreModelPatcher is comfy.model_patcher.ModelPatcherDynamic, comfy.memory_management.aimdo_enabled)
+        return enabled, state, calls, [r.getMessage() for r in records if r.levelno == logging.WARNING]
+
+    on = (True, (True, True))
+    off = (False, (False, False))
+    result = enable(comfy_args(), gpu(devices=(0, 1)))
+    checks["enable_dynamic_vram on Nvidia by default: init_devices on every device with its headroom, aimdo log at INFO, CoreModelPatcher is ModelPatcherDynamic and aimdo_enabled"] = (
+        result[:2] == on and result[2] == [("init_devices", [(0, 0), (1, 0)]), "info"] and result[3] == [])
+    checks["enable_dynamic_vram: --vram-headroom in GB reaches init_devices in bytes"] = enable(comfy_args(vram_headroom=1.5), gpu())[2][0] == ("init_devices", [(0, int(1.5 * 1024 ** 3))])
+    checks["enable_dynamic_vram: off with --disable-dynamic-vram, --cpu, --highvram, --gpu-only and --novram, with no init_devices"] = all(
+        enable(comfy_args(**{key: True}), gpu())[:3] == (False, (False, False), []) for key in ("disable_dynamic_vram", "cpu", "highvram", "gpu_only", "novram"))
+    checks["enable_dynamic_vram: off without Nvidia or ROCm 7.14, on with ROCm 7.14"] = (
+        enable(comfy_args(), gpu(nvidia=False))[:3] == (False, (False, False), [])
+        and enable(comfy_args(), gpu(nvidia=False, amd=True, rocm=(7, 0)))[:3] == (False, (False, False), [])
+        and enable(comfy_args(), gpu(nvidia=False, amd=True, rocm=(7, 14)))[:2] == on)
+    old = enable(comfy_args(), gpu(torch_version=(2, 7)))
+    checks["enable_dynamic_vram: torch before 2.8 warns and keeps the legacy ModelPatcher, --enable-dynamic-vram enables it anyway"] = (
+        old[:3] == (False, (False, False), []) and len(old[3]) == 1 and "requires Pytorch version 2.8" in old[3][0]
+        and enable(comfy_args(enable_dynamic_vram=True), gpu(torch_version=(2, 7)))[:2] == on
+        and enable(comfy_args(enable_dynamic_vram=True, disable_dynamic_vram=True), gpu(nvidia=False))[:2] == on)
+    failed = enable(comfy_args(), gpu(), initialized=False)
+    checks["enable_dynamic_vram: init_devices that fails warns and falls back to the legacy ModelPatcher"] = failed[:2] == off and len(failed[3]) == 1 and "No working comfy-aimdo install detected" in failed[3][0]
+    checks["enable_dynamic_vram: the comfy-aimdo 0.4.9 protocol without headrooms is the fallback on TypeError"] = enable(comfy_args(), gpu(devices=(0, 1)), legacy=True)[2][0] == ("init_devices", [0, 1])
+    levels = {level: enable(comfy_args(), gpu(), level=level)[2][1] for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL", "TRACE")}
+    checks["enable_dynamic_vram: aimdo log level from the console level, INFO for anything else"] = levels == {"DEBUG": "debug", "INFO": "info", "WARNING": "warning", "ERROR": "error", "CRITICAL": "critical", "TRACE": "info"}
+
+    class Dummy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(2))
+
+    with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()):
+        static = comfy.model_patcher.ModelPatcher(Dummy(), torch.device("cpu"), torch.device("cpu"))
+        dynamic = comfy.model_patcher.ModelPatcherDynamic(Dummy(), torch.device("cuda", 0), torch.device("cpu"))
+        wrapped_static = unet_patcher.UnetPatcher.from_model_patcher(static)
+        wrapped = unet_patcher.UnetPatcher.from_model_patcher(dynamic)
+        wrapped.extra_concat_condition = "kept"
+        clone = wrapped.clone()
+    checks["UnetPatcher over a dynamic patcher stays dynamic: DynamicUnetPatcher with ModelPatcherDynamic in its MRO, its clone too, a classic patcher stays UnetPatcher"] = (
+        type(wrapped_static) is unet_patcher.UnetPatcher and not wrapped_static.is_dynamic()
+        and type(wrapped) is unet_patcher.DynamicUnetPatcher and wrapped.is_dynamic() and isinstance(wrapped, unet_patcher.UnetPatcher)
+        and comfy.model_patcher.ModelPatcherDynamic in type(wrapped).__mro__ and wrapped.model is dynamic.model and wrapped.load_device == torch.device("cuda", 0)
+        and type(clone) is unet_patcher.DynamicUnetPatcher and clone.extra_concat_condition == "kept" and clone.controlnet_linked_list is None)
+
+    with warnings_logged() as records:
+        torch_compile.apply(types.SimpleNamespace(is_dynamic=lambda: True), types.SimpleNamespace())
+    checks["torch.compile skips a dynamic diffusion model with a warning"] = len(records) == 1 and "loaded with dynamic VRAM" in records[0].getMessage()
+
+    class FirstStage:
+        def load_state_dict(self, *a, **kw):
+            raise AssertionError("loaded in place")
+
+    def vae_model(is_dynamic):
+        vae = types.SimpleNamespace(patcher=types.SimpleNamespace(is_dynamic=lambda: is_dynamic), first_stage_model=FirstStage())
+        objects = types.SimpleNamespace(vae=vae)
+        return types.SimpleNamespace(forge_objects=objects, forge_objects_original=objects, forge_objects_after_applying_lora=objects,
+                                     first_stage_model=vae.first_stage_model, sd_checkpoint_info="checkpoint")
+
+    model = vae_model(True)
+    rebuilt = []
+    saved = sd_vae.base_vae, sd_vae.checkpoint_info, sd_vae.loaded_vae_file
+    try:
+        sd_vae.base_vae = sd_vae.checkpoint_info = sd_vae.loaded_vae_file = None
+        sd_vae.store_base_vae(model)
+        stored = sd_vae.base_vae
+        with mock.patch.object(sd_vae, "_rebuild_vae", lambda *a: rebuilt.append(a[2])):
+            sd_vae._load_vae_dict(model, {"decoder.conv_in.weight": torch.zeros(1)})
+    finally:
+        sd_vae.base_vae, sd_vae.checkpoint_info, sd_vae.loaded_vae_file = saved
+    checks["VAE by file over a dynamic VAE: the base VAE is kept as the object and the new one is rebuilt, never loaded in place on its read-only file mappings"] = (
+        stored is model.forge_objects.vae and [list(x) for x in rebuilt] == [["decoder.conv_in.weight"]])
+    checks["vae_is_dynamic is False for a classic VAE and for a model without forge objects, which keep loading the VAE in place"] = sd_vae.vae_is_dynamic(vae_model(False)) is False and sd_vae.vae_is_dynamic(types.SimpleNamespace()) is False
+
+    diffusion_model = torch.nn.Linear(2, 2, dtype=torch.float32)
+    diffusion_model.dtype = torch.float16
+    sdxl = types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=diffusion_model))
+    sd_models_xl.extend_sdxl(sdxl, "eps")
+    checks["extend_sdxl keeps the dtype comfy gave the diffusion model, not the dtype of its first weight (the file dtype under dynamic VRAM)"] = diffusion_model.dtype == torch.float16
+    return checks
+
+
+def main():
+    sys.path.insert(0, ROOT)
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data]
+        from modules_forge import bootstrap
+        seen_at_init = {}
+        init_aimdo = bootstrap.init_aimdo
+
+        def recorded(args):
+            seen_at_init["imported"] = [name for name in COPIES_CONTROL_LIB if name in sys.modules]
+            return init_aimdo(args)
+        bootstrap.init_aimdo = recorded
+        bootstrap.initialize()
+        bootstrap.init_aimdo = init_aimdo
+        from modules import shared_init
+        shared_init.initialize()
+        importlib.import_module("modules.processing")
+        checks = run_checks(seen_at_init)
+    for name, ok in checks.items():
+        print("ok  " if ok else "FAIL", name)
+    print("OK" if all(checks.values()) else "FAIL")
+    return 0 if all(checks.values()) else 1
+
+
+def test_dynamic_vram():
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ["OK"], result.stdout + result.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())

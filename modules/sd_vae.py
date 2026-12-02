@@ -46,12 +46,18 @@ def get_base_vae(model):
     return None
 
 
+def vae_is_dynamic(model):
+    patcher = getattr(getattr(getattr(model, "forge_objects", None), "vae", None), "patcher", None)
+    return patcher is not None and patcher.is_dynamic()
+
+
 def store_base_vae(model):
     global base_vae, checkpoint_info
     from modules_forge import forge_model
     if checkpoint_info != model.sd_checkpoint_info:
         assert not loaded_vae_file, "Trying to store non-base VAE!"
-        base_vae = model.forge_objects.vae if isinstance(model, forge_model.NativeModel) else deepcopy(model.first_stage_model.state_dict())
+        # a dynamic VAE holds read-only file mappings: it is kept and swapped, never loaded in place
+        base_vae = model.forge_objects.vae if isinstance(model, forge_model.NativeModel) or vae_is_dynamic(model) else deepcopy(model.first_stage_model.state_dict())
         checkpoint_info = model.sd_checkpoint_info
 
 
@@ -273,6 +279,10 @@ def _load_vae_dict(model, vae_dict_1):
         # The underlying AutoencoderKL does not define a `bn` module; strip these keys before strict loading.
         state_dict_to_load = {k: v for k, v in vae_dict_1.items() if not k.startswith("bn.")}
 
+    if vae_is_dynamic(model):
+        _rebuild_vae(model, forge_vae, vae_dict_1)
+        return
+
     try:
         # strict=True ensures we don't silently ignore a VAE that didn't actually load.
         target_first_stage.load_state_dict(state_dict_to_load, strict=True)
@@ -287,23 +297,26 @@ def _load_vae_dict(model, vae_dict_1):
         # If the current VAE architecture doesn't match, rebuild a VAE wrapper that matches the weights
         # (e.g. flux2/BN VAEs) and make sure Forge references are updated too.
         print(f"VAE load: state_dict mismatch, rebuilding VAE wrapper ({type(e).__name__}: {e})")
+        _rebuild_vae(model, forge_vae, vae_dict_1)
 
-        from comfy import sd as ldm_sd
 
-        device = getattr(forge_vae, "device", None)
-        rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)
-        rebuilt.throw_exception_if_invalid()
-        rebuilt.first_stage_model.requires_grad_(False)
+def _rebuild_vae(model, forge_vae, vae_dict_1):
+    from comfy import sd as ldm_sd
 
-        if hasattr(model, "forge_objects") and getattr(model.forge_objects, "vae", None) is not None:
-            model.forge_objects.vae = rebuilt
-            if hasattr(model, "forge_objects_original") and getattr(model.forge_objects_original, "vae", None) is not None:
-                model.forge_objects_original.vae = rebuilt
-            if hasattr(model, "forge_objects_after_applying_lora") and getattr(model.forge_objects_after_applying_lora, "vae", None) is not None:
-                model.forge_objects_after_applying_lora.vae = rebuilt
+    device = getattr(forge_vae, "device", None)
+    rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)
+    rebuilt.throw_exception_if_invalid()
+    rebuilt.first_stage_model.requires_grad_(False)
 
-        model.first_stage_model = rebuilt.first_stage_model
-        print("VAE load: rebuilt VAE wrapper is now active.")
+    if hasattr(model, "forge_objects") and getattr(model.forge_objects, "vae", None) is not None:
+        model.forge_objects.vae = rebuilt
+        if hasattr(model, "forge_objects_original") and getattr(model.forge_objects_original, "vae", None) is not None:
+            model.forge_objects_original.vae = rebuilt
+        if hasattr(model, "forge_objects_after_applying_lora") and getattr(model.forge_objects_after_applying_lora, "vae", None) is not None:
+            model.forge_objects_after_applying_lora.vae = rebuilt
+
+    model.first_stage_model = rebuilt.first_stage_model
+    print("VAE load: rebuilt VAE wrapper is now active.")
 
 
 def _summarize_vae_first_stage(first_stage_model) -> str:

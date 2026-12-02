@@ -42,10 +42,30 @@ FLAGS = [
     ("mmap_torch_files", "--mmap-torch-files"),
     ("disable_mmap", "--disable-mmap"),
 ]
-VALUE_FLAGS = [("reserve_vram", "--reserve-vram"), ("oneapi_device_selector", "--oneapi-device-selector")]
-VRAM_FLAGS = {"--gpu-only", "--highvram", "--lowvram", "--novram"}
+VALUE_FLAGS = [("reserve_vram", "--reserve-vram"), ("vram_headroom", "--vram-headroom"), ("oneapi_device_selector", "--oneapi-device-selector")]
+MEMORY_FLAGS = [
+    ("disable_async_offload", "--disable-async-offload"),
+    ("disable_pinned_memory", "--disable-pinned-memory"),
+    ("disable_dynamic_vram", "--disable-dynamic-vram"),
+    ("disable_nvml_pressure", "--disable-nvml-pressure"),
+    ("enable_dynamic_vram", "--enable-dynamic-vram"),
+    ("fast_disk", "--fast-disk"),
+    ("disable_fast_disk", "--disable-fast-disk"),
+    ("disable_comfy_compiler", "--disable-comfy-compiler"),
+]
+VRAM_FLAGS = {"--gpu-only", "--highvram", "--lowvram", "--novram", "--enable-dynamic-vram"}
 FAST_DEFAULT = ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops"]
-IGNORED = ["always_normal_vram", "cuda_stream", "directml", "disable_ipex_hijack", "nightly_builds"]
+LOW_VRAM_HINT = ", dynamic VRAM already offloads what does not fit in VRAM, or use --always-low-vram with --disable-dynamic-vram"
+IGNORED = {
+    "always_normal_vram": "",
+    "cuda_stream": "",
+    "directml": ", use the lts branch for DirectML",
+    "disable_ipex_hijack": "",
+    "lowvram": LOW_VRAM_HINT,
+    "medvram": LOW_VRAM_HINT,
+    "medvram_sdxl": LOW_VRAM_HINT,
+    "nightly_builds": "",
+}
 
 
 def xformers_requested(args):
@@ -69,15 +89,20 @@ def translate(args, cpu):
             fast.append("fp16_accumulation")
     if fast is not None:
         argv.append(["--fast"] + fast)
-    argv.append(["--async-offload", "2"] if args.async_offload else ["--disable-async-offload"])
-    if not args.pin_shared_memory:
-        argv.append(["--disable-pinned-memory"])
-    argv.append(["--disable-dynamic-vram"])
-    argv.append(["--disable-nvml-pressure"])
-    for name in IGNORED:
-        value = getattr(args, name)
+    if args.async_offload:
+        argv.append(["--async-offload", "2"])
+    for name, flag in MEMORY_FLAGS:
+        if getattr(args, name) and not (cpu and flag in VRAM_FLAGS):
+            argv.append([flag])
+    if args.torch_compile and not cpu and not args.enable_dynamic_vram and ["--disable-dynamic-vram"] not in argv:
+        logging.warning("--torch-compile disables dynamic VRAM, torch.compile does not compile a dynamically loaded diffusion model")
+        argv.append(["--disable-dynamic-vram"])
+    if args.pin_shared_memory:
+        logging.warning("--pin-shared-memory has no effect: pinned memory is enabled by default, --disable-pinned-memory disables it")
+    for name, hint in IGNORED.items():
+        value = getattr(args, name, None)
         if value is not None and value is not False:
-            logging.warning("--%s has no effect on the reforge_comfy backend and is ignored%s", name.replace("_", "-"), ", use the lts branch for DirectML" if name == "directml" else "")
+            logging.warning("--%s has no effect on the reforge_comfy backend and is ignored%s", name.replace("_", "-"), hint)
     return argv
 
 
@@ -97,6 +122,72 @@ def enable_mslk_xformers(args, model_management):
     model_management.XFORMERS_VERSION = xformers.__version__
     model_management.XFORMERS_ENABLED_VAE = False
     logging.warning("xformers %s detected through mslk, the VAE keeps pytorch attention", xformers.__version__)
+
+
+def console_log_level(args):
+    level = (getattr(args, "loglevel", None) or os.environ.get("SD_WEBUI_LOG_LEVEL") or "INFO").upper()
+    return "WARNING" if level == "WARN" else level
+
+
+def init_aimdo(args):
+    # main.py of the pin: before the comfy and comfy_aimdo modules that copy comfy_aimdo.control.lib are imported
+    import comfy.cli_args
+    import comfy_aimdo.control
+
+    if comfy.cli_args.enables_dynamic_vram():
+        simple_vram_headroom = None if args.reserve_vram is None else int(args.reserve_vram * 1024 ** 3)
+        comfy_aimdo.control.init(simple_vram_headroom=simple_vram_headroom, nvml_pressure=not args.disable_nvml_pressure)
+
+
+def dynamic_vram_supported(model_management):
+    if model_management.is_nvidia():
+        return True
+    if model_management.is_amd():
+        if model_management.rocm_version >= (7, 14):
+            return True
+    return False
+
+
+def enable_dynamic_vram(args, model_management, console_log_level):
+    # main.py of the pin, once comfy.model_management is imported and before any model is built
+    import comfy.cli_args
+    import comfy.memory_management
+    import comfy.model_patcher
+    import comfy_aimdo.control
+
+    if args.enable_dynamic_vram or (comfy.cli_args.enables_dynamic_vram() and dynamic_vram_supported(model_management)):
+        if (not args.enable_dynamic_vram) and (model_management.torch_version_numeric < (2, 8)):
+            logging.warning("Unsupported Pytorch detected. DynamicVRAM support requires Pytorch version 2.8 or later (2.12+ is recommended). Falling back to legacy ModelPatcher. VRAM estimates may be unreliable especially on Windows")
+        else:
+            try:
+                aimdo_initialized = comfy_aimdo.control.init_devices((d.index, int(args.vram_headroom * 1024 ** 3)) for d in model_management.get_all_torch_devices())
+            except TypeError:
+                # comfy-aimdo 0.4.9 protocol.
+                aimdo_initialized = comfy_aimdo.control.init_devices(d.index for d in model_management.get_all_torch_devices())
+
+            if aimdo_initialized:
+                if console_log_level == 'DEBUG':
+                    comfy_aimdo.control.set_log_debug()
+                elif console_log_level == 'DETAIL':
+                    try:
+                        comfy_aimdo.control.set_log_detail()
+                    except AttributeError:
+                        comfy_aimdo.control.set_log_info()
+                elif console_log_level == 'CRITICAL':
+                    comfy_aimdo.control.set_log_critical()
+                elif console_log_level == 'ERROR':
+                    comfy_aimdo.control.set_log_error()
+                elif console_log_level == 'WARNING':
+                    comfy_aimdo.control.set_log_warning()
+                else: #INFO
+                    comfy_aimdo.control.set_log_info()
+
+                comfy.model_patcher.CoreModelPatcher = comfy.model_patcher.ModelPatcherDynamic
+                comfy.memory_management.aimdo_enabled = True
+                logging.info("DynamicVRAM support detected and enabled")
+            else:
+                logging.warning("No working comfy-aimdo install detected. DynamicVRAM support disabled. Falling back to legacy ModelPatcher. VRAM estimates may be unreliable especially on Windows")
+    return comfy.memory_management.aimdo_enabled
 
 
 def check_comfy_path():
@@ -150,12 +241,15 @@ def initialize():
     cpu_wheel = torch.version.cuda is None and torch.version.hip is None and getattr(torch.version, "xpu", None) is None and not torch.backends.mps.is_available()
     check_comfy_path()
     parse_comfy_args(translate(args, args.always_cpu or cpu_wheel))
+    import comfy.cli_args
+    init_aimdo(comfy.cli_args.args)
 
     from modules_forge.compat import ldm_patched_alias
     ldm_patched_alias.install()
 
     import comfy.model_management as model_management
     enable_mslk_xformers(args, model_management)
+    dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))
     import comfy.ldm.modules.attention as attention
 
     device = model_management.get_torch_device()
@@ -163,7 +257,7 @@ def initialize():
     model_management.soft_empty_cache()
     print(f"reforge_comfy backend: device {device}, vram state {model_management.vram_state.name}, "
           f"attention {attention.optimized_attention.__name__}, streams {model_management.NUM_STREAMS}, "
-          f"pinned memory {not model_management.DISABLE_PINNED_MEMORY}")
+          f"pinned memory {not model_management.DISABLE_PINNED_MEMORY}, dynamic vram {dynamic_vram}")
 
     import modules_forge.patch_basic
     modules_forge.patch_basic.patch_all_basics()

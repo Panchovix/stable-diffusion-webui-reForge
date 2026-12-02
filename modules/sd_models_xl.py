@@ -4,7 +4,6 @@ import math
 import torch
 
 from modules import devices, shared, prompt_parser
-from modules import torch_utils
 
 import comfy.model_management as model_management
 from modules_forge import forge_schedule
@@ -106,8 +105,6 @@ class Conditioner(torch.nn.Module):
 def extend_sdxl(model, parameterization):
     """this adds a bunch of parameters to make SDXL model look a bit more like SD1.5 to the rest of the codebase."""
 
-    dtype = torch_utils.get_param(model.model.diffusion_model).dtype
-    model.model.diffusion_model.dtype = dtype
     model.model.conditioning_key = 'crossattn'
     model.cond_stage_key = 'txt'
     # model.cond_stage_model will be set in sd_hijack

@@ -1,6 +1,6 @@
 import torch
 
-from comfy.model_patcher import ModelPatcher
+from comfy.model_patcher import ModelPatcher, ModelPatcherDynamic
 from comfy.weight_adapter.lora import LoRAAdapter
 from comfy.sampler_helpers import convert_cond
 from comfy.samplers import encode_model_conds
@@ -17,6 +17,7 @@ class UnetPatcher(ModelPatcher):
 
     @classmethod
     def from_model_patcher(cls, mp):
+        cls = DynamicUnetPatcher if mp.is_dynamic() else cls
         return cls(mp.model, mp.load_device, mp.offload_device, mp.size, weight_inplace_update=mp.weight_inplace_update, fast_disk=mp.fast_disk)
 
     def clone(self, *args, **kwargs):
@@ -199,6 +200,10 @@ class UnetPatcher(ModelPatcher):
 
         self.add_patches(patches=patch_flat, strength_patch=float(strength), strength_model=1.0)
         return
+
+
+class DynamicUnetPatcher(UnetPatcher, ModelPatcherDynamic):
+    pass
 
 
 def copy_and_update_model_options(model_options, patch, name, block_name, number, transformer_index=None):
