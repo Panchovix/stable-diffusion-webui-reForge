@@ -181,6 +181,9 @@ def print_event_handler(event_name):
 def reload_model_for_text_encoder_change():
     """Special function to handle text encoder changes that forces model reload"""
     from modules import sd_models
+    from modules_forge import role_loader
+    if role_loader.text_encoder_loaded(sd_models.model_data.sd_model):
+        return
     print("Text encoder setting changed - forcing model reload to apply new text encoder")
     # Force model reload by clearing any cached state and reloading
     return sd_models.reload_model_weights(forced_reload=True)

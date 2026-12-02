@@ -111,23 +111,43 @@ def role_roots(role):
     return [os.path.realpath(root) for root in [os.path.join(paths.models_path, folder) for folder in model_index.FOLDERS[role]] + extra]
 
 
-def text_encoder_option(family, checkpoint_info):
+def te_model(option):
+    info = getattr(option, 'te_info', None)
+    return model_index.scan(info.filename).get('te_model') if info is not None else None
+
+
+def text_encoder_option(family, checkpoint_info, fallback=True):
     from modules import sd_text_encoder, shared
     options = sd_text_encoder.text_encoder_options
     selected = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
+    roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
+    preferred = (family.roles or {}).get('text_encoder')
+    automatic = next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
     if selected not in ('Automatic', 'None'):
         option = next((x for x in options if x.label == selected), None)
         if option is None:
             raise RuntimeError(f"Text encoder '{selected}' not found")
-        return option
-    roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
-    preferred = (family.roles or {}).get('text_encoder')
-    for name in (checkpoint_info.model_name, preferred):
-        option = next((x for x in options if name and x.model_name == name and os.path.realpath(x.te_info.filename).startswith(roots)), None)
-        if option is not None:
+        reference = te_model(automatic) if automatic is not None else None
+        found = te_model(option)
+        if reference is None or found == reference:
             return option
+        reason = f"sd_text_encoder {selected} is {f'a {found}' if found else 'not a'} text encoder, but {family.label or family.name} uses {reference} ({automatic.label})"
+        if not fallback:
+            raise RuntimeError(reason)
+        print(f'Notice: {reason}. Loading {automatic.label} instead, the setting keeps its value')
+        return automatic
+    if automatic is not None:
+        return automatic
     needed = f'{preferred}.safetensors' if preferred else 'a text encoder'
     raise RuntimeError(f'{family.label or family.name} needs a text encoder: put {needed} in models/text_encoders or choose one in the Text Encoder setting')
+
+
+def text_encoder_loaded(model):
+    from modules import sd_models, sd_text_encoder
+    info = getattr(model, 'sd_checkpoint_info', None)
+    family = native_diffusion_model(info.filename) if info is not None and any(x is model for x in sd_models.model_data.loaded_sd_models) else None
+    loaded = sd_text_encoder.current_text_encoder_option
+    return family is not None and loaded is not None and text_encoder_option(family, info, fallback=False).label == loaded.label
 
 
 def latent_stream(family):
@@ -161,6 +181,7 @@ def vae_file(family, role, checkpoint_info):
 
 
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
+    from modules import sd_vae
     load_device = comfy.model_management.get_torch_device()
     options = model_options(state_dict, metadata, selected_dtype, load_device)
     parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options)}
@@ -169,7 +190,15 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     encoder.option = option
     encoder._load_clip_from_checkpoint()
     parts['text_encoder'] = encoder
-    parts['vae'] = load_vae(vae_file(family, 'vae', checkpoint_info), family)
+    path = vae_file(family, 'vae', checkpoint_info)
+    try:
+        parts['vae'] = load_vae(path, family)
+    except Exception as e:
+        fallback = sd_vae.find_vae((family.roles or {}).get('vae'))
+        if fallback is None or os.path.realpath(fallback) == os.path.realpath(path):
+            raise
+        print(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
+        parts['vae'], parts['vae_rejected'] = load_vae(fallback, family), path
     if 'audio_vae' in (family.roles or {}):
         parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
     return parts

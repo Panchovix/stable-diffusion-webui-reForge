@@ -205,6 +205,9 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
 
     cache_enabled = shared.opts.sd_vae_checkpoint_cache > 0
 
+    if vae_file and vae_file == getattr(model, 'vae_rejected', None):
+        model.vae_rejected = vae_file = None
+
     if vae_file:
         if isinstance(model, forge_model.NativeModel):
             print(f"Loading VAE weights {vae_source} by role: {vae_file}")
@@ -377,6 +380,9 @@ unspecified = object()
 def reload_vae_weights(sd_model=None, vae_file=unspecified):
     if not sd_model:
         sd_model = shared.sd_model
+
+    if not any(x is sd_model for x in sd_models.model_data.loaded_sd_models):
+        raise RuntimeError('No model is loaded: the VAE setting applies to the next model that loads')
 
     checkpoint_info = sd_model.sd_checkpoint_info
     checkpoint_file = checkpoint_info.filename
