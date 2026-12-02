@@ -600,6 +600,29 @@ def run_checks():
     direct = sampling_host.sample_native(direct_unet, *(prompt_route.flat(x) for x in scheduled), init, seed=12345, sampler="euler", steps=4, sigmas=pin, cfg=4.0)
     checks["toy generate img2img: steps and denoise as the pin's KSampler with the same steps and denoise, sampled from the encoded latent with the batch noise"] = (
         seen == [round(float(s), 6) for s in pin[:-1]] and len(seen) == 4 and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct))[0]))
+
+    import comfy.sampler_helpers
+    from PIL import Image
+
+    mask = Image.new("L", (32, 32), 0)
+    mask.paste(255, (0, 0, 16, 32))
+    m = native_pipeline.noise_mask(mask)
+    prepared = [comfy.sampler_helpers.prepare_mask(m, shape, "cpu") for shape in ([1, 16, 1, 4, 4], [2, 128, 2, 2])]
+    checks["inpaint: the mask is the [-1, 1, H, W] tensor of LoadImageMask and SetLatentNoiseMask, the pin scales it to a 5D latent with T = 1 and to a 4D one"] = (
+        list(m.shape) == [1, 1, 32, 32] and torch.equal(m[0, 0], torch.from_numpy(numpy.array(mask, dtype=numpy.float32) / 255.0))
+        and [list(x.shape) for x in prepared] == [[1, 16, 1, 4, 4], [2, 128, 2, 2]]
+        and torch.equal(prepared[0][..., :2], torch.ones([1, 16, 1, 4, 2])) and torch.equal(prepared[0][..., 2:], torch.zeros([1, 16, 1, 4, 2])) and torch.equal(prepared[1][..., :1], torch.ones([2, 128, 2, 1])))
+    p = toy_p(["cat"], resize_mode=0, inpainting_fill=2)
+    p.sd_model.forge_objects.vae = vae
+    lines = io.StringIO()
+    with contextlib.redirect_stdout(lines):
+        native_pipeline.init_latent(p, pixels[:1], mask)
+        native_pipeline.init_latent(p, pixels[:1], None)
+    checks["inpaint: the mask goes to p.denoise_mask, without a mask it is None, latent noise and latent nothing give a notice"] = p.denoise_mask is None and lines.getvalue().splitlines() == ["Notice: Anima keeps the original masked content: latent noise and latent nothing do not apply"]
+    p = toy_p(["cat"], init_latent=init[:1], denoising_strength=0.6, denoise_mask=m)
+    out, _, _ = toy_generate(p)
+    kept = native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), init[:1]))[0]
+    checks["toy generate inpaint: the unmasked half keeps the init latent through the pin's denoise mask, the masked half is sampled"] = torch.allclose(out[0][..., 2:], kept[..., 2:], atol=1e-5) and not torch.allclose(out[0][..., :2], kept[..., :2], atol=1e-2)
     return checks
 
 

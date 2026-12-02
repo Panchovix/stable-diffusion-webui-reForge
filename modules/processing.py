@@ -1824,7 +1824,7 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
         image = image.to(shared.device, dtype=torch.float32)
 
         if native_pipeline.applies(self.sd_model):
-            self.init_latent = native_pipeline.init_latent(self, image)
+            self.init_latent = native_pipeline.init_latent(self, image, latent_mask if image_mask is not None else None)
             return
 
         if opts.sd_vae_encode_method != 'Full':

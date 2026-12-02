@@ -145,13 +145,24 @@ def encode(vae, pixels):
     return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
 
 
-def init_latent(p, pixels):
+def noise_mask(mask):
+    import numpy
+    import torch
+
+    # LoadImageMask and SetLatentNoiseMask of the pin: the sampler scales it to the latent with comfy.utils.reshape_mask
+    return torch.from_numpy(numpy.array(mask.convert('L'), dtype=numpy.float32) / 255.0).reshape(-1, 1, mask.height, mask.width)
+
+
+def init_latent(p, pixels, mask=None):
     import comfy.utils
 
     latent = encode(p.sd_model.forge_objects.vae, pixels)
     if p.resize_mode == 3:
         ratio = p.sd_model.family.latent['spatial']
         latent = comfy.utils.common_upscale(latent, p.width // ratio, p.height // ratio, 'bilinear', 'disabled')
+    if mask is not None and p.inpainting_fill in (2, 3):
+        notice(p, f'{label(p.sd_model.family)} keeps the original masked content: latent noise and latent nothing do not apply')
+    p.denoise_mask = None if mask is None else noise_mask(mask)
     return latent
 
 
@@ -315,5 +326,5 @@ def generate(p):
         unet = composable(p, family, unet)
     samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler,
                                           steps=p.steps, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
-                                          preview=live_preview(p, family, unet))
+                                          denoise_mask=getattr(p, 'denoise_mask', None), preview=live_preview(p, family, unet))
     return DecodedSamples(images(p, decode(objects.vae, samples)))
