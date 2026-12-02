@@ -2,6 +2,7 @@ import torch
 import contextlib
 import os
 import json
+import collections
 from comfy import model_management
 
 from modules.sd_models_config import find_parameterization
@@ -222,14 +223,36 @@ def check_quant_formats(sd, metadata, filename):
         raise RuntimeError(f'{filename} uses quantization formats this backend does not support: {", ".join(unknown)} (supported: {", ".join(QUANT_ALGOS)})')
 
 
-def weights_info(model, selected, load_device):
-    formats = sorted({m.quant_format for m in model.diffusion_model.modules() if getattr(m, 'quant_format', None)})
+def quant_modes(module, load_device):
+    formats = sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None)})
     disabled = get_disabled_quant_formats(load_device) if formats else set()
-    modes = {f: 'emulated' if f in disabled else 'native' for f in formats}
+    return {f: 'emulated' if f in disabled else 'native' for f in formats}
+
+
+def role_weights(module, dtype, load_device):
+    return ' '.join([str(dtype).removeprefix('torch.')] + [f'{f} {mode}' for f, mode in quant_modes(module, load_device).items()])
+
+
+def weights_info(model, selected, load_device, roles=None):
+    modes = quant_modes(model.diffusion_model, load_device)
     dtype = str(model.get_dtype()).removeprefix('torch.')
     shown = selected != 'Automatic' or modes or dtype not in ('float16', 'bfloat16', 'float32')
     text = ', '.join([dtype] + [f'{f} {mode}' for f, mode in modes.items()]) if shown else None
-    return {'quant_config': model.model_config.quant_config, 'dtype': dtype, 'formats': modes, 'selected': selected, 'text': text}
+    if roles:
+        text = ', '.join(f'{name} {weights}' for name, weights in roles.items())
+    return {'quant_config': model.model_config.quant_config, 'dtype': dtype, 'formats': modes, 'selected': selected, 'text': text, 'roles': roles}
+
+
+def native_roles(family, forge_objects, load_device):
+    unet, clip = forge_objects.unet, forge_objects.clip
+    roles = {'DiT' if family.arch == 'dit' else 'UNet': role_weights(unet.model.diffusion_model, unet.model.get_dtype(), load_device)}
+    if clip is not None:
+        dtype = collections.Counter(p.dtype for p in clip.cond_stage_model.parameters()).most_common(1)[0][0]
+        roles['TE'] = role_weights(clip.cond_stage_model, dtype, clip.patcher.load_device)
+    for name, vae in (('VAE', forge_objects.vae), ('audio VAE', getattr(forge_objects, 'audio_vae', None))):
+        if vae is not None:
+            roles[name] = role_weights(vae.first_stage_model, vae.vae_dtype, vae.device)
+    return roles
 
 
 def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device):
@@ -244,7 +267,8 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     sd_model.sd_model_hash = checkpoint_info.calculate_shorthash()
     sd_model.sd_model_checkpoint = checkpoint_info.filename
     sd_model.sd_checkpoint_info = checkpoint_info
-    sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device)
+    sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device, native_roles(family, forge_objects, load_device))
+    print(f"Weights format: {sd_model.weights_info['text']}")
     timer.record("forge native model")
     return sd_model
 
@@ -303,8 +327,9 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     load_device = model_management.get_torch_device()
     model_options = {"load_device": load_device, "offload_device": model_management.unet_offload_device()}
     selected_dtype = unet_dtype_option()
-    if selected_dtype in UNET_DTYPES:
-        model_options["dtype"] = UNET_DTYPES[selected_dtype]
+    dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
+    if dtype is not None:
+        model_options["dtype"] = dtype
     with _comfy.cuda_device_context(load_device):
         try:
             out = _comfy.load_state_dict_guess_config(

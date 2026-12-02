@@ -4,6 +4,7 @@ import struct
 
 import torch
 
+import comfy.model_detection
 import comfy.model_management
 import comfy.sd
 import comfy.supported_models
@@ -50,11 +51,33 @@ def quantized(sd, metadata):
     return '_quantization_metadata' in (metadata or {}) or any(key.endswith(('.comfy_quant', 'scaled_fp8')) for key in sd)
 
 
-def model_options(sd, metadata, selected_dtype, load_device):
-    from modules_forge import forge_loader
+def unet_dtype(selected, sd, metadata, filename, family=None):
+    from modules_forge import families, forge_loader
+    dtype = forge_loader.UNET_DTYPES.get(selected)
+    if dtype is None:
+        return None
+    if quantized(sd, metadata):
+        print(f'Notice: sd_unet_dtype {selected} does not apply to {os.path.basename(filename)}: its weights are quantized and keep their format')
+        return None
+    if dtype.itemsize == 1:
+        return dtype
+    if family is None:
+        config = model_index.attempt(comfy.model_detection.model_config_from_unet, sd, comfy.model_detection.unet_prefix_from_state_dict(sd), False, metadata)
+        family = families.describe(config) if config is not None else None
+    supported = family.dtypes if family is not None else ()
+    if not supported or str(dtype).removeprefix('torch.') in supported:
+        return dtype
+    names = {str(x).removeprefix('torch.'): x for x in forge_loader.UNET_DTYPES.values()}
+    fallback = next((x for x in supported if x in names), None)
+    print(f"Notice: sd_unet_dtype {selected} is not a dtype {family.label or family.name} supports ({', '.join(supported)}): loading in {fallback or 'Automatic'} instead, the setting keeps its value")
+    return names.get(fallback)
+
+
+def model_options(sd, metadata, selected_dtype, load_device, family=None, filename=''):
     options = {'load_device': load_device, 'offload_device': comfy.model_management.unet_offload_device()}
-    if selected_dtype in forge_loader.UNET_DTYPES and not quantized(sd, metadata):
-        options['dtype'] = forge_loader.UNET_DTYPES[selected_dtype]
+    dtype = unet_dtype(selected_dtype, sd, metadata, filename, family)
+    if dtype is not None:
+        options['dtype'] = dtype
     return options
 
 
@@ -183,7 +206,7 @@ def vae_file(family, role, checkpoint_info):
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     from modules import sd_vae
     load_device = comfy.model_management.get_torch_device()
-    options = model_options(state_dict, metadata, selected_dtype, load_device)
+    options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
     parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options)}
     option = text_encoder_option(family, checkpoint_info)
     encoder = option.create_text_encoder(family)

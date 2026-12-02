@@ -33,7 +33,9 @@ def get_loaded_vae_hash():
     if loaded_vae_file is None:
         return None
 
-    sha256 = hashes.sha256(loaded_vae_file, 'vae')
+    from modules_forge import native_pipeline
+    title = f'vae/{os.path.basename(loaded_vae_file)}' if native_pipeline.applies(sd_models.model_data.sd_model) else 'vae'
+    sha256 = hashes.sha256(loaded_vae_file, title)
 
     return sha256[0:10] if sha256 else None
 
