@@ -305,6 +305,95 @@ def run_checks():
     checks["infotext: family class, text encoder file and sampling mode for native families"] = fields == {"Family": "Anima", "Variant": None, "Text encoder": "qwen_3_06b_base.safetensors", "Sampling mode": "native"}
     checks["paste back: the checkpoint by title with the class suffix, the text encoder by file and the VAE map to their settings"] = mapped == {"sd_model_checkpoint": "anima-base-v1.0 [Anima]", "sd_text_encoder": "TE: qwen_3_06b_base", "sd_vae": "qwen_image_vae.safetensors"}
     checks["paste back: an SD infotext keeps its model hash and has no text encoder"] = sd["Model hash"] == "6ce0161689" and "Text encoder" not in sd
+
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.samplers
+    from modules_forge import sampling_host, sampling_link
+
+    markers = {"neg": -1.0}
+
+    class ToyEncoder:
+        def tokenize(self, text):
+            return text
+
+        def encode_from_tokens_scheduled(self, text):
+            return [[torch.full([1, 2, 4], markers.setdefault(text, float(len(markers)))), {}]]
+
+    def a1111_part(scheduled, step):
+        return next(k for k, (end, _) in enumerate(scheduled) if step <= end)
+
+    def active(extra, sigma):
+        return comfy.samplers.get_area_and_mult(dict(extra, model_conds={}, uuid=None), torch.zeros([1, 1, 1, 1]), sigma.reshape(1)) is not None
+
+    anima_sampling = comfy.model_base.model_sampling(by_name["Anima"]({}), comfy.model_base.ModelType.FLOW)
+    editing = ("[cat:dog:4]", "[cat|dog]", "[cat:dog:0.4]", "[a:b:2][c:d:6]", "[cat:cat:4]")
+    seen = []
+    for sampler in ("euler", "dpmpp_2m", "er_sde"):
+        for scheduler in ("simple", "karras"):
+            sigmas = sampling_link.native_sigmas(anima_sampling, scheduler, 8, sampler=sampler)
+            for prompt in editing:
+                scheduled = prompt_route.encode_schedule(ToyEncoder(), "weighted", prompt, 8)
+                prompt_route.set_ranges(scheduled, sigmas)
+                for step in range(8):
+                    on = [k for k, (_, entries) in enumerate(scheduled) for _, extra in entries if active(extra, sigmas[step])]
+                    seen.append(on == [a1111_part(scheduled, step)])
+    checks["prompt editing and alternation: at every step of Euler, DPM++ 2M and ER SDE with simple and karras only the part A1111 picks is active"] = len(seen) == 3 * 2 * len(editing) * 8 and all(seen)
+    single = prompt_route.encode_schedule(ToyEncoder(), "weighted", "cat", 8)
+    prompt_route.set_ranges(single, sigmas)
+    checks["a prompt without editing keeps one cond without range keys, the literal route keeps editing as text"] = len(single) == 1 and single[0][1][0][1] == {} and prompt_route.schedule("literal", "[cat:dog:4]", 8) == [[8, "[cat:dog:4]"]]
+
+    calls, areas = [], []
+
+    class ToyDiT(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+
+        def forward(self, x, t, context=None, **kwargs):
+            calls.append((t.tolist(), context[:, 0, 0].tolist()))
+            return x * self.scale + context[:, 0, 0].reshape(-1, *[1] * (x.ndim - 1))
+
+    def toy_unet():
+        model = comfy.model_base.BaseModel(by_name["Anima"]({"disable_unet_model_creation": True}), comfy.model_base.ModelType.FLOW, device=torch.device("cpu"))
+        model.diffusion_model = ToyDiT()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    original = comfy.samplers.get_area_and_mult
+
+    def spy(conds, x_in, timestep_in):
+        areas.append({k: conds[k] for k in ("timestep_start", "timestep_end") if k in conds})
+        return original(conds, x_in, timestep_in)
+
+    def sample(prompt, sampler):
+        unet = toy_unet()
+        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), "simple", 8, sampler=sampler)
+        scheduled = [prompt_route.encode_schedule(ToyEncoder(), "weighted", text, 8) for text in (prompt, "neg")]
+        for x in scheduled:
+            prompt_route.set_ranges(x, sigmas)
+        ranges = [{k: v for k, v in extra.items() if k.startswith("timestep")} for x in scheduled for _, entries in x for _, extra in entries]
+        calls.clear()
+        areas.clear()
+        samples = sampling_host.sample_native(unet, *(prompt_route.flat(x) for x in scheduled), torch.zeros([1, 16, 1, 4, 4]), seed=12345, sampler=sampler, steps=8, sigmas=sigmas, cfg=4.0)
+        return samples, scheduled[0], ranges
+
+    comfy.samplers.get_area_and_mult = spy
+    try:
+        steps_ok, keys_ok = [], []
+        for sampler in ("euler", "dpmpp_2m", "er_sde"):
+            for prompt in ("[cat:dog:4]", "[cat|dog]"):
+                samples, scheduled, ranges = sample(prompt, sampler)
+                keys_ok.append(len(areas) == 8 * len(ranges) and all(seen in ranges for seen in areas) and sum(map(bool, ranges)) == len(scheduled))
+                parts = [scheduled[a1111_part(scheduled, i)][1][0][0][0, 0, 0].item() for i in range(8)]
+                steps_ok.append([sorted(c) for _, c in calls] == [sorted([v, -1.0]) for v in parts])
+        twin = sample("[cat:cat:4]", "euler")[0]
+        plain = sample("cat", "euler")[0]
+    finally:
+        comfy.samplers.get_area_and_mult = original
+    checks["toy model in CPU: timestep_start and timestep_end reach get_area_and_mult as set, every step sees its part (Euler, DPM++ 2M, ER SDE)"] = all(keys_ok) and all(steps_ok) and len(steps_ok) == 6
+    checks["toy model in CPU: two parts with the same text give the same latent as one plain prompt"] = torch.equal(twin, plain)
     return checks
 
 

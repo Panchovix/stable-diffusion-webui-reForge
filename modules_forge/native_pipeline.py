@@ -42,6 +42,7 @@ def scheduler_name(p):
 
 
 def conds(p, clip):
+    from modules import shared
     from modules_forge import prompt_route
 
     family = p.sd_model.family
@@ -52,7 +53,10 @@ def conds(p, clip):
     prompt, negative = p.prompts[0], p.negative_prompts[0]
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
-    return [prompt_route.encode(clip, route, text) for text in (prompt, negative)]
+    scheduled = [prompt_route.encode_schedule(clip, route, text, p.steps, shared.opts.use_old_scheduling) for text in (prompt, negative)]
+    if any(len(x) > 1 for x in scheduled):
+        p.extra_generation_params['Prompt editing'] = 'sigma'
+    return scheduled
 
 
 def latent_frames(family, frames):
@@ -201,7 +205,7 @@ def infotext(p):
 
 def generate(p):
     from modules.processing import DecodedSamples
-    from modules_forge import sampling_host
+    from modules_forge import prompt_route, sampling_host, sampling_link
 
     family = p.sd_model.family
     if getattr(p, 'init_images', None) is not None:
@@ -209,12 +213,16 @@ def generate(p):
     if getattr(p, 'enable_hr', False):
         pending(f'hires fix ({label(family)})')
     objects = p.sd_model.forge_objects
-    positive, negative = conds(p, objects.clip)
+    scheduled = conds(p, objects.clip)
+    positive, negative = (prompt_route.flat(x) for x in scheduled)
     latent = empty_latent(family, p.batch_size, *fit(p, family))
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler_name(p), p.steps, sampler=sampler_name(p))
+    for x in scheduled:
+        prompt_route.set_ranges(x, sigmas)
     samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
-                                          steps=p.steps, scheduler=scheduler_name(p), cfg=p.cfg_scale,
+                                          steps=p.steps, scheduler=scheduler_name(p), sigmas=sigmas, cfg=p.cfg_scale,
                                           preview=live_preview(p, family, unet))
     return DecodedSamples(images(p, decode(objects.vae, samples)))

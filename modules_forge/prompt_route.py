@@ -49,6 +49,37 @@ def encode(clip, route, prompt):
     return clip.encode_from_tokens_scheduled(clip.tokenize(text(route, prompt)))
 
 
+def schedule(route, prompt, steps, old_scheduling=False):
+    if route != 'weighted':
+        return [[steps, prompt]]
+    return prompt_parser.get_learned_conditioning_prompt_schedules([prompt], steps, None, old_scheduling)[0]
+
+
+def encode_schedule(clip, route, prompt, steps, old_scheduling=False):
+    encoded, out = {}, []
+    for end, part in schedule(route, prompt, steps, old_scheduling):
+        if part not in encoded:
+            encoded[part] = encode(clip, route, part)
+        out.append((end, [[cond, dict(extra)] for cond, extra in encoded[part]]))
+    return out
+
+
+def flat(scheduled):
+    return [entry for _, entries in scheduled for entry in entries]
+
+
+def set_ranges(scheduled, sigmas):
+    # A1111 uses the part ending at step N up to step N included: the edge sits between sigmas N and N + 1
+    last = len(sigmas) - 1
+    edges = [(float(sigmas[min(end, last)]) + float(sigmas[min(end + 1, last)])) / 2 for end, _ in scheduled[:-1]]
+    for k, (_, entries) in enumerate(scheduled):
+        for _, extra in entries:
+            if k > 0:
+                extra['timestep_start'] = edges[k - 1]
+            if k < len(edges):
+                extra['timestep_end'] = edges[k]
+
+
 def notices(route, name, *prompts):
     marks = sorted({mark for prompt in prompts for mark in re_marks.findall(prompt)})
     out = [f'{name} takes AND as text: composable prompts do not apply to native families yet' if mark == 'AND' else
