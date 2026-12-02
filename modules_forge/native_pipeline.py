@@ -212,6 +212,16 @@ def decode(vae, samples):
     return decode_tiled(vae, latent) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
 
 
+def decode_audio(p, family, objects, samples):
+    from modules_forge.comfy_recipes import audio
+
+    p.native_audio, vae = [], getattr(objects, 'audio_vae', None)
+    if 'audio_vae' not in (family.roles or {}) or vae is None or not samples.is_nested or len(samples.unbind()) < 2:
+        return
+    out = audio.vae_decode_audio(vae, {'samples': samples})
+    p.native_audio, p.native_sample_rate = [x.float().cpu() for x in out['waveform']], out['sample_rate']
+
+
 def frames_uint8(pixels, chunk=16):
     import torch
 
@@ -242,7 +252,9 @@ def media(p, index, infotext, saved=None):
     frames = getattr(p, 'native_frames', None) or []
     if index >= len(frames):
         return []
-    result = media.MediaResult('video', frames[index], fps(p), infotext=infotext)
+    sounds = getattr(p, 'native_audio', None) or []
+    track = sounds[index] if index < len(sounds) else None
+    result = media.MediaResult('video' if track is None else 'av', frames[index], fps(p), track, None if track is None else p.native_sample_rate, infotext=infotext)
     if saved is not None:
         media.save(result, os.path.splitext(saved)[0] + media.extension(result))
     elif not getattr(p, 'is_api', False):
@@ -548,4 +560,7 @@ def generate(p):
         samples = hires(p, family, unet, objects, samples)
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
     pixels = decode(objects.vae, samples) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1]) for g in groups])
-    return DecodedSamples(images(p, pixels))
+    out = DecodedSamples(images(p, pixels))
+    if getattr(p, 'native_frames', None):
+        decode_audio(p, family, objects, samples)
+    return out

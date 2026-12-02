@@ -871,6 +871,62 @@ def run_checks():
     sd_texts, sd_data = native_pipeline.parse_prompts(sd_model, list(tagged))
     checks["native prompts lose the space and comma an extra network tag leaves at the end or before punctuation, other separators are kept"] = texts == list(tagged.values()) and data == sd_data
     checks["SD prompts keep the text A1111 leaves after removing the tags"] = sd_texts == extra_networks.parse_prompts(list(tagged))[0] == ["a cat on a table ", "a cat  on a table", "keep the subject unchanged, ", "a cat , on a table", "a cat , , on a table ", "a cat ,  on a table, "]
+
+    from modules_forge import forge_loader
+
+    class ToyAudioVAE:
+        def __init__(self, **rates):
+            self.calls = []
+            self.__dict__.update(rates)
+
+        def decode(self, latent):
+            self.calls.append(("decode", list(latent.shape)))
+            size = [latent.shape[0], latent.shape[-1] * 800, latent.shape[2]]
+            return torch.arange(torch.Size(size).numel(), dtype=torch.float32).reshape(size).remainder(97) - 48
+
+    def av_generate(streams, audio_vae=None, roles=None):
+        p = toy_p(["cat"], name="MiniMaxH3", frames=22, fps=None, is_api=True)
+        p.sd_model.forge_objects = types.SimpleNamespace(unet=p.sd_model.forge_objects.unet, clip=ToyEncoder(), vae=ToyVAE(), audio_vae=audio_vae)
+        if roles is not None:
+            p.sd_model.family = dataclasses.replace(p.sd_model.family, roles=roles)
+        original_passes = native_pipeline.passes
+        native_pipeline.passes = lambda *args, **kwargs: comfy.nested_tensor.NestedTensor(streams) if isinstance(streams, tuple) else streams
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = native_pipeline.generate(p)
+        finally:
+            native_pipeline.passes = original_passes
+        return p, out, native_pipeline.media(p, 0, "text")
+
+    streams = (torch.zeros([1, 24, 7, 4, 4]), torch.zeros([1, 32, 2, 37]))
+    p, out, result = av_generate(streams, ToyAudioVAE(audio_sample_rate=32000))
+    objects = p.sd_model.forge_objects
+    raw = ToyAudioVAE().decode(streams[1]).movedim(-1, 1)
+    std = torch.std(raw, dim=[1, 2], keepdim=True) * 5.0
+    std[std < 1.0] = 1.0
+    checks["toy generate, nested latent: stream 0 to the video VAE with decode_tiled, the last stream to the audio VAE with decode"] = (
+        objects.vae.calls == [tiled] and objects.audio_vae.calls == [("decode", [1, 32, 2, 37])] and list(out[0].shape) == [3, 32, 32])
+    checks["toy generate, nested latent: MediaResult with uint8 frames [N, H, W, 3], the fps of the hints, float32 audio [C, T] as VAEDecodeAudio and the sample rate of the VAE"] = (
+        len(result) == 1 and result[0].kind == "av" and result[0].frames.dtype == torch.uint8 and list(result[0].frames.shape) == [25, 32, 32, 3] and result[0].fps == 24
+        and result[0].audio.dtype == torch.float32 and list(result[0].audio.shape) == [2, 37 * 800] and torch.equal(result[0].audio, (raw / std)[0]) and result[0].sample_rate == 32000)
+    rates = []
+    for vae in (ToyAudioVAE(audio_sample_rate=48000), ToyAudioVAE(audio_sample_rate=48000, audio_sample_rate_output=24000), ToyAudioVAE()):
+        native_pipeline.decode_audio(p, family["MiniMaxH3"], types.SimpleNamespace(audio_vae=vae), comfy.nested_tensor.NestedTensor(streams))
+        rates.append(p.native_sample_rate)
+    checks["audio decode: the sample rate is the one of the VAE object, the output rate first, 44100 when it has none"] = rates == [48000, 24000, 44100]
+    unheard = []
+    for case in ("no role", "no object", "no audio stream"):
+        vae = None if case == "no object" else ToyAudioVAE(audio_sample_rate=32000)
+        roles = {k: v for k, v in family["MiniMaxH3"].roles.items() if k != "audio_vae"} if case == "no role" else None
+        p, out, made = av_generate(streams[0] if case == "no audio stream" else streams, vae, roles)
+        unheard.append(len(made) == 1 and made[0].kind == "video" and made[0].audio is None and made[0].sample_rate is None and p.native_audio == [] and (vae is None or vae.calls == []))
+    checks["no audio and no error when the family declares no audio VAE, none is loaded or the latent has no audio stream"] = unheard == [True, True, True]
+    p, out, still = av_generate((torch.zeros([1, 24, 1, 4, 4]), torch.zeros([1, 32, 2, 2])), ToyAudioVAE(audio_sample_rate=32000))
+    checks["a still from a nested latent: an image, no MediaResult, the audio VAE is not called"] = still == [] and p.sd_model.forge_objects.audio_vae.calls == [] and list(out[0].shape) == [3, 32, 32]
+    loaded = forge_loader.ForgeSD("unet", "clip", "vae", None)
+    loaded.audio_vae = "audio vae"
+    checks["ForgeSD.shallow_copy keeps the audio VAE of the loader, SD objects get None"] = (
+        loaded.shallow_copy().shallow_copy().audio_vae == "audio vae" and forge_loader.ForgeSD("unet", "clip", "vae", None).shallow_copy().audio_vae is None)
     return checks
 
 

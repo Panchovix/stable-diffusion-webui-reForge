@@ -163,12 +163,14 @@ class ForgeSD:
         self.clipvision = clipvision
 
     def shallow_copy(self):
-        return ForgeSD(
+        copy = ForgeSD(
             self.unet,
             self.clip,
             self.vae,
             self.clipvision
         )
+        copy.audio_vae = getattr(self, 'audio_vae', None)
+        return copy
 
 
 def model_detection_error_hint(path, state_dict):

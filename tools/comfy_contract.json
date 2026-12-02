@@ -151,6 +151,13 @@
  ],
  "python": "3.12",
  "recipes": {
+  "audio.vae_decode_audio": {
+   "body_hash": "b42e66d93955cc91cae11d3f6e8840ec1e6bc7333e4973b4bd8a08c01b82b3a2",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio.py",
+   "symbol": "vae_decode_audio"
+  },
   "edit_model.reference_latent": {
    "body_hash": "542439dc315aac7a7be304805006243a48a16ea9a486b37c87a509d8d3d51a86",
    "commit": "026ed501",
