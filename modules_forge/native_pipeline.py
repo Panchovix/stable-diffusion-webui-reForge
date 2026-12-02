@@ -124,6 +124,19 @@ def fit(p, family):
     return width, height, aligned
 
 
+def limit_batch(p):
+    family = p.sd_model.family if applies(p.sd_model) else None
+    limit = getattr(family, 'max_batch', None)
+    if limit and len(getattr(p, 'init_images', None) or []) > limit:
+        raise ValueError(f'{label(family)} takes a batch size of at most {limit}: {len(p.init_images)} init images with batch size {p.batch_size} do not fit in one batch')
+    if not limit or p.batch_size <= limit:
+        return
+    size = next(n for n in range(limit, 0, -1) if p.batch_size % n == 0)
+    count = p.n_iter * (p.batch_size // size)
+    notice(p, f'{label(family)} takes a batch size of at most {limit}: batch size {p.batch_size} with batch count {p.n_iter} runs as batch size {size} with batch count {count}')
+    p.batch_size, p.n_iter = size, count
+
+
 def empty_latent(family, batch_size, width, height, frames=None):
     import torch
 

@@ -939,6 +939,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     modules.sd_hijack.model_hijack.clear_comments()
 
     p.fill_fields_from_opts()
+    native_pipeline.limit_batch(p)
     p.setup_prompts()
 
     if isinstance(seed, list):

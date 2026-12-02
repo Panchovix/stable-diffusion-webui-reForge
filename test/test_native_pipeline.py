@@ -927,6 +927,73 @@ def run_checks():
     loaded.audio_vae = "audio vae"
     checks["ForgeSD.shallow_copy keeps the audio VAE of the loader, SD objects get None"] = (
         loaded.shallow_copy().shallow_copy().audio_vae == "audio vae" and forge_loader.ForgeSD("unet", "clip", "vae", None).shallow_copy().audio_vae is None)
+
+    from modules import processing
+
+    def limited(model, batch_size, n_iter=1):
+        saved_model = sd_models.model_data.sd_model
+        sd_models.model_data.sd_model = model
+        try:
+            p = processing.StableDiffusionProcessingTxt2Img(prompt="a cat", batch_size=batch_size, n_iter=n_iter)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                native_pipeline.limit_batch(p)
+                native_pipeline.limit_batch(p)
+            p.setup_prompts()
+        finally:
+            sd_models.model_data.sd_model = saved_model
+        return (p.batch_size, p.n_iter, [p.all_prompts[n * p.batch_size:(n + 1) * p.batch_size] for n in range(p.n_iter)]), out.getvalue().splitlines()
+
+    h3_model = types.SimpleNamespace(family=family["MiniMaxH3"])
+    two, two_lines = limited(h3_model, 2)
+    six, six_lines = limited(h3_model, 3, 2)
+    again, again_lines = limited(h3_model, 2)
+    checks["batch limit: batch size 2 on a family with max_batch 1 runs as two iterations of one, with one notice per generation"] = (
+        two == (1, 2, [["a cat"], ["a cat"]]) and two_lines == ["Notice: MiniMax H3 takes a batch size of at most 1: batch size 2 with batch count 1 runs as batch size 1 with batch count 2"]
+        and six[:2] == (1, 6) and six_lines == ["Notice: MiniMax H3 takes a batch size of at most 1: batch size 3 with batch count 2 runs as batch size 1 with batch count 6"] and again_lines == two_lines)
+    capped, capped_lines = limited(types.SimpleNamespace(family=dataclasses.replace(family["LTXAV"], max_batch=2)), 6)
+    checks["batch limit: a limit above 1 keeps the number of images with the largest batch size that divides the request"] = capped[:2] == (2, 3) and len(capped_lines) == 1
+    sdxl = families.describe(by_name["SDXL"])
+    unlimited = [limited(types.SimpleNamespace(family=f), 2, 3) for f in (family["Anima"], family["LTXAV"], sdxl, dataclasses.replace(sdxl, max_batch=1), None)]
+    checks["batch limit: families without max_batch, SD and SD with a max_batch hint keep batch size and batch count, without notice"] = all(x == ((2, 3, [["a cat"] * 2] * 3), []) for x in unlimited)
+
+    def limited_img2img(init_images, batch_size):
+        saved_model = sd_models.model_data.sd_model
+        sd_models.model_data.sd_model = types.SimpleNamespace(family=family["MiniMaxH3Image"])
+        error = None
+        try:
+            p = processing.StableDiffusionProcessingImg2Img(prompt="a cat", init_images=init_images, batch_size=batch_size)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                try:
+                    native_pipeline.limit_batch(p)
+                except ValueError as e:
+                    error = str(e)
+        finally:
+            sd_models.model_data.sd_model = saved_model
+        return p.batch_size, p.n_iter, error, out.getvalue().splitlines()
+
+    checks["batch limit: img2img with more init images than max_batch stops with a readable error and keeps the batch, one init image still runs as iterations"] = (
+        limited_img2img(["a", "b"], 2) == (2, 1, "MiniMax H3 Image takes a batch size of at most 1: 2 init images with batch size 2 do not fit in one batch", [])
+        and limited_img2img(["a", "b"], 1) == (1, 1, "MiniMax H3 Image takes a batch size of at most 1: 2 init images with batch size 1 do not fit in one batch", [])
+        and limited_img2img(["a"], 2) == (1, 2, None, ["Notice: MiniMax H3 Image takes a batch size of at most 1: batch size 2 with batch count 1 runs as batch size 1 with batch count 2"]))
+
+    frames_latents = []
+    p = toy_p(["cat"], name="MiniMaxH3", frames=20, fps=None, is_api=True)
+    p.sd_model.forge_objects = types.SimpleNamespace(unet=p.sd_model.forge_objects.unet, clip=ToyEncoder(), vae=ToyVAE(), audio_vae=None)
+    original_passes = native_pipeline.passes
+    native_pipeline.passes = lambda p, family, unet, latent, *args, **kwargs: frames_latents.append(list(latent.shape)) or comfy.nested_tensor.NestedTensor(streams)
+    try:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            native_pipeline.generate(p)
+            native_pipeline.generate(p)
+    finally:
+        native_pipeline.passes = original_passes
+    info = native_pipeline.infotext(p)
+    checks["frames: 20 frames run as 22 with one notice, the latent has the 7 latent frames of 22 and the infotext writes the final frames"] = (
+        p.frames == 22 and out.getvalue().splitlines() == ["Notice: MiniMax H3 makes 17k+5 frames: 20 frames run as 22"] and frames_latents == [[1, 32, 7, 2, 2]] * 2
+        and info["Frames"] == 22 and info["FPS"] == 24)
     return checks
 
 
