@@ -1,5 +1,6 @@
 import contextlib
 import importlib
+import io
 import logging
 import os
 import subprocess
@@ -77,6 +78,9 @@ def run_checks(seen_at_init):
     checks["log level of aimdo: --loglevel, then SD_WEBUI_LOG_LEVEL, INFO by default, WARN read as WARNING"] = (from_env, from_arg, default_level, warn) == ("DEBUG", "ERROR", "INFO", "WARNING")
 
     checks["control.init runs before comfy.memory_management, comfy.model_management and the comfy_aimdo modules that copy control.lib are imported"] = seen_at_init.get("imported") == []
+    checks["started without launch.py, as webui.py run directly: the A1111 --medvram warns and --loglevel sets the aimdo log level"] = (
+        not seen_at_init["cmd_args imported before"] and seen_at_init["log level"] == "WARNING"
+        and sum("--medvram has no effect on the reforge_comfy backend" in note for note in seen_at_init["notes"]) == 1)
 
     def comfy_args(**kw):
         base = dict(enable_dynamic_vram=False, disable_dynamic_vram=False, highvram=False, gpu_only=False, novram=False, cpu=False,
@@ -337,17 +341,26 @@ def stage_checks():
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
-        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data]
+        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data, "--medvram", "--loglevel", "warning"]
         from modules_forge import bootstrap
-        seen_at_init = {}
-        init_aimdo = bootstrap.init_aimdo
+        seen_at_init = {"cmd_args imported before": "modules.cmd_args" in sys.modules}
+        init_aimdo, enable_dynamic_vram = bootstrap.init_aimdo, bootstrap.enable_dynamic_vram
 
         def recorded(args):
             seen_at_init["imported"] = [name for name in COPIES_CONTROL_LIB if name in sys.modules]
             return init_aimdo(args)
-        bootstrap.init_aimdo = recorded
-        bootstrap.initialize()
-        bootstrap.init_aimdo = init_aimdo
+
+        def enable_recorded(args, model_management, console_log_level):
+            seen_at_init["log level"] = console_log_level
+            return enable_dynamic_vram(args, model_management, console_log_level)
+        bootstrap.init_aimdo, bootstrap.enable_dynamic_vram = recorded, enable_recorded
+        startup = io.StringIO()
+        with warnings_logged() as records, contextlib.redirect_stdout(startup):
+            bootstrap.initialize()
+        sys.stdout.write(startup.getvalue())
+        bootstrap.init_aimdo, bootstrap.enable_dynamic_vram = init_aimdo, enable_dynamic_vram
+        seen_at_init["notes"] = [r.getMessage() for r in records if r.levelno == logging.WARNING]
+        seen_at_init["startup"] = startup.getvalue()
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")

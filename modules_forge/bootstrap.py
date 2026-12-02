@@ -223,6 +223,8 @@ def parse_comfy_args(argv_groups):
 
 
 def initialize():
+    # adds the A1111 flags to the parser and COMMANDLINE_ARGS to sys.argv, as launch.py does before webui.py
+    import modules.cmd_args  # noqa: F401
     from modules_forge import args_parser
 
     args_parser.args, _ = args_parser.parser.parse_known_args()
