@@ -6,6 +6,8 @@ import comfy.ldm.modules.diffusionmodules.openaimodel
 import comfy.model_sampling
 import comfy.supported_models
 
+from modules_forge import family_hints
+
 
 class SDXL_Flux2(comfy.latent_formats.Flux2):
     latent_channels = 32
@@ -66,6 +68,17 @@ class Family:
     caps: dict = None
     preview: str = None
     rejected: str = None
+    clip_type: str = None
+    label: str = None
+    max_batch: int = None
+    defaults: dict = None
+    variants: dict = None
+    recipes: tuple = ()
+    roles: dict = None
+    forbidden: dict = None
+    required: dict = None
+    compile_verified: bool = False
+    verified: bool = False
 
 
 KINDS = {1: 'audio', 2: 'image', 3: 'video'}
@@ -156,7 +169,8 @@ def describe(model_config, model=None, clip=None, vae=None):
         preview='reshape' if fmt.latent_rgb_factors_reshape is not None else 'factors' if fmt.latent_rgb_factors is not None else None,
         rejected=None if declared else 'the model class declares no latent format',
     )
-    if fields['kind'] in ('video', 'av') and fmt.temporal_downscale_ratio > 1:
+    fields.update(family_hints.HINTS.get(cls.__name__, {}), clip_type=family_hints.CLIPTYPE.get(cls.__name__))
+    if fields.get('frames_rule') is None and fields['kind'] in ('video', 'av') and fmt.temporal_downscale_ratio > 1:
         fields['frames_rule'] = {'step': fmt.temporal_downscale_ratio, 'offset': 1, 'fps': None}
     fields['caps'] = capabilities(fields, model)
     return Family(**fields)

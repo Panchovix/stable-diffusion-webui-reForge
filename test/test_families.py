@@ -1,5 +1,7 @@
+import dataclasses
 import importlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,8 +17,9 @@ def run_checks():
     import comfy.ldm.modules.diffusionmodules.openaimodel
     import comfy.model_base
     import comfy.model_sampling
+    import comfy.sd
     import comfy.supported_models
-    from modules_forge import families
+    from modules_forge import families, family_hints
 
     models = comfy.supported_models.models
     by_name = {cls.__name__: cls for cls in models}
@@ -41,7 +44,7 @@ def run_checks():
     checks["a class and its instance give the same descriptor"] = all(families.describe(by_name[n]) == families.describe(by_name[n](dict(by_name[n].unet_config))) for n in sorted(A1111 | {"MiniMaxH3", "WAN21_T2V", "StableAudio"}))
 
     xl, wan, audio, av, flux2 = (described[n] for n in ("SDXL", "WAN21_T2V", "StableAudio", "MiniMaxH3", "Flux2"))
-    checks["fields that need the built model or text encoder are None at index time"] = all(getattr(f, k) is None for f in described.values() for k in ("arch", "model_type", "shift_kind", "text_route")) and all(f.caps["unet_blocks"] is None and f.caps["flow"] is None for f in described.values())
+    checks["fields that need the built model or text encoder are None at index time"] = all(getattr(f, k) is None for f in described.values() for k in ("arch", "model_type", "shift_kind")) and all(f.text_route is None for n, f in described.items() if "text_route" not in family_hints.HINTS.get(n, {})) and all(f.caps["unet_blocks"] is None and f.caps["flow"] is None for f in described.values())
     checks["SDXL: image, size multiple 8, CLIP text, expected TE from clip_target"] = (xl.kind, xl.size_multiple, xl.text_kind, xl.te_expected, xl.preview, xl.frames_rule, xl.nested) == ("image", 8, "clip", "sdxl_clip.SDXLClipModel", "factors", None, False)
     checks["WAN21_T2V: video latent, 4k+1 frames, size multiple 16, shift from sampling_settings"] = (wan.kind, wan.latent, wan.frames_rule, wan.size_multiple, wan.shift_default, wan.multiplier, wan.te_expected, wan.text_kind) == ("video", {"channels": 16, "dimensions": 3, "spatial": 8, "temporal": 4}, {"step": 4, "offset": 1, "fps": None}, 16, 8.0, None, "wan.te", None)
     checks["StableAudio: audio latent without size multiple"] = (audio.kind, audio.size_multiple, audio.frames_rule, audio.caps["latent_dims"]) == ("audio", None, None, 3)
@@ -59,6 +62,26 @@ def run_checks():
     xl = families.describe(by_name["SDXL"], unet, clip)
     wan = families.describe(by_name["WAN21_T2V"], dit, llm)
     checks["with the built model and text encoder: arch, model_type, text_kind and caps"] = (xl.arch, xl.model_type, xl.text_kind, xl.caps) == ("unet", "EPS", "clip", {"unet_blocks": True, "clip": True, "flow": False, "latent_dims": 4, "nested": False}) and (wan.arch, wan.model_type, wan.text_kind, wan.caps) == ("dit", "FLOW", "llm", {"unet_blocks": False, "clip": False, "flow": True, "latent_dims": 5, "nested": False})
+
+    pin = set(by_name) - {"SDXL_flux2"}
+    hinted = set(family_hints.HINTS) | set(family_hints.CLIPTYPE)
+    fields = {f.name for f in dataclasses.fields(families.Family)}
+    print("hinted classes not in the pin:", sorted(hinted - pin) or "none")
+    print("CLIP types not in comfy.sd.CLIPType:", sorted(set(family_hints.CLIPTYPE.values()) - set(comfy.sd.CLIPType.__members__)) or "none")
+    checks["every class named in the hints is a model class of the pin"] = hinted <= pin
+    checks["every CLIP type named in the hints is a comfy.sd.CLIPType member"] = set(family_hints.CLIPTYPE.values()) <= set(comfy.sd.CLIPType.__members__)
+    checks["hint keys are descriptor fields, lowercase identifiers only"] = all(set(h) <= fields - {"name", "cls", "texts", "sizes"} for h in family_hints.HINTS.values()) and all(re.fullmatch(r"[a-z][a-z0-9_]*", i) for i in family_hints.IDENTIFIERS)
+    checks["no hints for the a1111 classes"] = not (hinted & A1111)
+
+    families_now = {cls.__name__: families.describe(cls) for cls in models}
+    anima, moss, krea2, h3, h3i, ltx = (families_now[n] for n in ("Anima", "MOSSImage", "Krea2", "MiniMaxH3", "MiniMaxH3Image", "LTXAV"))
+    checks["the hint wins over the derived value"] = (moss.size_multiple, ltx.size_multiple, ltx.te_expected, ltx.nested, ltx.kind, h3.frames_rule) == (16, 32, "lt.ltxav_te", True, "av", {"step": 17, "offset": 5, "fps": 24})
+    checks["CLIP types from the table, None for the rest"] = all(families_now[n].clip_type == family_hints.CLIPTYPE.get(n) for n in families_now) and (moss.clip_type, krea2.clip_type, ltx.clip_type, h3i.clip_type, anima.clip_type, h3.clip_type) == ("MOSS_IMAGE", "KREA2", "LTXV", "MINIMAX", None, None)
+    checks["image kind by hint on a 3D latent: no frames rule, 5D latent kept"] = all((f.kind, f.frames_rule, f.caps["latent_dims"]) == ("image", None, 5) for f in (anima, krea2, h3i))
+    checks["derived frames rule after the hints: LTXAV 8k+1"] = ltx.frames_rule == {"step": 8, "offset": 1, "fps": None} and ltx.caps["nested"]
+    checks["non generative classes are kind other"] = {n for n, f in families_now.items() if f.kind == "other"} == {n for n, h in family_hints.HINTS.items() if h.get("kind") == "other"}
+    checks["priority families unverified until their windows"] = all(not f.verified and not f.compile_verified for f in families_now.values())
+    checks["the a1111 descriptors keep the hint fields at their defaults"] = all((f.clip_type, f.label, f.defaults, f.verified) == (None, None, None, False) for n, f in families_now.items() if n in A1111)
     return checks
 
 
