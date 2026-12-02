@@ -93,7 +93,7 @@ def conds(p, clip, prompt, negative, steps):
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
     old, encoder = shared.opts.use_old_scheduling, references(p, family)
-    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
+    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
@@ -114,7 +114,8 @@ def fit(p, family):
         notice(p, f'{label(family)} uses sides that are multiples of {multiple}: {p.width}x{p.height} runs as {width}x{height}')
         p.width, p.height = width, height
     rule, frames = family.frames_rule, getattr(p, 'frames', None)
-    if not frames or rule is None:
+    # one frame is a still image, the EmptyLatentImage of the pin
+    if not frames or frames == 1 or rule is None:
         return width, height, None
     aligned = max(frames, rule['offset'])
     aligned += -(aligned - rule['offset']) % rule['step']
@@ -397,6 +398,35 @@ def references(p, family):
     return encoder
 
 
+def video(p, family):
+    import numpy
+    import torch
+    from PIL import ImageOps
+    from modules_forge import prompt_route
+
+    p.video_latent = None
+    frames = {key: getattr(p, key, None) for key in ('first_frame', 'last_frame')}
+    found = active(p, family, 'video')[:1] if getattr(p, 'init_latent', None) is None else []
+    width, height, length = fit(p, family) if found else (None, None, None)
+    if length is None:
+        if any(x is not None for x in frames.values()):
+            notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
+        return None
+    if p.batch_size > 1:
+        raise ValueError(f'{label(family)} takes a batch size of 1 with its video recipe: the request asks for {p.batch_size}')
+    from modules.api import api
+    name, function, args = found[0]
+    # LoadImage of the pin
+    frames = {key: None if x is None else torch.from_numpy(numpy.array(ImageOps.exif_transpose(api.decode_base64_to_image(x) if isinstance(x, str) else x).convert('RGB')).astype(numpy.float32) / 255.0)[None,]
+              for key, x in frames.items()}
+
+    def encoder(clip, route, text):
+        cond, latent = call(name, function, clip, p.sd_model.forge_objects.vae, prompt_route.text(route, text), width, height, length, **frames, **args)
+        p.video_latent = latent['samples']
+        return cond
+    return encoder
+
+
 def untag(prompt):
     import re
     from modules import extra_networks
@@ -547,12 +577,16 @@ def generate(p):
     import torch
     from modules import shared
     from modules.processing import DecodedSamples
-    from modules_forge import prompt_route
+    from modules_forge import family_controls, prompt_route
 
     family = p.sd_model.family
     check(family, p.sampler_name, p.scheduler)
     if family.seed_required and p.seed is None:
         raise ValueError(f'{label(family)} needs an integer seed, -1 for a random one: the request has none')
+    variant = getattr(p, 'variant', None) or family_controls.detect_variant(family, getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'filename', None))
+    needs = ((family.variants or {}).get(variant) or {}).get('recipe')
+    if needs is not None and recipe(needs) is None:
+        raise ValueError(f'{label(family)} {variant} needs its {needs} recipe, not available yet')
     hires_fix = getattr(p, 'enable_hr', False)
     if hires_fix:
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
@@ -564,7 +598,7 @@ def generate(p):
     scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps) for g in groups]
     positive, negative = (prompt_route.flat(x) for x in scheduled[0])
     size, init = fit(p, family), getattr(p, 'init_latent', None)
-    latent = empty_latent(family, p.batch_size, *size) if init is None else init
+    latent = init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
     p.sd_model.forge_objects.unet = shift(p, family, objects.unet)
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)

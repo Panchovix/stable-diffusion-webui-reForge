@@ -20,6 +20,7 @@ RECIPES = {
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
     'enhancer': {'function': 'textgen.text_generate_v2', 'applies_to': 'prompt'},
     'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
+    'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},
 }
 
 REJECTED = {
@@ -75,9 +76,9 @@ HINTS = {
         'frames_rule': {'step': 17, 'offset': 5, 'fps': 24},
         'max_batch': 1,
         'seed_required': True,
-        'defaults': {'steps': 20, 'cfg': 1.0, 'sampler': 'res_multistep', 'scheduler': 'simple'},
-        'variants': {'fl2va': {'match': 'fl2va'}, 'ref2va': {'match': 'ref2va'}},
-        'recipes': ('shift_av', 't2va', 'fl2va', 'ref2va'),
+        'defaults': {'steps': 20, 'cfg': 1.0, 'sampler': 'res_multistep', 'scheduler': 'simple', 'recipes': {'fl2va': {}}},
+        'variants': {'fl2va': {'match': 'fl2va'}, 'ref2va': {'match': 'ref2va', 'recipe': 'ref2va'}},
+        'recipes': ('shift_av', 'fl2va', 'ref2va'),
         'roles': {'text_encoder': 'qwen3vl_32b_minimax_h3_int8_convrot', 'vae': 'minimax_h3_video_vae_fp16', 'audio_vae': 'minimax_h3_audio_vae_fp32'},
         'compile_verified': False,
         'verified': False,

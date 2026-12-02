@@ -885,7 +885,7 @@ def run_checks():
             return torch.arange(torch.Size(size).numel(), dtype=torch.float32).reshape(size).remainder(97) - 48
 
     def av_generate(streams, audio_vae=None, roles=None):
-        p = toy_p(["cat"], name="MiniMaxH3", seed=12345, frames=22, fps=None, is_api=True)
+        p = toy_p(["cat"], name="MiniMaxH3", seed=12345, frames=22, fps=None, is_api=True, recipes={"fl2va": None})
         p.sd_model.forge_objects = types.SimpleNamespace(unet=p.sd_model.forge_objects.unet, clip=ToyEncoder(), vae=ToyVAE(), audio_vae=audio_vae)
         if roles is not None:
             p.sd_model.family = dataclasses.replace(p.sd_model.family, roles=roles)
@@ -979,7 +979,7 @@ def run_checks():
         and limited_img2img(["a"], 2) == (1, 2, None, ["Notice: MiniMax H3 Image takes a batch size of at most 1: batch size 2 with batch count 1 runs as batch size 1 with batch count 2"]))
 
     frames_latents = []
-    p = toy_p(["cat"], name="MiniMaxH3", seed=12345, frames=20, fps=None, is_api=True)
+    p = toy_p(["cat"], name="MiniMaxH3", seed=12345, frames=20, fps=None, is_api=True, recipes={"fl2va": None})
     p.sd_model.forge_objects = types.SimpleNamespace(unet=p.sd_model.forge_objects.unet, clip=ToyEncoder(), vae=ToyVAE(), audio_vae=None)
     original_passes = native_pipeline.passes
     native_pipeline.passes = lambda p, family, unet, latent, *args, **kwargs: frames_latents.append(list(latent.shape)) or comfy.nested_tensor.NestedTensor(streams)
@@ -1008,7 +1008,7 @@ def run_checks():
 
     checks["MiniMaxH3 hints: av at 24 fps on 17k+5, audio VAE role, 20 steps of RES Multistep and simple at CFG 1, literal route, sides of 32, batch 1, integer seed, no config asked of the video DiT"] = (
         h3.kind == "av" and h3.frames_rule == {"step": 17, "offset": 5, "fps": 24} and h3.roles["audio_vae"] == "minimax_h3_audio_vae_fp32" and h3.text_route == "literal"
-        and h3.defaults == {"steps": 20, "cfg": 1.0, "sampler": "res_multistep", "scheduler": "simple"} and native_pipeline.sampler_name("RES Multistep") == "res_multistep"
+        and h3.defaults == {"steps": 20, "cfg": 1.0, "sampler": "res_multistep", "scheduler": "simple", "recipes": {"fl2va": {}}} and native_pipeline.sampler_name("RES Multistep") == "res_multistep"
         and h3.size_multiple == 32 and h3.max_batch == 1 and h3.seed_required and h3.required is None and "shift_av" in h3.recipes and "shift_av" not in h3i.recipes and not h3i.seed_required)
     checks["MiniMaxH3: the default video is the nominal 5 s, 124 frames at 24 fps"] = family_controls.video_defaults(h3)[1:] == (124, 24)
     checks["MiniMaxH3: 512x288 with 22 frames gives the nested latent ComfyUI saved for t2va-22f, video [1, 24, 7, 18, 32] and audio [1, 32, 2, 37]"] = h3_empty(512, 288, 22) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]]
@@ -1055,6 +1055,111 @@ def run_checks():
         except ValueError as e:
             refused.append((str(e), p.sd_model.forge_objects.clip.seen, list(calls)))
     checks["MiniMaxH3: a null seed stops with a legible error before the encode and the sampling, other families take it as random"] = refused == [("MiniMax H3 needs an integer seed, -1 for a random one: the request has none", [], []), None]
+
+    from modules_forge.comfy_recipes import minimax_h3
+
+    class AVClip:
+        def __init__(self, seen):
+            self.seen = seen
+
+        def tokenize(self, text, images=None):
+            self.seen.append(("tokenize", text, None if images is None else [list(x.shape) for x in images]))
+            return text
+
+        def encode_from_tokens_scheduled(self, text):
+            self.seen.append(("encode", text))
+            return [[torch.full([1, 3, 8], float(len(text))), {}]]
+
+    class AVVAE(ToyVAE):
+        def __init__(self, seen):
+            self.calls = seen
+
+        def encode(self, pixels):
+            self.calls.append(("vae.encode", list(pixels.shape)))
+            return pixels.movedim(-1, 1)[:, :, ::16, ::16].unsqueeze(2).repeat(1, 8, 1, 1, 1)
+
+    first_png = Image.fromarray(numpy.random.RandomState(7).randint(0, 256, (288, 512, 3), dtype=numpy.uint8))
+    last_png = first_png.transpose(Image.FLIP_LEFT_RIGHT)
+    as_loaded = [torch.from_numpy(numpy.array(x).astype(numpy.float32) / 255.0)[None,] for x in (first_png, last_png)]
+    prompt = "A ginger cat sits on a wooden table and meows softly."
+
+    def av_generate(**fields):
+        seen = []
+        p = toy_p([prompt], name="MiniMaxH3", seed=12345, sampler_name="RES Multistep", cfg_scale=1.0, width=512, height=288, **fields)
+        unet = cpu_unet("MiniMaxH3", comfy.model_base.ModelType.FLOW_AV)
+        p.sd_model.forge_objects = types.SimpleNamespace(unet=unet, clip=AVClip(seen), vae=AVVAE(seen))
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            seen.append(("sample_native", positive, latent, {k: kwargs[k] for k in ("seed", "sampler", "scheduler", "steps", "cfg")}))
+            return comfy.sample.fix_empty_latent_channels(unet, latent)
+
+        original_native, sampling_host.sample_native = sampling_host.sample_native, spy_native
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                image = native_pipeline.generate(p)
+        except ValueError as e:
+            image = e
+        finally:
+            sampling_host.sample_native = original_native
+        return p, image, seen, [x for x in out.getvalue().splitlines() if "live previews" not in x]
+
+    def stream_shapes(latent):
+        return [list(t.shape) for t in (latent.unbind() if latent.is_nested else [latent])]
+
+    def order(seen):
+        return [x[0] if x[0] in ("sample_native", "encode") else x[:2] if x[0] == "tokenize" else (x[0], x[1]) for x in seen]
+
+    sampled = {"seed": 12345, "sampler": "res_multistep", "scheduler": "simple", "steps": 4, "cfg": 1.0}
+    p, image, seen, lines = av_generate(frames=22, first_frame=first_png, last_frame=last_png)
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    keyframes = positive[0][1].get("minimax_keyframes", [])
+    direct_cond, direct_latent = minimax_h3.minimax_h3_image_to_video(AVClip([]), AVVAE([]), prompt, 512, 288, 22, first_frame=as_loaded[0], last_frame=as_loaded[1])
+    checks["fl2va-primero-ultimo: MiniMaxH3ImageToVideo in the order of the oracle graph, then the plain negative, the sampler and VAEDecode of stream 0"] = (
+        order(seen) == [("tokenize", prompt), "encode", ("vae.encode", [1, 288, 512, 3]), ("vae.encode", [1, 288, 512, 3]), ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])]
+        and seen[0][2] == [[1, 288, 512, 3], [1, 288, 512, 3]] and seen[4][2] is None and kwargs == sampled and lines == [])
+    checks["fl2va: the positive carries minimax_keyframes at frames 0 and 21 with the video VAE latents of the frames loaded like LoadImage, equal to the recipe called directly"] = (
+        sorted(positive[0][1]) == ["minimax_keyframes"] and [sorted(k) for k in keyframes] == [["latent", "resolved_frame_index"]] * 2 and [k["resolved_frame_index"] for k in keyframes] == [0, 21]
+        and torch.equal(positive[0][0], direct_cond[0][0]) and all(torch.equal(a["latent"], b["latent"]) for a, b in zip(keyframes, direct_cond[0][1]["minimax_keyframes"]))
+        and torch.equal(keyframes[0]["latent"], AVVAE([]).encode(as_loaded[0])) and torch.equal(keyframes[1]["latent"], AVVAE([]).encode(as_loaded[1])))
+    checks["fl2va: the sampler gets the empty latent of the recipe, video [1, 24, 7, 18, 32] and audio [1, 32, 2, 37] in zeros, as ComfyUI saved them"] = (
+        latent is p.video_latent and stream_shapes(latent) == stream_shapes(direct_latent["samples"]) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]] and not any(t.any() for t in latent.unbind())
+        and len(p.native_frames) == 1 and list(p.native_frames[0].shape) == [25, 144, 256, 3] and [list(x.shape) for x in image] == [[3, 144, 256]])
+    p, image, seen, lines = av_generate(frames=22, first_frame=png(first_png))
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    checks["fl2va-primero: one keyframe at frame 0, a base64 frame loaded like a PIL one"] = (
+        order(seen)[:3] == [("tokenize", prompt), "encode", ("vae.encode", [1, 288, 512, 3])] and seen[0][2] == [[1, 288, 512, 3]]
+        and [k["resolved_frame_index"] for k in positive[0][1]["minimax_keyframes"]] == [0] and torch.equal(positive[0][1]["minimax_keyframes"][0]["latent"], AVVAE([]).encode(as_loaded[0])) and kwargs == sampled)
+    p, image, seen, lines = av_generate(frames=22)
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    checks["t2va-22f: MiniMaxH3ImageToVideo without frames, the prompt tokenized with no images, no VAE encode and no keyframes"] = (
+        order(seen) == [("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])] and seen[0][2] == []
+        and positive[0][1] == {} and stream_shapes(latent) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]] and kwargs == sampled and lines == [])
+    p, image, seen, lines = av_generate(frames=1)
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    checks["foto-1f: one frame is the still of CLIPTextEncode and EmptyLatentImage, video [1, 24, 1, 18, 32] and audio [1, 32, 2, 2], decoded whole like VAEDecode"] = (
+        order(seen) == [("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode", [1, 24, 1, 18, 32])] and seen[0][2] is None
+        and p.video_latent is None and stream_shapes(comfy.sample.fix_empty_latent_channels(cpu_unet("MiniMaxH3", comfy.model_base.ModelType.FLOW_AV), latent)) == [[1, 24, 1, 18, 32], [1, 32, 2, 2]]
+        and [list(x.shape) for x in image] == [[3, 144, 256]] and not getattr(p, "native_frames", None) and kwargs == sampled and lines == [])
+    p, image, seen, lines = av_generate(frames=22, first_frame=first_png, recipes={"fl2va": None})
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    still = av_generate(frames=1, last_frame=last_png)
+    checks["fl2va null in the request, or a still, gives the plain encode and empty latent, the first and last frames left out with a notice"] = (
+        order(seen)[:2] == [("tokenize", prompt), "encode"] and seen[0][2] is None and positive[0][1] == {} and not latent.is_nested and list(latent.shape) == [1, 32, 7, 18, 32]
+        and lines == still[3] == ["Notice: MiniMax H3 takes the first and last frames only in a video from its video recipe: they are left out"] and ("vae.encode", [1, 288, 512, 3]) not in still[2])
+    unlimited = types.SimpleNamespace(family=dataclasses.replace(h3, max_batch=None))
+    batch = av_generate(frames=22, first_frame=first_png, batch_size=2, seeds=[12345, 12346], sd_model=unlimited)
+    checks["fl2va: the recipe makes one video, so a batch of 2 stops with a legible error before the encode, also on a family without max_batch"] = (
+        isinstance(batch[1], ValueError) and str(batch[1]) == "MiniMax H3 takes a batch size of 1 with its video recipe: the request asks for 2" and batch[2] == [])
+
+    def named_dit(name):
+        return types.SimpleNamespace(family=dataclasses.replace(h3), sd_checkpoint_info=types.SimpleNamespace(filename=f"/models/diffusion_models/{name}.safetensors"))
+
+    ref2va = [av_generate(frames=22, variant="ref2va", reference_images=[first_png]), av_generate(frames=22, sd_model=named_dit("minimax_h3_ref2va_pruned_bf16"))]
+    fl2va = av_generate(frames=22, sd_model=named_dit("minimax_h3_fl2va_pruned_bf16"))
+    checks["ref2va: the variant, given or detected from the DiT name, stops with a legible error before the encode until its recipe exists, the fl2va DiT generates"] = (
+        [str(x[1]) for x in ref2va] == ["MiniMax H3 ref2va needs its ref2va recipe, not available yet"] * 2 and all(isinstance(x[1], ValueError) and x[2] == [] for x in ref2va)
+        and not isinstance(fl2va[1], Exception) and order(fl2va[2])[:2] == [("tokenize", prompt), "encode"] and fl2va[3] == [])
     return checks
 
 

@@ -161,6 +161,9 @@ def create(elem_id):
 
 
 def frames_run(rule, frames):
+    # one frame is a still image, as in native_pipeline.fit
+    if int(frames) == 1:
+        return None
     aligned = max(int(frames), rule['offset'])
     return aligned + -(aligned - rule['offset']) % rule['step']
 
@@ -177,6 +180,8 @@ def duration_text(frames, fps):
         return ''
     rule = video_defaults(family)[0]
     aligned = frames_run(rule, frames)
+    if aligned is None:
+        return '<p>1 frame makes a still image</p>'
     note = '' if aligned == int(frames) else f"{int(frames)} frames run as {aligned} ({rule['step']}k+{rule['offset']}), "
     return f'<p>{note}{aligned / fps:.2f} s</p>'
 

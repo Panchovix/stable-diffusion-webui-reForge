@@ -333,6 +333,10 @@ def output_checks(data, by_name, video, audio, text):
         states["MiniMaxH3"][:3] == (True, 124, 24) and states["LTXAV"][:3] == (True, 121, media.FPS) and states["Anima"][0] is False and states["MOSSImage"][0] is False
         and states["MiniMaxH3"][3] == "<p>20 frames run as 22 (17k+5), 0.92 s</p>" and states["Anima"][3] == "")
     checks["Video accordion: the frames step of the rule also when the checkpoint did not change, the value only when it did"] = states["MiniMaxH3"][4:] == (17, 17, False) and states["LTXAV"][4:] == (8, 8, False)
+    sd_models.model_data.sd_model = stub("MiniMaxH3")
+    still = family_controls.duration_text(1, 24)
+    sd_models.model_data.sd_model = None
+    checks["Video accordion: 1 frame is a still image as the native pipeline makes it, with no duration"] = still == "<p>1 frame makes a still image</p>"
 
     p = processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat")
     sd_models.model_data.sd_model = stub("MiniMaxH3")
