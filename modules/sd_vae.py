@@ -45,9 +45,10 @@ def get_base_vae(model):
 
 def store_base_vae(model):
     global base_vae, checkpoint_info
+    from modules_forge import forge_model
     if checkpoint_info != model.sd_checkpoint_info:
         assert not loaded_vae_file, "Trying to store non-base VAE!"
-        base_vae = deepcopy(model.first_stage_model.state_dict())
+        base_vae = model.forge_objects.vae if isinstance(model, forge_model.NativeModel) else deepcopy(model.first_stage_model.state_dict())
         checkpoint_info = model.sd_checkpoint_info
 
 
@@ -199,12 +200,17 @@ def load_vae_dict(filename, map_location):
 
 def load_vae(model, vae_file=None, vae_source="from unknown source"):
     global vae_dict, base_vae, loaded_vae_file
+    from modules_forge import forge_model, role_loader
     # save_settings = False
 
     cache_enabled = shared.opts.sd_vae_checkpoint_cache > 0
 
     if vae_file:
-        if cache_enabled and vae_file in checkpoints_loaded:
+        if isinstance(model, forge_model.NativeModel):
+            print(f"Loading VAE weights {vae_source} by role: {vae_file}")
+            store_base_vae(model)
+            _load_vae_dict(model, role_loader.load_vae(vae_file, model.family))
+        elif cache_enabled and vae_file in checkpoints_loaded:
             # use vae checkpoint cache
             print(f"Loading VAE weights {vae_source}: cached {get_filename(vae_file)}")
             store_base_vae(model)
@@ -243,6 +249,10 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
 
 # don't call this from outside
 def _load_vae_dict(model, vae_dict_1):
+    if not isinstance(vae_dict_1, dict):
+        model.forge_objects.vae = model.forge_objects_original.vae = model.forge_objects_after_applying_lora.vae = vae_dict_1
+        model.first_stage_model = vae_dict_1.first_stage_model
+        return
     # Prefer loading into the Forge VAE wrapper if available, because decode/encode in Forge uses it directly.
     forge_vae = getattr(getattr(model, "forge_objects", None), "vae", None)
     target_first_stage = getattr(forge_vae, "first_stage_model", None) if forge_vae is not None else None

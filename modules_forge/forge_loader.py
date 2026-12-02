@@ -17,7 +17,7 @@ from comfy.quant_ops import QUANT_ALGOS
 from modules_forge.args_parser import args
 
 
-def maybe_override_text_encoder(forge_objects, checkpoint_info):
+def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
     try:
         from modules import sd_text_encoder, shared
         import gc
@@ -88,7 +88,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
         
         # Load the separate text encoder
         print(f"Loading separate text encoder: {selected_option.label}")
-        separate_te = selected_option.create_text_encoder()
+        separate_te = selected_option.create_text_encoder(family) if family is not None else selected_option.create_text_encoder()
         separate_te.option = selected_option  # Add option reference
         separate_te._load_clip_from_checkpoint()  # Force load
         
@@ -145,6 +145,8 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
         return forge_objects
         
     except Exception as e:
+        if family is not None:
+            raise
         print(f"Error loading separate text encoder: {e}")
         return forge_objects  # Fall back to original
 
@@ -334,7 +336,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     
     family = families.describe(forge_objects.unet.model.model_config)
     if family.sampling_mode == 'native':
-        return native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device)
+        return native_model(timer, checkpoint_info, maybe_override_text_encoder(forge_objects, checkpoint_info, family), selected_dtype, load_device)
     texts, sizes = family.texts, family.sizes
     if parameterization is None:
         parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'
