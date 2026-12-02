@@ -270,6 +270,7 @@ options_templates.update(options_section(('compatibility', "Compatibility", "sd"
     "use_downcasted_alpha_bar": OptionInfo(False, "Downcast model alphas_cumprod to fp16 before sampling. For reproducing old seeds.", infotext="Downcast alphas_cumprod"),
     "refiner_switch_by_sample_steps": OptionInfo(False, "Switch to refiner by sampling steps instead of model timesteps. Old behavior for refiner.", infotext="Refiner switch by sampling steps"),
     "use_old_clip_g_load_and_ztsnr_application": OptionInfo(False, "Use old (incorrect) CLIP G load and ztSNR application. For reproducing old seeds.", infotext="Old CLIP G load and ztSNR application"),
+    "use_old_ztsnr_double_rescale": OptionInfo(False, "Rescale to zero terminal SNR again on checkpoints that already carry it (ztsnr key), as before. For reproducing old seeds.", infotext="Old ztsnr double rescale"),
 }))
 
 options_templates.update(options_section(('interrogate', "Interrogate"), {

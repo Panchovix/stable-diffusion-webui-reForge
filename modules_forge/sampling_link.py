@@ -353,11 +353,12 @@ def generation(p):
     )
     override = rescale and not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False)
     pristine = p.sd_model.forge_objects.unet.get_model_object('model_sampling') if rescale else None
+    rescale_sigmas = rescale and (not getattr(pristine, 'zsnr', False) or opts.use_old_ztsnr_double_rescale)
     refiner = getattr(p, 'refiner_checkpoint_info', None)
     logger.debug(
         "sampling_link: ztsnr_solo_base=%s doble_ztsnr=%s tabla_al_crear=%s ams_no_refiner=%s ztsnr_ams_discreto=%s",
         p.sd_model.sd_checkpoint_info.title if rescale else None,
-        doble_ztsnr(rescale, pristine),
+        doble_ztsnr(rescale_sigmas, pristine),
         tabla_al_crear(override, isinstance(p, processing.StableDiffusionProcessingImg2Img)),
         ams_no_refiner(ams, refiner is not None and refiner != p.sd_model.sd_checkpoint_info),
         force_apply_ztsnr,
@@ -379,10 +380,11 @@ def generation(p):
             if _pristine_hashes.setdefault(pristine, pristine_hash) != pristine_hash:
                 logger.warning("model_sampling was written in place after it was first read: %s, now %s", _pristine_hashes[pristine], pristine_hash)
                 _pristine_hashes[pristine] = pristine_hash
-            ztsnr_model_sampling = copy.deepcopy(pristine)
-            # fixed devices by rule: rescale on a CPU fp32 copy, table and its log on table_device()
-            ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(sigmas).to(table_device()))
-            _generations[id(p)] = (weakref.ref(ztsnr_model), ztsnr_model_sampling, weakref.ref(pristine))
+            if rescale_sigmas:
+                ztsnr_model_sampling = copy.deepcopy(pristine)
+                # fixed devices by rule: rescale on a CPU fp32 copy, table and its log on table_device()
+                ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(sigmas).to(table_device()))
+                _generations[id(p)] = (weakref.ref(ztsnr_model), ztsnr_model_sampling, weakref.ref(pristine))
             ztsnr_model = weakref.ref(ztsnr_model)
         if modifiers:
             modified = modify_alphas_cumprod(p, modifiers)
