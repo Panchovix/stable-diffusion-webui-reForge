@@ -2,6 +2,8 @@ setuptools>=77.0.3,<81  # torch 2.15 needs >=77.0.3, pkg_resources warns in 81 a
 GitPython==3.1.32
 pillow==10.4.0
 accelerate==0.21.0
+av==18.1.1; python_version < "3.12"
+av==19.0.2; python_version >= "3.12"
 blendmodes==2024.1.1
 clean-fid==0.1.35
 comfy-aimdo==0.6.0

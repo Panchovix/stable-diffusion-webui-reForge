@@ -549,6 +549,16 @@ def configure_forge_reference_checkout(a1111_home: Path):
 
 def start():
     print(f"Launching {'API server' if '--nowebui' in sys.argv else 'Web UI'} with arguments: {shlex.join(sys.argv[1:])}")
+    # find_spec and not import: importing comfy_kitchen loads torch and the CUDA libraries before the backend sets the device
+    if importlib.util.find_spec("comfy_kitchen") is None:
+        with open(os.path.join(script_path, "requirements_versions.txt"), encoding="utf8") as file:
+            pin = next((line.strip() for line in file if line.startswith("comfy-kitchen==")), "comfy-kitchen")
+        errors.print_error_explanation(f"""
+comfy-kitchen is required and it is not installed: the ComfyUI backend imports it.
+Install the version from requirements_versions.txt with:
+"{python}" -m pip install {pin}
+""")
+        sys.exit(1)
     try:
         import setuptools  # noqa: F401, loads the distutils shim that gradio needs on a fresh venv
     except ImportError:
