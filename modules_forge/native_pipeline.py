@@ -76,6 +76,9 @@ def shift(p, family, unet):
     if isinstance(base, comfy.model_sampling.ModelSamplingFlux):
         p.extra_generation_params['Mu'] = value
         return model_advanced.model_sampling_flux(unet, value, value, p.width, p.height)
+    if getattr(base, 'audio_shift', None) is not None:
+        p.extra_generation_params['Shift'] = value
+        return call('shift_av', recipe('shift_av'), unet, value, base.audio_shift)
     if isinstance(base, comfy.model_sampling.ModelSamplingDiscreteFlow):
         p.extra_generation_params['Shift'] = value
         return model_advanced.model_sampling_sd3(unet, value, multiplier=base.multiplier)

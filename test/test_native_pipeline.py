@@ -1160,6 +1160,14 @@ def run_checks():
     checks["ref2va: the variant, given or detected from the DiT name, stops with a legible error before the encode until its recipe exists, the fl2va DiT generates"] = (
         [str(x[1]) for x in ref2va] == ["MiniMax H3 ref2va needs its ref2va recipe, not available yet"] * 2 and all(isinstance(x[1], ValueError) and x[2] == [] for x in ref2va)
         and not isinstance(fl2va[1], Exception) and order(fl2va[2])[:2] == [("tokenize", prompt), "encode"] and fl2va[3] == [])
+    p, image, seen, lines = av_generate(frames=22, shift=10.0)
+    shifted_unet = p.sd_model.forge_objects.unet
+    ms, ref = shifted_unet.get_model_object("model_sampling"), minimax_h3.minimax_h3_sigma_shift(h3_unet, 10.0, 3.0).get_model_object("model_sampling")
+    options = shifted_unet.model_options["transformer_options"]
+    checks["shift on MiniMaxH3: the UI and API shift is the video shift of MiniMaxH3SigmaShift with the audio shift of the class, in the sampler and the DiT, and in the infotext"] = (
+        isinstance(ms, comfy.model_sampling.ModelSamplingAV) and (ms.shift, ms.audio_shift, ms.audio_scale) == (10.0, 3.0, 10.0 / 3.0) and torch.equal(ms.sigmas, ref.sigmas)
+        and (options["minimax_h3_sigma_shift_video"], options["minimax_h3_sigma_shift_audio"]) == (10.0, 3.0) and p.extra_generation_params["Shift"] == 10.0
+        and "sample_native" in order(seen) and lines == [])
     return checks
 
 
