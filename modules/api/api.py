@@ -493,14 +493,12 @@ class Api:
 
         send_images = args.pop('send_images', True)
         args.pop('save_images', None)
-        family_images = decode_family_images(args)
+        args.update(decode_family_images(args))
 
         add_task_to_queue(task_id)
 
         with self.queue_lock:
             with closing(StableDiffusionProcessingTxt2Img(sd_model=shared.sd_model, **args)) as p:
-                for name, value in family_images.items():
-                    setattr(p, name, value)
                 p.is_api = True
                 p.scripts = script_runner
                 p.outpath_grids = opts.outdir_txt2img_grids
@@ -567,14 +565,12 @@ class Api:
 
         send_images = args.pop('send_images', True)
         args.pop('save_images', None)
-        family_images = decode_family_images(args)
+        args.update(decode_family_images(args))
 
         add_task_to_queue(task_id)
 
         with self.queue_lock:
             with closing(StableDiffusionProcessingImg2Img(sd_model=shared.sd_model, **args)) as p:
-                for name, value in family_images.items():
-                    setattr(p, name, value)
                 p.init_images = [decode_base64_to_image(x) for x in init_images]
                 p.is_api = True
                 p.scripts = script_runner

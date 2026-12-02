@@ -188,6 +188,7 @@ class StableDiffusionProcessing:
     fps: float = None
     first_frame: str = None
     last_frame: str = None
+    reference_images: list = None
 
     scripts_value: scripts.ScriptRunner = field(default=None, init=False)
     script_args_value: list = field(default=None, init=False)
