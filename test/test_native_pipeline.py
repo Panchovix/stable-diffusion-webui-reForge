@@ -1678,9 +1678,9 @@ def run_checks():
              "resize": (post_processing, "scale_longer_dimension"), "preprocess": (lt, "ltxv_preprocess"), "guide": (lt, "ltxv_add_guide"), "crop": (lt, "ltxv_crop_guides"),
              "resize_dims": (post_processing, "scale_dimensions"), "ancestral": (custom_sampler, "sampler_euler_ancestral")}
 
-    def staged_run(**fields):
+    def staged_run(prompt="a cat", **fields):
         log, error, out = [], None, io.StringIO()
-        p = toy_p(["a cat"], name="LTXAV", **dict(dict(sampler_name="Euler a", cfg_scale=1.0, width=256, height=128, frames=9, fps=None, steps=8), **fields))
+        p = toy_p([prompt], name="LTXAV", **dict(dict(sampler_name="Euler a", cfg_scale=1.0, width=256, height=128, frames=9, fps=None, steps=8), **fields))
         p.sd_model.forge_objects = types.SimpleNamespace(unet=cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX), clip=ToyEncoder(), vae=StageVAE(), audio_vae=ltx_audio_vae, latent_upscaler=lambda: upscale_model)
         originals = {tag: getattr(module, name) for tag, (module, name) in spied.items()}
 
@@ -1703,9 +1703,9 @@ def run_checks():
                 setattr(module, name, originals[tag])
         return p, log, [x for x in out.getvalue().splitlines() if "live previews" not in x], error
 
-    def advanced(latent, seed, sigmas, positive, negative, cfgs=(1.0, 1.0), sampler=None):
+    def advanced(latent, seed, sigmas, positive, negative, cfgs=(1.0, 1.0), sampler=None, unet=None):
         # SamplerCustomAdvanced of the pin with RandomNoise, LTXVDualCFGGuider and KSamplerSelect euler_ancestral
-        guider = lt_guider.dual_cfg_guider(cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX), positive, negative, *cfgs)
+        guider = lt_guider.dual_cfg_guider(cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX) if unet is None else unet, positive, negative, *cfgs)
         sampler = comfy.samplers.sampler_object("euler_ancestral") if sampler is None else sampler
         samples = guider.sample(comfy.sample.prepare_noise(latent["samples"], seed), latent["samples"], sampler, sigmas, denoise_mask=latent.get("noise_mask"), seed=seed)
         out = {k: v for k, v in latent.items() if k not in ("downscale_ratio_spacial", "downscale_ratio_temporal")}
@@ -1774,6 +1774,21 @@ def run_checks():
         dev_two_error == "recipe lt_stages: LTX-2 samples in 2 stages with the sigmas of each stage, which lt_scheduler does not take: use 1 stage"
         and untabled_error == "recipe lt_stages: LTX-2 samples in 2 stages with the sigmas of each stage, which the scheduler does not take: use 1 stage"
         and "sample" not in tags(dev_two) and "sample" not in tags(untabled))
+    and_prompt, and_runs = "a cat :1.5 AND a dog :0.5", []
+    and_parts = prompt_route.encode_prompt(ToyEncoder(), "literal", and_prompt, 8)
+    for fields, cfgs in (({"cfg_scale": 4.0}, (4.0, 4.0)), ({"cfg_scale": 1.0}, (1.0, 1.0)), ({"variant": "dev", "cfg_scale": 3.0}, (3.0, 7.0))):
+        _, log, lines, error = staged_run(and_prompt, recipes={"lt_stages": 1}, **fields)
+        conds, sampled = entries(log, "guider")[0][2], entries(log, "sample")[0]
+        with contextlib.redirect_stdout(io.StringIO()):
+            weighted = native_pipeline.composable(types.SimpleNamespace(), family["LTXAV"], cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX), and_parts, cfgs[0])
+        graphs = [advanced(lt.ltxv_concat_av_latent(lt.empty_ltxv_latent_video(256, 128, 9, 1), lt_audio.ltxv_empty_latent_audio(9, 24, 1, ltx_audio_vae)), 12345, sampled[2]["sigmas"],
+                           conds["positive"], conds["negative"], cfgs, unet=unet)["samples"] for unet in (weighted, None)]
+        and_runs.append((error, [equal(sampled[3], x) for x in graphs], lines))
+    and_split = "Notice: LTX-2 splits the prompt at AND into 2 parts weighted as in A1111, one pass of the model each: write and in lower case to keep the word"
+    checks["AND in the staged sampling: uncond + cfg * sum w_i (e_i - uncond) of NA4b at CFG 4, the weighted mean with its notice at CFG 1, and the weighted mean with the notice of a CFG function under the dual CFG of dev"] = and_runs == [
+        (None, [True, False], [and_split]),
+        (None, [True, True], [and_split, "Notice: LTX-2 averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to 2"]),
+        (None, [True, True], [and_split, "Notice: LTX-2 averages the AND parts by their weights: a CFG function replaces the A1111 formula"])]
 
     _, manual, manual_lines, manual_error = staged_run(stage_sigmas=["1, 0.5, 0", [0.6, 0.3, 0.0]])
     _, _, _, short_error = staged_run(stage_sigmas=["1, 0.5, 0"])

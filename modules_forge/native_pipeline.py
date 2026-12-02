@@ -569,12 +569,19 @@ def composable(p, family, unet, parts, cfg):
     from modules_forge import prompt_route
 
     total = sum(prompt_route.flat([part])[0][1]['strength'] for part in parts)
+    replaced = f'{label(family)} averages the AND parts by their weights: a CFG function replaces the A1111 formula'
     if not math.isclose(total, 1.0) and 'sampler_cfg_function' in unet.model_options:
-        notice(p, f'{label(family)} averages the AND parts by their weights: a CFG function replaces the A1111 formula')
+        notice(p, replaced)
     elif not math.isclose(total, 1.0) and math.isclose(cfg, 1.0) and not unet.model_options.get('disable_cfg1_optimization', False):
         notice(p, f'{label(family)} averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to {total:g}')
+
+    def pre_cfg(args):
+        # a guider can bring its CFG function only while it samples
+        if not math.isclose(total, 1.0) and 'sampler_cfg_function' in args['model_options']:
+            notice(p, replaced)
+        return composable_pre_cfg(args)
     unet = unet.clone()
-    unet.set_model_sampler_pre_cfg_function(composable_pre_cfg)
+    unet.set_model_sampler_pre_cfg_function(pre_cfg)
     return unet
 
 
@@ -694,6 +701,8 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
         raise ValueError(f"recipe {name}: {label(family)} samples in {count} stages with the sigmas of each stage, which {sigma_name or 'the scheduler'} does not take: use 1 stage")
     if getattr(p, 'stage_sigmas', None) is not None and 'sigmas' not in takes:
         notice(p, f'{label(family)} takes its sigmas from its {sigma_name or "scheduler"}: stage_sigmas does not apply')
+    if len(scheduled[0][0]) > 1:
+        unet = composable(p, family, unet, scheduled[0][0], p.cfg_scale)
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
     images = frame_images(p, family, frame[0], width, height) if frame is not None else []
     scale = plan['scale'] ** (count - 1)
