@@ -344,9 +344,8 @@ def generation(p):
     force_apply_ztsnr = ams is not None and ztsnr_ams_discreto(*ams)
     rescale = (
         (
-            opts.sd_noise_schedule == "Zero Terminal SNR"
-            or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
-            or force_apply_ztsnr
+            force_apply_ztsnr if ams is not None and ams[0] == "Discrete"
+            else opts.sd_noise_schedule == "Zero Terminal SNR" or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
         )
         and p is not None
         and opts.sampling_host_mode != "nativo"

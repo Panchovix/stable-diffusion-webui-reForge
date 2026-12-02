@@ -219,7 +219,7 @@ class AdvancedModelSamplingScript(scripts.Script):
         logging.info(f"[Advanced Sampling Debug] UNet config keys: {list(model_type.keys()) if model_type else 'No unet_config'}")
 
         if self.sampling_mode == "Discrete":
-            unet = model_advanced.model_sampling_discrete(unet, self.discrete_sampling, self.discrete_zsnr or None)
+            unet = model_advanced.model_sampling_discrete(unet, self.discrete_sampling, bool(self.discrete_zsnr))
         elif self.sampling_mode == "Continuous EDM":
             unet = model_advanced.model_sampling_continuous_edm(unet, self.continuous_edm_sampling, self.continuous_edm_sigma_max, self.continuous_edm_sigma_min)
         elif self.sampling_mode == "Continuous V":
