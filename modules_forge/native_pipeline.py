@@ -92,8 +92,8 @@ def conds(p, clip, prompt, negative, steps):
     p.extra_generation_params['Text route'] = route
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
-    old = shared.opts.use_old_scheduling
-    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old), [prompt_route.encode_schedule(clip, route, negative, steps, old)]]
+    old, encoder = shared.opts.use_old_scheduling, references(p, family)
+    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
@@ -265,30 +265,90 @@ def live_preview(p, family, unet):
 
 
 def recipe(name):
-    from modules_forge.comfy_recipes import slg
+    import importlib
+    from modules_forge import family_hints
 
-    return {'slg': slg.skip_layer_guidance_dit_simple}.get(name)
+    entry = family_hints.RECIPES.get(name)
+    if entry is None:
+        return None
+    module, _, function = entry['function'].partition('.')
+    return getattr(importlib.import_module(f'modules_forge.comfy_recipes.{module}'), function)
+
+
+def call(name, function, *args, **kwargs):
+    import inspect
+
+    try:
+        inspect.signature(function).bind(*args, **kwargs)
+    except TypeError as e:
+        raise ValueError(f'recipe {name}: {e}') from None
+    return function(*args, **kwargs)
+
+
+def chosen(p, family):
+    from modules_forge import family_hints
+
+    out = dict((family.defaults or {}).get('recipes', {}))
+    for name, args in (getattr(p, 'recipes', None) or {}).items():
+        if not (args is None or isinstance(args, (bool, dict))):
+            value = family_hints.RECIPES.get(name, {}).get('value')
+            if value is None:
+                raise ValueError(f'recipe {name}: takes true, null or a dictionary of arguments, not {args!r}')
+            args = {value: args}
+        out[name] = None if args is None or args is False else dict(out.get(name) or {}, **({} if args is True else args))
+    return out
+
+
+def active(p, family, applies_to):
+    from modules_forge import family_hints
+
+    return [(name, recipe(name), args) for name, args in chosen(p, family).items()
+            if args is not None and name in family.recipes and family_hints.RECIPES.get(name, {}).get('applies_to') == applies_to]
 
 
 def recipes(p, family, unet):
-    import inspect
+    from modules_forge import family_hints
 
-    chosen = dict((family.defaults or {}).get('recipes', {}))
-    for name, args in (getattr(p, 'recipes', None) or {}).items():
-        chosen[name] = None if args is None or args is False else dict(chosen.get(name) or {}, **({} if args is True else args))
-    for name, args in chosen.items():
+    for name, args in chosen(p, family).items():
         if args is None:
             continue
         function = recipe(name) if name in family.recipes else None
         if function is None:
             notice(p, f'{label(family)} has no recipe {name}: skipped')
-            continue
-        try:
-            inspect.signature(function).bind(unet, **args)
-        except TypeError as e:
-            raise ValueError(f'recipe {name}: {e}') from None
-        unet = function(unet, **args)
+        elif family_hints.RECIPES[name]['applies_to'] == 'unet':
+            unet = call(name, function, unet, **args)
     return unet
+
+
+def references(p, family):
+    import numpy
+    import torch
+    from PIL import ImageOps
+    from modules_forge import prompt_route
+
+    images = getattr(p, 'reference_images', None) or []
+    encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
+    if not images or not encode and not cond:
+        if images:
+            notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
+        return None
+    from modules.api import api
+    # LoadImage of the pin
+    pixels = [torch.from_numpy(numpy.array(ImageOps.exif_transpose(api.decode_base64_to_image(x) if isinstance(x, str) else x).convert('RGB')).astype(numpy.float32) / 255.0)[None,] for x in images]
+    vae = p.sd_model.forge_objects.vae
+    latents = [{'samples': vae.encode(x)} for x in pixels] if cond else []
+
+    def encoder(clip, route, text):
+        if encode:
+            name, function, args = encode[0]
+            out = call(name, function, clip, prompt_route.text(route, text), images={f'image_{i:03d}': x for i, x in enumerate(pixels)}, vae=vae, **args)
+        else:
+            out = prompt_route.encode(clip, route, text)
+        for name, function, args in cond:
+            for latent in latents:
+                out = call(name, function, out, latent, **args)
+        return out
+    return encoder
 
 
 def composable_pre_cfg(args):

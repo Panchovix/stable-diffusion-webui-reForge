@@ -13,6 +13,13 @@ CLIPTYPE = {
 # lowercase names that refer to a family in code, read by tools/comfy_sync.py nofam-regex
 IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav', 'ltxv')
 
+# recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to and the argument a bare value fills
+RECIPES = {
+    'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
+    'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
+    'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
+}
+
 REJECTED = {
     'nf4': 'bitsandbytes NF4 is not supported: the pinned ComfyUI has no NF4 layers, use a bf16, fp8 or nvfp4 file',
     'svdquant': 'SVDQuant is not supported: the pinned ComfyUI has no SVDQuant layers',
@@ -37,7 +44,7 @@ HINTS = {
         'size_multiple': 16,
         'defaults': {
             'steps': 25, 'cfg': 2.5, 'sampler': 'er_sde', 'scheduler': 'simple',
-            'recipes': {'slg': {'double_layers': '', 'single_layers': '22', 'start_percent': 0.0, 'end_percent': 0.5}},
+            'recipes': {'slg': {'double_layers': '', 'single_layers': '22', 'start_percent': 0.0, 'end_percent': 0.5}, 'edit': {'edit_format': 'Moss-Image-Edit'}},
         },
         'recipes': ('slg', 'edit', 'enhancer'),
         'roles': {'text_encoder': 'qwen3.5_9b_bf16', 'vae': 'flux2-vae_small'},

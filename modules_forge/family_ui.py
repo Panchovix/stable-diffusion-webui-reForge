@@ -86,3 +86,16 @@ def vae_items():
 def role_choices(keys):
     import gradio as gr
     return [gr.update(choices=shared.opts.data_labels[key].component_args()['choices']) for key in keys]
+
+
+REFERENCE_SLOTS = 3
+
+
+def takes_references(family=None):
+    from modules_forge import family_hints
+    family = loaded_family() if family is None else family
+    return family is not None and any(family_hints.RECIPES.get(name, {}).get('applies_to') in ('encode', 'cond') for name in family.recipes)
+
+
+def set_reference_images(p, *images):
+    p.reference_images = [image for image in images if image is not None] or None

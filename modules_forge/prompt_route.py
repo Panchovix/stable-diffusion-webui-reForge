@@ -58,11 +58,11 @@ def schedule(route, prompt, steps, old_scheduling=False):
     return prompt_parser.get_learned_conditioning_prompt_schedules([prompt], steps, None, old_scheduling)[0]
 
 
-def encode_schedule(clip, route, prompt, steps, old_scheduling=False):
+def encode_schedule(clip, route, prompt, steps, old_scheduling=False, encoder=None):
     encoded, out = {}, []
     for end, part in schedule(route, prompt, steps, old_scheduling):
         if part not in encoded:
-            encoded[part] = encode(clip, route, part)
+            encoded[part] = (encoder or encode)(clip, route, part)
         out.append((end, [[cond, dict(extra)] for cond, extra in encoded[part]]))
     return out
 
@@ -74,13 +74,13 @@ def subprompts(prompt):
     return [(texts[index], weight) for index, weight in indexes[0]]
 
 
-def encode_prompt(clip, route, prompt, steps, old_scheduling=False):
+def encode_prompt(clip, route, prompt, steps, old_scheduling=False, encoder=None):
     parts = subprompts(prompt)
     if parts is None or sum(weight for _, weight in parts) <= 0:
-        return [encode_schedule(clip, route, prompt, steps, old_scheduling)]
+        return [encode_schedule(clip, route, prompt, steps, old_scheduling, encoder)]
     out = []
     for part, weight in parts:
-        scheduled = encode_schedule(clip, route, part, steps, old_scheduling)
+        scheduled = encode_schedule(clip, route, part, steps, old_scheduling, encoder)
         for _, extra in flat([scheduled]):
             extra['strength'] = weight
         out.append(scheduled)

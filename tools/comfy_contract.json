@@ -151,6 +151,13 @@
  ],
  "python": "3.12",
  "recipes": {
+  "edit_model.reference_latent": {
+   "body_hash": "542439dc315aac7a7be304805006243a48a16ea9a486b37c87a509d8d3d51a86",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_edit_model.py",
+   "symbol": "ReferenceLatent.execute"
+  },
   "freelunch.Fourier_filter": {
    "body_hash": "3571b01127dc918920c3b3f5a99be705cd6c4676d69872aa76e34844404a2583",
    "commit": "026ed501",
@@ -276,6 +283,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_model_downscale.py",
    "symbol": "PatchModelAddDownscale.execute"
+  },
+  "moss_image.text_encode_moss_image_edit": {
+   "body_hash": "5d291947309dd921b8cc6672da81565f07db6c613806c76a7d38ad469854de59",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_moss_image.py",
+   "symbol": "TextEncodeMOSSImageEdit.execute"
   },
   "photomaker.FuseModule": {
    "body_hash": "84d4fe1aaeec999ae6cb9e205cc19f04be2f87eb332a85489ec0a229d5a76812",

@@ -117,7 +117,7 @@ def run_checks():
     from modules_forge import role_loader
 
     moss = family["MOSSImage"]
-    checks["MOSS-Image hints: MOSS_IMAGE text encoder type, literal route, size multiple 16 and defaults"] = (role_loader.clip_type(moss), moss.te_expected, moss.text_route, moss.size_multiple, moss.defaults) == (comfy.sd.CLIPType.MOSS_IMAGE, "moss_image.te", "literal", 16, {"steps": 25, "cfg": 2.5, "sampler": "er_sde", "scheduler": "simple", "recipes": {"slg": {"double_layers": "", "single_layers": "22", "start_percent": 0.0, "end_percent": 0.5}}})
+    checks["MOSS-Image hints: MOSS_IMAGE text encoder type, literal route, size multiple 16 and defaults"] = (role_loader.clip_type(moss), moss.te_expected, moss.text_route, moss.size_multiple, moss.defaults) == (comfy.sd.CLIPType.MOSS_IMAGE, "moss_image.te", "literal", 16, {"steps": 25, "cfg": 2.5, "sampler": "er_sde", "scheduler": "simple", "recipes": {"slg": {"double_layers": "", "single_layers": "22", "start_percent": 0.0, "end_percent": 0.5}, "edit": {"edit_format": "Moss-Image-Edit"}}})
     first, second, lines = fitted("MOSSImage", 1000, 1000)
     checks["MOSS-Image: 1000x1000 rounds up to 1008x1008 with a notice"] = first == (1008, 1008, None) and lines == ["Notice: MOSS-Image uses sides that are multiples of 16: 1000x1000 runs as 1008x1008"] and native("MOSSImage", 1008, 1008) == [[1, 128, 63, 63]]
     checks["MOSS-Image: the default sampler label ER SDE reaches sample_native as er_sde"] = native_pipeline.sampler_name("ER SDE") == moss.defaults["sampler"]
@@ -278,12 +278,91 @@ def run_checks():
     checks["recipes: slg null in the request turns the default off"] = result is unet and calls == [] and lines == []
     unet, result, calls, lines = with_recipes({"slg": {"single_layers": ""}})
     checks["recipes: request arguments update the default ones, no layers leaves the unet as it is"] = result is unet and calls == []
-    unet, result, calls, lines = with_recipes({"edit": {}})
-    checks["recipes: a recipe without a function gives a notice and the default still runs"] = calls == ["clone"] and lines == ["Notice: MOSS-Image has no recipe edit: skipped"]
+    unet, result, calls, lines = with_recipes({"style_ref": {}})
+    checks["recipes: a recipe the family lacks gives a notice and the default still runs"] = calls == ["clone"] and lines == ["Notice: MOSS-Image has no recipe style_ref: skipped"]
     unet, result, calls, lines = with_recipes({"slg": {"capas_single": "22"}})
     checks["recipes: unknown arguments give a legible error before the recipe runs"] = isinstance(result, ValueError) and "recipe slg" in str(result) and "capas_single" in str(result) and calls == []
     toy = ToyUnet([])
     checks["recipes: a family without a default recipe keeps its unet"] = native_pipeline.recipes(types.SimpleNamespace(recipes=None), family["Anima"], toy) is toy and toy.calls == []
+
+    import base64
+    import dataclasses
+    from PIL import Image
+    from modules_forge import family_ui
+    from modules_forge.comfy_recipes import edit_model, moss_image
+
+    class RefClip:
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text, images=[]):
+            self.seen.append((text, len(images)))
+            return text
+
+        def encode_from_tokens_scheduled(self, text):
+            return [[torch.full([1, 2, 4], float(len(text))), {}]]
+
+    class RefVAE:
+        def __init__(self):
+            self.seen = []
+
+        def encode(self, pixels):
+            self.seen.append(pixels)
+            return pixels.movedim(-1, 1)[:, :, ::8, ::8] * 2 - 1
+
+    def png(image):
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode()
+
+    refs = [Image.fromarray(numpy.random.RandomState(k).randint(0, 256, (16 + 8 * k, 24, 3), dtype=numpy.uint8)) for k in range(2)]
+    loaded = [torch.from_numpy(numpy.array(x).astype(numpy.float32) / 255.0)[None,] for x in refs]
+
+    def edit_conds(fam, requested, images=(refs[0], png(refs[1])), prompt="a cat"):
+        clip, vae = RefClip(), RefVAE()
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=fam, forge_objects=types.SimpleNamespace(vae=vae)), recipes=requested, reference_images=list(images), extra_generation_params={})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheduled = native_pipeline.conds(p, clip, prompt, "low", 4)
+        positive, negative = (prompt_route.flat(x) for x in scheduled)
+        return positive, negative, clip, vae, out.getvalue().splitlines()
+
+    positive, negative, clip, vae, lines = edit_conds(moss, None)
+    direct = moss_image.text_encode_moss_image_edit(RefClip(), "a cat", "Moss-Image-Edit", {"image_0": loaded[0], "image_1": loaded[1]}, RefVAE())
+    checks["edit: MOSS-Image reference images go through TextEncodeMOSSImageEdit by default, PIL and base64 loaded as LoadImage, the text encoder does not see them"] = (
+        clip.seen == [("a cat", 0), ("low", 0)] and len(vae.seen) == 4 and all(torch.equal(x, loaded[k % 2]) for k, x in enumerate(vae.seen)) and lines == []
+        and all(x[1]["reference_latents_method"] == "index_timestep_zero_text_start" and len(x[1]["reference_latents"]) == 2 for x in positive + negative)
+        and torch.equal(positive[0][0], direct[0][0]) and all(torch.equal(a, b) for a, b in zip(positive[0][1]["reference_latents"], direct[0][1]["reference_latents"])))
+    positive, negative, clip, vae, lines = edit_conds(moss, {"edit": "ai-toolkit"})
+    checks["edit: a bare value in the request is the edit format, ai-toolkit shows the references to the text encoder"] = (
+        clip.seen == [("Picture 1: <|vision_start|><|image_pad|><|vision_end|>Picture 2: <|vision_start|><|image_pad|><|vision_end|>a cat", 2), ("Picture 1: <|vision_start|><|image_pad|><|vision_end|>Picture 2: <|vision_start|><|image_pad|><|vision_end|>low", 2)]
+        and positive[0][1]["reference_latents_method"] == "index_timestep_zero_isolated" and lines == [])
+    positive, negative, clip, vae, lines = edit_conds(moss, None, images=())
+    plain = edit_conds(moss, {"edit": None})
+    checks["edit: without reference images, or with edit off, the conds are the plain encode, with a notice when images are left out"] = (
+        "reference_latents" not in positive[0][1] and vae.seen == [] and lines == [] and "reference_latents" not in plain[0][0][1] and plain[3].seen == []
+        and plain[4] == ["Notice: MOSS-Image has no recipe that takes reference images: 2 ignored"])
+    lines = edit_conds(family["Anima"], None)[4]
+    checks["edit: a family without a reference recipe leaves the images out with a notice"] = "Notice: Anima has no recipe that takes reference images: 2 ignored" in lines
+    latents = [{"samples": torch.full([1, 4, 2, 2], float(k))} for k in range(2)]
+    chained = edit_model.reference_latent(edit_model.reference_latent([[torch.zeros([1, 2, 4]), {}]], latents[0]), latents[1])
+    reference = dataclasses.replace(family["Anima"], recipes=("reference_latent",))
+    positive, negative, clip, vae, lines = edit_conds(reference, {"reference_latent": True})
+    checks["reference_latent: ReferenceLatent appends one latent per call, on the plain encode of the positive and the negative"] = (
+        [x[0, 0, 0, 0].item() for x in chained[0][1]["reference_latents"]] == [0.0, 1.0] and edit_model.reference_latent(chained, None) is chained
+        and clip.seen == [("a cat", 0), ("low", 0)] and len(vae.seen) == 2 and all(len(x[1]["reference_latents"]) == 2 and "reference_latents_method" not in x[1] for x in positive + negative))
+    try:
+        native_pipeline.chosen(types.SimpleNamespace(recipes={"slg": "22"}), moss)
+        bare = False
+    except ValueError as e:
+        bare = str(e) == "recipe slg: takes true, null or a dictionary of arguments, not '22'"
+    checks["recipes: a bare value for a recipe without one gives a legible error"] = bare and native_pipeline.chosen(types.SimpleNamespace(recipes={"edit": "ai-toolkit"}), moss)["edit"] == {"edit_format": "ai-toolkit"}
+    slotted = types.SimpleNamespace()
+    family_ui.set_reference_images(slotted, None, refs[0], None)
+    empty = types.SimpleNamespace()
+    family_ui.set_reference_images(empty, None, None, None)
+    checks["UI: reference slots shown for a family with a reference recipe, the filled slots reach p in order"] = (
+        family_ui.takes_references(moss) and not family_ui.takes_references(family["Anima"]) and slotted.reference_images == [refs[0]] and empty.reference_images is None and family_ui.REFERENCE_SLOTS == 3)
 
     from modules import infotext_utils, sd_models, sd_text_encoder
 
