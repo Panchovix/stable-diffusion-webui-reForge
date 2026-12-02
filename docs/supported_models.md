@@ -45,7 +45,7 @@ What each status means:
 | `FluxSchnell` | Flux.1 schnell, image | loads, not verified |
 | `GenmoMochi` | Mochi 1, video | loads, not verified |
 | `LTXV` | LTX-Video, video | loads, not verified |
-| `LTXAV` | LTX-2 (LTX 2.5 files), video with audio | next in line, not available yet |
+| `LTXAV` | LTX-2 (LTX 2.5 files), video with audio | generates natively, verified against ComfyUI |
 | `MiniMaxH3` | MiniMax H3, video with audio | generates natively, verified against ComfyUI |
 | `MiniMaxH3Image` | MiniMax H3 Image, image | generates natively, verified against ComfyUI |
 | `HunyuanVideo15_SR_Distilled` | HunyuanVideo 1.5 super-resolution, video | loads, not verified |
