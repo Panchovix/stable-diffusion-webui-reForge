@@ -156,8 +156,9 @@ class StableDiffusionModelHijack:
 
     def get_prompt_lengths(self, text, cond_stage_model):
         if not hasattr(cond_stage_model, 'process_texts'):
-            token_count = max(sum(map(len, chunks)) for chunks in cond_stage_model.tokenize(text).values())
-            return token_count, token_count
+            tokens = cond_stage_model.tokenize(text)
+            name = getattr(getattr(cond_stage_model, 'cond_stage_model', None), 'clip_name', None)
+            return max(sum(map(len, chunks)) for chunks in ([tokens[name]] if name in tokens else tokens.values())), None
         _, token_count = cond_stage_model.process_texts([text])
         return token_count, cond_stage_model.get_target_prompt_token_count(token_count)
 

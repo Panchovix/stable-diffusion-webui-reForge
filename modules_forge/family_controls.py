@@ -7,9 +7,11 @@ from modules import shared
 
 ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler'}
 INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler'}
+CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
 SIZE_STEP = 8
 tabs = {}
 parts = {}
+clip_options = {}
 watched = []
 memo = types.SimpleNamespace(state=None)
 
@@ -17,6 +19,7 @@ memo = types.SimpleNamespace(state=None)
 def reset():
     tabs.clear()
     parts.clear()
+    clip_options.clear()
     watched.clear()
     memo.state = None
 
@@ -158,10 +161,18 @@ def apply_defaults(variant, negative):
     ]
 
 
+def clip_option(key, family):
+    info = shared.opts.data_labels[key]
+    if family is None:
+        return gr.update(label=info.label, interactive=True)
+    return gr.update(label=f'{info.label} (does not apply to {label(family)})', interactive=False)
+
+
 def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None):
     controls = runner.script('Family').family
-    sampler = runner.script('Sampler')
-    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler.sampler_name, scheduler=sampler.scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler)
+    sampler, seed = runner.script('Sampler'), runner.script('Seed')
+    seed_extra = next(x for x in runner.inputs[seed.args_from:seed.args_to] if (x.elem_id or '').endswith('subseed_show'))
+    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler.sampler_name, scheduler=sampler.scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra)
     tabs[tabname] = tab
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
     controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
@@ -184,6 +195,7 @@ def model_parts(settings):
                 parts[key] = gr.Dropdown(label=info.label, value=getattr(shared.opts, key), elem_id=f'model_parts_{key}', **info.component_args())
                 parts[key].change(fn=lambda value, key=key: settings.run_settings_single(value, key=key), inputs=[parts[key]], outputs=[parts[key], settings.text_settings], show_progress=False)
     parts['accordion'] = accordion
+    clip_options.update((key, settings.component_dict[key]) for key in CLIP_OPTIONS if key in settings.component_dict)
     memo.state = gr.State(None)
 
 
@@ -192,9 +204,9 @@ def inputs():
 
 
 def outputs():
-    found = [memo.state, *parts.values()]
+    found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
-        found += [tab.controls.accordion, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
+        found += [tab.controls.accordion, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
     return found
 
 
@@ -215,6 +227,8 @@ def refresh(previous, *values):
     for role, option in ROLES.items():
         if option in parts:
             out[parts[option]] = gr.update(visible=role in roles, choices=role_items(role), value=getattr(shared.opts, option))
+    for key, component in clip_options.items():
+        out[component] = clip_option(key, family)
     for tab in tabs.values():
         c = tab.controls
         out[c.accordion] = gr.update(visible=family is not None and bool(variants or shift), label=label(family) if family is not None else 'Family')
@@ -224,6 +238,7 @@ def refresh(previous, *values):
         out[c.mu_by_resolution] = gr.update(visible=family is not None and mu_default(family, variant) is not None, **({'value': bool(mu_default(family, variant))} if fresh and family is not None and mu_default(family, variant) is not None else {}))
         step = family.size_multiple if family is not None and family.size_multiple else SIZE_STEP
         out[tab.width] = out[tab.height] = gr.update(step=step)
+        out[tab.seed_extra] = gr.update(visible=True) if family is None else gr.update(visible=False, value=False)
         out[tab.sampler] = pick(current.get(tab.sampler), choices[0], preferred[0], keep=family is None)
         out[tab.scheduler] = pick(current.get(tab.scheduler), choices[1], preferred[1], keep=family is None)
         if tab.hr_sampler is not None:

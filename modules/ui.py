@@ -189,7 +189,7 @@ def update_token_counter(text, steps, styles, *, is_positive=True):
     flat_prompts = reduce(lambda list1, list2: list1+list2, prompt_schedules)
     prompts = [prompt_text for step, prompt_text in flat_prompts]
     token_count, max_length = max([model_hijack.get_prompt_lengths(prompt, cond_stage_model) for prompt in prompts], key=lambda args: args[0])
-    return f"<span class='gr-box gr-text-input'>{token_count}/{max_length}</span>"
+    return f"<span class='gr-box gr-text-input'>{token_count}{'' if max_length is None else f'/{max_length}'}</span>"
 
 
 def update_negative_prompt_token_counter(*args):
