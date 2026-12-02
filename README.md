@@ -58,7 +58,7 @@ Files by role, variants, recipes, what is verified and the limits: [docs/model_f
 
 # reForge-comfy backend
 
-reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything to the backend now (`--no-half` only keeps the upscalers in fp32).
+reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything to the backend now (`--no-half` only keeps the upscalers in fp32, and `--lowvram`, `--medvram` and `--medvram-sdxl` print a warning).
 
 Without any cmd flag, reForge can run SDXL with 4GB vram and SD1.5 with 2GB vram.
 
@@ -66,13 +66,17 @@ The flags below are defined in `modules_forge/args_parser.py` and `modules/cmd_a
 
 **Some flags that you may still pay attention to:** 
 
-1. `--always-offload-from-vram` (This flag will make things **slower** but less risky). Unloads models from VRAM to RAM after use instead of keeping them there (`--disable-smart-memory` in the backend). This can be useful if you use multiple software together and want reForge to use less VRAM and give some VRAM to other software, or when you are using some old extensions that will compete vram with reForge, or (very rarely) when you get OOM.
+1. `--disable-dynamic-vram` (**changed default**). Dynamic VRAM (ComfyUI's comfy-aimdo) is on by default on Nvidia, as in ComfyUI: model weights are paged into VRAM on demand while a model runs and evicted when VRAM runs short, so a model larger than the VRAM runs without the estimates of the classic loading. This flag goes back to the classic loading by estimates. `--always-gpu`, `--always-high-vram`, `--always-no-vram` and `--always-cpu` also use the classic loading, AMD needs ROCm 7.14 or later and torch 2.8 or later is needed. `--always-low-vram` has no effect with dynamic VRAM, as `--lowvram` in ComfyUI. `--torch-compile` turns dynamic VRAM off.
 
-2. `--cuda-malloc` (This flag will make things **faster** but more risky). This will ask pytorch to use *cudaMallocAsync* for tensor malloc (skipped on GPUs known not to support it). The real speed up is often small, and many users reported that the async malloc crashes the program, so it is not the default. Users need to enable this cmd flag at their own risk.
+2. `--always-offload-from-vram` (This flag will make things **slower** but less risky). Unloads models from VRAM to RAM after use instead of keeping them there (`--disable-smart-memory` in the backend). This can be useful if you use multiple software together and want reForge to use less VRAM and give some VRAM to other software, or when you are using some old extensions that will compete vram with reForge, or (very rarely) when you get OOM.
 
-3. `--pin-shared-memory` (This flag will make things **faster** but more risky). Lets the backend keep offloaded weights in pinned (page-locked) RAM, which moves them to the GPU faster. Without this flag reForge disables pinned memory. Pinned memory cannot be swapped out, so on systems with little RAM it can run out.
+3. `--cuda-malloc` (This flag will make things **faster** but more risky). This will ask pytorch to use *cudaMallocAsync* for tensor malloc (skipped on GPUs known not to support it). The real speed up is often small, and many users reported that the async malloc crashes the program, so it is not the default. Users need to enable this cmd flag at their own risk.
 
-4. `--async-offload`. Offloads weights asynchronously, on two streams, while the GPU computes. Off by default in reForge.
+4. `--disable-pinned-memory` (**changed default**). Pinned memory is on by default on Nvidia and AMD, as in ComfyUI: the backend keeps offloaded weights in pinned (page-locked) RAM, which moves them to the GPU faster. Pinned memory cannot be swapped out, so on systems with little RAM it can run out, and this flag turns it off. `--pin-shared-memory` is kept and does nothing.
+
+5. `--disable-async-offload` (**changed default**). Weights are offloaded asynchronously, on two streams, while the GPU computes, on by default on Nvidia and AMD as in ComfyUI. This flag turns it off, and `--async-offload` asks for the two streams.
+
+`--disable-dynamic-vram --disable-pinned-memory --disable-async-offload` gives the memory behavior reForge had before these defaults changed.
 
 Some extra flags that can help with performance or save VRAM, or more, depending of your needs:
 
@@ -104,7 +108,7 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --allow-fp16-accumulation
         Enable FP16 accumulation in cuBLAS operations (same as --fast fp16_accumulation).
     --torch-compile
-        Compile the diffusion model with torch.compile. The --torch-compile-* flags tune it. The model families above run in eager mode.
+        Compile the diffusion model with torch.compile. The --torch-compile-* flags tune it. The model families above run in eager mode. Turns dynamic VRAM off, with --enable-dynamic-vram the model runs without compiling.
     --force-channels-last
         Force channels last format when inferencing the models.
     --cuda-device
@@ -112,18 +116,36 @@ Some extra flags that can help with performance or save VRAM, or more, depending
 
 (VRAM related)
 
+    --disable-dynamic-vram
+        Turn dynamic VRAM off and load models by estimates (the classic loading).
+    --enable-dynamic-vram
+        Turn dynamic VRAM on where it is not on by default.
+    --vram-headroom
+        VRAM in GB that dynamic VRAM keeps free on top of its default, counting the VRAM of other software. 0 by default.
+    --fast-disk
+        Dynamic VRAM loads and offloads weights from the disk instead of unpinned RAM. Can be faster with fast NVMe disks.
+    --disable-fast-disk
+        Turn the disk-backed loading off. Overrides --fast-disk.
+    --disable-comfy-compiler
+        Turn off the Comfy model compiler of dynamic VRAM, including its CUDA graphs.
+    --disable-nvml-pressure
+        Measure the dynamic VRAM pressure with CUDA instead of NVML. NVML is only used on Windows: on Linux dynamic VRAM always measures with CUDA and this flag does nothing.
+    --disable-pinned-memory
+        Turn pinned memory off (on by default on Nvidia and AMD).
+    --disable-async-offload
+        Turn async weight offload off (on by default on Nvidia and AMD, two streams).
     --always-gpu
-        Store and run everything (text encoders/CLIP models, etc... on the GPU).
+        Store and run everything (text encoders/CLIP models, etc... on the GPU). Uses the classic loading.
     --always-high-vram
-        By default models will be unloaded to CPU memory after being used. This option keeps them in GPU memory.
+        By default models will be unloaded to CPU memory after being used. This option keeps them in GPU memory. Uses the classic loading.
     --always-low-vram
-        Split the unet in parts to use less vram.
+        Split the unet in parts to use less vram. No effect with dynamic VRAM, use it with --disable-dynamic-vram.
     --always-no-vram
-        When lowvram isn't enough.
+        When lowvram isn't enough. Uses the classic loading.
     --always-cpu
         To use the CPU for everything (slow).
     --reserve-vram
-        Amount of VRAM in GB to leave for the OS and other software.
+        Amount of VRAM in GB to leave for the OS and other software. With dynamic VRAM it is the VRAM dynamic VRAM keeps free, as in ComfyUI.
 
 (float point type)
 
@@ -164,6 +186,8 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --cuda-stream
     --always-normal-vram
     --nightly-builds
+    --lowvram, --medvram, --medvram-sdxl (A1111 flags, dynamic VRAM already offloads what does not fit)
+    --pin-shared-memory (pinned memory is on by default)
 
 # Lora ctl (Control)
 
