@@ -120,6 +120,7 @@ def pick(value, choices, preferred, extra=(), keep=False):
 def create(elem_id):
     from modules.infotext_utils import PasteField
     from modules.ui_components import FormRow
+    from modules_forge import family_ui
 
     with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as accordion:
         with FormRow():
@@ -128,17 +129,29 @@ def create(elem_id):
         with FormRow():
             shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
             mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
+    with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as references:
+        with FormRow():
+            images = [gr.Image(label=f'Reference {i + 1}', type='pil', elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
+    with gr.Accordion('Prompt enhancer', open=True, visible=False, elem_id=elem_id('family_enhancer')) as enhancer:
+        with FormRow():
+            enhance = gr.Button('Enhance prompt', elem_id=elem_id('family_enhance'))
+            max_length = gr.Slider(label='Max tokens', minimum=16, maximum=4096, step=16, value=512, elem_id=elem_id('family_enhance_max_length'))
+            enhance_seed = gr.Number(label='Seed', value=0, precision=0, elem_id=elem_id('family_enhance_seed'))
     paste_fields = [
         PasteField(variant, 'Variant', api='variant'),
         PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
     ]
-    return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, inputs=[variant, shift, mu_by_resolution], paste_fields=paste_fields)
+    return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, references=references, enhancer=enhancer,
+                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, inputs=[variant, shift, mu_by_resolution, *images], paste_fields=paste_fields)
 
 
-def setup(p, variant, shift, mu_by_resolution):
+def setup(p, variant, shift, mu_by_resolution, *images):
+    from modules_forge import family_ui
     model, family, sampling = loaded()
     if family is None:
         return
+    if family_ui.takes_references(family):
+        family_ui.set_reference_images(p, *images)
     if variant in (family.variants or {}):
         p.variant = variant
     if shift_label(sampling) is not None and shift:
@@ -168,7 +181,14 @@ def clip_option(key, family):
     return gr.update(label=f'{info.label} (does not apply to {label(family)})', interactive=False)
 
 
-def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None):
+def enhance(prompt, max_length, seed):
+    from modules_forge import family_ui, native_pipeline
+    text = native_pipeline.untag(prompt)
+    return native_pipeline.rewrite(prompt, {text: family_ui.enhance_prompt(text, max_length=int(max_length), seed=int(seed))})
+
+
+def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None):
+    from modules.call_queue import wrap_queued_call
     controls = runner.script('Family').family
     sampler, seed = runner.script('Sampler'), runner.script('Seed')
     seed_extra = next(x for x in runner.inputs[seed.args_from:seed.args_to] if (x.elem_id or '').endswith('subseed_show'))
@@ -177,6 +197,8 @@ def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_sche
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
     controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
     controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+    if prompt is not None:
+        controls.enhance.click(fn=wrap_queued_call(enhance), inputs=[prompt, controls.max_length, controls.enhance_seed], outputs=[prompt], show_progress=False)
 
 
 def mu_visible(variant):
@@ -206,11 +228,12 @@ def inputs():
 def outputs():
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
-        found += [tab.controls.accordion, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
+        found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
     return found
 
 
 def refresh(previous, *values):
+    from modules_forge import family_ui
     model, family, sampling = loaded()
     key = getattr(getattr(model, 'sd_checkpoint_info', None), 'title', None)
     fresh = previous != key
@@ -232,6 +255,8 @@ def refresh(previous, *values):
     for tab in tabs.values():
         c = tab.controls
         out[c.accordion] = gr.update(visible=family is not None and bool(variants or shift), label=label(family) if family is not None else 'Family')
+        out[c.references] = gr.update(visible=family is not None and family_ui.takes_references(family))
+        out[c.enhancer] = gr.update(visible=family is not None and family_ui.has_enhancer(family))
         out[c.variant] = gr.update(visible=bool(variants), choices=['None', *variants], **({'value': variant} if fresh else {}))
         out[c.defaults] = gr.update(visible=family is not None)
         out[c.shift] = gr.update(visible=shift is not None, label=shift or 'Shift', **({'value': sampling.shift} if fresh and shift is not None else {}))

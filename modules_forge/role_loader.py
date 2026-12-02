@@ -193,9 +193,10 @@ def load_vae(path, family=None):
 
 
 def vae_file(family, role, checkpoint_info):
-    from modules import sd_vae
+    from modules import sd_vae, shared
+    from modules_forge import family_ui
     preferred = (family.roles or {}).get(role)
-    path = sd_vae.resolve_vae(checkpoint_info.filename).vae if role == 'vae' else None
+    path = sd_vae.resolve_vae(checkpoint_info.filename).vae if role == 'vae' else family_ui.role_file('vae', getattr(shared.opts, f'sd_{role}', None))
     path = path or sd_vae.find_vae(preferred)
     if path is None:
         needed = f'{preferred}.safetensors' if preferred else 'a VAE'

@@ -489,7 +489,7 @@ def create_ui():
             ))
 
             steps = scripts.scripts_txt2img.script('Sampler').steps
-            family_controls.bind('txt2img', scripts.scripts_txt2img, width, height, cfg_scale, toprow.negative_prompt, hr_sampler_name, hr_scheduler)
+            family_controls.bind('txt2img', scripts.scripts_txt2img, width, height, cfg_scale, toprow.negative_prompt, hr_sampler_name, hr_scheduler, prompt=toprow.prompt)
 
             txt2img_preview_params = [
                 toprow.prompt,
@@ -839,7 +839,7 @@ def create_ui():
             )
 
             steps = scripts.scripts_img2img.script('Sampler').steps
-            family_controls.bind('img2img', scripts.scripts_img2img, width, height, cfg_scale, toprow.negative_prompt)
+            family_controls.bind('img2img', scripts.scripts_img2img, width, height, cfg_scale, toprow.negative_prompt, prompt=toprow.prompt)
 
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
