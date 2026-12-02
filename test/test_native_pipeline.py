@@ -109,6 +109,15 @@ def run_checks():
         and prompt_route.notices("literal", "X", "a (b:1.2)", "n") == ["X passes the prompt to its text encoder as written: A1111 emphasis and prompt editing do not apply"]
         and prompt_route.notices("literal", "X", "a BREAK b", "n") == ["X takes BREAK as text: it only splits prompts for CLIP"]
         and prompt_route.notices("weighted", "X", "a (b:1.2)", "n") == prompt_route.notices("literal", "X", "plain text", "n") == [])
+
+    import comfy.sd
+    from modules_forge import role_loader
+
+    moss = family["MOSSImage"]
+    checks["MOSS-Image hints: MOSS_IMAGE text encoder type, literal route, size multiple 16 and defaults"] = (role_loader.clip_type(moss), moss.te_expected, moss.text_route, moss.size_multiple, moss.defaults) == (comfy.sd.CLIPType.MOSS_IMAGE, "moss_image.te", "literal", 16, {"steps": 25, "cfg": 2.5, "sampler": "er_sde", "scheduler": "simple"})
+    first, second, lines = fitted("MOSSImage", 1000, 1000)
+    checks["MOSS-Image: 1000x1000 rounds up to 1008x1008 with a notice"] = first == (1008, 1008, None) and lines == ["Notice: MOSS-Image uses sides that are multiples of 16: 1000x1000 runs as 1008x1008"] and native("MOSSImage", 1008, 1008) == [[1, 128, 63, 63]]
+    checks["MOSS-Image: the default sampler label ER SDE reaches sample_native as er_sde"] = native_pipeline.sampler_name(types.SimpleNamespace(sampler_name="ER SDE")) == moss.defaults["sampler"]
     return checks
 
 
