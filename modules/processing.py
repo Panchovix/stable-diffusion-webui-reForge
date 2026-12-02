@@ -960,7 +960,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             p.init(p.all_prompts, p.all_seeds, p.all_subseeds)
 
             # for OSX, loading the model during sampling changes the generated picture, so it is loaded here
-            if shared.opts.live_previews_enable and opts.show_progress_type == "Approx NN":
+            if shared.opts.live_previews_enable and opts.show_progress_type == "Approx NN" and not native_pipeline.applies(p.sd_model):
                 sd_vae_approx.model()
 
             sd_unet.apply_unet()

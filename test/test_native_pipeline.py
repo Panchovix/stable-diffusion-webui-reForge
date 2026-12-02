@@ -118,6 +118,77 @@ def run_checks():
     first, second, lines = fitted("MOSSImage", 1000, 1000)
     checks["MOSS-Image: 1000x1000 rounds up to 1008x1008 with a notice"] = first == (1008, 1008, None) and lines == ["Notice: MOSS-Image uses sides that are multiples of 16: 1000x1000 runs as 1008x1008"] and native("MOSSImage", 1008, 1008) == [[1, 128, 63, 63]]
     checks["MOSS-Image: the default sampler label ER SDE reaches sample_native as er_sde"] = native_pipeline.sampler_name(types.SimpleNamespace(sampler_name="ER SDE")) == moss.defaults["sampler"]
+
+    import numpy
+    import comfy.nested_tensor
+    from modules import shared
+
+    class ToyVAE:
+        def __init__(self):
+            self.calls = []
+
+        def pixels(self, latent):
+            frames = [latent.shape[2] * 4 - 3] if latent.ndim == 5 else []
+            size = [latent.shape[0], *frames, latent.shape[-2] * 8, latent.shape[-1] * 8, 3]
+            return torch.arange(torch.Size(size).numel(), dtype=torch.float32).reshape(size).remainder(257) / 256
+
+        def decode(self, latent):
+            self.calls.append(("decode", list(latent.shape)))
+            return self.pixels(latent)
+
+        def decode_tiled(self, latent, **kwargs):
+            self.calls.append(("decode_tiled", list(latent.shape), kwargs))
+            return self.pixels(latent)
+
+        def temporal_compression_decode(self):
+            return 4
+
+        def spacial_compression_decode(self):
+            return 8
+
+    vae = ToyVAE()
+    image = native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(vae, torch.zeros([2, 128, 4, 4])))
+    single = native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(vae, torch.zeros([1, 16, 1, 8, 8])))
+    checks["4D and 5D with one frame decode whole into NCHW images, like VAEDecode"] = list(image.shape) == [2, 3, 32, 32] and list(single.shape) == [1, 3, 64, 64] and vae.calls == [("decode", [2, 128, 4, 4]), ("decode", [1, 16, 1, 8, 8])]
+    vae.calls.clear()
+    nested = comfy.nested_tensor.NestedTensor((torch.zeros([1, 24, 7, 4, 4]), torch.zeros([1, 32, 2, 37])))
+    p = types.SimpleNamespace()
+    video = native_pipeline.images(p, native_pipeline.decode(vae, nested))
+    tiled = ("decode_tiled", [1, 24, 7, 4, 4], {"tile_x": 64, "tile_y": 64, "overlap": 8, "tile_t": 16, "overlap_t": 2})
+    pixels = vae.pixels(torch.zeros([1, 24, 7, 4, 4]))
+    checks["nested video: stream 0 only, decode_tiled with the VAEDecodeTiled defaults"] = vae.calls == [tiled]
+    checks["video: uint8 frames per batch item and the first frame as the image"] = list(video.shape) == [1, 3, 32, 32] and torch.equal(video[0], pixels[0, 0].movedim(-1, 0)) and len(p.native_frames) == 1 and p.native_frames[0].dtype == torch.uint8 and list(p.native_frames[0].shape) == [25, 32, 32, 3]
+    many = torch.rand([37, 8, 8, 3]) * 1.2 - 0.1
+    checks["uint8 frames in chunks equal the whole conversion of ComfyUI video saving"] = torch.equal(native_pipeline.frames_uint8(many, chunk=16), (many * 255).clamp(0, 255).byte()) and torch.equal(native_pipeline.frames_uint8(pixels), (pixels[0] * 255).clamp(0, 255).byte())
+
+    def preview(name, x0):
+        fmt = by_name[name].latent_format()
+        return native_pipeline.preview_image(x0, fmt), fmt
+
+    wan_x0 = torch.randn([1, 16, 5, 8, 8])
+    wan, wan_fmt = preview("Anima", wan_x0)
+    expected = torch.nn.functional.linear(wan_x0[0, :, 2].movedim(0, -1), torch.tensor(wan_fmt.latent_rgb_factors).transpose(0, 1), torch.tensor(wan_fmt.latent_rgb_factors_bias))
+    expected = ((expected + 1) / 2).clamp(0, 1).mul(255).byte().numpy()
+    flux2, _ = preview("MOSSImage", torch.randn([1, 128, 4, 4]))
+    av, _ = preview("MiniMaxH3", comfy.nested_tensor.NestedTensor((torch.randn([1, 24, 7, 4, 4]), torch.randn([1, 32, 2, 37]))))
+    ltx, _ = preview("LTXAV", torch.randn([1, 128, 3, 4, 4]))
+    checks["preview from latent_rgb_factors: central frame of a 5D latent, stream 0 of a nested one, Flux2 reshape"] = numpy.array_equal(numpy.asarray(wan), expected) and wan.size == (8, 8) and flux2.size == (8, 8) and av.size == (4, 4) and ltx.size == (4, 4)
+
+    opts, state = shared.opts, shared.state
+    saved = (opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, state.sampling_step, state.current_image_sampling_step, state.current_image)
+    try:
+        opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type = True, 1, "Approx NN"
+        state.sampling_step, state.current_image_sampling_step, state.current_image = 3, 0, None
+        unet = types.SimpleNamespace(get_model_object=lambda key: by_name["Anima"].latent_format())
+        p = types.SimpleNamespace()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            show = native_pipeline.live_preview(p, family["Anima"], unet)
+            show(wan_x0)
+            native_pipeline.live_preview(p, family["Anima"], unet)
+        checks["live preview of a 5D latent: no exception, image assigned, Approx NN falls back to the factors with one notice"] = state.current_image is not None and state.current_image.size == (8, 8) and state.current_image_sampling_step == 3 and out.getvalue().splitlines() == ["Notice: Anima shows live previews from the latent RGB factors: Approx NN does not apply"]
+    finally:
+        opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, state.sampling_step, state.current_image_sampling_step, state.current_image = saved
     return checks
 
 

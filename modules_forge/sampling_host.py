@@ -36,7 +36,7 @@ def native_prepare_sampling(executor, model, noise_shape, conds, model_options=N
 
 
 def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
-                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True):
+                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None):
     import comfy.model_management
     import comfy.model_patcher
     import comfy.nested_tensor
@@ -76,7 +76,9 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
         last_x0 = x0
         shared.state.sampling_step = step
         shared.state.sampling_steps = total_steps
-        if not x0.is_nested and x0.ndim == 4:
+        if preview is not None:
+            preview(x0)
+        elif not x0.is_nested and x0.ndim == 4:
             shared.state.current_latent = x0
         if callback is not None:
             callback(step, x0, x, total_steps)

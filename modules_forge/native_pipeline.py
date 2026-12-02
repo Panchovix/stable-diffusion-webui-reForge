@@ -91,8 +91,77 @@ def empty_latent(family, batch_size, width, height, frames=None):
     return torch.zeros([batch_size, latent['channels'], *time, height // ratio, width // ratio])
 
 
+def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8):
+    # VAEDecodeTiled.decode of nodes.py in the pin, with the node defaults
+    if tile_size < overlap * 4:
+        overlap = tile_size // 4
+    if temporal_size < temporal_overlap * 2:
+        temporal_overlap = temporal_overlap // 2
+    temporal_compression = vae.temporal_compression_decode()
+    if temporal_compression is not None:
+        temporal_size = max(2, temporal_size // temporal_compression)
+        temporal_overlap = max(1, min(temporal_size // 2, temporal_overlap // temporal_compression))
+    else:
+        temporal_size = temporal_overlap = None
+    compression = vae.spacial_compression_decode()
+    return vae.decode_tiled(latent, tile_x=tile_size // compression, tile_y=tile_size // compression, overlap=overlap // compression, tile_t=temporal_size, overlap_t=temporal_overlap)
+
+
 def decode(vae, samples):
-    pending('the decode')
+    latent = samples.unbind()[0] if samples.is_nested else samples
+    return decode_tiled(vae, latent) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+
+
+def frames_uint8(pixels, chunk=16):
+    import torch
+
+    frames = pixels.reshape(-1, *pixels.shape[-3:])
+    out = torch.empty(frames.shape, dtype=torch.uint8)
+    for start in range(0, frames.shape[0], chunk):
+        out[start:start + chunk] = (frames[start:start + chunk] * 255).clamp(0, 255).byte()
+    return out
+
+
+def images(p, pixels):
+    if pixels.ndim == 5 and pixels.shape[1] > 1:
+        p.native_frames = [frames_uint8(x) for x in pixels]
+        pixels = pixels[:, 0]
+    return pixels.reshape(-1, *pixels.shape[-3:]).movedim(-1, 1)
+
+
+def preview_image(x0, latent_format):
+    import torch
+    from PIL import Image
+
+    x0 = x0.unbind()[0] if x0.is_nested else x0
+    if latent_format.latent_rgb_factors_reshape is not None:
+        x0 = latent_format.latent_rgb_factors_reshape(x0)
+    x0 = x0[0, :, x0.shape[2] // 2] if x0.ndim == 5 else x0[0]
+    factors = torch.tensor(latent_format.latent_rgb_factors, dtype=x0.dtype, device=x0.device).transpose(0, 1)
+    bias = None if latent_format.latent_rgb_factors_bias is None else torch.tensor(latent_format.latent_rgb_factors_bias, dtype=x0.dtype, device=x0.device)
+    rgb = torch.nn.functional.linear(x0.movedim(0, -1), factors, bias=bias)
+    return Image.fromarray(((rgb + 1.0) / 2.0).clamp(0, 1).mul(0xFF).to('cpu', torch.uint8).numpy())
+
+
+def live_preview(p, family, unet):
+    from modules import errors, shared
+
+    latent_format = unet.get_model_object('latent_format')
+    if latent_format.latent_rgb_factors is None:
+        return None
+    if shared.opts.live_previews_enable and shared.opts.show_progress_type in ('Approx NN', 'TAESD'):
+        notice(p, f'{label(family)} shows live previews from the latent RGB factors: {shared.opts.show_progress_type} does not apply')
+
+    def show(x0):
+        state, opts = shared.state, shared.opts
+        if not shared.parallel_processing_allowed or not opts.live_previews_enable or opts.show_progress_every_n_steps == -1 or state.sampling_step - state.current_image_sampling_step < opts.show_progress_every_n_steps:
+            return
+        try:
+            state.assign_current_image(preview_image(x0, latent_format))
+            state.current_image_sampling_step = state.sampling_step
+        except Exception:
+            errors.record_exception()
+    return show
 
 
 def generate(p):
@@ -108,5 +177,6 @@ def generate(p):
     positive, negative = conds(p, objects.clip)
     latent = empty_latent(family, p.batch_size, *fit(p, family))
     samples = sampling_host.sample_native(objects.unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
-                                          steps=p.steps, scheduler=scheduler_name(p), cfg=p.cfg_scale)
-    return DecodedSamples(decode(objects.vae, samples))
+                                          steps=p.steps, scheduler=scheduler_name(p), cfg=p.cfg_scale,
+                                          preview=live_preview(p, family, objects.unet))
+    return DecodedSamples(images(p, decode(objects.vae, samples)))
