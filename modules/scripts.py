@@ -846,6 +846,8 @@ class ScriptRunner:
                 errors.report(f"Error running before_process: {script.filename}", exc_info=True)
 
     def process(self, p):
+        from modules_forge import feature_gate
+        feature_gate.apply(p, self.alwayson_scripts)
         for script in self.ordered_scripts('process'):
             try:
                 script_args = p.script_args[script.args_from:script.args_to]

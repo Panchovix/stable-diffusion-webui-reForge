@@ -189,6 +189,55 @@ def run_checks():
         checks["live preview of a 5D latent: no exception, image assigned, Approx NN falls back to the factors with one notice"] = state.current_image is not None and state.current_image.size == (8, 8) and state.current_image_sampling_step == 3 and out.getvalue().splitlines() == ["Notice: Anima shows live previews from the latent RGB factors: Approx NN does not apply"]
     finally:
         opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, state.sampling_step, state.current_image_sampling_step, state.current_image = saved
+
+    import dataclasses
+    from modules import paths_internal, scripts
+    from modules_forge import feature_gate
+
+    class Builtin(scripts.Script):
+        def __init__(self, name, start, stop, filename):
+            self.label, self.args_from, self.args_to, self.filename = name, start, stop, filename
+
+        def title(self):
+            return self.label
+
+    class ThirdParty(Builtin):
+        def process_before_every_sampling(self, p, *args, **kwargs):
+            pass
+
+    builtin = os.path.join(ROOT, "extensions-builtin", "x", "scripts", "x.py")
+    extension = os.path.join(paths_internal.extensions_dir, "x", "scripts", "x.py")
+    caps = {"unet_blocks": False, "clip": False, "flow": True, "latent_dims": 5, "nested": False}
+    anima = dataclasses.replace(family["Anima"], caps=caps)
+    moss_loaded = dataclasses.replace(family["MOSSImage"], caps=dict(caps, latent_dims=4))
+    sd15 = families.describe(by_name["SD15"])
+
+    def gated(fam, entries, tome=0.0):
+        alwayson, args = [], []
+        for cls, title, values in entries:
+            alwayson.append(cls(title, len(args), len(args) + len(values), extension if cls is ThirdParty or title == "plain" else builtin))
+            args += values
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=fam), script_args=tuple(args), extra_generation_params={}, get_token_merging_ratio=lambda: tome)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            feature_gate.apply(p, alwayson)
+        return p, out.getvalue().splitlines()
+
+    freeu = [True, 1.3, 1.4, 0.9, 0.2]
+    p, lines = gated(anima, [(Builtin, "FreeU Integrated", freeu), (Builtin, "RescaleCFG for reForge", [True, "Normal", 0.7]), (Builtin, "Mahiro CFG for reForge", [True])])
+    checks["gate: FreeU on a DiT is switched off with a notice and an infotext line, RescaleCFG and Mahiro pass"] = p.script_args == (False, 1.3, 1.4, 0.9, 0.2, True, "Normal", 0.7, True) and lines == ["Notice: FreeU has no effect on Anima: it needs UNet blocks. Skipped"] and p.extra_generation_params == {"No effect on this family": "FreeU"}
+    p, lines = gated(anima, [(Builtin, "FreeU Integrated", [False, 1.3, 1.4, 0.9, 0.2])])
+    checks["gate: a switched off FreeU gives no notice"] = p.script_args == (False, 1.3, 1.4, 0.9, 0.2) and lines == [] and p.extra_generation_params == {}
+    p, lines = gated(sd15, [(Builtin, "FreeU Integrated", freeu), (ThirdParty, "PAG", [True])], tome=0.3)
+    checks["gate: SD families are left as they are"] = p.script_args == tuple(freeu + [True]) and lines == [] and p.extra_generation_params == {}
+    modifier = [True] + [0.0] * 24
+    p, lines = gated(moss_loaded, [(Builtin, "LatentModifier Integrated", modifier), (Builtin, "MultiDiffusion Integrated", [True, "MultiDiffusion", 768, 768, 64, 4, "Random"])])
+    checks["gate: a 4D flow family skips Latent Modifier for its discrete timesteps and keeps MultiDiffusion"] = p.script_args[0] is False and p.script_args[25] is True and lines == ["Notice: Latent Modifier has no effect on MOSS-Image: it needs discrete timesteps. Skipped"]
+    units = [{"enabled": True, "module": "canny"}, {"module": "depth"}, {"enabled": False}]
+    p, lines = gated(anima, [(Builtin, "ControlNet", units)])
+    checks["gate: enabled ControlNet units are switched off on copies"] = [u.get("enabled") for u in p.script_args] == [False, False, False] and units[0]["enabled"] is True and "enabled" not in units[1] and lines == ["Notice: ControlNet has no effect on Anima: it needs UNet blocks. Skipped"]
+    p, lines = gated(anima, [(ThirdParty, "PAG", [False]), (Builtin, "plain", [True])], tome=0.3)
+    checks["gate: third-party scripts with process hooks are named on an unverified family, ToMe is skipped"] = lines == ["Notice: ToMe has no effect on Anima: it needs UNet blocks. Skipped", "Notice: Anima is not verified with third-party scripts, they run on it as they are: PAG"] and p.extra_generation_params == {"No effect on this family": "ToMe"}
     return checks
 
 

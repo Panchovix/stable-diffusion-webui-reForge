@@ -176,7 +176,10 @@ def generate(p):
     objects = p.sd_model.forge_objects
     positive, negative = conds(p, objects.clip)
     latent = empty_latent(family, p.batch_size, *fit(p, family))
-    samples = sampling_host.sample_native(objects.unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
+    if p.scripts is not None:
+        p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
+    unet = p.sd_model.forge_objects.unet
+    samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
                                           steps=p.steps, scheduler=scheduler_name(p), cfg=p.cfg_scale,
-                                          preview=live_preview(p, family, objects.unet))
+                                          preview=live_preview(p, family, unet))
     return DecodedSamples(images(p, decode(objects.vae, samples)))
