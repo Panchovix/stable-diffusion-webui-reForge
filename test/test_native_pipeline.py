@@ -766,6 +766,13 @@ def run_checks():
         names == {"krea2_turbo_nvfp4": "turbo", "krea2_turbo_bf16": "turbo", "krea2_raw_bf16": "raw", "krea2_other": "None"}
         and named_seen == raw_seen == flux_sigmas(native_pipeline.resolution_mu(raw_mu, 32, 32)) and named.extra_generation_params["Mu"] == native_pipeline.resolution_mu(raw_mu, 32, 32)
         and turbo_seen == off_seen == flux_sigmas(1.15) and turbo_seen != raw_seen)
+    recipe_lora = krea2.variants["raw"]["recipe_lora"]
+    lora_p, lora_seen = krea2_generate(steps=8, cfg_scale=1.0, mu_by_resolution=recipe_lora["defaults"]["mu_by_resolution"])
+    checks["Krea2 turbo LoRA: Raw declares it as a recipe LoRA with the Turbo defaults and mu by resolution off, data that nothing reads, and a request on a raw DiT that sends those defaults samples at 8 steps, CFG 1 and the class mu 1.15 as lora-turbo-sobre-raw.json"] = (
+        recipe_lora == {"name": "krea2_turbo_lora_rank_64_bf16", "strength": 1.0, "defaults": {"steps": 8, "cfg": 1.0, "shift": 1.15, "mu_by_resolution": False}}
+        and recipe_lora["defaults"] == dict(krea2.variants["turbo"]["defaults"], mu_by_resolution=False) and "recipe_lora" not in krea2.variants["turbo"]
+        and lora_seen == [round(float(s), 6) for s in sampling_link.native_sigmas(class_sampling("Krea2", comfy.model_base.ModelType.FLUX, shift=1.15), "simple", 8)[:-1]]
+        and "Mu" not in lora_p.extra_generation_params and lora_p.sd_model.forge_objects.unet.get_model_object("model_sampling").shift == 1.15)
 
     def ams(shift):
         def process_before_every_sampling(p, **kwargs):
