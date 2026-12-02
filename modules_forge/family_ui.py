@@ -91,10 +91,21 @@ def role_choices(keys):
 REFERENCE_SLOTS = 3
 
 
-def takes_references(family=None):
+def takes_references(family=None, variant=None):
     from modules_forge import family_hints
     family = loaded_family() if family is None else family
-    return family is not None and any(family_hints.RECIPES.get(name, {}).get('applies_to') in ('encode', 'cond') for name in family.recipes)
+    if family is None:
+        return False
+    specs = family_hints.RECIPES
+    if any(specs.get(name, {}).get('applies_to') in ('encode', 'cond') for name in family.recipes):
+        return True
+    # the video recipe that runs, as native_pipeline.chosen picks it: the one of the variant, else the default
+    names = list((family.defaults or {}).get('recipes', {}))
+    needs = ((family.variants or {}).get(variant) or {}).get('recipe')
+    if needs is not None:
+        names = [name for name in names if specs.get(name, {}).get('applies_to') != specs[needs]['applies_to']] + [needs]
+    video = next((name for name in names if name in family.recipes and specs.get(name, {}).get('applies_to') == 'video'), None)
+    return video is not None and bool(specs[video].get('references'))
 
 
 def set_reference_images(p, *images):

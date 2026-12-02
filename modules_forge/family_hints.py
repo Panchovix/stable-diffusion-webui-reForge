@@ -13,7 +13,7 @@ CLIPTYPE = {
 # lowercase names that refer to a family in code, read by tools/comfy_sync.py nofam-regex
 IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav', 'ltxv')
 
-# recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to and the argument a bare value fills
+# recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills and whether a video recipe takes reference images
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -22,7 +22,7 @@ RECIPES = {
     'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
     'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},
     'image_pdd': {'function': 'minimax_h3.minimax_h3_image_conditioning', 'applies_to': 'image'},
-    'ref2va': {'function': 'minimax_h3.minimax_h3_reference_to_video', 'applies_to': 'video'},
+    'ref2va': {'function': 'minimax_h3.minimax_h3_reference_to_video', 'applies_to': 'video', 'references': True},
 }
 
 REJECTED = {

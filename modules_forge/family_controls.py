@@ -195,7 +195,8 @@ def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_fr
     if family.kind in VIDEO_KINDS:
         p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
         p.first_frame, p.last_frame = first_frame, last_frame
-    if family_ui.takes_references(family):
+    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
+    if family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *images)
     if variant in (family.variants or {}):
         p.variant = variant
@@ -242,6 +243,7 @@ def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_sche
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
     controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
     controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+    controls.variant.change(fn=references_visible, inputs=[controls.variant], outputs=[controls.references], show_progress=False)
     for control in (controls.frames, controls.fps):
         control.change(fn=duration_text, inputs=[controls.frames, controls.fps], outputs=[controls.duration], show_progress=False)
     if prompt is not None:
@@ -251,6 +253,14 @@ def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_sche
 def mu_visible(variant):
     family = loaded()[1]
     return gr.update(visible=family is not None and mu_default(family, variant) is not None)
+
+
+def references_visible(variant):
+    from modules_forge import family_ui
+    model, family, sampling = loaded()
+    if family is not None and variant not in (family.variants or {}):
+        variant = detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
+    return gr.update(visible=family is not None and family_ui.takes_references(family, variant))
 
 
 def model_parts(settings):
@@ -303,7 +313,8 @@ def refresh(previous, *values):
     for tab in tabs.values():
         c = tab.controls
         out[c.accordion] = gr.update(visible=family is not None and bool(variants or shift), label=label(family) if family is not None else 'Family')
-        out[c.references] = gr.update(visible=family is not None and family_ui.takes_references(family))
+        # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
+        out[c.references] = gr.update(visible=family is not None and family_ui.takes_references(family, variant)) if fresh else gr.update()
         out[c.enhancer] = gr.update(visible=family is not None and family_ui.has_enhancer(family))
         out[c.variant] = gr.update(visible=bool(variants), choices=['None', *variants], **({'value': variant} if fresh else {}))
         out[c.defaults] = gr.update(visible=family is not None)

@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import importlib
 import io
 import os
@@ -1330,8 +1331,30 @@ def run_checks():
         return p, image, seen, [x for x in out.getvalue().splitlines() if "live previews" not in x]
 
     checks["ref2va hints: MiniMaxH3ReferenceToVideo as the ref2va recipe of the ref2va variant, a video recipe"] = (
-        family_hints.RECIPES["ref2va"] == {"function": "minimax_h3.minimax_h3_reference_to_video", "applies_to": "video"} and native_pipeline.recipe("ref2va") is minimax_h3.minimax_h3_reference_to_video
+        family_hints.RECIPES["ref2va"] == {"function": "minimax_h3.minimax_h3_reference_to_video", "applies_to": "video", "references": True} and native_pipeline.recipe("ref2va") is minimax_h3.minimax_h3_reference_to_video
         and h3.variants["ref2va"] == {"match": "ref2va", "recipe": "ref2va"} and "ref2va" in h3.recipes)
+    slotted = types.SimpleNamespace()
+    family_ui.set_reference_images(slotted, None, last_png, first_png)
+    received = []
+    original_ref2va = minimax_h3.minimax_h3_reference_to_video
+
+    @functools.wraps(original_ref2va)
+    def spy_ref2va(*args, **kwargs):
+        received.append(dict(kwargs.get("ref_images") or {}))
+        return original_ref2va(*args, **kwargs)
+
+    minimax_h3.minimax_h3_reference_to_video = spy_ref2va
+    try:
+        slots_lines = ref_generate(frames=22, variant="ref2va", reference_images=slotted.reference_images)[3]
+    finally:
+        minimax_h3.minimax_h3_reference_to_video = original_ref2va
+    checks["UI: reference slots for a family whose video recipe takes references, H3 ref2va by variant or DiT name and not fl2va, the filled slots reach ref2va in order, MOSS edit and Anima as before"] = (
+        family_ui.takes_references(h3, "ref2va") and not family_ui.takes_references(h3, "fl2va") and not family_ui.takes_references(h3, "None") and not family_ui.takes_references(h3)
+        and family_ui.takes_references(h3, family_controls.detect_variant(h3, "/x/minimax_h3_ref2va_pruned_bf16.safetensors"))
+        and not family_ui.takes_references(h3, family_controls.detect_variant(h3, "/x/minimax_h3_fl2va_pruned_bf16.safetensors"))
+        and family_ui.takes_references(moss) and family_ui.takes_references(moss, "turbo") and not family_ui.takes_references(family["Anima"]) and not family_ui.takes_references(family["Anima"], "turbo")
+        and len(received) == 1 and list(received[0]) == ["ref_image_0", "ref_image_1"] and torch.equal(received[0]["ref_image_0"], as_loaded[1]) and torch.equal(received[0]["ref_image_1"], as_loaded[0])
+        and slots_lines == [])
     p, image, seen, lines = ref_generate(frames=22, variant="ref2va", reference_images=[first_png])
     _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
     tokenized = next(x for x in seen if x[0] == "tokenize")
