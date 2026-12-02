@@ -365,6 +365,75 @@ def run_checks():
     checks["UI: reference slots shown for a family with a reference recipe, the filled slots reach p in order"] = (
         family_ui.takes_references(moss) and not family_ui.takes_references(family["Anima"]) and slotted.reference_images == [refs[0]] and empty.reference_images is None and family_ui.REFERENCE_SLOTS == 3)
 
+    from modules_forge import family_hints
+    from modules_forge.comfy_recipes import flux, qwen
+
+    class TemplateClip(RefClip):
+        def tokenize(self, text, images=[], llama_template=None):
+            self.seen.append((text, [list(x.shape) for x in images], llama_template))
+            return text
+
+    edit_template = "<|im_start|>system\nDescribe the key features of the input image (color, shape, size, texture, objects, background), then explain how the user's text instruction should alter or modify the image. Generate a new image that meets the user's requirements while maintaining consistency with the original input where appropriate.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n"
+    picture = "Picture {}: <|vision_start|><|image_pad|><|vision_end|>"
+    styles = [Image.fromarray(numpy.random.RandomState(7 + k).randint(0, 256, (48 + 16 * k, 64, 3), dtype=numpy.uint8)) for k in range(2)]
+    styles_loaded = [torch.from_numpy(numpy.array(x).astype(numpy.float32) / 255.0)[None,] for x in styles]
+    order, originals = [], (qwen.text_encode_qwen_image_edit_plus, flux.flux_kontext_multi_reference_latent_method)
+
+    def spied(tag, function):
+        @functools.wraps(function)
+        def wrapped(*args, **kwargs):
+            order.append(tag)
+            return function(*args, **kwargs)
+        return wrapped
+
+    def style_conds(requested, images=(styles[0],), prompt="a cat"):
+        order.clear()
+        clip, vae = TemplateClip(), RefVAE()
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=family["Krea2"], forge_objects=types.SimpleNamespace(vae=vae)), recipes=requested, reference_images=list(images), extra_generation_params={})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scheduled = native_pipeline.conds(p, clip, prompt, "low", 4)
+        positive, negative = (prompt_route.flat(x) for x in scheduled)
+        return positive, negative, clip, vae, out.getvalue().splitlines()
+
+    def style_error(requested, images=(styles[0],)):
+        try:
+            style_conds(requested, images)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    qwen.text_encode_qwen_image_edit_plus, flux.flux_kontext_multi_reference_latent_method = spied("encode", originals[0]), spied("method", originals[1])
+    try:
+        positive, negative, clip, vae, lines = style_conds(None)
+        first_order = list(order)
+        two = style_conds(None, images=(styles[0], png(styles[1])))
+        two_order = list(order)
+        bare, uso, off = (style_conds({"style_ref": value})[0] for value in ("index", "uso", None))
+        plain = style_conds(None, images=())
+        plain_order = list(order)
+        errors = [style_error({"style_ref": {"metodo": "index_timestep_zero"}}), style_error(None, images=(styles[0],) * 4), style_error({"qwen_edit_plus": {"image1": styles_loaded[0]}})]
+    finally:
+        qwen.text_encode_qwen_image_edit_plus, flux.flux_kontext_multi_reference_latent_method = originals
+    direct = originals[1](originals[0](TemplateClip(), "a cat", RefVAE(), styles_loaded[0]), "index_timestep_zero")
+    checks["style reference: Krea2 reference images go through TextEncodeQwenImageEditPlus and then the reference latents method at index_timestep_zero, as edit-estilo.json, for the positive and the negative"] = (
+        family_hints.RECIPES["qwen_edit_plus"] == {"function": "qwen.text_encode_qwen_image_edit_plus", "applies_to": "encode"}
+        and family_hints.RECIPES["style_ref"] == {"function": "flux.flux_kontext_multi_reference_latent_method", "applies_to": "cond", "value": "reference_latents_method"}
+        and first_order == ["encode", "method", "encode", "method"] and lines == []
+        and clip.seen == [(picture.format(1) + "a cat", [[1, 333, 443, 3]], edit_template), (picture.format(1) + "low", [[1, 333, 443, 3]], edit_template)]
+        and [list(x.shape) for x in vae.seen] == [[1, 888, 1184, 3]] * 2
+        and all(sorted(x[1]) == ["reference_latents", "reference_latents_method"] and x[1]["reference_latents_method"] == "index_timestep_zero" and [list(r.shape) for r in x[1]["reference_latents"]] == [[1, 3, 111, 148]] for x in positive + negative)
+        and torch.equal(positive[0][0], direct[0][0]) and torch.equal(positive[0][1]["reference_latents"][0], direct[0][1]["reference_latents"][0]) and direct[0][1]["reference_latents_method"] == "index_timestep_zero")
+    checks["style reference: two references are image1 and image2 in order, Picture 1 and Picture 2 to the text encoder, one VAE encode each at about 1024x1024 in multiples of 8"] = (
+        two_order == ["encode", "method", "encode", "method"] and two[2].seen[0] == (picture.format(1) + picture.format(2) + "a cat", [[1, 333, 443, 3], [1, 384, 384, 3]], edit_template)
+        and [list(x.shape) for x in two[3].seen] == [[1, 888, 1184, 3], [1, 1024, 1024, 3]] * 2 and [list(r.shape) for r in two[0][0][1]["reference_latents"]] == [[1, 3, 111, 148], [1, 3, 128, 128]])
+    checks["style reference: a bare value is the method, uso and uxo become uxo as in the node, null leaves the reference latents with no method, no images is the plain encode"] = (
+        bare[0][1]["reference_latents_method"] == "index" and uso[0][1]["reference_latents_method"] == "uxo" and "reference_latents_method" not in off[0][1] and len(off[0][1]["reference_latents"]) == 1
+        and plain_order == [] and plain[0][0][1] == {} and plain[2].seen == [("a cat", [], None), ("low", [], None)] and plain[3].seen == [] and plain[4] == [])
+    checks["style reference: an unknown argument like the metodo of familias.json, a fourth image and an image the pipeline sets are legible errors"] = errors == [
+        "recipe style_ref: got an unexpected keyword argument 'metodo'", "recipe qwen_edit_plus: got an unexpected keyword argument 'image4'", "recipe qwen_edit_plus: multiple values for argument 'image1'"]
+    checks["UI: Krea2 shows the reference slots for its style reference recipes, in every variant"] = all(family_ui.takes_references(family["Krea2"], v) for v in ("turbo", "raw", "None"))
+
     from modules import infotext_utils, sd_models, sd_text_encoder
 
     option = types.SimpleNamespace(label="TE: qwen_3_06b_base", te_info=types.SimpleNamespace(filename="/x/qwen_3_06b_base.safetensors"))
@@ -654,7 +723,7 @@ def run_checks():
     raw_mu = krea2.variants["raw"]["mu_by_resolution"]
     checks["Krea2 hints: KREA2 text encoder type, literal route, sides of 16, Turbo 8 steps at CFG 1 with mu 1.15, Raw 52 steps at CFG 4.5 with the mu of upstream by resolution, euler simple"] = (
         (role_loader.clip_type(krea2), krea2.te_expected, krea2.text_route, krea2.size_multiple) == (comfy.sd.CLIPType.KREA2, "krea2.te", "literal", 16)
-        and krea2.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler", "scheduler": "simple"} and krea2.variants["turbo"] == {"match": "turbo", "defaults": {"steps": 8, "cfg": 1.0, "shift": 1.15}}
+        and krea2.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "recipes": {"qwen_edit_plus": {}, "style_ref": {"reference_latents_method": "index_timestep_zero"}}} and krea2.variants["turbo"] == {"match": "turbo", "defaults": {"steps": 8, "cfg": 1.0, "shift": 1.15}}
         and krea2.variants["raw"]["defaults"] == {"steps": 52, "cfg": 4.5} and raw_mu == {"mu_min": 0.5, "mu_max": 1.15, "x1": 256, "x2": 6400})
     checks["mu by resolution: Raw at 1024x1024 is 0.90625, at 512x512 the 0.58125 of the t2i-raw-bf16 graph, 0.5 and 1.15 at the 256 and 1280 px ends"] = [native_pipeline.resolution_mu(raw_mu, s, s) for s in (1024, 512, 256, 1280)] == [0.90625, 0.58125, 0.5, 1.15]
     unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)

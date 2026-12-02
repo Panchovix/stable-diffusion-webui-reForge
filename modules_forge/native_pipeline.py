@@ -439,15 +439,20 @@ def references(p, family):
         return None
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
     vae = p.sd_model.forge_objects.vae
-    latents = [{'samples': vae.encode(x)} for x in pixels] if cond else []
+    latents = [{'samples': vae.encode(x)} for x in pixels] if any('latent' in inspect.signature(function).parameters for _, function, _ in cond) else []
 
     def encoder(clip, route, text):
         if encode:
             name, function, args = encode[0]
-            out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, {'images': {f'image_{i:03d}': x for i, x in enumerate(pixels)}, 'vae': vae}, args))
+            # an images dictionary, or image1, image2... like TextEncodeQwenImageEditPlus
+            given = {'images': {f'image_{i:03d}': x for i, x in enumerate(pixels)}} if 'images' in inspect.signature(function).parameters else {f'image{i + 1}': x for i, x in enumerate(pixels)}
+            out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, dict(given, vae=vae), args))
         else:
             out = prompt_route.encode(clip, route, text)
         for name, function, args in cond:
+            if 'latent' not in inspect.signature(function).parameters:
+                out = call(name, function, out, **args)
+                continue
             for latent in latents:
                 out = call(name, function, out, latent, **args)
         return out

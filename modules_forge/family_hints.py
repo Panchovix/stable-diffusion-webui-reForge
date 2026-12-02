@@ -21,6 +21,8 @@ RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
+    'qwen_edit_plus': {'function': 'qwen.text_encode_qwen_image_edit_plus', 'applies_to': 'encode'},
+    'style_ref': {'function': 'flux.flux_kontext_multi_reference_latent_method', 'applies_to': 'cond', 'value': 'reference_latents_method'},
     'enhancer': {'function': 'textgen.text_generate_v2', 'applies_to': 'prompt'},
     'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
     'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},
@@ -84,13 +86,16 @@ HINTS = {
         'kind': 'image',
         'text_route': 'literal',
         'size_multiple': 16,
-        'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple'},
+        'defaults': {
+            'steps': 8, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple',
+            'recipes': {'qwen_edit_plus': {}, 'style_ref': {'reference_latents_method': 'index_timestep_zero'}},
+        },
         'variants': {
             'turbo': {'match': 'turbo', 'defaults': {'steps': 8, 'cfg': 1.0, 'shift': 1.15}},
             # mu of upstream, linear in the 16x16 px image tokens: x1 and x2 are the tokens of 256x256 and 1280x1280
             'raw': {'match': 'raw', 'defaults': {'steps': 52, 'cfg': 4.5}, 'mu_by_resolution': {'mu_min': 0.5, 'mu_max': 1.15, 'x1': 256, 'x2': 6400}},
         },
-        'recipes': ('style_ref', 'enhancer'),
+        'recipes': ('qwen_edit_plus', 'style_ref', 'enhancer'),
         'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'qwen_image_vae'},
         'compile_verified': False,
         'verified': False,
