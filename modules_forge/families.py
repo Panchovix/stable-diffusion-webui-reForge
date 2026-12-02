@@ -2,6 +2,8 @@ import dataclasses
 import types
 
 import comfy.latent_formats
+import comfy.ldm.modules.diffusionmodules.openaimodel
+import comfy.model_sampling
 import comfy.supported_models
 
 
@@ -46,6 +48,27 @@ class Family:
     latent_channels: int
     spacial_downscale_ratio: int
     sampling_mode: str
+    cls: str = None
+    arch: str = None
+    latent: dict = None
+    nested: bool = False
+    kind: str = None
+    model_type: str = None
+    shift_kind: str = None
+    shift_default: object = None
+    multiplier: float = None
+    dtypes: tuple = ()
+    te_expected: str = None
+    text_route: str = None
+    text_kind: str = None
+    size_multiple: int = None
+    frames_rule: dict = None
+    caps: dict = None
+    preview: str = None
+    rejected: str = None
+
+
+KINDS = {1: 'audio', 2: 'image', 3: 'video'}
 
 
 def register():
@@ -54,29 +77,86 @@ def register():
         models.insert(models.index(comfy.supported_models.SDXL), SDXL_flux2)
 
 
+def model_class(model_config):
+    return model_config if isinstance(model_config, type) else type(model_config)
+
+
 def sampling_mode(model_config):
-    a1111 = isinstance(model_config, (comfy.supported_models.SD15, comfy.supported_models.SDXL, comfy.supported_models.SDXLRefiner)) or type(model_config) is comfy.supported_models.SD20
+    cls = model_class(model_config)
+    a1111 = issubclass(cls, (comfy.supported_models.SD15, comfy.supported_models.SDXL, comfy.supported_models.SDXLRefiner)) or cls is comfy.supported_models.SD20
     return 'a1111' if a1111 else 'native'
 
 
-def describe(model_config):
+def expected_text_encoder(model_config):
+    # without weights clip_target fails or returns None for some classes; it only reads class attributes, so a class works as self
+    try:
+        clip = model_class(model_config).clip_target(model_config, {}).clip
+        return f"{clip.__module__.rsplit('.', 1)[-1]}.{clip.__qualname__.split('.<locals>')[0]}"
+    except Exception:
+        return None
+
+
+def capabilities(fields, model):
+    return {
+        'unet_blocks': None if fields['arch'] is None else fields['arch'] == 'unet',
+        'clip': None if fields['text_kind'] is None else fields['text_kind'] == 'clip',
+        'flow': None if model is None else isinstance(model.model_sampling, comfy.model_sampling.CONST),
+        'latent_dims': fields['latent']['dimensions'] + 2,
+        'nested': fields['nested'],
+    }
+
+
+def describe(model_config, model=None, clip=None, vae=None):
     from modules_forge import forge_clip
 
-    if isinstance(model_config, comfy.supported_models.SDXLRefiner):
+    cls = model_class(model_config)
+    if issubclass(cls, comfy.supported_models.SDXLRefiner):
         texts, sizes = [TEXT_XL_G], ['original_size_as_tuple', 'crop_coords_top_left', 'aesthetic_score']
-    elif isinstance(model_config, comfy.supported_models.SDXL):
+    elif issubclass(cls, comfy.supported_models.SDXL):
         texts, sizes = [TEXT_XL_L, TEXT_XL_G], ['original_size_as_tuple', 'crop_coords_top_left', 'target_size_as_tuple']
-    elif type(model_config) is comfy.supported_models.SD20:
+    elif cls is comfy.supported_models.SD20:
         texts, sizes = [TEXT_SD2], []
-    elif isinstance(model_config, comfy.supported_models.SD15):
+    elif issubclass(cls, comfy.supported_models.SD15):
         texts, sizes = [TEXT_SD1], []
     else:
-        raise RuntimeError(f'Unsupported model type: {type(model_config).__name__}')
-    return Family(
-        name=type(model_config).__name__,
+        texts, sizes = [], []
+    fmt = model_config.latent_format
+    if isinstance(fmt, type):
+        fmt = fmt()
+    settings = model_config.sampling_settings
+    mode = sampling_mode(cls)
+    declared = type(fmt) is not comfy.latent_formats.LatentFormat
+    nested = type(fmt).fix_empty_latent is not comfy.latent_formats.LatentFormat.fix_empty_latent
+    shift = settings.get('shift')
+    if 'audio_shift' in settings:
+        shift = (shift, settings['audio_shift'])
+    if clip is not None:
+        text_kind = 'clip' if any(hasattr(clip.cond_stage_model, name) for name in ('clip_l', 'clip_g', 'clip_h')) else 'llm'
+    else:
+        text_kind = 'clip' if texts else None
+    fields = dict(
+        name=cls.__name__,
         texts=[(name, getattr(forge_clip, wrapper), source) for name, wrapper, source in texts],
         sizes=sizes,
-        latent_channels=model_config.latent_format.latent_channels,
-        spacial_downscale_ratio=model_config.latent_format.spacial_downscale_ratio,
-        sampling_mode=sampling_mode(model_config),
+        latent_channels=fmt.latent_channels,
+        spacial_downscale_ratio=fmt.spacial_downscale_ratio,
+        sampling_mode=mode,
+        cls=cls.__name__,
+        arch=None if model is None else 'unet' if isinstance(model.diffusion_model, comfy.ldm.modules.diffusionmodules.openaimodel.UNetModel) else 'dit',
+        latent={'channels': fmt.latent_channels, 'dimensions': fmt.latent_dimensions, 'spatial': fmt.spacial_downscale_ratio, 'temporal': fmt.temporal_downscale_ratio},
+        nested=nested,
+        kind=('av' if nested else KINDS.get(fmt.latent_dimensions)) if declared else None,
+        model_type=None if model is None else model.model_type.name,
+        shift_default=shift,
+        multiplier=settings.get('multiplier'),
+        dtypes=tuple(str(dtype).removeprefix('torch.') for dtype in model_config.supported_inference_dtypes),
+        te_expected=expected_text_encoder(model_config),
+        text_kind=text_kind,
+        size_multiple=None if fmt.latent_dimensions == 1 else fmt.spacial_downscale_ratio * (1 if mode == 'a1111' else 2),
+        preview='reshape' if fmt.latent_rgb_factors_reshape is not None else 'factors' if fmt.latent_rgb_factors is not None else None,
+        rejected=None if declared else 'the model class declares no latent format',
     )
+    if fields['kind'] in ('video', 'av') and fmt.temporal_downscale_ratio > 1:
+        fields['frames_rule'] = {'step': fmt.temporal_downscale_ratio, 'offset': 1, 'fps': None}
+    fields['caps'] = capabilities(fields, model)
+    return Family(**fields)

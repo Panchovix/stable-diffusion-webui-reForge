@@ -1,0 +1,87 @@
+import importlib
+import os
+import subprocess
+import sys
+import tempfile
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+A1111 = {"SD15", "SD20", "SDXL", "SDXLRefiner", "SD15_instructpix2pix", "SSD1B", "Segmind_Vega", "KOALA_700M", "KOALA_1B", "SDXL_instructpix2pix", "SDXL_flux2"}
+
+
+def run_checks():
+    import torch
+    import comfy.latent_formats
+    import comfy.ldm.modules.diffusionmodules.openaimodel
+    import comfy.model_base
+    import comfy.model_sampling
+    import comfy.supported_models
+    from modules_forge import families
+
+    models = comfy.supported_models.models
+    by_name = {cls.__name__: cls for cls in models}
+    described, rejected, failed = {}, {}, {}
+    for cls in models:
+        try:
+            family = families.describe(cls)
+        except Exception as e:
+            failed[cls.__name__] = f"{type(e).__name__}: {e}"
+            continue
+        (rejected if family.rejected else described)[cls.__name__] = family
+    for name, reason in sorted(failed.items()):
+        print("exception", name, reason)
+    for name, family in sorted(rejected.items()):
+        print("rejected ", name, family.rejected)
+
+    checks = {}
+    checks["112 registered classes, SDXL_flux2 among them"] = len(models) == 112 and "SDXL_flux2" in by_name
+    checks["every class gives a descriptor or a rejection with its reason, without an exception"] = not failed and len(described) + len(rejected) == len(models) and all(f.name == f.cls == n for n, f in {**described, **rejected}.items())
+    checks["rejected: the classes whose latent format is the bare LatentFormat"] = set(rejected) == {n for n, cls in by_name.items() if cls.latent_format is comfy.latent_formats.LatentFormat}
+    checks["a1111 mode for exactly the eleven classes describe accepted before, CLIP texts only there"] = {n for n, f in described.items() if f.sampling_mode == "a1111"} == A1111 and all(described[n].texts for n in A1111) and not any(f.texts or f.sizes for n, f in described.items() if n not in A1111)
+    checks["a class and its instance give the same descriptor"] = all(families.describe(by_name[n]) == families.describe(by_name[n](dict(by_name[n].unet_config))) for n in sorted(A1111 | {"MiniMaxH3", "WAN21_T2V", "StableAudio"}))
+
+    xl, wan, audio, av, flux2 = (described[n] for n in ("SDXL", "WAN21_T2V", "StableAudio", "MiniMaxH3", "Flux2"))
+    checks["fields that need the built model or text encoder are None at index time"] = all(getattr(f, k) is None for f in described.values() for k in ("arch", "model_type", "shift_kind", "text_route")) and all(f.caps["unet_blocks"] is None and f.caps["flow"] is None for f in described.values())
+    checks["SDXL: image, size multiple 8, CLIP text, expected TE from clip_target"] = (xl.kind, xl.size_multiple, xl.text_kind, xl.te_expected, xl.preview, xl.frames_rule, xl.nested) == ("image", 8, "clip", "sdxl_clip.SDXLClipModel", "factors", None, False)
+    checks["WAN21_T2V: video latent, 4k+1 frames, size multiple 16, shift from sampling_settings"] = (wan.kind, wan.latent, wan.frames_rule, wan.size_multiple, wan.shift_default, wan.multiplier, wan.te_expected, wan.text_kind) == ("video", {"channels": 16, "dimensions": 3, "spatial": 8, "temporal": 4}, {"step": 4, "offset": 1, "fps": None}, 16, 8.0, None, "wan.te", None)
+    checks["StableAudio: audio latent without size multiple"] = (audio.kind, audio.size_multiple, audio.frames_rule, audio.caps["latent_dims"]) == ("audio", None, None, 3)
+    checks["MiniMaxH3: nested from fix_empty_latent, av, dual shift, dtypes"] = (av.nested, av.kind, av.shift_default, av.dtypes, av.latent["channels"], av.caps["nested"]) == (True, "av", (12.0, 3.0), ("bfloat16", "float32"), 32, True)
+    checks["Flux2: TE unknown without weights, reshaped preview, size multiple 32"] = (flux2.te_expected, flux2.preview, flux2.size_multiple, flux2.kind) == (None, "reshape", 32, "image")
+
+    class ToyUNet(comfy.ldm.modules.diffusionmodules.openaimodel.UNetModel):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+
+    unet = types.SimpleNamespace(diffusion_model=ToyUNet(), model_type=comfy.model_base.ModelType.EPS, model_sampling=comfy.model_sampling.EPS())
+    dit = types.SimpleNamespace(diffusion_model=torch.nn.Linear(1, 1), model_type=comfy.model_base.ModelType.FLOW, model_sampling=comfy.model_sampling.CONST())
+    clip = types.SimpleNamespace(cond_stage_model=types.SimpleNamespace(clip_l=None, clip_g=None))
+    llm = types.SimpleNamespace(cond_stage_model=types.SimpleNamespace(qwen3_06b=None))
+    xl = families.describe(by_name["SDXL"], unet, clip)
+    wan = families.describe(by_name["WAN21_T2V"], dit, llm)
+    checks["with the built model and text encoder: arch, model_type, text_kind and caps"] = (xl.arch, xl.model_type, xl.text_kind, xl.caps) == ("unet", "EPS", "clip", {"unet_blocks": True, "clip": True, "flow": False, "latent_dims": 4, "nested": False}) and (wan.arch, wan.model_type, wan.text_kind, wan.caps) == ("dit", "FLOW", "llm", {"unet_blocks": False, "clip": False, "flow": True, "latent_dims": 5, "nested": False})
+    return checks
+
+
+def main():
+    sys.path.insert(0, ROOT)
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data]
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+        importlib.import_module("modules.processing")
+        checks = run_checks()
+    for name, ok in checks.items():
+        print("ok  " if ok else "FAIL", name)
+    print("OK" if all(checks.values()) else "FAIL")
+    return 0 if all(checks.values()) else 1
+
+
+def test_families():
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ["OK"], result.stdout + result.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())
