@@ -1768,6 +1768,12 @@ def run_checks():
         and entries(dev, "scheduler")[0][2] == {"steps": 8, "latent": dev_latent, "max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1}
         and torch.equal(entries(dev, "sample")[0][2]["sigmas"], lt.ltxv_scheduler(8, 2.05, 0.95, True, 0.1, dev_latent)) and entries(dev, "guider")[0][2]["video_cfg"] == 3.0 and entries(dev, "guider")[0][2]["audio_cfg"] == 7.0
         and equal(entries(dev, "sample")[0][3], graph["samples"]) and dev_lines == [])
+    _, dev_two, _, dev_two_error = staged_run(variant="dev", cfg_scale=3.0, recipes={"lt_stages": True})
+    _, untabled, _, untabled_error = staged_run(recipes={"manual_sigmas": None})
+    checks["two stages need the sigmas of each stage: dev with lt_stages on and a family without a sigmas recipe get a legible error before sampling, not a stage 2 from sigma 1"] = (
+        dev_two_error == "recipe lt_stages: LTX-2 samples in 2 stages with the sigmas of each stage, which lt_scheduler does not take: use 1 stage"
+        and untabled_error == "recipe lt_stages: LTX-2 samples in 2 stages with the sigmas of each stage, which the scheduler does not take: use 1 stage"
+        and "sample" not in tags(dev_two) and "sample" not in tags(untabled))
 
     _, manual, manual_lines, manual_error = staged_run(stage_sigmas=["1, 0.5, 0", [0.6, 0.3, 0.0]])
     _, _, _, short_error = staged_run(stage_sigmas=["1, 0.5, 0"])

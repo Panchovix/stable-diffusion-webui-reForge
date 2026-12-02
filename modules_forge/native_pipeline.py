@@ -687,6 +687,8 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
     tables = stage_sigmas(p, family, count)
     sigma_name, sigma_function, sigma_args = (active(p, family, 'sigmas') or [(None, None, {})])[0]
     takes = inspect.signature(sigma_function).parameters if sigma_function is not None else {}
+    if count > 1 and 'sigmas' not in takes:
+        raise ValueError(f"recipe {name}: {label(family)} samples in {count} stages with the sigmas of each stage, which {sigma_name or 'the scheduler'} does not take: use 1 stage")
     if getattr(p, 'stage_sigmas', None) is not None and 'sigmas' not in takes:
         notice(p, f'{label(family)} takes its sigmas from its {sigma_name or "scheduler"}: stage_sigmas does not apply')
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
