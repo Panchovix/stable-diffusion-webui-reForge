@@ -41,6 +41,9 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         }
 
         self.read_user_metadata(item)
+        if lora_on_disk.family:
+            item["description"] = f"[{lora_on_disk.family}] {item['description'] or ''}".rstrip()
+            search_terms.append(lora_on_disk.family)
         activation_text = item["user_metadata"].get("activation text")
         preferred_weight = item["user_metadata"].get("preferred weight", 0.0)
         item["prompt"] = quote_js(f"<lora:{alias}:") + " + " + (str(preferred_weight) if preferred_weight else "opts.extra_networks_default_multiplier") + " + " + quote_js(">")

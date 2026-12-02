@@ -48,6 +48,11 @@ def purge_networks_from_memory():
     pass
 
 
+def patch_count(forge_objects):
+    patchers = (forge_objects.unet, getattr(forge_objects.clip, 'patcher', None))
+    return sum(len(patches) for patcher in patchers if patcher is not None for patches in patcher.patches.values())
+
+
 def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=None):
     global lora_state_dict_cache
 
@@ -95,10 +100,15 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
     current_sd.forge_objects.unet = current_sd.forge_objects_original.unet
     current_sd.forge_objects.clip = current_sd.forge_objects_original.clip
 
+    current_sd.lora_matched_keys = {}
     for filename, strength_model, strength_clip in compiled_lora_targets:
         lora_sd = load_lora_state_dict(filename)
+        before = patch_count(current_sd.forge_objects)
         current_sd.forge_objects.unet, current_sd.forge_objects.clip = load_lora_for_models(
             current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip)
+        current_sd.lora_matched_keys[filename] = patch_count(current_sd.forge_objects) - before
+        if getattr(current_sd, 'family', None) is not None:
+            print(f"LoRA {os.path.basename(filename)}: {current_sd.lora_matched_keys[filename]} keys match the model")
 
     current_sd.forge_objects_after_applying_lora = current_sd.forge_objects.shallow_copy()
     return

@@ -2,15 +2,18 @@ from __future__ import annotations
 import os
 from collections import namedtuple
 import enum
+import re
 
 import torch.nn as nn
 import torch.nn.functional as F
 
+import comfy.supported_models
 from modules import sd_models, cache, errors, hashes, shared
 
 NetworkWeights = namedtuple('NetworkWeights', ['network_key', 'sd_key', 'w', 'sd_module'])
 
 metadata_tags_order = {"ss_sd_model_name": 1, "ss_resolution": 2, "ss_clip_skip": 3, "ss_num_train_images": 10, "ss_tag_frequency": 20}
+sd_base_models = ("sd_v1", "sd_v2", "sdxl_", "stable-diffusion-v1", "stable-diffusion-v2", "stable-diffusion-xl")
 
 
 class SdVersion(enum.Enum):
@@ -56,16 +59,31 @@ class NetworkOnDisk:
         )
 
         self.sd_version = self.detect_version()
+        self.family = self.detect_family()
+
+    def base_model(self):
+        return str(self.metadata.get('ss_base_model_version') or self.metadata.get('modelspec.architecture') or "").split("/")[0]
 
     def detect_version(self):
         if str(self.metadata.get('ss_base_model_version', "")).startswith("sdxl_"):
             return SdVersion.SDXL
         elif str(self.metadata.get('ss_v2', "")) == "True":
             return SdVersion.SD2
+        elif self.base_model() and not self.base_model().startswith(sd_base_models):
+            return SdVersion.Unknown
         elif len(self.metadata):
             return SdVersion.SD1
 
         return SdVersion.Unknown
+
+    def detect_family(self):
+        base = self.base_model()
+        if not base:
+            return None
+        if self.sd_version != SdVersion.Unknown:
+            return self.sd_version.name
+        key = re.sub(r"[^0-9a-z]", "", base.lower())
+        return next((cls.__name__ for cls in comfy.supported_models.models if cls.__name__.lower() == key), base)
 
     def set_hash(self, v):
         self.hash = v

@@ -44,6 +44,16 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
 
         networks.load_networks(names, te_multipliers, unet_multipliers, dyn_dims)
 
+        matched = getattr(shared.sd_model, "lora_matched_keys", {})
+        unmatched = [item.mentioned_name for item in networks.loaded_networks if matched.get(item.network_on_disk.filename) == 0]
+        if unmatched:
+            from modules_forge import families, native_pipeline
+            family = getattr(shared.sd_model, "family", None) or families.describe(shared.sd_model.forge_objects.unet.model.model_config)
+            for name in unmatched:
+                native_pipeline.notice(p, f"LoRA {name} has no matching keys for {native_pipeline.label(family)}: skipped")
+            noted = [x for x in (p.extra_generation_params.get("No effect on this family") or "").split(", ") if x]
+            p.extra_generation_params["No effect on this family"] = ", ".join(dict.fromkeys(noted + [f"LoRA {name}" for name in unmatched]))
+
         if shared.opts.lora_add_hashes_to_infotext:
             if not getattr(p, "is_hr_pass", False) or not hasattr(p, "lora_hashes"):
                 p.lora_hashes = {}
