@@ -73,6 +73,8 @@ class Family:
     max_batch: int = None
     seed_required: bool = False
     audio_decode: str = None
+    stages: dict = None
+    decode_tiled: dict = None
     defaults: dict = None
     variants: dict = None
     recipes: tuple = ()

@@ -113,6 +113,7 @@ FAMILY_FIELDS = [
     {"key": "reference_videos", "type": Optional[list[str]], "default": None, "description": "reference videos as base64 video files, for the family recipes that take them: their frames are read like LoadVideo, at their own frame rate"},
     {"key": "reference_video_audios", "type": Optional[list[Optional[str]]], "default": None, "description": "soundtracks of the reference videos as base64 audio files, read like LoadAudio: the one at each position goes with the video at the same position, null for none"},
     {"key": "reference_audios", "type": Optional[list[str]], "default": None, "description": "reference audios as base64 audio files, for the family recipes that take them: read like LoadAudio"},
+    {"key": "stage_sigmas", "type": Optional[list[str | list[float]]], "default": None, "description": "sigmas of each stage of a family that samples in stages, like ManualSigmas: one text or list of numbers per stage, in place of the ones of the family"},
 ]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(

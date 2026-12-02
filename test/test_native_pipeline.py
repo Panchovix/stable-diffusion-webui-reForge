@@ -1488,10 +1488,15 @@ def run_checks():
     from modules_forge.comfy_recipes import lt, lt_audio
 
     ltx = family["LTXAV"]
-    checks["LTXAV hints: av at 24 fps on 8k+1, sides of 64, audio VAE and latent upscaler roles, Euler a at CFG 1 with LTXVConditioning on by default, distilled 8 + 3 steps and dev 8 steps at CFG 3 with its stage 2 LoRA, literal route, sigmas from a table, its audio decode declared, no batch limit and no seed asked"] = (
+    checks["LTXAV hints: av at 24 fps on 8k+1, sides of 64, audio VAE and latent upscaler roles, Euler a at CFG 1 with LTXVConditioning, ManualSigmas, the dual CFG guider and two stages on by default, distilled 8 + 3 steps and dev 8 steps at CFG 3 with LTXVScheduler, audio CFG 7 and one stage, literal route, sigmas from a table, its audio decode and tiled decode declared, no batch limit and no seed asked"] = (
         ltx.kind == "av" and ltx.frames_rule == {"step": 8, "offset": 1, "fps": 24} and ltx.size_multiple == 64 and ltx.text_route == "literal" and ltx.shift_kind == "table"
-        and set(ltx.roles) == {"text_encoder", "vae", "audio_vae", "latent_upscaler"} and ltx.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler_ancestral", "recipes": {"lt_conditioning": {}}}
-        and ltx.variants == {"distilled": {"match": "distilled", "defaults": {"steps": 8, "cfg": 1.0}, "stage_steps": [8, 3]}, "dev": {"match": "dev", "defaults": {"steps": 8, "cfg": 3.0}, "stage_lora": "ltx-2.5-22b-distilled-lora-450-bf16"}}
+        and set(ltx.roles) == {"text_encoder", "vae", "audio_vae", "latent_upscaler"} and ltx.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler_ancestral", "recipes": {"lt_conditioning": {}, "manual_sigmas": {}, "lt_dual_cfg": {}, "lt_stages": {}}}
+        and ltx.variants == {"distilled": {"match": "distilled", "defaults": {"steps": 8, "cfg": 1.0}, "stage_steps": [8, 3]},
+                             "dev": {"match": "dev", "defaults": {"steps": 8, "cfg": 3.0, "recipes": {"manual_sigmas": None, "lt_scheduler": {"max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1}, "lt_dual_cfg": {"audio_cfg": 7.0}, "lt_stages": None}},
+                                     "stage_lora": "ltx-2.5-22b-distilled-lora-450-bf16"}}
+        and ltx.stages == {"latent": ("lt_video_latent", "lt_audio_latent"), "concat": "lt_concat", "separate": "lt_separate", "scale": 2,
+                           "sigmas": ("1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0", "0.85, 0.725, 0.4219, 0.0"), "noise_seeds": (None, 42)}
+        and ltx.decode_tiled == {"tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 16} and family["MiniMaxH3"].stages is family["MiniMaxH3"].decode_tiled is None
         and native_pipeline.sampler_name("Euler a") == "euler_ancestral" and ltx.max_batch is None and not ltx.seed_required and ltx.audio_decode == "lt_audio_decode"
         and ltx.required == {"diffusion_model": "config", "audio_vae": "config"} and native_pipeline.recipe("lt_conditioning") is lt.ltxv_conditioning and family["MiniMaxH3"].audio_decode is None)
 
@@ -1640,6 +1645,131 @@ def run_checks():
     loaded.latent_upscaler = lazy
     checks["ForgeSD.shallow_copy keeps the latent upscaler of the loader like the audio VAE, SD objects get None"] = (
         loaded.shallow_copy().shallow_copy().latent_upscaler is lazy and forge_loader.ForgeSD("unet", "clip", "vae", None).shallow_copy().latent_upscaler is None)
+
+    import comfy.model_management
+    from modules import processing
+    from modules_forge.comfy_recipes import custom_sampler, lt_guider
+
+    class StageVAE:
+        def __init__(self):
+            self.first_stage_model, self.calls = types.SimpleNamespace(per_channel_statistics=statistics), []
+
+        def temporal_compression_decode(self):
+            return 8
+
+        def spacial_compression_decode(self):
+            return 32
+
+        def decode_tiled(self, latent, **kwargs):
+            self.calls.append((list(latent.shape), kwargs))
+            return torch.zeros([latent.shape[0], (latent.shape[2] - 1) * 8 + 1, latent.shape[3] * 32, latent.shape[4] * 32, 3])
+
+    spied = {"video_latent": (lt, "empty_ltxv_latent_video"), "audio_latent": (lt_audio, "ltxv_empty_latent_audio"), "concat": (lt, "ltxv_concat_av_latent"), "separate": (lt, "ltxv_separate_av_latent"),
+             "upsample": (lt_upsampler, "ltxv_latent_upsampler"), "sigmas": (custom_sampler, "manual_sigmas"), "scheduler": (lt, "ltxv_scheduler"), "guider": (lt_guider, "dual_cfg_guider"),
+             "sample": (sampling_host, "sample_native"), "audio_decode": (lt_audio, "ltxv_audio_vae_decode")}
+
+    def staged_run(**fields):
+        log, error, out = [], None, io.StringIO()
+        p = toy_p(["a cat"], name="LTXAV", **dict(dict(sampler_name="Euler a", cfg_scale=1.0, width=256, height=128, frames=9, fps=None, steps=8), **fields))
+        p.sd_model.forge_objects = types.SimpleNamespace(unet=cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX), clip=ToyEncoder(), vae=StageVAE(), audio_vae=ltx_audio_vae, latent_upscaler=lambda: upscale_model)
+        originals = {tag: getattr(module, name) for tag, (module, name) in spied.items()}
+
+        def spy(tag, function):
+            @functools.wraps(function)
+            def wrapper(*args, **kwargs):
+                result = function(*args, **kwargs)
+                log.append((tag, args, kwargs, result))
+                return result
+            return wrapper
+        for tag, (module, name) in spied.items():
+            setattr(module, name, spy(tag, originals[tag]))
+        try:
+            with contextlib.redirect_stdout(out):
+                native_pipeline.generate(p)
+        except ValueError as e:
+            error = str(e)
+        finally:
+            for tag, (module, name) in spied.items():
+                setattr(module, name, originals[tag])
+        return p, log, [x for x in out.getvalue().splitlines() if "live previews" not in x], error
+
+    def advanced(latent, seed, sigmas, positive, negative, cfgs=(1.0, 1.0)):
+        # SamplerCustomAdvanced of the pin with RandomNoise, LTXVDualCFGGuider and KSamplerSelect euler_ancestral
+        guider = lt_guider.dual_cfg_guider(cpu_unet("LTXAV", comfy.model_base.ModelType.FLUX), positive, negative, *cfgs)
+        samples = guider.sample(comfy.sample.prepare_noise(latent["samples"], seed), latent["samples"], comfy.samplers.sampler_object("euler_ancestral"), sigmas, denoise_mask=latent.get("noise_mask"), seed=seed)
+        out = {k: v for k, v in latent.items() if k not in ("downscale_ratio_spacial", "downscale_ratio_temporal")}
+        out["samples"] = samples.to(comfy.model_management.intermediate_device())
+        return out
+
+    def tags(log):
+        return [x[0] for x in log]
+
+    def entries(log, tag):
+        return [x for x in log if x[0] == tag]
+
+    def equal(a, b):
+        return all(torch.equal(x, y) for x, y in zip(a.unbind(), b.unbind())) if a.is_nested else torch.equal(a, b)
+
+    two_p, two, two_lines, two_error = staged_run()
+    stage_one, stage_two = (x[3] for x in entries(two, "sample"))
+    first_sigmas, second_sigmas = (x[3] for x in entries(two, "sigmas"))
+    positive_ltx, negative_ltx = (entries(two, "guider")[0][2][k] for k in ("positive", "negative"))
+    graph = lt.ltxv_concat_av_latent(lt.empty_ltxv_latent_video(128, 64, 9, 1), lt_audio.ltxv_empty_latent_audio(9, 24, 1, ltx_audio_vae))
+    graph = advanced(graph, 12345, custom_sampler.manual_sigmas("1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"), positive_ltx, negative_ltx)
+    graph_one = graph["samples"]
+    graph_video, graph_audio = lt.ltxv_separate_av_latent(graph)
+    graph = lt.ltxv_concat_av_latent(lt_upsampler.ltxv_latent_upsampler(graph_video, upscale_model, two_p.sd_model.forge_objects.vae), graph_audio)
+    graph = advanced(graph, 42, custom_sampler.manual_sigmas("0.85, 0.725, 0.4219, 0.0"), positive_ltx, negative_ltx)
+    upsampled_in = entries(two, "upsample")[0][2]
+    second_concat = entries(two, "concat")[1][1]
+    checks["two stage LTX text to video: the calls of t2v-2etapas in its order, EmptyLTXVLatentVideo at half the size, LTXVEmptyLatentAudio, concat, ManualSigmas and SamplerCustomAdvanced, separate, LTXVLatentUpsampler, concat, ManualSigmas and SamplerCustomAdvanced, then the tiled decode of the video and LTXVAudioVAEDecode"] = (
+        two_error is None and tags(two) == ["video_latent", "audio_latent", "concat", "sigmas", "guider", "sample", "separate", "upsample", "concat", "sigmas", "guider", "sample", "audio_decode"]
+        and entries(two, "video_latent")[0][1] == (128, 64, 9, 1) and entries(two, "audio_latent")[0][1] == (9, 24, 1, ltx_audio_vae)
+        and [x[2] for x in entries(two, "sigmas")] == [{"sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"}, {"sigmas": "0.85, 0.725, 0.4219, 0.0"}]
+        and [x[2] for x in entries(two, "guider")] == [{"positive": positive_ltx, "negative": negative_ltx, "video_cfg": 1.0, "audio_cfg": 1.0}] * 2 and two_lines == [])
+    checks["two stage LTX: each stage samples with its manual sigmas, the request seed then the fixed 42 of RandomNoise, noise from that seed over both streams (add_noise as the graph), euler_ancestral, the dual CFG guider and no noise mask"] = (
+        [(x[2]["seed"], x[2]["sampler"], x[2]["steps"], x[2]["cfg"], x[2].get("noise"), x[2]["denoise_mask"], x[2]["guider"] is not None) for x in entries(two, "sample")] == [(12345, "euler_ancestral", 8, 1.0, None, None, True), (42, "euler_ancestral", 3, 1.0, None, None, True)]
+        and [x[2]["sigmas"] for x in entries(two, "sample")] == [first_sigmas, second_sigmas] and first_sigmas.tolist() == [float(torch.tensor(v)) for v in (1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0)]
+        and second_sigmas.tolist() == [float(torch.tensor(v)) for v in (0.85, 0.725, 0.4219, 0.0)])
+    checks["two stage LTX: the video stream out of stage 1 goes through the upsampler, its output and the stage 1 audio make the stage 2 latent, the final video decodes tiled with 512, 64, 64 and 16 like VAEDecodeTiled of the graph"] = (
+        torch.equal(upsampled_in["samples"]["samples"], stage_one.unbind()[0]) and upsampled_in["upscale_model"] is upscale_model and upsampled_in["vae"] is two_p.sd_model.forge_objects.vae
+        and torch.equal(second_concat[0]["samples"], entries(two, "upsample")[0][3]["samples"]) and torch.equal(second_concat[1]["samples"], stage_one.unbind()[1])
+        and stream_shapes(entries(two, "sample")[1][1][3]) == [[1, 128, 2, 4, 8], stream_shapes(stage_one)[1]] and stream_shapes(stage_one)[0] == [1, 128, 2, 2, 4]
+        and two_p.sd_model.forge_objects.vae.calls == [([1, 128, 2, 4, 8], {"tile_x": 16, "tile_y": 16, "overlap": 2, "tile_t": 8, "overlap_t": 2})]
+        and len(two_p.native_frames) == 1 and list(two_p.native_frames[0].shape) == [9, 128, 256, 3] and two_p.native_sample_rate == 48000)
+    checks["toy model in CPU: the two stages are the t2v-2etapas graph run with the pin calls, stage 1 and the final latent equal in both streams"] = equal(stage_one, graph_one) and equal(stage_two, graph["samples"])
+
+    one_p, one, one_lines, one_error = staged_run(recipes={"lt_stages": 1})
+    positive_one, negative_one = (entries(one, "guider")[0][2][k] for k in ("positive", "negative"))
+    graph = lt.ltxv_concat_av_latent(lt.empty_ltxv_latent_video(256, 128, 9, 1), lt_audio.ltxv_empty_latent_audio(9, 24, 1, ltx_audio_vae))
+    graph = advanced(graph, 12345, custom_sampler.manual_sigmas("1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"), positive_one, negative_one)
+    checks["one stage LTX (lt_stages 1, t2v-1etapa): the full size latent, one SamplerCustomAdvanced with the stage 1 sigmas and the request seed, no upsampler, equal to the graph run with the pin calls"] = (
+        one_error is None and tags(one) == ["video_latent", "audio_latent", "concat", "sigmas", "guider", "sample", "audio_decode"] and entries(one, "video_latent")[0][1] == (256, 128, 9, 1)
+        and entries(one, "sample")[0][2]["seed"] == 12345 and entries(one, "sample")[0][2]["steps"] == 8 and equal(entries(one, "sample")[0][3], graph["samples"]) and one_lines == [])
+
+    dev_p, dev, dev_lines, dev_error = staged_run(variant="dev", cfg_scale=3.0)
+    positive_dev, negative_dev = (entries(dev, "guider")[0][2][k] for k in ("positive", "negative"))
+    dev_latent = entries(dev, "concat")[0][3]
+    graph = advanced(lt.ltxv_concat_av_latent(lt.empty_ltxv_latent_video(256, 128, 9, 1), lt_audio.ltxv_empty_latent_audio(9, 24, 1, ltx_audio_vae)), 12345,
+                     lt.ltxv_scheduler(8, 2.05, 0.95, True, 0.1, dev_latent), positive_dev, negative_dev, (3.0, 7.0))
+    checks["dev variant (dev-int8, dev-bf16): one stage at full size with LTXVScheduler of 8 steps, 2.05, 0.95, stretch and 0.1 over the AV latent, LTXVDualCFGGuider at 3 and 7, equal to the graph run with the pin calls"] = (
+        dev_error is None and tags(dev) == ["video_latent", "audio_latent", "concat", "scheduler", "guider", "sample", "audio_decode"] and entries(dev, "video_latent")[0][1] == (256, 128, 9, 1)
+        and entries(dev, "scheduler")[0][2] == {"steps": 8, "latent": dev_latent, "max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1}
+        and torch.equal(entries(dev, "sample")[0][2]["sigmas"], lt.ltxv_scheduler(8, 2.05, 0.95, True, 0.1, dev_latent)) and entries(dev, "guider")[0][2]["video_cfg"] == 3.0 and entries(dev, "guider")[0][2]["audio_cfg"] == 7.0
+        and equal(entries(dev, "sample")[0][3], graph["samples"]) and dev_lines == [])
+
+    _, manual, manual_lines, manual_error = staged_run(stage_sigmas=["1, 0.5, 0", [0.6, 0.3, 0.0]])
+    _, _, _, short_error = staged_run(stage_sigmas=["1, 0.5, 0"])
+    _, _, _, many_error = staged_run(recipes={"lt_stages": 3})
+    _, _, dev_manual_lines, _ = staged_run(variant="dev", stage_sigmas=["1, 0.5, 0"])
+    typed = models.StableDiffusionTxt2ImgProcessingAPI(stage_sigmas=["1, 0.5, 0", [0.6, 0.3, 0.0]])
+    checks["stage_sigmas: a typed field of the API and of the processing, one text or list per stage in place of the family table, the steps notice, a legible error with the wrong count of stages or lists, a notice when the scheduler of dev sets the sigmas"] = (
+        manual_error is None and [x[2] for x in entries(manual, "sigmas")] == [{"sigmas": "1, 0.5, 0"}, {"sigmas": "0.6, 0.3, 0.0"}] and [x[2]["steps"] for x in entries(manual, "sample")] == [2, 2]
+        and manual_lines == ["Notice: LTX-2 samples with the sigmas of its stages, 2 steps in the first one: the 8 steps of the request do not apply"]
+        and short_error == "LTX-2 samples in 2 stages: stage_sigmas has 1 lists of sigmas" and many_error == "recipe lt_stages: LTX-2 samples in 1 to 2 stages, not 3"
+        and dev_manual_lines == ["Notice: LTX-2 takes its sigmas from its lt_scheduler: stage_sigmas does not apply"]
+        and typed.stage_sigmas == ["1, 0.5, 0", [0.6, 0.3, 0.0]] and models.StableDiffusionTxt2ImgProcessingAPI.__fields__["stage_sigmas"].field_info.description
+        and "stage_sigmas" in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and "stage_sigmas" in {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)})
     return checks
 
 

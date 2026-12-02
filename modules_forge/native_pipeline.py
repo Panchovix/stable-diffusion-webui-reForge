@@ -225,9 +225,9 @@ def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, tempo
     return vae.decode_tiled(latent, tile_x=tile_size // compression, tile_y=tile_size // compression, overlap=overlap // compression, tile_t=temporal_size, overlap_t=temporal_overlap)
 
 
-def decode(vae, samples):
+def decode(vae, samples, tiled=None):
     latent = samples.unbind()[0] if samples.is_nested else samples
-    return decode_tiled(vae, latent) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+    return decode_tiled(vae, latent, **(tiled or {})) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
 
 
 def decode_audio(p, family, objects, samples):
@@ -357,6 +357,7 @@ def chosen(p, family):
     from modules_forge import family_hints
 
     out = dict((family.defaults or {}).get('recipes', {}))
+    out.update(getattr(p, 'variant_recipes', None) or {})
     needs = getattr(p, 'variant_recipe', None)
     if needs is not None:
         # the recipe of the variant takes the place of the defaults of its kind
@@ -601,6 +602,21 @@ def audio_vae(p, family):
         return None
 
 
+def conditioned(p, family, positive, negative):
+    for name, function, args in active(p, family, 'conditioning'):
+        positive, negative = call(name, function, positive, negative, **keywords(name, {'frame_rate': fps(p)}, args))
+    return positive, negative
+
+
+def guider(p, family, positive, negative, cfg):
+    from modules_forge import family_hints
+
+    for name, function, args in active(p, family, 'guider')[:1]:
+        scales = dict({key: cfg for key in family_hints.RECIPES[name].get('cfg', ())}, **args)
+        return lambda unet: call(name, function, unet, **keywords(name, {'positive': positive, 'negative': negative}, scales))
+    return None
+
+
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None):
     from modules_forge import prompt_route, sampling_host, sampling_link
 
@@ -609,11 +625,64 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
         prompt_route.set_ranges(x, sigmas)
     if len(scheduled[0]) > 1:
         unet = composable(p, family, unet, scheduled[0], cfg)
-    positive, negative = (prompt_route.flat(x) for x in scheduled)
-    for name, function, args in active(p, family, 'conditioning'):
-        positive, negative = call(name, function, positive, negative, **keywords(name, {'frame_rate': fps(p)}, args))
+    positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
     return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
-                                       sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet))
+                                       sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
+                                       guider=guider(p, family, positive, negative, cfg))
+
+
+def stage_sigmas(p, family, count):
+    tables = getattr(p, 'stage_sigmas', None)
+    if tables is None:
+        return list(family.stages['sigmas'][:count])
+    if len(tables) != count:
+        raise ValueError(f'{label(family)} samples in {count} stages: stage_sigmas has {len(tables)} lists of sigmas')
+    return [x if isinstance(x, str) else ', '.join(str(float(v)) for v in x) for x in tables]
+
+
+def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
+    import inspect
+    from modules import shared
+    from modules_forge import prompt_route, sampling_host
+
+    plan, (width, height, length) = family.stages, size
+    if len(scheduled) > 1:
+        raise ValueError(f'{label(family)} samples in stages with one prompt per batch: the batch has {len(scheduled)} different prompts')
+    found = active(p, family, 'stages')[:1]
+    name, upscaler, args = found[0] if found else (None, None, {})
+    args = dict(args)
+    count = args.pop('stages', len(plan['sigmas'])) if found else 1
+    if count not in range(1, len(plan['sigmas']) + 1):
+        raise ValueError(f"recipe {name}: {label(family)} samples in 1 to {len(plan['sigmas'])} stages, not {count!r}")
+    tables = stage_sigmas(p, family, count)
+    sigma_name, sigma_function, sigma_args = (active(p, family, 'sigmas') or [(None, None, {})])[0]
+    takes = inspect.signature(sigma_function).parameters if sigma_function is not None else {}
+    if getattr(p, 'stage_sigmas', None) is not None and 'sigmas' not in takes:
+        notice(p, f'{label(family)} takes its sigmas from its {sigma_name or "scheduler"}: stage_sigmas does not apply')
+    positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
+    factory = guider(p, family, positive, negative, p.cfg_scale)
+    scale = plan['scale'] ** (count - 1)
+    video = recipe(plan['latent'][0])(width // scale, height // scale, length, p.batch_size)
+    audio = recipe(plan['latent'][1])(length, fps(p), p.batch_size, objects.audio_vae)
+    latent = recipe(plan['concat'])(video, audio)
+    for index in range(count):
+        if index > 0:
+            video, audio = recipe(plan['separate'])(latent)
+            video = call(name, upscaler, **keywords(name, {'samples': video, 'upscale_model': objects.latent_upscaler(), 'vae': objects.vae}, args))
+            latent = recipe(plan['concat'])(video, audio)
+        fixed = {key: value for key, value in (('sigmas', tables[index]), ('steps', p.steps), ('latent', latent)) if key in takes}
+        sigmas = None if sigma_function is None else call(sigma_name, sigma_function, **keywords(sigma_name, fixed, sigma_args))
+        if index == 0 and sigmas is not None and 'steps' not in takes and len(sigmas) - 1 != p.steps:
+            notice(p, f'{label(family)} samples with the sigmas of its stages, {len(sigmas) - 1} steps in the first one: the {p.steps} steps of the request do not apply')
+        seed = plan['noise_seeds'][index]
+        # SamplerCustomAdvanced of the pin: the noise of the stage seed over every stream and the noise mask of the latent
+        samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if seed is None else seed, sampler=sampler,
+                                              steps=p.steps if sigmas is None else len(sigmas) - 1, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
+                                              denoise_mask=latent.get('noise_mask'), preview=live_preview(p, family, unet), guider=factory)
+        latent = dict({key: value for key, value in latent.items() if key not in ('downscale_ratio_spacial', 'downscale_ratio_temporal')}, samples=samples)
+        if shared.state.interrupted or shared.state.skipped:
+            break
+    return latent['samples']
 
 
 def batches(prompts, negatives):
@@ -669,10 +738,11 @@ def generate(p):
     if family.max_batch and p.batch_size > family.max_batch:
         raise ValueError(f'{label(family)} takes a batch size of at most {family.max_batch}: the request asks for {p.batch_size}')
     variant = getattr(p, 'variant', None) or family_controls.detect_variant(family, getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'filename', None))
-    needs = ((family.variants or {}).get(variant) or {}).get('recipe')
+    spec = (family.variants or {}).get(variant) or {}
+    needs = spec.get('recipe')
     if needs is not None and recipe(needs) is None:
         raise ValueError(f'{label(family)} {variant} needs its {needs} recipe, not available yet')
-    p.variant_recipe = needs
+    p.variant_recipe, p.variant_recipes = needs, (spec.get('defaults') or {}).get('recipes')
     hires_fix = getattr(p, 'enable_hr', False)
     if hires_fix:
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
@@ -689,12 +759,15 @@ def generate(p):
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
-    samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
-                     1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None))
+    if family.stages is not None and init is None and size[2] is not None:
+        samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
+    else:
+        samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
+                         1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None))
     if hires_fix and not (shared.state.interrupted or shared.state.skipped):
         samples = hires(p, family, unet, objects, samples)
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
-    pixels = decode(objects.vae, samples) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1]) for g in groups])
+    pixels = decode(objects.vae, samples, family.decode_tiled) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1], family.decode_tiled) for g in groups])
     out = DecodedSamples(images(p, pixels))
     if getattr(p, 'native_frames', None):
         decode_audio(p, family, objects, samples)

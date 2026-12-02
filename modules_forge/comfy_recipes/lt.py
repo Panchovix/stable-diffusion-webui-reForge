@@ -1,9 +1,11 @@
 # Recipes from ComfyUI comfy_extras/nodes_lt.py at 026ed501 (EmptyLTXVLatentVideo, lines 63-86, LTXVConditioning,
-# lines 699-720, LTXVConcatAVLatent with its static method fit_audio, lines 903-975, and LTXVSeparateAVLatent, lines
-# 978-1008). Each recipe is the node method named above it without the node layer: the latent ones take and return the
-# latent dicts of the node, the conditioning one takes and returns the positive and the negative. fit_audio is a module
-# function here, declared as the local_delta of it and of the concat. tools/comfy_contract.json keeps the hash of every
-# upstream body.
+# lines 699-720, LTXVScheduler, lines 768-831, LTXVConcatAVLatent with its static method fit_audio, lines 903-975, and
+# LTXVSeparateAVLatent, lines 978-1008). Each recipe is the node method named above it without the node layer: the latent
+# ones take and return the latent dicts of the node, the conditioning one takes and returns the positive and the
+# negative, the scheduler returns the sigmas. fit_audio is a module function here, declared as the local_delta of it and
+# of the concat. tools/comfy_contract.json keeps the hash of every upstream body.
+import math
+
 import torch
 
 import comfy.model_management
@@ -23,6 +25,40 @@ def ltxv_conditioning(positive, negative, frame_rate):
     positive = node_helpers.conditioning_set_values(positive, {"frame_rate": frame_rate})
     negative = node_helpers.conditioning_set_values(negative, {"frame_rate": frame_rate})
     return positive, negative
+
+
+# LTXVScheduler.execute
+def ltxv_scheduler(steps, max_shift, base_shift, stretch, terminal, latent=None):
+    if latent is None:
+        tokens = 4096
+    else:
+        tokens = math.prod(latent["samples"].shape[2:])
+
+    sigmas = torch.linspace(1.0, 0.0, steps + 1)
+
+    x1 = 1024
+    x2 = 4096
+    mm = (max_shift - base_shift) / (x2 - x1)
+    b = base_shift - mm * x1
+    sigma_shift = (tokens) * mm + b
+
+    power = 1
+    sigmas = torch.where(
+        sigmas != 0,
+        math.exp(sigma_shift) / (math.exp(sigma_shift) + (1 / sigmas - 1) ** power),
+        0,
+    )
+
+    # Stretch sigmas so that its final value matches the given terminal value.
+    if stretch:
+        non_zero_mask = sigmas != 0
+        non_zero_sigmas = sigmas[non_zero_mask]
+        one_minus_z = 1.0 - non_zero_sigmas
+        scale_factor = one_minus_z[-1] / (1.0 - terminal)
+        stretched = 1.0 - (one_minus_z / scale_factor)
+        sigmas[non_zero_mask] = stretched
+
+    return sigmas
 
 
 # LTXVConcatAVLatent.fit_audio, a static method of the node, as a module function

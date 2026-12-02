@@ -158,6 +158,13 @@
    "source": "comfy_extras/nodes_audio.py",
    "symbol": "vae_decode_audio"
   },
+  "custom_sampler.manual_sigmas": {
+   "body_hash": "e3f386f8ed00d4d21454418307ede333c8973081f59970bd48feb6bec203aa5b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_custom_sampler.py",
+   "symbol": "ManualSigmas.execute"
+  },
   "edit_model.reference_latent": {
    "body_hash": "542439dc315aac7a7be304805006243a48a16ea9a486b37c87a509d8d3d51a86",
    "commit": "026ed501",
@@ -243,6 +250,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVConditioning.execute"
+  },
+  "lt.ltxv_scheduler": {
+   "body_hash": "a1f4b18a62f8f1753343ec721220a2e2c92eac4751df839cae09837fd1fdde4c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVScheduler.execute"
   },
   "lt.ltxv_separate_av_latent": {
    "body_hash": "8fff434ceab95e854b3ada6d33e02760144d10d6cd25009c691e54fa2f668e18",
