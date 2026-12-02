@@ -880,6 +880,27 @@ def run_checks():
         refused = "hires fix of a finished image" in str(e)
     checks["toy generate hires: the upscale of a finished image stops with a legible error"] = refused
 
+    def krea2_hires(**fields):
+        p = hires_p("Krea2", 64, 64, **fields)
+        p.sd_model.forge_objects.unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)
+        p.sd_model.sd_checkpoint_info = types.SimpleNamespace(filename="/x/krea2_raw_bf16.safetensors")
+        return p, toy_generate(p)[1]
+
+    def hires_sigmas(mu):
+        unet = model_advanced.model_sampling_flux(cpu_unet("Krea2", comfy.model_base.ModelType.FLUX), mu, mu, 64, 64)
+        return [round(float(s), 6) for s in comfy.samplers.KSampler(unet, steps=3, device="cpu", sampler="euler", scheduler="simple", denoise=0.5).sigmas[:-1]]
+
+    first_mu, hires_mu = (native_pipeline.resolution_mu(raw_mu, s, s) for s in (32, 64))
+    p, seen = krea2_hires()
+    off_p, off_seen = krea2_hires(mu_by_resolution=False)
+    ams_p, ams_seen = krea2_hires(scripts=ams(2.0))
+    aura = model_advanced.model_sampling_aura_flow(cpu_unet("Krea2", comfy.model_base.ModelType.FLUX), 2.0)
+    checks["toy generate hires: Krea2 Raw samples the second pass at the mu by resolution of the hires size with Hires Mu in the infotext, with mu_by_resolution false both passes keep 1.15, a script that replaces the model sampling keeps it in the second pass"] = (
+        len(seen) == 7 and seen[:4] == flux_sigmas(first_mu) and seen[4:] == hires_sigmas(hires_mu) != hires_sigmas(first_mu)
+        and (p.extra_generation_params.get("Mu"), p.extra_generation_params.get("Hires Mu")) == (first_mu, hires_mu)
+        and off_seen[:4] == flux_sigmas(1.15) and off_seen[4:] == hires_sigmas(1.15) and "Mu" not in off_p.extra_generation_params and "Hires Mu" not in off_p.extra_generation_params
+        and "Hires Mu" not in ams_p.extra_generation_params and ams_seen[4:] == [round(float(s), 6) for s in comfy.samplers.KSampler(aura, steps=3, device="cpu", sampler="euler", scheduler="simple", denoise=0.5).sigmas[:-1]])
+
     full = torch.zeros([3, 16, 1, 4, 4])
     checks["prepare_noise with noise_inds=[i] gives element i of the batch noise when the element size is a multiple of 16"] = all(torch.equal(comfy.sample.prepare_noise(full, 7)[i:i + 1], comfy.sample.prepare_noise(full[i:i + 1], 7, noise_inds=[i])) for i in range(3))
     checks["per-image prompts: one sub-batch per image when a prompt or a negative prompt differs, the whole batch otherwise"] = (

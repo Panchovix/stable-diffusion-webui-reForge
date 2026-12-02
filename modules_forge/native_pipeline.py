@@ -795,12 +795,22 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
     return torch.cat(out)
 
 
-def hires(p, family, unet, objects, latent):
+def hires(p, family, unet, objects, latent, variant=None):
     from modules import shared
+    from modules_forge import family_controls
+    from modules_forge.comfy_recipes import model_advanced
 
     if getattr(p, 'hr_checkpoint_info', None) is not None:
         notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
     latent = upscale(p, family, objects.vae, latent)
+    spec = family_controls.mu_default(family, variant)
+    if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
+        width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
+        first, mu = resolution_mu(spec, p.width, p.height), resolution_mu(spec, width, height)
+        # the second pass takes the mu of its own size, unless a script replaced the model sampling of the first
+        if mu != first and getattr(unet.get_model_object('model_sampling'), 'shift', None) == first:
+            p.extra_generation_params['Hires Mu'] = mu
+            unet = model_advanced.model_sampling_flux(unet, mu, mu, width, height)
     steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
     p.extra_generation_params['Hires CFG Scale'] = cfg
     shared.state.nextjob()
@@ -850,7 +860,7 @@ def generate(p):
         samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
                          1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None))
     if hires_fix and not (shared.state.interrupted or shared.state.skipped):
-        samples = hires(p, family, unet, objects, samples)
+        samples = hires(p, family, unet, objects, samples, variant)
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
     pixels = decode(objects.vae, samples, family.decode_tiled) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1], family.decode_tiled) for g in groups])
     out = DecodedSamples(images(p, pixels))
