@@ -103,21 +103,30 @@ def meta_state_dict(path):
 
 
 @contextlib.contextmanager
-def meta_mode(cls):
+def meta_mode(cls=None):
     import torch
-    original = cls.__init__
+    import comfy.utils
+    original, original_load = getattr(cls, "__init__", None), comfy.utils.load_torch_file
 
     def init(self, *args, **kwargs):
         with torch.device("meta"):
             original(self, *args, **kwargs)
 
-    cls.__init__ = init
+    def load(ckpt, safe_load=False, device=None, return_metadata=False):
+        sd, metadata = meta_state_dict(ckpt)
+        return (sd, metadata) if return_metadata else sd
+
+    comfy.utils.load_torch_file = load
+    if cls is not None:
+        cls.__init__ = init
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*copying from a non-meta parameter.*")
             yield
     finally:
-        cls.__init__ = original
+        comfy.utils.load_torch_file = original_load
+        if cls is not None:
+            cls.__init__ = original
 
 
 def sd_list(module):
@@ -142,6 +151,89 @@ def dm_info(patcher):
             "latent_dimensions": lf.latent_dimensions, "unet_dtype": dtype_name(m.get_dtype()),
             "manual_cast_dtype": dtype_name(m.manual_cast_dtype), "quant_config": jsonable(getattr(mc, "quant_config", None)),
             "state_dict": sd_list(m)}
+
+
+def te_models(paths):
+    import comfy.sd
+    import comfy.utils
+    out = []
+    for p in paths:
+        sd, metadata = meta_state_dict(p)
+        sd, _ = comfy.utils.convert_old_quants(sd, model_prefix="", metadata=metadata)
+        te = comfy.sd.detect_te_model(sd)
+        out.append(te.name if te is not None else None)
+    return out
+
+
+def te_info(clip, family, paths, with_sd=True):
+    from modules_forge import role_loader
+    out = {"clip_type": role_loader.clip_type(family).name, "te_model": te_models(paths),
+           "cond_stage_model": type(clip.cond_stage_model).__name__, "tokenizer": type(clip.tokenizer).__name__,
+           "layer_idx": clip.layer_idx}
+    if with_sd:
+        out["state_dict"] = sd_list(clip.cond_stage_model)
+    return out
+
+
+def family_of(path):
+    from modules_forge import model_index
+    entry = model_index.scan(path)
+    if not entry.get("cls"):
+        raise SystemExit(f"{path}: no model class detected ({entry.get('role')})")
+    return model_index.family(entry)
+
+
+def load_te(paths, family, mode, margin):
+    import torch
+    from modules_forge import role_loader
+    if mode == "real":
+        guard = ram_guard(paths, margin)
+        return role_loader.load_text_encoders(paths, family), guard
+    with meta_mode():
+        return role_loader.load_text_encoders(paths, family, {"initial_device": torch.device("meta")}), None
+
+
+def save_st(out, name, tensors, metadata=None):
+    from safetensors.torch import save_file
+    os.makedirs(os.path.join(out, name), exist_ok=True)
+    path = os.path.join(out, name, f"{name}.safetensors")
+    save_file({k: v.detach().to("cpu").contiguous().clone() for k, v in tensors.items()}, path, metadata=metadata)
+    return path
+
+
+def flatten_cond(prefix, cond, tensors, metadata):
+    import torch
+    for j, (c, d) in enumerate(cond):
+        base = f"{prefix}.{j}"
+        tensors[f"{base}.cond"] = c
+        rest = {}
+        for k, v in d.items():
+            if torch.is_tensor(v):
+                tensors[f"{base}.{k}"] = v
+            elif isinstance(v, (list, tuple)) and v and all(torch.is_tensor(x) for x in v):
+                for i, x in enumerate(v):
+                    tensors[f"{base}.{k}.{i}"] = x
+                rest[k] = {"__lista__": len(v)}
+            else:
+                js = jsonable(v)
+                rest[k] = js if json.dumps(js) == json.dumps(v, default=str) else {"__no_serializable__": js}
+        metadata[base] = json.dumps(rest)
+
+
+def cond(a):
+    import torch
+    family = family_of(a.familia)
+    with torch.inference_mode():
+        clip, _ = load_te(a.text_encoder, family, "real", a.margen_ram)
+        print("text_encoder:", json.dumps(te_info(clip, family, a.text_encoder, with_sd=False)))
+        tensors, metadata = {}, {"prompt": a.prompt}
+        flatten_cond("positive", clip.encode_from_tokens_scheduled(clip.tokenize(a.prompt)), tensors, metadata)
+        if a.negative is not None:
+            metadata["negative"] = a.negative
+            flatten_cond("negative", clip.encode_from_tokens_scheduled(clip.tokenize(a.negative)), tensors, metadata)
+    path = save_st(a.out, "cond", tensors, metadata)
+    print("cond", path, {k: list(v.shape) for k, v in tensors.items()})
+    return 0
 
 
 def load_file(path, mode, margin):
@@ -186,6 +278,18 @@ def estructura(a):
             tiempos["diffusion_model"] = round(time.time() - t, 1)
             del patcher
             gc.collect()
+        if a.text_encoder:
+            mode = "real" if "text_encoder" in real else "meta"
+            out["origen"]["text_encoder"] = [file_origin(p, mode) for p in a.text_encoder]
+            t = time.time()
+            family = family_of(a.familia or a.diffusion_model)
+            clip, guard = load_te(a.text_encoder, family, mode, a.margen_ram)
+            if guard:
+                out["origen"]["text_encoder"][0]["ram"] = guard
+            out["text_encoder"] = te_info(clip, family, a.text_encoder)
+            tiempos["text_encoder"] = round(time.time() - t, 1)
+            del clip
+            gc.collect()
     out["origen"]["segundos"] = tiempos
     os.makedirs(os.path.dirname(os.path.abspath(a.salida)), exist_ok=True)
     with open(a.salida, "w") as f:
@@ -205,11 +309,20 @@ def main():
     e.add_argument("--salida", required=True)
     e.add_argument("--real", default="")
     e.add_argument("--diffusion-model")
+    e.add_argument("--text-encoder", action="append")
+    e.add_argument("--familia")
     e.add_argument("--margen-ram", type=float, default=60.0)
+    c = sub.add_parser("cond")
+    c.add_argument("--out", required=True)
+    c.add_argument("--text-encoder", action="append", required=True)
+    c.add_argument("--familia", required=True)
+    c.add_argument("--prompt", required=True)
+    c.add_argument("--negative")
+    c.add_argument("--margen-ram", type=float, default=60.0)
     a = p.parse_args()
     with tempfile.TemporaryDirectory() as data:
         initialize(data)
-        return {"estructura": estructura}[a.cmd](a)
+        return {"estructura": estructura, "cond": cond}[a.cmd](a)
 
 
 if __name__ == "__main__":

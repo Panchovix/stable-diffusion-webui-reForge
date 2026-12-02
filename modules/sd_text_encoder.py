@@ -65,17 +65,22 @@ class CheckpointTextEncoderOption(SdTextEncoderOption):
         self.model_name = te_info.model_name
         self.label = te_info.title
         
-    def create_text_encoder(self):
-        return CheckpointTextEncoder(self.te_info)
+    def create_text_encoder(self, family=None):
+        return CheckpointTextEncoder(self.te_info, family)
 
 class CheckpointTextEncoder(SdTextEncoder):
     """Text encoder loaded from a checkpoint file"""
-    def __init__(self, te_info: TextEncoderInfo):
+    def __init__(self, te_info: TextEncoderInfo, family=None):
         self.te_info = te_info
         self.clip_model = None
+        self.family = family
         
     def _load_standalone_clip(self, filenames, timer):
-        self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
+        if self.family is not None:
+            from modules_forge import role_loader
+            self.clip_model = role_loader.load_text_encoders(filenames, self.family)
+        else:
+            self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
         timer.record("load standalone text encoder")
         print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
         return self.clip_model
@@ -88,8 +93,8 @@ class CheckpointTextEncoder(SdTextEncoder):
         timer = Timer()
         
         try:
-            if self.te_info.filenames:
-                return self._load_standalone_clip(self.te_info.filenames, timer)
+            if self.te_info.filenames or self.family is not None:
+                return self._load_standalone_clip(self.te_info.filenames or [self.te_info.filename], timer)
 
             # Load state dict from file
             state_dict, metadata = comfy.utils.load_torch_file(
@@ -225,6 +230,7 @@ def list_text_encoders():
         except Exception:
             pass  # Ignore if we can't create the directory
     checkpoint_dirs.append(te_dir)
+    checkpoint_dirs += [x for x in shared.cmd_opts.text_encoders_dir or [] if os.path.realpath(x) not in map(os.path.realpath, checkpoint_dirs)]
     
     for checkpoint_dir in checkpoint_dirs:
         if not os.path.exists(checkpoint_dir):
