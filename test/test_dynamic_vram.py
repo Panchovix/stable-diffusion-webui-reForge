@@ -195,6 +195,142 @@ def run_checks(seen_at_init):
     sdxl = types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=diffusion_model))
     sd_models_xl.extend_sdxl(sdxl, "eps")
     checks["extend_sdxl keeps the dtype comfy gave the diffusion model, not the dtype of its first weight (the file dtype under dynamic VRAM)"] = diffusion_model.dtype == torch.float16
+    checks.update(stage_checks())
+    return checks
+
+
+def stage_checks():
+    import torch
+    import comfy.latent_formats
+    import comfy.memory_management
+    import comfy.model_management
+    import comfy.model_patcher
+    import comfy.model_prefetch
+    import comfy.nested_tensor
+    import comfy.system_memory
+    import comfy_aimdo.control
+    import comfy_aimdo.model_vbar
+    from modules_forge import args_parser, dynamic_vram, native_pipeline, sampling_host
+    from modules_forge.comfy_recipes import audio
+
+    checks = {}
+
+    @contextlib.contextmanager
+    def node_end(aimdo, headroom=0, available=64 * 1024 ** 3, loglevel=None):
+        calls = []
+        record = lambda name: (lambda *a, **kw: calls.append((name, *a)) or 0)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(comfy.memory_management, "aimdo_enabled", aimdo))
+            stack.enter_context(mock.patch.object(comfy.memory_management, "RAM_CACHE_HEADROOM", headroom))
+            stack.enter_context(mock.patch.object(comfy.system_memory, "virtual_memory_available", lambda: available))
+            stack.enter_context(mock.patch.object(args_parser, "args", types.SimpleNamespace(loglevel=loglevel)))
+            stack.enter_context(mock.patch.dict(os.environ, {"SD_WEBUI_LOG_LEVEL": ""}))
+            for module, name in ((comfy_aimdo.control, "analyze"), (comfy.model_prefetch, "cleanup_prefetch_queues"), (comfy.model_management, "reset_cast_buffers"),
+                                 (comfy_aimdo.model_vbar, "vbars_reset_watermark_limits"), (comfy.model_management, "free_pins"),
+                                 (comfy.model_management, "cleanup_models_gc"), (comfy.memory_management, "set_ram_cache_release_state")):
+                stack.enter_context(mock.patch.object(module, name, record(name)))
+            yield calls
+
+    with node_end(False) as calls:
+        dynamic_vram.after_stage()
+    checks["after_stage without dynamic VRAM does nothing"] = calls == []
+    with node_end(True) as calls:
+        dynamic_vram.after_stage()
+    with node_end(True, loglevel="DEBUG") as debug:
+        dynamic_vram.after_stage()
+    checks["after_stage with dynamic VRAM: cleanup_prefetch_queues, reset_cast_buffers and vbars_reset_watermark_limits in the order of execution.py, analyze first only at DEBUG"] = (
+        calls == [("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("vbars_reset_watermark_limits",)]
+        and debug == [("analyze",), ("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("vbars_reset_watermark_limits",)])
+    with node_end(True, headroom=10 * 1024 ** 3, available=4 * 1024 ** 3) as pressure:
+        dynamic_vram.after_stage()
+    checks["after_stage frees pins by the RAM shortfall under the headroom of the generation plus 512 MB, as the executor of the pin"] = (
+        pressure[-1] == ("free_pins", 6 * 1024 ** 3 + 512 * 1024 ** 2) and len(pressure) == 4)
+
+    class Tracker:
+        made = []
+
+        def __init__(self):
+            self.log = []
+            Tracker.made.append(self)
+
+        def start(self):
+            self.log.append("start")
+
+        def add(self, outputs):
+            self.log.append(("add", outputs))
+
+        def end(self):
+            self.log.append("end")
+
+    objects = types.SimpleNamespace(unet="unet", clip="clip", vae="vae", audio_vae="audio_vae")
+    headroom = int(min(10.0, max(2.0, comfy.model_management.total_ram * 0.10 / 1024.0)) * 1024 ** 3)
+    with mock.patch.object(comfy.model_patcher, "PromptModelTracker", Tracker):
+        with node_end(False) as off:
+            with dynamic_vram.generation():
+                dynamic_vram.track(objects)
+        with node_end(True) as on:
+            with dynamic_vram.generation():
+                inside = dynamic_vram.tracker
+                with dynamic_vram.generation():
+                    nested = dynamic_vram.tracker
+                dynamic_vram.track(objects)
+        raised = False
+        with node_end(True) as failed:
+            try:
+                with dynamic_vram.generation():
+                    raise ValueError("stage")
+            except ValueError:
+                raised = True
+    checks["generation without dynamic VRAM tracks nothing and sets nothing"] = off == [] and Tracker.made[:1] == [inside]
+    checks["generation with dynamic VRAM: PromptModelTracker start, the RAM headroom of the pin cache during the generation and 0 after, cleanup_models_gc, the models added, a nested generation inside the outer one"] = (
+        on == [("set_ram_cache_release_state", None, headroom), ("cleanup_models_gc",), ("set_ram_cache_release_state", None, 0)]
+        and inside.log == ["start", ("add", ["unet", "clip", "vae", "audio_vae"]), "end"] and nested is inside and dynamic_vram.tracker is None and len(Tracker.made) == 2)
+    checks["generation that fails runs the end of a stage once and keeps the error"] = raised and [c[0] for c in failed].count("reset_cast_buffers") == 1 and dynamic_vram.tracker is None
+
+    count = []
+
+    def spy():
+        count.append(1)
+
+    def stage(function):
+        del count[:]
+        try:
+            function()
+        except ValueError:
+            pass
+        return len(count)
+
+    def fail():
+        raise ValueError("node")
+
+    vae = types.SimpleNamespace(encode=lambda x: torch.zeros(1, 4, 2, 2), decode=lambda x: torch.zeros(1, 8, 8, 3))
+    family = types.SimpleNamespace(roles={"audio_vae": "x"}, audio_decode=None)
+    av = comfy.nested_tensor.NestedTensor([torch.zeros(1, 4, 1, 2, 2), torch.zeros(1, 8, 2, 4)])
+    p = types.SimpleNamespace()
+
+    class Guider:
+        model_options = {}
+
+        def __init__(self, unet):
+            pass
+
+        def sample(self, noise, latent, sampler, sigmas, denoise_mask=None, callback=None, seed=None):
+            return latent
+
+    fmt = comfy.latent_formats.SD15()
+    unet = types.SimpleNamespace(get_model_object=lambda key: fmt)
+    with mock.patch.object(dynamic_vram, "after_stage", spy), mock.patch.object(audio, "vae_decode_audio", lambda audio_vae, samples: {"waveform": [torch.zeros(2, 4)], "sample_rate": 48000}):
+        sites = {
+            "call": stage(lambda: native_pipeline.call("x", lambda: 1)),
+            "call that fails": stage(lambda: native_pipeline.call("x", fail)),
+            "call with wrong arguments": stage(lambda: native_pipeline.call("x", lambda a: 1)),
+            "encode": stage(lambda: native_pipeline.encode(vae, torch.zeros(2, 3, 8, 8))),
+            "decode": stage(lambda: native_pipeline.decode(vae, torch.zeros(1, 4, 2, 2))),
+            "decode_audio": stage(lambda: native_pipeline.decode_audio(p, family, types.SimpleNamespace(audio_vae="vae"), av)),
+            "sample_native": stage(lambda: sampling_host.sample_native(unet, [], [], torch.zeros(1, 4, 2, 2), seed=1, sampler=object(), steps=1, sigmas=torch.tensor([1.0, 0.0]), cfg=1.0, guider=Guider)),
+        }
+    checks["end of a stage once per node: a recipe call also when it fails, VAE encode once for the batch, VAE decode, audio decode and sampling, none for a recipe with wrong arguments"] = sites == {
+        "call": 1, "call that fails": 1, "call with wrong arguments": 0, "encode": 1, "decode": 1, "decode_audio": 1, "sample_native": 1}
     return checks
 
 

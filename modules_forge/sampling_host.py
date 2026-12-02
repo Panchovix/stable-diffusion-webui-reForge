@@ -46,7 +46,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     import comfy.utils
     from modules import shared
     from modules.sd_samplers_common import InterruptedException
-    from modules_forge import sampling_link
+    from modules_forge import dynamic_vram, sampling_link
 
     if not isinstance(seed, int):
         raise TypeError(f"native sampling needs an integer seed, got {seed!r}")
@@ -99,6 +99,8 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
             samples = comfy.nested_tensor.NestedTensor(comfy.utils.unpack_latents(model.process_latent_out(packed), shapes))
         else:
             samples = model.process_latent_out(last_x0)
+    finally:
+        dynamic_vram.after_stage()
     return samples.to(device=comfy.model_management.intermediate_device(), dtype=comfy.model_management.intermediate_dtype())
 
 

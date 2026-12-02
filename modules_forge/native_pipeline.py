@@ -101,7 +101,7 @@ def shift(p, family, unet, variant=None):
 
 def conds(p, clip, prompt, negative, steps):
     from modules import shared
-    from modules_forge import prompt_route
+    from modules_forge import dynamic_vram, prompt_route
 
     family = p.sd_model.family
     route = prompt_route.route(p.sd_model)
@@ -109,7 +109,10 @@ def conds(p, clip, prompt, negative, steps):
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
     old, encoder = shared.opts.use_old_scheduling, references(p, family)
-    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
+    try:
+        scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
+    finally:
+        dynamic_vram.after_stage()
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
@@ -167,9 +170,13 @@ def empty_latent(family, batch_size, width, height, frames=None):
 
 def encode(vae, pixels):
     import torch
+    from modules_forge import dynamic_vram
 
     pixels = pixels.movedim(1, -1).to(device='cpu', dtype=torch.float32).contiguous()
-    return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
+    try:
+        return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
+    finally:
+        dynamic_vram.after_stage()
 
 
 def noise_mask(mask):
@@ -238,11 +245,17 @@ def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, tempo
 
 
 def decode(vae, samples, tiled=None):
+    from modules_forge import dynamic_vram
+
     latent = samples.unbind()[0] if samples.is_nested else samples
-    return decode_tiled(vae, latent, **(tiled or {})) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+    try:
+        return decode_tiled(vae, latent, **(tiled or {})) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+    finally:
+        dynamic_vram.after_stage()
 
 
 def decode_audio(p, family, objects, samples):
+    from modules_forge import dynamic_vram
     from modules_forge.comfy_recipes import audio
 
     p.native_audio, vae = [], getattr(objects, 'audio_vae', None)
@@ -251,7 +264,10 @@ def decode_audio(p, family, objects, samples):
     function = audio.vae_decode_audio if family.audio_decode is None else recipe(family.audio_decode)
     if function is None:
         raise ValueError(f'{label(family)} decodes its audio with its {family.audio_decode} recipe, not available yet')
-    out = function(audio_vae=vae, samples={'samples': samples})
+    try:
+        out = function(audio_vae=vae, samples={'samples': samples})
+    finally:
+        dynamic_vram.after_stage()
     p.native_audio, p.native_sample_rate = [x.float().cpu() for x in out['waveform']], out['sample_rate']
 
 
@@ -343,12 +359,16 @@ def recipe(name):
 
 def call(name, function, *args, **kwargs):
     import inspect
+    from modules_forge import dynamic_vram
 
     try:
         inspect.signature(function).bind(*args, **kwargs)
     except TypeError as e:
         raise ValueError(f'recipe {name}: {e}') from None
-    return function(*args, **kwargs)
+    try:
+        return function(*args, **kwargs)
+    finally:
+        dynamic_vram.after_stage()
 
 
 def keywords(name, fixed, args):

@@ -36,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import media, native_pipeline, sampling_host, sampling_link
+from modules_forge import dynamic_vram, media, native_pipeline, sampling_host, sampling_link
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -892,7 +892,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         # backwards compatibility, fix sampler and scheduler if invalid
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
 
-        with profiling.Profiler():
+        with profiling.Profiler(), dynamic_vram.generation():
             res = process_images_inner(p)
 
     finally:
@@ -1010,6 +1010,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 extra_networks.activate(p, p.extra_network_data)
 
             p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+            dynamic_vram.track(p.sd_model.forge_objects)
 
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
@@ -1017,6 +1018,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             native = native_pipeline.applies(p.sd_model)
             if not native:
                 p.setup_conds()
+                dynamic_vram.after_stage()
 
             p.extra_generation_params.update(model_hijack.extra_generation_params)
 
@@ -1042,6 +1044,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
                 else:
                     samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
+            if not native:
+                dynamic_vram.after_stage()
 
             if samples_ddim is not None:
                 for x_sample in samples_ddim:
@@ -1062,6 +1066,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 if opts.sd_vae_decode_method != 'Full':
                     p.extra_generation_params['VAE Decoder'] = opts.sd_vae_decode_method
                 x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
+                dynamic_vram.after_stage()
 
             x_samples_ddim = torch.stack(x_samples_ddim).float()
             if opts.sampling_host_mode != "nativo" and not native:
@@ -1843,6 +1848,7 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
 
         self.init_latent = images_tensor_to_samples(image, approximation_indexes.get(opts.sd_vae_encode_method), self.sd_model)
+        dynamic_vram.after_stage()
         devices.torch_gc()
 
         if self.resize_mode == 3:
