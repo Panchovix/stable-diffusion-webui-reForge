@@ -114,7 +114,7 @@ def run_checks():
     from modules_forge import role_loader
 
     moss = family["MOSSImage"]
-    checks["MOSS-Image hints: MOSS_IMAGE text encoder type, literal route, size multiple 16 and defaults"] = (role_loader.clip_type(moss), moss.te_expected, moss.text_route, moss.size_multiple, moss.defaults) == (comfy.sd.CLIPType.MOSS_IMAGE, "moss_image.te", "literal", 16, {"steps": 25, "cfg": 2.5, "sampler": "er_sde", "scheduler": "simple"})
+    checks["MOSS-Image hints: MOSS_IMAGE text encoder type, literal route, size multiple 16 and defaults"] = (role_loader.clip_type(moss), moss.te_expected, moss.text_route, moss.size_multiple, moss.defaults) == (comfy.sd.CLIPType.MOSS_IMAGE, "moss_image.te", "literal", 16, {"steps": 25, "cfg": 2.5, "sampler": "er_sde", "scheduler": "simple", "recipes": {"slg": {"double_layers": "", "single_layers": "22", "start_percent": 0.0, "end_percent": 0.5}}})
     first, second, lines = fitted("MOSSImage", 1000, 1000)
     checks["MOSS-Image: 1000x1000 rounds up to 1008x1008 with a notice"] = first == (1008, 1008, None) and lines == ["Notice: MOSS-Image uses sides that are multiples of 16: 1000x1000 runs as 1008x1008"] and native("MOSSImage", 1008, 1008) == [[1, 128, 63, 63]]
     checks["MOSS-Image: the default sampler label ER SDE reaches sample_native as er_sde"] = native_pipeline.sampler_name(types.SimpleNamespace(sampler_name="ER SDE")) == moss.defaults["sampler"]
@@ -238,6 +238,49 @@ def run_checks():
     checks["gate: enabled ControlNet units are switched off on copies"] = [u.get("enabled") for u in p.script_args] == [False, False, False] and units[0]["enabled"] is True and "enabled" not in units[1] and lines == ["Notice: ControlNet has no effect on Anima: it needs UNet blocks. Skipped"]
     p, lines = gated(anima, [(ThirdParty, "PAG", [False]), (Builtin, "plain", [True])], tome=0.3)
     checks["gate: third-party scripts with process hooks are named on an unverified family, ToMe is skipped"] = lines == ["Notice: ToMe has no effect on Anima: it needs UNet blocks. Skipped", "Notice: Anima is not verified with third-party scripts, they run on it as they are: PAG"] and p.extra_generation_params == {"No effect on this family": "ToMe"}
+
+    import comfy.model_sampling
+
+    class ToyUnet:
+        def __init__(self, calls):
+            self.calls, self.function = calls, None
+            self.sampling = comfy.model_sampling.ModelSamplingDiscreteFlow()
+            self.sampling.set_parameters(shift=5.0, multiplier=1.0)
+
+        def get_model_object(self, name):
+            return self.sampling
+
+        def clone(self):
+            self.calls.append("clone")
+            return ToyUnet(self.calls)
+
+        def set_model_sampler_calc_cond_batch_function(self, function):
+            self.function = function
+
+    def with_recipes(requested):
+        calls = []
+        unet = ToyUnet(calls)
+        p = types.SimpleNamespace(recipes=requested)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                result = native_pipeline.recipes(p, moss, unet)
+            except ValueError as e:
+                result = e
+        return unet, result, calls, out.getvalue().splitlines()
+
+    unet, result, calls, lines = with_recipes(None)
+    checks["recipes: MOSS-Image gets skip layer guidance by default on a clone of the unet"] = result is not unet and calls == ["clone"] and callable(result.function) and lines == []
+    unet, result, calls, lines = with_recipes({"slg": None})
+    checks["recipes: slg null in the request turns the default off"] = result is unet and calls == [] and lines == []
+    unet, result, calls, lines = with_recipes({"slg": {"single_layers": ""}})
+    checks["recipes: request arguments update the default ones, no layers leaves the unet as it is"] = result is unet and calls == []
+    unet, result, calls, lines = with_recipes({"edit": {}})
+    checks["recipes: a recipe without a function gives a notice and the default still runs"] = calls == ["clone"] and lines == ["Notice: MOSS-Image has no recipe edit: skipped"]
+    unet, result, calls, lines = with_recipes({"slg": {"capas_single": "22"}})
+    checks["recipes: unknown arguments give a legible error before the recipe runs"] = isinstance(result, ValueError) and "recipe slg" in str(result) and "capas_single" in str(result) and calls == []
+    toy = ToyUnet([])
+    checks["recipes: a family without a default recipe keeps its unet"] = native_pipeline.recipes(types.SimpleNamespace(recipes=None), family["Anima"], toy) is toy and toy.calls == []
     return checks
 
 

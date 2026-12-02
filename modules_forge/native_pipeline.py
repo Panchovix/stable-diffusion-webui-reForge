@@ -164,6 +164,33 @@ def live_preview(p, family, unet):
     return show
 
 
+def recipe(name):
+    from modules_forge.comfy_recipes import slg
+
+    return {'slg': slg.skip_layer_guidance_dit_simple}.get(name)
+
+
+def recipes(p, family, unet):
+    import inspect
+
+    chosen = dict((family.defaults or {}).get('recipes', {}))
+    for name, args in (getattr(p, 'recipes', None) or {}).items():
+        chosen[name] = None if args is None or args is False else dict(chosen.get(name) or {}, **({} if args is True else args))
+    for name, args in chosen.items():
+        if args is None:
+            continue
+        function = recipe(name) if name in family.recipes else None
+        if function is None:
+            notice(p, f'{label(family)} has no recipe {name}: skipped')
+            continue
+        try:
+            inspect.signature(function).bind(unet, **args)
+        except TypeError as e:
+            raise ValueError(f'recipe {name}: {e}') from None
+        unet = function(unet, **args)
+    return unet
+
+
 def generate(p):
     from modules.processing import DecodedSamples
     from modules_forge import sampling_host
@@ -178,7 +205,7 @@ def generate(p):
     latent = empty_latent(family, p.batch_size, *fit(p, family))
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
-    unet = p.sd_model.forge_objects.unet
+    unet = recipes(p, family, p.sd_model.forge_objects.unet)
     samples = sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler_name(p),
                                           steps=p.steps, scheduler=scheduler_name(p), cfg=p.cfg_scale,
                                           preview=live_preview(p, family, unet))

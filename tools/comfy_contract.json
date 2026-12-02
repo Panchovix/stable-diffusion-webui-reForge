@@ -336,6 +336,13 @@
    "source": "comfy_extras/nodes_sag.py",
    "symbol": "SelfAttentionGuidance.execute"
   },
+  "slg.skip_layer_guidance_dit_simple": {
+   "body_hash": "537cb28897c211a961e84e0574cc21154fd5d4392740a980c07fa44c4fa8d0bf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_slg.py",
+   "symbol": "SkipLayerGuidanceDiTSimple.execute"
+  },
   "stable3d.camera_embeddings": {
    "body_hash": "f75554495af06de4ef70573f8d51cc3b1f2855a6710efc4f99cbce2fee35c0a0",
    "commit": "026ed501",

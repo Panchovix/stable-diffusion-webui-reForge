@@ -35,7 +35,10 @@ HINTS = {
         'label': 'MOSS-Image',
         'text_route': 'literal',
         'size_multiple': 16,
-        'defaults': {'steps': 25, 'cfg': 2.5, 'sampler': 'er_sde', 'scheduler': 'simple'},
+        'defaults': {
+            'steps': 25, 'cfg': 2.5, 'sampler': 'er_sde', 'scheduler': 'simple',
+            'recipes': {'slg': {'double_layers': '', 'single_layers': '22', 'start_percent': 0.0, 'end_percent': 0.5}},
+        },
         'recipes': ('slg', 'edit', 'enhancer'),
         'roles': {'text_encoder': 'qwen3.5_9b_bf16', 'vae': 'flux2-vae_small'},
         'compile_verified': False,
