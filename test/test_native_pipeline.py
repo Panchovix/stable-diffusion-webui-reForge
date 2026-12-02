@@ -1168,6 +1168,44 @@ def run_checks():
         isinstance(ms, comfy.model_sampling.ModelSamplingAV) and (ms.shift, ms.audio_shift, ms.audio_scale) == (10.0, 3.0, 10.0 / 3.0) and torch.equal(ms.sigmas, ref.sigmas)
         and (options["minimax_h3_sigma_shift_video"], options["minimax_h3_sigma_shift_audio"]) == (10.0, 3.0) and p.extra_generation_params["Shift"] == 10.0
         and "sample_native" in order(seen) and lines == [])
+    over = [av_generate(frames=frames, batch_size=2, seeds=[12345, 12346]) for frames in (22, 1)]
+    checks["MiniMaxH3: a batch of 2 above max_batch stops with a legible error before the encode and the sampling, for a video and a still"] = all(
+        isinstance(x[1], ValueError) and str(x[1]) == "MiniMax H3 takes a batch size of at most 1: the request asks for 2" and x[2] == [] for x in over)
+
+    saved_model = sd_models.model_data.sd_model
+    sd_models.model_data.sd_model = types.SimpleNamespace(family=family["MiniMaxH3"])
+    try:
+        request = processing.StableDiffusionProcessingTxt2Img(prompt=prompt, batch_size=2, seed=12345)
+        notices = io.StringIO()
+        with contextlib.redirect_stdout(notices):
+            native_pipeline.limit_batch(request)
+        request.setup_prompts()
+    finally:
+        sd_models.model_data.sd_model = saved_model
+    all_seeds = [12345 + x for x in range(len(request.all_prompts))]
+    iterations = [av_generate(frames=22, batch_size=request.batch_size, seeds=all_seeds[n * request.batch_size:(n + 1) * request.batch_size]) for n in range(request.n_iter)]
+    direct = av_generate(frames=22, batch_size=2, seeds=[12345, 12346])
+    checks["MiniMaxH3: a batch of 2 runs as two iterations with one notice through limit_batch, each one generates, and only a direct generate with batch 2 stops at max_batch"] = (
+        (request.batch_size, request.n_iter, request.all_prompts) == (1, 2, [prompt, prompt]) and notices.getvalue().splitlines() == ["Notice: MiniMax H3 takes a batch size of at most 1: batch size 2 with batch count 1 runs as batch size 1 with batch count 2"]
+        and [x[3] for x in iterations] == [[], []] and all(not isinstance(x[1], ValueError) for x in iterations)
+        and [next(s for s in x[2] if s[0] == "sample_native")[3]["seed"] for x in iterations] == [12345, 12346]
+        and isinstance(direct[1], ValueError) and str(direct[1]) == "MiniMax H3 takes a batch size of at most 1: the request asks for 2")
+
+    from modules_forge.comfy_recipes import audio
+    seen, heard = [], ToyAudioVAE(audio_sample_rate=32000)
+    p = toy_p([prompt], name="MiniMaxH3", seed=12345, sampler_name="RES Multistep", cfg_scale=1.0, width=512, height=288, frames=22, fps=None, is_api=True)
+    p.sd_model.forge_objects = types.SimpleNamespace(unet=cpu_unet("MiniMaxH3", comfy.model_base.ModelType.FLOW_AV), clip=AVClip(seen), vae=AVVAE(seen), audio_vae=heard)
+    original_native, sampling_host.sample_native = sampling_host.sample_native, lambda unet, positive, negative, latent, **kwargs: comfy.sample.fix_empty_latent_channels(unet, latent)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            native_pipeline.generate(p)
+    finally:
+        sampling_host.sample_native = original_native
+    made = native_pipeline.media(p, 0, "text")
+    expected = audio.vae_decode_audio(ToyAudioVAE(audio_sample_rate=32000), {"samples": comfy.nested_tensor.NestedTensor((torch.zeros([1, 24, 7, 18, 32]), torch.zeros([1, 32, 2, 37])))})
+    checks["MiniMaxH3 t2va through the fl2va recipe with an audio VAE: stream 0 to the video VAE, the last stream to vae_decode_audio, one av MediaResult"] = (
+        [x[:2] for x in seen if x[0] in ("decode", "decode_tiled")] == [("decode_tiled", [1, 24, 7, 18, 32])] and heard.calls == [("decode", [1, 32, 2, 37])]
+        and len(made) == 1 and made[0].kind == "av" and list(made[0].frames.shape) == [25, 144, 256, 3] and made[0].sample_rate == 32000 and torch.equal(made[0].audio, expected["waveform"][0]))
     return checks
 
 

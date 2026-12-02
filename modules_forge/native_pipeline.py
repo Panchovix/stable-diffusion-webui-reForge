@@ -586,6 +586,8 @@ def generate(p):
     check(family, p.sampler_name, p.scheduler)
     if family.seed_required and p.seed is None:
         raise ValueError(f'{label(family)} needs an integer seed, -1 for a random one: the request has none')
+    if family.max_batch and p.batch_size > family.max_batch:
+        raise ValueError(f'{label(family)} takes a batch size of at most {family.max_batch}: the request asks for {p.batch_size}')
     variant = getattr(p, 'variant', None) or family_controls.detect_variant(family, getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'filename', None))
     needs = ((family.variants or {}).get(variant) or {}).get('recipe')
     if needs is not None and recipe(needs) is None:
