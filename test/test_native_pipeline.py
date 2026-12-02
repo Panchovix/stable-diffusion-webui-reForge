@@ -1787,6 +1787,10 @@ def run_checks():
         and dev_manual_lines == ["Notice: LTX-2 takes its sigmas from its lt_scheduler: stage_sigmas does not apply"]
         and typed.stage_sigmas == ["1, 0.5, 0", [0.6, 0.3, 0.0]] and models.StableDiffusionTxt2ImgProcessingAPI.__fields__["stage_sigmas"].field_info.description
         and "stage_sigmas" in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and "stage_sigmas" in {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)})
+    _, tiny, _, tiny_error = staged_run(stage_sigmas=[[1.0, 0.5, 0.00005, 0.0], "0.6, 0.3, 0"])
+    checks["stage_sigmas: a list of numbers reaches ManualSigmas written without exponent, 5e-05 stays one sigma"] = (
+        tiny_error is None and entries(tiny, "sigmas")[0][2] == {"sigmas": "1.0, 0.5, 0.00005, 0.0"} and entries(tiny, "sample")[0][2]["steps"] == 3
+        and entries(tiny, "sample")[0][2]["sigmas"].tolist() == torch.FloatTensor([1.0, 0.5, 0.00005, 0.0]).tolist())
     first_ltx = Image.fromarray(numpy.random.default_rng(5).integers(0, 256, (64, 96, 3), dtype=numpy.uint8))
     i2v_p, i2v, i2v_lines, i2v_error = staged_run(first_frame=first_ltx)
     prepared = lt.ltxv_preprocess(post_processing.scale_longer_dimension(native_pipeline.picture(first_ltx), 1536, "lanczos"), 18)

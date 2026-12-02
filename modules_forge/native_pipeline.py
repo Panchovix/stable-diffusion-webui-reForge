@@ -632,12 +632,15 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
 
 
 def stage_sigmas(p, family, count):
+    import numpy
+
     tables = getattr(p, 'stage_sigmas', None)
     if tables is None:
         return list(family.stages['sigmas'][:count])
     if len(tables) != count:
         raise ValueError(f'{label(family)} samples in {count} stages: stage_sigmas has {len(tables)} lists of sigmas')
-    return [x if isinstance(x, str) else ', '.join(str(float(v)) for v in x) for x in tables]
+    # the text of ManualSigmas takes no exponent
+    return [x if isinstance(x, str) else ', '.join(numpy.format_float_positional(float(v), trim='0') for v in x) for x in tables]
 
 
 def frame_recipe(p, family, kinds):
