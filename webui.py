@@ -91,9 +91,8 @@ def webui_worker():
     warning_if_invalid_install_dir()
 
     while 1:
-        if shared.opts.clean_temp_dir_at_start:
-            ui_tempdir.cleanup_tmpdr()
-            startup_timer.record("cleanup temp dir")
+        ui_tempdir.cleanup_tmpdr(user_dir=shared.opts.clean_temp_dir_at_start)
+        startup_timer.record("cleanup temp dir")
 
         script_callbacks.before_ui_callback()
         startup_timer.record("scripts before_ui_callback")

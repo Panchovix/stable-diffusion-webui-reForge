@@ -136,6 +136,41 @@ def run_checks(data):
         api.process_images = original
     checks.update(output_checks(data, by_name, video, audio, text))
     checks.update(review_checks(data, video, audio, text))
+    checks.update(tempdir_checks(data))
+    return checks
+
+
+def tempdir_checks(data):
+    from modules import paths_internal, shared, ui_tempdir
+
+    def seed(folder, names):
+        paths = [os.path.join(folder, name) for name in names]
+        for path in paths:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as file:
+                file.write(b"old")
+        return paths
+
+    checks = {}
+    default, user, own = paths_internal.default_gradio_temp_dir, os.path.join(data, "user-gradio"), os.path.join(data, "opts-temp")
+    swept = seed(default, ("abc/old.png", "abc/old.mp4", "old.flac"))
+    kept = seed(default, ("keep.txt",)) + seed(user, ("old.png", "def/old.mp4", "old.flac")) + seed(own, ("old.png",))
+    previous, shared.opts.temp_dir = shared.opts.temp_dir, own
+    os.environ["GRADIO_TEMP_DIR"] = user
+    try:
+        ui_tempdir.cleanup_tmpdr(user_dir=False)
+        untouched = all(os.path.exists(path) for path in swept + kept)
+        os.environ["GRADIO_TEMP_DIR"] = default
+        ui_tempdir.cleanup_tmpdr(user_dir=False)
+        cleaned = not any(os.path.exists(path) for path in swept) and all(os.path.exists(path) for path in kept)
+        ui_tempdir.cleanup_tmpdr(user_dir=True)
+        own_cleaned = not os.path.exists(os.path.join(own, "old.png"))
+    finally:
+        shared.opts.temp_dir = previous
+        os.environ["GRADIO_TEMP_DIR"] = default
+    checks["temp dir: a GRADIO_TEMP_DIR set by the user is not touched, nor is opts.temp_dir without clean_temp_dir_at_start"] = untouched
+    checks["temp dir: the default Gradio folder under the data dir loses its png, mp4 and flac, other files stay"] = cleaned
+    checks["temp dir: with clean_temp_dir_at_start opts.temp_dir loses its png as before"] = own_cleaned
     return checks
 
 

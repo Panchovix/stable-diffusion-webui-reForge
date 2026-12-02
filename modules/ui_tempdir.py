@@ -7,7 +7,7 @@ import gradio.components
 
 from PIL import PngImagePlugin
 
-from modules import shared
+from modules import paths_internal, shared
 
 
 Savedfile = namedtuple("Savedfile", ["name"])
@@ -70,19 +70,25 @@ def on_tmpdir_changed():
     register_tmp_file(shared.demo, os.path.join(shared.opts.temp_dir, "x"))
 
 
-def cleanup_tmpdr():
+def cleanup_tmpdr(user_dir=True):
+    folders = []
     temp_dir = shared.opts.temp_dir
-    if temp_dir == "" or not os.path.isdir(temp_dir):
-        return
+    if user_dir and temp_dir != "" and os.path.isdir(temp_dir):
+        folders.append((temp_dir, (".png",)))
+    # only the folder launch_utils sets by default: a GRADIO_TEMP_DIR set by the user may be shared
+    default = paths_internal.default_gradio_temp_dir
+    if os.environ.get("GRADIO_TEMP_DIR") == default and os.path.isdir(default):
+        folders.append((default, (".png", ".mp4", ".flac")))
 
-    for root, _, files in os.walk(temp_dir, topdown=False):
-        for name in files:
-            _, extension = os.path.splitext(name)
-            if extension != ".png":
-                continue
+    for temp_dir, extensions in folders:
+        for root, _, files in os.walk(temp_dir, topdown=False):
+            for name in files:
+                _, extension = os.path.splitext(name)
+                if extension not in extensions:
+                    continue
 
-            filename = os.path.join(root, name)
-            os.remove(filename)
+                filename = os.path.join(root, name)
+                os.remove(filename)
 
 
 def is_gradio_temp_path(path):
