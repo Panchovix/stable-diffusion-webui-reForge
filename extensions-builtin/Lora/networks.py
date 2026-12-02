@@ -77,7 +77,11 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         list_available_networks()
         networks_on_disk = [available_networks.get(name, None) if name.lower() in forbidden_network_aliases else available_network_aliases.get(name, None) for name in names]
 
+    failed_to_load_networks = []
     for i, (network_on_disk, name) in enumerate(zip(networks_on_disk, names)):
+        if network_on_disk is None:
+            failed_to_load_networks.append(name)
+            continue
         try:
             net = load_network(name, network_on_disk)
         except Exception as e:
@@ -87,9 +91,13 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         network_on_disk.read_hash()
         loaded_networks.append(net)
 
+    if failed_to_load_networks:
+        print(f"Networks not found: {', '.join(failed_to_load_networks)}")
+
     compiled_lora_targets = []
     for a, b, c in zip(networks_on_disk, unet_multipliers, te_multipliers):
-        compiled_lora_targets.append([a.filename, b, c])
+        if a is not None:
+            compiled_lora_targets.append([a.filename, b, c])
 
     compiled_lora_targets_hash = str(compiled_lora_targets)
 
