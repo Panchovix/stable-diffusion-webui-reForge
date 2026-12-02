@@ -40,6 +40,15 @@ def color(target):
     target.color_range = ColorRange.MPEG
 
 
+def pcm(audio):
+    import numpy
+
+    # waveform.float().cpu().contiguous().numpy() of the pin: the audio VAE gives tensors in the model dtype and device
+    if isinstance(audio, numpy.ndarray):
+        return numpy.ascontiguousarray(audio, dtype=numpy.float32)
+    return audio.float().cpu().contiguous().numpy()
+
+
 def mp4(result, file, infotext=None):
     import av
     import numpy
@@ -50,7 +59,7 @@ def mp4(result, file, infotext=None):
         if infotext:
             output.metadata['comment'] = infotext
         frames = result.frames
-        frame_rate = Fraction(round(result.fps * 1000), 1000)
+        frame_rate = Fraction(round(Fraction(float(result.fps)) * 1000), 1000)
         video = output.add_stream('h264', rate=frame_rate)
         video.width, video.height = frames.shape[2], frames.shape[1]
         video.pix_fmt = 'yuv420p'
@@ -59,7 +68,7 @@ def mp4(result, file, infotext=None):
         audio = None
         if result.audio is not None:
             rate = int(result.sample_rate)
-            waveform = numpy.asarray(result.audio, dtype=numpy.float32)[:, :math.ceil((rate / frame_rate) * frames.shape[0])]
+            waveform = pcm(result.audio[:, :math.ceil((rate / frame_rate) * frames.shape[0])])
             layout = LAYOUTS.get(waveform.shape[0], 'stereo')
             audio = output.add_stream('aac', rate=rate, layout=layout)
         for frame in frames:
@@ -80,7 +89,7 @@ def flac(result, file, infotext=None):
     import numpy
 
     # AudioSaveHelper.save_audio of the pin in flac
-    waveform = numpy.asarray(result.audio, dtype=numpy.float32)
+    waveform = pcm(result.audio)
     layout = 'mono' if waveform.shape[0] == 1 else 'stereo'
     with av.open(file, mode='w', format='flac') as output:
         if infotext:
@@ -184,6 +193,8 @@ def read_video(file):
         for frame in container.decode(stream):
             if turn is None or not apng:
                 turn = orientation.read(frame)
+            if frame.pts < 0:
+                continue
             if image_format is None:
                 alpha = frame.format.name == 'pal8' or any(c.is_alpha for c in frame.format.components)
                 if frame.format.name in EIGHT_BIT:

@@ -135,6 +135,72 @@ def run_checks(data):
     finally:
         api.process_images = original
     checks.update(output_checks(data, by_name, video, audio, text))
+    checks.update(review_checks(data, video, audio, text))
+    return checks
+
+
+def review_checks(data, video, audio, text):
+    import math
+    from fractions import Fraction
+    import av
+    import numpy
+    import torch
+    from modules_forge import media
+
+    checks = {}
+    long_audio = torch.cat([audio, audio], dim=1)
+    path = os.path.join(data, "fps.mp4")
+    media.mp4(media.MediaResult("av", video[:3], 1.0635, long_audio, 44100), path)
+    with av.open(path) as container:
+        rate = container.streams.video[0].average_rate
+    keep = math.ceil((44100 / Fraction(1063, 1000)) * 3)
+    checks["mux: the fps rounded to 1/1000 as an exact fraction like the pin, 1.0635 is 1063/1000 and the audio is cut with it"] = (
+        rate == Fraction(1063, 1000) and media.read_audio(path)[0].shape[1] == keep != math.ceil((44100 / Fraction(round(1.0635 * 1000), 1000)) * 3))
+    media.mp4(media.MediaResult("video", video[:3], numpy.float32(25)), os.path.join(data, "fps32.mp4"))
+    with av.open(os.path.join(data, "fps32.mp4")) as container:
+        rate = container.streams.video[0].average_rate
+    checks["mux: a numpy.float32 fps works"] = rate == 25
+
+    half = audio.bfloat16()
+    media.mp4(media.MediaResult("av", video[:3], 24.0, half, 44100), os.path.join(data, "bf16.mp4"))
+    media.flac(media.MediaResult("audio", audio=half, sample_rate=44100), os.path.join(data, "bf16.flac"))
+    wave, _ = media.read_audio(os.path.join(data, "bf16.flac"))
+    keep = math.ceil((44100 / Fraction(24)) * 3)
+    checks["mux and flac: bfloat16 audio is cast to float32 like the pin"] = media.read_audio(os.path.join(data, "bf16.mp4"))[0].shape[1] == keep and float((wave - half.float()).abs().max()) <= 2 ** -15
+
+    path = os.path.join(data, "pts.mp4")
+    media.mp4(media.MediaResult("video", video[:9], 24.0), path)
+    whole, _ = media.read_video(path)
+    with av.open(path) as container:
+        pts = [frame.pts for frame in container.decode(video=0)]
+    original = av.open
+
+    class Shifted:
+        # a real container whose decoded frames come two frames earlier, the first two with a negative pts
+        def __init__(self, *args, **kwargs):
+            self.container = original(*args, **kwargs)
+
+        def __enter__(self):
+            self.container.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.container.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.container, name)
+
+        def decode(self, *args, **kwargs):
+            for frame in self.container.decode(*args, **kwargs):
+                frame.pts -= 2 * (pts[1] - pts[0])
+                yield frame
+
+    av.open = Shifted
+    try:
+        early, _ = media.read_video(path)
+    finally:
+        av.open = original
+    checks["reader: frames with a negative pts are left out like the pin (synthetic container over a real mp4, pts moved two frames back)"] = list(early.shape) == [7, 48, 64, 3] and torch.equal(early, whole[2:])
     return checks
 
 
