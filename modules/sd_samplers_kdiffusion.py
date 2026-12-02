@@ -11,7 +11,7 @@ from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 
 import k_diff.k_diffusion
 from k_diff.k_diffusion import sampling
-from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table, lazy_table
+from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table, lazy_table, sigma_max_anchor
 from modules_forge import sampler_options, sampling_host
 
 
@@ -168,6 +168,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             if opts.sigma_max != 0 and opts.sigma_max != m_sigma_max:
                 sigmas_kwargs['sigma_max'] = opts.sigma_max
                 p.extra_generation_params["Schedule max sigma"] = opts.sigma_max
+            elif not scheduler.need_inner_model and not opts.use_old_karras_scheduler_sigmas:
+                sigmas_kwargs['sigma_max'] = sigma_max_anchor(p, self.model_wrap, scheduler.label, sigma_max)
 
             if scheduler.default_rho != -1 and opts.rho != 0 and opts.rho != scheduler.default_rho:
                 sigmas_kwargs['rho'] = opts.rho

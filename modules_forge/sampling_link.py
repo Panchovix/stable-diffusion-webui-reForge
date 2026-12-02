@@ -12,6 +12,7 @@ from k_diff.k_diffusion import sampling, utils
 
 logger = logging.getLogger(__name__)
 _generations = {}
+_ztsnr_tables = {}
 _pristine_hashes = weakref.WeakKeyDictionary()
 
 
@@ -225,7 +226,26 @@ def a1111_table(sd_model):
     from modules.shared import opts
 
     denoiser = CompVisVDenoiser if sd_model.parameterization == "v" else CompVisDenoiser
-    return denoiser(sd_model, quantize=opts.enable_quantization, device=table_device())
+    table = denoiser(sd_model, quantize=opts.enable_quantization, device=table_device())
+    if id(sd_model) in _ztsnr_tables:
+        table.ztsnr_anchor = (table.sigmas[-1].item(), _ztsnr_tables[id(sd_model)])
+    return table
+
+
+def sigma_max_anchor(p, model_wrap, label, sigma_max):
+    from modules.shared import opts
+
+    anchor = getattr(model_wrap, 'ztsnr_anchor', None)
+    if anchor is None or anchor[0] != sigma_max:
+        return sigma_max
+    if opts.ztsnr_pristine_sigma_max:
+        p.extra_generation_params["ztsnr pristine sigma max"] = True
+        return anchor[1]
+    text = f"{label} schedule starts at sigma max {sigma_max:.2f} of the zero terminal SNR table; the setting 'Start schedules anchored on sigma max from the table without zero terminal SNR' starts it at {anchor[1]:.2f}"
+    if text not in p.comments:
+        logger.warning(text)
+        p.comment(text)
+    return sigma_max
 
 
 def lazy_table(model_wrap):
@@ -367,6 +387,7 @@ def generation(p):
     ztsnr_alphas_cumprod = None
     modifiers = p.sd_model.forge_objects.unet.model_options.get('alphas_cumprod_modifiers', [])
     modified = None
+    table_key = None
     try:
         if rescale:
             # p.sd_model can switch to the refiner during p.sample, so keep the patched model
@@ -374,6 +395,8 @@ def generation(p):
             ztsnr_alphas_cumprod = ztsnr_model.alphas_cumprod
             if override:
                 apply_alpha_schedule_override(ztsnr_model, ztsnr_alphas_cumprod, p, force_apply=force_apply_ztsnr)
+                table_key = id(ztsnr_model)
+                _ztsnr_tables[table_key] = (((1 - ztsnr_alphas_cumprod[-1]) / ztsnr_alphas_cumprod[-1]) ** 0.5).item()
             sigmas = pristine.sigmas.to("cpu", torch.float32, copy=True)
             pristine_hash = sigmas_hash(sigmas)
             if _pristine_hashes.setdefault(pristine, pristine_hash) != pristine_hash:
@@ -390,6 +413,7 @@ def generation(p):
         yield
     finally:
         _generations.pop(id(p), None)
+        _ztsnr_tables.pop(table_key, None)
         if modified is not None:
             restore_modified_alphas_cumprod(modified)
         # with sd_checkpoints_limit 1 the refiner swap tears down the base model, which reloads from disk on next use
