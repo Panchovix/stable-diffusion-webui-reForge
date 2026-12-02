@@ -55,7 +55,7 @@ MEMORY_FLAGS = [
 ]
 VRAM_FLAGS = {"--gpu-only", "--highvram", "--lowvram", "--novram", "--enable-dynamic-vram"}
 FAST_DEFAULT = ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops"]
-LOW_VRAM_HINT = ", dynamic VRAM already offloads what does not fit in VRAM, or use --always-low-vram with --disable-dynamic-vram"
+LOW_VRAM_HINT = ", when dynamic VRAM is on it already offloads what does not fit in VRAM, without it use --always-low-vram"
 IGNORED = {
     "always_normal_vram": "",
     "cuda_stream": "",
@@ -94,7 +94,9 @@ def translate(args, cpu):
     for name, flag in MEMORY_FLAGS:
         if getattr(args, name) and not (cpu and flag in VRAM_FLAGS):
             argv.append([flag])
-    if args.torch_compile and not cpu and not args.enable_dynamic_vram and ["--disable-dynamic-vram"] not in argv:
+    # the flags that keep dynamic VRAM off in enables_dynamic_vram() of comfy/cli_args.py
+    classic = cpu or any([flag] in argv for flag in ("--disable-dynamic-vram", "--gpu-only", "--highvram", "--novram"))
+    if args.torch_compile and not classic and not args.enable_dynamic_vram:
         logging.warning("--torch-compile disables dynamic VRAM, torch.compile does not compile a dynamically loaded diffusion model")
         argv.append(["--disable-dynamic-vram"])
     if args.pin_shared_memory:
@@ -259,7 +261,7 @@ def initialize():
     model_management.soft_empty_cache()
     print(f"reforge_comfy backend: device {device}, vram state {model_management.vram_state.name}, "
           f"attention {attention.optimized_attention.__name__}, streams {model_management.NUM_STREAMS}, "
-          f"pinned memory {not model_management.DISABLE_PINNED_MEMORY}, dynamic vram {dynamic_vram}")
+          f"pinned memory {model_management.MAX_PINNED_MEMORY > 0}, dynamic vram {dynamic_vram}")
 
     import modules_forge.patch_basic
     modules_forge.patch_basic.patch_all_basics()

@@ -59,14 +59,18 @@ def run_checks(seen_at_init):
     checks["translate: --pin-shared-memory passes nothing and warns once that pinned memory is the default"] = argv == default and len(notes) == 1 and "--pin-shared-memory has no effect" in notes[0]
     lowvram = [translate(flag) for flag in ("--lowvram", "--medvram", "--medvram-sdxl")]
     checks["translate: the A1111 --lowvram, --medvram and --medvram-sdxl pass nothing and warn with the ignored notice and the dynamic VRAM hint"] = all(
-        argv == default and len(notes) == 1 and "has no effect on the reforge_comfy backend and is ignored" in notes[0] and "--always-low-vram with --disable-dynamic-vram" in notes[0]
+        argv == default and len(notes) == 1 and "has no effect on the reforge_comfy backend and is ignored" in notes[0]
+        and "when dynamic VRAM is on it already offloads what does not fit in VRAM, without it use --always-low-vram" in notes[0]
         for argv, notes in lowvram)
     checks["translate: on CPU --enable-dynamic-vram is dropped like the VRAM modes"] = translate("--enable-dynamic-vram", cpu=True)[0] == [["--cpu"], ["--disable-xformers"]]
     compiled, notes = translate("--torch-compile")
-    checks["translate: --torch-compile disables dynamic VRAM with a warning, not with --enable-dynamic-vram, --disable-dynamic-vram or on CPU"] = (
+    checks["translate: --torch-compile disables dynamic VRAM with a warning, not with --enable-dynamic-vram, nor when it is already off: --disable-dynamic-vram, --always-gpu, --always-high-vram, --always-no-vram or CPU"] = (
         compiled == [["--disable-xformers"], ["--disable-dynamic-vram"]] and len(notes) == 1
         and translate("--torch-compile", "--enable-dynamic-vram")[0] == [["--disable-xformers"], ["--enable-dynamic-vram"]]
         and translate("--torch-compile", "--disable-dynamic-vram") == ([["--disable-xformers"], ["--disable-dynamic-vram"]], [])
+        and translate("--torch-compile", "--always-gpu") == ([["--gpu-only"], ["--disable-xformers"]], [])
+        and translate("--torch-compile", "--always-high-vram") == ([["--highvram"], ["--disable-xformers"]], [])
+        and translate("--torch-compile", "--always-no-vram") == ([["--novram"], ["--disable-xformers"]], [])
         and translate("--torch-compile", cpu=True) == ([["--cpu"], ["--disable-xformers"]], []))
 
     with mock.patch.dict(os.environ, {"SD_WEBUI_LOG_LEVEL": "debug"}):
@@ -78,6 +82,7 @@ def run_checks(seen_at_init):
     checks["log level of aimdo: --loglevel, then SD_WEBUI_LOG_LEVEL, INFO by default, WARN read as WARNING"] = (from_env, from_arg, default_level, warn) == ("DEBUG", "ERROR", "INFO", "WARNING")
 
     checks["control.init runs before comfy.memory_management, comfy.model_management and the comfy_aimdo modules that copy control.lib are imported"] = seen_at_init.get("imported") == []
+    checks["startup line: pinned memory False on CPU, where comfy pins nothing"] = "streams 0, pinned memory False, dynamic vram False" in seen_at_init["startup"]
     checks["started without launch.py, as webui.py run directly: the A1111 --medvram warns and --loglevel sets the aimdo log level"] = (
         not seen_at_init["cmd_args imported before"] and seen_at_init["log level"] == "WARNING"
         and sum("--medvram has no effect on the reforge_comfy backend" in note for note in seen_at_init["notes"]) == 1)
