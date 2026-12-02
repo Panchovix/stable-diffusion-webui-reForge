@@ -46,6 +46,8 @@ def generation():
     comfy.model_management.cleanup_models_gc()
     try:
         yield
+        if comfy.model_management.DISABLE_SMART_MEMORY:
+            comfy.model_management.unload_all_models()
     except BaseException:
         after_stage()
         raise

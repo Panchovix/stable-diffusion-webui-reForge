@@ -236,7 +236,8 @@ def stage_checks():
             stack.enter_context(mock.patch.dict(os.environ, {"SD_WEBUI_LOG_LEVEL": ""}))
             for module, name in ((comfy_aimdo.control, "analyze"), (comfy.model_prefetch, "cleanup_prefetch_queues"), (comfy.model_management, "reset_cast_buffers"),
                                  (comfy_aimdo.model_vbar, "vbars_reset_watermark_limits"), (comfy.model_management, "free_pins"),
-                                 (comfy.model_management, "cleanup_models_gc"), (comfy.memory_management, "set_ram_cache_release_state")):
+                                 (comfy.model_management, "cleanup_models_gc"), (comfy.memory_management, "set_ram_cache_release_state"),
+                                 (comfy.model_management, "unload_all_models")):
                 stack.enter_context(mock.patch.object(module, name, record(name)))
             yield calls
 
@@ -295,6 +296,23 @@ def stage_checks():
         on == [("set_ram_cache_release_state", None, headroom), ("cleanup_models_gc",), ("set_ram_cache_release_state", None, 0)]
         and inside.log == ["start", ("add", ["unet", "clip", "vae", "audio_vae"]), "end"] and nested is inside and dynamic_vram.tracker is None and len(Tracker.made) == 2)
     checks["generation that fails runs the end of a stage once and keeps the error"] = raised and [c[0] for c in failed].count("reset_cast_buffers") == 1 and dynamic_vram.tracker is None
+    with mock.patch.object(comfy.model_patcher, "PromptModelTracker", Tracker), mock.patch.object(comfy.model_management, "DISABLE_SMART_MEMORY", True):
+        with node_end(False) as no_smart_off:
+            with dynamic_vram.generation():
+                pass
+        with node_end(True) as no_smart:
+            with dynamic_vram.generation():
+                with dynamic_vram.generation():
+                    pass
+        with node_end(True) as no_smart_failed:
+            try:
+                with dynamic_vram.generation():
+                    raise ValueError("stage")
+            except ValueError:
+                pass
+    checks["generation with dynamic VRAM and --always-offload-from-vram unloads all models once after it succeeds, as the pin after a prompt with DISABLE_SMART_MEMORY, not when it fails nor without dynamic VRAM"] = (
+        no_smart_off == [] and [c[0] for c in no_smart] == ["set_ram_cache_release_state", "cleanup_models_gc", "unload_all_models", "set_ram_cache_release_state"]
+        and "unload_all_models" not in [c[0] for c in no_smart_failed] and ("unload_all_models",) not in on)
 
     count = []
 
