@@ -125,6 +125,8 @@ HOT_PATCHES = [
     "comfy.ldm.modules.attention.register_attention_function",
 ]
 RUNTIME_IMPORTS = ["comfy.sd", "comfy.samplers", "comfy.controlnet", "comfy.lora"]
+SD_BASES = ["SD15", "SD20", "SDXL", "SDXLRefiner"]
+REGISTRY_KEYS = [("model_classes", "model class"), ("clip_types", "CLIP type"), ("latent_formats", "latent format")]
 
 
 class Report:
@@ -386,6 +388,13 @@ def contract_recipes():
         return json.load(f).get("recipes", {})
 
 
+def contract_registry():
+    if not os.path.isfile(CONTRACT):
+        return {}
+    with open(CONTRACT, encoding="utf-8") as f:
+        return json.load(f).get("registry", {})
+
+
 def load_alias():
     spec = importlib.util.spec_from_file_location("comfy_sync_alias", os.path.join(REPO, "modules_forge", "compat", "ldm_patched_alias.py"))
     module = importlib.util.module_from_spec(spec)
@@ -423,6 +432,17 @@ def cli_flags(source):
     return out
 
 
+def registry(root=REPO):
+    models = next(node.value for node in tree(os.path.join(root, "comfy", "supported_models.py")).body
+                  if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "models" for t in node.targets))
+    clip_type = next(node for node in tree(os.path.join(root, "comfy", "sd.py")).body if isinstance(node, ast.ClassDef) and node.name == "CLIPType")
+    return {
+        "model_classes": sorted(dotted_name(e) for e in models.elts),
+        "clip_types": sorted(t.id for node in clip_type.body if isinstance(node, ast.Assign) for t in node.targets if isinstance(t, ast.Name)),
+        "latent_formats": sorted(node.name for node in tree(os.path.join(root, "comfy", "latent_formats.py")).body if isinstance(node, ast.ClassDef)),
+    }
+
+
 def build_contract():
     alias = load_alias()
     names = ["ldm_patched." + n for n in ALIAS_MODULES] + sorted(alias.REDIRECTS)
@@ -436,6 +456,7 @@ def build_contract():
         "hot_patches": list(HOT_PATCHES),
         "flags": bootstrap_flags(),
         "recipes": contract_recipes(),
+        "registry": dict(registry(), nofam_exceptions=contract_registry().get("nofam_exceptions", [])),
     }
 
 
@@ -567,6 +588,58 @@ def check_recipes(report, clone, commit, old=None):
                 problems += 1
     if not problems:
         report.add("ok", "recipes", f"{len(recipes)} recipes" + (f" identical to {commit[:10]}, local copies match their origin" if recipes else ""))
+
+
+def check_registry(report, root=REPO):
+    contract = contract_registry()
+    if not contract:
+        report.add("red", "registry", "the contract has no registry section, run check --write")
+        return
+    current = registry(root)
+    for key, label in REGISTRY_KEYS:
+        for name in sorted(set(current[key]) - set(contract[key])):
+            report.add("yellow", "registry", f"{label} {name} is new in the pin: it gets a derived descriptor, decide whether it needs hints in modules_forge/family_hints.py, then check --write")
+        for name in sorted(set(contract[key]) - set(current[key])):
+            report.add("yellow", "registry", f"{label} {name} is no longer in the pin: check modules_forge/family_hints.py, then check --write")
+    exceptions = contract.get("nofam_exceptions", [])
+    for entry in exceptions:
+        if not all(entry.get(key) for key in ("path", "text", "reason")):
+            report.add("red", "registry", f"nofam exception without path, text or reason: {entry}")
+            continue
+        path = os.path.join(REPO, entry["path"])
+        if not os.path.isfile(path) or entry["text"] not in read(path).replace("\r", "").split("\n"):
+            report.add("yellow", "registry", f"nofam exception no longer matches a line, remove it: {entry['path']}: {entry['text'].strip()}")
+    report.add("ok", "registry", f"{len(current['model_classes'])} model classes, {len(current['clip_types'])} CLIP types, "
+               f"{len(current['latent_formats'])} latent formats, {len(exceptions)} nofam exceptions")
+
+
+def nofam_regex(root=REPO):
+    bases, formats = {}, {}
+    for node in tree(os.path.join(root, "comfy", "supported_models.py")).body:
+        if isinstance(node, ast.ClassDef):
+            bases[node.name] = dotted_name(node.bases[0]).split(".")[-1] if node.bases else None
+            for item in node.body:
+                if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "latent_format" for t in item.targets):
+                    formats[node.name] = dotted_name(item.value).split(".")[-1]
+
+    def lineage(name):
+        out = []
+        while name in bases and name not in out:
+            out.append(name)
+            name = bases[name]
+        return out
+
+    def latent_format(name):
+        return next((formats[n] for n in lineage(name) if n in formats), None)
+
+    classes = contract_registry().get("model_classes", [])
+    family = [name for name in classes if not set(lineage(name)) & set(SD_BASES)]
+    sd_formats = {latent_format(name) for name in classes if name not in family}
+    names = set(family) | ({latent_format(name) for name in family} - sd_formats - {None, "LatentFormat"})
+    hints = {node.targets[0].id: ast.literal_eval(node.value) for node in tree(os.path.join(REPO, "modules_forge", "family_hints.py")).body
+             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+    names |= set(hints.get("CLIPTYPE", {}).values()) | set(hints.get("IDENTIFIERS", ()))
+    return r"\b(" + "|".join(sorted(names)) + r")\b"
 
 
 def dotted_name(node):
@@ -818,6 +891,7 @@ def check(args):
     check_verbatim(report, clone, commit)
     check_contract(report)
     check_recipes(report, clone, commit)
+    check_registry(report)
     if not args.no_runtime:
         check_runtime(report, args.python)
     return report.finish()
@@ -838,9 +912,15 @@ def main():
         sub.add_argument("--no-runtime", action="store_true", help="skip the CPU import of the backend")
         sub.add_argument("--python", default=sys.executable, help="interpreter of the WebUI venv for the CPU import")
     commands.add_parser("runtime", help="CPU import of the backend in this interpreter (used by check and sync)")
+    nofam = commands.add_parser("nofam-regex", help="expression of the nofam check: model classes outside SD1, SD2 and SDXL, their latent formats and the names in modules_forge/family_hints.py")
+    nofam.add_argument("--exceptions", action="store_true", help="print the nofam_exceptions of the contract as path:line, for grep -vxFf")
     args = parser.parse_args()
     if args.command == "runtime":
         return run_runtime()
+    if args.command == "nofam-regex":
+        for line in ([f"{e['path']}:{e['text']}" for e in contract_registry().get("nofam_exceptions", [])] if args.exceptions else [nofam_regex()]):
+            print(line)
+        return 0
     return sync(args) if args.command == "sync" else check(args)
 
 
