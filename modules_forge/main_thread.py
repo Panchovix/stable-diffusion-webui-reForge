@@ -21,6 +21,7 @@ class Task:
         self.args = args
         self.kwargs = kwargs
         self.result = None
+        self.exception = None
 
     def work(self):
         self.result = self.func(*self.args, **self.kwargs)
@@ -38,6 +39,7 @@ def loop():
             except Exception as e:
                 traceback.print_exc()
                 print(e)
+                task.exception = e
             with lock:
                 finished_list.append(task)
 
@@ -64,5 +66,7 @@ def run_and_wait_result(func, *args, **kwargs):
         if finished_task is not None:
             with lock:
                 finished_list.remove(finished_task)
+            if finished_task.exception is not None:
+                raise finished_task.exception
             return finished_task.result
 

@@ -170,6 +170,8 @@ class Options:
             except Exception as e:
                 errors.display(e, f"changing setting {key} to {value}")
                 setattr(self, key, oldval)
+                if is_api:
+                    raise
                 return False
 
         return True
