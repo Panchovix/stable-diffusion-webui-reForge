@@ -6,6 +6,7 @@ from modules.paths_internal import models_path, script_path, data_path, sd_confi
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
 from modules_forge import samplers_extra as k_diffusion_sampling
+from modules_forge import family_controls
 
 options_templates = {}
 hide_dirs = shared.hide_dirs
@@ -213,6 +214,8 @@ For img2img, VAE is used to process user's input image before the sampling, and 
 """),
     "sd_vae_checkpoint_cache": OptionInfo(0, "VAE Checkpoints to cache in RAM", gr.Slider, {"minimum": 0, "maximum": 10, "step": 1}),
     "sd_vae": OptionInfo("Automatic", "SD VAE", gr.Dropdown, lambda: {"choices": shared_items.sd_vae_items()}, refresh=shared_items.refresh_vae_list, infotext='VAE').info("choose VAE model: Automatic = use one with same filename as checkpoint; None = use VAE from checkpoint"),
+    "sd_audio_vae": OptionInfo("Automatic", "Audio VAE", gr.Dropdown, lambda: {"choices": family_controls.role_items('audio_vae')}, infotext='Audio VAE').info("for models that make audio; Automatic = the audio VAE the model family names"),
+    "sd_latent_upscaler": OptionInfo("Automatic", "Latent upscaler", gr.Dropdown, lambda: {"choices": family_controls.role_items('latent_upscaler')}, infotext='Latent upscaler').info("for models with a latent upscaler stage; Automatic = the latent upscaler the model family names"),
     "sd_vae_overrides_per_model_preferences": OptionInfo(True, "Selected VAE overrides per-model preferences").info("you can set per-model VAE either by editing user metadata for checkpoints, or by making the VAE have same name as checkpoint"),
     "auto_vae_precision_bfloat16": OptionInfo(False, "Automatically convert VAE to bfloat16").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image; if enabled, overrides the option below"),
     "auto_vae_precision": OptionInfo(True, "Automatically revert VAE to 32-bit floats").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image"),

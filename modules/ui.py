@@ -26,7 +26,7 @@ import modules.shared as shared
 from modules import prompt_parser
 from modules.sd_hijack import model_hijack
 from modules.infotext_utils import image_from_url_text, PasteField
-from modules_forge import family_ui
+from modules_forge import family_controls, family_ui
 
 create_setting_component = ui_settings.create_setting_component
 
@@ -264,6 +264,7 @@ def create_ui():
     reload_javascript()
 
     parameters_copypaste.reset()
+    family_controls.reset()
 
     settings = ui_settings.UiSettings()
     settings.register_settings()
@@ -488,6 +489,7 @@ def create_ui():
             ))
 
             steps = scripts.scripts_txt2img.script('Sampler').steps
+            family_controls.bind('txt2img', scripts.scripts_txt2img, width, height, cfg_scale, toprow.negative_prompt, hr_sampler_name, hr_scheduler)
 
             txt2img_preview_params = [
                 toprow.prompt,
@@ -837,6 +839,7 @@ def create_ui():
             )
 
             steps = scripts.scripts_img2img.script('Sampler').steps
+            family_controls.bind('img2img', scripts.scripts_img2img, width, height, cfg_scale, toprow.negative_prompt)
 
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
@@ -926,6 +929,7 @@ def create_ui():
 
     with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion") as demo:
         settings.add_quicksettings()
+        family_controls.model_parts(settings)
 
         parameters_copypaste.connect_paste_params_buttons()
 
@@ -961,6 +965,8 @@ def create_ui():
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict]
         settings.text_settings.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
+        settings.text_settings.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
+        demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
 
         modelmerger_ui.setup_ui(dummy_component=dummy_component, sd_model_checkpoint_component=settings.component_dict['sd_model_checkpoint'])
 

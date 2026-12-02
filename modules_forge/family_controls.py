@@ -1,0 +1,233 @@
+import os
+import types
+
+import gradio as gr
+
+from modules import shared
+
+ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler'}
+INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler'}
+SIZE_STEP = 8
+tabs = {}
+parts = {}
+watched = []
+memo = types.SimpleNamespace(state=None)
+
+
+def reset():
+    tabs.clear()
+    parts.clear()
+    watched.clear()
+    memo.state = None
+
+
+def loaded():
+    from modules import sd_models
+    model = sd_models.model_data.sd_model
+    family = getattr(model, 'family', None)
+    if family is None or family.sampling_mode != 'native':
+        return model, None, None
+    objects = getattr(model, 'forge_objects_original', None) or model.forge_objects
+    return model, family, objects.unet.get_model_object('model_sampling')
+
+
+def label(family):
+    return family.label or family.name
+
+
+def shift_label(sampling):
+    import comfy.model_sampling
+    if isinstance(sampling, comfy.model_sampling.ModelSamplingFlux):
+        return 'Mu (flux)'
+    if isinstance(sampling, comfy.model_sampling.ModelSamplingDiscreteFlow):
+        return 'Shift (flow)' if getattr(sampling, 'audio_shift', None) is None else 'Shift (video and audio)'
+    return None
+
+
+def detect_variant(family, name):
+    name = os.path.basename(name or '').lower()
+    return next((key for key, spec in (family.variants or {}).items() if spec.get('match') and spec['match'] in name), 'None')
+
+
+def family_defaults(family, variant):
+    values = dict(family.defaults or {})
+    values.update(((family.variants or {}).get(variant) or {}).get('defaults') or {})
+    return values
+
+
+def mu_default(family, variant):
+    spec = (family.variants or {}).get(variant) or {}
+    return spec.get('mu_by_resolution', (family.defaults or {}).get('mu_by_resolution'))
+
+
+def extra_roles(family):
+    return [role for role in ROLES if role in ((family.roles or {}) if family is not None else {})]
+
+
+def role_entries(role):
+    from modules_forge import family_ui, model_index, role_loader
+    if INDEX_ROLES[role] == 'vae':
+        return family_ui.entries('vae')
+    roots = tuple(os.path.join(root, '') for root in role_loader.role_roots(INDEX_ROLES[role]))
+    return [entry for entry in model_index.index().values() if os.path.join(os.path.realpath(os.path.dirname(entry['file'])), '').startswith(roots)]
+
+
+def role_items(role):
+    from modules_forge import family_ui
+    family, found = family_ui.loaded_family(), role_entries(role)
+    preferred = (family.roles or {}).get(role) if family is not None else None
+    if INDEX_ROLES[role] == 'vae' and preferred is not None:
+        signature = {entry['path']: (entry.get('vae_branch'), family_ui.vae_input(entry['file'], entry['mtime'])) for entry in found}
+        reference = next((signature[entry['path']] for entry in found if os.path.splitext(os.path.basename(entry['file']))[0] == preferred), None)
+        found = [entry for entry in found if reference is None or signature[entry['path']] == reference]
+    return ['Automatic'] + sorted({os.path.basename(entry['file']) for entry in found}, key=shared.natural_sort_key)
+
+
+def native_lists(family):
+    if family is None:
+        return None, None
+    from modules_forge import native_pipeline
+    return native_pipeline.samplers(), native_pipeline.schedulers()
+
+
+def sampler_choices(family):
+    from modules import sd_samplers, sd_schedulers
+    samplers, schedulers = native_lists(family)
+    visible = [x.name for x in sd_samplers.visible_samplers()]
+    labels = [x.label for x in sd_schedulers.schedulers]
+    return [x for x in visible if samplers is None or x in samplers], [x for x in labels if schedulers is None or x in schedulers]
+
+
+def preferred_sampler(family, choices):
+    from modules import sd_schedulers
+    from modules_forge import native_pipeline
+    defaults = (family.defaults or {}) if family is not None else {}
+    sampler = next((x for x in choices[0] if defaults.get('sampler') and native_pipeline.sampler_name(x) == defaults['sampler']), None)
+    scheduler = next((x.label for x in sd_schedulers.schedulers if defaults.get('scheduler') and x.label in choices[1] and native_pipeline.scheduler_name(x.name) == defaults['scheduler']), None)
+    return sampler, scheduler
+
+
+def pick(value, choices, preferred, extra=(), keep=False):
+    choices = [*extra, *choices]
+    if keep or value in choices or not choices:
+        return gr.update(choices=choices)
+    return gr.update(choices=choices, value=preferred if preferred in choices else choices[0])
+
+
+def create(elem_id):
+    from modules.infotext_utils import PasteField
+    from modules.ui_components import FormRow
+
+    with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as accordion:
+        with FormRow():
+            variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, elem_id=elem_id('family_variant'))
+            defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
+        with FormRow():
+            shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
+            mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
+    paste_fields = [
+        PasteField(variant, 'Variant', api='variant'),
+        PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
+    ]
+    return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, inputs=[variant, shift, mu_by_resolution], paste_fields=paste_fields)
+
+
+def setup(p, variant, shift, mu_by_resolution):
+    model, family, sampling = loaded()
+    if family is None:
+        return
+    if variant in (family.variants or {}):
+        p.variant = variant
+    if shift_label(sampling) is not None and shift:
+        p.shift = shift
+    if mu_default(family, variant) is not None:
+        p.mu_by_resolution = bool(mu_by_resolution)
+
+
+def apply_defaults(variant, negative):
+    model, family, sampling = loaded()
+    if family is None:
+        return [gr.update()] * 4
+    values = family_defaults(family, variant)
+    shift = values.get('shift', getattr(sampling, 'shift', None)) if shift_label(sampling) is not None else None
+    return [
+        gr.update(value=values['steps']) if 'steps' in values else gr.update(),
+        gr.update(value=values['cfg']) if 'cfg' in values else gr.update(),
+        gr.update(value=values['negative']) if values.get('negative') and not (negative or '').strip() else gr.update(),
+        gr.update(value=shift) if shift is not None else gr.update(),
+    ]
+
+
+def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None):
+    controls = runner.script('Family').family
+    sampler = runner.script('Sampler')
+    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler.sampler_name, scheduler=sampler.scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler)
+    tabs[tabname] = tab
+    watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
+    controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
+    controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+
+
+def mu_visible(variant):
+    family = loaded()[1]
+    return gr.update(visible=family is not None and mu_default(family, variant) is not None)
+
+
+def model_parts(settings):
+    from modules.ui_components import FormRow
+
+    keys = [key for key in ROLES.values() if key not in settings.quicksettings_names]
+    with gr.Accordion('Model parts', open=True, visible=False, elem_id='model_parts') as accordion:
+        with FormRow():
+            for key in keys:
+                info = shared.opts.data_labels[key]
+                parts[key] = gr.Dropdown(label=info.label, value=getattr(shared.opts, key), elem_id=f'model_parts_{key}', **info.component_args())
+                parts[key].change(fn=lambda value, key=key: settings.run_settings_single(value, key=key), inputs=[parts[key]], outputs=[parts[key], settings.text_settings], show_progress=False)
+    parts['accordion'] = accordion
+    memo.state = gr.State(None)
+
+
+def inputs():
+    return [memo.state, *watched]
+
+
+def outputs():
+    found = [memo.state, *parts.values()]
+    for tab in tabs.values():
+        found += [tab.controls.accordion, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
+    return found
+
+
+def refresh(previous, *values):
+    model, family, sampling = loaded()
+    key = getattr(getattr(model, 'sd_checkpoint_info', None), 'title', None)
+    fresh = previous != key
+    current = dict(zip(watched, values))
+    choices = sampler_choices(family)
+    preferred = preferred_sampler(family, choices)
+    shift = shift_label(sampling)
+    variants = list((family.variants or {}) if family is not None else {})
+    variant = detect_variant(family, model.sd_checkpoint_info.filename) if variants else 'None'
+    roles = extra_roles(family)
+    out = {memo.state: key}
+    if 'accordion' in parts:
+        out[parts['accordion']] = gr.update(visible=bool(roles))
+    for role, option in ROLES.items():
+        if option in parts:
+            out[parts[option]] = gr.update(visible=role in roles, choices=role_items(role), value=getattr(shared.opts, option))
+    for tab in tabs.values():
+        c = tab.controls
+        out[c.accordion] = gr.update(visible=family is not None and bool(variants or shift), label=label(family) if family is not None else 'Family')
+        out[c.variant] = gr.update(visible=bool(variants), choices=['None', *variants], **({'value': variant} if fresh else {}))
+        out[c.defaults] = gr.update(visible=family is not None)
+        out[c.shift] = gr.update(visible=shift is not None, label=shift or 'Shift', **({'value': sampling.shift} if fresh and shift is not None else {}))
+        out[c.mu_by_resolution] = gr.update(visible=family is not None and mu_default(family, variant) is not None, **({'value': bool(mu_default(family, variant))} if fresh and family is not None and mu_default(family, variant) is not None else {}))
+        step = family.size_multiple if family is not None and family.size_multiple else SIZE_STEP
+        out[tab.width] = out[tab.height] = gr.update(step=step)
+        out[tab.sampler] = pick(current.get(tab.sampler), choices[0], preferred[0], keep=family is None)
+        out[tab.scheduler] = pick(current.get(tab.scheduler), choices[1], preferred[1], keep=family is None)
+        if tab.hr_sampler is not None:
+            out[tab.hr_sampler] = pick(current.get(tab.hr_sampler), choices[0], None, ['Use same sampler'], family is None)
+        if tab.hr_scheduler is not None:
+            out[tab.hr_scheduler] = pick(current.get(tab.hr_scheduler), choices[1], None, ['Use same scheduler'], family is None)
+    return out

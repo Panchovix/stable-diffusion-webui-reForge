@@ -30,6 +30,7 @@ import piexif
 import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
+from modules_forge import family_controls
 
 def script_name_to_index(name, scripts):
     try:
@@ -697,9 +698,11 @@ class Api:
         return vars(shared.cmd_opts)
 
     def get_samplers(self):
-        return [{"name": sampler[0], "aliases":sampler[2], "options":sampler[3]} for sampler in sd_samplers.all_samplers]
+        allowed = family_controls.native_lists(family_controls.loaded()[1])[0]
+        return [{"name": sampler[0], "aliases":sampler[2], "options":sampler[3]} for sampler in sd_samplers.all_samplers if allowed is None or sampler[0] in allowed]
 
     def get_schedulers(self):
+        allowed = family_controls.native_lists(family_controls.loaded()[1])[1]
         return [
             {
                 "name": scheduler.name,
@@ -708,7 +711,7 @@ class Api:
                 "default_rho": scheduler.default_rho,
                 "need_inner_model": scheduler.need_inner_model,
             }
-            for scheduler in sd_schedulers.schedulers]
+            for scheduler in sd_schedulers.schedulers if allowed is None or scheduler.label in allowed]
 
     def get_upscalers(self):
         return [
