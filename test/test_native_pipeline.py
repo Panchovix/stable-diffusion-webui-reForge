@@ -412,6 +412,8 @@ def run_checks():
         bare, uxo, off = (style_conds({"style_ref": value})[0] for value in ("index", "uxo/uno", None))
         plain = style_conds(None, images=())
         plain_order = list(order)
+        edit_off = style_conds({"qwen_edit_plus": None})
+        edit_off_order = list(order)
         errors = [style_error({"style_ref": {"metodo": "index_timestep_zero"}}), style_error({"style_ref": "index_timestep_zer0"}), style_error(None, images=(styles[0],) * 4), style_error({"qwen_edit_plus": {"image1": styles_loaded[0]}})]
     finally:
         qwen.text_encode_qwen_image_edit_plus, flux.flux_kontext_multi_reference_latent_method = originals
@@ -427,9 +429,10 @@ def run_checks():
     checks["style reference: two references are image1 and image2 in order, Picture 1 and Picture 2 to the text encoder, one VAE encode each at about 1024x1024 in multiples of 8"] = (
         two_order == ["encode", "method", "encode", "method"] and two[2].seen[0] == (picture.format(1) + picture.format(2) + "a cat", [[1, 333, 443, 3], [1, 384, 384, 3]], edit_template)
         and [list(x.shape) for x in two[3].seen] == [[1, 888, 1184, 3], [1, 1024, 1024, 3]] * 2 and [list(r.shape) for r in two[0][0][1]["reference_latents"]] == [[1, 3, 111, 148], [1, 3, 128, 128]])
-    checks["style reference: a bare value is the method, uxo/uno becomes uxo as in the node, null leaves the reference latents with no method, no images is the plain encode"] = (
+    checks["style reference: a bare value is the method, uxo/uno becomes uxo as in the node, null leaves the reference latents with no method, no images is the plain encode, qwen_edit_plus null with images is the plain encode with the notice of the ignored images"] = (
         bare[0][1]["reference_latents_method"] == "index" and uxo[0][1]["reference_latents_method"] == "uxo" and "reference_latents_method" not in off[0][1] and len(off[0][1]["reference_latents"]) == 1
-        and plain_order == [] and plain[0][0][1] == {} and plain[2].seen == [("a cat", [], None), ("low", [], None)] and plain[3].seen == [] and plain[4] == [])
+        and plain_order == [] and plain[0][0][1] == {} and plain[2].seen == [("a cat", [], None), ("low", [], None)] and plain[3].seen == [] and plain[4] == []
+        and edit_off_order == [] and edit_off[0][0][1] == {} and edit_off[2].seen == plain[2].seen and edit_off[3].seen == [] and edit_off[4] == ["Notice: Krea 2 has no recipe that takes reference images: 1 ignored"])
     checks["style reference: an unknown argument like the metodo of familias.json, a method outside the list of the node, a fourth image and an image the pipeline sets are legible errors"] = errors == [
         "recipe style_ref: got an unexpected keyword argument 'metodo'",
         "recipe style_ref: reference_latents_method takes one of offset, index, uxo/uno, index_timestep_zero, index_timestep_zero_isolated, index_timestep_zero_text_start, not 'index_timestep_zer0'",

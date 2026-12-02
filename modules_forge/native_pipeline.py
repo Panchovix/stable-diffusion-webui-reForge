@@ -437,13 +437,14 @@ def references(p, family):
 
     images = getattr(p, 'reference_images', None) or []
     encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
-    if not images or not encode and not cond:
+    takes_latent = any('latent' in inspect.signature(function).parameters for _, function, _ in cond)
+    if not images or not encode and not takes_latent:
         if images and not any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1]):
             notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
         return None
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
     vae = p.sd_model.forge_objects.vae
-    latents = [{'samples': vae.encode(x)} for x in pixels] if any('latent' in inspect.signature(function).parameters for _, function, _ in cond) else []
+    latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []
 
     def encoder(clip, route, text):
         if encode:
