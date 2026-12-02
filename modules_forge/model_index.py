@@ -1,0 +1,229 @@
+import ast
+import functools
+import json
+import os
+import struct
+
+import torch
+from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils._pytree import tree_map
+
+import comfy.checkpoint_convert
+import comfy.diffusers_convert
+import comfy.model_detection
+import comfy.sd
+import comfy.supported_models
+import comfy.utils
+from modules import cache, paths, shared
+from modules_forge import families
+
+EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin')
+HEADERS = ('.safetensors', '.sft', '.gguf')
+FOLDERS = {
+    'checkpoint': ('Stable-diffusion',),
+    'diffusion_model': ('diffusion_models', 'unet'),
+    'text_encoder': ('text_encoder', 'text_encoders', 'clip'),
+    'vae': ('VAE', 'vae'),
+    'lora': ('Lora', 'loras'),
+    'upscaler': ('latent_upscale_models',),
+}
+FLAGS = {'checkpoint': 'ckpt_dir', 'diffusion_model': 'diffusion_models_dir', 'text_encoder': 'text_encoders_dir', 'vae': 'vae_dir', 'lora': 'lora_dir'}
+LORA_KEYS = ('lora_up', 'lora_down', 'lora_A', 'lora_B', 'lora.up', 'lora.down', 'hada_w1', 'lokr_w1')
+
+
+def roots():
+    found = {}
+    for role, folders in FOLDERS.items():
+        flag = getattr(shared.cmd_opts, FLAGS.get(role, ''), None)
+        extra = flag if isinstance(flag, list) else [flag] if flag else []
+        for root in [os.path.join(paths.models_path, folder) for folder in folders] + extra:
+            if os.path.isdir(root):
+                found.setdefault(os.path.realpath(root), root)
+    return list(found.values())
+
+
+def files(root_list):
+    found = {}
+    for root in root_list:
+        for base, dirs, names in os.walk(root, followlinks=True):
+            dirs.sort()
+            for name in sorted(names):
+                path = os.path.join(base, name)
+                if not name.lower().endswith(EXTENSIONS):
+                    continue
+                try:
+                    stat = os.stat(path)
+                except OSError:
+                    continue
+                if stat.st_size > 0:
+                    found.setdefault(os.path.realpath(path), (path, stat.st_size, stat.st_mtime_ns))
+    return found
+
+
+def read_exact(f, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = f.read(size - len(data))
+        if not chunk:
+            raise ValueError('the file ends before the expected bytes')
+        data += chunk
+    return bytes(data)
+
+
+class Values(TorchDispatchMode):
+    # an operation that needs the data of a header tensor reads that tensor from the file, nothing else is read
+    def __init__(self, path, base, header, sd):
+        super().__init__()
+        self.path, self.base, self.header = path, base, header
+        self.names = {id(tensor): name for name, tensor in sd.items()}
+        self.keys = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        return func(*tree_map(self.value, args), **tree_map(self.value, kwargs or {}))
+
+    def value(self, tensor):
+        name = self.names.get(id(tensor)) if isinstance(tensor, torch.Tensor) else None
+        if name is None:
+            return tensor
+        start, end = self.header[name]['data_offsets']
+        with open(self.path, 'rb', buffering=0) as f:
+            f.seek(self.base + start)
+            data = read_exact(f, end - start)
+        self.keys.append(name)
+        return torch.frombuffer(bytearray(data), dtype=tensor.dtype).reshape(tensor.shape) if data else torch.empty(tensor.shape, dtype=tensor.dtype)
+
+    def detect(self, sd, prefix, metadata):
+        with self:
+            return attempt(comfy.model_detection.model_config_from_unet, sd, prefix, False, metadata)
+
+
+def attempt(fn, *args):
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
+@functools.cache
+def vae_branches():
+    tree = ast.parse(open(comfy.sd.__file__, encoding='utf-8').read())
+    init = next(node for cls in tree.body if isinstance(cls, ast.ClassDef) and cls.name == 'VAE' for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == '__init__')
+    node = next(node for node in init.body if isinstance(node, ast.If) and ast.unparse(node.test) == 'config is None').body[0]
+    branches = []
+    while isinstance(node, ast.If):
+        branches.append((node.lineno, compile(ast.Expression(node.test), comfy.sd.__file__, 'eval')))
+        node = node.orelse[0] if len(node.orelse) == 1 else None
+    return branches
+
+
+def has_parts(config, sd, prefix):
+    # keys outside the diffusion model that comfy takes as VAE or text encoder, without the sentinels some classes add
+    rest = {k: v for k, v in sd.items() if not k.startswith(prefix)}
+    if not rest:
+        return False
+    try:
+        parts = list(config.process_vae_state_dict(comfy.utils.state_dict_prefix_replace(dict(rest), {k: '' for k in config.vae_key_prefix}, filter_keys=True)).values())
+        if config.clip_target(state_dict=dict(rest)) is not None:
+            parts += list(config.process_clip_state_dict(dict(rest)).values())
+    except Exception:
+        return False
+    found = {id(tensor) for tensor in rest.values()}
+    return any(id(tensor) in found for tensor in parts)
+
+
+def detect(path, header, base):
+    metadata = header.pop('__metadata__', None) or {}
+    sd = {k: torch.empty(v['shape'], dtype=comfy.utils._TYPES.get(v['dtype'], torch.uint8), device='meta') for k, v in header.items()}
+    values = Values(path, base, header, sd)
+
+    checkpoint = comfy.checkpoint_convert.convert_checkpoint(dict(sd))
+    prefix = comfy.model_detection.unet_prefix_from_state_dict(checkpoint)
+    config = values.detect(checkpoint, prefix, metadata)
+    if config is not None:
+        role = 'checkpoint' if has_parts(config, checkpoint, prefix) else 'diffusion_model'
+        return {'role': role, 'cls': type(config).__name__, 'prefix': prefix, 'read': values.keys}
+
+    prefix = comfy.model_detection.unet_prefix_from_state_dict(sd)
+    unet = comfy.utils.state_dict_prefix_replace(dict(sd), {prefix: ''}, filter_keys=True)
+    if len(unet) == 0:
+        prefix, unet = '', dict(sd)
+    config = values.detect(unet, '', metadata)
+    if config is None:
+        converted = attempt(comfy.model_detection.convert_diffusers_mmdit, dict(unet), '')
+        config = values.detect(converted, '', metadata) if converted is not None else attempt(comfy.model_detection.model_config_from_diffusers_unet, dict(unet))
+    if config is not None:
+        return {'role': 'diffusion_model', 'cls': type(config).__name__, 'prefix': prefix, 'read': values.keys}
+
+    te = dict(sd)
+    if 'transformer.resblocks.0.ln_1.weight' in te:
+        te = comfy.utils.clip_text_transformers_convert(te, '', '')
+    te_model = comfy.sd.detect_te_model(te)
+    if te_model is not None:
+        return {'role': 'text_encoder', 'te_model': te_model.name, 'prefix': ''}
+
+    vae = dict(sd)
+    if 'decoder.up_blocks.0.resnets.0.norm1.weight' in vae and 'decoder.up_blocks.2.upsamplers.0.upscale_conv.weight' not in vae:
+        vae = comfy.diffusers_convert.convert_vae_state_dict(vae)
+    line = next((line for line, test in vae_branches() if eval(test, {'sd': vae})), None)
+    if line is not None:
+        return {'role': 'vae', 'vae_branch': line, 'prefix': ''}
+
+    if any(mark in key for key in sd for mark in LORA_KEYS):
+        return {'role': 'lora', 'prefix': None}
+    return {'role': 'unknown', 'prefix': None}
+
+
+def scan(path):
+    if not path.lower().endswith(HEADERS):
+        return {'format': 'pickle', 'role': 'unknown', 'prefix': None}
+    entry = {'format': 'unknown', 'role': 'unknown', 'prefix': None}
+    try:
+        with open(path, 'rb', buffering=0) as f:
+            head = read_exact(f, 8)
+            if head[:4] == b'GGUF':
+                version, tensors, kv = struct.unpack('<IQQ', head[4:] + read_exact(f, 16))
+                return dict(entry, format='gguf', header=24, gguf={'version': version, 'tensors': tensors, 'kv': kv}, unsupported='GGUF is a format outside the pinned ComfyUI')
+            size = struct.unpack('<Q', head)[0]
+            if size > comfy.utils._SAFETENSORS_MAX_HEADER_SIZE:
+                raise ValueError('the safetensors header is too large')
+            header = json.loads(read_exact(f, size))
+        entry.update(format='safetensors', header=8 + size)
+        entry.update(detect(path, header, 8 + size))
+    except Exception as e:
+        entry['error'] = f'{type(e).__name__}: {e}'
+    return entry
+
+
+def stamp():
+    modules = (comfy.model_detection, comfy.supported_models, comfy.sd, comfy.utils, comfy.checkpoint_convert, comfy.diffusers_convert)
+    return [os.stat(module.__file__).st_mtime_ns for module in modules] + [os.stat(__file__).st_mtime_ns]
+
+
+def index(root_list=None, cache_file=None):
+    cache_file = cache_file or os.path.join(cache.cache_dir, 'model_index.json')
+    try:
+        with open(cache_file, encoding='utf-8') as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = {}
+    known = saved.get('files', {}) if saved.get('stamp') == stamp() else {}
+    entries, fresh = {}, False
+    for real, (path, size, mtime) in files(roots() if root_list is None else root_list).items():
+        entry = known.get(real)
+        if entry is None or (entry['size'], entry['mtime']) != (size, mtime):
+            entry, fresh = dict(scan(path), size=size, mtime=mtime), True
+        entries[real] = dict(entry, path=real, file=path)
+    if fresh:
+        os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+        with open(cache_file + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump({'stamp': stamp(), 'files': {**known, **entries}}, f)
+        os.replace(cache_file + '.tmp', cache_file)
+    return entries
+
+
+def family(entry):
+    return families.describe(next(cls for cls in comfy.supported_models.models if cls.__name__ == entry['cls']))
+
+
+def diffusion_models():
+    return [entry for entry in index().values() if entry.get('cls') and family(entry).sampling_mode == 'native']

@@ -248,6 +248,17 @@ def list_models():
         checkpoint_info = CheckpointInfo(filename)
         checkpoint_info.register()
 
+    if shared.opts.dit_checkpoints:
+        from modules_forge import model_index
+        listed = {os.path.realpath(info.filename) for info in checkpoints_list.values()}
+        for entry in model_index.diffusion_models():
+            if entry['path'] in listed:
+                continue
+            checkpoint_info = CheckpointInfo(entry['file'])
+            checkpoint_info.family = model_index.family(entry)
+            if checkpoint_info.title not in checkpoints_list:
+                checkpoint_info.register()
+
 
 re_strip_checksum = re.compile(r"\s*\[[^]]+]\s*$")
 
