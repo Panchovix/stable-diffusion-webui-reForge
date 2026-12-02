@@ -12,22 +12,18 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 * dev: Development branch. Changes land here first and then go to main.
 * dev-gradio4: Gradio 4 port. It will be merged step by step until it reaches main.
 
-# Installing Forge/reForge
+# Installing reForge
 
 ### (Suggested) Clean install.
 
-For this, you will need Python 3.12 (recommended) or 3.11. On Linux, 3.13 and 3.14 also work, but they build numpy (and pillow on 3.14) from source, so you need gcc and the Python development headers. 3.15 is not supported until the move away from Gradio 3.41.2, which needs numpy 1 and pillow older than 11 (scipy for 3.15 needs numpy 2).
-The launcher installs torch 2.15.0 with CUDA 13.4 (cu134). The reforge_comfy backend needs torch 2.7 or newer, and its optimized CUDA kernels (comfy-kitchen) need a CUDA 13.0 (cu130) or newer build.
-NVIDIA GPUs older than the RTX 20 / GTX 16 series (Maxwell, Pascal, Volta) get torch 2.14.1 with CUDA 12.6 automatically: xformers is not available on them, and the comfy-kitchen CUDA kernels are disabled with a warning on every startup.
-DirectML and Intel Arc (IPEX) are not supported by the reforge_comfy backend: use the `lts` branch for them. `--use-ipex` stops the launcher with that message and `--directml` is ignored with a warning.
-If you know what you are doing, you can install Forge/reForge using same method as SD-WebUI. (Install Git, Python, Git Clone the reForge repo `https://github.com/Panchovix/stable-diffusion-webui-reForge.git` and then run webui-user.bat):
+You need Python 3.12 (recommended) or 3.11, and Git.
 
 ```bash
 git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
 cd stable-diffusion-webui-reForge
 git checkout main
 ```
-Then run webui-user.bat (Windows) or webui-user.sh (Linux, for this one make sure to uncomment the lines according of your folder, paths and setting you need).
+`git checkout main` is the stable branch, `git checkout dev` is this development branch. Then run `webui-user.bat` (Windows) or `webui-user.sh` (Linux: first uncomment and adjust the lines for your folders, paths and settings).
 
 When you want to update:
 ```bash
@@ -35,52 +31,7 @@ cd stable-diffusion-webui-reForge
 git pull
 ```
 
-The launcher no longer clones or reads `repositories/stable-diffusion-stability-ai`, `generative-models`, `k-diffusion`, `BLIP` or `stable-diffusion-webui-assets`: what is still needed ships with the repository, and those five folders left by an older install can be deleted. Other folders under `repositories/` were created by extensions and still belong to them.
-
-### If using Windows 7 and/or CUDA 11.x
-
-For this, way to install is a bit different, since it uses another req file. We will rename the original req file to a backup, and then copy the legacy one renmaed as the original, to keep updates working.
-For Windows CMD, it would be:
-
-```bash
-git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
-cd stable-diffusion-webui-reForge
-git checkout main
-ren requirements_versions.txt requirements_versions_backup.txt
-copy requirements_versions_legacy.txt requirements_versions.txt
-```
-
-Windows PS1
-
-```bash
-git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
-cd stable-diffusion-webui-reForge
-git checkout main
-Rename-Item requirements_versions.txt requirements_versions_backup.txt
-Copy-Item requirements_versions_legacy.txt requirements_versions.txt
-```
-
-Then run webui-user.bat (Windows).
-
-### You have A1111 and you know Git
-Tutorial from: https://github.com/continue-revolution/sd-webui-animatediff/blob/forge/master/docs/how-to-use.md#you-have-a1111-and-you-know-git
-If you have already had OG A1111 and you are familiar with git, An option is go to `/path/to/stable-diffusion-webui` and
-```bash
-git remote add reForge https://github.com/Panchovix/stable-diffusion-webui-reForge
-git branch Panchovix/main
-git checkout Panchovix/main
-git fetch reForge
-git branch -u reForge/main
-git stash
-git pull
-```
-To go back to OG A1111, just do `git checkout master` or `git checkout main`.
-
-If you got stuck in a merge to resolve conflicts, you can go back with `git merge --abort`
-
--------
-
-Pre-done package is planned, but I'm not sure how to do it. Any PR or help with this is appreciated.
+Other Python versions, the torch build the launcher installs, older GPUs, CUDA 11, xformers, DirectML and Intel Arc: see [docs/advanced_install.md](docs/advanced_install.md).
 
 # Backend: comfy/
 
