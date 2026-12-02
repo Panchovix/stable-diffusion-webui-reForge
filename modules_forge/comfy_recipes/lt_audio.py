@@ -1,9 +1,23 @@
-# Recipes from ComfyUI comfy_extras/nodes_lt_audio.py at 026ed501 (LTXVEmptyLatentAudio, lines 93-166). Each recipe
-# is the node method named above it without the node layer: it takes the audio VAE of the node and returns the latent
-# dict. tools/comfy_contract.json keeps the hash of every upstream body.
+# Recipes from ComfyUI comfy_extras/nodes_lt_audio.py at 026ed501 (LTXVAudioVAEDecode, lines 60-90, and
+# LTXVEmptyLatentAudio, lines 93-166). Each recipe is the node method named above it without the node layer: the decode
+# takes the latent dict and the audio VAE and returns the audio dict of the node, the empty latent takes the audio VAE
+# and returns the latent dict. tools/comfy_contract.json keeps the hash of every upstream body.
 import torch
 
 import comfy.model_management
+
+
+# LTXVAudioVAEDecode.execute
+def ltxv_audio_vae_decode(samples, audio_vae):
+    audio_latent = samples["samples"]
+    if audio_latent.is_nested:
+        audio_latent = audio_latent.unbind()[-1]
+    audio = audio_vae.decode(audio_latent).movedim(-1, 1).to(audio_latent.device)
+    output_audio_sample_rate = audio_vae.first_stage_model.output_sample_rate
+    return {
+        "waveform": audio,
+        "sample_rate": int(output_audio_sample_rate),
+    }
 
 
 # LTXVEmptyLatentAudio.execute

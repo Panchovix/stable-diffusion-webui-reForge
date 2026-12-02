@@ -1,3 +1,4 @@
+import functools
 import json
 import os
 import struct
@@ -198,14 +199,26 @@ def load_vae(path, family=None):
 
 def vae_file(family, role, checkpoint_info):
     from modules import sd_vae, shared
-    from modules_forge import family_ui
+    from modules_forge import family_controls, family_ui
     preferred = (family.roles or {}).get(role)
+    if family_controls.INDEX_ROLES.get(role, 'vae') != 'vae':
+        found = {name: entry['file'] for entry in family_controls.role_entries(role) for name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+        path = found.get(getattr(shared.opts, f'sd_{role}', None)) or found.get(preferred)
+        if path is None:
+            raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {preferred}.safetensors in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]} or choose one in the {role.replace("_", " ").capitalize()} setting')
+        return path
     path = sd_vae.resolve_vae(checkpoint_info.filename).vae if role == 'vae' else family_ui.role_file('vae', getattr(shared.opts, f'sd_{role}', None))
     path = path or sd_vae.find_vae(preferred)
     if path is None:
         needed = f'{preferred}.safetensors' if preferred else 'a VAE'
         raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {needed} in models/VAE or models/vae or choose one in the VAE setting')
     return path
+
+
+def latent_upscaler(family, checkpoint_info):
+    from modules_forge.comfy_recipes import hunyuan
+    # loaded on first use: only the recipes with an upscale stage need it
+    return functools.cache(lambda: hunyuan.latent_upscale_model_loader(vae_file(family, 'latent_upscaler', checkpoint_info)))
 
 
 @torch.inference_mode()
@@ -231,4 +244,6 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     print(f'Loaded VAE {os.path.basename(path)} by role')
     if 'audio_vae' in (family.roles or {}):
         parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
+    if 'latent_upscaler' in (family.roles or {}):
+        parts['latent_upscaler'] = latent_upscaler(family, checkpoint_info)
     return parts

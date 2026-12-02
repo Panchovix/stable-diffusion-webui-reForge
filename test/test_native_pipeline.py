@@ -1495,7 +1495,8 @@ def run_checks():
         and native_pipeline.sampler_name("Euler a") == "euler_ancestral" and ltx.max_batch is None and not ltx.seed_required and ltx.audio_decode == "lt_audio_decode"
         and ltx.required == {"diffusion_model": "config", "audio_vae": "config"} and native_pipeline.recipe("lt_conditioning") is lt.ltxv_conditioning and family["MiniMaxH3"].audio_decode is None)
 
-    # the config of ltx-2.5-audio-vae-bf16 with fewer channels, random weights: the real AudioVAE and comfy.sd.VAE code
+    # the config of ltx-2.5-audio-vae-bf16 with fewer channels: the AudioVAE and comfy.sd.VAE code with small seeded weights and identity statistics,
+    # which comfy ops leave uninitialized
     ltx_audio_config = json.dumps({
         "audio_vae": {"model": {"params": {"ddconfig": {"double_z": True, "mel_bins": 64, "z_channels": 8, "resolution": 256, "downsample_time": False, "in_channels": 2, "out_ch": 2, "ch": 8, "ch_mult": [1, 2, 4], "num_res_blocks": 1,
                                                         "attn_resolutions": [], "dropout": 0.0, "mid_block_add_attention": False, "norm_type": "pixel", "causality_axis": "height"}, "sampling_rate": 16000}},
@@ -1506,8 +1507,10 @@ def run_checks():
                     "bwe": {"upsample_initial_channel": 32, "resblock": "AMP1", "upsample_rates": [6, 5, 2, 2, 2], "resblock_kernel_sizes": [3], "upsample_kernel_sizes": [12, 11, 4, 4, 4], "resblock_dilation_sizes": [[1, 3, 5]],
                             "stereo": True, "use_tanh_at_final": False, "activation": "snakebeta", "use_bias_at_final": False, "apply_final_activation": False, "input_sampling_rate": 16000, "output_sampling_rate": 48000,
                             "hop_length": 80, "n_fft": 512, "win_size": 512, "num_mels": 64}}})
-    torch.manual_seed(0)
-    ltx_audio_vae = comfy.sd.VAE(sd=comfy.ldm.lightricks.vae.audio_vae.AudioVAE(metadata={"config": ltx_audio_config}).state_dict(), metadata={"config": ltx_audio_config})
+    ltx_audio_module = comfy.ldm.lightricks.vae.audio_vae.AudioVAE(metadata={"config": ltx_audio_config})
+    seeded, ltx_audio_params = torch.Generator().manual_seed(0), dict(ltx_audio_module.named_parameters())
+    ltx_audio_vae = comfy.sd.VAE(sd={k: torch.randn(v.shape, generator=seeded) * 0.02 if k in ltx_audio_params else torch.ones(v.shape) if k.endswith("std-of-means") else torch.zeros(v.shape) if k.endswith("mean-of-means") else v
+                                     for k, v in ltx_audio_module.state_dict().items()}, metadata={"config": ltx_audio_config})
     ltx_video = lt.empty_ltxv_latent_video(512, 320, 33, 1)
     ltx_sound = lt_audio.ltxv_empty_latent_audio(33, 24, 1, ltx_audio_vae)
     ltx_av = lt.ltxv_concat_av_latent(ltx_video, ltx_sound)
@@ -1551,28 +1554,20 @@ def run_checks():
         and not any("frame_rate" in extra for cond in unrated[0] for _, extra in cond) and clashed == ["recipe lt_conditioning: multiple values for argument 'frame_rate'"])
 
     ltx_streams = comfy.nested_tensor.NestedTensor((torch.zeros([1, 128, 5, 2, 2]), torch.zeros([1, 8, 34, 16])))
-    declared, heard = [], []
-    original_recipe = native_pipeline.recipe
-
-    def stand_in(audio_vae, samples):
-        heard.append((audio_vae, samples["samples"]))
-        return {"waveform": torch.zeros([1, 2, 4]), "sample_rate": 48000}
-
-    p = types.SimpleNamespace()
+    loud, h3_vae, declared = ToyAudioVAE(), ToyAudioVAE(audio_sample_rate=32000), []
+    loud.first_stage_model = types.SimpleNamespace(output_sample_rate=48000)
+    p_ltx, p_h3 = types.SimpleNamespace(), types.SimpleNamespace()
+    native_pipeline.decode_audio(p_ltx, ltx, types.SimpleNamespace(audio_vae=loud), ltx_streams)
+    native_pipeline.decode_audio(p_h3, family["MiniMaxH3"], types.SimpleNamespace(audio_vae=h3_vae), comfy.nested_tensor.NestedTensor(streams))
     try:
-        native_pipeline.decode_audio(p, ltx, types.SimpleNamespace(audio_vae="audio vae"), ltx_streams)
+        native_pipeline.decode_audio(types.SimpleNamespace(), dataclasses.replace(ltx, audio_decode="missing_decode"), types.SimpleNamespace(audio_vae=loud), ltx_streams)
     except ValueError as e:
         declared.append(str(e))
-    native_pipeline.recipe = lambda name: stand_in if name == "lt_audio_decode" else original_recipe(name)
-    try:
-        native_pipeline.decode_audio(p, ltx, types.SimpleNamespace(audio_vae="audio vae"), ltx_streams)
-        h3_vae = ToyAudioVAE(audio_sample_rate=32000)
-        native_pipeline.decode_audio(types.SimpleNamespace(), family["MiniMaxH3"], types.SimpleNamespace(audio_vae=h3_vae), comfy.nested_tensor.NestedTensor(streams))
-    finally:
-        native_pipeline.recipe = original_recipe
-    checks["audio decode by the recipe the family declares: LTX-2 by lt_audio_decode, a legible error until it is registered, MiniMax H3 declares none and keeps VAEDecodeAudio"] = (
-        declared == ["LTX-2 decodes its audio with its lt_audio_decode recipe, not available yet"] and len(heard) == 1 and heard[0][0] == "audio vae" and heard[0][1] is ltx_streams
-        and (len(p.native_audio), p.native_sample_rate) == (1, 48000) and h3_vae.calls == [("decode", [1, 32, 2, 37])])
+    raw_ltx = ToyAudioVAE().decode(ltx_streams.unbind()[1]).movedim(-1, 1)
+    checks["audio decode by the recipe the family declares: LTX-2 by LTXVAudioVAEDecode at the output rate of its VAE without the normalization of VAEDecodeAudio, MiniMax H3 declares none and keeps VAEDecodeAudio, an unregistered key is a legible error"] = (
+        native_pipeline.recipe(ltx.audio_decode) is lt_audio.ltxv_audio_vae_decode and loud.calls == [("decode", [1, 8, 34, 16])] and torch.equal(p_ltx.native_audio[0], raw_ltx[0]) and p_ltx.native_sample_rate == 48000
+        and not torch.equal(audio.vae_decode_audio(ToyAudioVAE(), {"samples": ltx_streams})["waveform"], raw_ltx) and h3_vae.calls == [("decode", [1, 32, 2, 37])] and torch.equal(p_h3.native_audio[0], (raw / std)[0])
+        and p_h3.native_sample_rate == 32000 and declared == ["LTX-2 decodes its audio with its missing_decode recipe, not available yet"])
 
     def ltx_file(folder, name, metadata):
         sd = {"adaln_single.emb.timestep_embedder.linear_1.bias": torch.zeros([8]), "audio_adaln_single.linear.weight": torch.zeros([8, 8]), "transformer_blocks.0.attn2.to_k.weight": torch.zeros([64, 32])}
@@ -1586,6 +1581,65 @@ def run_checks():
         ltx_rejected = [role_loader.rejection(x) for x in ltx_files]
     checks["LTXAV: a diffusion model without config, like an nvfp4 file with only its quantization metadata, is refused by the generic required check before loading"] = (
         ltx_scanned == [("diffusion_model", "LTXAV")] * 2 and ltx_rejected == [None, "LTX-2 needs the config metadata of its diffusion model, which this file does not have"])
+
+    ltx_audio_latent = torch.randn([1, 8, 34, 16], generator=torch.Generator().manual_seed(1))
+    p = types.SimpleNamespace()
+    native_pipeline.decode_audio(p, ltx, types.SimpleNamespace(audio_vae=ltx_audio_vae), comfy.nested_tensor.NestedTensor((torch.zeros([1, 128, 5, 2, 2]), ltx_audio_latent)))
+    heard = lt_audio.ltxv_audio_vae_decode({"samples": ltx_audio_latent}, ltx_audio_vae)
+    checks["LTXVAudioVAEDecode on the AudioVAE code with seeded weights: the audio stream [1, 8, 34, 16] of t2v-1etapa gives the waveform ComfyUI saved, (1, 2, 63840) at 48 kHz, also through decode_audio"] = (
+        list(heard["waveform"].shape) == [1, 2, 63840] and heard["sample_rate"] == 48000 and [list(x.shape) for x in p.native_audio] == [[2, 63840]] and p.native_sample_rate == 48000
+        and bool(torch.isfinite(heard["waveform"]).all()) and torch.equal(p.native_audio[0], heard["waveform"][0].float()))
+
+    from comfy.ldm.lightricks.latent_upsampler import LatentUpsampler
+    from comfy.ldm.lightricks.vae.causal_video_autoencoder import processor
+    from modules import paths
+    from modules_forge.comfy_recipes import hunyuan, lt_upsampler
+
+    # the config of ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0 with fewer channels and blocks, random weights
+    upscaler_config = {"_class_name": "LatentUpsampler", "in_channels": 128, "mid_channels": 32, "num_blocks_per_stage": 1, "dims": 3, "spatial_upsample": True, "temporal_upsample": False, "spatial_scale": 2.0, "rational_resampler": False}
+    upscalers = os.path.join(paths.models_path, "latent_upscale_models")
+    os.makedirs(upscalers, exist_ok=True)
+    torch.manual_seed(0)
+    for name in (ltx.roles["latent_upscaler"], "other_upscaler"):
+        safetensors.torch.save_file(LatentUpsampler.from_config(upscaler_config, operations=torch.nn).state_dict(), os.path.join(upscalers, f"{name}.safetensors"), metadata={"config": json.dumps(upscaler_config)})
+    chosen_upscalers, missing = [], None
+    for value in ("Automatic", "other_upscaler.safetensors", "other_upscaler"):
+        shared.opts.data["sd_latent_upscaler"] = value
+        chosen_upscalers.append(os.path.basename(role_loader.vae_file(ltx, "latent_upscaler", None)))
+    shared.opts.data["sd_latent_upscaler"] = "Automatic"
+    try:
+        role_loader.vae_file(dataclasses.replace(ltx, roles=dict(ltx.roles, latent_upscaler="missing_upscaler")), "latent_upscaler", None)
+    except RuntimeError as e:
+        missing = str(e)
+    checks["latent upscaler role: the file of sd_latent_upscaler by name or stem from models/latent_upscale_models, the one the family names on Automatic, a legible error without it"] = (
+        chosen_upscalers == [f"{ltx.roles['latent_upscaler']}.safetensors", "other_upscaler.safetensors", "other_upscaler.safetensors"]
+        and missing == "LTX-2 needs a latent upscaler: put missing_upscaler.safetensors in models/latent_upscale_models or choose one in the Latent upscaler setting")
+    loaded_upscalers = []
+    original_loader = hunyuan.latent_upscale_model_loader
+    hunyuan.latent_upscale_model_loader = lambda path: loaded_upscalers.append(os.path.basename(path)) or original_loader(path)
+    try:
+        lazy = role_loader.latent_upscaler(ltx, None)
+        before = list(loaded_upscalers)
+        upscale_model = lazy()
+        again = lazy()
+    finally:
+        hunyuan.latent_upscale_model_loader = original_loader
+    statistics = processor()
+    statistics.get_buffer("std-of-means").fill_(2.0)
+    statistics.get_buffer("mean-of-means").fill_(0.5)
+    video_vae = types.SimpleNamespace(first_stage_model=types.SimpleNamespace(per_channel_statistics=statistics))
+    small = torch.randn([1, 128, 5, 10, 16], generator=torch.Generator().manual_seed(2))
+    upsampled = lt_upsampler.ltxv_latent_upsampler({"samples": small, "noise_mask": torch.ones([1, 1, 5, 10, 16]), "downscale_ratio_spacial": 32}, upscale_model, video_vae)
+    with torch.no_grad():
+        by_hand = statistics.normalize(upscale_model.model(statistics.un_normalize(small)))
+    checks["latent upscaler role: loaded by LatentUpscaleModelLoader on first use and once, LTXVLatentUpsampler doubles the sides of the video latent between un_normalize and normalize of the VAE and drops the noise mask"] = (
+        before == [] and loaded_upscalers == [f"{ltx.roles['latent_upscaler']}.safetensors"] and again is upscale_model and isinstance(upscale_model.model, LatentUpsampler)
+        and list(upsampled["samples"].shape) == [1, 128, 5, 20, 32] and upsampled["samples"].dtype == small.dtype and torch.equal(upsampled["samples"], by_hand)
+        and sorted(upsampled) == ["downscale_ratio_spacial", "samples"])
+    loaded = forge_loader.ForgeSD("unet", "clip", "vae", None)
+    loaded.latent_upscaler = lazy
+    checks["ForgeSD.shallow_copy keeps the latent upscaler of the loader like the audio VAE, SD objects get None"] = (
+        loaded.shallow_copy().shallow_copy().latent_upscaler is lazy and forge_loader.ForgeSD("unet", "clip", "vae", None).shallow_copy().latent_upscaler is None)
     return checks
 
 

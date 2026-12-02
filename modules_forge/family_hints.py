@@ -24,6 +24,7 @@ RECIPES = {
     'image_pdd': {'function': 'minimax_h3.minimax_h3_image_conditioning', 'applies_to': 'image'},
     'ref2va': {'function': 'minimax_h3.minimax_h3_reference_to_video', 'applies_to': 'video', 'references': True},
     'lt_conditioning': {'function': 'lt.ltxv_conditioning', 'applies_to': 'conditioning'},
+    'lt_audio_decode': {'function': 'lt_audio.ltxv_audio_vae_decode', 'applies_to': 'audio'},
 }
 
 REJECTED = {

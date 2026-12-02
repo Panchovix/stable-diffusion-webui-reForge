@@ -170,6 +170,7 @@ class ForgeSD:
             self.clipvision
         )
         copy.audio_vae = getattr(self, 'audio_vae', None)
+        copy.latent_upscaler = getattr(self, 'latent_upscaler', None)
         return copy
 
 
@@ -287,6 +288,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         sd_text_encoder.current_text_encoder_option, sd_text_encoder.current_text_encoder = encoder.option, encoder
         forge_objects = ForgeSD(UnetPatcher.from_model_patcher(parts['diffusion_model']), encoder.clip_model, parts['vae'], None)
         forge_objects.audio_vae = parts.get('audio_vae')
+        forge_objects.latent_upscaler = parts.get('latent_upscaler')
         sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')

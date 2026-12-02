@@ -186,6 +186,16 @@
    "source": "comfy_extras/nodes_freelunch.py",
    "symbol": "FreeU_V2.execute"
   },
+  "hunyuan.latent_upscale_model_loader": {
+   "body_hash": "6d0edba332ba3d0ab023e4d99d2c29f55d0ebf6e0d3d5c508b46e45ddcc5d0a2",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "6bced1cef425147bd9467e08594fc56c18385c7511d7deab007742c49dedbeb2",
+    "note": "takes the path the latent upscaler role resolves in place of model_name and folder_paths, which reForge does not have"
+   },
+   "source": "comfy_extras/nodes_hunyuan.py",
+   "symbol": "LatentUpscaleModelLoader.execute"
+  },
   "hypertile.hypertile": {
    "body_hash": "e78712d29eb188123292dd0abed15ce45c152df032674e41b40ea8a8ef1235c5",
    "commit": "026ed501",
@@ -241,12 +251,26 @@
    "source": "comfy_extras/nodes_lt.py",
    "symbol": "LTXVSeparateAVLatent.execute"
   },
+  "lt_audio.ltxv_audio_vae_decode": {
+   "body_hash": "da1ca3b27f8244a51403f263353ee590511d4859a62d1d932c02fecb1d7379d8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt_audio.py",
+   "symbol": "LTXVAudioVAEDecode.execute"
+  },
   "lt_audio.ltxv_empty_latent_audio": {
    "body_hash": "49640d0dd39a888b36c8f52e3412d39c34d178d5ffb8912d13410a1c0961f17f",
    "commit": "026ed501",
    "local_delta": null,
    "source": "comfy_extras/nodes_lt_audio.py",
    "symbol": "LTXVEmptyLatentAudio.execute"
+  },
+  "lt_upsampler.ltxv_latent_upsampler": {
+   "body_hash": "8e1a72c3a61e4457eeedef83a60470f13ced245ac72f86dfbd2fcbc8860ea03c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt_upsampler.py",
+   "symbol": "LTXVLatentUpsampler.execute"
   },
   "mahiro.mahiro": {
    "body_hash": "91c391b8917e3fb2d8de3e3108852341b0857a950ee0f77ef71efc5becb7ad6d",
