@@ -103,7 +103,7 @@ What each status means:
 | `QwenImage21` | QwenImage21 | loads, not verified |
 | `JoyImage` | JoyImage | loads, not verified |
 | `Ideogram4` | Ideogram4 | loads, not verified |
-| `Krea2` | Krea 2, image | next in line, not available yet |
+| `Krea2` | Krea 2, image | generates natively, verified against ComfyUI |
 | `MOSSImage` | MOSS-Image, image | generates natively, verified against ComfyUI |
 | `Fibo2` | Fibo2 | loads, not verified |
 | `PAN2` | PAN2 | loads, not verified |
