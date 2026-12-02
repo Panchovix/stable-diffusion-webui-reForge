@@ -35,6 +35,8 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * The Gradio temporary folder is `tmp/gradio` under the data dir unless `GRADIO_TEMP_DIR` is set, and its `.png`, `.mp4` and `.flac` files are removed at every startup. A `GRADIO_TEMP_DIR` set by the user is left as it is.
 * PyAV is a requirement: `av` 18.1.1 on Python 3.11 and 19.0.2 from Python 3.12. It writes and reads the video and audio files, and SVD no longer installs imageio at runtime.
 * comfy-kitchen is required at startup: when it is missing the launcher stops and prints the `pip install comfy-kitchen==0.2.42` command.
+* Models loaded by role (diffusion model, text encoder, VAE and audio VAE) are built in inference mode, as ComfyUI does, so a quantized text encoder partly unloaded for lack of VRAM reloads instead of failing with `Cannot set version_counter for inference tensor`.
+* `transformers` in `requirements.txt` is aligned to 4.57.6, the version in `requirements_versions.txt`.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

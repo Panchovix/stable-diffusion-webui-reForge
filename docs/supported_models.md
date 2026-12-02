@@ -7,8 +7,8 @@ What each status means:
 - **A1111 path**: SD1, SD2 and SDXL checkpoints and their variants run on the classic A1111 path. `modules_forge/families.py` picks it for subclasses of `SD15`, `SDXL` and `SDXLRefiner` and for `SD20` itself, so other classes built on SD2 (unCLIP, the x4 upscaler, Lotus) are not on it.
 - **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI.
 - **next in line, not available yet**: hints for them exist in `modules_forge/family_hints.py`, but they are not available in this branch yet.
-- **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result: a separate text encoder loads with ComfyUI's default text encoder type unless `modules_forge/family_hints.py` names one (it does for Flux, Flux.2 and HunyuanImage 2.1), so the load can stop with an error or the images can be wrong. For video models only the first frame reaches the output.
-- **not supported**: audio and 3D shape models (the native path stops on 1D latents with "native pipeline not implemented yet", and the WebUI has no audio output), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
+- **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result: a separate text encoder loads with ComfyUI's default text encoder type unless `modules_forge/family_hints.py` names one (it does for Flux, Flux.2 and HunyuanImage 2.1), so the load can stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
+- **not supported**: audio and 3D shape models (the native path stops on 1D latents with "native pipeline not implemented yet", even though the WebUI has video and audio outputs for the families that make them), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
 
 | Class | What it is | Status in reForge |
 |---|---|---|
@@ -46,8 +46,8 @@ What each status means:
 | `GenmoMochi` | Mochi 1, video | loads, not verified |
 | `LTXV` | LTX-Video, video | loads, not verified |
 | `LTXAV` | LTX-2 (LTX 2.5 files), video with audio | next in line, not available yet |
-| `MiniMaxH3` | MiniMax H3, video with audio | next in line, not available yet |
-| `MiniMaxH3Image` | MiniMax H3 Image, image | next in line, not available yet |
+| `MiniMaxH3` | MiniMax H3, video with audio | generates natively, verified against ComfyUI |
+| `MiniMaxH3Image` | MiniMax H3 Image, image | generates natively, verified against ComfyUI |
 | `HunyuanVideo15_SR_Distilled` | HunyuanVideo 1.5 super-resolution, video | loads, not verified |
 | `HunyuanVideo15` | HunyuanVideo 1.5, video | loads, not verified |
 | `HunyuanImage21Refiner` | HunyuanImage 2.1 refiner, image | loads, not verified |
