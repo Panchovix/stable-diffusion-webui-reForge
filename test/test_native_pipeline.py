@@ -1414,6 +1414,52 @@ def run_checks():
         and torch.equal(next(x for x in framed[2] if x[0] == "sample_native")[1][0][1]["minimax_keyframes"][0]["latent"], direct_frame)
         and torch.equal(next(x for x in referred[2] if x[0] == "sample_native")[1][0][1]["minimax_refs"][0]["latent"], direct_ref)
         and len(edited[3].seen) == 2 * len(direct_vae.seen) == 4 and all(torch.equal(a, b) for a, b in zip(edited[3].seen, direct_vae.seen * 2)) and framed[3] == referred[3] == edited[4] == [])
+
+    import comfy.model_management
+    import comfy.ops
+
+    modes = []
+
+    def quantized_encoder():
+        modes.append(torch.is_inference_mode_enabled())
+        ops = comfy.ops.mixed_precision_ops({}, compute_dtype=torch.float32)
+        model = torch.nn.Sequential(*[ops.Linear(64, 64, device="cpu", dtype=torch.float32) for _ in range(4)])
+        noise = torch.Generator().manual_seed(0)
+        for layer in model:
+            layer.load_state_dict({"weight": torch.randint(-127, 128, (64, 64), generator=noise, dtype=torch.int8), "weight_scale": torch.tensor(0.01), "bias": torch.zeros(64),
+                                   "comfy_quant": torch.tensor(list(b'{"format": "int8_tensorwise"}'), dtype=torch.uint8)})
+        patcher = comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+        comfy.model_management.load_models_gpu([patcher], force_full_load=True)
+        return types.SimpleNamespace(patcher=patcher)
+
+    class QuantizedEncoder:
+        def _load_clip_from_checkpoint(self):
+            self.clip_model = quantized_encoder()
+
+    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args: modes.append(torch.is_inference_mode_enabled()) or "dit",
+             "text_encoder_option": lambda *args: types.SimpleNamespace(create_text_encoder=lambda family: QuantizedEncoder()), "vae_file": lambda *args: "vae.safetensors",
+             "load_vae": lambda *args: modes.append(torch.is_inference_mode_enabled()) or "vae"}
+    saved = {k: getattr(role_loader, k) for k in stubs}
+    for k, v in stubs.items():
+        setattr(role_loader, k, v)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            parts = role_loader.load_roles(types.SimpleNamespace(filename="dit.safetensors"), types.SimpleNamespace(roles={}), None, None, "Automatic")
+    finally:
+        for k, v in saved.items():
+            setattr(role_loader, k, v)
+    te = parts["text_encoder"].clip_model.patcher
+    x = torch.randn([2, 64], generator=torch.Generator().manual_seed(1))
+    try:
+        with torch.inference_mode():
+            before = te.model(x)
+            freed = te.partially_unload(torch.device("cpu"), te.model_size() // 2)
+            comfy.model_management.load_models_gpu([te])
+            reloaded = freed > 0 and te.model.model_lowvram is False and torch.equal(te.model(x), before)
+    except RuntimeError as e:
+        reloaded = str(e)
+    checks["models by role are built in inference mode like the loaders of the pin: a quantized text encoder unloaded in part inside the generation reloads and encodes the same"] = (
+        modes == [True, True, True] and all(type(layer.weight).__name__ == "QuantizedTensor" and layer.layout_type == "TensorWiseINT8Layout" for layer in te.model) and reloaded is True)
     return checks
 
 

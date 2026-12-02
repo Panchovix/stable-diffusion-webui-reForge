@@ -208,6 +208,7 @@ def vae_file(family, role, checkpoint_info):
     return path
 
 
+@torch.inference_mode()
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     from modules import sd_vae
     load_device = comfy.model_management.get_torch_device()
