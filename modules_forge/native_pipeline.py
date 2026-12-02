@@ -83,16 +83,13 @@ def shift(p, family, unet):
     return unet
 
 
-def conds(p, clip, prompts, negatives, steps):
+def conds(p, clip, prompt, negative, steps):
     from modules import shared
     from modules_forge import prompt_route
 
     family = p.sd_model.family
     route = prompt_route.route(p.sd_model)
     p.extra_generation_params['Text route'] = route
-    if len(set(prompts)) > 1 or len(set(negatives)) > 1:
-        notice(p, f'{label(family)} takes one prompt per batch for now: the first prompt and negative prompt go to every image')
-    prompt, negative = prompts[0], negatives[0]
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
     old = shared.opts.use_old_scheduling
@@ -342,6 +339,31 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet))
 
 
+def batches(prompts, negatives):
+    if len(set(zip(prompts, negatives))) > 1:
+        return [[i] for i in range(len(prompts))]
+    return [list(range(len(prompts)))]
+
+
+def sub_batch(p, unet, latent, group):
+    import comfy.sample
+
+    latent = comfy.sample.fix_empty_latent_channels(unet, latent[group[0]:group[-1] + 1])
+    return latent, comfy.sample.prepare_noise(latent, p.seeds[0], noise_inds=group)
+
+
+def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None):
+    import torch
+
+    if len(groups) == 1:
+        return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask)
+    out = []
+    for group, part in zip(groups, scheduled):
+        sub, noise = sub_batch(p, unet, latent, group)
+        out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask))
+    return torch.cat(out)
+
+
 def hires(p, family, unet, objects, latent):
     from modules import shared
 
@@ -351,12 +373,14 @@ def hires(p, family, unet, objects, latent):
     steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
     p.extra_generation_params['Hires CFG Scale'] = cfg
     shared.state.nextjob()
-    scheduled = conds(p, objects.clip, p.hr_prompts, p.hr_negative_prompts, steps)
-    return sample(p, family, unet, scheduled, latent, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
+    groups = batches(p.hr_prompts, p.hr_negative_prompts)
+    scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps) for g in groups]
+    return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
                   scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength)
 
 
 def generate(p):
+    import torch
     from modules import shared
     from modules.processing import DecodedSamples
     from modules_forge import prompt_route
@@ -369,16 +393,19 @@ def generate(p):
         if getattr(p, 'firstpass_image', None) is not None:
             pending(f'hires fix of a finished image ({label(family)})')
     objects = p.sd_model.forge_objects
-    scheduled = conds(p, objects.clip, p.prompts, p.negative_prompts, p.steps)
-    positive, negative = (prompt_route.flat(x) for x in scheduled)
+    groups = batches(p.prompts, p.negative_prompts)
+    scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps) for g in groups]
+    positive, negative = (prompt_route.flat(x) for x in scheduled[0])
     size, init = fit(p, family), getattr(p, 'init_latent', None)
     latent = empty_latent(family, p.batch_size, *size) if init is None else init
     p.sd_model.forge_objects.unet = shift(p, family, objects.unet)
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
-    samples = sample(p, family, unet, scheduled, latent, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
-                     1.0 if init is None else p.denoising_strength, mask=getattr(p, 'denoise_mask', None))
+    samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
+                     1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None))
     if hires_fix and not (shared.state.interrupted or shared.state.skipped):
         samples = hires(p, family, unet, objects, samples)
-    return DecodedSamples(images(p, decode(objects.vae, samples)))
+        groups = batches(p.hr_prompts, p.hr_negative_prompts)
+    pixels = decode(objects.vae, samples) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1]) for g in groups])
+    return DecodedSamples(images(p, pixels))

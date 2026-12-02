@@ -668,6 +668,43 @@ def run_checks():
     except NotImplementedError as e:
         refused = "hires fix of a finished image" in str(e)
     checks["toy generate hires: the upscale of a finished image stops with a legible error"] = refused
+
+    full = torch.zeros([3, 16, 1, 4, 4])
+    checks["prepare_noise with noise_inds=[i] gives element i of the batch noise when the element size is a multiple of 16"] = all(torch.equal(comfy.sample.prepare_noise(full, 7)[i:i + 1], comfy.sample.prepare_noise(full[i:i + 1], 7, noise_inds=[i])) for i in range(3))
+    checks["per-image prompts: one sub-batch per image when a prompt or a negative prompt differs, the whole batch otherwise"] = (
+        native_pipeline.batches(["a", "b", "c"], ["n"] * 3) == [[0], [1], [2]] and native_pipeline.batches(["a", "a"], ["n", "m"]) == [[0], [1]]
+        and native_pipeline.batches(["a", "a"], ["n", "n"]) == [[0, 1]] and native_pipeline.batches(["a"], ["n"]) == [[0]])
+    prompts = ["cat", "dog", "fox"]
+    p = toy_p(prompts)
+    out, seen, lines = toy_generate(p)
+    contexts = [sorted(c[1]) for c in calls]
+    expected = []
+    for i, prompt in enumerate(prompts):
+        scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", prompt, 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
+        latent = torch.zeros([1, 16, 1, 4, 4])
+        single = sampling_host.sample_native(cpu_unet("Anima"), *(prompt_route.flat(x) for x in scheduled), latent, seed=12345, sampler="euler", steps=4, scheduler="simple", cfg=4.0,
+                                             noise=comfy.sample.prepare_noise(latent, 12345, noise_inds=[i]))
+        expected.append(native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), single))[0])
+    checks["toy generate, three prompts in a batch of 3: each image is sampled with its own prompt, equal to a batch of 1 with the same seed and noise index, no notice"] = (
+        len(out) == 3 and all(torch.equal(out[i], expected[i]) for i in range(3)) and contexts == [sorted([markers[x], -1.0]) for x in prompts for _ in range(4)] and not any("one prompt per batch" in x for x in lines))
+    p_same = toy_p(["cat"] * 3)
+    toy_generate(p_same)
+    checks["per-image prompts: each sub-batch is decoded alone like a batch of 1, a batch with one prompt is decoded whole"] = p.sd_model.forge_objects.vae.calls == [("decode", [1, 16, 1, 4, 4])] * 3 and p_same.sd_model.forge_objects.vae.calls == [("decode", [3, 16, 1, 4, 4])]
+
+    def whole_and_split(latent, groups):
+        p = toy_p(["cat"] * latent.shape[0])
+        scheduled = [[prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat", 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]] for _ in groups]
+        with contextlib.redirect_stdout(io.StringIO()):
+            return native_pipeline.passes(p, family["Anima"], cpu_unet("Anima"), latent, groups, scheduled, 4, 4.0, "euler", "simple")
+
+    init = torch.randn([3, 16, 1, 4, 4])
+    checks["toy model in CPU: sub-batches of one image keep the batch noise, the same latent as the whole batch for t2i and img2img"] = (
+        torch.equal(whole_and_split(full, [[0, 1, 2]]), whole_and_split(full, [[0], [1], [2]])) and torch.equal(whole_and_split(init, [[0, 1, 2]]), whole_and_split(init, [[0], [1], [2]])))
+    p = hires_p("Anima", 48, 48)
+    p.prompts, p.negative_prompts, p.seeds, p.batch_size = ["cat", "cat"], ["neg", "neg"], [12345, 12346], 2
+    p.hr_prompts, p.hr_negative_prompts = ["cat", "dog"], ["neg", "neg"]
+    out, seen, _ = toy_generate(p)
+    checks["toy generate hires: the second pass also takes one prompt per image"] = len(seen) == 4 + 3 * 2 and [sorted(c[1]) for c in calls][4:] == [sorted([markers[x], -1.0]) for x in ("cat", "dog") for _ in range(3)]
     return checks
 
 
