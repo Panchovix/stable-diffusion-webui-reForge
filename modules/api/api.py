@@ -131,9 +131,11 @@ def api_media(processed):
     out = {'videos': [], 'audios': []}
     for result in getattr(processed, 'media', None) or []:
         if result.path is None:
-            continue
-        with open(result.path, 'rb') as file:
-            data = base64.b64encode(file.read()).decode()
+            raw = media.encode(result)
+        else:
+            with open(result.path, 'rb') as file:
+                raw = file.read()
+        data = base64.b64encode(raw).decode()
         video = result.kind != 'audio'
         out['videos' if video else 'audios'].append(models.MediaItem(
             data=data, mime=media.mime(result), fps=float(result.fps) if video else None, frames=len(result.frames) if video else None,
