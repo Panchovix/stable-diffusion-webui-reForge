@@ -221,6 +221,13 @@
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "_empty_av_latent"
   },
+  "minimax_h3._encode_ref_audio": {
+   "body_hash": "df8ab8da2f87aa2fb88e9581f599874406efdbf5f1de79bfd0127bb6902d33bb",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_encode_ref_audio"
+  },
   "minimax_h3._image_refs": {
    "body_hash": "1c81ca49d51d5549b0759a6a327bf0d13215978d75fc5b95a544927875be94e4",
    "commit": "026ed501",
@@ -249,6 +256,13 @@
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "_size_short_edge"
   },
+  "minimax_h3.adapt_canvas": {
+   "body_hash": "49dcb43f0a7cbf1f94c21da6eee2f056609fb11b831ca7fdcd199a5db6895170",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "adapt_canvas"
+  },
   "minimax_h3.align_frame_count": {
    "body_hash": "325a44f65f6c3a3fbe1e6c53a5c636ff7a722190598e2a7d539461e0659ad8f7",
    "commit": "026ed501",
@@ -269,6 +283,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "MiniMaxH3ImageToVideo.execute"
+  },
+  "minimax_h3.minimax_h3_reference_to_video": {
+   "body_hash": "f61670ffa88d304722f543b66efffa9078849a72038df4a5e077a3d45c2e182a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3ReferenceToVideo.execute"
   },
   "minimax_h3.minimax_h3_sigma_shift": {
    "body_hash": "977b524c1973ca936544a98e4f97c313cb2ef4da4b63cf8b6b3c2e63fb91ed42",

@@ -336,10 +336,30 @@ def call(name, function, *args, **kwargs):
     return function(*args, **kwargs)
 
 
+def keywords(name, fixed, args):
+    for key in fixed:
+        if key in args:
+            raise ValueError(f"recipe {name}: multiple values for argument '{key}'")
+    return dict(fixed, **args)
+
+
+def read_input(field, function, x):
+    try:
+        return function(x)
+    except ValueError as e:
+        raise ValueError(f'{field}: {e}') from None
+
+
 def chosen(p, family):
     from modules_forge import family_hints
 
     out = dict((family.defaults or {}).get('recipes', {}))
+    needs = getattr(p, 'variant_recipe', None)
+    if needs is not None:
+        # the recipe of the variant takes the place of the defaults of its kind
+        kind = family_hints.RECIPES[needs]['applies_to']
+        out = {name: args for name, args in out.items() if family_hints.RECIPES.get(name, {}).get('applies_to') != kind}
+        out[needs] = {}
     for name, args in (getattr(p, 'recipes', None) or {}).items():
         if not (args is None or isinstance(args, (bool, dict))):
             value = family_hints.RECIPES.get(name, {}).get('value')
@@ -372,6 +392,7 @@ def recipes(p, family, unet):
 
 
 def references(p, family):
+    import inspect
     import numpy
     import torch
     from PIL import ImageOps
@@ -380,7 +401,7 @@ def references(p, family):
     images = getattr(p, 'reference_images', None) or []
     encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
     if not images or not encode and not cond:
-        if images:
+        if images and not any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1]):
             notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
         return None
     from modules.api import api
@@ -392,7 +413,7 @@ def references(p, family):
     def encoder(clip, route, text):
         if encode:
             name, function, args = encode[0]
-            out = call(name, function, clip, prompt_route.text(route, text), images={f'image_{i:03d}': x for i, x in enumerate(pixels)}, vae=vae, **args)
+            out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, {'images': {f'image_{i:03d}': x for i, x in enumerate(pixels)}, 'vae': vae}, args))
         else:
             out = prompt_route.encode(clip, route, text)
         for name, function, args in cond:
@@ -403,29 +424,57 @@ def references(p, family):
 
 
 def video(p, family):
+    import inspect
+    import io
     import numpy
     import torch
     from PIL import ImageOps
-    from modules_forge import prompt_route
+    from modules_forge import media, prompt_route
 
     p.video_latent = None
     frames = {key: getattr(p, key, None) for key in ('first_frame', 'last_frame')}
-    found = active(p, family, 'video')[:1] if getattr(p, 'init_latent', None) is None else []
+    refs = {key: getattr(p, f'reference_{key}', None) or [] for key in ('images', 'videos', 'video_audios', 'audios')}
+    listed = active(p, family, 'video')[:1]
+    found = listed if getattr(p, 'init_latent', None) is None else []
     width, height, length = fit(p, family) if found else (None, None, None)
+    accepts = inspect.signature(listed[0][1]).parameters if listed else {}
+    takes = accepts if length is not None else {}
+    if any(x is not None for key, x in frames.items() if key not in takes):
+        notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
+    left = [f'reference_{key}' for key, x in refs.items() if x and f'ref_{key}' not in takes and (key != 'images' or 'ref_images' in accepts)]
+    if left:
+        notice(p, f"{label(family)} takes {', '.join(left)} only in a video from a recipe that takes them: they are left out")
     if length is None:
-        if any(x is not None for x in frames.values()):
-            notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
         return None
     if p.batch_size > 1:
         raise ValueError(f'{label(family)} takes a batch size of 1 with its video recipe: the request asks for {p.batch_size}')
     from modules.api import api
     name, function, args = found[0]
-    # LoadImage of the pin
-    frames = {key: None if x is None else torch.from_numpy(numpy.array(ImageOps.exif_transpose(api.decode_base64_to_image(x) if isinstance(x, str) else x).convert('RGB')).astype(numpy.float32) / 255.0)[None,]
-              for key, x in frames.items()}
+    objects = p.sd_model.forge_objects
+
+    def picture(x):
+        # LoadImage of the pin
+        return torch.from_numpy(numpy.array(ImageOps.exif_transpose(api.decode_base64_to_image(x) if isinstance(x, str) else x).convert('RGB')).astype(numpy.float32) / 255.0)[None,]
+
+    def clip_frames(x):
+        # the images of LoadVideo and GetVideoComponents in the pin
+        return media.read_video(io.BytesIO(x) if isinstance(x, bytes) else x)[0]
+
+    def sound(x):
+        # LoadAudio of the pin
+        waveform, sample_rate = media.read_audio(io.BytesIO(x) if isinstance(x, bytes) else x)
+        return {'waveform': waveform.unsqueeze(0), 'sample_rate': sample_rate}
+
+    load = {'images': picture, 'videos': clip_frames, 'video_audios': sound, 'audios': sound}
+    inputs = {key: None if x is None else read_input(key, picture, x) for key, x in frames.items() if key in takes}
+    for key, items in refs.items():
+        if items and f'ref_{key}' in takes:
+            inputs[f'ref_{key}'] = {f'ref_{key[:-1]}_{i}': read_input(f'reference_{key}[{i}]', load[key], x) for i, x in enumerate(items) if x is not None}
+    if 'audio_vae' in takes:
+        inputs['audio_vae'] = getattr(objects, 'audio_vae', None)
 
     def encoder(clip, route, text):
-        cond, latent = call(name, function, clip, p.sd_model.forge_objects.vae, prompt_route.text(route, text), width, height, length, **frames, **args)
+        cond, latent = call(name, function, clip, **keywords(name, dict(vae=objects.vae, prompt=prompt_route.text(route, text), width=width, height=height, length=length, **inputs), args))
         p.video_latent = latent['samples']
         return cond
     return encoder
@@ -443,7 +492,7 @@ def image_recipe(p, family):
     width, height, _ = fit(p, family)
 
     def encoder(clip, route, text):
-        cond, latent = call(name, function, clip, prompt_route.text(route, text), width, height, vae=p.sd_model.forge_objects.vae, **args)
+        cond, latent = call(name, function, clip, prompt_route.text(route, text), width, height, **keywords(name, {'vae': p.sd_model.forge_objects.vae}, args))
         p.video_latent = latent['samples']
         return cond
     return encoder
@@ -611,6 +660,7 @@ def generate(p):
     needs = ((family.variants or {}).get(variant) or {}).get('recipe')
     if needs is not None and recipe(needs) is None:
         raise ValueError(f'{label(family)} {variant} needs its {needs} recipe, not available yet')
+    p.variant_recipe = needs
     hires_fix = getattr(p, 'enable_hr', False)
     if hires_fix:
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)

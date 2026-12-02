@@ -22,6 +22,7 @@ RECIPES = {
     'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
     'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},
     'image_pdd': {'function': 'minimax_h3.minimax_h3_image_conditioning', 'applies_to': 'image'},
+    'ref2va': {'function': 'minimax_h3.minimax_h3_reference_to_video', 'applies_to': 'video'},
 }
 
 REJECTED = {

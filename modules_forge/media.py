@@ -186,6 +186,8 @@ def read_video(file):
 
     # VideoFromFile.get_components of the pin without trim or crop: frames float32 [N, H, W, 3] in 0..1 and the frame rate
     with av.open(file, mode='r') as container:
+        if not container.streams.video:
+            raise ValueError("No video stream found in the file.")
         stream = container.streams.video[0]
         stream.thread_type = 'AUTO'
         orientation, image_format, align, frames = Orientation(), None, None, []

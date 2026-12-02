@@ -1062,8 +1062,8 @@ def run_checks():
         def __init__(self, seen):
             self.seen = seen
 
-        def tokenize(self, text, images=None):
-            self.seen.append(("tokenize", text, None if images is None else [list(x.shape) for x in images]))
+        def tokenize(self, text, images=None, minimax_ref_items=None):
+            self.seen.append(("tokenize", text, None if images is None else [list(x.shape) for x in images], minimax_ref_items))
             return text
 
         def encode_from_tokens_scheduled(self, text):
@@ -1155,11 +1155,14 @@ def run_checks():
     def named_dit(name):
         return types.SimpleNamespace(family=dataclasses.replace(h3), sd_checkpoint_info=types.SimpleNamespace(filename=f"/models/diffusion_models/{name}.safetensors"))
 
-    ref2va = [av_generate(frames=22, variant="ref2va", reference_images=[first_png]), av_generate(frames=22, sd_model=named_dit("minimax_h3_ref2va_pruned_bf16"))]
-    fl2va = av_generate(frames=22, sd_model=named_dit("minimax_h3_fl2va_pruned_bf16"))
-    checks["ref2va: the variant, given or detected from the DiT name, stops with a legible error before the encode until its recipe exists, the fl2va DiT generates"] = (
-        [str(x[1]) for x in ref2va] == ["MiniMax H3 ref2va needs its ref2va recipe, not available yet"] * 2 and all(isinstance(x[1], ValueError) and x[2] == [] for x in ref2va)
-        and not isinstance(fl2va[1], Exception) and order(fl2va[2])[:2] == [("tokenize", prompt), "encode"] and fl2va[3] == [])
+    ref2va = [av_generate(frames=22, variant="ref2va", reference_images=[first_png]), av_generate(frames=22, sd_model=named_dit("minimax_h3_ref2va_pruned_bf16"), reference_images=[png(first_png)])]
+    fl2va = [av_generate(frames=22, sd_model=named_dit("minimax_h3_fl2va_pruned_bf16")), av_generate(frames=22, sd_model=named_dit("minimax_h3_ref2va_pruned_bf16"), variant="fl2va")]
+    ref_cond, ref_latent = minimax_h3.minimax_h3_reference_to_video(AVClip([]), prompt, 512, 288, 22, ref_image_size="match", vae=AVVAE([]), audio_vae=None, ref_images={"ref_image_0": as_loaded[0]})
+    refs = [next(x for x in r[2] if x[0] == "sample_native")[1][0][1].get("minimax_refs", []) for r in ref2va]
+    checks["ref2va: the variant, given or detected from the DiT name, runs MiniMaxH3ReferenceToVideo instead of fl2va, a given fl2va variant and the fl2va DiT keep fl2va"] = (
+        all(not isinstance(x[1], Exception) and order(x[2]) == [("vae.encode", [1, 288, 512, 3]), ("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])] and x[3] == [] for x in ref2va)
+        and all(len(r) == 1 and r[0]["kind"] == "image" and torch.equal(r[0]["latent"], ref_cond[0][1]["minimax_refs"][0]["latent"]) for r in refs)
+        and all(not isinstance(x[1], Exception) and order(x[2])[:2] == [("tokenize", prompt), "encode"] and x[2][0][3] is None and x[3] == [] for x in fl2va))
     p, image, seen, lines = av_generate(frames=22, shift=10.0)
     shifted_unet = p.sd_model.forge_objects.unet
     ms, ref = shifted_unet.get_model_object("model_sampling"), minimax_h3.minimax_h3_sigma_shift(h3_unet, 10.0, 3.0).get_model_object("model_sampling")
@@ -1294,6 +1297,108 @@ def run_checks():
         family_controls.shift_label(pdd_sampling) is None and family_controls.shift_label(av_sampling()) == "Shift (video and audio)" and family_controls.shift_label(comfy.model_sampling.ModelSamplingDiscreteFlow()) == "Shift (flow)"
         and isinstance(used.get_model_object("model_sampling"), comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling) and torch.equal(kwargs["sigmas"], comfy.samplers.calculate_sigmas(pdd_sampling, "simple", 6))
         and "Shift" not in p.extra_generation_params and lines == ["Notice: MiniMax H3 Image takes no shift: 3.0 does not apply"])
+    from modules.api import api, models
+    from modules_forge import media
+
+    class RefAudioVAE(ToyAudioVAE):
+        def __init__(self, seen):
+            super().__init__(audio_sample_rate=32000)
+            self.seen = seen
+
+        def encode(self, waveform):
+            self.seen.append(("audio_vae.encode", waveform))
+            return torch.full([1, 32, 2, waveform.shape[1] // 800], float(waveform.shape[1]))
+
+    def ref_generate(**fields):
+        seen = []
+        p = toy_p([prompt], name="MiniMaxH3", seed=12345, sampler_name="RES Multistep", cfg_scale=1.0, width=512, height=288, **fields)
+        p.sd_model.forge_objects = types.SimpleNamespace(unet=cpu_unet("MiniMaxH3", comfy.model_base.ModelType.FLOW_AV), clip=AVClip(seen), vae=AVVAE(seen), audio_vae=RefAudioVAE(seen))
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            seen.append(("sample_native", positive, latent, {k: kwargs[k] for k in ("seed", "sampler", "scheduler", "steps", "cfg")}))
+            return comfy.sample.fix_empty_latent_channels(unet, latent)
+
+        original_native, sampling_host.sample_native = sampling_host.sample_native, spy_native
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                image = native_pipeline.generate(p)
+        except ValueError as e:
+            image = e
+        finally:
+            sampling_host.sample_native = original_native
+        return p, image, seen, [x for x in out.getvalue().splitlines() if "live previews" not in x]
+
+    checks["ref2va hints: MiniMaxH3ReferenceToVideo as the ref2va recipe of the ref2va variant, a video recipe"] = (
+        family_hints.RECIPES["ref2va"] == {"function": "minimax_h3.minimax_h3_reference_to_video", "applies_to": "video"} and native_pipeline.recipe("ref2va") is minimax_h3.minimax_h3_reference_to_video
+        and h3.variants["ref2va"] == {"match": "ref2va", "recipe": "ref2va"} and "ref2va" in h3.recipes)
+    p, image, seen, lines = ref_generate(frames=22, variant="ref2va", reference_images=[first_png])
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    tokenized = next(x for x in seen if x[0] == "tokenize")
+    block_keys = [sorted(b) for b in positive[0][1]["minimax_refs"]]
+    checks["h3/ref2va: MiniMaxH3ReferenceToVideo as the oracle graph has it, one reference image at match size, <Picture 1> to the TE, the image block to minimax_refs, the AV latent of 22 frames"] = (
+        order(seen) == [("vae.encode", [1, 288, 512, 3]), ("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])]
+        and [{k: list(v.shape) if torch.is_tensor(v) else v for k, v in x.items()} for x in tokenized[3]] == [{"type": "image", "data": [1, 288, 512, 3]}] and tokenized[2] is None
+        and sorted(positive[0][1]) == ["minimax_refs"] and block_keys == [["kind", "latent", "latent_h", "latent_w"]]
+        and [(b["kind"], b["latent_h"], b["latent_w"]) for b in positive[0][1]["minimax_refs"]] == [("image", 18, 32)]
+        and torch.equal(positive[0][0], ref_cond[0][0]) and torch.equal(positive[0][1]["minimax_refs"][0]["latent"], ref_cond[0][1]["minimax_refs"][0]["latent"])
+        and latent is p.video_latent and stream_shapes(latent) == stream_shapes(ref_latent["samples"]) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]] and not any(t.any() for t in latent.unbind())
+        and kwargs == sampled and lines == [])
+
+    with tempfile.TemporaryDirectory() as folder:
+        clip_path, track_path, voice_path = (os.path.join(folder, x) for x in ("ref.mp4", "track.flac", "voice.flac"))
+        moving = torch.stack([torch.stack(torch.meshgrid(torch.linspace(0, 1, 48), torch.linspace(0, 1, 64), indexing="ij") + (torch.full([48, 64], t / 30),), -1) for t in range(30)])
+        media.mp4(media.MediaResult("video", native_pipeline.frames_uint8(moving), 24.0), clip_path)
+        noise = torch.Generator().manual_seed(3)
+        media.flac(media.MediaResult("audio", audio=torch.rand([2, 32000], generator=noise) - 0.5, sample_rate=32000), track_path)
+        media.flac(media.MediaResult("audio", audio=torch.rand([2, 16000], generator=noise) - 0.5, sample_rate=32000), voice_path)
+        with open(clip_path, "rb") as f:
+            clip_bytes = f.read()
+        with open(track_path, "rb") as f:
+            track_bytes = f.read()
+        p, image, seen, lines = ref_generate(frames=22, variant="ref2va", reference_images=[first_png], reference_videos=[clip_bytes], reference_video_audios=[track_path], reference_audios=[voice_path])
+        read_frames, read_track, read_voice = media.read_video(clip_path)[0], media.read_audio(track_path), media.read_audio(voice_path)
+        as_api = api.decode_family_images({"reference_videos": [base64.b64encode(clip_bytes).decode()], "reference_video_audios": [None, "data:audio/flac;base64," + base64.b64encode(track_bytes).decode()]})
+        try:
+            api.decode_family_images({"reference_audios": ["abc"]})
+            refused = None
+        except api.HTTPException as e:
+            refused = (e.status_code, e.detail)
+    _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
+    tokenized = next(x for x in seen if x[0] == "tokenize")
+    direct = minimax_h3.minimax_h3_reference_to_video(AVClip([]), prompt, 512, 288, 22, vae=AVVAE([]), audio_vae=RefAudioVAE([]), ref_images={"ref_image_0": as_loaded[0]}, ref_videos={"ref_video_0": read_frames},
+                                                      ref_video_audios={"ref_video_audio_0": {"waveform": read_track[0][None], "sample_rate": read_track[1]}}, ref_audios={"ref_audio_0": {"waveform": read_voice[0][None], "sample_rate": read_voice[1]}})[0]
+    blocks, expected = positive[0][1]["minimax_refs"], direct[0][1]["minimax_refs"]
+    heard = [x[1] for x in seen if x[0] == "audio_vae.encode"]
+    checks["ref2va with a video, its soundtrack and an audio: frames read like LoadVideo, audio like LoadAudio, items image, audio, video, audio and blocks image, video_audio, audio as the recipe called directly"] = (
+        [x["type"] for x in tokenized[3]] == ["image", "audio", "video", "audio"] and list(tokenized[3][2]["data"].shape) == [2, 64, 64, 3] and tokenized[3][2]["timestamps"] == [0.0, 0.5]
+        and [b["kind"] for b in blocks] == ["image", "video_audio", "audio"] and [(b.get("latent_h"), b.get("latent_w"), b.get("ref_audio_t")) for b in blocks] == [(18, 32, None), (4, 4, 40), (None, None, 20)]
+        and all(sorted(a) == sorted(b) for a, b in zip(blocks, expected)) and all(torch.equal(a[k], b[k]) for a, b in zip(blocks, expected) for k in ("latent", "audio_latent") if a.get(k) is not None)
+        and ("vae.encode", [22, 64, 64, 3]) in order(seen) and len(heard) == 2 and torch.equal(heard[0], read_track[0][None][:1].movedim(1, -1)) and torch.equal(heard[1], read_voice[0][None][:1].movedim(1, -1))
+        and stream_shapes(latent) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]] and kwargs == sampled and lines == [])
+    checks["API: reference_videos, reference_video_audios and reference_audios are typed fields, decoded from base64 or a data URL into the file bytes, null kept, bad base64 is a 422"] = (
+        all(k in models.StableDiffusionTxt2ImgProcessingAPI.__fields__ and k in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and models.StableDiffusionTxt2ImgProcessingAPI.__fields__[k].field_info.description for k in ("reference_videos", "reference_video_audios", "reference_audios"))
+        and as_api == {"reference_videos": [clip_bytes], "reference_video_audios": [None, track_bytes]} and refused == (422, "reference_audios: invalid base64 file"))
+    left = [ref_generate(frames=22, variant="ref2va", first_frame=first_png), ref_generate(frames=22, reference_videos=[b"x"], reference_audios=[b"y"]), ref_generate(frames=1, variant="ref2va", reference_images=[first_png])]
+    checks["inputs a recipe does not take are left out with a notice: frames on ref2va, reference videos and audios on fl2va, reference images on a still"] = (
+        [x[3] for x in left] == [["Notice: MiniMax H3 takes the first and last frames only in a video from its video recipe: they are left out"],
+                                 ["Notice: MiniMax H3 takes reference_videos, reference_audios only in a video from a recipe that takes them: they are left out"],
+                                 ["Notice: MiniMax H3 takes reference_images only in a video from a recipe that takes them: they are left out"]]
+        and all(not isinstance(x[1], Exception) for x in left) and ("vae.encode", [1, 288, 512, 3]) not in order(left[0][2]))
+    unread = [ref_generate(frames=22, variant="ref2va", reference_videos=[track_bytes]), ref_generate(frames=22, variant="ref2va", reference_videos=[b"x" * 64]), ref_generate(frames=22, variant="ref2va", reference_audios=[clip_bytes])]
+    checks["a reference file PyAV cannot read stops with its field and position before the encode: no video stream, bad data, no audio stream"] = (
+        [str(x[1]) for x in unread[0::2]] == ["reference_videos[0]: No video stream found in the file.", "reference_audios[0]: No audio stream found in the file."]
+        and str(unread[1][1]).startswith("reference_videos[0]: ") and "Invalid data" in str(unread[1][1]) and all(isinstance(x[1], ValueError) and x[2] == [] for x in unread))
+    clash = [av_generate(frames=22, recipes={"fl2va": {"width": 64}})[1], ref_generate(frames=22, variant="ref2va", recipes={"ref2va": {"length": 5}})[1]]
+    for run in (lambda: image_generate(recipes={"image_pdd": {"vae": None}}), lambda: edit_conds(moss, {"edit": {"vae": None}})):
+        try:
+            run()
+            clash.append(None)
+        except ValueError as e:
+            clash.append(e)
+    checks["a recipe argument the pipeline already sets is a legible error: fl2va, ref2va, image_pdd and the reference images recipe"] = (
+        all(isinstance(x, ValueError) for x in clash) and [str(x) for x in clash] == ["recipe fl2va: multiple values for argument 'width'", "recipe ref2va: multiple values for argument 'length'",
+                                                                                       "recipe image_pdd: multiple values for argument 'vae'", "recipe edit: multiple values for argument 'vae'"])
     return checks
 
 

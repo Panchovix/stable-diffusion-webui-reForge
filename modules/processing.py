@@ -189,6 +189,9 @@ class StableDiffusionProcessing:
     first_frame: str = None
     last_frame: str = None
     reference_images: list = None
+    reference_videos: list = None
+    reference_video_audios: list = None
+    reference_audios: list = None
 
     scripts_value: scripts.ScriptRunner = field(default=None, init=False)
     script_args_value: list = field(default=None, init=False)

@@ -114,6 +114,14 @@ def decode_family_images(args):
             decoded[name] = [decode_base64_to_image(x) for x in value] if isinstance(value, list) else decode_base64_to_image(value)
         except HTTPException as e:
             raise HTTPException(status_code=422, detail=f"{name}: {e.detail}") from e
+    for name in ('reference_videos', 'reference_video_audios', 'reference_audios'):
+        value = args.pop(name, None)
+        if value is None:
+            continue
+        try:
+            decoded[name] = [None if x is None else base64.b64decode(x.split(",", 1)[1] if x.startswith("data:") else x) for x in value]
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"{name}: invalid base64 file") from e
     return decoded
 
 
