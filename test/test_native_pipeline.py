@@ -1803,6 +1803,19 @@ def run_checks():
         and typed.stage_sigmas == ["1, 0.5, 0", [0.6, 0.3, 0.0]] and models.StableDiffusionTxt2ImgProcessingAPI.__fields__["stage_sigmas"].field_info.description
         and "stage_sigmas" in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and "stage_sigmas" in {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)})
     _, tiny, _, tiny_error = staged_run(stage_sigmas=[[1.0, 0.5, 0.00005, 0.0], "0.6, 0.3, 0"])
+    import pydantic
+    refused = []
+    for loose in ([1.0, 0.0], ["1, 0.5", [0.5, 0.0], 3]):
+        try:
+            models.StableDiffusionTxt2ImgProcessingAPI(stage_sigmas=loose)
+        except pydantic.ValidationError as e:
+            refused.append([x["loc"] for x in e.errors()])
+    _, short, _, short_stage_error = staged_run(stage_sigmas=["1.0", "0.0"])
+    _, late, _, late_stage_error = staged_run(stage_sigmas=["1, 0.5, 0", [0.3]])
+    checks["stage_sigmas: a bare number is refused by the API model and not taken as a text, a stage with fewer than 2 sigmas gets a legible error before it samples"] = (
+        refused == [[("stage_sigmas", 0)] * 2 + [("stage_sigmas", 1)] * 2, [("stage_sigmas", 2)] * 2]
+        and short_stage_error == "LTX-2 needs at least 2 sigmas in each stage: stage 1 has 1" and "sample" not in tags(short)
+        and late_stage_error == "LTX-2 needs at least 2 sigmas in each stage: stage 2 has 1" and len(entries(late, "sample")) == 1)
     checks["stage_sigmas: a list of numbers reaches ManualSigmas written without exponent, 5e-05 stays one sigma"] = (
         tiny_error is None and entries(tiny, "sigmas")[0][2] == {"sigmas": "1.0, 0.5, 0.00005, 0.0"} and entries(tiny, "sample")[0][2]["steps"] == 3
         and entries(tiny, "sample")[0][2]["sigmas"].tolist() == torch.FloatTensor([1.0, 0.5, 0.00005, 0.0]).tolist())
@@ -1867,6 +1880,30 @@ def run_checks():
         and flf_sampled[2]["denoise_mask"].unbind()[0][0, 0, :, 0, 0].tolist() == [1.0, 1.0, 0.30000001192092896, 0.30000001192092896]
         and equal(flf_sampled[3], graph["samples"]) and entries(flf, "crop")[0][1][:2] == guides[1][3][:2] and torch.equal(final.unbind()[0], cropped[2]["samples"]) and stream_shapes(final)[0] == [1, 128, 2, 4, 8]
         and torch.equal(final.unbind()[1], graph_audio["samples"]) and flf_p.sd_model.forge_objects.vae.calls[0][0] == [1, 128, 2, 4, 8])
+
+    calls = []
+    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args: calls.append(("dit", torch.is_inference_mode_enabled())) or "dit",
+             "text_encoder_option": lambda *args: types.SimpleNamespace(create_text_encoder=lambda family: types.SimpleNamespace(_load_clip_from_checkpoint=lambda: calls.append(("text_encoder", torch.is_inference_mode_enabled())))),
+             "vae_file": lambda family, role, checkpoint_info: f"{role}.safetensors", "load_vae": lambda path, family=None: calls.append((path, torch.is_inference_mode_enabled())) or path}
+    saved = {k: getattr(role_loader, k) for k in stubs}
+    original_loader = hunyuan.latent_upscale_model_loader
+    hunyuan.latent_upscale_model_loader = lambda path: calls.append((path, torch.is_inference_mode_enabled())) or object()
+    for k, v in stubs.items():
+        setattr(role_loader, k, v)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            ltx_parts = role_loader.load_roles(types.SimpleNamespace(filename="ltx.safetensors"), ltx, None, None, "Automatic")
+        at_load = list(calls)
+        with torch.inference_mode():
+            first_use = ltx_parts["latent_upscaler"]()
+        again = ltx_parts["latent_upscaler"]()
+    finally:
+        hunyuan.latent_upscale_model_loader = original_loader
+        for k, v in saved.items():
+            setattr(role_loader, k, v)
+    checks["LTXAV models by role in inference mode like MiniMax H3: load_roles builds the DiT, text encoder, VAE and audio VAE in it and leaves the latent upscaler to its first use in the generation, also in inference mode and once"] = (
+        at_load == [("dit", True), ("text_encoder", True), ("vae.safetensors", True), ("audio_vae.safetensors", True)]
+        and calls == at_load + [("latent_upscaler.safetensors", True)] and again is first_use and sorted(ltx_parts) == ["audio_vae", "diffusion_model", "latent_upscaler", "text_encoder", "vae"])
     return checks
 
 

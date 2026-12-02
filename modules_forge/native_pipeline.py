@@ -729,6 +729,8 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
         latent = recipe(plan['concat'])(video, audio)
         fixed = {key: value for key, value in (('sigmas', tables[index]), ('steps', p.steps), ('latent', latent)) if key in takes}
         sigmas = None if sigma_function is None else call(sigma_name, sigma_function, **keywords(sigma_name, fixed, sigma_args))
+        if sigmas is not None and len(sigmas) < 2:
+            raise ValueError(f'{label(family)} needs at least 2 sigmas in each stage: stage {index + 1} has {len(sigmas)}')
         if index == 0 and sigmas is not None and 'steps' not in takes and len(sigmas) - 1 != p.steps:
             notice(p, f'{label(family)} samples with the sigmas of its stages, {len(sigmas) - 1} steps in the first one: the {p.steps} steps of the request do not apply')
         seed = plan['noise_seeds'][index]
