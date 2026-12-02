@@ -372,6 +372,15 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
     res.pop("FP8 weight", None)
     res.pop("Cache FP16 weight for LoRA", None)
 
+    if "Family" in res:
+        from modules import sd_models, sd_text_encoder
+        checkpoint = next((x for x in (f'{res.get("Model")} [{res["Family"]}]', res.get("Model")) if x in sd_models.checkpoint_aliases), None)
+        if checkpoint is not None:
+            res["Model hash"] = checkpoint
+        encoder = next((x for x in sd_text_encoder.text_encoder_options if os.path.basename(getattr(getattr(x, "te_info", None), "filename", None) or "") == res.get("Text encoder")), None)
+        if encoder is not None:
+            res["Text encoder"] = encoder.label
+
     prompt_attention = prompt_parser.parse_prompt_attention(prompt)
     prompt_attention += prompt_parser.parse_prompt_attention(negative_prompt)
     prompt_uses_emphasis = len(prompt_attention) != len([p for p in prompt_attention if p[1] == 1.0 or p[0] == 'BREAK'])
@@ -390,7 +399,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
 
 
 infotext_to_setting_name_mapping = [
-
+    ('Text encoder', 'sd_text_encoder'),
 ]
 """Mapping of infotext labels to setting names. Only left for backwards compatibility - use OptionInfo(..., infotext='...') instead.
 Example content:

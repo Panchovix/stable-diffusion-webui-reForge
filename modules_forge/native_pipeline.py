@@ -191,6 +191,14 @@ def recipes(p, family, unet):
     return unet
 
 
+def infotext(p):
+    import os
+    from modules import sd_text_encoder
+
+    encoder = getattr(getattr(sd_text_encoder.current_text_encoder_option, 'te_info', None), 'filename', None)
+    return {'Family': p.sd_model.family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': os.path.basename(encoder) if encoder else None, 'Sampling mode': 'native'}
+
+
 def generate(p):
     from modules.processing import DecodedSamples
     from modules_forge import sampling_host

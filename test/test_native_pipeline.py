@@ -281,6 +281,30 @@ def run_checks():
     checks["recipes: unknown arguments give a legible error before the recipe runs"] = isinstance(result, ValueError) and "recipe slg" in str(result) and "capas_single" in str(result) and calls == []
     toy = ToyUnet([])
     checks["recipes: a family without a default recipe keeps its unet"] = native_pipeline.recipes(types.SimpleNamespace(recipes=None), family["Anima"], toy) is toy and toy.calls == []
+
+    from modules import infotext_utils, sd_models, sd_text_encoder
+
+    option = types.SimpleNamespace(label="TE: qwen_3_06b_base", te_info=types.SimpleNamespace(filename="/x/qwen_3_06b_base.safetensors"))
+    saved = sd_text_encoder.current_text_encoder_option, dict(sd_models.checkpoint_aliases), list(sd_text_encoder.text_encoder_options), dict(shared.opts.data)
+    try:
+        sd_text_encoder.current_text_encoder_option = option
+        shared.opts.data["sd_model_checkpoint"] = "v1-5-pruned-emaonly.safetensors"
+        fields = native_pipeline.infotext(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=anima), variant=None))
+        sd_models.checkpoint_aliases["anima-base-v1.0 [Anima]"] = object()
+        sd_text_encoder.text_encoder_options.append(option)
+        native = infotext_utils.parse_generation_parameters("a cat\nNegative prompt: low\nSteps: 2, Sampler: Euler, CFG scale: 4.0, Seed: 1, Size: 64x64, Model hash: bd43b7cffe, Model: anima-base-v1.0, Family: Anima, Text encoder: qwen_3_06b_base.safetensors, Sampling mode: native, VAE: qwen_image_vae.safetensors")
+        sd = infotext_utils.parse_generation_parameters("a cat\nSteps: 2, Sampler: Euler, CFG scale: 5.0, Seed: 1, Size: 64x64, Model hash: 6ce0161689, Model: v1-5-pruned-emaonly, VAE: x.safetensors")
+        mapped = infotext_utils.create_override_settings_dict([f"{k}: {native[k]}" for k in ("Model hash", "Text encoder", "VAE")])
+    finally:
+        sd_text_encoder.current_text_encoder_option = saved[0]
+        sd_models.checkpoint_aliases.clear()
+        sd_models.checkpoint_aliases.update(saved[1])
+        sd_text_encoder.text_encoder_options[:] = saved[2]
+        shared.opts.data.clear()
+        shared.opts.data.update(saved[3])
+    checks["infotext: family class, text encoder file and sampling mode for native families"] = fields == {"Family": "Anima", "Variant": None, "Text encoder": "qwen_3_06b_base.safetensors", "Sampling mode": "native"}
+    checks["paste back: the checkpoint by title with the class suffix, the text encoder by file and the VAE map to their settings"] = mapped == {"sd_model_checkpoint": "anima-base-v1.0 [Anima]", "sd_text_encoder": "TE: qwen_3_06b_base", "sd_vae": "qwen_image_vae.safetensors"}
+    checks["paste back: an SD infotext keeps its model hash and has no text encoder"] = sd["Model hash"] == "6ce0161689" and "Text encoder" not in sd
     return checks
 
 
