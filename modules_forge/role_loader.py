@@ -37,7 +37,11 @@ def rejection(path):
     if any(key.rsplit('.', 1)[-1] in ('proj_down', 'smooth_factor', 'wscales') for key in header) or 'svdquant' in str((header.get('__metadata__') or {}).get('quantization_config')):
         return family_hints.REJECTED['svdquant']
     entry = model_index.attempt(model_index.detect, path, dict(header), 8 + size)
-    forbidden = model_index.family(entry).forbidden if entry and entry.get('cls') else None
+    family = model_index.family(entry) if entry and entry.get('cls') else None
+    required = (family.required or {}).get(entry['role']) if family is not None else None
+    if required is not None and required not in (header.get('__metadata__') or {}):
+        return f"{family.label or family.name} needs the {required} metadata of its {entry['role'].replace('_', ' ')}, which this file does not have"
+    forbidden = family.forbidden if family is not None else None
     return next((text for prefix, text in (forbidden or {}).items() if any(key.startswith(prefix) for key in header)), None)
 
 

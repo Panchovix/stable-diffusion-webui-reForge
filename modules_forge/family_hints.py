@@ -21,6 +21,7 @@ RECIPES = {
     'enhancer': {'function': 'textgen.text_generate_v2', 'applies_to': 'prompt'},
     'shift_av': {'function': 'minimax_h3.minimax_h3_sigma_shift', 'applies_to': 'unet'},
     'fl2va': {'function': 'minimax_h3.minimax_h3_image_to_video', 'applies_to': 'video'},
+    'image_pdd': {'function': 'minimax_h3.minimax_h3_image_conditioning', 'applies_to': 'image'},
 }
 
 REJECTED = {
@@ -89,7 +90,7 @@ HINTS = {
         'text_route': 'literal',
         'size_multiple': 32,
         'max_batch': 1,
-        'defaults': {'steps': 6, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple'},
+        'defaults': {'steps': 6, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'image_pdd': {}}},
         'recipes': ('image_pdd',),
         'roles': {'text_encoder': 'qwen3vl_32b_minimax_h3_int8_convrot', 'vae': 'minimax_h3_image_vae_fp16'},
         'required': {'diffusion_model': 'config'},

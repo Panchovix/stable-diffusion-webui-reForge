@@ -68,6 +68,7 @@ def check(family, sampler, scheduler):
 
 def shift(p, family, unet):
     import comfy.model_sampling
+    from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
 
     value, base = getattr(p, 'shift', None), unet.get_model_object('model_sampling')
@@ -79,7 +80,7 @@ def shift(p, family, unet):
     if getattr(base, 'audio_shift', None) is not None:
         p.extra_generation_params['Shift'] = value
         return call('shift_av', recipe('shift_av'), unet, value, base.audio_shift)
-    if isinstance(base, comfy.model_sampling.ModelSamplingDiscreteFlow):
+    if family_controls.shift_label(base) is not None:
         p.extra_generation_params['Shift'] = value
         return model_advanced.model_sampling_sd3(unet, value, multiplier=base.multiplier)
     notice(p, f'{label(family)} takes no shift: {value} does not apply')
@@ -96,7 +97,7 @@ def conds(p, clip, prompt, negative, steps):
     for text in prompt_route.notices(route, label(family), prompt, negative):
         notice(p, text)
     old, encoder = shared.opts.use_old_scheduling, references(p, family)
-    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
+    scheduled = [prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder), [prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
@@ -425,6 +426,24 @@ def video(p, family):
 
     def encoder(clip, route, text):
         cond, latent = call(name, function, clip, p.sd_model.forge_objects.vae, prompt_route.text(route, text), width, height, length, **frames, **args)
+        p.video_latent = latent['samples']
+        return cond
+    return encoder
+
+
+def image_recipe(p, family):
+    from modules_forge import prompt_route
+
+    found = active(p, family, 'image')[:1] if getattr(p, 'init_latent', None) is None else []
+    if not found:
+        return None
+    if p.batch_size > 1:
+        raise ValueError(f'{label(family)} takes a batch size of 1 with its image recipe: the request asks for {p.batch_size}')
+    name, function, args = found[0]
+    width, height, _ = fit(p, family)
+
+    def encoder(clip, route, text):
+        cond, latent = call(name, function, clip, prompt_route.text(route, text), width, height, vae=p.sd_model.forge_objects.vae, **args)
         p.video_latent = latent['samples']
         return cond
     return encoder

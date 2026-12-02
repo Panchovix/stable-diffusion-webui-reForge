@@ -221,6 +221,13 @@
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "_empty_av_latent"
   },
+  "minimax_h3._image_refs": {
+   "body_hash": "1c81ca49d51d5549b0759a6a327bf0d13215978d75fc5b95a544927875be94e4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_image_refs"
+  },
   "minimax_h3._resize": {
    "body_hash": "1ff3b23e9fcdd6ff6f853c6df19bb06ba375c563bb4eb0329211ecda8e985e89",
    "commit": "026ed501",
@@ -228,12 +235,33 @@
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "_resize"
   },
+  "minimax_h3._resize_to": {
+   "body_hash": "119e1a95384e1d8c2a2843b4c919e96907e5fdb0a5766cff902d752d3ce57310",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_resize_to"
+  },
+  "minimax_h3._size_short_edge": {
+   "body_hash": "e994753dd9c45e1eaef945ed3ac9df003cd351a2ebc278ea10cc35524a88b768",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_size_short_edge"
+  },
   "minimax_h3.align_frame_count": {
    "body_hash": "325a44f65f6c3a3fbe1e6c53a5c636ff7a722190598e2a7d539461e0659ad8f7",
    "commit": "026ed501",
    "local_delta": null,
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "align_frame_count"
+  },
+  "minimax_h3.minimax_h3_image_conditioning": {
+   "body_hash": "31777ebcbecfa840d5d70df5d87fda30195555bbae2ed3ac0bbdf34ed681b397",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3ImageConditioning.execute"
   },
   "minimax_h3.minimax_h3_image_to_video": {
    "body_hash": "e5c345f60df6f7ddad3e76a0ef351a77dffe7fd6eae4c694657c9492b1076a01",

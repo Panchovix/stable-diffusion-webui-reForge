@@ -46,7 +46,8 @@ def shift_label(sampling):
     import comfy.model_sampling
     if isinstance(sampling, comfy.model_sampling.ModelSamplingFlux):
         return 'Mu (flux)'
-    if isinstance(sampling, comfy.model_sampling.ModelSamplingDiscreteFlow):
+    # a sampling with its own sigma, like the PDD grid of a file, takes no shift
+    if isinstance(sampling, comfy.model_sampling.ModelSamplingDiscreteFlow) and type(sampling).sigma is comfy.model_sampling.ModelSamplingDiscreteFlow.sigma:
         return 'Shift (flow)' if getattr(sampling, 'audio_shift', None) is None else 'Shift (video and audio)'
     return None
 

@@ -1206,6 +1206,94 @@ def run_checks():
     checks["MiniMaxH3 t2va through the fl2va recipe with an audio VAE: stream 0 to the video VAE, the last stream to vae_decode_audio, one av MediaResult"] = (
         [x[:2] for x in seen if x[0] in ("decode", "decode_tiled")] == [("decode_tiled", [1, 24, 7, 18, 32])] and heard.calls == [("decode", [1, 32, 2, 37])]
         and len(made) == 1 and made[0].kind == "av" and list(made[0].frames.shape) == [25, 144, 256, 3] and made[0].sample_rate == 32000 and torch.equal(made[0].audio, expected["waveform"][0]))
+    import json
+    import comfy.ldm.minimax.sampling
+    import comfy.model_detection
+    import safetensors.torch
+    from modules_forge import family_hints, model_index
+
+    pdd_grid = [1.0, 0.9675236940383911, 0.8875485062599182, 0.75, 0.5327739119529724, 0.23200887441635132, 0.0]
+    checks["MiniMaxH3Image hints: MiniMaxH3ImageConditioning as the image_pdd recipe on by default, 6 steps of Euler and simple at CFG 1 like the oracle KSampler, config asked of the diffusion model"] = (
+        family_hints.RECIPES["image_pdd"] == {"function": "minimax_h3.minimax_h3_image_conditioning", "applies_to": "image"} and native_pipeline.recipe("image_pdd") is minimax_h3.minimax_h3_image_conditioning
+        and h3i.defaults == {"steps": 6, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "recipes": {"image_pdd": {}}} and h3i.recipes == ("image_pdd",) and h3i.required == {"diffusion_model": "config"})
+
+    def h3i_file(folder, name, metadata):
+        sd = {"video_patch_proj.weight": torch.zeros([64, 96]), "condition_proj.weight": torch.zeros([64, 32]), "adaln_t_table": torch.zeros([1025, 8]), "rope.inv_freq": torch.zeros([24]),
+              "blocks.0.attn.q_norm.weight": torch.zeros([16]), "blocks.0.attn.qkv_proj.weight": torch.zeros([3 * 64, 64]), "blocks.0.mlp.fc1.weight": torch.zeros([256, 64]),
+              "final_layer.video_out.weight": torch.zeros([24 * 4 * 6, 64])}
+        path = os.path.join(folder, name)
+        safetensors.torch.save_file(sd, path, metadata=metadata)
+        return path, sd
+
+    with tempfile.TemporaryDirectory() as folder:
+        (with_config, sd), (bare, _) = h3i_file(folder, "h3i_config.safetensors", {"config": json.dumps({"transformer": {"pdd_steps": 6, "pdd_sigmas": pdd_grid}})}), h3i_file(folder, "h3i_bare.safetensors", {"format": "pt"})
+        scanned = [(model_index.scan(x)["role"], model_index.scan(x)["cls"]) for x in (with_config, bare)]
+        rejected = [role_loader.rejection(x) for x in (with_config, bare)]
+        try:
+            role_loader.reject(bare)
+            raised = None
+        except RuntimeError as e:
+            raised = str(e)
+        configs = [comfy.model_detection.model_config_from_unet(sd, "", metadata=x) for x in (safetensors.safe_open(with_config, "pt").metadata(), safetensors.safe_open(bare, "pt").metadata())]
+    try:
+        comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling(configs[1])
+        unread = None
+    except KeyError as e:
+        unread = str(e)
+    pdd_sampling = comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling(configs[0])
+    checks["MiniMaxH3Image: the PDD grid comes from the config metadata of the file, and a diffusion model without config is refused with a legible error before loading"] = (
+        scanned == [("diffusion_model", "MiniMaxH3Image")] * 2 and rejected == [None, "MiniMax H3 Image needs the config metadata of its diffusion model, which this file does not have"]
+        and raised == "h3i_bare.safetensors: MiniMax H3 Image needs the config metadata of its diffusion model, which this file does not have"
+        and configs[0].unet_config["pdd_sigmas"] == pdd_grid and configs[0].unet_config["latents_dim"] == 24 and torch.equal(pdd_sampling.grid, torch.tensor(pdd_grid, dtype=torch.float32).flip(0))
+        and "pdd_sigmas" not in configs[1].unet_config and configs[1].unet_config["latents_dim"] == 144 and unread == "'pdd_sigmas'")
+
+    class ImageClip(AVClip):
+        def tokenize(self, text, images=None, picture_label=None):
+            self.seen.append(("tokenize", text, None if images is None else [list(x.shape) for x in images], picture_label))
+            return text
+
+    def pdd_unet():
+        config = by_name["MiniMaxH3Image"]({"disable_unet_model_creation": True, "pdd_sigmas": pdd_grid})
+        model = comfy.model_base.MiniMaxH3Image(config, device=torch.device("cpu"))
+        model.diffusion_model = ToyDiT()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    def image_generate(**fields):
+        seen = []
+        p = toy_p([prompt], name="MiniMaxH3Image", seed=12345, steps=6, cfg_scale=1.0, width=512, height=512, **fields)
+        p.sd_model.forge_objects = types.SimpleNamespace(unet=pdd_unet(), clip=ImageClip(seen), vae=AVVAE(seen))
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            seen.append(("sample_native", positive, latent, kwargs, unet))
+            return latent
+
+        original_native, sampling_host.sample_native = sampling_host.sample_native, spy_native
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                image = native_pipeline.generate(p)
+        finally:
+            sampling_host.sample_native = original_native
+        return p, image, seen, [x for x in out.getvalue().splitlines() if "live previews" not in x]
+
+    p, image, seen, lines = image_generate()
+    _, positive, latent, kwargs, used = next(x for x in seen if x[0] == "sample_native")
+    direct_cond, direct_latent = minimax_h3.minimax_h3_image_conditioning(ImageClip([]), prompt, 512, 512, vae=AVVAE([]))
+    ms = used.get_model_object("model_sampling")
+    checks["t2i-w4a8: MiniMaxH3ImageConditioning with the prompt, Picture %d: and no images, the plain negative, the sampler and VAEDecode, the latent of the recipe [1, 24, 1, 32, 32] as ComfyUI saved it"] = (
+        [x[:4] if x[0] == "tokenize" else x[:2] if x[0] == "decode" else x[0] for x in seen] == [("tokenize", prompt, [], "Picture %d: "), "encode", ("tokenize", "neg", None, None), "encode", "sample_native", ("decode", [1, 24, 1, 32, 32])]
+        and positive[0][1] == {} and torch.equal(positive[0][0], direct_cond[0][0]) and latent is p.video_latent and list(latent.shape) == list(direct_latent["samples"].shape) == [1, 24, 1, 32, 32]
+        and not latent.any() and [list(x.shape) for x in image] == [[3, 256, 256]] and lines == [])
+    checks["t2i-w4a8: the sampler runs on the PDD model sampling of the file with the sigmas of the oracle KSampler, euler and simple at 6 steps, and no attention override"] = (
+        isinstance(ms, comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling) and torch.equal(ms.grid, pdd_sampling.grid) and torch.equal(kwargs["sigmas"], comfy.samplers.calculate_sigmas(pdd_sampling, "simple", 6))
+        and {k: kwargs[k] for k in ("seed", "sampler", "scheduler", "steps", "cfg")} == {"seed": 12345, "sampler": "euler", "scheduler": "simple", "steps": 6, "cfg": 1.0}
+        and "optimized_attention_override" not in used.model_options.get("transformer_options", {}))
+    p, image, seen, lines = image_generate(shift=3.0)
+    _, positive, latent, kwargs, used = next(x for x in seen if x[0] == "sample_native")
+    checks["MiniMaxH3Image takes no shift: no slider label, a shift in the request leaves the PDD sampling with a notice"] = (
+        family_controls.shift_label(pdd_sampling) is None and family_controls.shift_label(av_sampling()) == "Shift (video and audio)" and family_controls.shift_label(comfy.model_sampling.ModelSamplingDiscreteFlow()) == "Shift (flow)"
+        and isinstance(used.get_model_object("model_sampling"), comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling) and torch.equal(kwargs["sigmas"], comfy.samplers.calculate_sigmas(pdd_sampling, "simple", 6))
+        and "Shift" not in p.extra_generation_params and lines == ["Notice: MiniMax H3 Image takes no shift: 3.0 does not apply"])
     return checks
 
 
