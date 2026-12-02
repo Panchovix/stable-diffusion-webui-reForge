@@ -1,0 +1,216 @@
+import argparse
+import contextlib
+import gc
+import hashlib
+import importlib
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+import time
+import warnings
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROLES = ("diffusion_model", "text_encoder", "vae", "vae_audio")
+ST_DTYPES = {"F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bfloat16", "I64": "int64", "I32": "int32",
+             "I16": "int16", "I8": "int8", "U8": "uint8", "U16": "uint16", "U32": "uint32", "U64": "uint64",
+             "BOOL": "bool", "F8_E4M3": "float8_e4m3fn", "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu"}
+CPU_BYTES = {"F64": 8, "F32": 4, "F16": 4, "BF16": 4, "I64": 8, "I32": 4, "I16": 2, "U16": 2, "U32": 4, "U64": 8}
+REAL_NUMEL = 256
+
+
+def initialize(data):
+    sys.path.insert(0, ROOT)
+    sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data]
+    from modules_forge import bootstrap
+    bootstrap.initialize()
+    from modules import shared_init
+    shared_init.initialize()
+    importlib.import_module("modules.processing")
+
+
+def read_header(path):
+    with open(path, "rb") as f:
+        raw = f.read(8)
+        hdr = f.read(struct.unpack("<Q", raw)[0])
+    info = json.loads(hdr)
+    metadata = info.pop("__metadata__", None)
+    return info, metadata, hashlib.sha256(raw + hdr).hexdigest()
+
+
+def ram_guard(paths, margin_gb):
+    need = 0
+    for p in paths:
+        info, _, _ = read_header(p)
+        need += sum(math.prod(v["shape"]) * CPU_BYTES.get(v["dtype"], 1) for v in info.values())
+    with open("/proc/meminfo") as f:
+        avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+    rest = (avail - need) / 2**30
+    if rest < margin_gb:
+        raise SystemExit(f"RAM: {rest:.1f} GB would remain after loading ~{need / 2**30:.1f} GB ({', '.join(paths)}), the minimum is {margin_gb} GB")
+    return {"estimado_gb": round(need / 2**30, 1), "disponible_gb": round(avail / 2**30, 1)}
+
+
+def file_origin(path, mode):
+    _, _, sha = read_header(path)
+    return {"ruta": path, "bytes": os.path.getsize(path), "sha256_cabecera": sha, "modo": mode}
+
+
+def dtype_name(dt):
+    return None if dt is None else str(dt).replace("torch.", "")
+
+
+def jsonable(v):
+    import enum
+    import torch
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, dict):
+        return {str(k): jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [jsonable(x) for x in v]
+    if isinstance(v, (set, frozenset)):
+        return [jsonable(x) for x in sorted(v, key=str)]
+    if isinstance(v, torch.dtype):
+        return dtype_name(v)
+    if torch.is_tensor(v):
+        if v.is_meta or v.numel() > 16:
+            return f"<tensor {list(v.shape)} {dtype_name(v.dtype)}>"
+        return v.tolist()
+    if isinstance(v, enum.Enum):
+        return v.name
+    return f"<{type(v).__name__}>"
+
+
+def meta_state_dict(path):
+    import torch
+    from safetensors import safe_open
+    info, _, _ = read_header(path)
+    sd = {}
+    with safe_open(path, framework="pt", device="cpu") as f:
+        for k in f.keys():
+            v = info[k]
+            if math.prod(v["shape"]) <= REAL_NUMEL or k.endswith((".comfy_quant", "scaled_fp8")):
+                sd[k] = f.get_tensor(k).clone()
+            elif v["dtype"] not in ST_DTYPES:
+                raise SystemExit(f"{path}: dtype {v['dtype']} has no meta equivalent in {k}")
+            else:
+                sd[k] = torch.empty(v["shape"], dtype=getattr(torch, ST_DTYPES[v["dtype"]]), device="meta")
+        metadata = f.metadata()
+    return sd, metadata
+
+
+@contextlib.contextmanager
+def meta_mode(cls):
+    import torch
+    original = cls.__init__
+
+    def init(self, *args, **kwargs):
+        with torch.device("meta"):
+            original(self, *args, **kwargs)
+
+    cls.__init__ = init
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*copying from a non-meta parameter.*")
+            yield
+    finally:
+        cls.__init__ = original
+
+
+def sd_list(module):
+    from comfy.quant_ops import QuantizedTensor
+    layouts = {}
+    for name, mod in module.named_modules():
+        w = getattr(mod, "weight", None)
+        if isinstance(w, QuantizedTensor):
+            lc = getattr(w, "_layout_cls", None)
+            layouts[f"{name}.weight" if name else "weight"] = lc if isinstance(lc, str) else getattr(lc, "__name__", str(lc))
+    return [[k, list(t.shape), dtype_name(t.dtype), layouts.get(k, str(t.layout).replace("torch.", ""))]
+            for k, t in module.state_dict().items()]
+
+
+def dm_info(patcher):
+    m = patcher.model
+    mc, ms, lf = m.model_config, m.model_sampling, m.latent_format
+    return {"model_config": type(mc).__name__, "unet_config": jsonable(mc.unet_config), "model_type": m.model_type.name,
+            "model_sampling": f"{type(ms).__name__}({', '.join(b.__name__ for b in type(ms).__bases__)})",
+            "sampling": {k: jsonable(getattr(ms, k)) for k in ("shift", "multiplier") if hasattr(ms, k)},
+            "latent_format": type(lf).__name__, "latent_channels": lf.latent_channels,
+            "latent_dimensions": lf.latent_dimensions, "unet_dtype": dtype_name(m.get_dtype()),
+            "manual_cast_dtype": dtype_name(m.manual_cast_dtype), "quant_config": jsonable(getattr(mc, "quant_config", None)),
+            "state_dict": sd_list(m)}
+
+
+def load_file(path, mode, margin):
+    import comfy.utils
+    if mode == "real":
+        guard = ram_guard([path], margin)
+        sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
+        return sd, metadata, guard
+    sd, metadata = meta_state_dict(path)
+    return sd, metadata, None
+
+
+def estructura(a):
+    import torch
+    import comfy.model_base
+    import comfy.model_management
+    from modules_forge import families, role_loader
+
+    real = set(ROLES) if a.real == "todos" else {r for r in a.real.split(",") if r}
+    out = {"version": 1, "lado": "reforge",
+           "origen": {"comfy": os.path.join(ROOT, "comfy"), "pin": None, "comfy_args": sys.argv[1:], "torch": torch.__version__}}
+    tiempos = {}
+    with torch.inference_mode():
+        if a.diffusion_model:
+            p = a.diffusion_model
+            mode = "real" if "diffusion_model" in real else "meta"
+            out["origen"]["diffusion_model"] = file_origin(p, mode)
+            t = time.time()
+            sd, metadata, guard = load_file(p, mode, a.margen_ram)
+            if guard:
+                out["origen"]["diffusion_model"]["ram"] = guard
+            options = role_loader.model_options(sd, metadata, "Automatic", comfy.model_management.get_torch_device())
+            with meta_mode(comfy.model_base.BaseModel) if mode == "meta" else contextlib.nullcontext():
+                patcher = role_loader.load_diffusion_model(sd, metadata, p, options)
+            del sd
+            out["diffusion_model"] = dm_info(patcher)
+            family = families.describe(patcher.model.model_config, model=patcher.model)
+            out["origen"]["descriptor"] = {"cls": family.cls, "sampling_mode": family.sampling_mode, "arch": family.arch,
+                                           "model_type": family.model_type, "model_sampling": type(patcher.model.model_sampling).__name__,
+                                           "kind": family.kind, "caps": family.caps, "clip_type": family.clip_type, "te_expected": family.te_expected}
+            print("descriptor:", json.dumps(out["origen"]["descriptor"]))
+            tiempos["diffusion_model"] = round(time.time() - t, 1)
+            del patcher
+            gc.collect()
+    out["origen"]["segundos"] = tiempos
+    os.makedirs(os.path.dirname(os.path.abspath(a.salida)), exist_ok=True)
+    with open(a.salida, "w") as f:
+        json.dump(out, f, indent=1)
+    for role in ROLES:
+        if role in out:
+            r = out[role]
+            print(f"{role}: {r.get('model_config') or r.get('cond_stage_model') or r.get('first_stage_model')} {len(r['state_dict'])} tensors, {tiempos[role]} s")
+    print(f"estructura: {a.salida}")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("estructura")
+    e.add_argument("--salida", required=True)
+    e.add_argument("--real", default="")
+    e.add_argument("--diffusion-model")
+    e.add_argument("--margen-ram", type=float, default=60.0)
+    a = p.parse_args()
+    with tempfile.TemporaryDirectory() as data:
+        initialize(data)
+        return {"estructura": estructura}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,7 +8,7 @@ from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
-from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model
+from modules_forge import _comfy, families, forge_clip, forge_memory, forge_model, role_loader
 from modules_forge.unet_patcher import UnetPatcher
 from comfy.model_base import model_sampling, ModelType
 from comfy.ops import get_disabled_quant_formats
@@ -229,6 +229,11 @@ def weights_info(model, selected, load_device):
 
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=None):
+    family = role_loader.native_diffusion_model(checkpoint_info.filename)
+    if family is not None:
+        role_loader.load_roles(checkpoint_info, family, state_dict, metadata, unet_dtype_option())
+        timer.record("forge load by role")
+        raise RuntimeError(f'{checkpoint_info.filename}: {family.label or family.name} diffusion model, its parts load by role but native families have no model facade yet')
     for key, name in UNSUPPORTED.items():
         if key in state_dict:
             raise RuntimeError(f'{name} checkpoints are not supported')
