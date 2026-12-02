@@ -246,3 +246,44 @@ def refresh(previous, *values):
         if tab.hr_scheduler is not None:
             out[tab.hr_scheduler] = pick(current.get(tab.hr_scheduler), choices[1], None, ['Use same scheduler'], family is None)
     return out
+
+
+def role_known(role, value):
+    names = {name for entry in role_entries(role) for name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+    return value in names
+
+
+def role_error(settings):
+    from modules import sd_models, sd_text_encoder, sd_vae
+    from modules_forge import family_ui
+    for key, value in settings.items():
+        if not isinstance(value, str):
+            continue
+        if key == 'sd_model_checkpoint' and value not in sd_models.checkpoint_aliases:
+            return f"sd_model_checkpoint {value!r} not found: use a title or name from /sdapi/v1/sd-models"
+        if key == 'sd_text_encoder' and value not in ('Automatic', 'None') and not any(x.label == value for x in sd_text_encoder.text_encoder_options):
+            return f"sd_text_encoder {value!r} not found: put {value.removeprefix('TE: ')}.safetensors in models/text_encoders or use a label from the Text Encoder setting"
+        if key == 'sd_vae' and value not in ('Automatic', 'auto', 'None') and value not in sd_vae.vae_dict and family_ui.role_file('vae', value) is None:
+            return f"sd_vae {value!r} not found: put it in models/VAE or models/vae or use a name from /sdapi/v1/sd-vae"
+        role = next((role for role, option in ROLES.items() if option == key), None)
+        if role is not None and value != 'Automatic' and not role_known(role, value):
+            return f"{key} {value!r} not found: put it in models/{'vae' if INDEX_ROLES[role] == 'vae' else 'latent_upscale_models'} or use Automatic"
+    return None
+
+
+def request_error(req):
+    from modules import sd_models
+    settings = req.override_settings or {}
+    message = role_error(settings)
+    if message is not None:
+        return message
+    images = (req.batch_size or 1) * (req.n_iter or 1)
+    if isinstance(req.prompt, list) and len(req.prompt) != images:
+        return f'prompt is a list of {len(req.prompt)} prompts, but batch_size times n_iter is {images}'
+    if req.variant is not None:
+        info = sd_models.checkpoint_aliases.get(settings.get('sd_model_checkpoint') or shared.opts.sd_model_checkpoint)
+        family = getattr(info, 'family', None)
+        variants = list((family.variants or {}) if family is not None else {})
+        if req.variant not in variants:
+            return f"variant {req.variant!r} does not apply to {info.title if info is not None else 'the checkpoint'}: " + (f"its variants are {', '.join(variants)}" if variants else 'it has no variants')
+    return None

@@ -1,6 +1,6 @@
 import inspect
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, confloat, conint, create_model
 from typing import Any, Optional, Literal
 from inflection import underscore
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img
@@ -32,6 +32,7 @@ class ModelDef(BaseModel):
     field_type: Any
     field_value: Any
     field_exclude: bool = False
+    field_description: str = None
 
 
 class PydanticModelGenerator:
@@ -82,7 +83,8 @@ class PydanticModelGenerator:
                 field_alias=fields["key"],
                 field_type=fields["type"],
                 field_value=fields["default"],
-                field_exclude=fields["exclude"] if "exclude" in fields else False))
+                field_exclude=fields["exclude"] if "exclude" in fields else False,
+                field_description=fields.get("description")))
 
     def generate_model(self):
         """
@@ -90,12 +92,25 @@ class PydanticModelGenerator:
         from the json and overrides provided at initialization
         """
         fields = {
-            d.field: (d.field_type, Field(default=d.field_value, alias=d.field_alias, exclude=d.field_exclude)) for d in self._model_def
+            d.field: (d.field_type, Field(default=d.field_value, alias=d.field_alias, exclude=d.field_exclude, description=d.field_description)) for d in self._model_def
         }
         DynamicModel = create_model(self._model_name, **fields)
         DynamicModel.__config__.allow_population_by_field_name = True
         DynamicModel.__config__.allow_mutation = True
         return DynamicModel
+
+FAMILY_FIELDS = [
+    {"key": "prompt", "type": Optional[str | list[str]], "default": "", "description": "the prompt, or a list with one prompt per image, batch_size times n_iter prompts long"},
+    {"key": "variant", "type": Optional[str], "default": None, "description": "variant of the model family, one of the variants its descriptor names"},
+    {"key": "recipes", "type": Optional[dict[str, Any]], "default": None, "description": "family recipes by name: null or false turns one off, true keeps its defaults, an object sets its arguments"},
+    {"key": "shift", "type": Optional[float], "default": None, "description": "shift of a flow model or mu of a flux model; without it the model class value applies"},
+    {"key": "mu_by_resolution", "type": Optional[bool], "default": None, "description": "mu from the image size, for the variants that declare it"},
+    {"key": "frames", "type": Optional[conint(ge=1)], "default": None, "description": "frames of a video model, rounded up to the frame rule of the family"},
+    {"key": "fps", "type": Optional[confloat(gt=0)], "default": None, "description": "frames per second of a video model"},
+    {"key": "first_frame", "type": Optional[str], "default": None, "description": "first frame of a video model as a base64 image, like init_images"},
+    {"key": "last_frame", "type": Optional[str], "default": None, "description": "last frame of a video model as a base64 image, like init_images"},
+    {"key": "reference_images", "type": Optional[list[str]], "default": None, "description": "reference images as base64 images, for the family recipes that take them"},
+]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(
     "StableDiffusionProcessingTxt2Img",
@@ -109,6 +124,7 @@ StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(
         {"key": "alwayson_scripts", "type": dict, "default": {}},
         {"key": "force_task_id", "type": str, "default": None},
         {"key": "infotext", "type": str, "default": None},
+        *FAMILY_FIELDS,
     ]
 ).generate_model()
 
@@ -128,6 +144,7 @@ StableDiffusionImg2ImgProcessingAPI = PydanticModelGenerator(
         {"key": "alwayson_scripts", "type": dict, "default": {}},
         {"key": "force_task_id", "type": str, "default": None},
         {"key": "infotext", "type": str, "default": None},
+        *FAMILY_FIELDS,
     ]
 ).generate_model()
 

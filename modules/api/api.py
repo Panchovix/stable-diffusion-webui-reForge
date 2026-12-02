@@ -98,6 +98,25 @@ def decode_base64_to_image(encoding):
         raise HTTPException(status_code=500, detail="Invalid encoded image") from e
 
 
+def validate_family_request(req):
+    message = family_controls.request_error(req)
+    if message is not None:
+        raise HTTPException(status_code=422, detail=message)
+
+
+def decode_family_images(args):
+    decoded = {}
+    for name in ('first_frame', 'last_frame', 'reference_images'):
+        value = args.pop(name, None)
+        if value is None:
+            continue
+        try:
+            decoded[name] = [decode_base64_to_image(x) for x in value] if isinstance(value, list) else decode_base64_to_image(value)
+        except HTTPException as e:
+            raise HTTPException(status_code=422, detail=f"{name}: {e.detail}") from e
+    return decoded
+
+
 def api_extra_images(processed):
     """Images that scripts add through p.extra_result_images, which the UI already returns."""
     images = []
@@ -399,7 +418,7 @@ class Api:
             if isinstance(value, dict) and value.get('__type__') == 'generic_update':  # this is a gradio.update rather than a value
                 value = value.get('value')
 
-            if value is not None and not isinstance(value, target_type):
+            if value is not None and isinstance(target_type, type) and not isinstance(value, target_type):
                 value = target_type(value)
 
             return value
@@ -414,6 +433,10 @@ class Api:
             value = get_field_value(field, params)
             if value is not None:
                 setattr(request, field.api, value)
+
+        for label, name in (('Frames', 'frames'), ('FPS', 'fps')):
+            if name not in set_fields and params.get(label) is not None:
+                setattr(request, name, request.__fields__[name].type_(params[label]))
 
         if request.override_settings is None:
             request.override_settings = {}
@@ -439,6 +462,7 @@ class Api:
 
     def text2imgapi(self, txt2imgreq: models.StableDiffusionTxt2ImgProcessingAPI):
         task_id = txt2imgreq.force_task_id or create_task_id("txt2img")
+        validate_family_request(txt2imgreq)
 
         script_runner = scripts.scripts_txt2img
 
@@ -469,11 +493,14 @@ class Api:
 
         send_images = args.pop('send_images', True)
         args.pop('save_images', None)
+        family_images = decode_family_images(args)
 
         add_task_to_queue(task_id)
 
         with self.queue_lock:
             with closing(StableDiffusionProcessingTxt2Img(sd_model=shared.sd_model, **args)) as p:
+                for name, value in family_images.items():
+                    setattr(p, name, value)
                 p.is_api = True
                 p.scripts = script_runner
                 p.outpath_grids = opts.outdir_txt2img_grids
@@ -499,6 +526,7 @@ class Api:
 
     def img2imgapi(self, img2imgreq: models.StableDiffusionImg2ImgProcessingAPI):
         task_id = img2imgreq.force_task_id or create_task_id("img2img")
+        validate_family_request(img2imgreq)
 
         init_images = img2imgreq.init_images
         if init_images is None:
@@ -539,11 +567,14 @@ class Api:
 
         send_images = args.pop('send_images', True)
         args.pop('save_images', None)
+        family_images = decode_family_images(args)
 
         add_task_to_queue(task_id)
 
         with self.queue_lock:
             with closing(StableDiffusionProcessingImg2Img(sd_model=shared.sd_model, **args)) as p:
+                for name, value in family_images.items():
+                    setattr(p, name, value)
                 p.init_images = [decode_base64_to_image(x) for x in init_images]
                 p.is_api = True
                 p.scripts = script_runner
@@ -684,6 +715,9 @@ class Api:
         return options
 
     def set_config(self, req: dict[str, Any]):
+        message = family_controls.role_error(req)
+        if message is not None:
+            raise HTTPException(status_code=422, detail=message)
         checkpoint_name = req.get("sd_model_checkpoint", None)
         if checkpoint_name is not None and checkpoint_name not in sd_models.checkpoint_aliases:
             raise RuntimeError(f"model {checkpoint_name!r} not found")
