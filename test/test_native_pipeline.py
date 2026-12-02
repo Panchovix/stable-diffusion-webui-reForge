@@ -1399,6 +1399,21 @@ def run_checks():
     checks["a recipe argument the pipeline already sets is a legible error: fl2va, ref2va, image_pdd and the reference images recipe"] = (
         all(isinstance(x, ValueError) for x in clash) and [str(x) for x in clash] == ["recipe fl2va: multiple values for argument 'width'", "recipe ref2va: multiple values for argument 'length'",
                                                                                        "recipe image_pdd: multiple values for argument 'vae'", "recipe edit: multiple values for argument 'vae'"])
+    jpeg = io.BytesIO()
+    first_png.save(jpeg, format="JPEG", quality=90)
+    jpeg = jpeg.getvalue()
+    as_pyav, as_pil = media.read_video(io.BytesIO(jpeg))[0], torch.from_numpy(numpy.array(Image.open(io.BytesIO(jpeg)).convert("RGB")).astype(numpy.float32) / 255.0)[None,]
+    as_api = api.decode_family_images({"first_frame": base64.b64encode(jpeg).decode(), "reference_images": ["data:image/jpeg;base64," + base64.b64encode(jpeg).decode(), png(first_png)]})
+    framed, referred, edited = av_generate(frames=22, first_frame=as_api["first_frame"]), ref_generate(frames=22, variant="ref2va", reference_images=as_api["reference_images"][:1]), edit_conds(moss, None, images=as_api["reference_images"])
+    direct_frame = minimax_h3.minimax_h3_image_to_video(AVClip([]), AVVAE([]), prompt, 512, 288, 22, first_frame=as_pyav)[0][0][1]["minimax_keyframes"][0]["latent"]
+    direct_ref = minimax_h3.minimax_h3_reference_to_video(AVClip([]), prompt, 512, 288, 22, vae=AVVAE([]), ref_images={"ref_image_0": as_pyav})[0][0][1]["minimax_refs"][0]["latent"]
+    direct_vae = RefVAE()
+    moss_image.text_encode_moss_image_edit(RefClip(), "a cat", "Moss-Image-Edit", {"image_0": as_pyav, "image_1": as_loaded[0]}, direct_vae)
+    checks["a JPEG frame or reference image from the API reaches the recipes as the file read through PyAV like LoadImage of the pin, not the Pillow decode, and a PNG as before"] = (
+        as_api == {"first_frame": jpeg, "reference_images": [jpeg, base64.b64decode(png(first_png))]} and not torch.equal(as_pyav, as_pil)
+        and torch.equal(next(x for x in framed[2] if x[0] == "sample_native")[1][0][1]["minimax_keyframes"][0]["latent"], direct_frame)
+        and torch.equal(next(x for x in referred[2] if x[0] == "sample_native")[1][0][1]["minimax_refs"][0]["latent"], direct_ref)
+        and len(edited[3].seen) == 2 * len(direct_vae.seen) == 4 and all(torch.equal(a, b) for a, b in zip(edited[3].seen, direct_vae.seen * 2)) and framed[3] == referred[3] == edited[4] == [])
     return checks
 
 

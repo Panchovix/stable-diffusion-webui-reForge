@@ -391,11 +391,28 @@ def recipes(p, family, unet):
     return unet
 
 
-def references(p, family):
-    import inspect
+def picture(x):
+    import io
     import numpy
     import torch
-    from PIL import ImageOps
+    from PIL import Image, ImageOps, ImageSequence
+    from modules_forge import media
+
+    # LoadImage of the pin: the file through PyAV, Pillow for a PIL image or a file with no frames in PyAV (animated webp)
+    if isinstance(x, str):
+        from modules.api import api
+        x = api.decode_family_image(x)
+    if isinstance(x, bytes):
+        images = media.read_video(io.BytesIO(x))[0]
+        if images.shape[0] > 0:
+            return images
+        x = Image.open(io.BytesIO(x))
+    frames = [ImageOps.exif_transpose(i).convert('RGB') for i in ImageSequence.Iterator(x)]
+    return torch.cat([torch.from_numpy(numpy.array(i).astype(numpy.float32) / 255.0)[None,] for i in frames if i.size == frames[0].size])
+
+
+def references(p, family):
+    import inspect
     from modules_forge import prompt_route
 
     images = getattr(p, 'reference_images', None) or []
@@ -404,9 +421,7 @@ def references(p, family):
         if images and not any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1]):
             notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
         return None
-    from modules.api import api
-    # LoadImage of the pin
-    pixels = [torch.from_numpy(numpy.array(ImageOps.exif_transpose(api.decode_base64_to_image(x) if isinstance(x, str) else x).convert('RGB')).astype(numpy.float32) / 255.0)[None,] for x in images]
+    pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
     vae = p.sd_model.forge_objects.vae
     latents = [{'samples': vae.encode(x)} for x in pixels] if cond else []
 
@@ -426,9 +441,6 @@ def references(p, family):
 def video(p, family):
     import inspect
     import io
-    import numpy
-    import torch
-    from PIL import ImageOps
     from modules_forge import media, prompt_route
 
     p.video_latent = None
@@ -448,13 +460,8 @@ def video(p, family):
         return None
     if p.batch_size > 1:
         raise ValueError(f'{label(family)} takes a batch size of 1 with its video recipe: the request asks for {p.batch_size}')
-    from modules.api import api
     name, function, args = found[0]
     objects = p.sd_model.forge_objects
-
-    def picture(x):
-        # LoadImage of the pin
-        return torch.from_numpy(numpy.array(ImageOps.exif_transpose(api.decode_base64_to_image(x) if isinstance(x, str) else x).convert('RGB')).astype(numpy.float32) / 255.0)[None,]
 
     def clip_frames(x):
         # the images of LoadVideo and GetVideoComponents in the pin

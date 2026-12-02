@@ -104,6 +104,14 @@ def validate_family_request(req):
         raise HTTPException(status_code=422, detail=message)
 
 
+def decode_family_image(encoding):
+    image = decode_base64_to_image(encoding)
+    if encoding.startswith("http://") or encoding.startswith("https://"):
+        return image
+    # the file itself, which the native pipeline reads like LoadImage of the pin
+    return base64.b64decode(encoding.split(";")[1].split(",")[1] if encoding.startswith("data:image/") else encoding)
+
+
 def decode_family_images(args):
     decoded = {}
     for name in ('first_frame', 'last_frame', 'reference_images'):
@@ -111,7 +119,7 @@ def decode_family_images(args):
         if value is None:
             continue
         try:
-            decoded[name] = [decode_base64_to_image(x) for x in value] if isinstance(value, list) else decode_base64_to_image(value)
+            decoded[name] = [decode_family_image(x) for x in value] if isinstance(value, list) else decode_family_image(value)
         except HTTPException as e:
             raise HTTPException(status_code=422, detail=f"{name}: {e.detail}") from e
     for name in ('reference_videos', 'reference_video_audios', 'reference_audios'):
