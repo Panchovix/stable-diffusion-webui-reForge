@@ -52,6 +52,14 @@ RECIPES = {
     'flf2v_sampler': {'function': 'custom_sampler.sampler_euler_ancestral', 'applies_to': 'sampler'},
     'lt_crop_guides': {'function': 'lt.ltxv_crop_guides', 'applies_to': 'latent'},
     'controlnet_apply': {'function': 'controlnet_apply.apply_controlnet', 'applies_to': 'control'},
+    # model patches of a ControlNet unit: the keys ModelPatchLoader tests for the patch and the argument of the image
+    'lllite': {'function': 'model_patch.anima_lllite_apply', 'applies_to': 'patch', 'keys': ('lllite_conditioning1.conv1.weight',)},
+    'fun_control': {'function': 'model_patch.diffsynth_controlnet', 'applies_to': 'patch', 'keys': ('control_all_x_embedder.2-1.weight',)},
+    'h3_fun': {
+        'function': 'minimax_h3.minimax_h3_fun_controlnet_apply', 'applies_to': 'patch', 'image': 'control_video',
+        'keys': ('control_proj_in.weight', 'control_blocks.0.adaln_proj.linear.weight', 'control_blocks.0.after_proj.weight', 'control_blocks.0.before_proj.weight',
+                 'control_blocks.0.attn.qkv_proj.weight', 'control_blocks.0.attn.q_norm.weight', 'control_blocks.0.mlp.fc1.weight'),
+    },
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -73,6 +81,7 @@ HINTS = {
         'variants': {'turbo': {'match': 'turbo', 'defaults': {'steps': 8, 'cfg': 1.0}}},
         'roles': {'text_encoder': 'qwen_3_06b_base', 'vae': 'qwen_image_vae'},
         'forbidden': {'net.anima_v2_connector.': 'Anima 3.8B (anima_v2_connector) is not supported yet'},
+        'recipes': ('lllite',),
         'compile_verified': False,
         'verified': False,
     },
@@ -122,7 +131,7 @@ HINTS = {
         'seed_required': True,
         'defaults': {'steps': 20, 'cfg': 1.0, 'sampler': 'res_multistep', 'scheduler': 'simple', 'recipes': {'fl2va': {}}},
         'variants': {'fl2va': {'match': 'fl2va'}, 'ref2va': {'match': 'ref2va', 'recipe': 'ref2va'}},
-        'recipes': ('shift_av', 'fl2va', 'ref2va'),
+        'recipes': ('shift_av', 'fl2va', 'ref2va', 'h3_fun'),
         'roles': {'text_encoder': 'qwen3vl_32b_minimax_h3_int8_convrot', 'vae': 'minimax_h3_video_vae_fp16', 'audio_vae': 'minimax_h3_audio_vae_fp32'},
         'compile_verified': False,
         'verified': False,
@@ -185,6 +194,7 @@ HINTS = {
         'compile_verified': False,
         'verified': False,
     },
+    'ZImage': {'recipes': ('fun_control',)},
     'SAM3': {'kind': 'other'},
     'SAM31': {'kind': 'other'},
     'RT_DETR_v4': {'kind': 'other'},

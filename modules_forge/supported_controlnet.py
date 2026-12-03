@@ -184,3 +184,13 @@ class ControlNetPatcher(ControlModelPatcher):
         return
     
 add_supported_control_model(ControlNetPatcher)
+
+
+class ModelPatchPatcher(ControlModelPatcher):
+    # a model patch of comfy_recipes.model_patch: the native pipeline applies it to the model with its recipe
+    def __init__(self, model_patcher, recipe):
+        super().__init__(model_patcher)
+        self.recipe = recipe
+
+    def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
+        raise ValueError(f'a model patch of the {self.recipe} recipe applies only on a native family')

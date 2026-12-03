@@ -27,8 +27,9 @@ FOLDERS = {
     'vae': ('VAE', 'vae'),
     'lora': ('Lora', 'loras'),
     'upscaler': ('latent_upscale_models',),
+    'model_patch': ('model_patches',),
 }
-FLAGS = {'checkpoint': 'ckpt_dir', 'diffusion_model': 'diffusion_models_dir', 'text_encoder': 'text_encoders_dir', 'vae': 'vae_dir', 'lora': 'lora_dir'}
+FLAGS = {'checkpoint': 'ckpt_dir', 'diffusion_model': 'diffusion_models_dir', 'text_encoder': 'text_encoders_dir', 'vae': 'vae_dir', 'lora': 'lora_dir', 'model_patch': 'model_patches_dir'}
 LORA_KEYS = ('lora_up', 'lora_down', 'lora_A', 'lora_B', 'lora.up', 'lora.down', 'hada_w1', 'lokr_w1')
 
 
@@ -136,6 +137,9 @@ def detect(path, header, base):
     metadata = header.pop('__metadata__', None) or {}
     sd = {k: torch.empty(v['shape'], dtype=comfy.utils._TYPES.get(v['dtype'], torch.uint8), device='meta') for k, v in header.items()}
     values = Values(path, base, header, sd)
+    patch = control_patch(sd)
+    if patch is not None:
+        return {'role': 'model_patch', 'patch': patch, 'prefix': ''}
 
     checkpoint = comfy.checkpoint_convert.convert_checkpoint(dict(sd))
     prefix = comfy.model_detection.unet_prefix_from_state_dict(checkpoint)
@@ -196,7 +200,7 @@ def scan(path):
 
 
 def stamp():
-    modules = (comfy.model_detection, comfy.supported_models, comfy.sd, comfy.utils, comfy.checkpoint_convert, comfy.diffusers_convert)
+    modules = (comfy.model_detection, comfy.supported_models, comfy.sd, comfy.utils, comfy.checkpoint_convert, comfy.diffusers_convert, family_hints)
     return [os.stat(module.__file__).st_mtime_ns for module in modules] + [os.stat(__file__).st_mtime_ns]
 
 
@@ -284,6 +288,11 @@ def control_family(sd, kind, values=None):
     return None if name in (None, 'BASE') else name
 
 
+def control_patch(sd):
+    # the model patch recipe whose keys the state dict has
+    return next((name for name, entry in family_hints.RECIPES.items() if entry['applies_to'] == 'patch' and all(key in sd for key in entry['keys'])), None)
+
+
 @functools.cache
 def control_header(path, mtime):
     if not path.lower().endswith(HEADERS) or path.lower().endswith('.gguf'):
@@ -296,7 +305,10 @@ def control_header(path, mtime):
     header.pop('__metadata__', None)
     sd = {k: torch.empty(v['shape'], dtype=comfy.utils._TYPES.get(v['dtype'], torch.uint8), device='meta') for k, v in header.items()}
     kind = control_kind(sd)
-    return {'control': kind, 'family': control_family(sd, kind, Values(path, 8 + size, header, sd))} if kind is not None else None
+    if kind is not None:
+        return {'control': kind, 'family': control_family(sd, kind, Values(path, 8 + size, header, sd))}
+    patch = control_patch(sd)
+    return {'patch': patch} if patch is not None else None
 
 
 def control_file(path):

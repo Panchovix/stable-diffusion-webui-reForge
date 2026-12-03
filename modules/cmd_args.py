@@ -29,6 +29,7 @@ parser.add_argument("--ckpt-dir", type=normalized_filepath, default=None, help="
 parser.add_argument("--vae-dir", type=normalized_filepath, default=None, help="Path to directory with VAE files")
 parser.add_argument("--diffusion-models-dir", type=normalized_filepath, nargs="+", action="extend", default=None, help="Paths to directories with diffusion models, for the model index")
 parser.add_argument("--text-encoders-dir", type=normalized_filepath, nargs="+", action="extend", default=None, help="Paths to directories with text encoders, for the model index")
+parser.add_argument("--model-patches-dir", type=normalized_filepath, nargs="+", action="extend", default=None, help="Paths to directories with model patches, for the model index and the ControlNet units")
 parser.add_argument("--gfpgan-dir", type=normalized_filepath, help="GFPGAN directory", default=('./src/gfpgan' if os.path.exists('./src/gfpgan') else './GFPGAN'))
 parser.add_argument("--gfpgan-model", type=normalized_filepath, help="GFPGAN model file name", default=None)
 parser.add_argument("--no-half", action='store_true', help="do not switch the model to 16-bit floats")

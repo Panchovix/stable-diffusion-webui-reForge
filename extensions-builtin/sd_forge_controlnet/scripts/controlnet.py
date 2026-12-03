@@ -37,7 +37,8 @@ import functools
 from PIL import Image
 from modules_forge.shared import try_load_supported_control_model
 from modules_forge import model_index, native_pipeline
-from modules_forge.supported_controlnet import ControlModelPatcher
+from modules_forge.supported_controlnet import ControlModelPatcher, ModelPatchPatcher
+from modules_forge.comfy_recipes import model_patch
 
 # Gradio 3.32 bug fix
 import tempfile
@@ -50,6 +51,9 @@ global_state.update_controlnet_filenames()
 
 @functools.lru_cache(maxsize=shared.opts.data.get("control_net_model_cache_size", 5))
 def cached_controlnet_loader(filename):
+    patch = (model_index.control_file(filename) or {}).get('patch')
+    if patch is not None:
+        return ModelPatchPatcher(model_patch.load_model_patch(filename), patch)
     return try_load_supported_control_model(filename)
 
 
@@ -560,6 +564,8 @@ class ControlNetForForgeOfficial(scripts.Script):
             return 'no control model is selected'
         filename = global_state.get_controlnet_filename(unit.model)
         found = model_index.control_file(filename) or {}
+        if found.get('patch') is not None:
+            return None if found['patch'] in p.sd_model.family.recipes else f'{os.path.basename(filename)} is a model patch {label} has no recipe for'
         if found.get('control') is None or not model_index.same_model(found.get('family'), p.sd_model.family.cls):
             return f'{os.path.basename(filename)} is not a ControlNet the pinned loader takes for {label}'
         return None
@@ -596,7 +602,7 @@ class ControlNetForForgeOfficial(scripts.Script):
                 native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the unit mask does not apply, the control has no mask')
         if unit.control_mode not in (external_code.ControlMode.BALANCED, external_code.ControlMode.BALANCED.value) or unit.advanced_weighting is not None:
             native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the control has one strength for every block, the control mode and advanced weighting do not apply')
-        p.native_controlnets.append(dict(control=params.model.model_patcher, image=images[0], image_hr=images[1], strength=float(unit.weight),
+        p.native_controlnets.append(dict(control=params.model.model_patcher, patch=getattr(params.model, 'recipe', None), image=images[0], image_hr=images[1], strength=float(unit.weight),
                                          start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled))
         logger.info(f"ControlNet Method {params.preprocessor.name} hung on the native conds.")
         return True

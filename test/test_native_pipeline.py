@@ -987,10 +987,10 @@ def run_checks():
         positive = [[torch.zeros([1, 2, 4]), {"timestep_start": 1.0}], [torch.zeros([1, 2, 4]), {"timestep_end": 0.5}]]
         negative = [[torch.zeros([1, 2, 4]), {}]]
         p = types.SimpleNamespace(native_controlnets=[unit([0.25]), unit([0.5], strength=0.0), unit([0.75], first=False)], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae")))
-        pos, neg = native_pipeline.controlled(p, positive, negative)
+        _, pos, neg = native_pipeline.controlled(p, None, positive, negative)
         hung = {id(x[1]["control"]) for x in pos + neg}
         first_pos, first_calls = pos[0][1]["control"], list(applied)
-        hires_pos, hires_neg = native_pipeline.controlled(p, positive, negative, hires=True)
+        _, hires_pos, hires_neg = native_pipeline.controlled(p, None, positive, negative, hires=True)
     finally:
         controlnet_apply.apply_controlnet = original_apply
     checks["CN1: controlnet_apply is ControlNetApplyAdvanced.apply_controlnet registered as a control recipe, one copy of each unit on every cond of the positive and the negative, control_apply_to_uncond False, the VAE of the model, the image as IMAGE BHWC"] = (
@@ -1081,6 +1081,73 @@ def run_checks():
         and all(lists[k][2] == lists[k][0] for k in ("SDXL", "SD15", "QwenImage")))
     checks["CN2: the control type filter keeps its names and checks the class in place of the SD version of the name"] = (
         lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["QwenImage"][1] == ["None"])
+
+    import safetensors.torch
+    import comfy.ldm.anima.lllite
+    import comfy.ldm.lumina.controlnet
+    import comfy.ldm.minimax.controlnet
+    import comfy.model_patcher
+    from modules_forge.comfy_recipes import minimax_h3, model_patch
+    from modules_forge.supported_controlnet import ModelPatchPatcher
+
+    patch_keys = {
+        "lllite": {"lllite_conditioning1.conv1.weight": [8, 3, 4, 4]},
+        "fun_control": {"control_all_x_embedder.2-1.weight": [8, 4]},
+        "h3_fun": {"control_proj_in.weight": [8, 49], "control_blocks.0.adaln_proj.linear.weight": [8, 8], "control_blocks.0.after_proj.weight": [8, 8], "control_blocks.0.before_proj.weight": [8, 8],
+                   "control_blocks.0.attn.qkv_proj.weight": [24, 8], "control_blocks.0.attn.q_norm.weight": [4], "control_blocks.0.mlp.fc1.weight": [16, 8]},
+    }
+    built = []
+
+    class FakePatch(torch.nn.Module):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+
+        def load_state_dict(self, sd, assign=False):
+            return [], []
+
+    def fake(name):
+        return lambda *args, **kwargs: built.append(name) or FakePatch()
+
+    saved = (comfy.ldm.anima.lllite.AnimaLLLite, comfy.ldm.lumina.controlnet.ZImage_Control, comfy.ldm.minimax.controlnet.MiniMaxH3FunControl, comfy.model_patcher.CoreModelPatcher)
+    comfy.ldm.anima.lllite.AnimaLLLite, comfy.ldm.lumina.controlnet.ZImage_Control, comfy.ldm.minimax.controlnet.MiniMaxH3FunControl = fake("lllite"), fake("fun_control"), fake("h3_fun")
+    comfy.model_patcher.CoreModelPatcher = lambda model, **kwargs: types.SimpleNamespace(model=model, is_dynamic=lambda: False)
+    found, scratch = {}, tempfile.mkdtemp()
+    try:
+        for name, keys in patch_keys.items():
+            path = os.path.join(scratch, name + ".safetensors")
+            safetensors.torch.save_file({key: torch.zeros(shape) for key, shape in keys.items()}, path)
+            built.clear()
+            loaded = model_patch.load_model_patch(path)
+            found[name] = (model_index.control_patch({key: None for key in keys}), model_index.control_file(path), list(built), model_index.scan(path)["role"])
+    finally:
+        comfy.ldm.anima.lllite.AnimaLLLite, comfy.ldm.lumina.controlnet.ZImage_Control, comfy.ldm.minimax.controlnet.MiniMaxH3FunControl, comfy.model_patcher.CoreModelPatcher = saved
+    checks["CN3: a model patch is the recipe whose keys ModelPatchLoader tests for the patch it builds, the model index gives it the model_patch role and the ControlNet list the recipe"] = (
+        all(found[name] == (name, {"patch": name}, [name], "model_patch") for name in patch_keys) and model_index.control_patch({"lllite_unet_input_blocks_4_1_x": None}) is None
+        and model_index.FOLDERS["model_patch"] == ("model_patches",) and model_index.FLAGS["model_patch"] == "model_patches_dir")
+    checks["CN3: Anima takes the LLLite patch, MiniMax H3 the Fun one and not its image class, Z-Image the Fun ControlNet recipe of ZImageFunControlnet"] = (
+        family["Anima"].recipes == ("lllite",) and "h3_fun" in family["MiniMaxH3"].recipes and "h3_fun" not in family["MiniMaxH3Image"].recipes
+        and families.describe(by_name["ZImage"]).recipes == ("fun_control",)
+        and {k: family_hints.RECIPES[k]["function"] for k in patch_keys} == {"lllite": "model_patch.anima_lllite_apply", "fun_control": "model_patch.diffsynth_controlnet", "h3_fun": "minimax_h3.minimax_h3_fun_controlnet_apply"})
+
+    called = []
+    originals = (model_patch.anima_lllite_apply, minimax_h3.minimax_h3_fun_controlnet_apply)
+    model_patch.anima_lllite_apply = lambda model, model_patch, image, strength, start_percent, end_percent, mask=None: called.append(("lllite", model_patch, list(image.shape), strength, start_percent, end_percent)) or f"{model}+lllite"
+    minimax_h3.minimax_h3_fun_controlnet_apply = lambda model, model_patch, vae, strength, start_percent, end_percent, control_video=None, mask=None, source_video=None: called.append(("h3_fun", vae, list(control_video.shape))) or f"{model}+h3"
+    try:
+        p = types.SimpleNamespace(native_controlnets=[unit([0.25], patch="lllite", strength=0.7, start=0.1, end=0.9), unit([0.5], patch="h3_fun"), unit([0.75])],
+                                  sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae")))
+        unit_patch = p.native_controlnets[0]["control"]
+        patched, pos, neg = native_pipeline.controlled(p, "unet", [[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]])
+    finally:
+        model_patch.anima_lllite_apply, minimax_h3.minimax_h3_fun_controlnet_apply = originals
+    try:
+        ModelPatchPatcher(None, "lllite").process_before_every_sampling(None, None, None)
+        a1111_patch = False
+    except ValueError as e:
+        a1111_patch = str(e) == "a model patch of the lllite recipe applies only on a native family"
+    checks["CN3: a model patch unit patches the model with its recipe in order, the image as IMAGE BHWC in the argument the recipe names, the VAE when the recipe takes one, and a ControlNet unit still goes on the conds"] = (
+        patched == "unet+lllite+h3" and called == [("lllite", unit_patch, [1, 32, 32, 3], 0.7, 0.1, 0.9), ("h3_fun", "vae", [1, 32, 32, 3])]
+        and "control" in pos[0][1] and a1111_patch)
 
     import ast
     from modules_forge.comfy_recipes import textgen

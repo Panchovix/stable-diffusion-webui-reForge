@@ -3,20 +3,26 @@
 # sizes, lines 39-42, align_frame_count, video_latent_t and temporal_shape, lines 51-64, adapt_canvas, lines 67-78,
 # _resize, lines 81-85, _encode_ref_audio, lines 88-95, _av_latent and _empty_av_latent, lines 98-108,
 # MiniMaxH3ImageToVideo, lines 133-180, MiniMaxH3ReferenceToVideo, lines 260-381, MiniMaxH3SigmaShift, lines 412-453,
-# _size_short_edge, _resize_to and _image_refs, lines 708-737, and MiniMaxH3ImageConditioning, lines 740-775). The
-# constants and helpers are copied as they are. Each recipe is the node method named above it without the node layer:
-# the conditioning ones return the positive and the empty latent, the shift one takes the unet and returns the patched
-# clone. tools/comfy_contract.json keeps the hash of every upstream body.
+# _size_short_edge, _resize_to and _image_refs, lines 708-737, MiniMaxH3ImageConditioning, lines 740-775,
+# MiniMaxH3FunControlPatch and MiniMaxH3FunControlBlockPatch, lines 456-621, and MiniMaxH3FunControlNetApply, lines
+# 624-666). The constants, helpers and patch classes are copied as they are. Each recipe is the node method named above
+# it without the node layer: the conditioning ones return the positive and the empty latent, the shift one and the Fun
+# ControlNet one take the unet and return the patched clone. tools/comfy_contract.json keeps the hash of every upstream
+# body.
 import math
 
 import torch
+import torch.nn.functional as F
 
 import comfy.audio
 import comfy.model_management
+import comfy.model_prefetch
 import comfy.model_sampling
 import comfy.nested_tensor
+import comfy.patcher_extension
 import comfy.utils
 import node_helpers
+from comfy.ldm.minimax.vae import IMAGENET_MEAN
 
 CANVAS_MULTIPLE = 32
 BASE_SHORT_EDGE = 768
@@ -260,3 +266,193 @@ def minimax_h3_image_conditioning(clip, prompt, width, height, vae=None, images=
         width, height = width or size[0], height or size[1]
     latent = torch.zeros([1, 24, 1, height // 16, width // 16], device=comfy.model_management.intermediate_device())
     return cond, {"samples": latent}
+
+
+class MiniMaxH3FunControlPatch:
+    def __init__(self, model_patch, vae, control_video, mask, source_video, strength, sigma_start, sigma_end):
+        self.model_patch = model_patch
+        self.vae = vae
+        self.control_video = control_video
+        self.mask = mask
+        self.source_video = source_video
+        self.strength = strength
+        self.sigma_start = sigma_start
+        self.sigma_end = sigma_end
+        self.control_latent = None
+        self.control_latent_shape = None
+        self.control_stream = None
+        self.pristine_stream = None
+        self.active = False
+
+    def _fit_frames(self, frames, frame_count, width, height):
+        indices = torch.arange(frame_count, device=frames.device).clamp(max=frames.shape[0] - 1)
+        return comfy.utils.common_upscale(frames[indices], width, height, "bilinear", "center")
+
+    def _encode(self, frames, target_shape):
+        latent = self.vae.encode(frames.movedim(1, -1)).to(torch.float32)
+        if tuple(latent.shape) != target_shape:
+            raise ValueError("MiniMax H3 Fun VAE output shape {} does not match the target {}".format(tuple(latent.shape), target_shape))
+        return latent
+
+    def prepare_control_latent(self, target_shape):
+        target_shape = tuple(target_shape)
+        if self.control_latent is not None and self.control_latent_shape == target_shape:
+            return
+
+        latent_frames, latent_height, latent_width = target_shape[2:]
+        frame_count = max((latent_frames - 2) // 5, 0) * 17 + 5
+        spatial_compression = self.vae.spacial_compression_encode()
+        width = latent_width * spatial_compression
+        height = latent_height * spatial_compression
+        loaded_models = comfy.model_management.loaded_models(only_currently_used=True)
+
+        try:
+            hint = None
+            if self.control_video is not None:
+                frames = self._fit_frames(self.control_video, frame_count, width, height)
+                hint = self._encode(frames, target_shape)
+
+            if self.mask is not None:
+                mask = (self.mask.reshape(-1, 1, self.mask.shape[-2], self.mask.shape[-1]) > 0.5).to(torch.float32)
+                indices = torch.arange(frame_count, device=mask.device).clamp(max=mask.shape[0] - 1)
+                mask = comfy.utils.common_upscale(mask[indices], width, height, "bilinear", "center")
+                visibility = 1.0 - (mask > 0.5).to(torch.float32)
+                if self.source_video is None:
+                    source = torch.zeros(frame_count, 3, height, width, dtype=visibility.dtype, device=visibility.device)
+                else:
+                    source = self._fit_frames(self.source_video, frame_count, width, height)
+                visibility = visibility.to(source.device)
+                masked = source * visibility
+                if self.model_patch.model.inpaint_post_norm:
+                    # the pixel the VAE normalizes to zero, i.e. holes at mid-gray instead of black
+                    masked += (1.0 - visibility) * torch.tensor(IMAGENET_MEAN, dtype=source.dtype, device=source.device).view(1, 3, 1, 1)
+                masked_latent = self._encode(masked, target_shape)
+                if hint is None:
+                    hint = torch.zeros_like(masked_latent)
+                visibility_latent = F.interpolate(
+                    visibility.squeeze(1)[None, None], size=(latent_frames, latent_height, latent_width),
+                    mode="trilinear", align_corners=False)
+                hint = torch.cat([hint, visibility_latent.to(hint.device), masked_latent.to(hint.device)], dim=1)
+        finally:
+            comfy.model_management.load_models_gpu(loaded_models)
+
+        self.control_latent = hint
+        self.control_latent_shape = target_shape
+
+    def diffusion_model_wrapper(self, executor, x, timestep, context, transformer_options={}, **kwargs):
+        sigmas = transformer_options.get("sigmas")
+        sigma = float(sigmas[0]) if sigmas is not None else float(timestep.flatten()[0]) / 1000.0
+        self.active = self.sigma_end <= sigma <= self.sigma_start
+        self.control_stream = None
+        if self.active:
+            with comfy.model_prefetch.pause_malloc_graph():
+                self.prepare_control_latent(x[0].shape)
+        try:
+            return executor(x, timestep, context, transformer_options, **kwargs)
+        finally:
+            self.control_stream = None
+            self.pristine_stream = None
+
+    def before_block(self, block_index, args):
+        if not self.active or block_index != self.model_patch.model.injection_layers[0]:
+            return
+        # stash only: control weight loads here would clobber the base block's freshly staged weights
+        self.pristine_stream = args["img"].clone()
+
+    def after_block(self, block_index, args, out):
+        if not self.active:
+            return out
+        control_index = self.model_patch.model.injection_layers.index(block_index)
+        if control_index == 0:
+            self.control_latent = self.control_latent.to(out["img"].device)
+            self.control_stream = self.model_patch.model.init_stream(
+                self.pristine_stream, self.control_latent, args["layout"], args["t_emb"])
+            self.pristine_stream = None
+        self.control_stream, skip = self.model_patch.model.step(
+            control_index, self.control_stream, args["t_emb"], args["mod_segments"], args["rope_freqs"],
+            transformer_options=args["transformer_options"])
+        skip[args["layout"].audio_pos.to(skip.device)] = 0
+        out["img"].add_(skip, alpha=self.strength)
+        return out
+
+    def to(self, device_or_dtype):
+        if isinstance(device_or_dtype, torch.device):
+            if self.control_latent is not None:
+                self.control_latent = self.control_latent.to(device_or_dtype)
+            self.control_stream = None
+        return self
+
+    def cleanup(self):
+        self.control_latent = None
+        self.control_latent_shape = None
+        self.control_stream = None
+        self.pristine_stream = None
+        self.active = False
+
+    def models(self):
+        return [self.model_patch]
+
+    def register(self, model):
+        model.add_wrapper(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, self.diffusion_model_wrapper)
+        for block_index in self.model_patch.model.injection_layers:
+            blocks_replace = model.model_options.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
+            previous = blocks_replace.get(("double_block", block_index))
+            model.set_model_patch_replace(
+                MiniMaxH3FunControlBlockPatch(self, block_index, previous), "dit", "double_block", block_index)
+
+
+class MiniMaxH3FunControlBlockPatch:
+    def __init__(self, control_patch, block_index, previous):
+        self.control_patch = control_patch
+        self.block_index = block_index
+        self.previous = previous
+
+    def __call__(self, args, extra_args):
+        # Control state must stay outside the base block's allocation scope.
+        with comfy.model_prefetch.pause_malloc_graph():
+            self.control_patch.before_block(self.block_index, args)
+        if self.previous is None:
+            out = extra_args["original_block"](args)
+        else:
+            out = self.previous(args, extra_args)
+        with comfy.model_prefetch.pause_malloc_graph():
+            return self.control_patch.after_block(self.block_index, args, out)
+
+    def to(self, device_or_dtype):
+        self.control_patch.to(device_or_dtype)
+        if hasattr(self.previous, "to"):
+            self.previous = self.previous.to(device_or_dtype)
+        return self
+
+    def cleanup(self):
+        self.control_patch.cleanup()
+        if hasattr(self.previous, "cleanup"):
+            self.previous.cleanup()
+
+    def models(self):
+        models = self.control_patch.models()
+        if hasattr(self.previous, "models"):
+            models += self.previous.models()
+        return models
+
+
+# MiniMaxH3FunControlNetApply.execute
+def minimax_h3_fun_controlnet_apply(model, model_patch, vae, strength, start_percent, end_percent,
+                                     control_video=None, mask=None, source_video=None):
+    if strength == 0 or (control_video is None and mask is None):
+        return model
+
+    model_patched = model.clone()
+    model_sampling = model.get_model_object("model_sampling")
+    patch = MiniMaxH3FunControlPatch(
+        model_patch,
+        vae,
+        control_video[..., :3].movedim(-1, 1) if control_video is not None else None,
+        mask,
+        source_video[..., :3].movedim(-1, 1) if mask is not None and source_video is not None else None,
+        strength,
+        float(model_sampling.percent_to_sigma(start_percent)),
+        float(model_sampling.percent_to_sigma(end_percent)),
+    )
+    patch.register(model_patched)
+    return model_patched

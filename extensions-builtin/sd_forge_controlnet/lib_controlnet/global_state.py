@@ -88,6 +88,8 @@ def fits_loaded_family(controlnet_name):
     from modules_forge import model_index, native_pipeline
     loaded = loaded_model_class()
     found = model_index.control_file(controlnet_filename_dict[controlnet_name]) if loaded is not None else None
+    if found is not None and found.get('patch') is not None:
+        return found['patch'] in (getattr(getattr(sd_models.model_data.sd_model, 'family', None), 'recipes', None) or ())
     if found is None or found.get('family') is None:
         return not native_pipeline.applies(sd_models.model_data.sd_model) and get_sd_version().is_compatible_with(StableDiffusionVersion.detect_from_model_name(controlnet_name))
     return model_index.same_model(found['family'], loaded)
@@ -149,7 +151,9 @@ def update_controlnet_filenames():
     ext_dirs = (shared.opts.data.get("control_net_models_path", None), getattr(shared.cmd_opts, 'controlnet_dir', None))
     extra_lora_paths = (extra_lora_path for extra_lora_path in ext_dirs
                         if extra_lora_path is not None and os.path.exists(extra_lora_path))
-    paths = [controlnet_dir, *extra_lora_paths]
+    from modules_forge import role_loader
+    # the model patches of models/model_patches and --model-patches-dir are units of their family too
+    paths = [controlnet_dir, *extra_lora_paths, *(path for path in role_loader.role_roots('model_patch') if os.path.isdir(path))]
 
     for path in paths:
         sort_by = shared.opts.data.get("control_net_models_sort_models_by", "name")

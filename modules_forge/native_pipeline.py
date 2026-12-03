@@ -668,15 +668,26 @@ def guider(p, family, positive, negative, cfg):
     return None
 
 
-def controlled(p, positive, negative, rows=None, hires=False):
-    # the ControlNet units the extension kept on p, the images of the pass and of the rows of the sub-batch
+def controlled(p, unet, positive, negative, rows=None, hires=False):
+    import inspect
+    from modules_forge import family_hints
+
+    # the ControlNet units the extension kept on p, the images of the pass and of the rows of the sub-batch: a ControlNet
+    # on the conds, a model patch on the model by its recipe
+    vae = p.sd_model.forge_objects.vae
     for unit in getattr(p, 'native_controlnets', None) or []:
         if not unit['hires' if hires else 'first']:
             continue
         image = unit['image_hr' if hires else 'image']
         image = (image if rows is None else image[rows[0]:rows[-1] + 1]).movedim(1, -1)
-        positive, negative = call('controlnet_apply', recipe('controlnet_apply'), positive, negative, unit['control'], image, unit['strength'], unit['start'], unit['end'], vae=p.sd_model.forge_objects.vae)
-    return positive, negative
+        name = unit.get('patch')
+        if name is None:
+            positive, negative = call('controlnet_apply', recipe('controlnet_apply'), positive, negative, unit['control'], image, unit['strength'], unit['start'], unit['end'], vae=vae)
+            continue
+        function = recipe(name)
+        fixed = {'model_patch': unit['control'], family_hints.RECIPES[name].get('image', 'image'): image, 'strength': unit['strength'], 'start_percent': unit['start'], 'end_percent': unit['end']}
+        unet = call(name, function, unet, **dict(fixed, **({'vae': vae} if 'vae' in inspect.signature(function).parameters else {})))
+    return unet, positive, negative
 
 
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False):
@@ -688,7 +699,7 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
     if len(scheduled[0]) > 1:
         unet = composable(p, family, unet, scheduled[0], cfg)
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
-    positive, negative = controlled(p, positive, negative, rows, hires)
+    unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
     return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
                                        guider=guider(p, family, positive, negative, cfg))

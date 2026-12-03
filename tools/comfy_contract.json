@@ -492,6 +492,20 @@
    "source": "comfy_extras/nodes_mahiro.py",
    "symbol": "Mahiro.execute"
   },
+  "minimax_h3.MiniMaxH3FunControlBlockPatch": {
+   "body_hash": "2de11083b3f9f2888609923f26dfb560e020bd167d86031f1bb59163127c5a24",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3FunControlBlockPatch"
+  },
+  "minimax_h3.MiniMaxH3FunControlPatch": {
+   "body_hash": "1d161eff282728f1ae4d4ebe6e1c4df47ba84c29b67d665041f05df4186717ee",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3FunControlPatch"
+  },
   "minimax_h3._av_latent": {
    "body_hash": "ac62bd7ceeedb9a2b1c0cf9b554d8631984aa02ec530a4f92c00b5d17f747364",
    "commit": "026ed501",
@@ -554,6 +568,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "align_frame_count"
+  },
+  "minimax_h3.minimax_h3_fun_controlnet_apply": {
+   "body_hash": "2426b1f2e4819eeb03ac4a6754ff791be4c170d712c0eb0147388b2d97caa134",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3FunControlNetApply.execute"
   },
   "minimax_h3.minimax_h3_image_conditioning": {
    "body_hash": "31777ebcbecfa840d5d70df5d87fda30195555bbae2ed3ac0bbdf34ed681b397",
@@ -680,6 +701,79 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_model_downscale.py",
    "symbol": "PatchModelAddDownscale.execute"
+  },
+  "model_patch.DiffSynthCnetPatch": {
+   "body_hash": "8f13fdbd871c5daf4b75d417cfe184d85955ea69abcb84c14767babd195a958c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "DiffSynthCnetPatch"
+  },
+  "model_patch.QwenImage21FunControlBlockPatch": {
+   "body_hash": "364bd264cecb031373ef679534778cbc120c259f49edfa62d5d5bcab4ea35375",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "QwenImage21FunControlBlockPatch"
+  },
+  "model_patch.QwenImage21FunControlPatch": {
+   "body_hash": "5a236855ff6a6143341acb54e50d0d1a38aa70457b6e14ac73433e1bd7765111",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "QwenImage21FunControlPatch"
+  },
+  "model_patch.ZImageControlPatch": {
+   "body_hash": "ae23eb8ab79c7fc1fe480acf2ff0f5169ab17f669e7603429dca5fe708992656",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "ZImageControlPatch"
+  },
+  "model_patch.anima_lllite_apply": {
+   "body_hash": "6174164b5f2fc3a8049b4bac02cf7a32884ffc53e2a3cc798a139e1b33b7c99f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "AnimaLLLiteApply.apply_patch"
+  },
+  "model_patch.diffsynth_controlnet": {
+   "body_hash": "f129956b8986966d1dd82c88c14df113b3fa91d773a1c2d3e42cad6cffe9f59d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "QwenImageDiffsynthControlnet.diffsynth_controlnet"
+  },
+  "model_patch.dit_patch_operations": {
+   "body_hash": "95bf93c2b854b7746eea99a7c16b6c36a7355e944816216d3565a41e7a80bb3d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "dit_patch_operations"
+  },
+  "model_patch.in_sigma_range": {
+   "body_hash": "6ad9477e6215418faf6419c54d6701b2fdfa46453bd1dc319330c89c4793def0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "in_sigma_range"
+  },
+  "model_patch.load_model_patch": {
+   "body_hash": "648bdb9a4581c3b8d95c2c73bfdfe048efee4c56792282580c493e415c670ec9",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "1936c7334a65cb321af0c621e90675ad2ff81eb67663cef1aa6fc240dc8e843c",
+    "note": "takes the path the ControlNet unit resolves in place of name and folder_paths, which reForge does not have, the BlockWise, SigLIP and MultiTalk branches name classes that are not copied and are not reached, reForge loads only the patches a recipe of the family takes"
+   },
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "ModelPatchLoader.load_model_patch"
+  },
+  "model_patch.z_image_convert": {
+   "body_hash": "a6b7bf4e32b931857ffe1f8f7e4fe30c54e176eb61d7926a5255480f07b0d998",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "z_image_convert"
   },
   "moss_image.text_encode_moss_image_edit": {
    "body_hash": "5d291947309dd921b8cc6672da81565f07db6c613806c76a7d38ad469854de59",
