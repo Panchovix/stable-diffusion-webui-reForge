@@ -1,5 +1,4 @@
 import collections
-import copy
 import os
 
 Gate = collections.namedtuple('Gate', ['name', 'needs', 'enabled', 'mode'], defaults=[None])
@@ -16,7 +15,6 @@ GATES = {
     'SelfAttentionGuidance Integrated': Gate('SAG', ('unet_blocks',), (0,)),
     'HyperTile Integrated': Gate('HyperTile', ('unet_blocks',), (0,)),
     'Kohya HRFix Integrated': Gate('Kohya HRFix', ('unet_blocks',), (0,)),
-    'ControlNet': Gate('ControlNet', ('unet_blocks',), 'units'),
     'MultiDiffusion Integrated': Gate('MultiDiffusion', ('latent_4d',), (0,)),
     'LatentModifier Integrated': Gate('Latent Modifier', ('latent_4d', 'discrete_timesteps'), (0, 4, 9, 17, 23)),
     'DynamicThresholding (CFG-Fix) Integrated': Gate('Dynamic Thresholding', ('discrete_timesteps',), (0,)),
@@ -28,19 +26,7 @@ HOOKS = ('process', 'before_process_batch', 'process_batch', 'process_before_eve
 
 
 def switched_on(args, enabled):
-    if enabled == 'units':
-        return [i for i, unit in enumerate(args) if unit is not None and (unit.get('enabled', True) if isinstance(unit, dict) else getattr(unit, 'enabled', False))]
     return [i for i in enabled if i < len(args) and args[i]]
-
-
-def switched_off(value):
-    if isinstance(value, dict):
-        return dict(value, enabled=False)
-    if hasattr(value, 'enabled'):
-        value = copy.copy(value)
-        value.enabled = False
-        return value
-    return False
 
 
 def timestep_scale(model_sampling):
@@ -106,7 +92,7 @@ def apply(p, alwayson):
         native_pipeline.notice(p, f'{gate.name}{mode} has no effect on {label}: {reason}. Skipped')
         skipped.append(gate.name)
         for i in on:
-            args[script.args_from + i] = switched_off(own[i])
+            args[script.args_from + i] = False
     if skipped:
         p.script_args = type(p.script_args)(args)
     if p.get_token_merging_ratio() and not family.caps.get('unet_blocks'):

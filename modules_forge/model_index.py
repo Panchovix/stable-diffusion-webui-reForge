@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import functools
 import json
 import os
@@ -15,7 +16,7 @@ import comfy.sd
 import comfy.supported_models
 import comfy.utils
 from modules import cache, paths, shared
-from modules_forge import families
+from modules_forge import families, family_hints
 
 EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin')
 HEADERS = ('.safetensors', '.sft', '.gguf')
@@ -227,3 +228,83 @@ def family(entry):
 
 def diffusion_models():
     return [entry for entry in index().values() if entry.get('cls') and family(entry).sampling_mode == 'native']
+
+
+def control_kind(sd):
+    # the loader comfy.controlnet.load_controlnet_state_dict picks for a state dict, by the same keys
+    if 'after_proj_list.18.bias' in sd:
+        return 'hunyuandit'
+    if 'lora_controlnet' in sd:
+        return 'control_lora'
+    if 'controlnet_cond_embedding.conv_in.weight' in sd:
+        return 'cldm'
+    if 'controlnet_blocks.0.weight' in sd:
+        if 'double_blocks.0.img_attn.norm.key_norm.scale' in sd:
+            return 'flux_xlabs'
+        if 'pos_embed_input.proj.weight' in sd:
+            return 'sd35' if 'transformer_blocks.0.adaLN_modulation.1.bias' in sd else 'mmdit'
+        if 'transformer_blocks.0.img_mlp.net.0.proj.weight' in sd:
+            return 'qwen_instantx'
+        if 'controlnet_x_embedder.weight' in sd:
+            return 'flux_instantx'
+    elif all(key in sd for key in ('control_blocks.0.after_proj.weight', 'control_blocks.0.img_mod.1.weight', 'control_img_in.weight')):
+        return 'qwen_fun'
+    elif 'controlnet_blocks.0.linear.weight' in sd:
+        return 'mistoline'
+    if 'control_model.zero_convs.0.0.weight' in sd or 'zero_convs.0.0.weight' in sd:
+        return 'cldm'
+    if any(key in sd for key in ('adapter', 'adapter.body.0.resnets.0.block1.weight', 'body.0.in_conv.weight', 'backbone.0.0.weight', 'backbone.10.blocks.0.weight')) or 'conv_in.weight' in sd and 'body.0.block2.weight' in sd:
+        return 't2i_adapter'
+    return None
+
+
+def control_family(sd, kind, values=None):
+    # the model class the loader takes its config from, or the one the hints name for a loader that reads none
+    import comfy.controlnet
+
+    def detect(state_dict, prefix=''):
+        with values or contextlib.nullcontext():
+            return attempt(comfy.model_detection.model_config_from_unet, state_dict, prefix, True)
+    config = None
+    if kind in family_hints.CONTROLNET_CLASS:
+        return family_hints.CONTROLNET_CLASS[kind]
+    if kind in ('hunyuandit', 'flux_xlabs', 'qwen_instantx'):
+        config = detect(sd)
+    elif kind in ('mmdit', 'flux_instantx'):
+        converted = attempt(comfy.model_detection.convert_diffusers_mmdit, dict(sd), '')
+        config = detect(converted) if converted is not None else None
+    elif kind == 'mistoline':
+        config = detect(comfy.controlnet.convert_mistoline(dict(sd)))
+    elif kind == 'cldm' and 'controlnet_cond_embedding.conv_in.weight' in sd:
+        unet = attempt(comfy.model_detection.unet_config_from_diffusers_unet, dict(sd))
+        config = attempt(comfy.model_detection.model_config_from_unet_config, unet) if unet is not None else None
+    elif kind == 'cldm':
+        config = detect(sd, 'control_model.' if 'control_model.zero_convs.0.0.weight' in sd else '')
+    name = type(config).__name__ if config is not None else None
+    return None if name in (None, 'BASE') else name
+
+
+@functools.cache
+def control_header(path, mtime):
+    if not path.lower().endswith(HEADERS) or path.lower().endswith('.gguf'):
+        return None
+    with open(path, 'rb', buffering=0) as f:
+        size = struct.unpack('<Q', read_exact(f, 8))[0]
+        if size > comfy.utils._SAFETENSORS_MAX_HEADER_SIZE:
+            raise ValueError('the safetensors header is too large')
+        header = json.loads(read_exact(f, size))
+    header.pop('__metadata__', None)
+    sd = {k: torch.empty(v['shape'], dtype=comfy.utils._TYPES.get(v['dtype'], torch.uint8), device='meta') for k, v in header.items()}
+    kind = control_kind(sd)
+    return {'control': kind, 'family': control_family(sd, kind, Values(path, 8 + size, header, sd))} if kind is not None else None
+
+
+def control_file(path):
+    return attempt(lambda: control_header(path, os.stat(path).st_mtime_ns))
+
+
+def same_model(name, family):
+    # a ControlNet for a class fits the class, its subclasses and its bases with the same image model
+    by_name = {cls.__name__: cls for cls in comfy.supported_models.models}
+    a, b = by_name.get(name), by_name.get(family.cls)
+    return a is not None and b is not None and (a is b or (issubclass(a, b) or issubclass(b, a)) and a.unet_config.get('image_model') == b.unet_config.get('image_model'))

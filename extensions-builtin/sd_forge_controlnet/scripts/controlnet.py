@@ -36,6 +36,7 @@ import functools
 
 from PIL import Image
 from modules_forge.shared import try_load_supported_control_model
+from modules_forge import model_index, native_pipeline
 from modules_forge.supported_controlnet import ControlModelPatcher
 
 # Gradio 3.32 bug fix
@@ -269,8 +270,11 @@ class ControlNetForForgeOfficial(scripts.Script):
     @staticmethod
     def get_target_dimensions(p: StableDiffusionProcessing) -> Tuple[int, int, int, int]:
         """Returns (h, w, hr_h, hr_w)."""
-        h = align_dim_latent(p.height)
-        w = align_dim_latent(p.width)
+        # a native family samples at the sides rounded up to its multiple
+        multiple = (p.sd_model.family.size_multiple or 1) if native_pipeline.applies(p.sd_model) else None
+        align = align_dim_latent if multiple is None else lambda side: -(-side // multiple) * multiple
+        h = align(p.height)
+        w = align(p.width)
 
         high_res_fix = (
                 isinstance(p, StableDiffusionProcessingTxt2Img)
@@ -282,8 +286,8 @@ class ControlNetForForgeOfficial(scripts.Script):
                 hr_x = int(p.width * p.hr_scale)
             else:
                 hr_y, hr_x = p.hr_resize_y, p.hr_resize_x
-            hr_y = align_dim_latent(hr_y)
-            hr_x = align_dim_latent(hr_x)
+            hr_y = align(hr_y)
+            hr_x = align(hr_x)
         else:
             hr_y = h
             hr_x = w
@@ -548,6 +552,52 @@ class ControlNetForForgeOfficial(scripts.Script):
         return
 
     @staticmethod
+    def native_problem(p, unit: ControlNetUnit, preprocessor) -> Optional[str]:
+        label = native_pipeline.label(p.sd_model.family)
+        if preprocessor is not None and preprocessor.do_not_need_model:
+            return f'the {preprocessor.name} preprocessor patches the UNet'
+        if unit.model == 'None':
+            return 'no control model is selected'
+        filename = global_state.get_controlnet_filename(unit.model)
+        found = model_index.control_file(filename) or {}
+        if found.get('control') is None or not model_index.same_model(found.get('family'), p.sd_model.family):
+            return f'{os.path.basename(filename)} is not a ControlNet the pinned loader takes for {label}'
+        return None
+
+    @staticmethod
+    def native_skip(p, unit: ControlNetUnit, reason: str) -> None:
+        native_pipeline.notice(p, f'ControlNet {unit.model if unit.model != "None" else unit.module} has no effect on {native_pipeline.label(p.sd_model.family)}: {reason}. Skipped')
+        skipped = p.extra_generation_params.get('No effect on this family')
+        if 'ControlNet' not in (skipped or '').split(', '):
+            p.extra_generation_params['No effect on this family'] = 'ControlNet' if not skipped else f'{skipped}, ControlNet'
+
+    @torch.no_grad()
+    def native_unit(self, p, unit: ControlNetUnit, params: ControlNetCachedParameters, *args, **kwargs):
+        # the native pipeline hangs the control on its conds in each pass, from what is kept on p here
+        has_high_res_fix = isinstance(p, StableDiffusionProcessingTxt2Img) and getattr(p, 'enable_hr', False)
+        hr_option = unit.hr_option if has_high_res_fix else HiResFixOption.BOTH
+        images = []
+        for cond, mask in ((params.control_cond, params.control_mask), (params.control_cond_for_hr_fix, params.control_mask_for_hr_fix)):
+            cond = torch.split(cond, p.batch_size)[p.iteration] if isinstance(cond, torch.Tensor) else cond
+            mask = torch.split(mask, p.batch_size)[p.iteration] if isinstance(mask, torch.Tensor) else mask
+            unet, reason = p.sd_model.forge_objects.unet, None
+            try:
+                cond, mask = params.preprocessor.process_before_every_sampling(p, cond, mask, *args, **dict(kwargs, unit=unit, params=params, cond_original=cond.clone() if isinstance(cond, torch.Tensor) else cond, mask_original=mask.clone() if isinstance(mask, torch.Tensor) else mask))
+            except Exception as e:
+                reason = f'the {params.preprocessor.name} preprocessor fails on it ({type(e).__name__}: {e})'
+            if p.sd_model.forge_objects.unet is not unet:
+                reason = f'the {params.preprocessor.name} preprocessor patches the UNet'
+            if reason is not None:
+                p.sd_model.forge_objects.unet = unet
+                self.native_skip(p, unit, reason)
+                return False
+            images.append(cond)
+        p.native_controlnets.append(dict(control=params.model.model_patcher, image=images[0], image_hr=images[1], strength=float(unit.weight),
+                                         start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled))
+        logger.info(f"ControlNet Method {params.preprocessor.name} hung on the native conds.")
+        return True
+
+    @staticmethod
     def bound_check_params(unit: ControlNetUnit) -> None:
         """
         Checks and corrects negative parameters in ControlNetUnit 'unit'.
@@ -588,6 +638,12 @@ class ControlNetForForgeOfficial(scripts.Script):
         Infotext.write_infotext(enabled_units, p)
         for i, unit in enumerate(enabled_units):
             self.bound_check_params(unit)
+            if native_pipeline.applies(p.sd_model):
+                reason = self.native_problem(p, unit, global_state.get_preprocessor(unit.module))
+                if reason is not None:
+                    self.native_skip(p, unit, reason)
+                    self.current_params[i] = None
+                    continue
             params = ControlNetCachedParameters()
             self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
             self.current_params[i] = params
@@ -595,13 +651,24 @@ class ControlNetForForgeOfficial(scripts.Script):
 
     @torch.no_grad()
     def process_before_every_sampling(self, p, *args, **kwargs):
+        native = native_pipeline.applies(p.sd_model)
+        if native:
+            p.native_controlnets = []
         for i, unit in enumerate(self.get_enabled_units(args)):
+            if self.current_params[i] is None:
+                continue
+            if native:
+                if not self.native_unit(p, unit, self.current_params[i], *args, **kwargs):
+                    self.current_params[i] = None
+                continue
             self.process_unit_before_every_sampling(p, unit, self.current_params[i], *args, **kwargs)
         return
 
     @torch.no_grad()
     def postprocess_batch_list(self, p, pp, *args, **kwargs):
         for i, unit in enumerate(self.get_enabled_units(args)):
+            if self.current_params[i] is None:
+                continue
             self.process_unit_after_every_sampling(p, unit, self.current_params[i], pp, *args, **kwargs)
         return
 

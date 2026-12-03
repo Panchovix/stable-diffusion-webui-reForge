@@ -668,7 +668,18 @@ def guider(p, family, positive, negative, cfg):
     return None
 
 
-def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None):
+def controlled(p, positive, negative, rows=None, hires=False):
+    # the ControlNet units the extension kept on p, the images of the pass and of the rows of the sub-batch
+    for unit in getattr(p, 'native_controlnets', None) or []:
+        if not unit['hires' if hires else 'first']:
+            continue
+        image = unit['image_hr' if hires else 'image']
+        image = (image if rows is None else image[rows[0]:rows[-1] + 1]).movedim(1, -1)
+        positive, negative = call('controlnet_apply', recipe('controlnet_apply'), positive, negative, unit['control'], image, unit['strength'], unit['start'], unit['end'], vae=p.sd_model.forge_objects.vae)
+    return positive, negative
+
+
+def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False):
     from modules_forge import prompt_route, sampling_host, sampling_link
 
     sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
@@ -677,6 +688,7 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
     if len(scheduled[0]) > 1:
         unet = composable(p, family, unet, scheduled[0], cfg)
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
+    positive, negative = controlled(p, positive, negative, rows, hires)
     return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
                                        guider=guider(p, family, positive, negative, cfg))
@@ -803,15 +815,15 @@ def sub_batch(p, unet, latent, group):
     return latent, comfy.sample.prepare_noise(latent, p.seeds[0], noise_inds=group)
 
 
-def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None):
+def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False):
     import torch
 
     if len(groups) == 1:
-        return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask)
+        return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires)
     out = []
     for group, part in zip(groups, scheduled):
         sub, noise = sub_batch(p, unet, latent, group)
-        out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask))
+        out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask, group, hires))
     return torch.cat(out)
 
 
@@ -837,7 +849,7 @@ def hires(p, family, unet, objects, latent, variant=None):
     groups = batches(p.hr_prompts, p.hr_negative_prompts)
     scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps) for g in groups]
     return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
-                  scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength)
+                  scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True)
 
 
 def generate(p):

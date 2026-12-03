@@ -1,12 +1,16 @@
 import os
 import torch
-from comfy.controlnet import ControlLora, ControlNet, load_t2i_adapter, ControlBase
+from comfy.controlnet import ControlLora, ControlNet, load_t2i_adapter, ControlBase, load_controlnet_state_dict
 from comfy.model_patcher import ModelPatcher
 from comfy import model_management, utils, ops, model_detection
 from comfy.cldm import cldm
 from comfy.ops import manual_cast
 from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.shared import add_supported_control_model
+from modules_forge import model_index
+
+# kinds of model_index.control_kind the cldm builder below does not know
+PINNED_ONLY = ('hunyuandit', 'flux_xlabs', 'sd35', 'mmdit', 'qwen_instantx', 'flux_instantx', 'qwen_fun', 'mistoline')
 
 
 class ControlModelPatcher:
@@ -37,6 +41,10 @@ class ControlModelPatcher:
 class ControlNetPatcher(ControlModelPatcher):
     @staticmethod
     def try_build_from_state_dict(controlnet_data, ckpt_path):
+        if model_index.control_kind(controlnet_data) in PINNED_ONLY:
+            control = load_controlnet_state_dict(controlnet_data)
+            return ControlNetPatcher(control) if control is not None else None
+
         if "lora_controlnet" in controlnet_data:
             return ControlNetPatcher(ControlLora(controlnet_data))
 

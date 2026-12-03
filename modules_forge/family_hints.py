@@ -51,7 +51,12 @@ RECIPES = {
     'flf2v_resize': {'function': 'post_processing.scale_dimensions', 'applies_to': 'frame_image'},
     'flf2v_sampler': {'function': 'custom_sampler.sampler_euler_ancestral', 'applies_to': 'sampler'},
     'lt_crop_guides': {'function': 'lt.ltxv_crop_guides', 'applies_to': 'latent'},
+    'controlnet_apply': {'function': 'controlnet_apply.apply_controlnet', 'applies_to': 'control'},
 }
+
+# ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
+# model_index.control_kind, and the class they are made for
+CONTROLNET_CLASS = {'sd35': 'SD3', 'qwen_fun': 'QwenImage'}
 
 REJECTED = {
     'nf4': 'bitsandbytes NF4 is not supported: the pinned ComfyUI has no NF4 layers, use a bf16, fp8 or nvfp4 file',

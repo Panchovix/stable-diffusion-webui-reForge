@@ -163,6 +163,13 @@
    "source": "comfy_extras/nodes_audio.py",
    "symbol": "vae_decode_audio"
   },
+  "controlnet_apply.apply_controlnet": {
+   "body_hash": "f8c831ce04e8a0838ba3c7271507896f125c455664e0eed4a79d07545a6e00b1",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "nodes.py",
+   "symbol": "ControlNetApplyAdvanced.apply_controlnet"
+  },
   "custom_sampler.manual_sigmas": {
    "body_hash": "e3f386f8ed00d4d21454418307ede333c8973081f59970bd48feb6bec203aa5b",
    "commit": "026ed501",

@@ -239,7 +239,7 @@ def run_checks():
     checks["gate: a 4D flow family skips Latent Modifier for its discrete timesteps and keeps MultiDiffusion"] = p.script_args[0] is False and p.script_args[25] is True and lines == ["Notice: Latent Modifier has no effect on MOSS-Image: it needs discrete timesteps. Skipped"]
     units = [{"enabled": True, "module": "canny"}, {"module": "depth"}, {"enabled": False}]
     p, lines = gated(anima, [(Builtin, "ControlNet", units)])
-    checks["gate: enabled ControlNet units are switched off on copies"] = [u.get("enabled") for u in p.script_args] == [False, False, False] and units[0]["enabled"] is True and "enabled" not in units[1] and lines == ["Notice: ControlNet has no effect on Anima: it needs UNet blocks. Skipped"]
+    checks["gate: ControlNet units pass the gate as they are, the extension decides each one on a native family"] = p.script_args == tuple(units) and lines == [] and p.extra_generation_params == {}
     p, lines = gated(anima, [(ThirdParty, "PAG", [False]), (Builtin, "plain", [True])], tome=0.3)
     checks["gate: third-party scripts with process hooks are named on an unverified family, ToMe is skipped"] = lines == ["Notice: ToMe has no effect on Anima: it needs UNet blocks. Skipped", "Notice: Anima is not verified with third-party scripts, they run on it as they are: PAG"] and p.extra_generation_params == {"No effect on this family": "ToMe"}
 
@@ -937,6 +937,122 @@ def run_checks():
     p.hr_prompts, p.hr_negative_prompts = ["cat", "dog"], ["neg", "neg"]
     out, seen, _ = toy_generate(p)
     checks["toy generate hires: the second pass also takes one prompt per image"] = len(seen) == 4 + 3 * 2 and [sorted(c[1]) for c in calls][4:] == [sorted([markers[x], -1.0]) for x in ("cat", "dog") for _ in range(3)]
+
+    from modules_forge import model_index
+    import comfy.controlnet
+
+    def family_named(name):
+        return families.describe(by_name[name])
+
+    seen_control = []
+
+    class ControlDiT(ToyDiT):
+        def forward(self, x, t, context=None, control=None, **kwargs):
+            seen_control.append(None if control is None else [round(v, 6) for v in control["middle"][0].tolist()])
+            out = super().forward(x, t, context=context, **kwargs)
+            return out if control is None else out + control["middle"][0].reshape(-1, *[1] * (x.ndim - 1))
+
+    class ToyControl(comfy.controlnet.ControlBase):
+        # the mean of the hint rows times the strength, inside the timestep range, like ControlNet.get_control
+        def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+            prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options) if self.previous_controlnet is not None else None
+            if self.timestep_range is not None and (t[0] > self.timestep_range[0] or t[0] < self.timestep_range[1]):
+                return prev
+            hint = comfy.controlnet.broadcast_image_to(self.cond_hint_original, x_noisy.shape[0], batched_number)
+            return self.control_merge({"middle": [hint.mean(dim=(1, 2, 3)) * self.strength]}, prev, x_noisy.dtype)
+
+        def copy(self):
+            c = ToyControl()
+            self.copy_to(c)
+            return c
+
+    def control_p(prompts, units, **fields):
+        p = toy_p(prompts, **fields)
+        p.sd_model.forge_objects.unet.model.diffusion_model = ControlDiT()
+        p.native_controlnets = units
+        return p
+
+    def unit(values, hr_values=None, **fields):
+        image = torch.tensor(values, dtype=torch.float32).reshape(-1, 1, 1, 1).expand(-1, 3, 32, 32).contiguous()
+        image_hr = image if hr_values is None else torch.tensor(hr_values, dtype=torch.float32).reshape(-1, 1, 1, 1).expand(-1, 3, 48, 48).contiguous()
+        return dict(dict(control=ToyControl(), image=image, image_hr=image_hr, strength=1.0, start=0.0, end=1.0, first=True, hires=True), **fields)
+
+    def control_run(p):
+        seen_control.clear()
+        out = toy_generate(p)
+        return out, list(seen_control)
+
+    applied = []
+    original_apply = native_pipeline.recipe("controlnet_apply")
+    from modules_forge.comfy_recipes import controlnet_apply
+    controlnet_apply.apply_controlnet = lambda *args, **kwargs: applied.append((args, kwargs)) or original_apply(*args, **kwargs)
+    try:
+        positive = [[torch.zeros([1, 2, 4]), {"timestep_start": 1.0}], [torch.zeros([1, 2, 4]), {"timestep_end": 0.5}]]
+        negative = [[torch.zeros([1, 2, 4]), {}]]
+        p = types.SimpleNamespace(native_controlnets=[unit([0.25]), unit([0.5], strength=0.0), unit([0.75], first=False)], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae")))
+        pos, neg = native_pipeline.controlled(p, positive, negative)
+        hung = {id(x[1]["control"]) for x in pos + neg}
+        first_pos, first_calls = pos[0][1]["control"], list(applied)
+        hires_pos, hires_neg = native_pipeline.controlled(p, positive, negative, hires=True)
+    finally:
+        controlnet_apply.apply_controlnet = original_apply
+    checks["CN1: controlnet_apply is ControlNetApplyAdvanced.apply_controlnet registered as a control recipe, one copy of each unit on every cond of the positive and the negative, control_apply_to_uncond False, the VAE of the model, the image as IMAGE BHWC"] = (
+        family_hints.RECIPES["controlnet_apply"] == {"function": "controlnet_apply.apply_controlnet", "applies_to": "control"}
+        and len(hung) == 1 and all(x[1]["control_apply_to_uncond"] is False for x in pos + neg) and pos[0][1]["timestep_start"] == 1.0 and "control" not in positive[0][1]
+        and first_pos.strength == 1.0 and first_pos.timestep_percent_range == (0.0, 1.0) and list(first_pos.cond_hint_original.shape) == [1, 3, 32, 32]
+        and [a[1]["vae"] for a in first_calls] == ["vae"] * 2 and list(first_calls[0][0][3].shape) == [1, 32, 32, 3])
+    checks["CN1: strength 0 leaves the conds as they are, a unit off in a pass is not hung, the hires pass takes the hires image and chains units by previous_controlnet"] = (
+        len(applied) == 5 and hires_pos[0][1]["control"].previous_controlnet is not None and float(hires_pos[0][1]["control"].cond_hint_original.mean()) == 0.75
+        and float(hires_pos[0][1]["control"].previous_controlnet.cond_hint_original.mean()) == 0.25 and hires_pos[0][1]["control"] is hires_neg[0][1]["control"])
+
+    _, plain = control_run(control_p(["cat"], []))
+    (_, sigmas, _), controls = control_run(control_p(["cat"], [unit([0.5])]))
+    (_, late_sigmas, _), late_controls = control_run(control_p(["cat"], [unit([0.5], start=0.4)]))
+    checks["CN1 toy generate: the control of the unit reaches the DiT in the batched cond and uncond of every step, start 0.4 keeps the first two of four steps without it"] = (
+        plain == [None] * 4 and controls == [[0.5]] * 4 and late_controls == [None, None, [0.5], [0.5]] and sigmas == late_sigmas)
+    _, controls = control_run(control_p(["cat", "dog"], [unit([0.25, 0.75])]))
+    _, same_prompt = control_run(control_p(["cat", "cat"], [unit([0.25, 0.75])]))
+    checks["CN1 toy generate: one prompt per image samples in sub-batches and each one takes its own rows of the control image, a whole batch takes them all"] = controls == [[0.25]] * 4 + [[0.75]] * 4 and same_prompt == [[0.25, 0.75, 0.25, 0.75]] * 4
+    hp = control_p(["cat"], [unit([0.5], [0.125])], enable_hr=True, hr_upscale_to_x=48, hr_upscale_to_y=48, truncate_x=0, truncate_y=0, hr_upscaler="Latent",
+                   latent_scale_mode=webui_shared.latent_upscale_modes.get("Latent"), hr_second_pass_steps=3, hr_cfg=0.0, hr_prompts=["cat"], hr_negative_prompts=["neg"],
+                   hr_sampler_name=None, hr_scheduler=None, denoising_strength=0.5)
+    _, hires_controls = control_run(hp)
+    hp.native_controlnets = [unit([0.5], [0.125], hires=False)]
+    _, low_only = control_run(hp)
+    checks["CN1 toy generate hires: the second pass takes the hires image of the unit, Low res only leaves it out of the second pass"] = hires_controls == [[0.5]] * 4 + [[0.125]] * 3 and low_only == [[0.5]] * 4 + [None] * 3
+
+    taken = []
+    loaders = ("load_controlnet_hunyuandit", "load_controlnet_flux_xlabs_mistoline", "load_controlnet_sd35", "load_controlnet_mmdit", "load_controlnet_qwen_instantx", "load_controlnet_flux_instantx", "load_controlnet_qwen_fun", "load_t2i_adapter", "ControlLora")
+    saved = {name: getattr(comfy.controlnet, name) for name in loaders}
+    for name in loaders:
+        setattr(comfy.controlnet, name, lambda *args, _name=name, **kwargs: taken.append(_name))
+    cases = {
+        "hunyuandit": ["after_proj_list.18.bias"], "control_lora": ["lora_controlnet"], "flux_xlabs": ["controlnet_blocks.0.weight", "double_blocks.0.img_attn.norm.key_norm.scale"],
+        "sd35": ["controlnet_blocks.0.weight", "pos_embed_input.proj.weight", "transformer_blocks.0.adaLN_modulation.1.bias"], "mmdit": ["controlnet_blocks.0.weight", "pos_embed_input.proj.weight"],
+        "qwen_instantx": ["controlnet_blocks.0.weight", "transformer_blocks.0.img_mlp.net.0.proj.weight"], "flux_instantx": ["controlnet_blocks.0.weight", "controlnet_x_embedder.weight"],
+        "qwen_fun": ["control_blocks.0.after_proj.weight", "control_blocks.0.img_mod.1.weight", "control_img_in.weight"], "mistoline": ["controlnet_blocks.0.linear.weight"],
+        "t2i_adapter": ["body.0.in_conv.weight"], None: ["model.diffusion_model.input_blocks.0.0.weight"],
+    }
+    expected = {"hunyuandit": "load_controlnet_hunyuandit", "control_lora": "ControlLora", "flux_xlabs": "load_controlnet_flux_xlabs_mistoline", "sd35": "load_controlnet_sd35", "mmdit": "load_controlnet_mmdit",
+                "qwen_instantx": "load_controlnet_qwen_instantx", "flux_instantx": "load_controlnet_flux_instantx", "qwen_fun": "load_controlnet_qwen_fun", "mistoline": "load_controlnet_flux_xlabs_mistoline",
+                "t2i_adapter": "load_t2i_adapter", None: "load_t2i_adapter"}
+    kinds_ok = []
+    try:
+        for kind, keys in cases.items():
+            taken.clear()
+            sd = {key: torch.zeros([1]) for key in keys}
+            got = model_index.control_kind(dict(sd))
+            with contextlib.redirect_stdout(io.StringIO()):
+                comfy.controlnet.load_controlnet_state_dict(dict(sd))
+            kinds_ok.append(got == kind and taken == [expected[kind]])
+    finally:
+        for name, value in saved.items():
+            setattr(comfy.controlnet, name, value)
+    checks["CN1: control_kind takes the branch of comfy.controlnet.load_controlnet_state_dict for every DiT loader, Control-LoRA and the T2I adapter, and None for a state dict the pin does not take"] = all(kinds_ok) and len(kinds_ok) == len(cases)
+    checks["CN1: a ControlNet fits its class, a subclass with the same image model and not another model: Flux on Schnell, not on Flux 2, SD 1.5 not on SDXL"] = (
+        model_index.same_model("QwenImage", family_named("QwenImage")) and model_index.same_model("Flux", family_named("FluxSchnell")) and not model_index.same_model("Flux", family_named("Flux2"))
+        and not model_index.same_model("SD15", family_named("SDXL")) and model_index.same_model("SDXL", family_named("SDXL")) and not model_index.same_model(None, family_named("SDXL"))
+        and family_hints.CONTROLNET_CLASS == {"sd35": "SD3", "qwen_fun": "QwenImage"})
 
     import ast
     from modules_forge.comfy_recipes import textgen
