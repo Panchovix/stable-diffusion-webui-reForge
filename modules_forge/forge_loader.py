@@ -267,8 +267,13 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     for module in (unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), getattr(forge_objects.vae, 'first_stage_model', None)):
         if module is not None:
             module.requires_grad_(False)
-    if args.torch_compile and not family.compile_verified:
-        print(f'{family.label or family.name} has no compile window yet, it runs in eager')
+    if args.torch_compile:
+        from modules import shared
+        from modules_forge import torch_compile
+        if family.compile_verified or shared.opts.torch_compile_unverified_families:
+            torch_compile.apply(unet, args, family)
+        else:
+            print(f'{family.label or family.name} has no compile window yet, it runs in eager')
     sd_model = forge_model.NativeModel(family, forge_objects)
     sd_model.sd_model_hash = checkpoint_info.calculate_shorthash()
     sd_model.sd_model_checkpoint = checkpoint_info.filename

@@ -1,0 +1,188 @@
+import contextlib
+import importlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def family(kind, dimensions, nested=False, compile_verified=False, name=None):
+    return types.SimpleNamespace(name=name or f"Test{kind}", label=None, kind=kind, nested=nested, compile_verified=compile_verified,
+                                 latent={"channels": 16, "dimensions": dimensions, "spatial": 8, "temporal": 4})
+
+
+def marked(hook, *shape, soft=True):
+    import torch
+    x = torch.zeros(shape)
+    hook(None, (x,))
+    hard = set(getattr(x, "_dynamo_dynamic_indices", set()))
+    weak = set(getattr(x, "_dynamo_weak_dynamic_indices", set()))
+    if soft:
+        return weak if not hard else None
+    return hard if not weak else None
+
+
+def soft_marks(x):
+    return set(getattr(x, "_dynamo_weak_dynamic_indices", set())) if not getattr(x, "_dynamo_dynamic_indices", None) else None
+
+
+def compile_checks():
+    from modules_forge import args_parser, torch_compile
+
+    def kwargs(*flags, sage=False):
+        cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = torch_compile.compile_kwargs(cmd_args, sage)
+        options = {k: v for k, v in result["options"].items() if k != "guard_filter_fn"}
+        return result["backend"], result["dynamic"], options
+
+    checks = {}
+    for sage in (False, True):
+        checks[f"compile_kwargs: max-autotune without --torch-compile-cudagraphs is max-autotune-no-cudagraphs (sage={sage})"] = (
+            kwargs("--torch-compile-mode", "max-autotune", sage=sage) == kwargs("--torch-compile-mode", "max-autotune-no-cudagraphs", sage=sage))
+    checks["compile_kwargs: max-autotune with --torch-compile-cudagraphs and no sage keeps triton.cudagraphs"] = (
+        kwargs("--torch-compile-mode", "max-autotune", "--torch-compile-cudagraphs")[2].get("triton.cudagraphs") is True)
+    return checks
+
+
+def dims_checks():
+    import torch
+    from modules_forge import torch_compile
+
+    checks = {}
+    sd = torch_compile.dynamic_dims_hook(None)
+    checks["dims: the SD path marks height and width of a 4D latent as hard dynamic and nothing else"] = marked(sd, 1, 4, 8, 8, soft=False) == {2, 3} and marked(sd, 1, 4, 2, 8, 8, soft=False) == set()
+    image = torch_compile.dynamic_dims_hook(family("image", 2))
+    checks["dims: an image family marks height and width of a 4D latent"] = marked(image, 1, 16, 8, 8) == {2, 3}
+    for kind in ("video", "av"):
+        hook = torch_compile.dynamic_dims_hook(family(kind, 3))
+        checks[f"dims: a family of kind {kind} marks frames, height and width of a 5D latent"] = marked(hook, 1, 16, 3, 8, 8) == {2, 3, 4}
+    still = torch_compile.dynamic_dims_hook(family("image", 3))
+    checks["dims: an image family with a 3D latent format marks height and width of its 5D latent"] = marked(still, 1, 16, 1, 8, 8) == {3, 4}
+    nested = torch_compile.dynamic_dims_hook(family("av", 3, nested=True, name="LTXAV"))
+    listed = [torch.zeros(1, 128, 3, 8, 8), torch.zeros(1, 8, 12, 16)]
+    nested(None, (listed,))
+    checks["dims: LTXAV marks frames, height and width of the video latent and the time of the [B, C, T, F] audio latent"] = [soft_marks(x) for x in listed] == [{2, 3, 4}, {2}]
+    minimax = torch_compile.dynamic_dims_hook(family("av", 3, nested=True, name="MiniMaxH3"))
+    listed = (torch.zeros(1, 24, 3, 8, 8), torch.zeros(1, 32, 2, 20))
+    minimax(None, (listed,))
+    checks["dims: MiniMax H3 marks frames, height and width of the video latent and the time of the [B, C, 2, T] audio latent"] = [soft_marks(x) for x in listed] == [{2, 3, 4}, {3}]
+    listed = [torch.zeros(1, 16, 3, 8, 8), torch.zeros(1, 8, 12, 16), torch.zeros(1, 1, 64)]
+    nested_unknown = torch_compile.dynamic_dims_hook(family("av", 3, nested=True))
+    nested_unknown(None, (listed,))
+    checks["dims: a nested family without a known audio layout marks only the video latent, and a 3D element marks nothing"] = [soft_marks(x) for x in listed] == [{2, 3, 4}, set(), set()]
+    checks["dims: a mismatched ndim marks nothing"] = (marked(image, 1, 16, 1, 8, 8) == set() and marked(nested, 1, 16, 3, 8, 8) == set()
+                                                         and marked(torch_compile.dynamic_dims_hook(family("video", 3)), 1, 16, 8, 8) == set())
+    audio = torch_compile.dynamic_dims_hook(family("audio", 1))
+    checks["dims: a family with a 1D latent format marks nothing"] = marked(audio, 1, 8, 64) == set()
+    return checks
+
+
+def specialized_checks():
+    import torch
+    import torch._dynamo
+    from modules_forge import torch_compile
+
+    class FramesInRope(torch.nn.Module):
+        def forward(self, x):
+            return x * torch.linspace(0, 1, steps=x.shape[2]).view(1, 1, -1, 1, 1)
+
+    torch._dynamo.reset()
+    compiled = torch.compile(FramesInRope(), backend="eager", dynamic=None)
+    compiled.register_forward_pre_hook(torch_compile.dynamic_dims_hook(family("video", 3)))
+    try:
+        with torch.no_grad():
+            for shape in ((1, 4, 3, 8, 8), (1, 4, 5, 12, 8)):
+                compiled(torch.randn(shape))
+        ok = True
+    except Exception as e:
+        print("specialized:", type(e).__name__, str(e)[:300])
+        ok = False
+    torch._dynamo.reset()
+    return {"dims: a model that specializes the frames of a video latent recompiles under compile instead of raising": ok}
+
+
+def sage_checks():
+    import torch
+    from modules_forge import args_parser, attention_sage, torch_compile
+
+    def sage_for(fam, *flags, comfy_sage=False):
+        cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
+        diffusion_model = torch.nn.Linear(1, 1)
+        unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu",
+                                     get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: None)
+        with mock.patch.object(attention_sage, "available", return_value=True), \
+                mock.patch("comfy.model_management.sage_attention_enabled", return_value=comfy_sage), \
+                mock.patch.object(torch_compile, "compile_kwargs", return_value=None) as kwargs:
+            torch_compile.apply(unet, cmd_args, fam)
+        return kwargs.call_args.args[1] if kwargs.called else None
+
+    return {
+        "apply: a family loaded by roles with --use-sage-attention compiles without sage": sage_for(family("image", 2), "--use-sage-attention") is False,
+        "apply: the SD path with --use-sage-attention and sage available compiles with sage": sage_for(None, "--use-sage-attention") is True,
+        "apply: the SD path without --use-sage-attention compiles without sage": sage_for(None) is False,
+        "apply: a family compiles with sage when the backend attention is sage": sage_for(family("image", 2), comfy_sage=True) is True,
+    }
+
+
+def loader_checks():
+    from modules import shared, shared_options
+    from modules_forge import forge_loader
+
+    def load(compile_verified, option):
+        fam = family("image", 2, compile_verified=compile_verified)
+        unet = types.SimpleNamespace(model=types.SimpleNamespace(model_config=None, requires_grad_=lambda flag: None))
+        forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
+        checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="x.safetensors")
+        out = io.StringIO()
+        with mock.patch.object(forge_loader.args, "torch_compile", True), \
+                mock.patch.object(shared, "opts", types.SimpleNamespace(torch_compile_unverified_families=option)), \
+                mock.patch.object(forge_loader.families, "describe", return_value=fam), \
+                mock.patch.object(forge_loader.forge_model, "NativeModel", lambda f, o: types.SimpleNamespace()), \
+                mock.patch.object(forge_loader, "weights_info", return_value={"text": "bf16"}), \
+                mock.patch.object(forge_loader, "native_roles", return_value={}), \
+                mock.patch("modules_forge.torch_compile.apply") as apply, contextlib.redirect_stdout(out):
+            forge_loader.native_model(types.SimpleNamespace(record=lambda name: None), checkpoint, forge_objects, "Automatic", "cpu")
+        return apply, out.getvalue(), unet, fam
+
+    checks = {}
+    apply, out, _, _ = load(False, False)
+    checks["native_model: an unverified family with the option off is not compiled and prints the eager notice"] = not apply.called and "has no compile window yet, it runs in eager" in out
+    apply, out, unet, fam = load(False, True)
+    checks["native_model: the hidden option compiles an unverified family, with the family"] = (
+        apply.call_count == 1 and apply.call_args.args[0] is unet and apply.call_args.args[2] is fam and "runs in eager" not in out)
+    apply, out, unet, fam = load(True, False)
+    checks["native_model: a family with a verified compile window compiles on load"] = apply.call_count == 1 and apply.call_args.args[2] is fam and "runs in eager" not in out
+    info = shared_options.options_templates.get("torch_compile_unverified_families")
+    checks["option: torch_compile_unverified_families is a hidden option, off by default"] = info is not None and info.default is False and info.section[0] is None
+    return checks
+
+
+def main():
+    sys.path.insert(0, ROOT)
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data, "--loglevel", "warning"]
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+        importlib.import_module("modules.processing")
+        checks = {**compile_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks()}
+    for name, ok in checks.items():
+        print("ok  " if ok else "FAIL", name)
+    print("OK" if all(checks.values()) else "FAIL")
+    return 0 if all(checks.values()) else 1
+
+
+def test_torch_compile():
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ["OK"], result.stdout + result.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())

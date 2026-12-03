@@ -30,9 +30,40 @@ def skip_step_guards(guard_entries):
     return [not ("transformer_options" in entry.name and any(f"['{key}']" in entry.name for key in STEP_KEYS)) for entry in guard_entries]
 
 
-def mark_spatial_dims_dynamic(module, args):
-    if args[0].ndim == 4:
-        torch._dynamo.mark_dynamic(args[0], [2, 3])
+AUDIO_TIME_AXIS = {"LTXAV": 2, "MiniMaxH3": 3}
+
+
+def dynamic_dims(family):
+    if family is None:
+        return 4, [2, 3]
+    if family.nested:
+        audio = AUDIO_TIME_AXIS.get(family.name)
+        return list, {5: [2, 3, 4], **({4: [audio]} if audio is not None else {})}
+    dimensions = (family.latent or {}).get("dimensions")
+    if dimensions == 2:
+        return 4, [2, 3]
+    if dimensions == 3:
+        return 5, ([2] if family.kind in ("video", "av") else []) + [3, 4]
+    return None, []
+
+
+def dynamic_dims_hook(family):
+    ndim, dims = dynamic_dims(family)
+    # a hard mark raises when the model specializes the dim (Wan frames in its RoPE), a soft one recompiles
+    mark = torch._dynamo.mark_dynamic if family is None else torch._dynamo.maybe_mark_dynamic
+
+    def mark_dims_dynamic(module, args):
+        if not dims or not args:
+            return
+        if ndim is list:
+            if isinstance(args[0], (list, tuple)):
+                for x in args[0]:
+                    if isinstance(x, torch.Tensor) and x.ndim in dims:
+                        mark(x, dims[x.ndim])
+        elif isinstance(args[0], torch.Tensor) and args[0].ndim == ndim:
+            mark(args[0], dims)
+
+    return mark_dims_dynamic
 
 
 def eager_reason(model, transformer_options):
@@ -103,7 +134,7 @@ def warn_unsupported_attention():
     logging.warning("torch.compile: split and sub-quadratic attention are not supported under compile, running eager")
 
 
-def apply(unet, cmd_args):
+def apply(unet, cmd_args, family=None):
     if unet.is_dynamic():
         logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
         return
@@ -114,13 +145,16 @@ def apply(unet, cmd_args):
     if w4a8:
         logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
         return
+    import comfy.model_management
     from modules_forge import attention_sage
 
+    # reForge registers its sage wrappers only for the SD UNet, a family loaded by roles keeps the attention of the backend
     sage3 = None
-    if cmd_args.use_sage_attention3:
+    if family is None and cmd_args.use_sage_attention3:
         from modules_forge import attention_sage3
         sage3 = attention_sage3.function(unet.load_device)
-    kwargs = compile_kwargs(cmd_args, (cmd_args.use_sage_attention and attention_sage.available()) or sage3 is not None)
+    sage = (family is None and cmd_args.use_sage_attention and attention_sage.available()) or sage3 is not None or comfy.model_management.sage_attention_enabled()
+    kwargs = compile_kwargs(cmd_args, bool(sage))
     if kwargs is None:
         return
     if sage3 is not None:
@@ -136,7 +170,7 @@ def apply(unet, cmd_args):
     else:
         torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
     compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
-    compiled.register_forward_pre_hook(mark_spatial_dims_dynamic)
+    compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
     unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs))
