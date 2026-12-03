@@ -20,6 +20,12 @@ def pending(step):
     raise NotImplementedError(f'native pipeline not implemented yet for {step}')
 
 
+def stop_audio(family):
+    # txt2img, img2img and inpaint all stop here, before the text encoder and the VAE run
+    if getattr(family, 'kind', None) == 'audio':
+        pending(f'audio models ({label(family)}, {family.cls})')
+
+
 def sampler_name(sampler):
     import comfy.samplers
     from modules import sd_samplers, sd_samplers_kdiffusion
@@ -161,6 +167,7 @@ def empty_latent(family, batch_size, width, height, frames=None):
     import torch
 
     latent = family.latent
+    stop_audio(family)
     if latent['dimensions'] not in (2, 3):
         pending(f"{latent['dimensions']}D latents ({label(family)})")
     ratio = latent['spatial']
@@ -190,6 +197,7 @@ def noise_mask(mask):
 def init_latent(p, pixels, mask=None):
     import comfy.utils
 
+    stop_audio(p.sd_model.family)
     latent = encode(p.sd_model.forge_objects.vae, pixels)
     if p.resize_mode == 3:
         ratio = p.sd_model.family.latent['spatial']
@@ -883,6 +891,7 @@ def generate(p):
     from modules_forge import family_controls, feature_gate, prompt_route
 
     family = p.sd_model.family
+    stop_audio(family)
     check(family, p.sampler_name, p.scheduler)
     if family.seed_required and p.seed is None:
         raise ValueError(f'{label(family)} needs an integer seed, -1 for a random one: the request has none')

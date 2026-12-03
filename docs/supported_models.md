@@ -8,14 +8,14 @@ What each status means:
 - **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI. A family without them also counts as verified when its outputs match ComfyUI with the text encoder and VAE picked by hand (Flux.2).
 - **next in line, not available yet**: hints for them exist in `modules_forge/family_hints.py`, but they are not available in this branch yet.
 - **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result. A separate text encoder loads with the text encoder type `modules_forge/family_hints.py` names for the class (its `CLIPTYPE` table, which covers every image class whose text encoder ComfyUI picks by type) or with ComfyUI's default type, and the hints of the image classes name the label, the kind when the latent format says video for an image model, and the text encoder and VAE files the Automatic choice takes. The load can still stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
-- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role at a tiny size and with few steps (a short video for video models), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. No class has the flag yet: the smoke windows have not run.
-- **not supported**: audio and 3D shape models (the native path stops on 1D latents with "native pipeline not implemented yet", even though the WebUI has video and audio outputs for the families that make them), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
+- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role at a tiny size and with few steps (a short video for video models, and for audio models the stop before sampling), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. No class has the flag yet: the smoke windows have not run.
+- **not supported**: audio models, which load and then stop before sampling with "native pipeline not implemented yet for audio models (<label>, <class>)" (the hints give them kind `audio`, ACE-Step included, whose latent format is 2D), even though the WebUI has video and audio outputs for the families that make them, 3D shape models (the native path stops on their 1D latents), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
 
 
 How the classes without hints for every part load by role:
 
 - Pixel space classes (`ZImagePixelSpace`, `PixelDiTT2I`, `ChromaRadiance`, `HiDreamO1`, `SenseNovaU15`) sample RGB pixels: loaded by role they take no VAE file, as the `pixel_space` choice of ComfyUI's VAELoader.
-- Classes whose text encoder is two files (Flux.1 with `clip_l` and `t5xxl`, Kandinsky 5 image with Qwen2.5-VL 7B and `clip_l`, NewBie on `Lumina2` with `gemma_3_4b` and `jina_clip_v2`) load it from a folder in `models/text_encoders` that holds exactly those two `.safetensors` files, chosen in the Text Encoder setting. One file alone loads a different encoder.
+- Classes whose text encoder is two files (Flux.1 with `clip_l` and `t5xxl`, Kandinsky 5 image and video with Qwen2.5-VL 7B and `clip_l`, NewBie on `Lumina2` with `gemma_3_4b` and `jina_clip_v2`, HunyuanVideo with `llava_llama3` and `clip_l`, HunyuanVideo 1.5 with Qwen2.5-VL 7B and `byt5_small_glyphxl`, ACE-Step 1.5 with its two Qwen3 files) load it from a folder in `models/text_encoders` that holds exactly those two `.safetensors` files, chosen in the Text Encoder setting. One file alone loads a different encoder.
 - SD3 (three text encoder files) and HiDream-I1 (four) cannot load their whole text encoder by role: with one file the text encoder type of the hints loads only that part. Their checkpoints with the text encoders inside load whole.
 - HiDream-O1 runs its text encoder inside the diffusion model, and the role loader always asks for a text encoder file, so it does not load by role.
 
@@ -41,7 +41,7 @@ How the classes without hints for every part load by role:
 | `SV3D_u` | SV3D, orbit views of an object from one image | not supported |
 | `SV3D_p` | SV3D with camera poses, orbit views of an object from one image | not supported |
 | `SD3` | Stable Diffusion 3 and 3.5, image | loads, not verified |
-| `StableAudio3` | Stable Audio, audio | not supported |
+| `StableAudio3` | Stable Audio 3, audio | not supported |
 | `StableAudio` | Stable Audio Open, audio | not supported |
 | `AuraFlow` | AuraFlow, image | loads, not verified |
 | `PixArtAlpha` | PixArt-alpha, image | loads, not verified |
@@ -75,7 +75,7 @@ How the classes without hints for every part load by role:
 | `PixelDiTT2I` | PixelDiT, image in pixel space | loads, not verified |
 | `Lumina2` | Lumina Image 2.0 and NewBie, image | loads, not verified |
 | `WAN22_T2V` | Wan 2.2 5B, video | loads, not verified |
-| `WAN21_CausalAR_T2V` | WAN21_CausalAR_T2V | loads, not verified |
+| `WAN21_CausalAR_T2V` | Wan 2.1 causal (frame by frame) text to video, video | loads, not verified |
 | `WAN21_T2V` | Wan 2.1 and 2.2 14B text to video, video | loads, not verified |
 | `WAN21_I2V` | Wan 2.1 and 2.2 14B image to video, video | loads, not verified |
 | `WAN21_FunControl2V` | Wan Fun Control, video | loads, not verified |
@@ -83,14 +83,14 @@ How the classes without hints for every part load by role:
 | `WAN21_Camera` | Wan 2.1 Fun Camera, video | loads, not verified |
 | `WAN22_Camera` | Wan 2.2 Fun Camera, video | loads, not verified |
 | `WAN22_S2V` | Wan 2.2 speech to video, video | loads, not verified |
-| `WAN21_HuMo` | WAN21_HuMo | loads, not verified |
+| `WAN21_HuMo` | HuMo on Wan 2.1, video from text, image and audio | loads, not verified |
 | `WAN22_Animate` | Wan 2.2 Animate, video | loads, not verified |
-| `WAN_Animate2` | WAN_Animate2 | loads, not verified |
+| `WAN_Animate2` | Wan Animate 2, character animation, video | loads, not verified |
 | `WAN21_FlowRVS` | WAN21_FlowRVS | loads, not verified |
-| `WAN21_SCAIL` | WAN21_SCAIL | loads, not verified |
-| `WAN21_SCAIL2` | WAN21_SCAIL2 | loads, not verified |
-| `WAN22_RelayVSR` | WAN22_RelayVSR | loads, not verified |
-| `WAN22_WanDancer` | WAN22_WanDancer | loads, not verified |
+| `WAN21_SCAIL` | SCAIL on Wan 2.1, character animation from a pose and a reference, video | loads, not verified |
+| `WAN21_SCAIL2` | SCAIL 2 on Wan 2.1, character animation from a pose and a reference, video | loads, not verified |
+| `WAN22_RelayVSR` | RelayVSR on Wan 2.2, video super-resolution | loads, not verified |
+| `WAN22_WanDancer` | WanDancer on Wan 2.2, dance video from music | loads, not verified |
 | `Hunyuan3Dv2mini` | Hunyuan3D 2.0 mini, 3D shape | not supported |
 | `Hunyuan3Dv2` | Hunyuan3D 2.0, 3D shape | not supported |
 | `Hunyuan3Dv2_1` | Hunyuan3D 2.1, 3D shape | not supported |
@@ -103,8 +103,8 @@ How the classes without hints for every part load by role:
 | `ChromaRadiance` | Chroma Radiance, image in pixel space | loads, not verified |
 | `ACEStep` | ACE-Step, audio | not supported |
 | `ACEStep15` | ACE-Step 1.5, audio | not supported |
-| `MiniMaxMusic3` | MiniMaxMusic3 | not supported |
-| `YuE2` | YuE2 | not supported |
+| `MiniMaxMusic3` | MiniMax Music 3, audio | not supported |
+| `YuE2` | YuE2, songs from lyrics, audio | not supported |
 | `Omnigen2` | OmniGen2, image | loads, not verified |
 | `Boogu` | Boogu Image Edit, image editing | loads, not verified |
 | `MageFlow` | Mage-Flow, image | loads, not verified |
@@ -115,7 +115,7 @@ How the classes without hints for every part load by role:
 | `Krea2` | Krea 2, image | generates natively, verified against ComfyUI |
 | `MOSSImage` | MOSS-Image, image | generates natively, verified against ComfyUI |
 | `Fibo2` | Fibo 2, image editing (also the RMBG 3 background removal files) | loads, not verified |
-| `PAN2` | PAN2 | loads, not verified |
+| `PAN2` | PAN 2, video | loads, not verified |
 | `Flux2` | Flux.2, image | generates natively, verified against ComfyUI |
 | `Flux3` | Flux.3, image | loads, not verified |
 | `Lens` | Lens, image | loads, not verified |

@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDERS = []
@@ -38,7 +39,29 @@ IMAGE = [
     ('Kandinsky5Image', 'kandinsky5lite_t2i.safetensors', ('qwen_2.5_vl_7b_fp8_scaled.safetensors', 'clip_l.safetensors'), 'kandinsky5.te'),
     ('Lumina2', 'NewBie-Image-Exp0.1-bf16.safetensors', ('gemma_3_4b_it_bf16.safetensors', 'jina_clip_v2_bf16.safetensors'), 'newbie.te'),
 ]
-ROWS = IMAGE
+UMT5 = ('umt5_xxl_fp8_e4m3fn_scaled.safetensors',)
+VIDEO = [
+    ('WAN22_T2V', 'Wan2_2-TI2V-5B_fp8_e5m2_scaled_KJ.safetensors', UMT5, 'wan.te'),
+    ('WAN21_T2V', 'wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors', UMT5, 'wan.te'),
+    ('WAN21_CausalAR_T2V', 'causal_forcing-framewise.safetensors', UMT5, 'wan.te'),
+    ('WAN21_Vace', 'wan2.1_vace_1.3B_fp16.safetensors', UMT5, 'wan.te'),
+    ('HunyuanVideo', 'hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors', ('llava_llama3_fp8_scaled.safetensors', 'clip_l.safetensors'), 'hunyuan_video.hunyuan_video_clip'),
+    ('HunyuanVideo15', 'hunyuanvideo1.5_480p_t2v_cfg_distilled_fp8_scaled.safetensors', ('qwen_2.5_vl_7b_fp8_scaled.safetensors', 'byt5_small_glyphxl_fp16.safetensors'), 'hunyuan_image.te'),
+    ('Kandinsky5', 'kandinsky5lite_t2v_sft_5s.safetensors', ('qwen_2.5_vl_7b_fp8_scaled.safetensors', 'clip_l.safetensors'), 'kandinsky5.te'),
+    ('CosmosT2V', 'Cosmos-1_0-Diffusion-7B-Text2World.safetensors', ('oldt5_xxl_fp8_e4m3fn_scaled.safetensors',), 'cosmos.te'),
+    ('GenmoMochi', 'mochi_preview_fp8_scaled.safetensors', ('t5xxl_fp8_e4m3fn_scaled.safetensors',), 'genmo.mochi_te'),
+    ('LTXV', 'ltx-video-2b-v0.9.5.safetensors', ('t5xxl_fp8_e4m3fn_scaled.safetensors',), 'genmo.mochi_te', 'lt.LTXVT5Tokenizer'),
+    ('PAN2', 'pan2_int8_convrot.safetensors', ('qwen3.5_9b_bf16.safetensors',), 'pan2.te'),
+    ('CogVideoX_Inpaint', 'void_pass1.safetensors', ('t5xxl_fp8_e4m3fn_scaled.safetensors',), 'cogvideo.cogvideo_te'),
+]
+AUDIO = [
+    ('ACEStep15', 'acestep_v1.5_turbo.safetensors', ('qwen_0.6b_ace15.safetensors', 'qwen_1.7b_ace15.safetensors'), 'ace15.te'),
+    ('MiniMaxMusic3', 'minimax_music3_dit_fp16.safetensors', ('minimax_music3_text_encoder_pruned_int8_convrot.safetensors',), 'minimax_music.MiniMaxMusic3TEModel'),
+    ('StableAudio', 'stable-audio-open-1.0.safetensors', ('t5-base.safetensors',), 'sa_t5.SAT5Model'),
+    ('StableAudio3', 'stable_audio_3_small_music.safetensors', ('t5gemma_b_b_ul2.safetensors',), 'sa3.SAT5GemmaModel'),
+]
+AUDIO_CLASSES = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'MiniMaxMusic3', 'YuE2'}
+ROWS = IMAGE + VIDEO + AUDIO
 # the diffusion models built on the meta device from their header: class, file name choices, arch, model type
 BUILT = [('Flux2', ('flux-2-klein-4b.safetensors',), 'dit', 'FLUX'), ('ZImage', ('z_image_turbo_bf16.safetensors', 'zimage_turbo_w4a4.safetensors'), 'dit', 'FLOW')]
 PIXEL_SPACE = {'ZImagePixelSpace', 'PixelDiTT2I', 'PiD', 'ChromaRadiance', 'HiDreamO1', 'SenseNovaU15'}
@@ -84,10 +107,10 @@ def picked_text_encoder(paths, family):
         with loaded[0][2]:
             comfy.sd.load_text_encoder_state_dicts([sd for sd, _, _ in loaded], clip_type=role_loader.clip_type(family))
     except Picked as e:
-        return role_loader.module_name(e.args[0].clip)
+        return role_loader.module_name(e.args[0].clip), role_loader.module_name(e.args[0].tokenizer)
     finally:
         comfy.sd.CLIP = clip
-    return None
+    return None, None
 
 
 def built(path):
@@ -108,20 +131,33 @@ def run_checks():
     import torch
     import comfy.sd
     import comfy.supported_models
-    from modules_forge import families, family_hints, model_index, role_loader
+    from modules_forge import families, family_hints, model_index, native_pipeline, role_loader
 
     by_name = {cls.__name__: cls for cls in comfy.supported_models.models}
     described = {name: families.describe(cls) for name, cls in by_name.items()}
     checks = {}
     checks['smoke_verified is a descriptor field, false for every class until its smoke window'] = all(f.smoke_verified is False for f in described.values())
-    checks['the image classes on disk have a label and their smoke flag in the hints'] = all('label' in family_hints.HINTS.get(cls, {}) and family_hints.HINTS[cls].get('smoke_verified') is False for cls, *_ in IMAGE if cls != 'Flux2')
+    checks['the image, video and audio classes on disk have a label and their smoke flag in the hints'] = all('label' in family_hints.HINTS.get(cls, {}) and family_hints.HINTS[cls].get('smoke_verified') is False for cls, *_ in ROWS if cls != 'Flux2')
+    checks['every Wan class of the pin takes the WAN text encoder type'] = all(family_hints.CLIPTYPE.get(n) == 'WAN' for n in described if n.startswith('WAN') and n != 'WAN21_FlowRVS')
+    checks['audio: kind audio for the audio classes, ACE-Step by hint on its 2D latent'] = {n for n, f in described.items() if f.kind == 'audio'} == AUDIO_CLASSES
+    stops = {}
+    for name in sorted(AUDIO_CLASSES):
+        # without a VAE or with an init latent anything past the stop raises something else
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=described[name], forge_objects=None), init_latent=object(), resize_mode=0)
+        for path, run in (('txt2img', lambda: native_pipeline.empty_latent(described[name], 1, 64, 64)), ('img2img', lambda: native_pipeline.init_latent(p, None)), ('generate', lambda: native_pipeline.generate(p))):
+            try:
+                run()
+            except Exception as e:
+                stops[name, path] = str(e) if isinstance(e, NotImplementedError) else repr(e)
+    print('audio stops:', stops)
+    checks['audio: txt2img, img2img and inpaint stop before sampling with a message that names the family and its class'] = all(stops.get((n, path)) == f'native pipeline not implemented yet for audio models ({described[n].label}, {n})' for n in AUDIO_CLASSES for path in ('txt2img', 'img2img', 'generate'))
     checks['kind image by hint for the image classes with a 3D latent'] = all(described[n].kind == 'image' and described[n].frames_rule is None for n in ('QwenImage', 'JoyImage', 'MingImage', 'CosmosT2IPredict2', 'HunyuanImage21Refiner'))
     checks['pixel space: exactly the classes with an RGB latent at full size'] = {n for n, f in described.items() if role_loader.pixel_space(f)} == PIXEL_SPACE
     vae = comfy.sd.VAE(sd={'pixel_space_vae': torch.tensor(1.0)})
     checks['the pixel space VAE of the role loader takes and gives RGB at full size'] = (vae.latent_channels, vae.downscale_ratio, vae.upscale_ratio, vae.latent_dim) == (3, 1, 1, 2)
 
     seen, skipped = [], []
-    for cls, dit, tes, expected in ROWS:
+    for cls, dit, tes, expected, *tokenizer in ROWS:
         family = described[cls]
         path = find(dit)
         if path is None:
@@ -134,9 +170,9 @@ def run_checks():
         if None in paths:
             skipped += [name for name, p in zip(tes, paths) if p is None]
             continue
-        found = picked_text_encoder(paths, family)
-        print('text encoder', cls, family.clip_type, ' + '.join(tes), '->', found, '(expects', family.te_expected, ')')
-        seen.append(found == expected and found in (role_loader.expected_text_encoders(family) or (found,)))
+        found, words = picked_text_encoder(paths, family)
+        print('text encoder', cls, family.clip_type, ' + '.join(tes), '->', found, words, '(expects', family.te_expected, ')')
+        seen.append(found == expected and found in (role_loader.expected_text_encoders(family) or (found,)) and tokenizer in ([], [words]))
     for name in sorted(set(skipped)):
         print('skip: not found', name)
     if seen:
