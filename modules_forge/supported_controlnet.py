@@ -9,8 +9,9 @@ from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.shared import add_supported_control_model
 from modules_forge import model_index
 
-# kinds of model_index.control_kind the cldm builder below does not know
-PINNED_ONLY = ('hunyuandit', 'flux_xlabs', 'sd35', 'mmdit', 'qwen_instantx', 'flux_instantx', 'qwen_fun', 'mistoline')
+# kinds of model_index.control_kind that stay on the cldm builder below instead of the pinned loader: a kind whose GPU
+# run differs from the builder goes here and is declared
+FORK_BUILT = ()
 
 
 class ControlModelPatcher:
@@ -41,9 +42,17 @@ class ControlModelPatcher:
 class ControlNetPatcher(ControlModelPatcher):
     @staticmethod
     def try_build_from_state_dict(controlnet_data, ckpt_path):
-        if model_index.control_kind(controlnet_data) in PINNED_ONLY:
-            control = load_controlnet_state_dict(controlnet_data)
-            return ControlNetPatcher(control) if control is not None else None
+        kind = model_index.control_kind(controlnet_data)
+        if kind is not None and kind not in FORK_BUILT:
+            # comfy.controlnet.load_controlnet takes the global average pooling from the name the same way
+            filename = os.path.splitext(ckpt_path)[0]
+            control = load_controlnet_state_dict(controlnet_data, model_options={'global_average_pooling': True} if filename.endswith(("_shuffle", "_shuffle_fp16")) else {})
+            if control is None:
+                return None
+            if getattr(control, 'control_model', None) is not None:
+                # the InstantID modifier of IPAdapterPlus.py finds its ControlNet by this name
+                control.control_model.model_file_name = os.path.basename(ckpt_path)
+            return ControlNetPatcher(control)
 
         if "lora_controlnet" in controlnet_data:
             return ControlNetPatcher(ControlLora(controlnet_data))
