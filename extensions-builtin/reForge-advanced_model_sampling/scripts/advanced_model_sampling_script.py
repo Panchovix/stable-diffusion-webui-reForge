@@ -24,6 +24,7 @@ class AdvancedModelSamplingScript(scripts.Script):
         self.stable_cascade_shift = 2.0
         self.sd3_shift = 4.5
         self.aura_flow_shift = 1.73
+        self.aura_flow_sampling = "flow"
         self.flux_max_shift = 1.15
         self.flux_base_shift = 0.5
         self.flux_width = 1024
@@ -160,6 +161,7 @@ class AdvancedModelSamplingScript(scripts.Script):
 
             with gr.Group(visible=(initial_mode == "Aura Flow")) as aura_flow_group:
                 aura_flow_shift = gr.Slider(label="Shift (Aura Flow)", minimum=0.0, maximum=100.0, step=0.01, value=aura_flow_shift_value)
+                aura_flow_sampling = gr.Radio(["flow", "img_to_img_velocity"], label="Aura Flow Sampling Type", value=self.aura_flow_sampling)
 
             with gr.Group(visible=(initial_mode == "Flux")) as flux_group:
                 flux_max_shift = gr.Slider(label="Max Shift", minimum=0.0, maximum=100.0, step=0.01, value=self.flux_max_shift)
@@ -186,7 +188,7 @@ class AdvancedModelSamplingScript(scripts.Script):
 
         return (enabled, sampling_mode, discrete_sampling, discrete_zsnr, continuous_edm_sampling, continuous_edm_sigma_max, continuous_edm_sigma_min,
                 continuous_v_sigma_max, continuous_v_sigma_min, stable_cascade_shift, sd3_shift, aura_flow_shift,
-                flux_max_shift, flux_base_shift, flux_width, flux_height)
+                flux_max_shift, flux_base_shift, flux_width, flux_height, aura_flow_sampling)
 
     def process(self, p, *args):
         p.advanced_model_sampling = (args[1], args[3]) if len(args) >= 16 and args[0] else None
@@ -197,6 +199,8 @@ class AdvancedModelSamplingScript(scripts.Script):
              self.continuous_edm_sigma_max, self.continuous_edm_sigma_min, self.continuous_v_sigma_max, self.continuous_v_sigma_min,
              self.stable_cascade_shift, self.sd3_shift, self.aura_flow_shift, self.flux_max_shift, self.flux_base_shift,
              self.flux_width, self.flux_height) = args[:16]
+            # the 17th argument came later: a request with 16 samples Aura Flow as flow
+            self.aura_flow_sampling = args[16] if len(args) > 16 else "flow"
         else:
             logging.warning("Not enough arguments provided to process_before_every_sampling")
             return
@@ -230,7 +234,7 @@ class AdvancedModelSamplingScript(scripts.Script):
             logging.info(f"[Advanced Sampling Debug] Applying SD3 sampling with shift={self.sd3_shift}")
             unet = model_advanced.model_sampling_sd3(unet, self.sd3_shift)
         elif self.sampling_mode == "Aura Flow":
-            unet = model_advanced.model_sampling_aura_flow(unet, self.aura_flow_shift)
+            unet = model_advanced.model_sampling_aura_flow(unet, self.aura_flow_shift, self.aura_flow_sampling)
         elif self.sampling_mode == "Flux":
             unet = model_advanced.model_sampling_flux(unet, self.flux_max_shift, self.flux_base_shift, self.flux_width, self.flux_height)
 
@@ -249,6 +253,7 @@ class AdvancedModelSamplingScript(scripts.Script):
             "stable_cascade_shift": self.stable_cascade_shift if self.sampling_mode == "Stable Cascade" else None,
             "sd3_shift": self.sd3_shift if self.sampling_mode == "SD3" else None,
             "aura_flow_shift": self.aura_flow_shift if self.sampling_mode == "Aura Flow" else None,
+            "aura_flow_sampling": self.aura_flow_sampling if self.sampling_mode == "Aura Flow" and self.aura_flow_sampling != "flow" else None,
             "flux_max_shift": self.flux_max_shift if self.sampling_mode == "Flux" else None,
             "flux_base_shift": self.flux_base_shift if self.sampling_mode == "Flux" else None,
             "flux_width": self.flux_width if self.sampling_mode == "Flux" else None,

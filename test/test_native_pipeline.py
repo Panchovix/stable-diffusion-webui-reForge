@@ -1239,10 +1239,23 @@ def run_checks():
     def handled(name):
         function = next(n for n in advanced.body if isinstance(n, pyast.FunctionDef) and n.name == name)
         return [c.comparators[0].value for c in pyast.walk(function) if isinstance(c, pyast.Compare) and isinstance(c.left, pyast.Name) and c.left.id == "sampling"]
-    checks["AM1: the AMS radios offer every sampling the pin's ModelSamplingDiscrete and ModelSamplingContinuousEDM take, the new ones at the end, the 16 positional arguments as they were"] = (
+    checks["AM1: the AMS radios offer every sampling the pin's ModelSamplingDiscrete, ModelSamplingContinuousEDM and ModelSamplingAuraFlow take, the new ones at the end, the 16 positional arguments as they were and the Aura Flow one as the 17th"] = (
         radios["Discrete Sampling Type"] == ["eps", "v_prediction", "lcm", "x0", "img_to_img", "img_to_img_flow"] and sorted(radios["Discrete Sampling Type"]) == sorted(handled("model_sampling_discrete"))
         and radios["Continuous EDM Sampling Type"] == ["v_prediction", "edm_playground_v2.5", "eps", "edm", "cosmos_rflow"] and sorted(radios["Continuous EDM Sampling Type"]) == sorted(handled("model_sampling_continuous_edm"))
-        and isinstance(ui_return.value, pyast.Tuple) and len(ui_return.value.elts) == 16)
+        and radios["Aura Flow Sampling Type"] == ["flow"] + handled("model_sampling_sd3")
+        and isinstance(ui_return.value, pyast.Tuple) and len(ui_return.value.elts) == 17 and ui_return.value.elts[15].id == "flux_height" and ui_return.value.elts[16].id == "aura_flow_sampling")
+    spec = importlib.util.spec_from_file_location("ams_script", os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py"))
+    ams_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ams_module)
+    ams = ams_module.AdvancedModelSamplingScript()
+
+    def aura_sampling(*extra):
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=cpu_unet("Krea2", comfy.model_base.ModelType.FLUX))), extra_generation_params={})
+        ams.process_before_every_sampling(p, True, "Aura Flow", "eps", False, "v_prediction", 120.0, 0.002, 500.0, 0.03, 2.0, 4.5, 1.73, 1.15, 0.5, 1024, 1024, *extra)
+        sampling = p.sd_model.forge_objects.unet.get_model_object("model_sampling")
+        return isinstance(sampling, comfy.model_sampling.IMG_TO_IMG_VELOCITY), isinstance(sampling, comfy.model_sampling.CONST), sampling.multiplier, p.extra_generation_params.get("aura_flow_sampling")
+    checks["AM1: Aura Flow samples img_to_img_velocity from the 17th argument with it in the infotext, flow without it or with flow, and a request of 16 arguments after one of 17 is flow again"] = (
+        aura_sampling("img_to_img_velocity") == (True, True, 1.0, "img_to_img_velocity") and aura_sampling() == aura_sampling("flow") == (False, True, 1.0, None))
 
     import ast
     from modules_forge.comfy_recipes import textgen
