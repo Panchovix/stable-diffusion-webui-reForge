@@ -112,6 +112,8 @@ Some extra flags that can help with performance or save VRAM, or more, depending
         Enable FP16 accumulation in cuBLAS operations (same as --fast fp16_accumulation).
     --torch-compile
         Compile the diffusion model with torch.compile. The --torch-compile-* flags tune it. Model families without a verified compile window run in eager mode. Turns dynamic VRAM off, with --enable-dynamic-vram the model runs without compiling.
+    --torch-compile-static
+        Compile with static shapes: no dimension is marked dynamic and dynamic=False, so every new resolution, batch size or prompt length compiles again. Faster kernels, more recompilations.
     --force-channels-last
         Force channels last format when inferencing the models.
     --cuda-device

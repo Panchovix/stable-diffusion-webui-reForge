@@ -50,6 +50,31 @@ def compile_checks():
     return checks
 
 
+def static_checks():
+    import torch
+    from modules_forge import args_parser, torch_compile
+
+    def run(*flags):
+        cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
+        diffusion_model = torch.nn.Linear(1, 1)
+        unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu",
+                                     get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: None)
+        out = io.StringIO()
+        with mock.patch.object(torch, "compile") as compile, contextlib.redirect_stdout(out):
+            torch_compile.apply(unet, cmd_args, family("image", 2))
+        line = next((l for l in out.getvalue().splitlines() if l.startswith("torch.compile: inductor backend, options")), "")
+        return compile.call_args.kwargs["dynamic"], compile.return_value.register_forward_pre_hook.call_count, line
+
+    dynamic, hooks, line = run("--torch-compile-static")
+    default_dynamic, default_hooks, default_line = run()
+    return {
+        "static: --torch-compile-static compiles with dynamic=False, registers no dynamic dims hook and logs static shapes":
+            dynamic is False and hooks == 0 and line.endswith(", static shapes"),
+        "static: without --torch-compile-static apply compiles with dynamic=None and registers the dynamic dims hook":
+            default_dynamic is None and default_hooks == 1 and default_line != "" and not default_line.endswith(", static shapes"),
+    }
+
+
 def dims_checks():
     import torch
     from modules_forge import torch_compile
@@ -305,7 +330,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **role_loader_checks(), **unload_checks()}
+        checks = {**compile_checks(), **static_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **role_loader_checks(), **unload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

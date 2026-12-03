@@ -100,6 +100,7 @@ parser.add_argument("--torch-compile-shape-padding", action='store_true', help="
 parser.add_argument("--torch-compile-cudagraphs", action='store_true', help="Enable CUDA graphs in the inductor backend. Ignored with sage attention")
 parser.add_argument("--torch-compile-trace", action='store_true', help="Enable tracing")
 parser.add_argument("--torch-compile-graph-diagram", action='store_true', help="Enable graph diagram")
+parser.add_argument("--torch-compile-static", action='store_true', help="Compile with static shapes: no dimension is marked dynamic and dynamic=False, so every new resolution, batch size or prompt length compiles again. Faster kernels, more recompilations")
 
 
 parser.add_argument("--supports-fp8-compute", action="store_true", help="ComfyUI will act like if the device supports fp8 compute.")

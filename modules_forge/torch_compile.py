@@ -128,10 +128,11 @@ def compile_kwargs(cmd_args, sage):
                 reason = "sage attention is active" if sage else "--torch-compile-cudagraphs is not set"
                 logging.warning("torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)", " and ".join(sources), reason)
             options["triton.cudagraphs"] = False
-    print(f"torch.compile: {backend} backend, options {options}")
+    static = cmd_args.torch_compile_static
+    print(f"torch.compile: {backend} backend, options {options}" + (", static shapes" if static else ""))
     options["guard_filter_fn"] = skip_step_guards
     limit = {"recompile_limit": RECOMPILE_LIMIT} if "recompile_limit" in inspect.signature(torch.compile).parameters else {}
-    return dict(backend=backend, options=options, dynamic=None, **limit)
+    return dict(backend=backend, options=options, dynamic=False if static else None, **limit)
 
 
 @functools.cache
@@ -175,7 +176,8 @@ def apply(unet, cmd_args, family=None):
     else:
         torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
     compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
-    compiled.register_forward_pre_hook(dynamic_dims_hook(family))
+    if not cmd_args.torch_compile_static:
+        compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
     unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs))
