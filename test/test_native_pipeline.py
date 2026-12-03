@@ -1061,9 +1061,9 @@ def run_checks():
         return types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=types.SimpleNamespace(model=types.SimpleNamespace(model_config=config))), **dict(dict(is_sdxl=False, is_sd2=False, is_sd1=False), **fields))
 
     detected = {"a.safetensors": {"control": "cldm", "family": "SDXL"}, "b.safetensors": {"control": "cldm", "family": "SD15"}, "c.safetensors": None, "d.safetensors": None,
-                "e.safetensors": {"control": "qwen_instantx", "family": "QwenImage"}, "f.safetensors": {"control": "control_lora", "family": None}}
+                "e.safetensors": {"control": "qwen_instantx", "family": "QwenImage"}, "f.safetensors": {"control": "control_lora", "family": None}, "g.safetensors": {"control": "cldm", "family": "SDXL"}}
     listed = {"None": "model.safetensors", "canny_a [1]": "a.safetensors", "canny_b [2]": "b.safetensors", "ip-adapter_canny_sd15 [3]": "c.safetensors",
-              "canny_d [4]": "d.safetensors", "union_e [5]": "e.safetensors", "canny_xl_f [6]": "f.safetensors"}
+              "canny_d [4]": "d.safetensors", "union_e [5]": "e.safetensors", "canny_xl_f [6]": "f.safetensors", "union_g [7]": "g.safetensors"}
     saved = (global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once)
     global_state.controlnet_filename_dict, global_state.controlnet_names = listed, list(listed)
     model_index.control_file = detected.get
@@ -1071,16 +1071,17 @@ def run_checks():
     try:
         for name, model in (("none", None), ("SDXL", loaded("SDXL", is_sdxl=True)), ("SD15", loaded("SD15", is_sd1=True)), ("QwenImage", loaded("QwenImage", family=family["Anima"]))):
             sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once = model, True
-            lists[name] = (global_state.get_family_controlnet_names(), global_state.get_filtered_controlnet_names("Canny"), global_state.select_control_type("All")[1])
+            lists[name] = (global_state.get_family_controlnet_names(), global_state.get_filtered_controlnet_names("Canny"), global_state.select_control_type("All")[1], global_state.get_filtered_controlnet_names("All"))
     finally:
         global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once = saved
     checks["CN2: the ControlNet list keeps the files the model index finds for the loaded class, on SD those it does not know by the name as before, on a native family none of them, and every file before a model is loaded"] = (
         lists["none"][0] == list(listed)
-        and lists["SDXL"][0] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["SD15"][0] == ["None", "canny_b [2]", "ip-adapter_canny_sd15 [3]", "canny_d [4]"]
+        and lists["SDXL"][0] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]", "union_g [7]"] and lists["SD15"][0] == ["None", "canny_b [2]", "ip-adapter_canny_sd15 [3]", "canny_d [4]"]
         and lists["QwenImage"][0] == ["None", "union_e [5]"]
         and all(lists[k][2] == lists[k][0] for k in ("SDXL", "SD15", "QwenImage")))
-    checks["CN2: the control type filter keeps its names and checks the class in place of the SD version of the name"] = (
-        lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["QwenImage"][1] == ["None"])
+    checks["CN2: the control type filter keeps its names on SD and checks the class in place of the SD version of the name, a native family lists its files under every type"] = (
+        lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["QwenImage"][1] == ["None", "union_e [5]"])
+    checks["CN2: the All type of the filter, also when the UI goes back to it, lists what /controlnet/control_types lists for All"] = all(lists[k][3] == lists[k][2] == lists[k][0] for k in lists) and len(lists) == 4
 
     import safetensors.torch
     import comfy.ldm.anima.lllite

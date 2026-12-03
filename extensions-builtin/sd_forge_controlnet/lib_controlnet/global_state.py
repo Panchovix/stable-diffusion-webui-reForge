@@ -129,6 +129,10 @@ def get_filtered_preprocessor_names(tag):
 
 
 def get_filtered_controlnet_names(tag):
+    from modules_forge import native_pipeline
+    # the union and patch files of a native family carry no control type in their names
+    if tag == 'All' or native_pipeline.applies(sd_models.model_data.sd_model):
+        return get_family_controlnet_names()
     filtered_preprocessors = get_filtered_preprocessors(tag)
     model_filename_filters = []
     for p in filtered_preprocessors.values():
