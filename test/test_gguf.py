@@ -491,6 +491,41 @@ def list_checks(scratch):
     return checks
 
 
+def a1111_text_encoder_checks(scratch):
+    import numpy as np
+    from unittest import mock
+    from modules import sd_text_encoder, shared
+
+    checks = {}
+    encoders = os.path.join(scratch, 'text_encoders')
+    os.makedirs(encoders)
+    paths = [os.path.join(encoders, 'zz-t5-unknown.gguf')]
+    write_gguf(paths[0], 't5encoder', {'enc.blk.0.attn_q.weight': ('F16', np.ones((4, 4)))})
+    for name, link in ((KLEIN, 'zz-klein-as-te.gguf'), (QWEN3, QWEN3)):
+        if find(name) is None:
+            print('skip: not found', name)
+            continue
+        os.symlink(find(name), os.path.join(encoders, link))
+        paths.append(os.path.join(encoders, link))
+    before = sorted(os.listdir(encoders))
+    with mock.patch.object(shared.cmd_opts, 'text_encoders_dir', [encoders]):
+        sd_text_encoder.list_text_encoders()
+        labels = [option.label for option in sd_text_encoder.text_encoder_options if os.path.dirname(option.te_info.filename) == encoders]
+    errors = {}
+    for path in paths:
+        name = os.path.splitext(os.path.basename(path))[0]
+        encoder = sd_text_encoder.CheckpointTextEncoder(sd_text_encoder.TextEncoderInfo(filename=path, title=f'TE: {name}', model_name=name), None)
+        errors[os.path.basename(path)] = raised(encoder._load_clip_from_checkpoint)
+    after = sorted(os.listdir(encoders))
+    print('text encoders listed:', labels, 'A1111 loads:', errors, 'files after:', after)
+    expected = [f'TE: {os.path.splitext(QWEN3)[0]}'] if QWEN3 in before else []
+    checks['A1111 text encoders: only the GGUF files the reader takes as text encoders are listed, an A1111 load of a .gguf is a legible error with the file and the format and leaves the file as it was'] = (
+        labels == expected and after == before
+        and all(e is not None and e.startswith(f'RuntimeError: {name}: ') and 'GGUF' in e for name, e in errors.items()))
+    sd_text_encoder.list_text_encoders()
+    return checks
+
+
 def types_namespace(**kwargs):
     import types
     return types.SimpleNamespace(**kwargs)
@@ -505,6 +540,7 @@ def run_checks(scratch, full):
         checks.update(text_encoder_checks(os.path.join(scratch, 'text')))
         checks.update(lora_checks())
         checks.update(list_checks(os.path.join(scratch, 'lists')))
+        checks.update(a1111_text_encoder_checks(os.path.join(scratch, 'a1111')))
     return checks
 
 
@@ -521,7 +557,7 @@ def main():
         shared_init.initialize()
         importlib.import_module('modules.processing')
         startup = 'gguf' not in sys.modules
-        for name in ('cu2', 'reader', 'text', 'lists'):
+        for name in ('cu2', 'reader', 'text', 'lists', 'a1111'):
             os.makedirs(os.path.join(data, 'scratch', name))
         checks = {'startup: no module imports the gguf package before a GGUF file is loaded': startup}
         checks.update(run_checks(os.path.join(data, 'scratch'), full))

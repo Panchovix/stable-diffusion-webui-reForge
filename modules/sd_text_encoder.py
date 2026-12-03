@@ -95,6 +95,10 @@ class CheckpointTextEncoder(SdTextEncoder):
         try:
             if self.te_info.filenames or self.family is not None:
                 return self._load_standalone_clip(self.te_info.filenames or [self.te_info.filename], timer)
+            if self.te_info.filename.lower().endswith('.gguf'):
+                from modules_forge import role_loader
+                role_loader.reject(self.te_info.filename)
+                raise RuntimeError(f"{os.path.basename(self.te_info.filename)}: GGUF text encoders load only with the model families sampled natively, an A1111 checkpoint needs a safetensors text encoder")
 
             # Load state dict from file
             state_dict, metadata = comfy.utils.load_torch_file(
@@ -210,6 +214,12 @@ class CheckpointTextEncoder(SdTextEncoder):
             # Clear the reference
             self.clip_model = None
 
+def gguf_text_encoder(path):
+    from modules_forge import model_index
+    entry = model_index.scan(path)
+    return entry['role'] == 'text_encoder' and entry.get('te_model') is not None
+
+
 def list_text_encoders():
     """Scan for available text encoder files and update the options list"""
     text_encoder_options.clear()
@@ -239,6 +249,8 @@ def list_text_encoders():
         # Use shared.walk_files for recursive scanning like checkpoints do
         for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
             if not os.path.isfile(full_path):
+                continue
+            if full_path.lower().endswith('.gguf') and not gguf_text_encoder(full_path):
                 continue
                 
             # Extract model name from filename for matching  
