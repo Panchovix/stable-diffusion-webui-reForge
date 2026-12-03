@@ -107,14 +107,18 @@
   "--cpu-vae",
   "--deterministic",
   "--disable-async-offload",
+  "--disable-comfy-compiler",
   "--disable-dynamic-vram",
+  "--disable-fast-disk",
   "--disable-mmap",
   "--disable-nvml-pressure",
   "--disable-pinned-memory",
   "--disable-smart-memory",
   "--disable-xformers",
   "--dont-upcast-attention",
+  "--enable-dynamic-vram",
   "--fast",
+  "--fast-disk",
   "--force-channels-last",
   "--force-fp16",
   "--force-fp32",
@@ -142,7 +146,8 @@
   "--use-flash-attention",
   "--use-pytorch-cross-attention",
   "--use-quad-cross-attention",
-  "--use-split-cross-attention"
+  "--use-split-cross-attention",
+  "--vram-headroom"
  ],
  "hot_patches": [
   "comfy.k_diffusion.sampling.torch",
