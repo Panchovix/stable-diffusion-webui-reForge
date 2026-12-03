@@ -132,10 +132,17 @@ def module_name(cls):
     return f"{cls.__module__.rsplit('.', 1)[-1]}.{cls.__qualname__.split('.<locals>')[0]}"
 
 
+def expected_text_encoders(family):
+    # a class shared by several models (Lumina 2 and NewBie) names every encoder it takes
+    expected = family.te_expected
+    return () if expected is None else (expected,) if isinstance(expected, str) else tuple(expected)
+
+
 def check_text_encoder(family, clip, paths):
     found = module_name(type(clip.cond_stage_model))
-    if family.te_expected is not None and found != family.te_expected:
-        print(f"Warning: the text encoder {', '.join(os.path.basename(p) for p in paths)} loads as {found}, but {family.label or family.name} expects {family.te_expected}")
+    expected = expected_text_encoders(family)
+    if expected and found not in expected:
+        print(f"Warning: the text encoder {', '.join(os.path.basename(p) for p in paths)} loads as {found}, but {family.label or family.name} expects {' or '.join(expected)}")
     return found
 
 
@@ -253,6 +260,11 @@ def load_vae(path, family=None):
     return vae
 
 
+def pixel_space(family):
+    latent = getattr(family, 'latent', None) or {}
+    return (latent.get('channels'), latent.get('dimensions'), latent.get('spatial')) == (3, 2, 1)
+
+
 def vae_file(family, role, checkpoint_info):
     from modules import sd_vae, shared
     from modules_forge import family_controls, family_ui
@@ -291,16 +303,21 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     encoder.option = option
     encoder._load_clip_from_checkpoint()
     parts['text_encoder'] = encoder
-    path = vae_file(family, 'vae', checkpoint_info)
-    try:
-        parts['vae'] = load_vae(path, family)
-    except Exception as e:
-        fallback = sd_vae.find_vae((family.roles or {}).get('vae'))
-        if fallback is None or os.path.realpath(fallback) == os.path.realpath(path):
-            raise
-        print(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
-        parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
-    print(f'Loaded VAE {os.path.basename(path)} by role')
+    if pixel_space(family):
+        # the pixel_space choice of ComfyUI's VAELoader: the family samples RGB pixels and has no VAE file
+        parts['vae'] = comfy.sd.VAE(sd={'pixel_space_vae': torch.tensor(1.0)})
+        print(f'{family.label or family.name} samples in pixel space: no VAE file is loaded')
+    else:
+        path = vae_file(family, 'vae', checkpoint_info)
+        try:
+            parts['vae'] = load_vae(path, family)
+        except Exception as e:
+            fallback = sd_vae.find_vae((family.roles or {}).get('vae'))
+            if fallback is None or os.path.realpath(fallback) == os.path.realpath(path):
+                raise
+            print(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
+            parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
+        print(f'Loaded VAE {os.path.basename(path)} by role')
     if 'audio_vae' in (family.roles or {}):
         parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
     if 'latent_upscaler' in (family.roles or {}):

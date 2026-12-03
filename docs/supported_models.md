@@ -7,8 +7,17 @@ What each status means:
 - **A1111 path**: SD1, SD2 and SDXL checkpoints and their variants run on the classic A1111 path. `modules_forge/families.py` picks it for subclasses of `SD15`, `SDXL` and `SDXLRefiner` and for `SD20` itself, so other classes built on SD2 (unCLIP, the x4 upscaler, Lotus) are not on it.
 - **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI. A family without them also counts as verified when its outputs match ComfyUI with the text encoder and VAE picked by hand (Flux.2).
 - **next in line, not available yet**: hints for them exist in `modules_forge/family_hints.py`, but they are not available in this branch yet.
-- **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result: a separate text encoder loads with ComfyUI's default text encoder type unless `modules_forge/family_hints.py` names one (it does for Flux, Flux.2 and HunyuanImage 2.1), so the load can stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
+- **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result. A separate text encoder loads with the text encoder type `modules_forge/family_hints.py` names for the class (its `CLIPTYPE` table, which covers every image class whose text encoder ComfyUI picks by type) or with ComfyUI's default type, and the hints of the image classes name the label, the kind when the latent format says video for an image model, and the text encoder and VAE files the Automatic choice takes. The load can still stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
+- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role at a tiny size and with few steps (a short video for video models), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. No class has the flag yet: the smoke windows have not run.
 - **not supported**: audio and 3D shape models (the native path stops on 1D latents with "native pipeline not implemented yet", even though the WebUI has video and audio outputs for the families that make them), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
+
+
+How the classes without hints for every part load by role:
+
+- Pixel space classes (`ZImagePixelSpace`, `PixelDiTT2I`, `ChromaRadiance`, `HiDreamO1`, `SenseNovaU15`) sample RGB pixels: loaded by role they take no VAE file, as the `pixel_space` choice of ComfyUI's VAELoader.
+- Classes whose text encoder is two files (Flux.1 with `clip_l` and `t5xxl`, Kandinsky 5 image with Qwen2.5-VL 7B and `clip_l`, NewBie on `Lumina2` with `gemma_3_4b` and `jina_clip_v2`) load it from a folder in `models/text_encoders` that holds exactly those two `.safetensors` files, chosen in the Text Encoder setting. One file alone loads a different encoder.
+- SD3 (three text encoder files) and HiDream-I1 (four) cannot load their whole text encoder by role: with one file the text encoder type of the hints loads only that part. Their checkpoints with the text encoders inside load whole.
+- HiDream-O1 runs its text encoder inside the diffusion model, and the role loader always asks for a text encoder file, so it does not load by role.
 
 | Class | What it is | Status in reForge |
 |---|---|---|
@@ -60,11 +69,11 @@ What each status means:
 | `CosmosT2IPredict2` | Cosmos Predict2 text to image, image | loads, not verified |
 | `CosmosI2VPredict2` | Cosmos Predict2 image to video, video | loads, not verified |
 | `ZImagePixelSpace` | Z-Image in pixel space, image | loads, not verified |
-| `MingImage` | MingImage | loads, not verified |
+| `MingImage` | Ming-Image, image | loads, not verified |
 | `ZImage` | Z-Image, image | loads, not verified |
 | `PiD` | PiD | loads, not verified |
-| `PixelDiTT2I` | PixelDiTT2I | loads, not verified |
-| `Lumina2` | Lumina Image 2.0, image | loads, not verified |
+| `PixelDiTT2I` | PixelDiT, image in pixel space | loads, not verified |
+| `Lumina2` | Lumina Image 2.0 and NewBie, image | loads, not verified |
 | `WAN22_T2V` | Wan 2.2 5B, video | loads, not verified |
 | `WAN21_CausalAR_T2V` | WAN21_CausalAR_T2V | loads, not verified |
 | `WAN21_T2V` | Wan 2.1 and 2.2 14B text to video, video | loads, not verified |
@@ -87,8 +96,8 @@ What each status means:
 | `Hunyuan3Dv2_1` | Hunyuan3D 2.1, 3D shape | not supported |
 | `TripoSplat` | TripoSplat | not supported |
 | `HiDream` | HiDream-I1, image | loads, not verified |
-| `HiDreamO1` | HiDreamO1 | loads, not verified |
-| `SenseNovaU15` | SenseNovaU15 | loads, not verified |
+| `HiDreamO1` | HiDream-O1, image in pixel space | loads, not verified |
+| `SenseNovaU15` | SenseNova U1.5, image in pixel space | loads, not verified |
 | `Chroma` | Chroma, image | loads, not verified |
 | `SeedVR2` | SeedVR2, video and image restoration | not supported |
 | `ChromaRadiance` | Chroma Radiance, image in pixel space | loads, not verified |
@@ -97,24 +106,24 @@ What each status means:
 | `MiniMaxMusic3` | MiniMaxMusic3 | not supported |
 | `YuE2` | YuE2 | not supported |
 | `Omnigen2` | OmniGen2, image | loads, not verified |
-| `Boogu` | Boogu | loads, not verified |
-| `MageFlow` | MageFlow | loads, not verified |
+| `Boogu` | Boogu Image Edit, image editing | loads, not verified |
+| `MageFlow` | Mage-Flow, image | loads, not verified |
 | `QwenImage` | Qwen-Image, image | loads, not verified |
-| `QwenImage21` | QwenImage21 | loads, not verified |
-| `JoyImage` | JoyImage | loads, not verified |
-| `Ideogram4` | Ideogram4 | loads, not verified |
+| `QwenImage21` | Qwen-Image 2.1, image | loads, not verified |
+| `JoyImage` | JoyImage Edit, image editing | loads, not verified |
+| `Ideogram4` | Ideogram 4, image | loads, not verified |
 | `Krea2` | Krea 2, image | generates natively, verified against ComfyUI |
 | `MOSSImage` | MOSS-Image, image | generates natively, verified against ComfyUI |
-| `Fibo2` | Fibo2 | loads, not verified |
+| `Fibo2` | Fibo 2, image editing (also the RMBG 3 background removal files) | loads, not verified |
 | `PAN2` | PAN2 | loads, not verified |
 | `Flux2` | Flux.2, image | generates natively, verified against ComfyUI |
-| `Flux3` | Flux3 | loads, not verified |
-| `Lens` | Lens | loads, not verified |
+| `Flux3` | Flux.3, image | loads, not verified |
+| `Lens` | Lens, image | loads, not verified |
 | `Kandinsky5Image` | Kandinsky 5 image, image | loads, not verified |
 | `Kandinsky5` | Kandinsky 5 video, video | loads, not verified |
 | `Anima` | Anima, image | generates natively, verified against ComfyUI |
 | `RT_DETR_v4` | RT-DETR v4, object detection | not supported |
-| `ErnieImage` | ErnieImage | loads, not verified |
+| `ErnieImage` | ERNIE-Image, image | loads, not verified |
 | `SAM3` | SAM 3, segmentation | not supported |
 | `SAM31` | SAM 3.1, segmentation | not supported |
 | `CogVideoX_Inpaint` | CogVideoX inpaint, video | loads, not verified |
