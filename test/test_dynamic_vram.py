@@ -205,6 +205,7 @@ def run_checks(seen_at_init):
     sd_models_xl.extend_sdxl(sdxl, "eps")
     checks["extend_sdxl keeps the dtype comfy gave the diffusion model, not the dtype of its first weight (the file dtype under dynamic VRAM)"] = diffusion_model.dtype == torch.float16
     checks.update(stage_checks())
+    checks.update(unload_checks())
     return checks
 
 
@@ -419,6 +420,133 @@ def hires_checks():
         "hires fix with a latent upscale and the inpainting conditioning: its VAE decode ends with the latent upscale": hires(latent_scale_mode=upscale, inpainting_mask_weight=0.5) == [
             "sample", "end", "decode", "end", "conds", "end", "sample_img2img", "end", "decode"],
     }
+
+
+def unload_checks():
+    import torch
+    import comfy.model_management
+    import comfy.utils
+    from comfy.model_patcher import ModelPatcher
+    from modules import sd_models
+    from modules_forge import forge_memory
+    from modules_forge.forge_loader import ForgeSD
+    from modules_forge.unet_patcher import UnetPatcher
+
+    cpu = torch.device("cpu")
+    loaded = comfy.model_management.current_loaded_models
+    keys, weights = {}, {}
+
+    class Node(torch.nn.Module):
+        def __init__(self, **children):
+            super().__init__()
+            for name, child in children.items():
+                self.add_module(name, child)
+
+    def checkpoint(title):
+        # what forge_loader gives an A1111 model: the UNet, the CLIP transformer and the VAE are the modules of the comfy patchers
+        diffusion = Node(time_embed=torch.nn.Sequential(torch.nn.Linear(4, 4)), out=torch.nn.Sequential(torch.nn.Linear(4, 4)))
+        transformer = Node(text_model=Node(encoder=Node(layers=torch.nn.ModuleList([Node(mlp=Node(fc1=torch.nn.Linear(4, 4)))])), final_layer_norm=torch.nn.LayerNorm(4)))
+        first_stage = Node(encoder=Node(conv_in=torch.nn.Conv2d(3, 4, 1)), decoder=Node(conv_out=torch.nn.Conv2d(4, 3, 1)))
+        roots = {"unet": Node(diffusion_model=diffusion), "clip": Node(clip_l=Node(transformer=transformer)), "vae": first_stage}
+        for role, root in roots.items():
+            root.requires_grad_(False)
+            root.device = cpu
+            keys[title, role] = list(root.state_dict())
+            weights[title, role] = {k: v.clone() for k, v in root.state_dict().items()}
+        clip = types.SimpleNamespace(patcher=ModelPatcher(roots["clip"], cpu, cpu), cond_stage_model=roots["clip"])
+        vae = types.SimpleNamespace(patcher=ModelPatcher(first_stage, cpu, cpu), first_stage_model=first_stage)
+        objects = ForgeSD(UnetPatcher(roots["unet"], cpu, cpu), clip, vae, None)
+        return types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(title=title), forge_objects=objects, forge_objects_original=objects.shallow_copy(),
+                                     forge_objects_after_applying_lora=objects.shallow_copy(), model=Node(diffusion_model=diffusion),
+                                     cond_stage_model=Node(wrapped=Node(transformer=transformer)), first_stage_model=first_stage)
+
+    def lora(model):
+        # networks.load_networks: clones of the original UNet and CLIP with the patches, loaded as a generation loads them
+        objects, original = model.forge_objects, model.forge_objects_original
+        objects.unet = original.unet.clone()
+        objects.unet.add_patches({"diffusion_model.time_embed.0.weight": (torch.ones(4, 4),)}, 0.5)
+        objects.clip = types.SimpleNamespace(patcher=original.clip.patcher.clone(), cond_stage_model=original.clip.cond_stage_model)
+        objects.clip.patcher.add_patches({"clip_l.transformer.text_model.encoder.layers.0.mlp.fc1.weight": (torch.ones(4, 4),)}, 0.5)
+        model.forge_objects_after_applying_lora = objects.shallow_copy()
+        comfy.model_management.load_models_gpu([objects.unet, objects.clip.patcher, objects.vae.patcher])
+
+    def patchers(model):
+        objects = model.forge_objects
+        return {"unet": objects.unet, "clip": objects.clip.patcher, "vae": objects.vae.patcher}
+
+    def unresolved(model):
+        bad = []
+        for role, patcher in patchers(model).items():
+            for key in keys[model.sd_checkpoint_info.title, role]:
+                try:
+                    comfy.utils.resolve_attr(patcher.model, key)
+                except AttributeError as e:
+                    bad.append(f"{key}: {e}")
+        return bad
+
+    def restored(model):
+        title = model.sd_checkpoint_info.title
+        return all(torch.equal(comfy.utils.get_attr(p.model, k), weights[title, role][k]) for role, p in patchers(model).items() for k in keys[title, role])
+
+    def backups(model):
+        return [len(p.backup) for p in patchers(model).values()]
+
+    def tracked(model):
+        modules = {id(p.model) for p in patchers(model).values()}
+        return [m for m in loaded if m.model is not None and id(m.model.model) in modules]
+
+    checks = {}
+    loaded.clear()
+    first = checkpoint("first")
+    lora(first)
+    patched = not restored(first) and backups(first) == [1, 1, 0] and len(tracked(first)) == 3 and unresolved(first) == []
+    with contextlib.redirect_stdout(io.StringIO()):
+        sd_models.unload_model_weights(first)
+    checks["unload-checkpoint after a LoRA: the three patchers leave current_loaded_models with their backups restored, all their keys resolve before and after"] = (
+        patched and unresolved(first) == [] and tracked(first) == [] and backups(first) == [0, 0, 0] and restored(first))
+
+    lora(first)
+    second = checkpoint("second")
+    with contextlib.redirect_stdout(io.StringIO()):
+        sd_models.complete_model_teardown(first)
+        lora(second)
+        ok_before = unresolved(second) == [] and len(tracked(second)) == 3
+        sd_models.unload_model_weights(second)
+    checks["a checkpoint switch with a LoRA takes the old model apart only after its patchers left current_loaded_models with their backups restored, unload-checkpoint then unloads the new one"] = (
+        len(unresolved(first)) > 0 and tracked(first) == [] and backups(first) == [0, 0, 0]
+        and ok_before and unresolved(second) == [] and tracked(second) == [] and restored(second) and loaded == [])
+
+    third, fourth = checkpoint("third"), checkpoint("fourth")
+    lora(third)
+    lora(fourth)
+    error = None
+    with mock.patch.object(forge_memory, "unload_models_of", lambda model: None), contextlib.redirect_stdout(io.StringIO()):
+        sd_models.complete_model_teardown(third)
+        try:
+            sd_models.unload_model_weights(fourth)
+        except AttributeError as e:
+            error = str(e)
+    stale = tracked(third)
+    no_dead = all(m.real_model is not None and m.model is not None for m in loaded)
+    lora(fourth)
+    comfy.model_management.cleanup_models_gc()
+    checks["without it unload-checkpoint fails on the taken apart CLIP as in the window, and leaves no entry without real model behind, the next load still works"] = (
+        error == "'NoneType' object has no attribute 'encoder'" and len(stale) == 3 and no_dead and len(tracked(fourth)) == 3)
+    for m in stale:
+        m.model_finalizer.detach()
+    loaded.clear()
+
+    class Entry:
+        def __init__(self, model, real_model):
+            self.model, self.real_model = model, real_model
+
+    alive = Entry(object(), lambda: None)
+    loaded[:] = [Entry(object(), None), alive, Entry(None, lambda: None), Entry(None, None)]
+    forge_memory.drop_unloaded_models()
+    checks["drop_unloaded_models takes out of current_loaded_models, in place, the entries without real model or without patcher and keeps the rest"] = (
+        loaded == [alive] and comfy.model_management.current_loaded_models is loaded)
+    loaded.clear()
+    return checks
 
 
 def main():

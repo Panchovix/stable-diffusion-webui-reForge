@@ -16,6 +16,7 @@ from modules import paths, shared, modelloader, devices, script_callbacks, sd_va
 from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
+from modules_forge import forge_memory
 from modules_forge import forge_model
 from modules_forge import role_loader
 from modules_forge import family_ui
@@ -428,6 +429,7 @@ def complete_model_teardown(model):
         model_name = model.filename
         
     print(f"Performing complete teardown of model: {model_name}")
+    forge_memory.unload_models_of(model)
     
     # Create a set of objects to preserve (don't nullify these)
     preserve_attributes = set()
@@ -1144,7 +1146,10 @@ def unload_model_weights(model=None):
         
     print(f"Unloading model weights for {model.sd_checkpoint_info.title}")
     
-    model_management.unload_all_models()
+    try:
+        model_management.unload_all_models()
+    finally:
+        forge_memory.drop_unloaded_models()
     
     model_management.soft_empty_cache(force=True)
     gc.collect()
