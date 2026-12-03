@@ -250,6 +250,52 @@ def role_loader_checks():
     }
 
 
+def unload_checks():
+    import torch
+    import comfy.ops
+    from comfy.patcher_extension import WrappersMP
+    from comfy.quant_ops import QuantizedTensor
+    from modules_forge import torch_compile
+    from modules_forge.unet_patcher import UnetPatcher
+
+    cpu = torch.device("cpu")
+
+    def run(compiled, operation):
+        # the model of a family that compiles is built with ordinary weights and loaded inside uniform_grad_mode
+        with torch.inference_mode(False):
+            ops = comfy.ops.mixed_precision_ops({}, compute_dtype=torch.float32)
+            model = torch.nn.Sequential(*[ops.Linear(64, 64, device="cpu", dtype=torch.float32) for _ in range(4)])
+            noise = torch.Generator().manual_seed(0)
+            for layer in model:
+                layer.load_state_dict({"weight": torch.randint(-127, 128, (64, 64), generator=noise, dtype=torch.int8), "weight_scale": torch.tensor(0.01), "bias": torch.zeros(64),
+                                       "comfy_quant": torch.tensor(list(b'{"format": "int8_tensorwise"}'), dtype=torch.uint8)})
+        patcher = UnetPatcher(model, cpu, cpu)
+        if compiled:
+            patcher.add_wrapper_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY, lambda executor, *args, **kwargs: executor(*args, **kwargs))
+        with torch.inference_mode(False), torch.no_grad():
+            patcher.load(cpu, full_load=True)
+        # the backend frees memory inside the inference mode of the generation
+        with torch.inference_mode():
+            try:
+                operation(patcher)
+            except RuntimeError as e:
+                return str(e)
+        weights = [layer.weight for layer in model]
+        return all(isinstance(w, QuantizedTensor) and not w.is_inference() for w in weights)
+
+    operations = {
+        "partially_unload": lambda p: p.partially_unload(cpu, p.model_size() // 2),
+        "detach": lambda p: p.detach(),
+        "unpatch_model": lambda p: p.unpatch_model(cpu),
+    }
+    error = "Cannot set version_counter for inference tensor"
+    checks = {}
+    for name, operation in operations.items():
+        checks[f"unload: {name} of a compiled patcher with int8 weights inside inference mode keeps ordinary quantized weights"] = run(True, operation) is True
+        checks[f"unload: {name} of a patcher that does not compile inside inference mode keeps the error of the backend"] = run(False, operation) == error
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -259,7 +305,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **role_loader_checks()}
+        checks = {**compile_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **role_loader_checks(), **unload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

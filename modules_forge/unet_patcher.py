@@ -32,6 +32,35 @@ class UnetPatcher(ModelPatcher):
         n.extra_concat_condition = self.extra_concat_condition
         return n
 
+    def uniform_grad_mode(self):
+        # the backend also moves the weights inside the inference mode of a generation, which breaks the ordinary weights of a compiled model
+        from modules_forge import torch_compile
+        return torch_compile.uniform_grad_mode(self)
+
+    def load(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().load(*args, **kwargs)
+
+    def partially_load(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().partially_load(*args, **kwargs)
+
+    def partially_unload(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().partially_unload(*args, **kwargs)
+
+    def unpatch_model(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().unpatch_model(*args, **kwargs)
+
+    def detach(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().detach(*args, **kwargs)
+
+    def model_patches_to(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().model_patches_to(*args, **kwargs)
+
     def add_extra_preserved_memory_during_sampling(self, memory_in_bytes: int):
         # Use this to ask Forge to preserve a certain amount of memory during sampling.
         # If GPU VRAM is 8 GB, and memory_in_bytes is 2GB, i.e., memory_in_bytes = 2 * 1024 * 1024 * 1024
