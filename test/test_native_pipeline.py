@@ -1178,6 +1178,32 @@ def run_checks():
         patched == "unet+lllite+h3" and called == [("lllite", unit_patch, [1, 32, 32, 3], 0.7, 0.1, 0.9), ("h3_fun", "vae", [1, 32, 32, 3])]
         and "control" in pos[0][1] and a1111_patch)
 
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cn_script", os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet", "scripts", "controlnet.py"))
+    cn_script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cn_script)
+    prepared, sampled = [], []
+    script = cn_script.ControlNetForForgeOfficial()
+    script.process_unit_after_click_generate = lambda p, unit, params, *args, **kwargs: prepared.append(unit.model)
+    script.process_unit_before_every_sampling = lambda p, unit, params, *args, **kwargs: sampled.append(unit.model)
+    sdxl = types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=types.SimpleNamespace(model=types.SimpleNamespace(model_config=type("SDXL", (), {})()))), is_sdxl=True, is_sd2=False, is_sd1=False)
+    saved = (global_state.controlnet_filename_dict, model_index.control_file, sd_models.model_data.sd_model)
+    global_state.controlnet_filename_dict = {"None": "model.safetensors", "anima-lllite [1]": "/x/anima-lllite.safetensors", "canny_sdxl [2]": "/x/canny_sdxl.safetensors"}
+    model_index.control_file = {"/x/anima-lllite.safetensors": {"patch": "lllite"}, "/x/canny_sdxl.safetensors": {"control": "cldm", "family": "SDXL"}}.get
+    sd_models.model_data.sd_model = sdxl
+    p = types.SimpleNamespace(sd_model=sdxl, extra_generation_params={})
+    sd_units = [dict(enabled=True, module="canny", model="anima-lllite [1]"), dict(enabled=True, module="canny", model="canny_sdxl [2]")]
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            script.process(p, *sd_units)
+            script.process_before_every_sampling(p, *sd_units)
+    finally:
+        global_state.controlnet_filename_dict, model_index.control_file, sd_models.model_data.sd_model = saved
+    checks["CN3: on SD a model patch unit is skipped with a notice before its file loads, the next unit still runs"] = (
+        prepared == sampled == ["canny_sdxl [2]"] and script.current_params[0] is None and p.extra_generation_params.get("No effect on this family") == "ControlNet"
+        and [x for x in out.getvalue().splitlines() if x.startswith("Notice")] == ["Notice: ControlNet anima-lllite [1] has no effect on SDXL: anima-lllite.safetensors is a model patch, it applies only on a native family. Skipped"])
+
     from modules_forge import supported_controlnet
     taken = []
 

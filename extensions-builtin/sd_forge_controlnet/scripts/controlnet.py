@@ -571,8 +571,18 @@ class ControlNetForForgeOfficial(scripts.Script):
         return None
 
     @staticmethod
-    def native_skip(p, unit: ControlNetUnit, reason: str) -> None:
-        native_pipeline.notice(p, f'ControlNet {unit.model if unit.model != "None" else unit.module} has no effect on {native_pipeline.label(p.sd_model.family)}: {reason}. Skipped')
+    def patch_problem(unit: ControlNetUnit, preprocessor) -> Optional[str]:
+        # a model patch has its recipe only on a native family: on SD the unit is skipped before the file loads
+        filename = global_state.controlnet_filename_dict.get(unit.model)
+        if unit.model == 'None' or filename is None or preprocessor is None or preprocessor.do_not_need_model:
+            return None
+        if (model_index.control_file(filename) or {}).get('patch') is not None:
+            return f'{os.path.basename(filename)} is a model patch, it applies only on a native family'
+        return None
+
+    @staticmethod
+    def native_skip(p, unit: ControlNetUnit, reason: str, label: Optional[str] = None) -> None:
+        native_pipeline.notice(p, f'ControlNet {unit.model if unit.model != "None" else unit.module} has no effect on {label or native_pipeline.label(p.sd_model.family)}: {reason}. Skipped')
         skipped = p.extra_generation_params.get('No effect on this family')
         if 'ControlNet' not in (skipped or '').split(', '):
             p.extra_generation_params['No effect on this family'] = 'ControlNet' if not skipped else f'{skipped}, ControlNet'
@@ -648,12 +658,15 @@ class ControlNetForForgeOfficial(scripts.Script):
         Infotext.write_infotext(enabled_units, p)
         for i, unit in enumerate(enabled_units):
             self.bound_check_params(unit)
+            preprocessor = global_state.get_preprocessor(unit.module)
             if native_pipeline.applies(p.sd_model):
-                reason = self.native_problem(p, unit, global_state.get_preprocessor(unit.module))
-                if reason is not None:
-                    self.native_skip(p, unit, reason)
-                    self.current_params[i] = None
-                    continue
+                reason, label = self.native_problem(p, unit, preprocessor), None
+            else:
+                reason, label = self.patch_problem(unit, preprocessor), global_state.loaded_model_class() or 'this model'
+            if reason is not None:
+                self.native_skip(p, unit, reason, label)
+                self.current_params[i] = None
+                continue
             params = ControlNetCachedParameters()
             self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
             self.current_params[i] = params
