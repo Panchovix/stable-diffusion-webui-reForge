@@ -82,7 +82,7 @@ def run_checks():
     checks["frames rule of LTXAV from the hints: the derived 8k+1 at 24 fps"] = ltx.frames_rule == {"step": 8, "offset": 1, "fps": 24} and ltx.caps["nested"]
     checks["non generative classes are kind other"] = {n for n, f in families_now.items() if f.kind == "other"} == {n for n, h in family_hints.HINTS.items() if h.get("kind") == "other"}
     checks["priority families unverified until their windows"] = all(not f.verified and not f.smoke_verified for f in families_now.values())
-    checks["Anima, MiniMax H3, LTXAV and Krea2 have a verified compile window"] = {n for n, f in families_now.items() if f.compile_verified} == {"Anima", "MiniMaxH3", "LTXAV", "Krea2"}
+    checks["Anima, MOSS-Image, MiniMax H3, LTXAV and Krea2 have a verified compile window"] = {n for n, f in families_now.items() if f.compile_verified} == {"Anima", "MOSSImage", "MiniMaxH3", "LTXAV", "Krea2"}
     checks["the a1111 descriptors keep the hint fields at their defaults"] = all((f.clip_type, f.label, f.defaults, f.verified) == (None, None, None, False) for n, f in families_now.items() if n in A1111)
     return checks
 

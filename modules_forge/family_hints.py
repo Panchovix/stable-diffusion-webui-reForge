@@ -148,7 +148,7 @@ HINTS = {
         },
         'recipes': ('slg', 'edit', 'enhancer'),
         'roles': {'text_encoder': 'qwen3.5_9b_bf16', 'vae': 'flux2-vae_small'},
-        'compile_verified': False,
+        'compile_verified': True,
         'verified': False,
     },
     'Krea2': {
