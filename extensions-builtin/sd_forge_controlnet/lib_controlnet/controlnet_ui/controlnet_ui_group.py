@@ -782,6 +782,26 @@ class ControlNetUiGroup(object):
             show_progress=False,
         )
 
+    @staticmethod
+    def model_changed(type_filter: str, module: str):
+        from modules import sd_models
+        from modules_forge import native_pipeline
+        preprocessor = global_state.get_preprocessor(module)
+        native = native_pipeline.applies(sd_models.model_data.sd_model)
+        return (
+            gr.Dropdown.update(choices=global_state.get_filtered_controlnet_names(type_filter)),
+            gr.update(visible=preprocessor is not None and preprocessor.show_control_mode and not native),
+        )
+
+    def register_model_changed(self, settings_json):
+        # the settings JSON changes once a checkpoint picked in the quicksettings has loaded
+        settings_json.change(
+            ControlNetUiGroup.model_changed,
+            inputs=[self.type_filter, self.module],
+            outputs=[self.model, self.control_mode],
+            show_progress=False,
+        )
+
     def register_build_sliders(self):
         def build_sliders(module: str, pp: bool):
 
@@ -1311,3 +1331,6 @@ class ControlNetUiGroup(object):
 
         ControlNetUiGroup.a1111_context.set_component(component)
         ControlNetUiGroup.try_register_all_callbacks()
+        if getattr(component, "elem_id", None) == "settings_json":
+            for ui_group in ControlNetUiGroup.all_ui_groups:
+                ui_group.register_model_changed(component)

@@ -1064,6 +1064,30 @@ def run_checks():
                 "e.safetensors": {"control": "qwen_instantx", "family": "QwenImage"}, "f.safetensors": {"control": "control_lora", "family": None}, "g.safetensors": {"control": "cldm", "family": "SDXL"}}
     listed = {"None": "model.safetensors", "canny_a [1]": "a.safetensors", "canny_b [2]": "b.safetensors", "ip-adapter_canny_sd15 [3]": "c.safetensors",
               "canny_d [4]": "d.safetensors", "union_e [5]": "e.safetensors", "canny_xl_f [6]": "f.safetensors", "union_g [7]": "g.safetensors"}
+    import gradio as gr
+    from modules import scripts as webui_scripts
+    sys.path.insert(0, os.path.join(ROOT, "extensions-builtin", "forge_legacy_preprocessors"))
+    saved = webui_scripts.current_basedir
+    # the preset panel makes its folder under the script base dir on import
+    webui_scripts.current_basedir = tempfile.mkdtemp()
+    try:
+        from lib_controlnet.controlnet_ui.controlnet_ui_group import ControlNetUiGroup
+    finally:
+        webui_scripts.current_basedir = saved
+    saved = ControlNetUiGroup.all_ui_groups
+    with gr.Blocks() as demo:
+        ui_unit = types.SimpleNamespace(type_filter=gr.Radio(["All", "Canny"]), module=gr.Dropdown(["None", "canny"]), model=gr.Dropdown(["None"]), control_mode=gr.Radio(["Balanced"]))
+        ui_unit.register_model_changed = types.MethodType(ControlNetUiGroup.register_model_changed, ui_unit)
+        ControlNetUiGroup.all_ui_groups = [ui_unit]
+        try:
+            with gr.Blocks() as settings_blocks:
+                settings_json = gr.Textbox(elem_id="settings_json", visible=False)
+                ControlNetUiGroup.on_after_component(settings_json)
+        finally:
+            ControlNetUiGroup.all_ui_groups = saved
+        settings_blocks.render()
+    hooked = [(d["inputs"], d["outputs"]) for d in demo.config["dependencies"] if d["targets"] == [settings_json._id] and d["trigger"] == "change"]
+
     saved = (global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once)
     global_state.controlnet_filename_dict, global_state.controlnet_names = listed, list(listed)
     model_index.control_file = detected.get
@@ -1071,7 +1095,8 @@ def run_checks():
     try:
         for name, model in (("none", None), ("SDXL", loaded("SDXL", is_sdxl=True)), ("SD15", loaded("SD15", is_sd1=True)), ("QwenImage", loaded("QwenImage", family=family["Anima"]))):
             sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once = model, True
-            lists[name] = (global_state.get_family_controlnet_names(), global_state.get_filtered_controlnet_names("Canny"), global_state.select_control_type("All")[1], global_state.get_filtered_controlnet_names("All"))
+            lists[name] = (global_state.get_family_controlnet_names(), global_state.get_filtered_controlnet_names("Canny"), global_state.select_control_type("All")[1], global_state.get_filtered_controlnet_names("All"),
+                           [(update["choices"], visible["visible"]) for update, visible in (ControlNetUiGroup.model_changed(kind, "canny") for kind in ("All", "Canny"))])
     finally:
         global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once = saved
     checks["CN2: the ControlNet list keeps the files the model index finds for the loaded class, on SD those it does not know by the name as before, on a native family none of them, and every file before a model is loaded"] = (
@@ -1082,6 +1107,9 @@ def run_checks():
     checks["CN2: the control type filter keeps its names on SD and checks the class in place of the SD version of the name, a native family lists its files under every type"] = (
         lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["QwenImage"][1] == ["None", "union_e [5]"])
     checks["CN2: the All type of the filter, also when the UI goes back to it, lists what /controlnet/control_types lists for All"] = all(lists[k][3] == lists[k][2] == lists[k][0] for k in lists) and len(lists) == 4
+    checks["CN2: once a checkpoint loads, the settings JSON change gives each unit the model list of its control type and shows the control mode only on SD"] = (
+        hooked == [([ui_unit.type_filter._id, ui_unit.module._id], [ui_unit.model._id, ui_unit.control_mode._id])]
+        and all(lists[k][4] == [(lists[k][3], k in ("none", "SDXL", "SD15")), (lists[k][1], k in ("none", "SDXL", "SD15"))] for k in lists))
 
     import safetensors.torch
     import comfy.ldm.anima.lllite
