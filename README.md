@@ -33,6 +33,8 @@ git pull
 
 Other Python versions, the torch build the launcher installs, older GPUs, CUDA 11, xformers, DirectML and Intel Arc: see [docs/advanced_install.md](docs/advanced_install.md).
 
+Optional: with the `nvidia-vfx` package (0.2.0.0 or later, a CUDA 13 torch, an RTX GPU and the driver NVIDIA asks for) installed in the venv, RTX Video Super Resolution appears among the upscalers, also for the frames of a video. An older `nvidia-vfx` is ignored with a warning in the log. It is not verified yet.
+
 # Backend: comfy/
 
 reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbatim copy of ComfyUI at the commit named in `comfy_upstream.txt`, under the GPL-3.0 (full text in `LICENSE-ComfyUI`, also listed in `html/licenses.html`).

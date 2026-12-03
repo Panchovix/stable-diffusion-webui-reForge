@@ -86,6 +86,7 @@ def load_upscalers():
     from modules.span_model     import UpscalerSPAN
     from modules.compact_model  import UpscalerCOMPACT
     from modules.realesrgan_model import UpscalerRealESRGAN
+    from modules.rtx_vsr_model  import UpscalerRTXVSR
 
     del shared.sd_upscalers
 
@@ -101,6 +102,7 @@ def load_upscalers():
         (UpscalerSPAN,     'span_models_path'),
         (UpscalerCOMPACT,  'compact_models_path'),
         (UpscalerRealESRGAN, 'realesrgan_models_path'),
+        (UpscalerRTXVSR,   'rtx_vsr_models_path'),
     ]
 
     all_scalers = []

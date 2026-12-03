@@ -1,5 +1,8 @@
 import contextlib
+import enum
 import importlib
+import importlib.metadata
+import importlib.util
 import io
 import os
 import subprocess
@@ -240,6 +243,111 @@ def run_checks():
     checks["Family script: the upscaler reaches p only for video families and when it is not None"] = (
         (video_p.video_upscaler, video_p.video_upscale_by, video_p.frames) == ("Lanczos", 1.5, 40) and (none_p.video_upscaler, none_p.video_upscale_by) == (None, None)
         and (image_p.video_upscaler, image_p.video_upscale_by) == (None, None))
+
+    from modules import modelloader, rtx_vsr_model
+    absent = importlib.util.find_spec("nvvfx") is None
+    modelloader.load_upscalers()
+    listed = [x.name for x in shared.sd_upscalers]
+    checks["RTX VSR: without nvvfx it has no scalers and load_upscalers lists none"] = (
+        absent and rtx_vsr_model.UpscalerRTXVSR().scalers == [] and "Lanczos" in listed and not any(name.startswith("RTX VSR") for name in listed))
+    fake = types.ModuleType("nvvfx")
+    fake.QualityLevel = enum.Enum("QualityLevel", ["BICUBIC", "LOW", "ULTRA", "DENOISE_LOW", "DEBLUR_HIGH", "HIGHBITRATE_LOW", "STREAMING_MEDIUM"])
+    fake.ImageEncoding = types.SimpleNamespace(RGB8="RGB8")
+    log = []
+
+    class Effect:
+        fail = False
+
+        def __init__(self, quality, strength, device, image_encoding):
+            self.quality = quality.name
+            log.append(("open", self.quality))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            log.append(("close", self.quality))
+            return False
+
+        def load(self):
+            if Effect.fail:
+                raise RuntimeError("load failed")
+    fake.VideoSuperRes = Effect
+    cuda = mock.patch("comfy.model_management.get_torch_device", return_value=torch.device("cuda", 0))
+    real_version = importlib.metadata.version
+
+    def installed(found):
+        return mock.patch("importlib.metadata.version", lambda name: found if name == "nvidia-vfx" else real_version(name))
+    with mock.patch.dict(sys.modules, {"nvvfx": fake}), cuda, mock.patch.object(rtx_vsr_model, "warned_version", False), \
+            mock.patch.object(rtx_vsr_model.logger, "warning") as warning:
+        with installed("0.1.0.1"):
+            old_package = (rtx_vsr_model.UpscalerRTXVSR().scalers, rtx_vsr_model.UpscalerRTXVSR().scalers)
+        with installed("0.2.0.0"):
+            minimum_package = [x.name for x in rtx_vsr_model.UpscalerRTXVSR().scalers]
+        warned = [call.args for call in warning.call_args_list]
+    checks["RTX VSR: nvidia-vfx 0.1.0.1 registers no scaler and warns once naming the found and the minimum version, 0.2.0.0 registers them"] = (
+        old_package == ([], []) and len(minimum_package) == 7
+        and warned == [("RTX Video Super Resolution disabled: nvidia-vfx %s is installed and %s or later is needed", "0.1.0.1", "0.2.0.0")])
+    with mock.patch.dict(sys.modules, {"nvvfx": fake}), mock.patch("torch.cuda.device", lambda device: contextlib.nullcontext()), installed("0.2.0.0"):
+        with mock.patch("torch.cuda.is_available", return_value=True):
+            cpu_backend = rtx_vsr_model.UpscalerRTXVSR().scalers
+        with cuda:
+            rtx = rtx_vsr_model.UpscalerRTXVSR()
+        scalers = rtx.scalers
+        try:
+            rtx.do_upscale(upscaler.Image.new("RGB", (8, 8)), "LOW")
+            not_cuda = None
+        except RuntimeError as e:
+            not_cuda = str(e)
+
+        with rtx.session():
+            first = rtx.cached_effect(fake, "LOW", 0, (8, 8), (16, 16))
+            again = rtx.cached_effect(fake, "LOW", 0, (8, 8), (16, 16))
+            other = rtx.cached_effect(fake, "ULTRA", 0, (8, 8), (16, 16))
+        reuse = (log[:], first is again, other is not first, rtx.effect)
+        log.clear()
+        Effect.fail = True
+        try:
+            with rtx.session():
+                rtx.cached_effect(fake, "LOW", 0, (8, 8), (16, 16))
+            failed = None
+        except RuntimeError as e:
+            failed = str(e)
+        Effect.fail = False
+        failing = (log[:], failed, rtx.effect)
+
+        alive = []
+
+        def do_upscale(img, selected_model):
+            alive.append(rtx.cached_effect(fake, selected_model, 0, img.size, (img.width * 2, img.height * 2)))
+            return img.resize((img.width * 2, img.height * 2), resample=upscaler.NEAREST)
+        log.clear()
+        with mock.patch.object(rtx, "do_upscale", side_effect=do_upscale):
+            image = rtx.upscale(upscaler.Image.new("RGB", (16, 8)), 2.0, "LOW")
+            single = (log[:], image.size, len(alive), rtx.effect)
+            log.clear()
+            alive.clear()
+            listed = shared.sd_upscalers
+            shared.sd_upscalers = [*listed, *scalers]
+            try:
+                upscaled = video_upscale.apply(p("RTX VSR ULTRA", 2.0), family, x)
+            finally:
+                shared.sd_upscalers = listed
+            video = (log[:], list(upscaled.shape), len(alive), all(e is alive[0] for e in alive), rtx.effect)
+
+    modes = {x.name: (x.data_path, x.scale) for x in scalers}
+    checks["RTX VSR: with nvvfx and a CUDA backend device one upscaler per quality mode with BICUBIC, denoise and deblur at 1x, frame by frame for a video and run at Upscale by 1, none when the backend device is not CUDA"] = (
+        cpu_backend == [] and not_cuda == "RTX Video Super Resolution needs a CUDA device"
+        and modes == {"RTX VSR BICUBIC": ("BICUBIC", 2), "RTX VSR LOW": ("LOW", 2), "RTX VSR ULTRA": ("ULTRA", 2), "RTX VSR DENOISE_LOW": ("DENOISE_LOW", 1),
+                      "RTX VSR DEBLUR_HIGH": ("DEBLUR_HIGH", 1), "RTX VSR HIGHBITRATE_LOW": ("HIGHBITRATE_LOW", 2), "RTX VSR STREAMING_MEDIUM": ("STREAMING_MEDIUM", 2)}
+        and all(video_upscale.spandrel_model(x) is None for x in scalers)
+        and video_upscale.requested(types.SimpleNamespace(video_upscaler="RTX VSR DENOISE_LOW", video_upscale_by=1.0)) == ("RTX VSR DENOISE_LOW", 1.0))
+    checks["RTX VSR: the effect is reused while the mode and the size stay, replaced when they change, and closed when the session ends"] = (
+        reuse == ([("open", "LOW"), ("close", "LOW"), ("open", "ULTRA"), ("close", "ULTRA")], True, True, None))
+    checks["RTX VSR: a load() that fails closes the effect it entered and leaves nothing cached"] = failing == ([("open", "LOW"), ("close", "LOW")], "load failed", None)
+    checks["RTX VSR: one image opens the effect and closes it when it is done, a video keeps one effect for all its frames and closes it after"] = (
+        single == ([("open", "LOW"), ("close", "LOW")], (32, 16), 1, None)
+        and video == ([("open", "ULTRA"), ("close", "ULTRA")], [5, 48, 64, 3], 5, True, None))
     return checks
 
 
