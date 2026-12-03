@@ -3,6 +3,7 @@ import enum
 import importlib
 import importlib.metadata
 import importlib.util
+import inspect
 import io
 import os
 import subprocess
@@ -348,6 +349,31 @@ def run_checks():
     checks["RTX VSR: one image opens the effect and closes it when it is done, a video keeps one effect for all its frames and closes it after"] = (
         single == ([("open", "LOW"), ("close", "LOW")], (32, 16), 1, None)
         and video == ([("open", "ULTRA"), ("close", "ULTRA")], [5, 48, 64, 3], 5, True, None))
+
+    from modules_forge import feature_gate
+
+    video_family, image_family = families.describe(by_name["LTXAV"]), families.describe(by_name["Anima"])
+
+    def stopped(family, **fields):
+        try:
+            feature_gate.check_video(types.SimpleNamespace(**fields), family)
+        except ValueError as e:
+            return str(e)
+        return None
+
+    hires = stopped(video_family, frames=121, enable_hr=True)
+    img2img = stopped(video_family, frames=121, init_latent=torch.zeros([1]), init_images=["x"], image_mask=None)
+    inpaint = stopped(video_family, frames=121, init_latent=torch.zeros([1]), init_images=["x"], image_mask="mask")
+    checks["video: hires fix, img2img and inpaint stop with a message"] = (
+        hires == "LTX-2 does not run hires fix, img2img or inpaint on a video: the request asks for hires fix with 121 frames, 1 frame makes a still image"
+        and "asks for img2img with 121" in (img2img or "") and "asks for inpaint with 121" in (inpaint or "")
+        and "asks for hires fix and inpaint" in (stopped(video_family, frames=121, enable_hr=True, image_mask="mask") or ""))
+    checks["video: txt2img, a still image with 1 frame and image families are not stopped"] = all(x is None for x in (
+        stopped(video_family, frames=121, enable_hr=False), stopped(video_family, frames=1, enable_hr=True, init_latent=torch.zeros([1])),
+        stopped(video_family, frames=None, enable_hr=True), stopped(image_family, frames=121, enable_hr=True, image_mask="mask")))
+    source = inspect.getsource(native_pipeline.generate)
+    checks["video: generate() checks right after the hires fix checks, before encoding the prompt"] = (
+        source.index("pending(f'hires fix of a finished image") < source.index("feature_gate.check_video(p, family)") < source.index("enhance(p, family)"))
     return checks
 
 

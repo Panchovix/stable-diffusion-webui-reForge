@@ -880,7 +880,7 @@ def generate(p):
     import torch
     from modules import shared
     from modules.processing import DecodedSamples
-    from modules_forge import family_controls, prompt_route
+    from modules_forge import family_controls, feature_gate, prompt_route
 
     family = p.sd_model.family
     check(family, p.sampler_name, p.scheduler)
@@ -899,6 +899,7 @@ def generate(p):
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
         if getattr(p, 'firstpass_image', None) is not None:
             pending(f'hires fix of a finished image ({label(family)})')
+    feature_gate.check_video(p, family)
     enhance(p, family)
     objects = p.sd_model.forge_objects
     groups = batches(p.prompts, p.negative_prompts)

@@ -102,3 +102,17 @@ def apply(p, alwayson):
         p.extra_generation_params['No effect on this family'] = ', '.join(skipped)
     if others and not family.verified:
         native_pipeline.notice(p, f"{label} is not verified with third-party scripts, they run on it as they are: {', '.join(others)}")
+
+
+def check_video(p, family):
+    from modules_forge import native_pipeline
+
+    # one frame is a still image, as in native_pipeline.fit
+    frames = getattr(p, 'frames', None)
+    if family.kind not in ('video', 'av') or family.frames_rule is None or not frames or frames == 1:
+        return
+    inpaint = getattr(p, 'image_mask', None) is not None or getattr(p, 'denoise_mask', None) is not None
+    img2img = not inpaint and (getattr(p, 'init_latent', None) is not None or bool(getattr(p, 'init_images', None)))
+    used = [name for name, on in (('hires fix', getattr(p, 'enable_hr', False)), ('img2img', img2img), ('inpaint', inpaint)) if on]
+    if used:
+        raise ValueError(f"{native_pipeline.label(family)} does not run hires fix, img2img or inpaint on a video: the request asks for {' and '.join(used)} with {frames} frames, 1 frame makes a still image")
