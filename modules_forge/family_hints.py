@@ -171,7 +171,7 @@ HINTS = {
         },
         'recipes': ('qwen_edit_plus', 'style_ref', 'enhancer'),
         'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'qwen_image_vae'},
-        'compile_verified': False,
+        'compile_verified': True,
         'verified': False,
     },
     'MiniMaxH3': {
@@ -186,7 +186,7 @@ HINTS = {
         'variants': {'fl2va': {'match': 'fl2va'}, 'ref2va': {'match': 'ref2va', 'recipe': 'ref2va'}},
         'recipes': ('shift_av', 'fl2va', 'ref2va', 'h3_fun'),
         'roles': {'text_encoder': 'qwen3vl_32b_minimax_h3_int8_convrot', 'vae': 'minimax_h3_video_vae_fp16', 'audio_vae': 'minimax_h3_audio_vae_fp32'},
-        'compile_verified': False,
+        'compile_verified': True,
         'verified': False,
     },
     'MiniMaxH3Image': {
@@ -244,7 +244,7 @@ HINTS = {
         },
         'audio_decode': 'lt_audio_decode',
         'required': {'diffusion_model': 'config', 'audio_vae': 'config'},
-        'compile_verified': False,
+        'compile_verified': True,
         'verified': False,
     },
     # image families without a verification window: label, kind when the latent says video, the text encoder and VAE
