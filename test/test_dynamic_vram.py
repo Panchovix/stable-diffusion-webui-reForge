@@ -358,7 +358,67 @@ def stage_checks():
         }
     checks["end of a stage once per node: a recipe call also when it fails, VAE encode once for the batch, VAE decode, audio decode and sampling, none for a recipe with wrong arguments"] = sites == {
         "call": 1, "call that fails": 1, "call with wrong arguments": 0, "encode": 1, "decode": 1, "decode_audio": 1, "sample_native": 1}
+    native_stage = sampling_host.Stage(unet, [], [], 1.0, object(), torch.tensor([1.0, 0.0]), None, Guider)
+    with mock.patch.object(dynamic_vram, "after_stage", spy):
+        staged = stage(lambda: sampling_host.sample_stages(iter([native_stage, native_stage]), torch.zeros(1, 4, 2, 2), seed=1))
+    checks["sample_stages of the nativo modes: an end of a stage after the conds the stages generator encodes and another after sampling, for each stage"] = staged == 4
+    checks.update(hires_checks())
     return checks
+
+
+def hires_checks():
+    import torch
+    from PIL import Image
+    from modules import images, processing, sd_models, sd_samplers, shared
+    from modules_forge import dynamic_vram, sampling_link
+
+    events = []
+
+    def event(name, result=None):
+        return lambda *a, **kw: events.append(name) or (result() if callable(result) else result)
+
+    latent = lambda: torch.zeros(1, 4, 8, 8)
+
+    class Sampler:
+        sample = event("sample", latent)
+        sample_img2img = event("sample_img2img", latent)
+
+    class Txt2Img(processing.StableDiffusionProcessingTxt2Img):
+        sd_model = None
+
+    def hires(**kw):
+        p = Txt2Img.__new__(Txt2Img)
+        p.__dict__.update(dict(sampler_name="Euler", hr_sampler_name=None, sd_model=types.SimpleNamespace(forge_objects_after_applying_lora=types.SimpleNamespace(shallow_copy=lambda: None)),
+                               firstpass_image=None, enable_hr=True, latent_scale_mode=None, rng=types.SimpleNamespace(next=latent), scripts_value=None, modified_noise=None,
+                               hr_checkpoint_info=None, hr_upscale_to_x=64, hr_upscale_to_y=64, hr_upscaler=None, truncate_x=0, truncate_y=0, seeds=[1], subseeds=[1],
+                               subseed_strength=0, seed_resize_from_h=0, seed_resize_from_w=0, disable_extra_networks=True, hr_c=None, hr_uc=None, hr_second_pass_steps=1,
+                               steps=1, extra_generation_params={}, is_hr_pass=False), **kw)
+        p.get_token_merging_ratio = lambda for_hr=False: 0
+        p.txt2img_image_conditioning = p.img2img_image_conditioning = lambda *a, **kw: None
+        p.save_samples = lambda: False
+        p.calculate_hr_conds = event("conds")
+        del events[:]
+        with contextlib.ExitStack() as stack:
+            for module, name, function in ((sd_samplers, "create_sampler", lambda *a: Sampler()), (processing, "apply_token_merging", lambda *a: None),
+                                           (sampling_link, "patch_unet", lambda *a: None), (sd_models, "reload_model_weights", lambda *a, **kw: None),
+                                           (processing, "decode_latent_batch", event("decode", lambda: [torch.zeros(3, 64, 64)])),
+                                           (processing, "decode_first_stage", event("decode", lambda: torch.zeros(1, 3, 64, 64))),
+                                           (processing, "images_tensor_to_samples", event("encode", latent)), (images, "resize_image", lambda mode, image, *a, **kw: image),
+                                           (processing.rng, "ImageRNG", lambda *a, **kw: types.SimpleNamespace(next=latent)), (shared.state, "nextjob", lambda: None),
+                                           (dynamic_vram, "after_stage", event("end"))):
+                stack.enter_context(mock.patch.object(module, name, function))
+            p.sample(None, None, [1], [1], 0, ["x"])
+        return list(events)
+
+    upscale = {"mode": "bilinear", "antialias": False}
+    return {
+        "hires fix in the A1111 path: an end of a stage after the first pass, its VAE decode, the upscale and VAE encode, the hires conds and the second pass, the final decode ends after p.sample": hires() == [
+            "sample", "end", "decode", "end", "encode", "end", "conds", "end", "sample_img2img", "end", "decode"],
+        "hires fix with a latent upscale of a first pass image: an end of a stage after its VAE encode and after the latent upscale, none after conds already encoded": hires(
+            firstpass_image=Image.new("RGB", (64, 64)), latent_scale_mode=upscale, hr_c="encoded") == ["encode", "end", "end", "conds", "sample_img2img", "end", "decode"],
+        "hires fix with a latent upscale and the inpainting conditioning: its VAE decode ends with the latent upscale": hires(latent_scale_mode=upscale, inpainting_mask_weight=0.5) == [
+            "sample", "end", "decode", "end", "conds", "end", "sample_img2img", "end", "decode"],
+    }
 
 
 def main():

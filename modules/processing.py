@@ -1410,6 +1410,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
 
                 samples = images_tensor_to_samples(image, approximation_indexes.get(opts.sd_vae_encode_method), self.sd_model)
+                dynamic_vram.after_stage()
                 decoded_samples = None
                 devices.torch_gc()
 
@@ -1439,10 +1440,12 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             if not self.enable_hr:
                 return samples
 
+            dynamic_vram.after_stage()
             devices.torch_gc()
 
             if self.latent_scale_mode is None:
                 decoded_samples = torch.stack(decode_latent_batch(self.sd_model, samples, target_device=devices.cpu, check_for_nans=True)).to(dtype=torch.float32)
+                dynamic_vram.after_stage()
             else:
                 decoded_samples = None
 
@@ -1513,6 +1516,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
             image_conditioning = self.img2img_image_conditioning(decoded_samples, samples)
 
+        dynamic_vram.after_stage()
         shared.state.nextjob()
 
         samples = samples[:, :, self.truncate_y//2:samples.shape[2]-(self.truncate_y+1)//2, self.truncate_x//2:samples.shape[3]-(self.truncate_x+1)//2]
@@ -1527,8 +1531,11 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             with devices.autocast():
                 extra_networks.activate(self, self.hr_extra_network_data)
 
+        encode_conds = self.hr_c is None
         with devices.autocast():
             self.calculate_hr_conds()
+        if encode_conds:
+            dynamic_vram.after_stage()
 
         self.sd_model.forge_objects = self.sd_model.forge_objects_after_applying_lora.shallow_copy()
         apply_token_merging(self.sd_model, self.get_token_merging_ratio(for_hr=True))
@@ -1549,6 +1556,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             self.modified_noise = None
 
         samples = self.sampler.sample_img2img(self, samples, noise, self.hr_c, self.hr_uc, steps=self.hr_second_pass_steps or self.steps, image_conditioning=image_conditioning)
+        dynamic_vram.after_stage()
 
         self.sampler = None
         devices.torch_gc()

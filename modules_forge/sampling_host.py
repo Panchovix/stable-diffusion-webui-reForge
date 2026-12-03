@@ -111,8 +111,11 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
     import torch
     import comfy.nested_tensor
     from modules import shared
+    from modules_forge import dynamic_vram
 
     for index, stage in enumerate(stages):
+        # the stages generator encodes the conds of a stage before yielding it
+        dynamic_vram.after_stage()
         if stage.transform is not None:
             latent = stage.transform(latent)
         if index > 0:
