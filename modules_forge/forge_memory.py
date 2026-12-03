@@ -13,12 +13,12 @@ def enable_ipadapter_layer_cache():
 
 
 def drop_unloaded_models():
-    # an error inside free_memory leaves behind the entries it already unloaded, whose real_model None makes is_dead raise on every later load, and an entry without patcher cannot be unloaded
-    model_management.current_loaded_models[:] = [m for m in model_management.current_loaded_models if m.real_model is not None and m.model is not None]
+    # entries free_memory unloaded before an error: their real_model None breaks is_dead
+    model_management.current_loaded_models[:] = [m for m in model_management.current_loaded_models if not (m.real_model is None or (m.model is None and m.real_model() is None))]
 
 
 def unload_models_of(sd_model):
-    # the patchers of a checkpoint restore their backups and leave current_loaded_models while its modules are whole, before a teardown takes them apart
+    # restore the backups while the modules are whole, before the teardown
     modules = set()
     for objects in (getattr(sd_model, name, None) for name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora")):
         for obj in vars(objects).values() if objects is not None else ():

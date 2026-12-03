@@ -541,10 +541,11 @@ def unload_checks():
             self.model, self.real_model = model, real_model
 
     alive = Entry(object(), lambda: None)
-    loaded[:] = [Entry(object(), None), alive, Entry(None, lambda: None), Entry(None, None)]
+    leaked = Entry(None, lambda: alive)
+    loaded[:] = [Entry(object(), None), alive, Entry(None, lambda: None), leaked, Entry(None, None)]
     forge_memory.drop_unloaded_models()
-    checks["drop_unloaded_models takes out of current_loaded_models, in place, the entries without real model or without patcher and keeps the rest"] = (
-        loaded == [alive] and comfy.model_management.current_loaded_models is loaded)
+    checks["drop_unloaded_models takes out of current_loaded_models, in place, the entries without real model or with patcher and real model both gone, and keeps the leaks cleanup_models_gc reports"] = (
+        loaded == [alive, leaked] and comfy.model_management.current_loaded_models is loaded)
     loaded.clear()
     return checks
 
