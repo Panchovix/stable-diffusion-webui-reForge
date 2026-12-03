@@ -70,6 +70,13 @@ def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) 
                 _res[relpath] = items[path]
         return _res
 
+    def _merge(dst: dict, src: dict):
+        for k, v in src.items():
+            if isinstance(v, dict) and isinstance(dst.get(k), dict):
+                _merge(dst[k], v)
+            else:
+                dst[k] = v
+
     res = {}
     # Handle each root directory separately.
     # Each root WILL have a key/value at the root of the result dict though
@@ -79,10 +86,12 @@ def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) 
         root = os.path.dirname(path)
         relpath = os.path.relpath(path, root)
         # Wrap the path in a list since that is what the `_get_tree` expects.
-        res[relpath] = _get_tree([path], root)
-        if res[relpath]:
+        tree = _get_tree([path], root)
+        if tree:
             # We need to pull the inner path out one for these root dirs.
-            res[relpath] = res[relpath][relpath]
+            tree = tree[relpath]
+        # Roots that share a folder name are merged instead of overwriting each other.
+        _merge(res.setdefault(relpath, {}), tree)
 
     return res
 
@@ -90,6 +99,10 @@ def register_page(page):
     """registers extra networks page for the UI; recommend doing it in on_before_ui() callback for extensions"""
 
     extra_pages.append(page)
+    refresh_allowed_dirs()
+
+
+def refresh_allowed_dirs():
     allowed_dirs.clear()
     allowed_dirs.update(set(sum([x.allowed_directories_for_previews() for x in extra_pages], [])))
 

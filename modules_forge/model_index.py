@@ -34,9 +34,11 @@ FLAGS = {'checkpoint': 'ckpt_dir', 'diffusion_model': 'diffusion_models_dir', 't
 LORA_KEYS = ('lora_up', 'lora_down', 'lora_A', 'lora_B', 'lora.up', 'lora.down', 'hada_w1', 'lokr_w1')
 
 
-def roots():
+def roots(roles=None):
     found = {}
     for role, folders in FOLDERS.items():
+        if roles is not None and role not in roles:
+            continue
         flag = getattr(shared.cmd_opts, FLAGS.get(role, ''), None)
         extra = flag if isinstance(flag, list) else [flag] if flag else []
         for root in [os.path.join(paths.models_path, folder) for folder in folders] + extra:

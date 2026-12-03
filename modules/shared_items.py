@@ -79,6 +79,13 @@ def refresh_checkpoints():
     return modules.sd_models.list_models()
 
 
+def refresh_dit_checkpoints():
+    import modules.ui_extra_networks
+
+    refresh_checkpoints()
+    modules.ui_extra_networks.refresh_allowed_dirs()
+
+
 def list_samplers():
     import modules.sd_samplers
     return modules.sd_samplers.all_samplers
