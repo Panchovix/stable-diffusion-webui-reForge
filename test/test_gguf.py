@@ -332,6 +332,22 @@ def text_encoder_checks(scratch):
     print('unsupported text architecture:', error)
     checks['GGUF text encoders: an architecture other than qwen3 is rejected with the file, the format and the supported one'] = error == "RuntimeError: other-text.gguf: GGUF architecture 'llama' with tensors that match no diffusion model of the pinned ComfyUI, the GGUF text encoders supported are qwen3"
 
+    import modules_forge.gguf as gguf_package
+    stale = ('dequant', 'ops', 'patcher')
+    saved = {name: (sys.modules.pop(f'modules_forge.gguf.{name}', None), gguf_package.__dict__.pop(name, None)) for name in stale}
+    saved_gguf = sys.modules.get('gguf')
+    sys.modules['gguf'] = None
+    try:
+        error = raised(role_loader.load_text_encoders, [llama], by_name('Anima'))
+    finally:
+        sys.modules['gguf'] = saved_gguf
+        for name, (module, attribute) in saved.items():
+            if module is not None:
+                sys.modules[f'modules_forge.gguf.{name}'] = module
+                setattr(gguf_package, name, attribute)
+    print('GGUF text encoder without the gguf package:', error)
+    checks['without the gguf package a GGUF text encoder names the file and the package'] = error == 'RuntimeError: other-text.gguf: loading a GGUF file needs the gguf package, install it with pip install gguf==0.19.0'
+
     path = find(QWEN3)
     if path is None:
         print('skip: not found', QWEN3)

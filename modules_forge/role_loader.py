@@ -151,6 +151,8 @@ def load_text_encoders(paths, family, options=None):
     state_dicts, tokenizer_data, labels = [], {}, []
     gguf_paths = [path for path in paths if path.lower().endswith('.gguf')]
     if gguf_paths:
+        from modules_forge.gguf import require
+        require(gguf_paths[0])
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
         options = dict(options, custom_operations=ops.GGMLOps, initial_device=options.get('initial_device', comfy.model_management.text_encoder_offload_device()))
     for path in paths:
