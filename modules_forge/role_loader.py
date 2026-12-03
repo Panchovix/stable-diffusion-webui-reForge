@@ -28,7 +28,7 @@ def rejection(path):
     with open(path, 'rb', buffering=0) as f:
         head = f.read(8)
         if head[:4] == b'GGUF':
-            return family_hints.REJECTED['gguf']
+            return gguf_rejection(path)
         size = struct.unpack('<Q', head)[0] if len(head) == 8 else 0
         header = model_index.attempt(lambda: json.loads(model_index.read_exact(f, size))) if 0 < size <= comfy.utils._SAFETENSORS_MAX_HEADER_SIZE else None
     if not isinstance(header, dict):
@@ -46,14 +46,33 @@ def rejection(path):
     return next((text for prefix, text in (forbidden or {}).items() if any(key.startswith(prefix) for key in header)), None)
 
 
+def gguf_rejection(path):
+    from modules_forge.gguf import reader
+    try:
+        info = reader.header(path)
+    except Exception as e:
+        return f'GGUF header that cannot be read: {e}'
+    entry = reader.detect(info)
+    if entry['role'] != 'diffusion_model':
+        return f"GGUF architecture {info['arch']!r} with tensors that match no diffusion model of the pinned ComfyUI"
+    family = model_index.family(entry)
+    if family.sampling_mode != 'native':
+        return f'GGUF diffusion models load by role and {family.label or family.name} loads as an A1111 checkpoint, use a safetensors file'
+    return None
+
+
 def reject(path):
     reason = rejection(path)
     if reason is not None:
         raise RuntimeError(f'{os.path.basename(path)}: {reason}')
 
 
+def gguf_state_dict(sd):
+    return any(hasattr(value, 'tensor_type') for value in sd.values())
+
+
 def quantized(sd, metadata):
-    return '_quantization_metadata' in (metadata or {}) or any(key.endswith(('.comfy_quant', 'scaled_fp8')) for key in sd)
+    return '_quantization_metadata' in (metadata or {}) or any(key.endswith(('.comfy_quant', 'scaled_fp8')) for key in sd) or gguf_state_dict(sd)
 
 
 def unet_dtype(selected, sd, metadata, filename, family=None):
@@ -89,10 +108,17 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
 def load_diffusion_model(sd, metadata, filename, options):
     from modules_forge import forge_loader
     forge_loader.check_quant_formats(sd, metadata, filename)
+    is_gguf = gguf_state_dict(sd)
+    if is_gguf:
+        from modules_forge.gguf import ops, patcher as gguf_patcher, reader
+        options = dict(options, custom_operations=ops.GGMLOps)
+        gguf_patcher.classic_notice()
     with _comfy.cuda_device_context(options['load_device']):
-        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata)
+        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf)
     if patcher is None:
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
+    if is_gguf:
+        gguf_patcher.adopt(patcher, patcher.model.diffusion_model, reader.label(metadata or {}, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
     return patcher
 
 
@@ -193,7 +219,9 @@ def latent_stream(family):
 
 
 def load_vae(path, family=None):
-    from modules_forge import forge_loader
+    from modules_forge import family_hints, forge_loader
+    if path.lower().endswith('.gguf'):
+        raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
     reject(path)
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     forge_loader.check_quant_formats(sd, metadata, path)

@@ -12,6 +12,7 @@ diskcache==5.6.3
 einops==0.8.0
 facexlib==0.3.0
 fastapi==0.94.0
+gguf==0.19.0
 gradio==3.41.2
 httpcore==0.15
 inflection==0.5.1

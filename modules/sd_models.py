@@ -685,7 +685,10 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
     print(f"Loading weights [{sd_model_hash}] from {checkpoint_info.filename}")
     
     # Use a more direct loading approach to avoid duplicate copies
-    if checkpoint_info.is_safetensors:
+    if checkpoint_info.filename.lower().endswith('.gguf'):
+        from modules_forge.gguf import reader
+        res, metadata = reader.load(checkpoint_info.filename)
+    elif checkpoint_info.is_safetensors:
         import safetensors.torch
         # Load directly to the appropriate device
         device = shared.weight_load_location or model_management.get_torch_device()

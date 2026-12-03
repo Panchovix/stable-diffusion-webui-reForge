@@ -69,7 +69,7 @@ CONTROLNET_CLASS = {'sd35': 'SD3', 'qwen_fun': 'QwenImage', 'cascade': 'Stable_C
 REJECTED = {
     'nf4': 'bitsandbytes NF4 is not supported: the pinned ComfyUI has no NF4 layers, use a bf16, fp8 or nvfp4 file',
     'svdquant': 'SVDQuant is not supported: the pinned ComfyUI has no SVDQuant layers',
-    'gguf': 'GGUF is not supported yet: the pinned ComfyUI does not load GGUF files',
+    'gguf': 'GGUF VAEs are not supported, use a safetensors VAE',
 }
 
 HINTS = {

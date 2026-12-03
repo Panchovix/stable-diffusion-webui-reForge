@@ -229,7 +229,10 @@ def check_quant_formats(sd, metadata, filename):
 def quant_modes(module, load_device):
     formats = sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None)})
     disabled = get_disabled_quant_formats(load_device) if formats else set()
-    return {f: 'emulated' if f in disabled else 'native' for f in formats}
+    modes = {f: 'emulated' if f in disabled else 'native' for f in formats}
+    if getattr(module, 'gguf_type', None):
+        modes[f'gguf {module.gguf_type}'] = 'emulated'
+    return modes
 
 
 def role_weights(module, dtype, load_device):
@@ -250,7 +253,7 @@ def native_roles(family, forge_objects, load_device):
     unet, clip = forge_objects.unet, forge_objects.clip
     roles = {'DiT' if family.arch == 'dit' else 'UNet': role_weights(unet.model.diffusion_model, unet.model.get_dtype(), load_device)}
     if clip is not None:
-        dtype = collections.Counter(p.dtype for p in clip.cond_stage_model.parameters()).most_common(1)[0][0]
+        dtype = collections.Counter(p.dtype for p in clip.cond_stage_model.parameters() if not (hasattr(p, 'tensor_type') and p.dtype == torch.uint8)).most_common(1)[0][0]
         roles['TE'] = role_weights(clip.cond_stage_model, dtype, clip.patcher.load_device)
     for name, vae in (('VAE', forge_objects.vae), ('audio VAE', getattr(forge_objects, 'audio_vae', None))):
         if vae is not None:

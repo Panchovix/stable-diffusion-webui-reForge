@@ -17,7 +17,11 @@ class UnetPatcher(ModelPatcher):
 
     @classmethod
     def from_model_patcher(cls, mp):
-        cls = DynamicUnetPatcher if mp.is_dynamic() else cls
+        if mp.is_dynamic():
+            cls = DynamicUnetPatcher
+        elif getattr(getattr(mp.model, 'diffusion_model', None), 'gguf_type', None):
+            from modules_forge.gguf.patcher import GGUFUnetPatcher
+            cls = GGUFUnetPatcher
         return cls(mp.model, mp.load_device, mp.offload_device, mp.size, weight_inplace_update=mp.weight_inplace_update, fast_disk=mp.fast_disk)
 
     def clone(self, *args, **kwargs):
