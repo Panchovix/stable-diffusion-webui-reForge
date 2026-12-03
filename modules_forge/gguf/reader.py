@@ -5,7 +5,7 @@ import warnings
 
 import torch
 
-TEXT_ARCHS = ()
+TEXT_ARCHS = ('qwen3',)
 PREFIX = 'model.diffusion_model.'
 ORIG_SHAPE = 'comfy.gguf.orig_shape.'
 TYPES = {0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 6: 'Q5_0', 7: 'Q5_1', 8: 'Q8_0', 9: 'Q8_1', 10: 'Q2_K', 11: 'Q3_K', 12: 'Q4_K', 13: 'Q5_K', 14: 'Q6_K', 15: 'Q8_K',
@@ -94,7 +94,7 @@ def types(info):
 def label(kv, kinds):
     if kv.get('general.file_type') in FILE_TYPES:
         return FILE_TYPES[kv['general.file_type']]
-    counts = collections.Counter(int(kind) for kind in kinds)
+    counts = collections.Counter(int(kind) for kind in kinds if kind is not None)
     quantized = [kind for kind, _ in counts.most_common() if kind not in META_DTYPES]
     return type_name(quantized[0] if quantized else next(iter(counts), 0))
 
@@ -106,6 +106,11 @@ def meta_state_dict(info):
 
 def detect(info):
     import comfy.model_detection
+    import comfy.sd
+    from modules_forge.gguf import remap
+    if info['arch'] in TEXT_ARCHS:
+        te_model = comfy.sd.detect_te_model(remap.text_encoder(meta_state_dict(info), info['arch']))
+        return {'role': 'text_encoder', 'te_model': te_model.name, 'prefix': ''} if te_model is not None else {'role': 'unknown', 'prefix': None}
     try:
         config = comfy.model_detection.model_config_from_unet(meta_state_dict(info), '', False, {})
     except Exception:
@@ -140,3 +145,12 @@ def load(path):
     if quantized:
         sd[max(quantized, key=lambda k: quantized[k].numel())].is_largest_weight = True
     return sd, {k: v for k, v in info['kv'].items() if isinstance(v, (str, int, float, bool))}
+
+
+def load_text_encoder(path):
+    from modules_forge.gguf import dequant, remap
+    sd, metadata = load(path)
+    arch = metadata.get('general.architecture')
+    if arch not in TEXT_ARCHS:
+        raise RuntimeError(f"{os.path.basename(path)}: GGUF text encoders of architecture {arch!r} are not supported, only {', '.join(TEXT_ARCHS)}")
+    return remap.text_encoder(sd, arch, lambda weight: dequant.dequantize_tensor(weight, dtype=torch.float16)), metadata

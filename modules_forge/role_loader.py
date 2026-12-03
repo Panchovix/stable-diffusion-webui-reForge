@@ -53,8 +53,10 @@ def gguf_rejection(path):
     except Exception as e:
         return f'GGUF header that cannot be read: {e}'
     entry = reader.detect(info)
+    if entry['role'] == 'text_encoder':
+        return None
     if entry['role'] != 'diffusion_model':
-        return f"GGUF architecture {info['arch']!r} with tensors that match no diffusion model of the pinned ComfyUI"
+        return f"GGUF architecture {info['arch']!r} with tensors that match no diffusion model of the pinned ComfyUI, the GGUF text encoders supported are {', '.join(reader.TEXT_ARCHS)}"
     family = model_index.family(entry)
     if family.sampling_mode != 'native':
         return f'GGUF diffusion models load by role and {family.label or family.name} loads as an A1111 checkpoint, use a safetensors file'
@@ -138,18 +140,29 @@ def check_text_encoder(family, clip, paths):
 
 
 def dequantized_formats(module):
-    return sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None) and getattr(m, '_full_precision_mm', False)})
+    formats = sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None) and getattr(m, '_full_precision_mm', False)})
+    return formats + [f'gguf {module.gguf_type}'] if getattr(module, 'gguf_type', None) else formats
 
 
 def load_text_encoders(paths, family, options=None):
     from modules import shared
     from modules_forge import forge_loader
     options = options or {}
-    state_dicts, tokenizer_data = [], {}
+    state_dicts, tokenizer_data, labels = [], {}, []
+    gguf_paths = [path for path in paths if path.lower().endswith('.gguf')]
+    if gguf_paths:
+        from modules_forge.gguf import ops, patcher as gguf_patcher, reader
+        options = dict(options, custom_operations=ops.GGMLOps, initial_device=options.get('initial_device', comfy.model_management.text_encoder_offload_device()))
     for path in paths:
         reject(path)
-        sd, metadata = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
-        forge_loader.check_quant_formats(sd, metadata, path)
+        if path in gguf_paths:
+            sd, metadata = reader.load_text_encoder(path)
+            labels.append(reader.label(metadata, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
+        else:
+            sd, metadata = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
+            forge_loader.check_quant_formats(sd, metadata, path)
+            if gguf_paths and quantized(sd, metadata):
+                raise RuntimeError(f'{os.path.basename(path)}: a quantized safetensors text encoder cannot load together with the GGUF text encoder {os.path.basename(gguf_paths[0])}')
         if options.get('custom_operations') is None:
             sd, metadata = comfy.utils.convert_old_quants(sd, model_prefix='', metadata=metadata)
         for key, value in (metadata or {}).items():
@@ -158,7 +171,11 @@ def load_text_encoders(paths, family, options=None):
                     raise ValueError(f'Conflicting embedded tokenizer: {key}')
                 tokenizer_data[key] = value
         state_dicts.append(sd)
-    clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data)
+    if gguf_paths:
+        gguf_patcher.classic_notice()
+    clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(gguf_paths))
+    if gguf_paths:
+        gguf_patcher.adopt(clip.patcher, clip.cond_stage_model, '+'.join(sorted(set(labels))))
     check_text_encoder(family, clip, paths)
     formats = dequantized_formats(clip.cond_stage_model)
     if formats:

@@ -13,6 +13,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDERS = []
 KLEIN = 'flux-2-klein-4b-Q4_K_M.gguf'
+QWEN3 = 'Qwen3-0.6B-Base-Q8_0.gguf'
+PROMPT = 'a girl with long silver hair, masterpiece'
 SYNTHETIC = ('F32', 'F16', 'BF16', 'Q8_0', 'Q5_1', 'Q5_0', 'Q4_1', 'Q4_0')
 
 
@@ -174,7 +176,7 @@ def reader_checks(scratch):
     checks['load: the model.diffusion_model. prefix stripped, GGMLTensor with tensor_type and the original shape, file type in the label'] = (
         sorted(sd) == sorted(name.removeprefix('model.diffusion_model.') for name in arrays if name.startswith('model.'))
         and all(isinstance(v, ops.GGMLTensor) and list(v.shape) == shapes['model.diffusion_model.' + k] for k, v in sd.items())
-        and reader.label(metadata, [v.tensor_type for v in sd.values()]) == 'Q8_0' and reader.label({}, [v.tensor_type for v in sd.values()]) == 'Q8_0')
+        and reader.label(metadata, [v.tensor_type for v in sd.values()]) == 'Q8_0' and reader.label({}, [v.tensor_type for v in sd.values()] + [None]) == 'Q8_0')
 
     worst, raw = {}, {t.name: t for t in gguf.GGUFReader(path).tensors}
     for kind in SYNTHETIC:
@@ -197,8 +199,8 @@ def reader_checks(scratch):
     errors = [raised(role_loader.reject, unknown), raised(role_loader.reject, path), raised(role_loader.load_vae, path)]
     print('GGUF rejections:', errors)
     checks['rejection: an unknown architecture, tensors of no pinned model and a GGUF VAE give a legible error with the file and the format'] = errors == [
-        "RuntimeError: unknown-arch.gguf: GGUF architecture 'imaginary' with tensors that match no diffusion model of the pinned ComfyUI",
-        "RuntimeError: synthetic.gguf: GGUF architecture 'flux' with tensors that match no diffusion model of the pinned ComfyUI",
+        "RuntimeError: unknown-arch.gguf: GGUF architecture 'imaginary' with tensors that match no diffusion model of the pinned ComfyUI, the GGUF text encoders supported are qwen3",
+        "RuntimeError: synthetic.gguf: GGUF architecture 'flux' with tensors that match no diffusion model of the pinned ComfyUI, the GGUF text encoders supported are qwen3",
         'RuntimeError: synthetic.gguf: GGUF VAEs are not supported, use a safetensors VAE']
 
     saved = sys.modules.get('gguf')
@@ -310,12 +312,96 @@ def klein_checks(full):
     return checks
 
 
+def text_encoder_checks(scratch):
+    import collections
+    import numpy as np
+    import torch
+    from unittest import mock
+    import comfy.memory_management
+    import comfy.model_patcher
+    import comfy.sd
+    from modules_forge import forge_loader, role_loader
+    from modules_forge.gguf import dequant, patcher as gguf_patcher, reader
+
+    checks = {}
+    rng = np.random.default_rng(1)
+    llama = os.path.join(scratch, 'other-text.gguf')
+    write_gguf(llama, 'llama', {'blk.0.attn_q.weight': ('Q8_0', rng.standard_normal((32, 32)).astype(np.float32))})
+    error = raised(role_loader.reject, llama)
+    print('unsupported text architecture:', error)
+    checks['GGUF text encoders: an architecture other than qwen3 is rejected with the file, the format and the supported one'] = error == "RuntimeError: other-text.gguf: GGUF architecture 'llama' with tensors that match no diffusion model of the pinned ComfyUI, the GGUF text encoders supported are qwen3"
+
+    path = find(QWEN3)
+    if path is None:
+        print('skip: not found', QWEN3)
+        return checks
+    anima = by_name('Anima')
+    info = reader.header(path)
+    sd, metadata = reader.load_text_encoder(path)
+    bf16 = find('qwen_3_06b_base.safetensors')
+    same = None
+    if bf16 is not None:
+        with open(bf16, 'rb') as f:
+            head = json.loads(f.read(struct.unpack('<Q', f.read(8))[0]))
+        same = {k: v['shape'] for k, v in head.items() if k != '__metadata__'} == {k: list(v.shape) for k, v in sd.items()}
+    print('Qwen3 GGUF:', info['arch'], len(sd), reader.types(info), 'label', reader.label(metadata, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]), 'names and shapes equal to the bf16 header', same, 'detect', reader.detect(info))
+    checks['Qwen3 0.6B Q8_0: llama.cpp names mapped without permutation to the 310 names and shapes of its bf16 file, QWEN3_06B, embeddings dequantized'] = (
+        len(sd) == 310 and same is not False and reader.detect(info) == {'role': 'text_encoder', 'te_model': 'QWEN3_06B', 'prefix': ''} and role_loader.rejection(path) is None
+        and sd['model.embed_tokens.weight'].dtype == torch.float16 and not dequant.is_quantized(sd['model.embed_tokens.weight']))
+
+    class Dynamic(comfy.model_patcher.ModelPatcher):
+        pass
+
+    gguf_patcher.classic_notice.cache_clear()
+    with mock.patch.object(comfy.model_patcher, 'CoreModelPatcher', Dynamic), mock.patch.object(comfy.memory_management, 'aimdo_enabled', True):
+        clip, text = printed(role_loader.load_text_encoders, [path], anima)
+    gguf_patcher.classic_notice.cache_clear()
+    print('GGUF text encoder:', type(clip.cond_stage_model).__name__, type(clip.patcher).__name__, clip.patcher.is_dynamic())
+    checks['Anima with the GGUF text encoder: AnimaTEModel_ on the classic GGUF patcher with dynamic VRAM mocked, the CU2 notice names gguf Q8_0'] = (
+        role_loader.module_name(type(clip.cond_stage_model)) == anima.te_expected and type(clip.patcher) is gguf_patcher.GGUFModelPatcher and not clip.patcher.is_dynamic()
+        and type(clip.clone().patcher) is gguf_patcher.GGUFModelPatcher and text.count('Notice: GGUF models load with the classic model patcher') == 1
+        and 'Notice: the text encoder Qwen3-0.6B-Base-Q8_0.gguf stores gguf Q8_0 weights and dequantizes them to encode' in text)
+    dtype = collections.Counter(p.dtype for p in clip.cond_stage_model.parameters() if not (hasattr(p, 'tensor_type') and p.dtype == torch.uint8)).most_common(1)[0][0]
+    weights = forge_loader.role_weights(clip.cond_stage_model, dtype, clip.patcher.load_device)
+    print('weights format of the text encoder:', weights)
+    checks['Weights format: the text encoder dtype leaves out the GGUF blocks and adds gguf Q8_0 emulated'] = weights == 'float32 gguf Q8_0 emulated'
+
+    tokens = clip.tokenize(PROMPT)
+    start = time.time()
+    cond = clip.encode_from_tokens(tokens, return_pooled=False)
+    seconds = time.time() - start
+    plain = {k: torch.Tensor(dequant.dequantize_tensor(v, torch.float32)) if hasattr(v, 'tensor_type') else v for k, v in sd.items()}
+    flat = comfy.sd.load_text_encoder_state_dicts([plain], clip_type=role_loader.clip_type(anima), model_options={}, disable_dynamic=True)
+    expected = flat.encode_from_tokens(flat.tokenize(PROMPT), return_pooled=False)
+    print('GGMLOps against the dequantized weights loaded flat: max abs', (cond - expected).abs().max().item())
+    checks['GGMLOps on the text encoder: the cond equals the one of its weights dequantized and loaded without custom operations'] = torch.equal(cond, expected)
+    del flat, plain
+    if bf16 is not None:
+        reference = role_loader.load_text_encoders([bf16], anima)
+        ref_tokens = reference.tokenize(PROMPT)
+        start = time.time()
+        ref = reference.encode_from_tokens(ref_tokens, return_pooled=False)
+        per = torch.nn.functional.cosine_similarity(cond[0].double(), ref[0].double(), dim=-1)
+        cos, rel, worst = cosine(cond, ref)
+        rest = cosine(cond[:, 1:], ref[:, 1:])
+        print(f"info Qwen3 0.6B Q8_0 against bf16, '{PROMPT}', {cond.shape[1]} tokens: cos {cos:.5f} relative error {rel:.4f} max abs {worst:.4f}, without token 0 cos {rest[0]:.5f} relative error {rest[1]:.4f}, per token {[round(x, 4) for x in per.tolist()]}, {seconds:.1f} s against {time.time() - start:.1f} s")
+        checks['Qwen3 Q8_0 against bf16: same tokens, every token after the first with cos at least 0.999 (measured 0.99983 to 0.9999, token 0 0.622)'] = tokens == ref_tokens and per[1:].min().item() >= 0.999
+
+    mixed = os.path.join(scratch, 'encoder-fp8.safetensors')
+    write_safetensors(mixed, {'model.layers.0.mlp.up_proj.weight': [4, 4], 'scaled_fp8': [1]})
+    error = raised(role_loader.load_text_encoders, [path, mixed], anima)
+    print('GGUF with a quantized safetensors:', error)
+    checks['a GGUF text encoder with a quantized safetensors one in the same load is a legible error'] = error == 'RuntimeError: encoder-fp8.safetensors: a quantized safetensors text encoder cannot load together with the GGUF text encoder Qwen3-0.6B-Base-Q8_0.gguf'
+    return checks
+
+
 def run_checks(scratch, full):
     checks = {}
     with __import__('torch').inference_mode():
         checks.update(cu2_checks(os.path.join(scratch, 'cu2')))
         checks.update(reader_checks(os.path.join(scratch, 'reader')))
         checks.update(klein_checks(full))
+        checks.update(text_encoder_checks(os.path.join(scratch, 'text')))
     return checks
 
 
@@ -332,7 +418,7 @@ def main():
         shared_init.initialize()
         importlib.import_module('modules.processing')
         startup = 'gguf' not in sys.modules
-        for name in ('cu2', 'reader'):
+        for name in ('cu2', 'reader', 'text'):
             os.makedirs(os.path.join(data, 'scratch', name))
         checks = {'startup: no module imports the gguf package before a GGUF file is loaded': startup}
         checks.update(run_checks(os.path.join(data, 'scratch'), full))
