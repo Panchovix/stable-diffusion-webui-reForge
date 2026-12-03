@@ -2216,6 +2216,13 @@ def run_checks():
         one_error is None and tags(one) == ["video_latent", "audio_latent", "concat", "sigmas", "guider", "sample", "audio_decode"] and entries(one, "video_latent")[0][1] == (256, 128, 9, 1)
         and entries(one, "sample")[0][2]["seed"] == 12345 and entries(one, "sample")[0][2]["steps"] == 8 and equal(entries(one, "sample")[0][3], graph["samples"]) and one_lines == [])
 
+    staged_unit = dict(control=None, patch=None, image=None, image_hr=None, strength=1.0, start=0.0, end=1.0, first=True, hires=True)
+    cn_p, cn_staged, cn_lines, cn_error = staged_run(recipes={"lt_stages": 1}, native_controlnets=[staged_unit])
+    off_p, _, off_lines, _ = staged_run(recipes={"lt_stages": 1}, native_controlnets=[dict(staged_unit, first=False)])
+    checks["the stages of LTX hang no ControlNet: a unit kept for the first pass gives a notice and the No effect line, the stages sample as without it, a hires only unit says nothing"] = (
+        cn_error is None and cn_lines == ["Notice: ControlNet has no effect on the stages of LTX-2. Skipped"] and cn_p.extra_generation_params.get("No effect on this family") == "ControlNet"
+        and equal(entries(cn_staged, "sample")[0][3], entries(one, "sample")[0][3]) and off_lines == [] and "No effect on this family" not in off_p.extra_generation_params)
+
     dev_p, dev, dev_lines, dev_error = staged_run(variant="dev", cfg_scale=3.0)
     positive_dev, negative_dev = (entries(dev, "guider")[0][2][k] for k in ("positive", "negative"))
     dev_latent = entries(dev, "concat")[0][3]

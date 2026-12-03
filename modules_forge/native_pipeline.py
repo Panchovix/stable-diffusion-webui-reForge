@@ -771,6 +771,11 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
     if len(scheduled[0][0]) > 1:
         unet = composable(p, family, unet, scheduled[0][0], p.cfg_scale)
     positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
+    if any(unit['first'] for unit in getattr(p, 'native_controlnets', None) or []):
+        # the stages hang no control: a ControlNet unit kept for the first pass would be lost without a word
+        notice(p, f'ControlNet has no effect on the stages of {label(family)}. Skipped')
+        skipped = [x for x in (p.extra_generation_params.get('No effect on this family') or '').split(', ') if x]
+        p.extra_generation_params['No effect on this family'] = ', '.join(dict.fromkeys(skipped + ['ControlNet']))
     images = frame_images(p, family, frame[0], width, height) if frame is not None else []
     scale = plan['scale'] ** (count - 1)
     video = recipe(plan['latent'][0])(width // scale, height // scale, length, p.batch_size)
