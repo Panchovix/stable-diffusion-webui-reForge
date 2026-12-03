@@ -74,6 +74,18 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * The bit for bit comparisons with ComfyUI listed above were made with dynamic VRAM, pinned memory and async offload off in reForge and in ComfyUI.
 * For extension authors: `UnetPatcher.from_model_patcher` returns a `DynamicUnetPatcher`, a `UnetPatcher` that is also a `ModelPatcherDynamic`, for a dynamically loaded diffusion model. Patches on it apply when its weights are cast, not in place.
 
+### Quantized and GGUF files:
+* GGUF diffusion models load by role. A `.gguf` file in `models/diffusion_models` is detected from the original shapes in its header and shown in the checkpoint list with its class when its family is native, for example `flux-2-klein-4b-Q4_K_M.gguf [Flux2]`. Its weights stay quantized in memory and are dequantized in each forward to the compute dtype, with the operations of ComfyUI-GGUF on ComfyUI's manual cast layers. A GGUF file has no ComfyUI oracle: it is compared against its bf16 file, which it does not match bit for bit.
+* GGUF text encoders with llama.cpp names load by role too. The qwen3 architecture is supported, for example `Qwen3-0.6B-Base-Q8_0` as the Anima text encoder, and `.gguf` files appear in the Text Encoder setting for the families whose encoder they match. Other text architectures stop with the name of the architecture and of the file.
+* LoRA applies to GGUF weights as in ComfyUI-GGUF: the patch is computed on the dequantized weight in every forward, so it costs time at every step instead of once at load.
+* GGUF models always load with the classic model patcher, also when dynamic VRAM is on, which prints a notice once.
+* `Weights format` in the infotext and the console adds the GGUF type of each part as emulated, for example `DiT float32 gguf Q4_K_M emulated` or `TE float32 gguf Q8_0 emulated`. The Diffusion model dtype setting does not apply to a GGUF file, with the notice of quantized files.
+* GGUF VAEs, a GGUF file whose tensors match no model of the pinned ComfyUI and a GGUF diffusion model of a family that loads as an A1111 checkpoint stop with the file name and the reason.
+* The `gguf` package is a requirement, 0.19.0 in `requirements_versions.txt`. It is imported only when a GGUF file loads, and without it the load stops with the `pip install gguf==0.19.0` command.
+* A text encoder whose quantized layers dequantize their weights to encode (int8, fp8, nvfp4 or GGUF) prints a notice naming the formats when it loads. The quantized layers of a diffusion model never trigger it.
+* Text encoders and VAEs loaded by role are checked like checkpoints, so an NF4 or SVDQuant file in those roles stops with the name of the format.
+* For extension authors: `UnetPatcher.from_model_patcher` returns a `GGUFUnetPatcher` for a GGUF diffusion model. LoRA patches on its GGUF weights hang on the tensors and apply in the forward.
+
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 
 The A1111 sampling loop keeps its code (`CFGDenoiser`, the `k_diff` and overlay samplers, prompt editing, `AND`, the callbacks) and now runs inside ComfyUI's real `CFGGuider.sample`, with `comfy/` still a verbatim copy of the pin. Schedule tables, the Zero Terminal SNR rescale and `alphas_cumprod` come from one place, on a device chosen by rule and never by where the model happens to be loaded. The extensions derived from ComfyUI nodes are rebuilt as copies of the pinned node bodies, the five `UnetPatcher` hooks that had no reader act again, and `--torch-compile` works on the reforge_comfy backend. With the default options, SD1, SD2 and SDXL keep their images, seeds and infotexts except where a line below says otherwise.
