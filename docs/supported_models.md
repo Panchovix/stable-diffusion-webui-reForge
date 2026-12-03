@@ -5,7 +5,7 @@ The model classes the backend registers in `comfy.supported_models.models`, in d
 What each status means:
 
 - **A1111 path**: SD1, SD2 and SDXL checkpoints and their variants run on the classic A1111 path. `modules_forge/families.py` picks it for subclasses of `SD15`, `SDXL` and `SDXLRefiner` and for `SD20` itself, so other classes built on SD2 (unCLIP, the x4 upscaler, Lotus) are not on it.
-- **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI.
+- **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI. A family without them also counts as verified when its outputs match ComfyUI with the text encoder and VAE picked by hand (Flux.2).
 - **next in line, not available yet**: hints for them exist in `modules_forge/family_hints.py`, but they are not available in this branch yet.
 - **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result: a separate text encoder loads with ComfyUI's default text encoder type unless `modules_forge/family_hints.py` names one (it does for Flux, Flux.2 and HunyuanImage 2.1), so the load can stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
 - **not supported**: audio and 3D shape models (the native path stops on 1D latents with "native pipeline not implemented yet", even though the WebUI has video and audio outputs for the families that make them), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
@@ -107,7 +107,7 @@ What each status means:
 | `MOSSImage` | MOSS-Image, image | generates natively, verified against ComfyUI |
 | `Fibo2` | Fibo2 | loads, not verified |
 | `PAN2` | PAN2 | loads, not verified |
-| `Flux2` | Flux.2, image | loads, not verified |
+| `Flux2` | Flux.2, image | generates natively, verified against ComfyUI |
 | `Flux3` | Flux3 | loads, not verified |
 | `Lens` | Lens | loads, not verified |
 | `Kandinsky5Image` | Kandinsky 5 image, image | loads, not verified |
