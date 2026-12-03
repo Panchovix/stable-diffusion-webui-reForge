@@ -340,11 +340,11 @@ def output_checks(data, by_name, video, audio, text):
 
     p = processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat")
     sd_models.model_data.sd_model = stub("MiniMaxH3")
-    family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, None, None, None)
+    family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, "None", 2.0, None, None, None)
     video_p = (p.frames, p.fps, p.first_frame, p.last_frame)
     p = processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat")
     sd_models.model_data.sd_model = stub("Anima")
-    family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, None, None, None)
+    family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, "None", 2.0, None, None, None)
     sd_models.model_data.sd_model = None
     checks["Family script: frames, FPS, first and last frame reach p only for video families"] = video_p == (40, 12.5, first, None) and (p.frames, p.fps, p.first_frame) == (None, None, None)
     return checks

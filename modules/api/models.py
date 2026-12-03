@@ -107,6 +107,8 @@ FAMILY_FIELDS = [
     {"key": "mu_by_resolution", "type": Optional[bool], "default": None, "description": "mu from the image size, for the variants that declare it"},
     {"key": "frames", "type": Optional[conint(ge=1)], "default": None, "description": "frames of a video model, rounded up to the frame rule of the family"},
     {"key": "fps", "type": Optional[confloat(gt=0)], "default": None, "description": "frames per second of a video model"},
+    {"key": "video_upscaler", "type": Optional[str], "default": None, "description": "upscaler for the frames of a video model, a name from /sdapi/v1/upscalers: it runs on the decoded frames before the video is saved, the audio is kept"},
+    {"key": "video_upscale_by", "type": Optional[confloat(ge=1, le=8)], "default": None, "description": "factor of the video upscaler, 1 to 8 as ComfyUI's ImageScaleBy (the UI slider goes to 4), 2 when the request names an upscaler and no factor"},
     {"key": "first_frame", "type": Optional[str], "default": None, "description": "first frame of a video model as a base64 image, like init_images"},
     {"key": "last_frame", "type": Optional[str], "default": None, "description": "last frame of a video model as a base64 image, like init_images"},
     {"key": "reference_images", "type": Optional[list[str]], "default": None, "description": "reference images as base64 images, for the family recipes that take them"},

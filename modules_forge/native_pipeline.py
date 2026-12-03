@@ -282,9 +282,14 @@ def frames_uint8(pixels, chunk=16):
 
 
 def images(p, pixels):
+    import torch
+    from modules_forge import video_upscale
+
     if pixels.ndim == 5 and pixels.shape[1] > 1:
-        p.native_frames = [frames_uint8(x) for x in pixels]
-        pixels = pixels[:, 0]
+        family = getattr(getattr(p, 'sd_model', None), 'family', None)
+        p.native_frames, p.video_upscaled = video_upscale.videos(p, family, pixels, frames_uint8)
+        # the gallery shows frame 0 of the saved video: uint8 / 255 converts back to the same uint8
+        pixels = pixels[:, 0] if p.video_upscaled is None else torch.stack([x[0] for x in p.native_frames]).float() / 255.0
     return pixels.reshape(-1, *pixels.shape[-3:]).movedim(-1, 1)
 
 
@@ -638,6 +643,9 @@ def infotext(p):
     out = {'Family': family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': os.path.basename(encoder) if encoder else None, 'Sampling mode': 'native'}
     if family.kind in ('video', 'av'):
         out.update({'Frames': getattr(p, 'frames', None), 'FPS': fps(p)})
+        upscale = getattr(p, 'video_upscaled', None)
+        if upscale is not None:
+            out.update({'Video upscaler': upscale[0], 'Video upscale by': upscale[1]})
     if 'audio_vae' in (family.roles or {}):
         out['Audio VAE'] = audio_vae(p, family)
     return out

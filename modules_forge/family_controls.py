@@ -150,15 +150,20 @@ def create(elem_id):
         with FormRow():
             first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
             last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
+        with FormRow():
+            upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
+            upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
     paste_fields = [
         PasteField(variant, 'Variant', api='variant'),
         PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
         PasteField(frames, 'Frames', api='frames'),
         PasteField(fps, 'FPS', api='fps'),
+        PasteField(upscaler, lambda d: d.get('Video upscaler', 'None'), api='video_upscaler'),
+        PasteField(upscale_by, lambda d: d.get('Video upscale by', 2.0), api='video_upscale_by'),
     ]
     return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, references=references, enhancer=enhancer,
                                  enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, video=video, frames=frames, fps=fps, duration=duration,
-                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, *images], paste_fields=paste_fields)
+                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, *images], paste_fields=paste_fields)
 
 
 def frames_run(rule, frames):
@@ -187,7 +192,7 @@ def duration_text(frames, fps):
     return f'<p>{note}{aligned / fps:.2f} s</p>'
 
 
-def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, *images):
+def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, *images):
     from modules_forge import family_ui
     model, family, sampling = loaded()
     if family is None:
@@ -195,6 +200,8 @@ def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_fr
     if family.kind in VIDEO_KINDS:
         p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
         p.first_frame, p.last_frame = first_frame, last_frame
+        if upscaler and upscaler != 'None':
+            p.video_upscaler, p.video_upscale_by = upscaler, float(upscale_by)
     chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
     if family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *images)
@@ -380,4 +387,7 @@ def request_error(req):
         variants = list((family.variants or {}) if family is not None else {})
         if req.variant not in variants:
             return f"variant {req.variant!r} does not apply to {info.title if info is not None else 'the checkpoint'}: " + (f"its variants are {', '.join(variants)}" if variants else 'it has no variants')
+    upscaler = getattr(req, 'video_upscaler', None)
+    if upscaler not in (None, 'None') and not any(x.name == upscaler for x in shared.sd_upscalers):
+        return f'video_upscaler {upscaler!r} is not an upscaler of this install: use a name from /sdapi/v1/upscalers'
     return None

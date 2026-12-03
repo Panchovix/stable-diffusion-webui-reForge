@@ -466,7 +466,7 @@ class Api:
             if value is not None:
                 setattr(request, field.api, value)
 
-        for label, name in (('Frames', 'frames'), ('FPS', 'fps')):
+        for label, name in (('Frames', 'frames'), ('FPS', 'fps'), ('Video upscaler', 'video_upscaler'), ('Video upscale by', 'video_upscale_by')):
             if name not in set_fields and params.get(label) is not None:
                 setattr(request, name, request.__fields__[name].type_(params[label]))
 

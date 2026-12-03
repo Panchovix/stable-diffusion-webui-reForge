@@ -186,6 +186,8 @@ class StableDiffusionProcessing:
     mu_by_resolution: bool = None
     frames: int = None
     fps: float = None
+    video_upscaler: str = None
+    video_upscale_by: float = None
     first_frame: str = None
     last_frame: str = None
     reference_images: list = None
