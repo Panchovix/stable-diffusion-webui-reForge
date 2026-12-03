@@ -801,5 +801,4 @@ options_templates.update(options_section((None, "Hidden options"), {
     "sd_checkpoint_hash": OptionInfo("", "SHA256 hash of the current checkpoint"),
     "sampling_host_mode": OptionInfo("a1111", "Sampling host mode", gr.Radio, {"choices": ["a1111", "nativo", "nativo-ab"]}),
     "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
-    "torch_compile_unverified_families": OptionInfo(False, "Compile model families without a verified compile window"),
 }))

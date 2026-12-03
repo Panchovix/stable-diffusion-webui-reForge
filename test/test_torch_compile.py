@@ -156,17 +156,16 @@ def sage_checks():
 
 
 def loader_checks():
-    from modules import shared, shared_options
+    from modules import shared_options
     from modules_forge import forge_loader
 
-    def load(compile_verified, option):
+    def load(compile_verified):
         fam = family("image", 2, compile_verified=compile_verified)
         unet = types.SimpleNamespace(model=types.SimpleNamespace(model_config=None, requires_grad_=lambda flag: None))
         forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
         checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="x.safetensors")
         out = io.StringIO()
         with mock.patch.object(forge_loader.args, "torch_compile", True), \
-                mock.patch.object(shared, "opts", types.SimpleNamespace(torch_compile_unverified_families=option)), \
                 mock.patch.object(forge_loader.families, "describe", return_value=fam), \
                 mock.patch.object(forge_loader.forge_model, "NativeModel", lambda f, o: types.SimpleNamespace()), \
                 mock.patch.object(forge_loader, "weights_info", return_value={"text": "bf16"}), \
@@ -175,16 +174,16 @@ def loader_checks():
             forge_loader.native_model(types.SimpleNamespace(record=lambda name: None), checkpoint, forge_objects, "Automatic", "cpu")
         return apply, out.getvalue(), unet, fam
 
+    notice = "Notice: Testimage compiles without a verified compile window, report problems with torch.compile on this family"
     checks = {}
-    apply, out, _, _ = load(False, False)
-    checks["native_model: an unverified family with the option off is not compiled and prints the eager notice"] = not apply.called and "has no compile window yet, it runs in eager" in out
-    apply, out, unet, fam = load(False, True)
-    checks["native_model: the hidden option compiles an unverified family, with the family"] = (
-        apply.call_count == 1 and apply.call_args.args[0] is unet and apply.call_args.args[2] is fam and "runs in eager" not in out)
-    apply, out, unet, fam = load(True, False)
-    checks["native_model: a family with a verified compile window compiles on load"] = apply.call_count == 1 and apply.call_args.args[2] is fam and "runs in eager" not in out
-    info = shared_options.options_templates.get("torch_compile_unverified_families")
-    checks["option: torch_compile_unverified_families is a hidden option, off by default"] = info is not None and info.default is False and info.section[0] is None
+    apply, out, unet, fam = load(False)
+    checks["native_model: a family without a verified compile window compiles on load, with the family"] = (
+        apply.call_count == 1 and apply.call_args.args[0] is unet and apply.call_args.args[2] is fam)
+    checks["native_model: a family without a verified compile window prints the unverified notice once"] = out.count(notice) == 1
+    apply, out, unet, fam = load(True)
+    checks["native_model: a family with a verified compile window compiles on load without the notice"] = (
+        apply.call_count == 1 and apply.call_args.args[2] is fam and "compiles without a verified compile window" not in out)
+    checks["option: torch_compile_unverified_families is gone"] = "torch_compile_unverified_families" not in shared_options.options_templates
     return checks
 
 
@@ -220,18 +219,15 @@ def inference_checks():
 
 
 def wanted_checks():
-    from modules import shared
     from modules_forge import torch_compile
 
-    def wanted(flag, compile_verified, option):
-        with mock.patch.object(shared, "opts", types.SimpleNamespace(torch_compile_unverified_families=option)):
-            return torch_compile.wanted(family("image", 2, compile_verified=compile_verified), types.SimpleNamespace(torch_compile=flag))
+    def wanted(flag, compile_verified):
+        return torch_compile.wanted(family("image", 2, compile_verified=compile_verified), types.SimpleNamespace(torch_compile=flag))
 
     return {
-        "wanted: no family compiles without --torch-compile": not wanted(False, True, True),
-        "wanted: an unverified family with the option off does not compile": not wanted(True, False, False),
-        "wanted: an unverified family with the option on compiles": wanted(True, False, True),
-        "wanted: a verified family compiles": wanted(True, True, False),
+        "wanted: no family compiles without --torch-compile": not wanted(False, True) and not wanted(False, False),
+        "wanted: a family without a verified compile window compiles": wanted(True, False),
+        "wanted: a verified family compiles": wanted(True, True),
     }
 
 
