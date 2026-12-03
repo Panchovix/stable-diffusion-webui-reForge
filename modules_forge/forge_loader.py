@@ -268,9 +268,8 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
         if module is not None:
             module.requires_grad_(False)
     if args.torch_compile:
-        from modules import shared
         from modules_forge import torch_compile
-        if family.compile_verified or shared.opts.torch_compile_unverified_families:
+        if torch_compile.wanted(family, args):
             torch_compile.apply(unet, args, family)
         else:
             print(f'{family.label or family.name} has no compile window yet, it runs in eager')

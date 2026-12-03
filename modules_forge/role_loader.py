@@ -282,7 +282,10 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     from modules import sd_vae
     load_device = comfy.model_management.get_torch_device()
     options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
-    parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options)}
+    from modules_forge import forge_loader, torch_compile
+    # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
+    with torch.inference_mode(not torch_compile.wanted(family, forge_loader.args)):
+        parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options)}
     option = text_encoder_option(family, checkpoint_info)
     encoder = option.create_text_encoder(family)
     encoder.option = option

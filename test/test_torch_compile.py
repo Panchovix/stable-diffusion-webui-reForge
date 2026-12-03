@@ -163,6 +163,93 @@ def loader_checks():
     return checks
 
 
+def inference_checks():
+    import torch
+    import torch._dynamo
+
+    def run(built_in_inference):
+        torch._dynamo.reset()
+        with torch.inference_mode(built_in_inference):
+            module = torch.nn.Linear(4, 4)
+            module.requires_grad_(False)
+        # the patcher moves the weights to the load device inside uniform_grad_mode, sampling runs in inference mode
+        with torch.inference_mode(False), torch.no_grad():
+            module.to(torch.float64)
+        with torch.inference_mode():
+            x = torch.randn(2, 3, 4, dtype=torch.float64)
+            compiled = torch.compile(module, backend="eager")
+            try:
+                compiled(x)
+                return "ok"
+            except RuntimeError as e:
+                return str(e)
+            finally:
+                torch._dynamo.reset()
+
+    return {
+        "inference: a model built in inference mode and moved outside it fails under compile with the error of the GPU window":
+            run(True) == "Inference tensors do not track version counter.",
+        "inference: a model built with ordinary weights and moved outside inference mode runs under compile in inference mode":
+            run(False) == "ok",
+    }
+
+
+def wanted_checks():
+    from modules import shared
+    from modules_forge import torch_compile
+
+    def wanted(flag, compile_verified, option):
+        with mock.patch.object(shared, "opts", types.SimpleNamespace(torch_compile_unverified_families=option)):
+            return torch_compile.wanted(family("image", 2, compile_verified=compile_verified), types.SimpleNamespace(torch_compile=flag))
+
+    return {
+        "wanted: no family compiles without --torch-compile": not wanted(False, True, True),
+        "wanted: an unverified family with the option off does not compile": not wanted(True, False, False),
+        "wanted: an unverified family with the option on compiles": wanted(True, False, True),
+        "wanted: a verified family compiles": wanted(True, True, False),
+    }
+
+
+def role_loader_checks():
+    import torch
+    from modules_forge import forge_loader, role_loader, torch_compile
+
+    def load(compile_wanted):
+        modes = {}
+        fam = types.SimpleNamespace(name="Test", label=None, roles={})
+        encoder = types.SimpleNamespace(_load_clip_from_checkpoint=lambda: modes.update(text_encoder=torch.is_inference_mode_enabled()))
+        option = types.SimpleNamespace(create_text_encoder=lambda f: encoder)
+
+        def vae(path, f=None):
+            modes["vae"] = torch.is_inference_mode_enabled()
+            return object()
+
+        def diffusion_model(*a):
+            with torch.inference_mode(torch.is_inference_mode_enabled()):
+                weight = torch.ones(1)
+            modes["diffusion_model"] = torch.is_inference_mode_enabled()
+            modes["weight_inference"] = torch.is_inference(weight)
+            return object()
+
+        with mock.patch.object(torch_compile, "wanted", return_value=compile_wanted) as wanted, \
+                mock.patch.object(role_loader, "model_options", return_value={}), \
+                mock.patch.object(role_loader, "load_diffusion_model", side_effect=diffusion_model), \
+                mock.patch.object(role_loader, "text_encoder_option", return_value=option), \
+                mock.patch.object(role_loader, "vae_file", return_value="vae.safetensors"), \
+                mock.patch.object(role_loader, "load_vae", side_effect=vae), contextlib.redirect_stdout(io.StringIO()):
+            role_loader.load_roles(types.SimpleNamespace(filename="x.safetensors"), fam, {}, {}, "Automatic")
+        return modes, wanted.call_args.args == (fam, forge_loader.args)
+
+    compiled, compiled_args = load(True)
+    eager, eager_args = load(False)
+    return {
+        "load_roles: a family that compiles builds its diffusion model with ordinary weights, the text encoder and VAE stay in inference mode":
+            compiled == {"diffusion_model": False, "weight_inference": False, "text_encoder": True, "vae": True} and compiled_args,
+        "load_roles: a family that does not compile builds every role in inference mode":
+            eager == {"diffusion_model": True, "weight_inference": True, "text_encoder": True, "vae": True} and eager_args,
+    }
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -172,7 +259,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks()}
+        checks = {**compile_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **role_loader_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

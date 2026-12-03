@@ -77,6 +77,11 @@ def eager_reason(model, transformer_options):
     return None
 
 
+def wanted(family, cmd_args):
+    from modules import shared
+    return bool(cmd_args.torch_compile and (family.compile_verified or shared.opts.torch_compile_unverified_families))
+
+
 class CompiledApplyModel:
     def __init__(self, compiled, cudagraphs):
         self.compiled = compiled
