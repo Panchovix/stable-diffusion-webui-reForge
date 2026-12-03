@@ -53,6 +53,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | MiniMax H3 Image | txt2img |
 | LTX 2.5 | text to video with audio in one or two stages, image to video with a first frame, first and last frame |
 | Krea2 | txt2img, hires fix, LoRA, style reference with up to three reference images |
+| Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
