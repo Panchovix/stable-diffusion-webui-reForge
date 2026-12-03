@@ -23,7 +23,6 @@ from modules_forge import family_ui
 import modules_forge.ops as forge_ops
 from comfy import model_management as model_management
 import comfy.model_patcher
-import weakref
 import logging as log
 
 import comfy.utils
@@ -586,7 +585,7 @@ models_loaded_count = 0
 peak_memory_usage = 0
 
 def force_memory_deallocation():
-    """Force deallocation of memory using memory profiling and weak references"""
+    """Force deallocation of memory using memory profiling"""
     import gc
     import psutil
     
@@ -615,53 +614,14 @@ def force_memory_deallocation():
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
     
-    # 5. Use specialized weakref to identify and break circular references
-    # This trick helps identify objects that aren't being collected
-    tracked_objects = []
-    
-    def on_delete(ref):
-        tracked_objects.remove(ref)
-    
-    # Track large objects for collection - FIXED: Added try-except to handle garbage collected objects
-    large_objects = []
-    for obj in gc.get_objects():
-        try:
-            # Check if object is still valid before accessing its properties
-            if (isinstance(obj, torch.Tensor) and 
-                hasattr(obj, 'is_cuda') and not obj.is_cuda and 
-                hasattr(obj, 'numel') and obj.numel() > 1e6):
-                large_objects.append(obj)
-        except ReferenceError:
-            # Object was garbage collected during iteration, skip it
-            continue
-        except Exception:
-            # Any other exception, just skip this object
-            continue
-    
-    for obj in large_objects:
-        try:
-            ref = weakref.ref(obj, on_delete)
-            tracked_objects.append(ref)
-        except:
-            # If we can't create a weak reference, just skip it
-            pass
-    
-    # Force collection
-    del large_objects
-    gc.collect()
-    
-    # Report uncollected objects
-    if tracked_objects:
-        log.debug(f"Warning: {len(tracked_objects)} large tensor objects were not collected")
-    
-    # 6. Run several garbage collection passes
+    # 5. Run several garbage collection passes
     for i in range(3):
         count = gc.collect()
         if count == 0:
             break
         print(f"GC pass {i+1}: collected {count} objects")
     
-    # 7. Report memory change
+    # 6. Report memory change
     post_mem = process.memory_info().rss
     mem_diff = (post_mem - pre_mem) / (1024 * 1024)
     print(f"Memory change: {mem_diff:.2f} MB ({post_mem/(1024*1024*1024):.2f} GB total)")
