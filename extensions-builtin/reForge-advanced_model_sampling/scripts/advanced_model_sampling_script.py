@@ -133,7 +133,7 @@ class AdvancedModelSamplingScript(scripts.Script):
 
             with gr.Group(visible=(initial_mode == "Discrete")) as discrete_group:
                 discrete_sampling = gr.Radio(
-                    ["eps", "v_prediction", "lcm", "x0"],
+                    ["eps", "v_prediction", "lcm", "x0", "img_to_img", "img_to_img_flow"],
                     label="Discrete Sampling Type",
                     value=self.discrete_sampling
                 )
@@ -141,7 +141,7 @@ class AdvancedModelSamplingScript(scripts.Script):
 
             with gr.Group(visible=(initial_mode == "Continuous EDM")) as continuous_edm_group:
                 continuous_edm_sampling = gr.Radio(
-                    ["v_prediction", "edm_playground_v2.5", "eps"],
+                    ["v_prediction", "edm_playground_v2.5", "eps", "edm", "cosmos_rflow"],
                     label="Continuous EDM Sampling Type",
                     value=self.continuous_edm_sampling
                 )

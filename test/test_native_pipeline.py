@@ -1174,6 +1174,21 @@ def run_checks():
         and shuffle.model_patcher.control_model.model_file_name == "control_v11e_sd15_shuffle.safetensors" and plain.model_patcher.control_model.model_file_name == "canny.safetensors"
         and lora is not None and adapter is not None and unknown is None and forked is None and saved[2] == ())
 
+    import ast as pyast
+    ams_script = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py")).read())
+    radios = {kw.value.value: [e.value for e in node.args[0].elts] for node in pyast.walk(ams_script)
+              if isinstance(node, pyast.Call) and getattr(node.func, "attr", None) == "Radio" and node.args and isinstance(node.args[0], pyast.List) for kw in node.keywords if kw.arg == "label"}
+    ui_return = next(n for n in pyast.walk(next(n for n in pyast.walk(ams_script) if isinstance(n, pyast.FunctionDef) and n.name == "ui")) if isinstance(n, pyast.Return))
+    advanced = pyast.parse(open(model_advanced.__file__).read())
+
+    def handled(name):
+        function = next(n for n in advanced.body if isinstance(n, pyast.FunctionDef) and n.name == name)
+        return [c.comparators[0].value for c in pyast.walk(function) if isinstance(c, pyast.Compare) and isinstance(c.left, pyast.Name) and c.left.id == "sampling"]
+    checks["AM1: the AMS radios offer every sampling the pin's ModelSamplingDiscrete and ModelSamplingContinuousEDM take, the new ones at the end, the 16 positional arguments as they were"] = (
+        radios["Discrete Sampling Type"] == ["eps", "v_prediction", "lcm", "x0", "img_to_img", "img_to_img_flow"] and sorted(radios["Discrete Sampling Type"]) == sorted(handled("model_sampling_discrete"))
+        and radios["Continuous EDM Sampling Type"] == ["v_prediction", "edm_playground_v2.5", "eps", "edm", "cosmos_rflow"] and sorted(radios["Continuous EDM Sampling Type"]) == sorted(handled("model_sampling_continuous_edm"))
+        and isinstance(ui_return.value, pyast.Tuple) and len(ui_return.value.elts) == 16)
+
     import ast
     from modules_forge.comfy_recipes import textgen
 
