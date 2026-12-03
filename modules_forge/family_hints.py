@@ -135,7 +135,7 @@ HINTS = {
         'roles': {'text_encoder': 'qwen_3_06b_base', 'vae': 'qwen_image_vae'},
         'forbidden': {'net.anima_v2_connector.': 'Anima 3.8B (anima_v2_connector) is not supported yet'},
         'recipes': ('lllite',),
-        'compile_verified': False,
+        'compile_verified': True,
         'verified': False,
     },
     'MOSSImage': {
