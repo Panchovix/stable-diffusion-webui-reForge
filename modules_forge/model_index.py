@@ -17,6 +17,7 @@ import comfy.supported_models
 import comfy.utils
 from modules import cache, paths, shared
 from modules_forge import families, family_hints
+from modules_forge.gguf import reader, remap
 
 EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin')
 HEADERS = ('.safetensors', '.sft', '.gguf')
@@ -186,8 +187,13 @@ def scan(path):
         with open(path, 'rb', buffering=0) as f:
             head = read_exact(f, 8)
             if head[:4] == b'GGUF':
-                version, tensors, kv = struct.unpack('<IQQ', head[4:] + read_exact(f, 16))
-                return dict(entry, format='gguf', header=24, gguf={'version': version, 'tensors': tensors, 'kv': kv}, unsupported='GGUF is a format outside the pinned ComfyUI')
+                entry['format'] = 'gguf'
+                info = reader.read_header(f, head)
+                entry.update(header=info['data_offset'], gguf={'version': info['version'], 'tensors': len(info['tensors']), 'kv': len(info['kv']), 'arch': info['arch'], 'types': reader.types(info)})
+                entry.update(reader.detect(info))
+                if entry['role'] == 'unknown':
+                    entry['unsupported'] = f"GGUF architecture {info['arch']!r} with tensors that match no diffusion model or text encoder the GGUF reader loads"
+                return entry
             size = struct.unpack('<Q', head)[0]
             if size > comfy.utils._SAFETENSORS_MAX_HEADER_SIZE:
                 raise ValueError('the safetensors header is too large')
@@ -201,7 +207,7 @@ def scan(path):
 
 def stamp():
     modules = (comfy.model_detection, comfy.supported_models, comfy.sd, comfy.utils, comfy.checkpoint_convert, comfy.diffusers_convert, family_hints)
-    return [os.stat(module.__file__).st_mtime_ns for module in modules] + [os.stat(__file__).st_mtime_ns]
+    return [os.stat(module.__file__).st_mtime_ns for module in modules + (reader, remap)] + [os.stat(__file__).st_mtime_ns]
 
 
 def index(root_list=None, cache_file=None):

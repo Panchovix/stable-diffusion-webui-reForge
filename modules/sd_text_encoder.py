@@ -237,7 +237,7 @@ def list_text_encoders():
             continue
             
         # Use shared.walk_files for recursive scanning like checkpoints do
-        for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin']):
+        for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
             if not os.path.isfile(full_path):
                 continue
                 

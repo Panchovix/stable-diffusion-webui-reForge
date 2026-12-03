@@ -32,50 +32,54 @@ def read_exact(f, size):
 
 def header(path):
     with open(path, 'rb', buffering=0) as f:
-        def unpack(fmt):
-            return struct.unpack('<' + fmt, read_exact(f, struct.calcsize('<' + fmt)))
+        return read_header(f)
 
-        def string():
-            return read_exact(f, unpack('Q')[0]).decode('utf-8', 'replace')
 
-        def value(kind):
-            if kind == STRING:
-                return string()
-            if kind in SCALARS:
-                return unpack(SCALARS[kind])[0]
-            if kind != ARRAY:
-                raise ValueError(f'unknown GGUF value type {kind}')
-            item, count = unpack('IQ')
-            if item in SCALARS and count <= SMALL_ARRAY:
-                return unpack(f'{count}{SCALARS[item]}')
-            for _ in range(count if item in (STRING, ARRAY) else 0):
-                if item == STRING:
-                    f.seek(unpack('Q')[0], os.SEEK_CUR)
-                else:
-                    value(ARRAY)
-            if item in SCALARS:
-                f.seek(count * struct.calcsize(SCALARS[item]), os.SEEK_CUR)
-            elif item not in (STRING, ARRAY):
-                raise ValueError(f'unknown GGUF value type {item}')
-            return None
+def read_header(f, head=b''):
+    def unpack(fmt):
+        return struct.unpack('<' + fmt, read_exact(f, struct.calcsize('<' + fmt)))
 
-        magic, version, count, kv_count = struct.unpack('<4sIQQ', read_exact(f, 24))
-        if magic != b'GGUF' or version not in (2, 3):
-            raise ValueError(f'not a GGUF v2 or v3 file (magic {magic!r}, version {version})')
-        kv = {}
-        for _ in range(kv_count):
-            key = string()
-            kv[key] = value(unpack('I')[0])
-        tensors = {}
-        for _ in range(count):
-            name = string()
-            dims = unpack('I')[0]
-            shape = unpack(f'{dims}Q')
-            kind, offset = unpack('IQ')
-            original = kv.get(ORIG_SHAPE + name)
-            tensors[name] = {'shape': list(original) if isinstance(original, tuple) else list(reversed(shape)), 'type': kind, 'offset': offset}
-        alignment = kv.get('general.alignment') or 32
-        end = f.tell()
+    def string():
+        return read_exact(f, unpack('Q')[0]).decode('utf-8', 'replace')
+
+    def value(kind):
+        if kind == STRING:
+            return string()
+        if kind in SCALARS:
+            return unpack(SCALARS[kind])[0]
+        if kind != ARRAY:
+            raise ValueError(f'unknown GGUF value type {kind}')
+        item, count = unpack('IQ')
+        if item in SCALARS and count <= SMALL_ARRAY:
+            return unpack(f'{count}{SCALARS[item]}')
+        for _ in range(count if item in (STRING, ARRAY) else 0):
+            if item == STRING:
+                f.seek(unpack('Q')[0], os.SEEK_CUR)
+            else:
+                value(ARRAY)
+        if item in SCALARS:
+            f.seek(count * struct.calcsize(SCALARS[item]), os.SEEK_CUR)
+        elif item not in (STRING, ARRAY):
+            raise ValueError(f'unknown GGUF value type {item}')
+        return None
+
+    magic, version, count, kv_count = struct.unpack('<4sIQQ', head + read_exact(f, 24 - len(head)))
+    if magic != b'GGUF' or version not in (2, 3):
+        raise ValueError(f'not a GGUF v2 or v3 file (magic {magic!r}, version {version})')
+    kv = {}
+    for _ in range(kv_count):
+        key = string()
+        kv[key] = value(unpack('I')[0])
+    tensors = {}
+    for _ in range(count):
+        name = string()
+        dims = unpack('I')[0]
+        shape = unpack(f'{dims}Q')
+        kind, offset = unpack('IQ')
+        original = kv.get(ORIG_SHAPE + name)
+        tensors[name] = {'shape': list(original) if isinstance(original, tuple) else list(reversed(shape)), 'type': kind, 'offset': offset}
+    alignment = kv.get('general.alignment') or 32
+    end = f.tell()
     return {'version': version, 'arch': kv.get('general.architecture'), 'kv': kv, 'tensors': tensors, 'data_offset': end + (-end % alignment)}
 
 

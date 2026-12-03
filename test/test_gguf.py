@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDERS = []
 KLEIN = 'flux-2-klein-4b-Q4_K_M.gguf'
 QWEN3 = 'Qwen3-0.6B-Base-Q8_0.gguf'
+LORA = 'flux2-klein-4b-lora-old-gods.safetensors'
 PROMPT = 'a girl with long silver hair, masterpiece'
 SYNTHETIC = ('F32', 'F16', 'BF16', 'Q8_0', 'Q5_1', 'Q5_0', 'Q4_1', 'Q4_0')
 
@@ -395,6 +396,106 @@ def text_encoder_checks(scratch):
     return checks
 
 
+def lora_checks():
+    import types
+    import torch
+    import comfy.lora
+    import comfy.model_management
+    import comfy.sd
+    import comfy.utils
+    from modules_forge import role_loader
+    from modules_forge.gguf import dequant, patcher as gguf_patcher, reader
+    from modules_forge.unet_patcher import UnetPatcher
+    sys.path.insert(0, os.path.join(ROOT, 'extensions-builtin', 'Lora'))
+    import networks
+
+    checks = {}
+    path = find(KLEIN)
+    if path is None:
+        print('skip: not found', KLEIN)
+        return checks
+    sd, metadata = reader.load(path)
+    device = comfy.model_management.get_torch_device()
+    unet = UnetPatcher.from_model_patcher(role_loader.load_diffusion_model(sd, metadata, path, role_loader.model_options(sd, metadata, 'Automatic', device, None, path)))
+    module = unet.model.diffusion_model.double_blocks[1].img_attn.proj
+    weight, raw = module.weight, module.weight.numpy().copy()
+    key = 'diffusion_model.double_blocks.1.img_attn.proj.weight'
+    generator = torch.Generator().manual_seed(0)
+    down, up = torch.randn(4, 3072, generator=generator) * 0.02, torch.randn(3072, 4, generator=generator) * 0.02
+    lora = {'diffusion_model.double_blocks.1.img_attn.proj.lora_A.weight': down, 'diffusion_model.double_blocks.1.img_attn.proj.lora_B.weight': up}
+    patched, _ = comfy.sd.load_lora_for_models(unet, None, lora, 1.0, 0)
+    count = networks.patch_count(types.SimpleNamespace(unet=patched, clip=None)) - networks.patch_count(types.SimpleNamespace(unet=unet, clip=None))
+    comfy.model_management.load_models_gpu([patched])
+    hooked = len(getattr(module.weight, 'patches', []))
+    x = torch.randn(2, 3072, generator=generator)
+    out = module(x)
+    base = torch.Tensor(dequant.dequantize_tensor(weight, torch.float32))
+    bias = None if module.bias is None else torch.Tensor(dequant.dequantize_tensor(module.bias, torch.float32))
+    expected = torch.nn.functional.linear(x, comfy.lora.calculate_weight(patched.patches[key], base.clone(), key), bias)
+    manual = torch.nn.functional.linear(x, base + up @ down, bias)
+    print(f'synthetic rank 4 LoRA on {key} ({weight.tensor_type.name}): keys {count}, patches on the GGMLTensor {hooked}, forward against calculate_weight max abs {(out - expected).abs().max().item()}, against W + B A {(out - manual).abs().max().item():.3g}')
+    comfy.model_management.unload_all_models()
+    plain = module(x)
+    checks['LoRA on a GGUF weight: one key through load_lora_for_models of the Lora extension, the patch hangs on the GGMLTensor, the forward applies calculate_weight on the dequantized weight'] = (
+        count == 1 and type(patched) is gguf_patcher.GGUFUnetPatcher and hooked == 1 and torch.equal(out, expected) and (out - manual).abs().max().item() < 1e-4)
+    checks['LoRA on a GGUF weight: unloading clears the patch, the raw blocks stay as read and the forward is the one without LoRA'] = (
+        getattr(module.weight, 'patches', None) == [] and (module.weight.numpy() == raw).all() and torch.equal(plain, torch.nn.functional.linear(x, base, bias)))
+
+    real = find(LORA)
+    if real is None:
+        print('skip: not found', LORA)
+        return checks
+    lora_sd = comfy.utils.load_torch_file(real, safe_load=True)
+    patched, _ = comfy.sd.load_lora_for_models(unet, None, lora_sd, 1.0, 0)
+    count = networks.patch_count(types.SimpleNamespace(unet=patched, clip=None)) - networks.patch_count(types.SimpleNamespace(unet=unet, clip=None))
+    comfy.model_management.load_models_gpu([patched])
+    hooked = sum(len(getattr(p, 'patches', [])) > 0 for p in unet.model.diffusion_model.parameters())
+    comfy.model_management.unload_all_models()
+    left = sum(len(getattr(p, 'patches', [])) > 0 for p in unet.model.diffusion_model.parameters())
+    print(f'{LORA}: {len(lora_sd)} tensors, {count} keys match the GGUF model, {hooked} GGUF weights carry the patches, {left} after unloading')
+    checks['the Klein 4B LoRA on the Q4_K_M file: 80 keys match, the 80 weights carry their patch while loaded and none after'] = count == 80 and hooked == 80 and left == 0
+    return checks
+
+
+def list_checks(scratch):
+    from unittest import mock
+    from modules import sd_models, sd_text_encoder, shared
+    from modules_forge import family_ui, role_loader
+
+    checks = {}
+    files = {name: find(name) for name in (KLEIN, QWEN3, 'qwen_3_06b_base.safetensors')}
+    if None in files.values():
+        print('skip: not found', [name for name, path in files.items() if path is None])
+        return checks
+    models, encoders = os.path.join(scratch, 'diffusion_models'), os.path.join(scratch, 'text_encoders')
+    os.makedirs(models)
+    os.makedirs(encoders)
+    os.symlink(files[KLEIN], os.path.join(models, KLEIN))
+    for name in (QWEN3, 'qwen_3_06b_base.safetensors'):
+        os.symlink(files[name], os.path.join(encoders, name))
+    with mock.patch.object(shared.cmd_opts, 'diffusion_models_dir', [models]), mock.patch.object(shared.cmd_opts, 'text_encoders_dir', [encoders]), mock.patch.dict(shared.opts.data, {'dit_checkpoints': True}):
+        sd_models.list_models()
+        sd_text_encoder.list_text_encoders()
+        titles = [title for title in sd_models.checkpoints_list if KLEIN in title]
+        options = {option.label: option for option in sd_text_encoder.text_encoder_options}
+        print('checkpoints with the GGUF file:', titles, 'text encoders:', sorted(options))
+        anima = by_name('Anima')
+        with mock.patch.dict(shared.opts.data, {'sd_text_encoder': 'TE: Qwen3-0.6B-Base-Q8_0'}):
+            chosen = role_loader.text_encoder_option(anima, types_namespace(model_name='anima-base-v1.0'), fallback=False)
+        gguf = options.get('TE: Qwen3-0.6B-Base-Q8_0')
+        checks['lists: the Klein GGUF is a checkpoint with its class, the Qwen3 GGUF a text encoder Anima takes by explicit choice and A1111 families leave out'] = (
+            titles == [f'{KLEIN} [Flux2]'] and role_loader.native_diffusion_model(files[KLEIN]).cls == 'Flux2'
+            and gguf is not None and chosen is gguf and not family_ui.text_encoder_fits(gguf))
+    sd_models.list_models()
+    sd_text_encoder.list_text_encoders()
+    return checks
+
+
+def types_namespace(**kwargs):
+    import types
+    return types.SimpleNamespace(**kwargs)
+
+
 def run_checks(scratch, full):
     checks = {}
     with __import__('torch').inference_mode():
@@ -402,6 +503,8 @@ def run_checks(scratch, full):
         checks.update(reader_checks(os.path.join(scratch, 'reader')))
         checks.update(klein_checks(full))
         checks.update(text_encoder_checks(os.path.join(scratch, 'text')))
+        checks.update(lora_checks())
+        checks.update(list_checks(os.path.join(scratch, 'lists')))
     return checks
 
 
@@ -411,14 +514,14 @@ def main():
     FOLDERS.extend(os.path.abspath(x) for x in args if x != '--full')
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
-        sys.argv = [os.path.join(ROOT, 'launch.py'), '--always-cpu', '--skip-prepare-environment', '--data-dir', data]
+        sys.argv = [os.path.join(ROOT, 'launch.py'), '--always-cpu', '--skip-prepare-environment', '--data-dir', data, '--no-download-sd-model']
         from modules_forge import bootstrap
         bootstrap.initialize()
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module('modules.processing')
         startup = 'gguf' not in sys.modules
-        for name in ('cu2', 'reader', 'text'):
+        for name in ('cu2', 'reader', 'text', 'lists'):
             os.makedirs(os.path.join(data, 'scratch', name))
         checks = {'startup: no module imports the gguf package before a GGUF file is loaded': startup}
         checks.update(run_checks(os.path.join(data, 'scratch'), full))

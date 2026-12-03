@@ -42,6 +42,16 @@ def write_safetensors(path, shapes):
         f.write(struct.pack('<Q', len(data)) + data + bytes(offset))
 
 
+def write_gguf(path):
+    def string(text):
+        return struct.pack('<Q', len(text)) + text.encode()
+
+    meta = b'GGUF' + struct.pack('<IQQ', 3, 1, 1) + string('general.architecture') + struct.pack('<I', 8) + string('flux') + string('w') + struct.pack('<IQIQ', 1, 4, 0, 0)
+    with open(path, 'wb') as f:
+        f.write(meta + bytes(-len(meta) % 32) + struct.pack('<4f', 1, 2, 3, 4))
+    return len(meta), len(meta) + -len(meta) % 32
+
+
 def bases(expected):
     found = {}
     for row in expected['archivos']:
@@ -63,20 +73,25 @@ def synthetic_checks(model_index, scratch):
     open(os.path.join(a, 'empty.safetensors'), 'wb').close()
     with open(os.path.join(a, 'quantized.gguf'), 'wb') as f:
         f.write(b'GGUF' + struct.pack('<IQQ', 3, 7, 11) + bytes(64))
+    metadata, data_offset = write_gguf(os.path.join(a, 'tensor.gguf'))
     with open(os.path.join(a, 'pickled.ckpt'), 'wb') as f:
         f.write(bytes(64))
     found = model_index.files([a, b])
     names = sorted(os.path.basename(path) for path in found)
     print('synthetic files:', names)
-    checks['.part and empty files ignored, a folder and its link give each file once'] = names == ['decoder.safetensors', 'pickled.ckpt', 'quantized.gguf']
+    checks['.part and empty files ignored, a folder and its link give each file once'] = names == ['decoder.safetensors', 'pickled.ckpt', 'quantized.gguf', 'tensor.gguf']
     saved, shared.cmd_opts.text_encoders_dir = shared.cmd_opts.text_encoders_dir, [a, b]
     checks['root folders deduplicated by real path'] = [root for root in model_index.roots() if os.path.realpath(root) == os.path.realpath(a)] == [a]
     shared.cmd_opts.text_encoders_dir = saved
     entries = {os.path.basename(path): model_index.scan(path) for path in found}
     print('synthetic entries:', entries)
-    checks['role by keys, GGUF header kept as a format outside the pin, pickles not opened'] = (entries['decoder.safetensors']['role'], entries['quantized.gguf']['gguf'], entries['quantized.gguf']['role'], entries['pickled.ckpt']['format']) == ('vae', {'version': 3, 'tensors': 7, 'kv': 11}, 'unknown', 'pickle')
+    tensor, broken = entries['tensor.gguf'], entries['quantized.gguf']
+    checks['role by keys, a GGUF tensor of no model unknown and unsupported, a truncated GGUF an error, pickles not opened'] = (
+        (entries['decoder.safetensors']['role'], entries['pickled.ckpt']['format']) == ('vae', 'pickle')
+        and (tensor['format'], tensor['role'], tensor['header'], tensor['gguf']) == ('gguf', 'unknown', data_offset, {'version': 3, 'tensors': 1, 'kv': 1, 'arch': 'flux', 'types': {'F32': 1}}) and 'unsupported' in tensor
+        and (broken['format'], broken['role']) == ('gguf', 'unknown') and broken['error'].startswith('ValueError'))
     _, used = measured(model_index.scan, os.path.join(a, 'pickled.ckpt'))
-    checks['a pickle reads 0 bytes, a GGUF 24'] = used == 0 and measured(model_index.scan, os.path.join(a, 'quantized.gguf'))[1] == 24
+    checks['a pickle reads 0 bytes, a GGUF its metadata and nothing of its tensors, a truncated GGUF at most the file'] = used == 0 and measured(model_index.scan, os.path.join(a, 'tensor.gguf'))[1] == metadata and measured(model_index.scan, os.path.join(a, 'quantized.gguf'))[1] <= 88
     return checks
 
 
