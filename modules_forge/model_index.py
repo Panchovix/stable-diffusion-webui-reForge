@@ -238,8 +238,9 @@ def family(entry):
     return families.describe(next(cls for cls in comfy.supported_models.models if cls.__name__ == entry['cls']))
 
 
-def diffusion_models():
-    return [entry for entry in index().values() if entry.get('cls') and family(entry).sampling_mode == 'native']
+def diffusion_models(entries=None):
+    found = ((entry, family(entry)) for entry in (index() if entries is None else entries).values() if entry.get('cls'))
+    return [entry for entry, described in found if described.sampling_mode == 'native' and not described.rejected]
 
 
 def control_kind(sd):

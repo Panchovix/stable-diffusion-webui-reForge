@@ -39,6 +39,8 @@ def rejection(path):
         return family_hints.REJECTED['svdquant']
     entry = model_index.attempt(model_index.detect, path, dict(header), 8 + size)
     family = model_index.family(entry) if entry and entry.get('cls') else None
+    if family is not None and family.rejected:
+        return f'{family.label or family.name} ({family.cls}): {family.rejected}'
     required = (family.required or {}).get(entry['role']) if family is not None else None
     if required is not None and required not in (header.get('__metadata__') or {}):
         return f"{family.label or family.name} needs the {required} metadata of its {entry['role'].replace('_', ' ')}, which this file does not have"

@@ -39,7 +39,8 @@ def run_checks():
     checks = {}
     checks["112 registered classes, SDXL_flux2 among them"] = len(models) == 112 and "SDXL_flux2" in by_name
     checks["every class gives a descriptor or a rejection with its reason, without an exception"] = not failed and len(described) + len(rejected) == len(models) and all(f.name == f.cls == n for n, f in {**described, **rejected}.items())
-    checks["rejected: the classes whose latent format is the bare LatentFormat"] = set(rejected) == {n for n, cls in by_name.items() if cls.latent_format is comfy.latent_formats.LatentFormat}
+    bare = {n for n, cls in by_name.items() if cls.latent_format is comfy.latent_formats.LatentFormat}
+    checks["rejected: the classes whose latent format is the bare LatentFormat and the kind other classes, all with a reason from the hints"] = set(rejected) == bare | {n for n, h in family_hints.HINTS.items() if h.get("kind") == "other"} and all("rejected" in family_hints.HINTS.get(n, {}) for n in bare)
     checks["a1111 mode for exactly the eleven classes describe accepted before, CLIP texts only there"] = {n for n, f in described.items() if f.sampling_mode == "a1111"} == A1111 and all(described[n].texts for n in A1111) and not any(f.texts or f.sizes for n, f in described.items() if n not in A1111)
     checks["a class and its instance give the same descriptor"] = all(families.describe(by_name[n]) == families.describe(by_name[n](dict(by_name[n].unet_config))) for n in sorted(A1111 | {"MiniMaxH3", "WAN21_T2V", "StableAudio"}))
 

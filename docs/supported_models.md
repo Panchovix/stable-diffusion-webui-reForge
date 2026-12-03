@@ -9,7 +9,7 @@ What each status means:
 - **next in line, not available yet**: hints for them exist in `modules_forge/family_hints.py`, but they are not available in this branch yet.
 - **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result. A separate text encoder loads with the text encoder type `modules_forge/family_hints.py` names for the class (its `CLIPTYPE` table, which covers every image class whose text encoder ComfyUI picks by type) or with ComfyUI's default type, and the hints of the image classes name the label, the kind when the latent format says video for an image model, and the text encoder and VAE files the Automatic choice takes. The load can still stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
 - **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role at a tiny size and with few steps (a short video for video models, and for audio models the stop before sampling), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. No class has the flag yet: the smoke windows have not run.
-- **not supported**: audio models, which load and then stop before sampling with "native pipeline not implemented yet for audio models (<label>, <class>)" (the hints give them kind `audio`, ACE-Step included, whose latent format is 2D), even though the WebUI has video and audio outputs for the families that make them, 3D shape models (the native path stops on their 1D latents), and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration and multi-view models. They are still detected from the weights, nothing rejects them before generation.
+- **not supported**: audio models, which load and then stop before sampling with "native pipeline not implemented yet for audio models (<label>, <class>)" (the hints give them kind `audio`, ACE-Step included, whose latent format is 2D), even though the WebUI has video and audio outputs for the families that make them, and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration, upscaling, super-resolution and multi-view models and a latent decoder. Their hints carry the reason as `rejected`: they are detected from the weights, left out of the checkpoint list (also a checkpoint of theirs in `models/Stable-diffusion`, while "List diffusion models as checkpoints" is on: with it off the list does not read the classes, so that checkpoint shows and stops when chosen), and loading one stops before reading its weights with "<label> (<class>): <what it is>, which reForge does not load". `SVD_img2vid` and `Stable_Zero123` also need an input image but are not excluded: the SVD and Zero123 tabs load them from `models/svd` and `models/z123`.
 
 
 How the classes without hints for every part load by role:
@@ -21,7 +21,7 @@ How the classes without hints for every part load by role:
 
 | Class | What it is | Status in reForge |
 |---|---|---|
-| `LotusD` | Lotus, depth and normal estimation on SD2 | not supported |
+| `LotusD` | Lotus, depth and normal estimation on SD2 | not supported (rejected at load: depth and normal estimation) |
 | `Stable_Zero123` | Stable Zero123, new views of an object from one image | loads, not verified |
 | `SD15_instructpix2pix` | InstructPix2Pix on SD1.5, image editing | A1111 path |
 | `SD15` | Stable Diffusion 1.x, image | A1111 path |
@@ -35,14 +35,14 @@ How the classes without hints for every part load by role:
 | `KOALA_700M` | KOALA 700M, distilled SDXL, image | A1111 path |
 | `KOALA_1B` | KOALA 1B, distilled SDXL, image | A1111 path |
 | `Segmind_Vega` | Segmind Vega, distilled SDXL, image | A1111 path |
-| `SD_X4Upscaler` | Stable Diffusion x4 upscaler, image upscaling | loads, not verified |
+| `SD_X4Upscaler` | Stable Diffusion x4 upscaler, image upscaling | not supported (rejected at load: upscaler, needs an input image) |
 | `Stable_Cascade_C` | Stable Cascade stage C (prior), image | loads, not verified |
 | `Stable_Cascade_B` | Stable Cascade stage B, image | loads, not verified |
-| `SV3D_u` | SV3D, orbit views of an object from one image | not supported |
-| `SV3D_p` | SV3D with camera poses, orbit views of an object from one image | not supported |
+| `SV3D_u` | SV3D, orbit views of an object from one image | not supported (rejected at load: multi-view) |
+| `SV3D_p` | SV3D with camera poses, orbit views of an object from one image | not supported (rejected at load: multi-view) |
 | `SD3` | Stable Diffusion 3 and 3.5, image | loads, not verified |
-| `StableAudio3` | Stable Audio 3, audio | not supported |
-| `StableAudio` | Stable Audio Open, audio | not supported |
+| `StableAudio3` | Stable Audio 3, audio | not supported (audio stops before sampling) |
+| `StableAudio` | Stable Audio Open, audio | not supported (audio stops before sampling) |
 | `AuraFlow` | AuraFlow, image | loads, not verified |
 | `PixArtAlpha` | PixArt-alpha, image | loads, not verified |
 | `PixArtSigma` | PixArt-sigma, image | loads, not verified |
@@ -57,7 +57,7 @@ How the classes without hints for every part load by role:
 | `LTXAV` | LTX-2 (LTX 2.5 files), video with audio | generates natively, verified against ComfyUI |
 | `MiniMaxH3` | MiniMax H3, video with audio | generates natively, verified against ComfyUI |
 | `MiniMaxH3Image` | MiniMax H3 Image, image | generates natively, verified against ComfyUI |
-| `HunyuanVideo15_SR_Distilled` | HunyuanVideo 1.5 super-resolution, video | loads, not verified |
+| `HunyuanVideo15_SR_Distilled` | HunyuanVideo 1.5 super-resolution, video | not supported (rejected at load: super-resolution, needs a low resolution video latent) |
 | `HunyuanVideo15` | HunyuanVideo 1.5, video | loads, not verified |
 | `HunyuanImage21Refiner` | HunyuanImage 2.1 refiner, image | loads, not verified |
 | `HunyuanImage21` | HunyuanImage 2.1, image | loads, not verified |
@@ -71,7 +71,7 @@ How the classes without hints for every part load by role:
 | `ZImagePixelSpace` | Z-Image in pixel space, image | loads, not verified |
 | `MingImage` | Ming-Image, image | loads, not verified |
 | `ZImage` | Z-Image, image | loads, not verified |
-| `PiD` | PiD | loads, not verified |
+| `PiD` | PiD, pixel diffusion decoder that turns the latent of another model into a 4x image | not supported (rejected at load: latent decoder) |
 | `PixelDiTT2I` | PixelDiT, image in pixel space | loads, not verified |
 | `Lumina2` | Lumina Image 2.0 and NewBie, image | loads, not verified |
 | `WAN22_T2V` | Wan 2.2 5B, video | loads, not verified |
@@ -86,25 +86,25 @@ How the classes without hints for every part load by role:
 | `WAN21_HuMo` | HuMo on Wan 2.1, video from text, image and audio | loads, not verified |
 | `WAN22_Animate` | Wan 2.2 Animate, video | loads, not verified |
 | `WAN_Animate2` | Wan Animate 2, character animation, video | loads, not verified |
-| `WAN21_FlowRVS` | WAN21_FlowRVS | loads, not verified |
+| `WAN21_FlowRVS` | FlowRVS on Wan 2.1, video segmentation | not supported (rejected at load: video segmentation) |
 | `WAN21_SCAIL` | SCAIL on Wan 2.1, character animation from a pose and a reference, video | loads, not verified |
 | `WAN21_SCAIL2` | SCAIL 2 on Wan 2.1, character animation from a pose and a reference, video | loads, not verified |
-| `WAN22_RelayVSR` | RelayVSR on Wan 2.2, video super-resolution | loads, not verified |
+| `WAN22_RelayVSR` | RelayVSR on Wan 2.2, video super-resolution | not supported (rejected at load: super-resolution, needs an input video) |
 | `WAN22_WanDancer` | WanDancer on Wan 2.2, dance video from music | loads, not verified |
-| `Hunyuan3Dv2mini` | Hunyuan3D 2.0 mini, 3D shape | not supported |
-| `Hunyuan3Dv2` | Hunyuan3D 2.0, 3D shape | not supported |
-| `Hunyuan3Dv2_1` | Hunyuan3D 2.1, 3D shape | not supported |
-| `TripoSplat` | TripoSplat | not supported |
+| `Hunyuan3Dv2mini` | Hunyuan3D 2.0 mini, 3D shape | not supported (rejected at load: 3D) |
+| `Hunyuan3Dv2` | Hunyuan3D 2.0, 3D shape | not supported (rejected at load: 3D) |
+| `Hunyuan3Dv2_1` | Hunyuan3D 2.1, 3D shape | not supported (rejected at load: 3D) |
+| `TripoSplat` | TripoSplat, 3D Gaussian splats | not supported (rejected at load: 3D) |
 | `HiDream` | HiDream-I1, image | loads, not verified |
 | `HiDreamO1` | HiDream-O1, image in pixel space | loads, not verified |
 | `SenseNovaU15` | SenseNova U1.5, image in pixel space | loads, not verified |
 | `Chroma` | Chroma, image | loads, not verified |
-| `SeedVR2` | SeedVR2, video and image restoration | not supported |
+| `SeedVR2` | SeedVR2, video and image restoration | not supported (rejected at load: restoration) |
 | `ChromaRadiance` | Chroma Radiance, image in pixel space | loads, not verified |
-| `ACEStep` | ACE-Step, audio | not supported |
-| `ACEStep15` | ACE-Step 1.5, audio | not supported |
-| `MiniMaxMusic3` | MiniMax Music 3, audio | not supported |
-| `YuE2` | YuE2, songs from lyrics, audio | not supported |
+| `ACEStep` | ACE-Step, audio | not supported (audio stops before sampling) |
+| `ACEStep15` | ACE-Step 1.5, audio | not supported (audio stops before sampling) |
+| `MiniMaxMusic3` | MiniMax Music 3, audio | not supported (audio stops before sampling) |
+| `YuE2` | YuE2, songs from lyrics, audio | not supported (audio stops before sampling) |
 | `Omnigen2` | OmniGen2, image | loads, not verified |
 | `Boogu` | Boogu Image Edit, image editing | loads, not verified |
 | `MageFlow` | Mage-Flow, image | loads, not verified |
@@ -122,13 +122,13 @@ How the classes without hints for every part load by role:
 | `Kandinsky5Image` | Kandinsky 5 image, image | loads, not verified |
 | `Kandinsky5` | Kandinsky 5 video, video | loads, not verified |
 | `Anima` | Anima, image | generates natively, verified against ComfyUI |
-| `RT_DETR_v4` | RT-DETR v4, object detection | not supported |
+| `RT_DETR_v4` | RT-DETR v4, object detection | not supported (rejected at load: object detection) |
 | `ErnieImage` | ERNIE-Image, image | loads, not verified |
-| `SAM3` | SAM 3, segmentation | not supported |
-| `SAM31` | SAM 3.1, segmentation | not supported |
+| `SAM3` | SAM 3, segmentation | not supported (rejected at load: segmentation) |
+| `SAM31` | SAM 3.1, segmentation | not supported (rejected at load: segmentation) |
 | `CogVideoX_Inpaint` | CogVideoX inpaint, video | loads, not verified |
 | `CogVideoX_I2V` | CogVideoX image to video, video | loads, not verified |
 | `CogVideoX_T2V` | CogVideoX text to video, video | loads, not verified |
 | `SVD_img2vid` | Stable Video Diffusion, image to video | loads, not verified |
-| `Trellis2` | TRELLIS.2, 3D | not supported |
-| `DepthAnything3` | Depth Anything 3, depth estimation | not supported |
+| `Trellis2` | TRELLIS.2, 3D | not supported (rejected at load: 3D) |
+| `DepthAnything3` | Depth Anything 3, depth estimation | not supported (rejected at load: depth estimation) |

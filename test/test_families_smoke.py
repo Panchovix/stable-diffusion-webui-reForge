@@ -60,11 +60,26 @@ AUDIO = [
     ('StableAudio', 'stable-audio-open-1.0.safetensors', ('t5-base.safetensors',), 'sa_t5.SAT5Model'),
     ('StableAudio3', 'stable_audio_3_small_music.safetensors', ('t5gemma_b_b_ul2.safetensors',), 'sa3.SAT5GemmaModel'),
 ]
+# classes that do not generate from a prompt and a file of each on disk, or None
+OTHER = {
+    'SAM3': None, 'SAM31': 'sam3.1_multiplex_fp16.safetensors', 'RT_DETR_v4': 'rt_detr_v4-x-hgnet_fp16.safetensors', 'DepthAnything3': None,
+    'LotusD': 'lotus-depth-d-v1-1.safetensors', 'Trellis2': 'trellis_2_int8_convrot.safetensors', 'Hunyuan3Dv2': 'hunyuan3d-dit-v2_fp16.safetensors',
+    'Hunyuan3Dv2_1': 'hunyuan_3d_v2.1.safetensors', 'Hunyuan3Dv2mini': 'hunyuan3d-dit-v2-mini_fp16.safetensors', 'TripoSplat': 'triposplat_fp16.safetensors',
+    'SV3D_u': None, 'SV3D_p': None, 'SeedVR2': 'seedvr2_3b_mxfp8.safetensors', 'WAN21_FlowRVS': 'wan21_1.3b_flow_rvs_bf16.safetensors',
+    'PiD': 'pid_flux1_1024_to_4096_4step_bf16.safetensors', 'SD_X4Upscaler': 'x4-upscaler-ema.safetensors',
+    'WAN22_RelayVSR': 'relayvsr_x2_lightx2v_int8_convrot.safetensors', 'HunyuanVideo15_SR_Distilled': 'hunyuanvideo1.5_720p_sr_distilled_fp8_scaled.safetensors',
+}
 AUDIO_CLASSES = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'MiniMaxMusic3', 'YuE2'}
 ROWS = IMAGE + VIDEO + AUDIO
 # the diffusion models built on the meta device from their header: class, file name choices, arch, model type
 BUILT = [('Flux2', ('flux-2-klein-4b.safetensors',), 'dit', 'FLUX'), ('ZImage', ('z_image_turbo_bf16.safetensors', 'zimage_turbo_w4a4.safetensors'), 'dit', 'FLOW')]
 PIXEL_SPACE = {'ZImagePixelSpace', 'PixelDiTT2I', 'PiD', 'ChromaRadiance', 'HiDreamO1', 'SenseNovaU15'}
+
+
+def write_safetensors(path, keys):
+    header = json.dumps({key: {'dtype': 'F16', 'shape': [1], 'data_offsets': [2 * i, 2 * i + 2]} for i, key in enumerate(keys)}).encode()
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<Q', len(header)) + header + bytes(2 * len(keys)))
 
 
 def find(name):
@@ -138,7 +153,7 @@ def run_checks():
     checks = {}
     checks['smoke_verified is a descriptor field, false for every class until its smoke window'] = all(f.smoke_verified is False for f in described.values())
     checks['the image, video and audio classes on disk have a label and their smoke flag in the hints'] = all('label' in family_hints.HINTS.get(cls, {}) and family_hints.HINTS[cls].get('smoke_verified') is False for cls, *_ in ROWS if cls != 'Flux2')
-    checks['every Wan class of the pin takes the WAN text encoder type'] = all(family_hints.CLIPTYPE.get(n) == 'WAN' for n in described if n.startswith('WAN') and n != 'WAN21_FlowRVS')
+    checks['every Wan class of the pin takes the WAN text encoder type'] = all(family_hints.CLIPTYPE.get(n) == 'WAN' for n in described if n.startswith('WAN') and described[n].kind != 'other')
     checks['audio: kind audio for the audio classes, ACE-Step by hint on its 2D latent'] = {n for n, f in described.items() if f.kind == 'audio'} == AUDIO_CLASSES
     stops = {}
     for name in sorted(AUDIO_CLASSES):
@@ -155,6 +170,60 @@ def run_checks():
     checks['pixel space: exactly the classes with an RGB latent at full size'] = {n for n, f in described.items() if role_loader.pixel_space(f)} == PIXEL_SPACE
     vae = comfy.sd.VAE(sd={'pixel_space_vae': torch.tensor(1.0)})
     checks['the pixel space VAE of the role loader takes and gives RGB at full size'] = (vae.latent_channels, vae.downscale_ratio, vae.upscale_ratio, vae.latent_dim) == (3, 1, 1, 2)
+
+    other = {n for n, f in described.items() if f.kind == 'other'}
+    checks['kind other: exactly the classes without a prompt to image, video or audio use'] = other == set(OTHER)
+    for name in sorted(OTHER):
+        f = described[name]
+        checks[f'{name}: kind other, rejected with its label and what it is'] = f.kind == 'other' and bool(f.label) and f.rejected.endswith(', which reForge does not load') and f.clip_type is None
+    index = model_index.index
+    model_index.index = lambda *args, **kwargs: {name: {'cls': name, 'file': name, 'path': name} for name in sorted(OTHER) + ['Chroma', 'WAN22_T2V', 'SDXL']}
+    try:
+        listed = [entry['cls'] for entry in model_index.diffusion_models()]
+    finally:
+        model_index.index = index
+    checks['the diffusion model list leaves out the rejected classes and the A1111 ones'] = listed == ['Chroma', 'WAN22_T2V']
+    refused = []
+    for name, filename in sorted(OTHER.items()):
+        path = find(filename) if filename else None
+        if filename and path is None:
+            print('skip: not found', filename)
+        if path is None:
+            continue
+        reason = role_loader.rejection(path)
+        print('rejected', filename, '->', reason)
+        try:
+            role_loader.reject(path)
+            raised = None
+        except RuntimeError as e:
+            raised = str(e)
+        refused.append(reason == f'{described[name].label} ({name}): {described[name].rejected}' and raised == f'{filename}: {reason}')
+    if refused:
+        checks['the files on disk of those classes are rejected at load with the class, its label and what it is'] = all(refused)
+
+    # a header with the two keys ComfyUI detects TripoSplat by, next to a file of no class, in models/Stable-diffusion
+    from modules import sd_models, shared
+    tiny, plain = (os.path.join(sd_models.model_path, name) for name in ('tiny_triposplat.safetensors', 'plain.safetensors'))
+    os.makedirs(sd_models.model_path, exist_ok=True)
+    write_safetensors(tiny, ('cam_out_layer.weight', 'repo_layers.0.final_map.weight'))
+    write_safetensors(plain, ('x',))
+    reason = role_loader.rejection(tiny)
+    try:
+        role_loader.reject(tiny)
+        raised = None
+    except RuntimeError as e:
+        raised = str(e)
+    print('synthetic TripoSplat:', model_index.scan(tiny).get('cls'), '->', raised)
+    checks['a TripoSplat header is rejected at load with the class, its label and what it is'] = model_index.scan(tiny).get('cls') == 'TripoSplat' and reason == f"TripoSplat (TripoSplat): {described['TripoSplat'].rejected}" and raised == f'tiny_triposplat.safetensors: {reason}'
+    titles = {}
+    for on in (True, False):
+        shared.opts.set('dit_checkpoints', on)
+        sd_models.list_models()
+        titles[on] = {os.path.basename(info.filename) for info in sd_models.checkpoints_list.values()}
+    shared.opts.set('dit_checkpoints', True)
+    print('checkpoint list with the setting on and off:', titles)
+    checks['with "List diffusion models as checkpoints" the checkpoint list leaves out a rejected checkpoint in models/Stable-diffusion, without it the list does not read the classes'] = titles == {True: {'plain.safetensors'}, False: {'plain.safetensors', 'tiny_triposplat.safetensors'}}
+    checks['the classes that generate are not rejected'] = not any(described[n].rejected for n, *_ in ROWS)
 
     seen, skipped = [], []
     for cls, dit, tes, expected, *tokenizer in ROWS:

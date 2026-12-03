@@ -248,14 +248,21 @@ def list_models():
     elif cmd_ckpt is not None and cmd_ckpt != shared.default_sd_model_file:
         print(f"Checkpoint in --ckpt argument not found (Possible it was moved to {model_path}: {cmd_ckpt}", file=sys.stderr)
 
+    entries = {}
+    if shared.opts.dit_checkpoints:
+        from modules_forge import model_index
+        entries = model_index.index()
+        # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
+        rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
+        model_list = [filename for filename in model_list if os.path.realpath(filename) not in rejected]
+
     for filename in model_list:
         checkpoint_info = CheckpointInfo(filename)
         checkpoint_info.register()
 
     if shared.opts.dit_checkpoints:
-        from modules_forge import model_index
         listed = {os.path.realpath(info.filename) for info in checkpoints_list.values()}
-        for entry in model_index.diffusion_models():
+        for entry in model_index.diffusion_models(entries):
             if entry['path'] in listed:
                 continue
             checkpoint_info = CheckpointInfo(entry['file'])
