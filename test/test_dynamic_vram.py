@@ -204,8 +204,93 @@ def run_checks(seen_at_init):
     sdxl = types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=diffusion_model))
     sd_models_xl.extend_sdxl(sdxl, "eps")
     checks["extend_sdxl keeps the dtype comfy gave the diffusion model, not the dtype of its first weight (the file dtype under dynamic VRAM)"] = diffusion_model.dtype == torch.float16
+    checks.update(te_checks())
     checks.update(stage_checks())
     checks.update(unload_checks())
+    return checks
+
+
+def te_checks():
+    import torch
+    import comfy.ops
+    from modules import sd_hijack, sd_models
+    from modules_forge import forge_clip
+
+    checks = {}
+    calls = []
+
+    class Embeddings(torch.nn.Module):
+        def to(self, *args, **kwargs):
+            calls.append(("to", *args))
+            return self
+
+    class TextModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embeddings = Embeddings()
+            self.final_layer_norm = torch.nn.Identity()
+
+        def forward(self, input_tokens=None, intermediate_output=None, final_layer_norm_intermediate=True):
+            calls.append(("text_model", intermediate_output))
+            x = torch.arange(8, dtype=torch.float32).reshape(1, 2, 4)
+            return x, x, x[:, -1]
+
+    def encode(cls, is_dynamic, text_projection=torch.nn.Identity()):
+        encoder = cls.__new__(cls)
+        torch.nn.Module.__init__(encoder)
+        encoder.wrapped = types.SimpleNamespace(transformer=types.SimpleNamespace(text_model=TextModel()), layer="last", layer_idx=None, text_projection=text_projection)
+        encoder.minimal_clip_skip = 1 if cls is forge_clip.CLIP_SD_15_L else 2
+        clip = types.SimpleNamespace(patcher=types.SimpleNamespace(is_dynamic=lambda: is_dynamic))
+        model = None if is_dynamic is None else types.SimpleNamespace(forge_objects=types.SimpleNamespace(clip=clip))
+        del calls[:]
+        with mock.patch.object(sd_models.model_data, "sd_model", model), mock.patch.object(forge_clip, "move_clip_to_gpu", lambda: calls.append(("load",))):
+            z = encoder.encode_with_transformers(torch.zeros(1, 2, dtype=torch.long))
+        return list(calls), z
+
+    encoders = {forge_clip.CLIP_SD_15_L: -1, forge_clip.CLIP_SD_21_H: None, forge_clip.CLIP_SD_XL_L: None, forge_clip.CLIP_SD_XL_G: None}
+
+    def expected(cls, moved):
+        load = [("load",)] if cls in (forge_clip.CLIP_SD_15_L, forge_clip.CLIP_SD_21_H) else []
+        return load + ([("to", torch.device("cpu"))] if moved else []) + [("text_model", encoders[cls])]
+
+    checks["TE embeddings: with a dynamic CLIP patcher the SD1, SD2 and SDXL L and G encoders leave the embeddings module where it is, with a classic patcher or no model they move it to the device of the tokens as before, the other calls unchanged"] = all(
+        encode(cls, True)[0] == expected(cls, False) and encode(cls, False)[0] == expected(cls, True) and encode(cls, None)[0] == expected(cls, True) for cls in encoders)
+
+    round_to_te_dtype = [lambda w: w.to(torch.float16).to(w.dtype)]
+
+    def op(module, weight, cast_to_te_dtype):
+        module.weight = torch.nn.Parameter(weight, requires_grad=False)
+        if cast_to_te_dtype:
+            module.weight_function = round_to_te_dtype
+        return module
+
+    weight = torch.randn(4, 4, generator=torch.Generator().manual_seed(0))
+    pooled = torch.arange(8, dtype=torch.float32).reshape(1, 2, 4)[:, -1]
+    before = torch.nn.functional.linear(pooled, weight.half().float())
+    classic = encode(forge_clip.CLIP_SD_XL_G, False, op(comfy.ops.manual_cast.Linear(4, 4, bias=False, dtype=torch.float16), weight.half(), False))[1].pooled
+    dynamic = encode(forge_clip.CLIP_SD_XL_G, True, op(comfy.ops.manual_cast.Linear(4, 4, bias=False), weight, True))[1].pooled
+    checks["SDXL G pooled through the text_projection module: a classic fp16 projection gives the result of the old fp32 product bit for bit, a file fp32 weight cast to the TE dtype by the module gives the same, the raw fp32 weight would not"] = (
+        torch.equal(classic, before) and torch.equal(dynamic, before) and not torch.equal(torch.nn.functional.linear(pooled, weight), before))
+
+    table = torch.randn(10, 4, generator=torch.Generator().manual_seed(1))
+    hijack = types.SimpleNamespace(fixes=None)
+    ids = torch.tensor([[0, 3, 7, 9]])
+
+    def embed(module, fixes=None):
+        hijack.fixes = fixes
+        return sd_hijack.EmbeddingsWithFixes(module, hijack)(ids, out_dtype=torch.float32)
+
+    ti = [[(1, types.SimpleNamespace(vec=torch.full((1, 4), 0.1)))]]
+    results = {}
+    for fixes in (None, ti):
+        results[fixes is None] = (embed(op(comfy.ops.manual_cast.Embedding(10, 4, dtype=torch.float16), table.half(), False), fixes),
+                                  embed(op(comfy.ops.manual_cast.Embedding(10, 4), table, True), fixes),
+                                  embed(op(comfy.ops.manual_cast.Embedding(10, 4), table, False), fixes))
+    rows = table[ids].half().float()
+    plain, with_ti = results[True], results[False]
+    checks["EmbeddingsWithFixes over a comfy.ops Embedding, with and without a TI vector: fp32 out as CLIPEmbeddings asks, the file fp32 table cast to the TE dtype by the module equals the table converted to fp16 at load bit for bit, also its rows cast one by one, the raw fp32 rows differ"] = (
+        all(classic.dtype == torch.float32 and torch.equal(cast, classic) and not torch.equal(raw, classic) for classic, cast, raw in results.values())
+        and torch.equal(plain[0], rows) and torch.equal(with_ti[0][:, [0, 1, 3]], rows[:, [0, 1, 3]]) and torch.equal(with_ti[0][0, 2], torch.full((4,), 0.1)))
     return checks
 
 

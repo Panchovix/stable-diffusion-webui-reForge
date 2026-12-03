@@ -15,6 +15,13 @@ def move_clip_to_gpu():
     return
 
 
+def move_embeddings(transformer, device):
+    # with dynamic VRAM comfy.ops casts the embeddings to the TE dtype from the VBAR, moving them skips that cast
+    patcher = getattr(getattr(getattr(sd_models.model_data.sd_model, 'forge_objects', None), 'clip', None), 'patcher', None)
+    if patcher is None or not patcher.is_dynamic():
+        transformer.text_model.embeddings.to(device)
+
+
 def hf_outputs(transformer, tokens, index):
     layer = index - 1 if index is not None and index > 0 else index
     x, i, pooled = transformer.text_model(input_tokens=tokens, intermediate_output=layer, final_layer_norm_intermediate=False)
@@ -42,7 +49,7 @@ class CLIP_SD_15_L(FrozenCLIPEmbedderWithCustomWords):
 
     def encode_with_transformers(self, tokens):
         move_clip_to_gpu()
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
+        move_embeddings(self.wrapped.transformer, tokens.device)
         outputs = hf_outputs(self.wrapped.transformer, tokens, -opts.CLIP_stop_at_last_layers)
 
         if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
@@ -69,7 +76,7 @@ class CLIP_SD_21_H(FrozenCLIPEmbedderWithCustomWords):
 
     def encode_with_transformers(self, tokens):
         move_clip_to_gpu()
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
+        move_embeddings(self.wrapped.transformer, tokens.device)
         index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
         outputs = hf_outputs(self.wrapped.transformer, tokens, index)
 
@@ -91,7 +98,7 @@ class CLIP_SD_XL_L(FrozenCLIPEmbedderWithCustomWords):
         self.minimal_clip_skip = 2
 
     def encode_with_transformers(self, tokens):
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
+        move_embeddings(self.wrapped.transformer, tokens.device)
         index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
         outputs = hf_outputs(self.wrapped.transformer, tokens, index)
 
@@ -119,7 +126,7 @@ class CLIP_SD_XL_G(FrozenCLIPEmbedderWithCustomWords):
         self.minimal_clip_skip = 2
 
     def encode_with_transformers(self, tokens):
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
+        move_embeddings(self.wrapped.transformer, tokens.device)
         index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
         outputs = hf_outputs(self.wrapped.transformer, tokens, index)
 
@@ -131,8 +138,7 @@ class CLIP_SD_XL_G(FrozenCLIPEmbedderWithCustomWords):
             z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
 
         pooled_output = outputs.pooler_output if hasattr(outputs, 'pooler_output') else outputs[2]
-        text_projection = self.wrapped.text_projection
-        pooled_output = torch.nn.functional.linear(pooled_output.float(), text_projection.weight.float().to(pooled_output.device))
+        pooled_output = self.wrapped.text_projection(pooled_output.float())
         z.pooled = pooled_output
         return z
     
