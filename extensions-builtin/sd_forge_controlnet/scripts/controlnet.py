@@ -560,7 +560,7 @@ class ControlNetForForgeOfficial(scripts.Script):
             return 'no control model is selected'
         filename = global_state.get_controlnet_filename(unit.model)
         found = model_index.control_file(filename) or {}
-        if found.get('control') is None or not model_index.same_model(found.get('family'), p.sd_model.family):
+        if found.get('control') is None or not model_index.same_model(found.get('family'), p.sd_model.family.cls):
             return f'{os.path.basename(filename)} is not a ControlNet the pinned loader takes for {label}'
         return None
 
@@ -592,6 +592,10 @@ class ControlNetForForgeOfficial(scripts.Script):
                 self.native_skip(p, unit, reason)
                 return False
             images.append(cond)
+            if mask is not None:
+                native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the unit mask does not apply, the control has no mask')
+        if unit.control_mode not in (external_code.ControlMode.BALANCED, external_code.ControlMode.BALANCED.value) or unit.advanced_weighting is not None:
+            native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the control has one strength for every block, the control mode and advanced weighting do not apply')
         p.native_controlnets.append(dict(control=params.model.model_patcher, image=images[0], image_hr=images[1], strength=float(unit.weight),
                                          start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled))
         logger.info(f"ControlNet Method {params.preprocessor.name} hung on the native conds.")

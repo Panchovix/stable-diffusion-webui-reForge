@@ -303,8 +303,8 @@ def control_file(path):
     return attempt(lambda: control_header(path, os.stat(path).st_mtime_ns))
 
 
-def same_model(name, family):
+def same_model(name, loaded):
     # a ControlNet for a class fits the class, its subclasses and its bases with the same image model
     by_name = {cls.__name__: cls for cls in comfy.supported_models.models}
-    a, b = by_name.get(name), by_name.get(family.cls)
+    a, b = by_name.get(name), by_name.get(loaded)
     return a is not None and b is not None and (a is b or (issubclass(a, b) or issubclass(b, a)) and a.unet_config.get('image_model') == b.unet_config.get('image_model'))

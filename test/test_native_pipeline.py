@@ -941,9 +941,6 @@ def run_checks():
     from modules_forge import model_index
     import comfy.controlnet
 
-    def family_named(name):
-        return families.describe(by_name[name])
-
     seen_control = []
 
     class ControlDiT(ToyDiT):
@@ -1050,9 +1047,40 @@ def run_checks():
             setattr(comfy.controlnet, name, value)
     checks["CN1: control_kind takes the branch of comfy.controlnet.load_controlnet_state_dict for every DiT loader, Control-LoRA and the T2I adapter, and None for a state dict the pin does not take"] = all(kinds_ok) and len(kinds_ok) == len(cases)
     checks["CN1: a ControlNet fits its class, a subclass with the same image model and not another model: Flux on Schnell, not on Flux 2, SD 1.5 not on SDXL"] = (
-        model_index.same_model("QwenImage", family_named("QwenImage")) and model_index.same_model("Flux", family_named("FluxSchnell")) and not model_index.same_model("Flux", family_named("Flux2"))
-        and not model_index.same_model("SD15", family_named("SDXL")) and model_index.same_model("SDXL", family_named("SDXL")) and not model_index.same_model(None, family_named("SDXL"))
+        model_index.same_model("QwenImage", "QwenImage") and model_index.same_model("Flux", "FluxSchnell") and not model_index.same_model("Flux", "Flux2")
+        and not model_index.same_model("SD15", "SDXL") and model_index.same_model("SDXL", "SDXL") and not model_index.same_model(None, "SDXL")
         and family_hints.CONTROLNET_CLASS == {"sd35": "SD3", "qwen_fun": "QwenImage"})
+
+    from modules import sd_models
+    import modules_forge.supported_preprocessor
+    sys.path.insert(0, os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet"))
+    from lib_controlnet import global_state
+
+    def loaded(cls, **fields):
+        config = type(cls, (), {})()
+        return types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=types.SimpleNamespace(model=types.SimpleNamespace(model_config=config))), **dict(dict(is_sdxl=False, is_sd2=False, is_sd1=False), **fields))
+
+    detected = {"a.safetensors": {"control": "cldm", "family": "SDXL"}, "b.safetensors": {"control": "cldm", "family": "SD15"}, "c.safetensors": None, "d.safetensors": None,
+                "e.safetensors": {"control": "qwen_instantx", "family": "QwenImage"}, "f.safetensors": {"control": "control_lora", "family": None}}
+    listed = {"None": "model.safetensors", "canny_a [1]": "a.safetensors", "canny_b [2]": "b.safetensors", "ip-adapter_canny_sd15 [3]": "c.safetensors",
+              "canny_d [4]": "d.safetensors", "union_e [5]": "e.safetensors", "canny_xl_f [6]": "f.safetensors"}
+    saved = (global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once)
+    global_state.controlnet_filename_dict, global_state.controlnet_names = listed, list(listed)
+    model_index.control_file = detected.get
+    lists = {}
+    try:
+        for name, model in (("none", None), ("SDXL", loaded("SDXL", is_sdxl=True)), ("SD15", loaded("SD15", is_sd1=True)), ("QwenImage", loaded("QwenImage", family=family["Anima"]))):
+            sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once = model, True
+            lists[name] = (global_state.get_family_controlnet_names(), global_state.get_filtered_controlnet_names("Canny"), global_state.select_control_type("All")[1])
+    finally:
+        global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once = saved
+    checks["CN2: the ControlNet list keeps the files the model index finds for the loaded class, on SD those it does not know by the name as before, on a native family none of them, and every file before a model is loaded"] = (
+        lists["none"][0] == list(listed)
+        and lists["SDXL"][0] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["SD15"][0] == ["None", "canny_b [2]", "ip-adapter_canny_sd15 [3]", "canny_d [4]"]
+        and lists["QwenImage"][0] == ["None", "union_e [5]"]
+        and all(lists[k][2] == lists[k][0] for k in ("SDXL", "SD15", "QwenImage")))
+    checks["CN2: the control type filter keeps its names and checks the class in place of the SD version of the name"] = (
+        lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["QwenImage"][1] == ["None"])
 
     import ast
     from modules_forge.comfy_recipes import textgen

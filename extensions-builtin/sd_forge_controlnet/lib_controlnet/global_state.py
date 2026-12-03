@@ -76,6 +76,29 @@ def get_all_controlnet_names():
     return controlnet_names
 
 
+def loaded_model_class():
+    model = sd_models.model_data.sd_model
+    config = getattr(getattr(getattr(getattr(model, 'forge_objects', None), 'unet', None), 'model', None), 'model_config', None)
+    return None if config is None else type(config).__name__
+
+
+def fits_loaded_family(controlnet_name):
+    # by the model class the model index finds in the file, by the name as before when it finds none, and a native
+    # family takes no file it does not find a class for
+    from modules_forge import model_index, native_pipeline
+    loaded = loaded_model_class()
+    found = model_index.control_file(controlnet_filename_dict[controlnet_name]) if loaded is not None else None
+    if found is None or found.get('family') is None:
+        return not native_pipeline.applies(sd_models.model_data.sd_model) and get_sd_version().is_compatible_with(StableDiffusionVersion.detect_from_model_name(controlnet_name))
+    return model_index.same_model(found['family'], loaded)
+
+
+def get_family_controlnet_names():
+    if loaded_model_class() is None:
+        return list(controlnet_names)
+    return [x for x in controlnet_names if x == 'None' or fits_loaded_family(x)]
+
+
 def get_controlnet_filename(controlnet_name):
     return controlnet_filename_dict[controlnet_name]
 
@@ -112,7 +135,7 @@ def get_filtered_controlnet_names(tag):
         x for x in controlnet_names
         if x == 'None' or (
             any(f.lower() in x.lower() for f in model_filename_filters) and
-            get_sd_version().is_compatible_with(StableDiffusionVersion.detect_from_model_name(x))
+            fits_loaded_family(x)
         )
     ]
 
@@ -158,7 +181,7 @@ def select_control_type(
     global controlnet_names
 
     pattern = control_type.lower()
-    all_models = list(controlnet_names)
+    all_models = get_family_controlnet_names()
 
     if pattern == "all":
         preprocessors = get_sorted_preprocessors().values()

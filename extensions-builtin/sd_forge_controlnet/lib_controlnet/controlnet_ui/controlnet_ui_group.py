@@ -491,7 +491,7 @@ class ControlNetUiGroup(object):
                 tooltip=ControlNetUiGroup.tooltips[ControlNetUiGroup.trigger_symbol],
             )
             self.model = gr.Dropdown(
-                global_state.get_all_controlnet_names(),
+                global_state.get_family_controlnet_names(),
                 label=f"Model",
                 value=self.default_unit.model,
                 elem_id=f"{elem_id_tabname}_{tabname}_controlnet_model_dropdown",
@@ -773,7 +773,7 @@ class ControlNetUiGroup(object):
         def refresh_all_models():
             global_state.update_controlnet_filenames()
             return gr.Dropdown.update(
-                choices=global_state.get_all_controlnet_names(),
+                choices=global_state.get_family_controlnet_names(),
             )
 
         self.refresh_models.click(
@@ -791,6 +791,10 @@ class ControlNetUiGroup(object):
             logger.debug(f"Build slider for module: {module} - {pp}")
 
             preprocessor = global_state.get_preprocessor(module)
+            from modules import sd_models
+            from modules_forge import native_pipeline
+            # the control of a native family has one strength for every block: no control modes
+            native = native_pipeline.applies(sd_models.model_data.sd_model)
 
             slider_resolution_kwargs = preprocessor.slider_resolution.gradio_update_kwargs.copy()
 
@@ -804,7 +808,7 @@ class ControlNetUiGroup(object):
                 gr.update(visible=True),
                 gr.update(visible=not preprocessor.do_not_need_model),
                 gr.update(visible=not preprocessor.do_not_need_model),
-                gr.update(visible=preprocessor.show_control_mode),
+                gr.update(visible=preprocessor.show_control_mode and not native),
             ]
 
             return grs
