@@ -111,12 +111,17 @@ def check_text_encoder(family, clip, paths):
     return found
 
 
+def dequantized_formats(module):
+    return sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None) and getattr(m, '_full_precision_mm', False)})
+
+
 def load_text_encoders(paths, family, options=None):
     from modules import shared
     from modules_forge import forge_loader
     options = options or {}
     state_dicts, tokenizer_data = [], {}
     for path in paths:
+        reject(path)
         sd, metadata = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
         forge_loader.check_quant_formats(sd, metadata, path)
         if options.get('custom_operations') is None:
@@ -129,6 +134,9 @@ def load_text_encoders(paths, family, options=None):
         state_dicts.append(sd)
     clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data)
     check_text_encoder(family, clip, paths)
+    formats = dequantized_formats(clip.cond_stage_model)
+    if formats:
+        print(f"Notice: the text encoder {', '.join(os.path.basename(p) for p in paths)} stores {', '.join(formats)} weights and dequantizes them to encode")
     return clip
 
 
@@ -186,6 +194,7 @@ def latent_stream(family):
 
 def load_vae(path, family=None):
     from modules_forge import forge_loader
+    reject(path)
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     forge_loader.check_quant_formats(sd, metadata, path)
     vae = comfy.sd.VAE(sd=sd, metadata=metadata)
