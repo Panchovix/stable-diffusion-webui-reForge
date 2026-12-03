@@ -64,7 +64,7 @@ RECIPES = {
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
 # model_index.control_kind, and the class they are made for
-CONTROLNET_CLASS = {'sd35': 'SD3', 'qwen_fun': 'QwenImage'}
+CONTROLNET_CLASS = {'sd35': 'SD3', 'qwen_fun': 'QwenImage', 'cascade': 'Stable_Cascade_C'}
 
 REJECTED = {
     'nf4': 'bitsandbytes NF4 is not supported: the pinned ComfyUI has no NF4 layers, use a bf16, fp8 or nvfp4 file',

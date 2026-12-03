@@ -257,8 +257,11 @@ def control_kind(sd):
         return 'mistoline'
     if 'control_model.zero_convs.0.0.weight' in sd or 'zero_convs.0.0.weight' in sd:
         return 'cldm'
-    if any(key in sd for key in ('adapter', 'adapter.body.0.resnets.0.block1.weight', 'body.0.in_conv.weight', 'backbone.0.0.weight', 'backbone.10.blocks.0.weight')) or 'conv_in.weight' in sd and 'body.0.block2.weight' in sd:
+    if any(key in sd for key in ('adapter', 'adapter.body.0.resnets.0.block1.weight', 'body.0.in_conv.weight')) or 'conv_in.weight' in sd and 'body.0.block2.weight' in sd:
         return 't2i_adapter'
+    if 'backbone.0.0.weight' in sd or 'backbone.10.blocks.0.weight' in sd:
+        # the Stable Cascade ControlNets of load_t2i_adapter
+        return 'cascade'
     return None
 
 

@@ -1028,11 +1028,11 @@ def run_checks():
         "sd35": ["controlnet_blocks.0.weight", "pos_embed_input.proj.weight", "transformer_blocks.0.adaLN_modulation.1.bias"], "mmdit": ["controlnet_blocks.0.weight", "pos_embed_input.proj.weight"],
         "qwen_instantx": ["controlnet_blocks.0.weight", "transformer_blocks.0.img_mlp.net.0.proj.weight"], "flux_instantx": ["controlnet_blocks.0.weight", "controlnet_x_embedder.weight"],
         "qwen_fun": ["control_blocks.0.after_proj.weight", "control_blocks.0.img_mod.1.weight", "control_img_in.weight"], "mistoline": ["controlnet_blocks.0.linear.weight"],
-        "t2i_adapter": ["body.0.in_conv.weight"], None: ["model.diffusion_model.input_blocks.0.0.weight"],
+        "t2i_adapter": ["body.0.in_conv.weight"], "cascade": ["backbone.0.0.weight"], None: ["model.diffusion_model.input_blocks.0.0.weight"],
     }
     expected = {"hunyuandit": "load_controlnet_hunyuandit", "control_lora": "ControlLora", "flux_xlabs": "load_controlnet_flux_xlabs_mistoline", "sd35": "load_controlnet_sd35", "mmdit": "load_controlnet_mmdit",
                 "qwen_instantx": "load_controlnet_qwen_instantx", "flux_instantx": "load_controlnet_flux_instantx", "qwen_fun": "load_controlnet_qwen_fun", "mistoline": "load_controlnet_flux_xlabs_mistoline",
-                "t2i_adapter": "load_t2i_adapter", None: "load_t2i_adapter"}
+                "t2i_adapter": "load_t2i_adapter", "cascade": "load_t2i_adapter", None: "load_t2i_adapter"}
     kinds_ok = []
     try:
         for kind, keys in cases.items():
@@ -1049,7 +1049,11 @@ def run_checks():
     checks["CN1: a ControlNet fits its class, a subclass with the same image model and not another model: Flux on Schnell, not on Flux 2, SD 1.5 not on SDXL"] = (
         model_index.same_model("QwenImage", "QwenImage") and model_index.same_model("Flux", "FluxSchnell") and not model_index.same_model("Flux", "Flux2")
         and not model_index.same_model("SD15", "SDXL") and model_index.same_model("SDXL", "SDXL") and not model_index.same_model(None, "SDXL")
-        and family_hints.CONTROLNET_CLASS == {"sd35": "SD3", "qwen_fun": "QwenImage"})
+        and family_hints.CONTROLNET_CLASS == {"sd35": "SD3", "qwen_fun": "QwenImage", "cascade": "Stable_Cascade_C"})
+    cascade_sds = [{"backbone.0.0.weight": torch.zeros([1])}, {"backbone.10.blocks.0.weight": torch.zeros([1]), "backbone.0.weight": torch.zeros([1])}]
+    checks["CN1: the Stable Cascade ControlNets of load_t2i_adapter are for Stable Cascade C, the other T2I adapters have no class"] = (
+        [model_index.control_family(sd, model_index.control_kind(sd)) for sd in cascade_sds] == ["Stable_Cascade_C"] * 2
+        and model_index.control_family({"body.0.in_conv.weight": torch.zeros([1])}, "t2i_adapter") is None and model_index.same_model("Stable_Cascade_C", "Stable_Cascade_C"))
 
     from modules import sd_models
     import modules_forge.supported_preprocessor
