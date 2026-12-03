@@ -526,6 +526,46 @@ def a1111_text_encoder_checks(scratch):
     return checks
 
 
+def override_checks():
+    from unittest import mock
+    from modules import initialize_util, processing, sd_models, sd_samplers, sd_vae, shared
+
+    calls = []
+
+    def record(name):
+        return lambda *args, **kwargs: calls.append((name, shared.opts.sd_text_encoder, shared.opts.sd_vae, kwargs.get('forced_reload', False)))
+
+    aliases = {'anima': types_namespace(filename='/models/anima.safetensors'), 'klein': types_namespace(filename='/models/klein.gguf')}
+    start = {'sd_model_checkpoint': 'anima', 'sd_text_encoder': 'TE: qwen_3_06b_base', 'sd_vae': 'qwen_image_vae.safetensors'}
+
+    def run(override, restore=False):
+        calls.clear()
+        p = types_namespace(scripts=None, override_settings=dict(override), override_settings_restore_afterwards=restore)
+        with mock.patch.dict(sd_models.checkpoint_aliases, aliases), mock.patch.object(sd_models.model_data, 'loaded_sd_models', [aliases['anima']]), \
+                mock.patch.object(sd_models, 'reload_model_weights', record('checkpoint')), mock.patch.object(sd_vae, 'reload_vae_weights', record('vae')), \
+                mock.patch.object(initialize_util, 'reload_model_for_text_encoder_change', record('text encoder')), \
+                mock.patch.object(sd_samplers, 'fix_p_invalid_sampler_and_scheduler', lambda p: None), mock.patch.object(processing, 'process_images_inner', lambda p: None), \
+                mock.patch.dict(shared.opts.data, start):
+            processing.process_images(p)
+            return list(calls), shared.opts.sd_text_encoder
+
+    klein = run({'sd_model_checkpoint': 'klein', 'sd_text_encoder': 'TE: qwen_3_4b', 'sd_vae': 'flux2-vae_small.safetensors'})
+    gguf = run({'sd_model_checkpoint': 'anima', 'sd_text_encoder': 'TE: Qwen3-0.6B-Base-Q8_0', 'sd_vae': 'qwen_image_vae.safetensors'})
+    restored = run({'sd_text_encoder': 'TE: Qwen3-0.6B-Base-Q8_0'}, restore=True)
+    same = run({'sd_model_checkpoint': 'anima', 'sd_text_encoder': 'TE: qwen_3_06b_base'})
+    print('override_settings reloads:', klein, gguf, restored, same, sep='\n  ')
+    checks = {}
+    checks['override_settings: a checkpoint that loads in the request reads the text encoder and VAE of the request, without a VAE reload over the previous model'] = (
+        klein == ([('checkpoint', 'TE: qwen_3_4b', 'flux2-vae_small.safetensors', False)], 'TE: qwen_3_4b'))
+    checks['override_settings: another text encoder for the loaded checkpoint reloads it once, the restore reloads the previous one, the same one reloads nothing'] = (
+        gguf == ([('checkpoint', 'TE: qwen_3_06b_base', 'qwen_image_vae.safetensors', False), ('vae', 'TE: Qwen3-0.6B-Base-Q8_0', 'qwen_image_vae.safetensors', False),
+                  ('text encoder', 'TE: Qwen3-0.6B-Base-Q8_0', 'qwen_image_vae.safetensors', False)], 'TE: Qwen3-0.6B-Base-Q8_0')
+        and restored == ([('checkpoint', 'TE: qwen_3_06b_base', 'qwen_image_vae.safetensors', False), ('text encoder', 'TE: Qwen3-0.6B-Base-Q8_0', 'qwen_image_vae.safetensors', False),
+                          ('checkpoint', 'TE: qwen_3_06b_base', 'qwen_image_vae.safetensors', True)], 'TE: qwen_3_06b_base')
+        and same == ([('checkpoint', 'TE: qwen_3_06b_base', 'qwen_image_vae.safetensors', False)], 'TE: qwen_3_06b_base'))
+    return checks
+
+
 def types_namespace(**kwargs):
     import types
     return types.SimpleNamespace(**kwargs)
@@ -541,6 +581,7 @@ def run_checks(scratch, full):
         checks.update(lora_checks())
         checks.update(list_checks(os.path.join(scratch, 'lists')))
         checks.update(a1111_text_encoder_checks(os.path.join(scratch, 'a1111')))
+        checks.update(override_checks())
     return checks
 
 

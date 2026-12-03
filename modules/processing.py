@@ -867,20 +867,35 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
     return f"{prompt_text}{negative_prompt_text}\n{generation_params_text}".strip()
 
 
+role_options = ('sd_text_encoder', 'sd_vae', 'sd_audio_vae', 'sd_latent_upscaler')
+
+
 def process_images(p: StableDiffusionProcessing) -> Processed:
     if p.scripts is not None:
         p.scripts.before_process(p)
 
     stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode"}
+    text_encoder_reloaded = False
 
     try:
         # if no checkpoint override or the override checkpoint can't be found, remove override entry and load opts checkpoint
         # and if after running refiner, the refiner model is not unloaded - webui swaps back to main model here, if model over is present it will be reloaded afterwards
-        if sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint')) is None:
+        checkpoint = sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint'))
+        if checkpoint is None:
             p.override_settings.pop('sd_model_checkpoint', None)
             sd_models.reload_model_weights()
 
+        # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
+        fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
+        early = [k for k in role_options if k in p.override_settings] if fresh else []
+        text_encoder = opts.sd_text_encoder
+        for k in early:
+            opts.set(k, p.override_settings[k], is_api=True, run_callbacks=False)
+
         for k, v in p.override_settings.items():
+            if k in early:
+                continue
+
             opts.set(k, v, is_api=True, run_callbacks=False)
 
             if k == 'sd_model_checkpoint':
@@ -888,6 +903,11 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
             if k == 'sd_vae':
                 sd_vae.reload_vae_weights()
+
+        if not fresh and opts.sd_text_encoder != text_encoder:
+            from modules import initialize_util
+            initialize_util.reload_model_for_text_encoder_change()
+            text_encoder_reloaded = True
 
         # backwards compatibility, fix sampler and scheduler if invalid
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
@@ -903,6 +923,9 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
                 if k == 'sd_vae':
                     sd_vae.reload_vae_weights()
+
+            if text_encoder_reloaded and 'sd_text_encoder' in stored_opts:
+                sd_models.reload_model_weights(forced_reload=True)
 
     return res
 
