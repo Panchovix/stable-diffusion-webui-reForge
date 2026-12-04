@@ -94,7 +94,8 @@ def a1111_attention(args, argv):
         return
     chosen = next((("--" + name.replace("_", "-"), flag) for name, flag in ATTENTION_FLAGS.items() if getattr(args, name, False)), None)
     if xformers_requested(args):
-        chosen = ("--xformers" if getattr(args, "xformers", False) else "--force-enable-xformers", None)
+        name = "xformers" if getattr(args, "xformers", False) else "force_enable_xformers"
+        chosen = ("--" + name.replace("_", "-"), None)
     if chosen is None:
         name, flag = requested[0]
         chosen = ("--" + name.replace("_", "-"), flag)
