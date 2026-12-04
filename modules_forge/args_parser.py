@@ -101,7 +101,9 @@ parser.add_argument("--torch-compile-cudagraphs", action='store_true', help="Ena
 parser.add_argument("--torch-compile-trace", action='store_true', help="Enable tracing")
 parser.add_argument("--torch-compile-graph-diagram", action='store_true', help="Enable graph diagram")
 parser.add_argument("--torch-compile-static", action='store_true', help="Compile with static shapes: no dimension is marked dynamic and dynamic=False, so every new resolution, batch size or prompt length compiles again. Faster kernels, more recompilations")
-parser.add_argument("--torch-compile-no-emulate-precision-casts", action='store_true', help="Let inductor fuse across the low precision casts of the model: faster in theory, the numerics drift from eager (Flux.2 Klein GGUF measured 31 dB against eager without emulation, 41 dB with it)")
+emulate_group = parser.add_mutually_exclusive_group()
+emulate_group.add_argument("--torch-compile-emulate-precision-casts", action='store_true', help="Keep the low precision casts of the model in every family, so the compiled model rounds to bf16 or fp16 where eager does. Without this flag or --torch-compile-no-emulate-precision-casts it follows the family, on for Flux.2 Klein only (measured against eager: Flux.2 Klein 35 to 42 dB with it, Anima 27 to 25 dB)")
+emulate_group.add_argument("--torch-compile-no-emulate-precision-casts", action='store_true', help="Let inductor fuse across the low precision casts of the model in every family, Flux.2 Klein included: faster in theory, the numerics drift from eager (Flux.2 Klein GGUF measured 31 dB against eager without emulation, 41 dB with it). Cannot be combined with --torch-compile-emulate-precision-casts")
 
 
 parser.add_argument("--supports-fp8-compute", action="store_true", help="ComfyUI will act like if the device supports fp8 compute.")

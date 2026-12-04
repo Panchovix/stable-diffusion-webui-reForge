@@ -248,8 +248,8 @@ HINTS = {
         'verified': False,
     },
     # Flux.2 Klein, no other hints (text encoder and VAE from Settings). Compile window e5-f5-flux2-emulate, mode default with
-    # emulate_precision_casts: GGUF 41 dB, GGUF with LoRA 40 dB and bf16 above 41 dB against eager
-    'Flux2': {'compile_verified': True},
+    # emulate_precision_casts: GGUF 41 dB, GGUF with LoRA 40 dB and bf16 above 41 dB against eager, the only family it helps
+    'Flux2': {'compile_verified': True, 'compile_emulate_precision_casts': True},
     # image families without a verification window: label, kind when the latent says video, the text encoder and VAE
     # files Automatic picks, and smoke_verified set by the W4-13a smoke window
     'ZImage': {'label': 'Z-Image', 'recipes': ('fun_control',), 'roles': {'text_encoder': 'qwen_3_4b', 'vae': 'ae'}, 'smoke_verified': True},

@@ -12,9 +12,15 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def family(kind, dimensions, nested=False, compile_verified=False, name=None):
+def family(kind, dimensions, nested=False, compile_verified=False, name=None, emulate=False):
     return types.SimpleNamespace(name=name or f"Test{kind}", label=None, kind=kind, nested=nested, compile_verified=compile_verified,
-                                 latent={"channels": 16, "dimensions": dimensions, "spatial": 8, "temporal": 4})
+                                 compile_emulate_precision_casts=emulate, latent={"channels": 16, "dimensions": dimensions, "spatial": 8, "temporal": 4})
+
+
+def described(name):
+    import comfy.supported_models
+    from modules_forge import families
+    return families.describe(next(cls for cls in comfy.supported_models.models if cls.__name__ == name))
 
 
 def marked(hook, *shape, soft=True):
@@ -92,21 +98,21 @@ def knob_checks():
         with mock.patch.dict(shared.opts.data, dict(line, **values)):
             return torch_compile.settings(parse(*flags))
 
-    def kwargs(*flags, sage=False, **values):
+    def kwargs(*flags, sage=False, fam=None, **values):
         with mock.patch.dict(shared.opts.data, dict(line, **values)), mock.patch("logging.warning") as warning, contextlib.redirect_stdout(io.StringIO()):
-            result = torch_compile.compile_kwargs(parse(*flags), sage)
+            result = torch_compile.compile_kwargs(parse(*flags), sage, fam)
         warnings = [call.args for call in warning.call_args_list]
         if result is None:
             return None, warnings
         return {k: v for k, v in result["options"].items() if k != "guard_filter_fn"}, warnings
 
-    def run(*flags, **values):
+    def run(*flags, fam=None, **values):
         diffusion_model = torch.nn.Linear(1, 1)
         added = []
         unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu", model_options={},
                                      get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: added.append(a[2]))
         with mock.patch.dict(shared.opts.data, dict(line, **values)), mock.patch.object(torch, "compile") as compile, contextlib.redirect_stdout(io.StringIO()):
-            torch_compile.apply(unet, parse(*flags), family("image", 2))
+            torch_compile.apply(unet, parse(*flags), fam or family("image", 2))
         return compile.call_args.kwargs["dynamic"], compile.return_value.register_forward_pre_hook.call_count, added[0].static
 
     base = torch_compile.Settings(backend="inductor", mode="default", cudagraphs=False, static=False, options=())
@@ -125,7 +131,8 @@ def knob_checks():
                  and config("--torch-compile-static", torch_compile_static="off").static is False and config(torch_compile_static="on").static is True)
     union = config("--torch-compile-epilogue-fusion", "--torch-compile-shape-padding", torch_compile_options=["trace.enabled", "shape_padding"])
     union_options = kwargs("--torch-compile-epilogue-fusion", torch_compile_options=["trace.enabled"])[0]
-    emulate = {"emulate_precision_casts": True}
+    # Command line without the flags is Automatic, off without a family
+    emulate = {"emulate_precision_casts": False}
     lite = dict(list_mode_options("lite"), **emulate, **{"triton.cudagraphs": False})
     graphs = {mode: (kwargs(torch_compile_mode=mode, torch_compile_cudagraphs="on"), kwargs(torch_compile_mode=mode, torch_compile_cudagraphs="on", sage=True),
                      kwargs("--torch-compile-mode", mode, "--torch-compile-cudagraphs", sage=True)) for mode in ("reduce-overhead", "max-autotune")}
@@ -149,21 +156,48 @@ def knob_checks():
     torch_compile.warn_unknown_mode.cache_clear()
     modes = list(list_mode_options())
     casts = "--torch-compile-no-emulate-precision-casts"
-    emulate_default = all(kwargs(torch_compile_mode=mode)[0].get("emulate_precision_casts") is True and kwargs("--torch-compile-mode", mode)[0].get("emulate_precision_casts") is True
-                          for mode in modes) and config().emulate_precision_casts is True
-    emulate_flag = all(kwargs(casts, torch_compile_mode=mode)[0].get("emulate_precision_casts") is False for mode in modes) and config(casts).emulate_precision_casts is False
+    emulate_on = "--torch-compile-emulate-precision-casts"
+    flux2, anima, plain = described("Flux2"), described("Anima"), family("image", 2)
+
+    def resolved(*flags, **values):
+        return [kwargs(*flags, **dict(values, torch_compile_mode=mode))[0].get("emulate_precision_casts") for mode in modes]
+
+    automatic = all(resolved(**values) == [False] * len(modes) and resolved(fam=anima, **values) == [False] * len(modes)
+                    and resolved(fam=plain, **values) == [False] * len(modes) and resolved(fam=flux2, **values) == [True] * len(modes)
+                    and resolved(fam=family("image", 2, emulate=True), **values) == [True] * len(modes)
+                    for values in ({}, {"torch_compile_emulate_precision_casts": "Automatic"}))
+    automatic = (automatic and config().emulate_precision_casts is None and config(torch_compile_emulate_precision_casts="Automatic").emulate_precision_casts is None
+                 and torch_compile.emulate_for(config(), None) is False and torch_compile.emulate_for(config(), types.SimpleNamespace()) is False
+                 and flux2.compile_emulate_precision_casts is True and anima.compile_emulate_precision_casts is False)
+    emulate_forced = all(resolved(emulate_on, fam=fam) == [True] * len(modes) for fam in (None, anima, plain)) and config(emulate_on).emulate_precision_casts is True
+    emulate_flag = all(resolved(casts, fam=fam) == [False] * len(modes) for fam in (None, plain, flux2)) and config(casts).emulate_precision_casts is False
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            parse(emulate_on, casts)
+        exclusive = False
+    except SystemExit:
+        exclusive = True
     emulate_setting = (config(casts, torch_compile_emulate_precision_casts="on").emulate_precision_casts is True
-                       and kwargs(casts, torch_compile_emulate_precision_casts="on")[0].get("emulate_precision_casts") is True
-                       and config(torch_compile_emulate_precision_casts="off").emulate_precision_casts is False
-                       and kwargs(torch_compile_emulate_precision_casts="off")[0].get("emulate_precision_casts") is False
-                       and config(casts, torch_compile_emulate_precision_casts="Command line").emulate_precision_casts is False)
+                       and kwargs(casts, fam=anima, torch_compile_emulate_precision_casts="on")[0].get("emulate_precision_casts") is True
+                       and config(emulate_on, torch_compile_emulate_precision_casts="off").emulate_precision_casts is False
+                       and kwargs(emulate_on, fam=flux2, torch_compile_emulate_precision_casts="off")[0].get("emulate_precision_casts") is False
+                       and config(casts, torch_compile_emulate_precision_casts="Automatic").emulate_precision_casts is None
+                       and kwargs(casts, fam=flux2, torch_compile_emulate_precision_casts="Automatic")[0].get("emulate_precision_casts") is True
+                       and kwargs(emulate_on, fam=anima, torch_compile_emulate_precision_casts="Automatic")[0].get("emulate_precision_casts") is False
+                       and config(casts, torch_compile_emulate_precision_casts="Command line").emulate_precision_casts is False
+                       and config(emulate_on, torch_compile_emulate_precision_casts="Command line").emulate_precision_casts is True)
 
-    def key(*flags, **values):
+    def key(*flags, fam=None, **values):
         with mock.patch.dict(shared.opts.data, dict(line, **values)):
-            return torch_compile.settings_key(parse(*flags))
+            return torch_compile.settings_key(parse(*flags), fam)
 
-    emulate_key = key() != key(casts) and key() != key(torch_compile_emulate_precision_casts="off") and key(casts) == key(torch_compile_emulate_precision_casts="off")
-    backend_key = key(torch_compile_backend="cudagraphs") == key(casts, torch_compile_backend="cudagraphs") == key(torch_compile_backend="cudagraphs", torch_compile_emulate_precision_casts="off")
+    emulate_key = (key(fam=flux2) != key(fam=anima) and key(fam=flux2, torch_compile_emulate_precision_casts="Automatic") != key(fam=anima, torch_compile_emulate_precision_casts="Automatic")
+                   and key(fam=flux2) == key(fam=described("Flux2")) and key(fam=anima) == key(fam=described("Anima")) == key(fam=plain) == key()
+                   and key(fam=flux2) != key(casts, fam=flux2) and key(fam=flux2) != key(fam=flux2, torch_compile_emulate_precision_casts="off")
+                   and key(casts, fam=flux2) == key(fam=anima) == key(casts) == key(torch_compile_emulate_precision_casts="off")
+                   and key(emulate_on, fam=anima) == key(fam=flux2) == key(torch_compile_emulate_precision_casts="on"))
+    backend_key = all(key(*flags, fam=fam, torch_compile_backend="cudagraphs", **values) == key(torch_compile_backend="cudagraphs")
+                      for fam in (None, anima, flux2) for flags, values in (((), {}), ((casts,), {}), ((emulate_on,), {}), ((), {"torch_compile_emulate_precision_casts": "off"})))
 
     def resets(*flags, **values):
         with mock.patch.object(torch_compile, "toolkit_libdevice_off") as off:
@@ -180,7 +214,8 @@ def knob_checks():
             torch_compile.toolkit_libdevice_off()
             return os.environ.get("TRITON_LIBDEVICE_PATH"), getattr(knobs.nvidia, "libdevice_path", None)
 
-    libdevice_reset = (resets(casts) == 1 and resets(torch_compile_emulate_precision_casts="off") == 1 and resets() == 0
+    libdevice_reset = (resets(casts) == 1 and resets(torch_compile_emulate_precision_casts="off") == 1 and resets() == 1 and resets(fam=anima) == 1
+                       and resets(fam=flux2) == 0 and resets(casts, fam=flux2) == 1 and resets(emulate_on) == 0
                        and resets(casts, torch_compile_emulate_precision_casts="on") == 0
                        and libdevice(None, "/cuda/libdevice.10.bc") == (None, None)
                        and libdevice("/user/libdevice.10.bc", "/user/libdevice.10.bc") == ("/user/libdevice.10.bc", "/cuda/libdevice.10.bc")
@@ -213,14 +248,16 @@ def knob_checks():
             ("default", ({**emulate, "triton.cudagraphs": False}, [(unknown_warning, "lite")]))] * 2,
         "settings: the cudagraphs backend from Settings runs eager with sage and the warning, and compiles without sage": (
             kwargs(torch_compile_backend="cudagraphs", sage=True) == (None, [backend_warning]) and kwargs(torch_compile_backend="cudagraphs") == ({}, [])),
-        "emulate: without the flag every inductor mode compiles with emulate_precision_casts True, from Settings or the flag": emulate_default,
-        "emulate: --torch-compile-no-emulate-precision-casts compiles every inductor mode with emulate_precision_casts False": emulate_flag,
-        "emulate: the setting on and off wins over the flag both ways, Command line follows it": emulate_setting,
-        "emulate: settings_key changes with emulate_precision_casts, so a change rebuilds the wrapper": emulate_key,
+        "emulate: Automatic, or Command line without the flags, compiles every mode with emulate_precision_casts only for a family with the hint (Flux.2 Klein), off without a family": automatic,
+        "emulate: --torch-compile-emulate-precision-casts compiles every mode with emulate_precision_casts True, also without a family or the hint": emulate_forced,
+        "emulate: --torch-compile-no-emulate-precision-casts compiles every mode with emulate_precision_casts False, Flux.2 Klein included": emulate_flag,
+        "emulate: the two flags are mutually exclusive": exclusive,
+        "emulate: the setting on, off and Automatic wins over the flags, Command line follows them": emulate_setting,
+        "emulate: settings_key holds the resolved value, Flux.2 Klein and Anima differ under Automatic, the same family or the same resolved value do not": emulate_key,
         "emulate: torch accepts emulate_precision_casts as an inductor option": "emulate_precision_casts" in list_options() and hasattr(torch._inductor.config, "emulate_precision_casts"),
         "emulate: the cudagraphs backend passes no inductor options": kwargs(torch_compile_backend="cudagraphs")[0] == {},
         "emulate: with the cudagraphs backend emulate_precision_casts does not change settings_key, so it does not rebuild the wrapper": backend_key,
-        "emulate: off undoes the CUDA toolkit libdevice an emulated compile left (env var and Triton knob), a TRITON_LIBDEVICE_PATH of the server stays": libdevice_reset,
+        "emulate: a compile that resolves off undoes the CUDA toolkit libdevice an emulated compile left (env var and Triton knob), a TRITON_LIBDEVICE_PATH of the server stays": libdevice_reset,
         "emulate: torch's warning about Triton's bundled libdevice without a CUDA toolkit is filtered, others are not": bundled_quiet,
         "settings: static shapes from Settings compile with dynamic=False and skip the dynamic dims hook, off wins over the flag": (
             run(torch_compile_static="on") == (False, 0, True) and run("--torch-compile-static", torch_compile_static="off") == (None, 1, False)),
@@ -586,14 +623,14 @@ def settings_checks():
             result = torch_compile.compile_kwargs(cmd_args, False)
         return {k: v for k, v in result["options"].items() if k != "guard_filter_fn"}
 
-    def apply(*flags, **values):
+    def apply(*flags, fam=None, **values):
         cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
         diffusion_model = torch.nn.Linear(1, 1)
         added = []
         unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu", model_options={},
                                      get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: added.append(a[2]))
         with opts(**values), mock.patch.object(torch, "compile"), contextlib.redirect_stdout(io.StringIO()):
-            torch_compile.apply(unet, cmd_args, family("image", 2))
+            torch_compile.apply(unet, cmd_args, fam or family("image", 2))
         return added[0]
 
     def dynamic(setting, flag=False):
@@ -670,7 +707,14 @@ def settings_checks():
     both_wrapper = apply("--torch-compile-mode", "max-autotune", "--torch-compile-cudagraphs", "--torch-compile-static")
     backend_wrapper = apply(torch_compile_backend="cudagraphs", torch_compile_static="on")
     suffixed_partial = infotexts(model(apply(torch_compile_mode="max-autotune-no-cudagraphs", torch_compile_static="on")), (False, False, True), (False, True, False))
+    flux2, anima = described("Flux2"), described("Anima")
+    emulated = [torch_compile.infotext(model(apply(*flags, fam=fam, **values))) for flags, fam, values in (
+        ((), flux2, {}), ((), anima, {}), (("--torch-compile-emulate-precision-casts",), None, {}), (("--torch-compile-no-emulate-precision-casts",), flux2, {}),
+        ((), anima, {"torch_compile_emulate_precision_casts": "on"}), ((), flux2, {"torch_compile_emulate_precision_casts": "off"}),
+        ((), flux2, {"torch_compile_mode": "max-autotune-no-cudagraphs", "torch_compile_static": "on"}), ((), flux2, {"torch_compile_backend": "cudagraphs"}))]
     return {
+        "infotext: emulate follows the mode only when emulate_precision_casts resolves on, Automatic on Flux.2 Klein, the flag or the setting on any family": emulated == [
+            "default emulate", "default", "default emulate", "default", "default emulate", "default", "max-autotune-no-cudagraphs static emulate", "cudagraphs"],
         "infotext: CUDA graphs and static shapes are appended to the mode, the cudagraphs backend is not named twice": (
             torch_compile.infotext(model(graphs_wrapper)) == "reduce-overhead cudagraphs" and torch_compile.infotext(model(static_wrapper)) == "max-autotune-no-cudagraphs static"
             and torch_compile.infotext(model(both_wrapper)) == "max-autotune cudagraphs static" and torch_compile.infotext(model(backend_wrapper)) == "cudagraphs static"),
@@ -836,6 +880,11 @@ def reconcile_checks():
     eager_back, eager_back_out = reconcile(eager, "on")
 
     verified, verified_out = reconcile(sd_model(fam=family("image", 2, compile_verified=True)), "on")
+    flux2_model, anima_model = sd_model(fam=described("Flux2")), sd_model(fam=described("Anima"))
+    flux2_auto, anima_auto = reconcile(flux2_model, "on")[0], reconcile(anima_model, "on")[0]
+    flux2_off, flux2_off_out = reconcile(flux2_model, "on", torch_compile_emulate_precision_casts="off")
+    anima_off, anima_off_out = reconcile(anima_model, "on", torch_compile_emulate_precision_casts="off")
+    flux2_back, anima_back = reconcile(flux2_model, "on", torch_compile_emulate_precision_casts="Automatic")[0], reconcile(anima_model, "on", "Command line", "--torch-compile-emulate-precision-casts")[0]
     flag, flag_out = reconcile(sd_model(lora=False), "Command line", "Command line", "--torch-compile")
     line, line_out = reconcile(sd_model(), "Command line")
 
@@ -888,6 +937,10 @@ def reconcile_checks():
             and eager_off is None and eager_off_out == "" and eager_back is None and eager_back_out.count(unsupported) == 1),
         "reconcile: a verified family and the SD path compile without the unverified notice":
             verified is not None and "compiles without a verified compile window" not in verified_out,
+        "reconcile: emulate rebuilds the wrapper only when its resolved value changes, Flux.2 Klein on under Automatic and Anima off": (
+            flux2_auto.emulate is True and anima_auto.emulate is False and flux2_off is not flux2_auto and flux2_off.emulate is False and "from the next step" in flux2_off_out
+            and anima_off is anima_auto and anima_off_out == "" and flux2_back is not flux2_off and flux2_back.emulate is True
+            and anima_back is not anima_auto and anima_back.emulate is True),
         "reconcile: every knob of the Settings and every flag changes settings_key and rebuilds the wrapper at the next reconcile": (
             all(b is not a and b.settings != a.settings for a, b in zip(built, built[1:])) and len(set(keys[:7])) == 7 and keys[7:] == [keys[4], keys[3], keys[1]]),
         "reconcile: the cudagraphs backend from Settings with sage drops the inductor wrapper from the base patcher and the LoRA clone and says so once": (

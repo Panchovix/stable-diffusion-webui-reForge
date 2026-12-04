@@ -82,6 +82,7 @@ class Family:
     forbidden: dict = None
     required: dict = None
     compile_verified: bool = False
+    compile_emulate_precision_casts: bool = False
     smoke_verified: bool = False
     verified: bool = False
 

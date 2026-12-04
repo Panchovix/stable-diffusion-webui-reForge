@@ -100,6 +100,18 @@ def on_off(selected, flag):
     return bool(flag)
 
 
+def emulate_option(cmd_args):
+    """emulate_precision_casts of the setting and the flags, None for Automatic"""
+    selected = setting("torch_compile_emulate_precision_casts")
+    if selected in ("on", "off"):
+        return selected == "on"
+    if selected == "Automatic":
+        return None
+    if getattr(cmd_args, "torch_compile_no_emulate_precision_casts", False):
+        return False
+    return True if getattr(cmd_args, "torch_compile_emulate_precision_casts", False) else None
+
+
 @dataclasses.dataclass(frozen=True)
 class Settings:
     backend: str
@@ -107,7 +119,8 @@ class Settings:
     cudagraphs: bool
     static: bool
     options: tuple
-    emulate_precision_casts: bool = True
+    # None follows the family, see emulate_for
+    emulate_precision_casts: bool | None = None
     # whether cudagraphs comes from the Settings radio, for the warnings only
     cudagraphs_setting: bool = dataclasses.field(default=False, compare=False)
 
@@ -136,7 +149,7 @@ def settings(cmd_args):
                     cudagraphs=on_off(graphs, getattr(cmd_args, "torch_compile_cudagraphs", False)),
                     static=on_off(setting("torch_compile_static"), getattr(cmd_args, "torch_compile_static", False)),
                     options=tuple(key for key in FLAG_OPTIONS if key in chosen),
-                    emulate_precision_casts=on_off(setting("torch_compile_emulate_precision_casts"), not getattr(cmd_args, "torch_compile_no_emulate_precision_casts", False)),
+                    emulate_precision_casts=emulate_option(cmd_args),
                     cudagraphs_setting=graphs in ("on", "off"))
 
 
@@ -197,11 +210,21 @@ def load_settings_changed(recorded, cmd_args):
     return None
 
 
-def settings_key(cmd_args):
+def emulate_for(config, family):
+    """emulate_precision_casts of a compile of family, Automatic takes the hint of the family and is off without one"""
+    if config.emulate_precision_casts is not None:
+        return config.emulate_precision_casts
+    return bool(getattr(family, "compile_emulate_precision_casts", False))
+
+
+def settings_key(cmd_args, family=None):
     # what compile_kwargs reads from the settings and the flags, the rest of the kwargs is fixed for a loaded model
     config = settings(cmd_args)
     # emulate_precision_casts is an inductor option, it does not rebuild the cudagraphs backend
-    return config if config.backend == "inductor" else dataclasses.replace(config, emulate_precision_casts=True)
+    if config.backend != "inductor":
+        return dataclasses.replace(config, emulate_precision_casts=True)
+    # resolved, so Automatic recompiles for a family that resolves otherwise and not for the same one
+    return dataclasses.replace(config, emulate_precision_casts=emulate_for(config, family))
 
 
 def toolkit_libdevice_off():
@@ -216,12 +239,13 @@ def toolkit_libdevice_off():
 
 
 class CompiledApplyModel:
-    def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False):
+    def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False, emulate=False):
         self.compiled = compiled
         self.cudagraphs = cudagraphs
         self.mode = mode
         self.settings = settings
         self.static = static
+        self.emulate = emulate
         self.eager_reason = None
         self.new_batch()
 
@@ -254,7 +278,7 @@ class CompiledApplyModel:
             comfy.utils.set_attr(executor.class_obj, "diffusion_model", original)
 
 
-def compile_kwargs(cmd_args, sage):
+def compile_kwargs(cmd_args, sage, family=None):
     config = settings(cmd_args)
     backend = config.backend
     if backend == "cudagraphs":
@@ -269,7 +293,7 @@ def compile_kwargs(cmd_args, sage):
         options = dict(list_mode_options(mode))
         options.update({key: True for key in config.options})
         # keeps the bf16/fp16 rounding of eager between fused ops, explicit so TORCHINDUCTOR_EMULATE_PRECISION_CASTS does not decide
-        options["emulate_precision_casts"] = config.emulate_precision_casts
+        options["emulate_precision_casts"] = emulate_for(config, family)
         if config.cudagraphs:
             options["triton.cudagraphs"] = True
         if sage or not config.cudagraphs:
@@ -325,14 +349,15 @@ def apply(unet, cmd_args, family=None):
         from modules_forge import attention_sage3
         sage3 = attention_sage3.function(unet.load_device)
     sage = kernel in ("sage", "sage3") or comfy.model_management.sage_attention_enabled()
-    kwargs = compile_kwargs(cmd_args, bool(sage))
+    kwargs = compile_kwargs(cmd_args, bool(sage), family)
     if kwargs is None:
         # a wrapper built with earlier settings would keep the model compiled
         unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
         return
     if sage3 is not None:
         attention_sage3.compile_through_op()
-    if kwargs["options"].get("emulate_precision_casts") is False:
+    emulate = kwargs["options"].get("emulate_precision_casts")
+    if emulate is False:
         toolkit_libdevice_off()
     import torch._dynamo
     from torch._inductor.runtime.cache_dir_utils import default_cache_dir
@@ -350,7 +375,7 @@ def apply(unet, cmd_args, family=None):
         compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
-    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args), static))
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args, family), static, emulate is True))
 
 
 def patcher_wrapper(unet):
@@ -374,7 +399,7 @@ def reconcile(sd_model, cmd_args):
     elif not capable(unet):
         state = "unsupported"
     else:
-        state = settings_key(cmd_args)
+        state = settings_key(cmd_args, family)
     # each message once per change of state, not per generation
     if getattr(sd_model, "compile_state", None) == state:
         return
@@ -418,7 +443,7 @@ def infotext(sd_model):
     if wrapper is None:
         return None
     # the cudagraphs backend already names its CUDA graphs
-    mode = wrapper.mode + (" cudagraphs" if wrapper.cudagraphs and wrapper.mode != "cudagraphs" else "") + (" static" if wrapper.static else "")
+    mode = wrapper.mode + (" cudagraphs" if wrapper.cudagraphs and wrapper.mode != "cudagraphs" else "") + (" static" if wrapper.static else "") + (" emulate" if wrapper.emulate else "")
     if wrapper.compiled_calls == 0 and not wrapper.eager_reasons:
         # before the first step of the batch (params.txt) only the setting is known
         return f"eager ({EAGER_SETTING})" if eager_option() else mode

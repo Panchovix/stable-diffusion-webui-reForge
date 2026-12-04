@@ -87,7 +87,8 @@ def run_checks():
     checks["window e5-f6-humo: Hunyuan-DiT 1.0, SenseNova U1.5 and Flux.3 smoke verified, HiDream-O1 not"] = all(families_now[n].smoke_verified for n in ("HunyuanDiT1", "SenseNovaU15", "Flux3")) and not families_now["HiDreamO1"].smoke_verified
     checks["Anima, MOSS-Image, MiniMax H3, LTXAV, Krea2 and Flux2 have a verified compile window"] = {n for n, f in families_now.items() if f.compile_verified} == {"Anima", "MOSSImage", "MiniMaxH3", "LTXAV", "Krea2", "Flux2"}
     flux2 = families_now["Flux2"]
-    checks["Flux2: compile verified and nothing else from the hints"] = flux2.compile_verified and (flux2.label, flux2.roles, flux2.defaults, flux2.smoke_verified) == (None, None, None, False)
+    checks["Flux2: compile verified with emulate_precision_casts and nothing else from the hints"] = flux2.compile_verified and flux2.compile_emulate_precision_casts is True and (flux2.label, flux2.roles, flux2.defaults, flux2.smoke_verified) == (None, None, None, False)
+    checks["compile_emulate_precision_casts only on Flux2"] = {n for n, f in families_now.items() if f.compile_emulate_precision_casts} == {"Flux2"} and all(f.compile_emulate_precision_casts is False for n, f in families_now.items() if n != "Flux2")
     flux3 = families_now["Flux3"]
     checks["Flux3: roles for the Automatic choice and the defaults of the official Klein templates, distilled and base"] = flux3.roles == {"text_encoder": "qwen3vl_4b_fp8_scaled", "vae": "flux2-vae_small"} and flux3.defaults == {"steps": 16, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "shift": math.log(16)} and flux3.variants == {"base": {"match": "klein-base", "defaults": {"steps": 50, "cfg": 4.0}}} and flux3.clip_type == "FLUX3"
     checks["the a1111 descriptors keep the hint fields at their defaults"] = all((f.clip_type, f.label, f.defaults, f.verified) == (None, None, None, False) for n, f in families_now.items() if n in A1111)
