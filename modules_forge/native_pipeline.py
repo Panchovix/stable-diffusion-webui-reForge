@@ -257,7 +257,7 @@ def decode(vae, samples, tiled=None):
 
     latent = samples.unbind()[0] if samples.is_nested else samples
     try:
-        return decode_tiled(vae, latent, **(tiled or {})) if latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+        return decode_tiled(vae, latent, **tiled) if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
     finally:
         dynamic_vram.after_stage()
 

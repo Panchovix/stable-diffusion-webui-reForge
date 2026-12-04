@@ -158,9 +158,15 @@ def run_checks():
     nested = comfy.nested_tensor.NestedTensor((torch.zeros([1, 24, 7, 4, 4]), torch.zeros([1, 32, 2, 37])))
     p = types.SimpleNamespace()
     video = native_pipeline.images(p, native_pipeline.decode(vae, nested))
-    tiled = ("decode_tiled", [1, 24, 7, 4, 4], {"tile_x": 64, "tile_y": 64, "overlap": 8, "tile_t": 16, "overlap_t": 2})
+    whole = ("decode", [1, 24, 7, 4, 4])
     pixels = vae.pixels(torch.zeros([1, 24, 7, 4, 4]))
-    checks["nested video: stream 0 only, decode_tiled with the VAEDecodeTiled defaults"] = vae.calls == [tiled]
+    checks["nested video without a decode_tiled hint: stream 0 only, decoded whole like VAEDecode"] = vae.calls == [whole]
+    vae.calls.clear()
+    hint = {"tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 16}
+    native_pipeline.decode(vae, nested, hint)
+    native_pipeline.decode(vae, torch.zeros([1, 16, 1, 8, 8]), hint)
+    checks["a decode_tiled hint decodes a video tiled, sizes in latent units like VAEDecodeTiled, and one frame whole"] = vae.calls == [
+        ("decode_tiled", [1, 24, 7, 4, 4], {"tile_x": 64, "tile_y": 64, "overlap": 8, "tile_t": 16, "overlap_t": 4}), ("decode", [1, 16, 1, 8, 8])]
     checks["video: uint8 frames per batch item and the first frame as the image"] = list(video.shape) == [1, 3, 32, 32] and torch.equal(video[0], pixels[0, 0].movedim(-1, 0)) and len(p.native_frames) == 1 and p.native_frames[0].dtype == torch.uint8 and list(p.native_frames[0].shape) == [25, 32, 32, 3]
     many = torch.rand([37, 8, 8, 3]) * 1.2 - 0.1
     checks["uint8 frames in chunks equal the whole conversion of ComfyUI video saving"] = torch.equal(native_pipeline.frames_uint8(many, chunk=16), (many * 255).clamp(0, 255).byte()) and torch.equal(native_pipeline.frames_uint8(pixels), (pixels[0] * 255).clamp(0, 255).byte())
@@ -1380,8 +1386,8 @@ def run_checks():
     raw = ToyAudioVAE().decode(streams[1]).movedim(-1, 1)
     std = torch.std(raw, dim=[1, 2], keepdim=True) * 5.0
     std[std < 1.0] = 1.0
-    checks["toy generate, nested latent: stream 0 to the video VAE with decode_tiled, the last stream to the audio VAE with decode"] = (
-        objects.vae.calls == [tiled] and objects.audio_vae.calls == [("decode", [1, 32, 2, 37])] and list(out[0].shape) == [3, 32, 32])
+    checks["toy generate, nested latent: stream 0 to the video VAE with decode, the last stream to the audio VAE with decode"] = (
+        objects.vae.calls == [whole] and objects.audio_vae.calls == [("decode", [1, 32, 2, 37])] and list(out[0].shape) == [3, 32, 32])
     checks["toy generate, nested latent: MediaResult with uint8 frames [N, H, W, 3], the fps of the hints, float32 audio [C, T] as VAEDecodeAudio and the sample rate of the VAE"] = (
         len(result) == 1 and result[0].kind == "av" and result[0].frames.dtype == torch.uint8 and list(result[0].frames.shape) == [25, 32, 32, 3] and result[0].fps == 24
         and result[0].audio.dtype == torch.float32 and list(result[0].audio.shape) == [2, 37 * 800] and torch.equal(result[0].audio, (raw / std)[0]) and result[0].sample_rate == 32000)
@@ -1592,7 +1598,7 @@ def run_checks():
     keyframes = positive[0][1].get("minimax_keyframes", [])
     direct_cond, direct_latent = minimax_h3.minimax_h3_image_to_video(AVClip([]), AVVAE([]), prompt, 512, 288, 22, first_frame=as_loaded[0], last_frame=as_loaded[1])
     checks["fl2va-primero-ultimo: MiniMaxH3ImageToVideo in the order of the oracle graph, then the plain negative, the sampler and VAEDecode of stream 0"] = (
-        order(seen) == [("tokenize", prompt), "encode", ("vae.encode", [1, 288, 512, 3]), ("vae.encode", [1, 288, 512, 3]), ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])]
+        order(seen) == [("tokenize", prompt), "encode", ("vae.encode", [1, 288, 512, 3]), ("vae.encode", [1, 288, 512, 3]), ("tokenize", "neg"), "encode", "sample_native", ("decode", [1, 24, 7, 18, 32])]
         and seen[0][2] == [[1, 288, 512, 3], [1, 288, 512, 3]] and seen[4][2] is None and kwargs == sampled and lines == [])
     checks["fl2va: the positive carries minimax_keyframes at frames 0 and 21 with the video VAE latents of the frames loaded like LoadImage, equal to the recipe called directly"] = (
         sorted(positive[0][1]) == ["minimax_keyframes"] and [sorted(k) for k in keyframes] == [["latent", "resolved_frame_index"]] * 2 and [k["resolved_frame_index"] for k in keyframes] == [0, 21]
@@ -1609,7 +1615,7 @@ def run_checks():
     p, image, seen, lines = av_generate(frames=22)
     _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
     checks["t2va-22f: MiniMaxH3ImageToVideo without frames, the prompt tokenized with no images, no VAE encode and no keyframes"] = (
-        order(seen) == [("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])] and seen[0][2] == []
+        order(seen) == [("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode", [1, 24, 7, 18, 32])] and seen[0][2] == []
         and positive[0][1] == {} and stream_shapes(latent) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]] and kwargs == sampled and lines == [])
     p, image, seen, lines = av_generate(frames=1)
     _, positive, latent, kwargs = next(x for x in seen if x[0] == "sample_native")
@@ -1636,7 +1642,7 @@ def run_checks():
     ref_cond, ref_latent = minimax_h3.minimax_h3_reference_to_video(AVClip([]), prompt, 512, 288, 22, ref_image_size="match", vae=AVVAE([]), audio_vae=None, ref_images={"ref_image_0": as_loaded[0]})
     refs = [next(x for x in r[2] if x[0] == "sample_native")[1][0][1].get("minimax_refs", []) for r in ref2va]
     checks["ref2va: the variant, given or detected from the DiT name, runs MiniMaxH3ReferenceToVideo instead of fl2va, a given fl2va variant and the fl2va DiT keep fl2va"] = (
-        all(not isinstance(x[1], Exception) and order(x[2]) == [("vae.encode", [1, 288, 512, 3]), ("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])] and x[3] == [] for x in ref2va)
+        all(not isinstance(x[1], Exception) and order(x[2]) == [("vae.encode", [1, 288, 512, 3]), ("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode", [1, 24, 7, 18, 32])] and x[3] == [] for x in ref2va)
         and all(len(r) == 1 and r[0]["kind"] == "image" and torch.equal(r[0]["latent"], ref_cond[0][1]["minimax_refs"][0]["latent"]) for r in refs)
         and all(not isinstance(x[1], Exception) and order(x[2])[:2] == [("tokenize", prompt), "encode"] and x[2][0][3] is None and x[3] == [] for x in fl2va))
     p, image, seen, lines = av_generate(frames=22, shift=10.0)
@@ -1683,7 +1689,7 @@ def run_checks():
     made = native_pipeline.media(p, 0, "text")
     expected = audio.vae_decode_audio(ToyAudioVAE(audio_sample_rate=32000), {"samples": comfy.nested_tensor.NestedTensor((torch.zeros([1, 24, 7, 18, 32]), torch.zeros([1, 32, 2, 37])))})
     checks["MiniMaxH3 t2va through the fl2va recipe with an audio VAE: stream 0 to the video VAE, the last stream to vae_decode_audio, one av MediaResult"] = (
-        [x[:2] for x in seen if x[0] in ("decode", "decode_tiled")] == [("decode_tiled", [1, 24, 7, 18, 32])] and heard.calls == [("decode", [1, 32, 2, 37])]
+        [x[:2] for x in seen if x[0] in ("decode", "decode_tiled")] == [("decode", [1, 24, 7, 18, 32])] and heard.calls == [("decode", [1, 32, 2, 37])]
         and len(made) == 1 and made[0].kind == "av" and list(made[0].frames.shape) == [25, 144, 256, 3] and made[0].sample_rate == 32000 and torch.equal(made[0].audio, expected["waveform"][0]))
     import json
     import comfy.ldm.minimax.sampling
@@ -1835,7 +1841,7 @@ def run_checks():
     tokenized = next(x for x in seen if x[0] == "tokenize")
     block_keys = [sorted(b) for b in positive[0][1]["minimax_refs"]]
     checks["h3/ref2va: MiniMaxH3ReferenceToVideo as the oracle graph has it, one reference image at match size, <Picture 1> to the TE, the image block to minimax_refs, the AV latent of 22 frames"] = (
-        order(seen) == [("vae.encode", [1, 288, 512, 3]), ("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode_tiled", [1, 24, 7, 18, 32])]
+        order(seen) == [("vae.encode", [1, 288, 512, 3]), ("tokenize", prompt), "encode", ("tokenize", "neg"), "encode", "sample_native", ("decode", [1, 24, 7, 18, 32])]
         and [{k: list(v.shape) if torch.is_tensor(v) else v for k, v in x.items()} for x in tokenized[3]] == [{"type": "image", "data": [1, 288, 512, 3]}] and tokenized[2] is None
         and sorted(positive[0][1]) == ["minimax_refs"] and block_keys == [["kind", "latent", "latent_h", "latent_w"]]
         and [(b["kind"], b["latent_h"], b["latent_w"]) for b in positive[0][1]["minimax_refs"]] == [("image", 18, 32)]
