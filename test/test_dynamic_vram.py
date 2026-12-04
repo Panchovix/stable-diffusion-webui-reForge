@@ -212,6 +212,7 @@ def run_checks(seen_at_init):
 
 def te_checks():
     import torch
+    import comfy.model_patcher
     import comfy.ops
     from modules import sd_hijack, sd_models
     from modules_forge import forge_clip
@@ -291,6 +292,19 @@ def te_checks():
     checks["EmbeddingsWithFixes over a comfy.ops Embedding, with and without a TI vector: fp32 out as CLIPEmbeddings asks, the file fp32 table cast to the TE dtype by the module equals the table converted to fp16 at load bit for bit, also its rows cast one by one, the raw fp32 rows differ"] = (
         all(classic.dtype == torch.float32 and torch.equal(cast, classic) and not torch.equal(raw, classic) for classic, cast, raw in results.values())
         and torch.equal(plain[0], rows) and torch.equal(with_ti[0][:, [0, 1, 3]], rows[:, [0, 1, 3]]) and torch.equal(with_ti[0][0, 2], torch.full((4,), 0.1)))
+
+    wrapped = torch.nn.Embedding(10, 4)
+    module = sd_hijack.EmbeddingsWithFixes(wrapped, hijack)
+    reference = wrapped(ids)
+    outputs = {}
+    for fixes in (None, ti):
+        hijack.fixes = fixes
+        outputs[fixes is None] = module(ids)
+    loaded = [entry[-3] for entry in comfy.model_patcher.ModelPatcher(torch.nn.ModuleDict({"token_embedding": module}), torch.device("cpu"), torch.device("cpu"))._load_list(for_dynamic=True)]
+    checks["EmbeddingsWithFixes registers no weight of its own: one parameter even counting duplicates, .weight is the wrapped table, the dynamic load list only has the wrapped Embedding, the forward with and without a TI vector as before"] = (
+        [name for name, _ in module.named_parameters(remove_duplicate=False)] == ["wrapped.weight"] and list(module.state_dict()) == ["wrapped.weight"]
+        and module.weight is wrapped.weight and loaded == ["token_embedding.wrapped"]
+        and torch.equal(outputs[True], reference) and torch.equal(outputs[False][:, [0, 1, 3]], reference[:, [0, 1, 3]]) and torch.equal(outputs[False][0, 2], torch.full((4,), 0.1)))
     return checks
 
 
