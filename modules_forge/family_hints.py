@@ -272,7 +272,8 @@ HINTS = {
     'HunyuanImage21': {'label': 'HunyuanImage 2.1', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'hunyuan_image_2.1_vae_fp16'}, 'smoke_verified': True},
     'HunyuanImage21Refiner': {'label': 'HunyuanImage 2.1 refiner', 'kind': 'image', 'te_expected': 'hunyuan_image.te', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'hunyuan_image_refiner_vae_fp16'}, 'smoke_verified': False},
     'HiDream': {'label': 'HiDream-I1', 'roles': {'vae': 'ae'}, 'smoke_verified': False},
-    'HiDreamO1': {'label': 'HiDream-O1', 'smoke_verified': False},
+    # smoke window e5-f6-humo-hidream2 04-dic, both passes bit-identical to the ComfyUI oracle with the K/V cache cleared per generation
+    'HiDreamO1': {'label': 'HiDream-O1', 'smoke_verified': True},
     'LongCatImage': {'label': 'LongCat-Image', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'ae'}, 'smoke_verified': True},
     'Lumina2': {'label': 'Lumina Image 2.0', 'te_expected': ('lumina2.te', 'newbie.te'), 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'Omnigen2': {'label': 'OmniGen2', 'roles': {'text_encoder': 'qwen_2.5_vl_fp16', 'vae': 'ae'}, 'smoke_verified': True},

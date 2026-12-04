@@ -41,6 +41,7 @@ except Exception as e:
 
 def guarded_attention(kernel_name, kernel_fn, fallback_fn):
     # one per model: after the first kernel error the model stays on the fallback, so a run is not a mix of both kernels and a failing compile is not retried
+    # an out of memory error is not a kernel error: it propagates and the kernel is kept
     failed = False
 
     def attention_guarded(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
@@ -51,6 +52,8 @@ def guarded_attention(kernel_name, kernel_fn, fallback_fn):
         if not failed:
             try:
                 return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+            except torch.OutOfMemoryError:
+                raise
             except Exception as e:
                 failed = True
                 logging.error("Error running %s attention: %s, using pytorch attention instead.", kernel_name, e)

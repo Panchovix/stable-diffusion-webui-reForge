@@ -556,7 +556,15 @@ def guard_checks():
         raise RuntimeError("CompilationError: mslk")
 
     def fallback(*args, **kwargs):
+        fallback_calls.append(kwargs)
         return comfy_attention.attention_pytorch(*args, **kwargs)
+
+    fallback_calls = []
+    oom_calls = []
+
+    def out_of_memory(*args, **kwargs):
+        oom_calls.append(kwargs)
+        raise torch.OutOfMemoryError("CUDA out of memory")
 
     def run(guarded, compiling=False):
         with mock.patch.object(logging, "error") as error, mock.patch.object(torch.compiler, "is_compiling", return_value=compiling):
@@ -565,6 +573,10 @@ def guard_checks():
             except RuntimeError as e:
                 results = e
         return results, [c.args for c in error.call_args_list]
+
+    oom_guard = attention_kernel.guarded_attention("xformers", out_of_memory, fallback)
+    oom_runs = [run(oom_guard) for _ in range(2)]
+    oom_fallback_calls = len(fallback_calls)
 
     failed, failed_logs = run(attention_kernel.guarded_attention("xformers", failing, fallback))
     failed_calls = list(calls)
@@ -583,6 +595,8 @@ def guard_checks():
             isinstance(other, list) and all(torch.allclose(x, expected) for x in other) and len(other_logs) == 1 and other_logs[0][1] == "xformers"),
         "guarded_attention: a kernel that works returns its result and logs nothing": (
             isinstance(worked, list) and all(torch.allclose(x, expected) for x in worked) and worked_logs == []),
+        "guarded_attention: an out of memory error propagates, logs nothing, skips the fallback and the next call tries the kernel again": (
+            all(isinstance(r, torch.OutOfMemoryError) and logs == [] for r, logs in oom_runs) and len(oom_calls) == 2 and oom_fallback_calls == 0),
         "guarded_attention: while compiling the kernel runs without the try, so its error propagates and nothing is logged": (
             isinstance(compiling, RuntimeError) and compiling_logs == []),
         "guarded_attention: the guarded function carries the kernel name and compiles with fullgraph": (
