@@ -178,16 +178,18 @@ def sage_checks():
 
 
 def loader_checks():
-    from modules import shared_options
+    import inspect
+    import re
+    from modules import shared, shared_options
     from modules_forge import forge_loader
 
-    def load(compile_verified):
+    def load(compile_verified, flag=True, setting="Command line"):
         fam = family("image", 2, compile_verified=compile_verified)
         unet = types.SimpleNamespace(model=types.SimpleNamespace(model_config=None, requires_grad_=lambda flag: None), model_options={})
         forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
         checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="x.safetensors")
         out = io.StringIO()
-        with mock.patch.object(forge_loader.args, "torch_compile", True), \
+        with mock.patch.object(forge_loader.args, "torch_compile", flag), mock.patch.dict(shared.opts.data, {"torch_compile": setting}), \
                 mock.patch.object(forge_loader.families, "describe", return_value=fam), \
                 mock.patch.object(forge_loader.forge_model, "NativeModel", lambda f, o: types.SimpleNamespace()), \
                 mock.patch.object(forge_loader, "weights_info", return_value={"text": "bf16"}), \
@@ -206,6 +208,14 @@ def loader_checks():
     checks["native_model: a family with a verified compile window compiles on load without the notice"] = (
         apply.call_count == 1 and apply.call_args.args[2] is fam and "compiles without a verified compile window" not in out)
     checks["option: torch_compile_unverified_families is gone"] = "torch_compile_unverified_families" not in shared_options.options_templates
+    apply, out, unet, fam = load(True, flag=False, setting="on")
+    checks["native_model: torch_compile on in Settings compiles without --torch-compile"] = apply.call_count == 1 and apply.call_args.args[0] is unet
+    apply, out, unet, fam = load(False, flag=True, setting="off")
+    checks["native_model: torch_compile off in Settings does not compile with --torch-compile, without the unverified notice"] = apply.call_count == 0 and notice not in out
+    a1111 = inspect.getsource(forge_loader.load_model_for_a1111)
+    checks["load_model_for_a1111: the A1111 path compiles when wanted() says so, not on the flag alone"] = (
+        re.search(r"if torch_compile\.wanted\(None, args\):\n\s+torch_compile\.apply\(forge_objects\.unet, args\)", a1111) is not None
+        and "args.torch_compile" not in inspect.getsource(forge_loader).replace("args.torch_compile_", ""))
     return checks
 
 
@@ -253,11 +263,147 @@ def wanted_checks():
     }
 
 
+def settings_checks():
+    import torch
+    from comfy.patcher_extension import WrappersMP
+    from modules import shared
+    from modules_forge import args_parser, torch_compile
+    from modules_forge.unet_patcher import UnetPatcher
+
+    def opts(**values):
+        return mock.patch.dict(shared.opts.data, values)
+
+    def wanted(setting, flag):
+        with opts(torch_compile=setting):
+            return torch_compile.wanted(family("image", 2), types.SimpleNamespace(torch_compile=flag))
+
+    def options(setting, *flags):
+        cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
+        with opts(torch_compile_mode=setting), contextlib.redirect_stdout(io.StringIO()):
+            result = torch_compile.compile_kwargs(cmd_args, False)
+        return {k: v for k, v in result["options"].items() if k != "guard_filter_fn"}
+
+    def apply(*flags, **values):
+        cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
+        diffusion_model = torch.nn.Linear(1, 1)
+        added = []
+        unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu", model_options={},
+                                     get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: added.append(a[2]))
+        with opts(**values), mock.patch.object(torch, "compile"), contextlib.redirect_stdout(io.StringIO()):
+            torch_compile.apply(unet, cmd_args, family("image", 2))
+        return added[0]
+
+    def dynamic(setting, flag=False):
+        out = io.StringIO()
+        unet = types.SimpleNamespace(is_dynamic=lambda: True)
+        with opts(torch_compile=setting), mock.patch.object(torch_compile, "compile_kwargs") as kwargs, contextlib.redirect_stdout(out):
+            result = torch_compile.apply(unet, types.SimpleNamespace(torch_compile=flag))
+        return result is None and not kwargs.called, out.getvalue()
+
+    def model(wrapper):
+        # a real patcher with another wrapper under its own key, cloned as processing does for each batch
+        patcher = UnetPatcher(torch.nn.Linear(1, 1), torch.device("cpu"), torch.device("cpu"))
+        patcher.add_wrapper_with_key(WrappersMP.APPLY_MODEL, "other", lambda executor, *a, **k: executor(*a, **k))
+        if wrapper is not None:
+            patcher.add_wrapper_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY, wrapper)
+        return types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=patcher.clone()))
+
+    def infotexts(sd_model, *steps):
+        # each step: (eager setting, lowvram model, new batch before the call or not)
+        texts = []
+        for eager, lowvram, new_batch in steps:
+            with opts(torch_compile_eager=eager):
+                if new_batch:
+                    torch_compile.new_batch(sd_model)
+                texts.append(torch_compile.infotext(sd_model))
+                if lowvram is not None:
+                    executor = mock.Mock(class_obj=types.SimpleNamespace(diffusion_model=None, model_lowvram=lowvram))
+                    torch_compile.compiled_wrapper(sd_model)(executor, "x", "t")
+                    texts.append(torch_compile.infotext(sd_model))
+        return texts
+
+    def onchange(setting):
+        from modules import initialize_util, sd_models
+        from modules_forge import forge_loader
+        reloads = []
+        out = io.StringIO()
+        active = types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=types.SimpleNamespace(is_dynamic=lambda: True)),
+                                       load_settings={"torch_compile": False, "torch_compile_mode": None}, sd_checkpoint_info=types.SimpleNamespace(title="a"))
+        with opts(torch_compile=setting), mock.patch.object(forge_loader.args, "torch_compile", False), mock.patch.object(sd_models.model_data, "sd_model", active), \
+                mock.patch.object(sd_models, "reload_model_weights", lambda forced_reload=False: reloads.append(forced_reload)), contextlib.redirect_stdout(out):
+            initialize_util.reload_model_for_compile_change()
+        return reloads, out.getvalue()
+
+    notice = "torch.compile is on in Settings but the server runs with dynamic VRAM: start it with --disable-dynamic-vram (or --torch-compile) to compile"
+    kept_on = "torch.compile is on in Settings but the server runs with dynamic VRAM: --enable-dynamic-vram keeps it on, start the server without it to compile"
+    on_ok, on_out = dynamic("on")
+    onchange_on, onchange_off, onchange_line = onchange("on"), onchange("off"), onchange("Command line")
+    line_ok, line_out = dynamic("Command line")
+    flag_ok, flag_out = dynamic("on", flag=True)
+    wrapper = apply("--torch-compile-mode", "default", torch_compile_mode="max-autotune-no-cudagraphs")
+    flag_wrapper = apply("--torch-compile-mode", "max-autotune-no-cudagraphs")
+    cudagraphs_wrapper = apply("--torch-compile-backend", "cudagraphs")
+    executor = mock.Mock(class_obj=types.SimpleNamespace(diffusion_model=None))
+    with opts(torch_compile_eager=True):
+        eager_reason = torch_compile.eager_reason(types.SimpleNamespace(), {})
+        wrapper(executor, "x", "t")
+    with opts(torch_compile_eager=False):
+        wrapper(executor, "x", "t")
+        no_reason = torch_compile.eager_reason(types.SimpleNamespace(), {})
+    compiled = model(apply("--torch-compile-mode", "default"))
+    lowvram = "the model is partially loaded (lowvram)"
+    # generation 1 eager by the setting, generation 2 compiled after turning it off, generation 3 the reverse
+    sequence = infotexts(compiled, (True, False, True), (False, None, False), (False, False, True), (True, None, True), (True, False, False))
+    partial = infotexts(compiled, (False, False, True), (False, True, False))
+    only_lowvram = infotexts(compiled, (False, True, True))
+    import inspect
+    from modules import processing
+    batch_loop = inspect.getsource(processing.process_images_inner)
+    return {
+        "settings: torch_compile Command line follows --torch-compile": wanted("Command line", True) is True and wanted("Command line", False) is False,
+        "settings: torch_compile on compiles with and without --torch-compile": wanted("on", True) is True and wanted("on", False) is True,
+        "settings: torch_compile off does not compile with or without --torch-compile": wanted("off", True) is False and wanted("off", False) is False,
+        "settings: torch_compile_mode Command line follows --torch-compile-mode":
+            options("Command line", "--torch-compile-mode", "max-autotune-no-cudagraphs") == options("max-autotune-no-cudagraphs") != options("Command line"),
+        "settings: torch_compile_mode wins over --torch-compile-mode and reduce-overhead keeps CUDA graphs off without --torch-compile-cudagraphs":
+            options("reduce-overhead", "--torch-compile-mode", "default") == options("Command line", "--torch-compile-mode", "reduce-overhead")
+            and options("reduce-overhead").get("triton.cudagraphs") is False,
+        "settings: apply records the mode of the setting, of the flag, or the cudagraphs backend on the wrapper":
+            wrapper.mode == "max-autotune-no-cudagraphs" and flag_wrapper.mode == "max-autotune-no-cudagraphs" and cudagraphs_wrapper.mode == "cudagraphs",
+        "settings: torch_compile_eager gives the eager reason, off gives none on a plain model":
+            eager_reason == "torch_compile_eager is on in Settings" and no_reason is None,
+        "settings: the compiled wrapper runs eager while torch_compile_eager is on and compiled again when it is off":
+            executor.call_count == 2 and wrapper.eager_reason is None and wrapper.compiled_calls == 1 and wrapper.eager_reasons == ["torch_compile_eager is on in Settings"],
+        "infotext: a model without the compile wrapper adds nothing, a wrapper under another key does not count":
+            torch_compile.infotext(model(None)) is None and torch_compile.infotext(types.SimpleNamespace()) is None and torch_compile.infotext(None) is None,
+        "infotext: a compiled model records its mode, also through a clone of its patcher": torch_compile.infotext(model(flag_wrapper)) == "max-autotune-no-cudagraphs",
+        "infotext: params.txt, written before the first step, follows the eager setting of this generation, not the state of the previous one": (
+            sequence[0] == "eager (torch_compile_eager is on in Settings)" and sequence[3] == "default" and sequence[5] == "eager (torch_compile_eager is on in Settings)"),
+        "infotext: after sampling the batch records eager with the reason, or the mode, as the calls ran": (
+            sequence[1] == "eager (torch_compile_eager is on in Settings)" and sequence[2] == "eager (torch_compile_eager is on in Settings)"
+            and sequence[4] == "default" and sequence[6] == "eager (torch_compile_eager is on in Settings)"),
+        "infotext: a batch where only some calls ran eager records the mode and the reason of those calls":
+            partial == ["default", "default", "default", f"default, partly eager ({lowvram})"] and only_lowvram == ["default", f"eager ({lowvram})"],
+        "processing: each batch starts the compile record of the infotext before params.txt is written":
+            batch_loop.index("for n in range(p.n_iter)") < batch_loop.index("torch_compile.new_batch(p.sd_model)") < batch_loop.index("params.txt"),
+        "apply: torch_compile on with dynamic VRAM prints the notice naming the setting and does not compile": on_ok and on_out.count(notice) == 1 and kept_on not in on_out,
+        "apply: dynamic VRAM with torch_compile Command line does not print the settings notice": line_ok and notice not in line_out and kept_on not in line_out,
+        "apply: torch_compile on with --torch-compile still dynamic names --enable-dynamic-vram, not a flag the server has": (
+            flag_ok and flag_out.count(kept_on) == 1 and notice not in flag_out),
+        "onchange: torch_compile on with a dynamically loaded model prints the notice once and does not reload": (
+            onchange_on[0] == [] and onchange_on[1].count(notice) == 1 and kept_on not in onchange_on[1]),
+        "onchange: torch_compile off or Command line with a dynamically loaded model prints no notice and does not reload": (
+            onchange_off == ([], "") and onchange_line == ([], "")),
+    }
+
+
 def role_loader_checks():
     import torch
+    import comfy.memory_management
+    from modules import shared
     from modules_forge import forge_loader, role_loader, torch_compile
 
-    def load(compile_wanted):
+    def load(compile_wanted=None, setting="Command line", flag=False, aimdo=False, state_dict=None):
         modes = {}
         fam = types.SimpleNamespace(name="Test", label=None, roles={})
         encoder = types.SimpleNamespace(_load_clip_from_checkpoint=lambda: modes.update(text_encoder=torch.is_inference_mode_enabled()))
@@ -274,18 +420,27 @@ def role_loader_checks():
             modes["weight_inference"] = torch.is_inference(weight)
             return object()
 
-        with mock.patch.object(torch_compile, "wanted", return_value=compile_wanted) as wanted, \
+        compiles = mock.patch.object(torch_compile, "compiles", return_value=compile_wanted) if compile_wanted is not None else contextlib.nullcontext()
+        with compiles as wanted, mock.patch.dict(shared.opts.data, {"torch_compile": setting}), mock.patch.object(forge_loader.args, "torch_compile", flag), \
+                mock.patch.object(comfy.memory_management, "aimdo_enabled", aimdo), \
                 mock.patch.object(role_loader, "model_options", return_value={}), \
                 mock.patch.object(role_loader, "load_diffusion_model", side_effect=diffusion_model), \
                 mock.patch.object(role_loader, "text_encoder_option", return_value=option), \
                 mock.patch.object(role_loader, "vae_file", return_value="vae.safetensors"), \
                 mock.patch.object(role_loader, "load_vae", side_effect=vae), contextlib.redirect_stdout(io.StringIO()):
-            role_loader.load_roles(types.SimpleNamespace(filename="x.safetensors"), fam, {}, {}, "Automatic")
-        return modes, wanted.call_args.args == (fam, forge_loader.args)
+            role_loader.load_roles(types.SimpleNamespace(filename="x.safetensors"), fam, state_dict or {}, {}, "Automatic")
+        return modes, wanted is None or wanted.call_args.args == (fam, forge_loader.args, False)
 
     compiled, compiled_args = load(True)
     eager, eager_args = load(False)
+    gguf = {"w": types.SimpleNamespace(tensor_type="Q8_0")}
+    ordinary = {"diffusion_model": False, "weight_inference": False, "text_encoder": True, "vae": True}
+    inference = {"diffusion_model": True, "weight_inference": True, "text_encoder": True, "vae": True}
     return {
+        "load_roles: torch_compile on in Settings without --torch-compile builds ordinary weights, off with --torch-compile builds inference weights":
+            load(setting="on")[0] == ordinary and load(setting="off", flag=True)[0] == inference and load(flag=True)[0] == ordinary and load()[0] == inference,
+        "load_roles: with dynamic VRAM, which apply() refuses to compile, torch_compile on builds inference weights, GGUF weights load classic and build ordinary ones":
+            load(setting="on", aimdo=True)[0] == inference and load(setting="on", aimdo=True, state_dict=gguf)[0] == ordinary,
         "load_roles: a family that compiles builds its diffusion model with ordinary weights, the text encoder and VAE stay in inference mode":
             compiled == {"diffusion_model": False, "weight_inference": False, "text_encoder": True, "vae": True} and compiled_args,
         "load_roles: a family that does not compile builds every role in inference mode":
@@ -348,7 +503,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **static_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **role_loader_checks(), **unload_checks()}
+        checks = {**compile_checks(), **static_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **inference_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **unload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

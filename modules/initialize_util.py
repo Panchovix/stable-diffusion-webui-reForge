@@ -188,6 +188,23 @@ def reload_model_for_text_encoder_change():
     # Force model reload by clearing any cached state and reloading
     return sd_models.reload_model_weights(forced_reload=True)
 
+def reload_model_for_compile_change():
+    """Reloads the active model only when a load would now compile it otherwise"""
+    from modules import sd_models
+    from modules_forge import forge_loader, torch_compile
+    model = sd_models.model_data.sd_model
+    if model is None:
+        return
+    recorded = getattr(model, 'load_settings', None)
+    if recorded is not None:
+        changed = torch_compile.load_settings_changed(recorded, forge_loader.args, torch_compile.is_dynamic(model))
+        if changed is None:
+            if torch_compile.option() == "on" and torch_compile.is_dynamic(model):
+                torch_compile.dynamic_notice(forge_loader.args)
+            return
+        print(f"Reloading {model.sd_checkpoint_info.title}: {changed}")
+    return sd_models.reload_model_weights(forced_reload=True)
+
 def configure_opts_onchange():
     from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack
     from modules.call_queue import wrap_queued_call
@@ -202,6 +219,8 @@ def configure_opts_onchange():
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
     shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
+    shared.opts.onchange("torch_compile_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
     startup_timer.record("opts onchange")
 
 

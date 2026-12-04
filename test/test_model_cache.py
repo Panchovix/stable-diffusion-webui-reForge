@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def cache_checks():
-    from modules import script_callbacks, sd_hijack, sd_models, sd_text_encoder, sd_vae, shared
+    from modules import initialize_util, script_callbacks, sd_hijack, sd_models, sd_text_encoder, sd_vae, shared
     from modules_forge import forge_loader, role_loader
 
     calls = []
@@ -81,7 +81,8 @@ def cache_checks():
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'})
     checks['model cache: a checkpoint loaded with sd_unet_dtype fp16 while the setting is bf16 is torn down and loaded again (#504), the new model is first in the list'] = (
         result is not a and result.sd_checkpoint_info.title == 'a' and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')] and ('vae', 'a') not in seen
-        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'Automatic', 'vae_file': '/models/VAE/sdxl_vae.safetensors'}
+        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'Automatic', 'torch_compile': False,
+                                     'torch_compile_mode': None, 'vae_file': '/models/VAE/sdxl_vae.safetensors'}
         and 'Reloading a: it was loaded with sd_unet_dtype fp16, the setting is now bf16' in printed)
 
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
@@ -99,6 +100,49 @@ def cache_checks():
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', attention_kernel='sage')
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'sage'})
     checks['model cache: a checkpoint loaded with the attention_kernel of the setting is reused'] = result is a and seen == [('set', 'a', True), ('vae', 'a')] and 'Reloading' not in printed
+
+    # recorded is what the load compiled: this CPU process runs without --torch-compile and without dynamic VRAM
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', attention_kernel='Automatic', torch_compile=False, torch_compile_mode=None)
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'torch_compile': 'on'})
+    checks['model cache: a checkpoint loaded without compile while torch_compile is now on is torn down and loaded again, the new model records the compile'] = (
+        result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')]
+        and (result.load_settings['torch_compile'], result.load_settings['torch_compile_mode']) == (True, 'default')
+        and 'Reloading a: it was loaded with torch.compile off, the settings now give default' in printed)
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=True, torch_compile_mode='default')
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'torch_compile': 'on', 'torch_compile_mode': 'reduce-overhead'})
+    checks['model cache: a compiled checkpoint whose compile mode changed is torn down and loaded again'] = (
+        result is not a and seen[:2] == [('teardown', 'a'), ('load', 'a')] and result.load_settings['torch_compile_mode'] == 'reduce-overhead'
+        and 'Reloading a: it was loaded with torch.compile default, the settings now give reduce-overhead' in printed)
+
+    for name, settings in (('torch_compile_mode changed while compile is off', {'torch_compile_mode': 'reduce-overhead'}),
+                           ('torch_compile Command line to off without --torch-compile', {'torch_compile': 'off', 'torch_compile_mode': 'reduce-overhead'}),
+                           ('torch_compile_eager', {'torch_compile_eager': True})):
+        a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=False, torch_compile_mode=None)
+        result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', **settings})
+        checks[f'model cache: a checkpoint is reused when {name}, nothing compiles differently'] = result is a and seen == [('set', 'a', True), ('vae', 'a')] and 'Reloading' not in printed
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=False, torch_compile_mode=None)
+    a.forge_objects.unet = types.SimpleNamespace(is_dynamic=lambda: True)
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'torch_compile': 'on'})
+    checks['model cache: a dynamically loaded checkpoint is reused when torch_compile turns on, it would not compile'] = result is a and 'Reloading' not in printed
+
+    def onchange(active, settings):
+        reloads = []
+        out = io.StringIO()
+        with mock.patch.object(sd_models.model_data, 'sd_model', active), mock.patch.object(sd_models, 'reload_model_weights', lambda forced_reload=False: reloads.append(forced_reload)), \
+                mock.patch.dict(shared.opts.data, settings), contextlib.redirect_stdout(out):
+            initialize_util.reload_model_for_compile_change()
+        return reloads, out.getvalue()
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=False, torch_compile_mode=None)
+    mode_only = onchange(a, {'torch_compile_mode': 'reduce-overhead'})
+    to_off = onchange(a, {'torch_compile': 'off'})
+    to_on = onchange(a, {'torch_compile': 'on'})
+    unrecorded = onchange(model('a'), {'torch_compile': 'on'})
+    checks['onchange: the active model reloads only when a load would compile it otherwise, a model without recorded settings reloads as before'] = (
+        mode_only == ([], '') and to_off == ([], '') and onchange(None, {'torch_compile': 'on'}) == ([], '')
+        and to_on == ([True], 'Reloading a: it was loaded with torch.compile off, the settings now give default\n') and unrecorded[0] == [True])
 
     a = model('a', sd_unet_dtype='Automatic', sd_text_encoder='TE: qwen_3_06b_base')
     same, same_seen, _, _ = run([b, a], 'a', {'sd_unet_dtype': 'Automatic', 'sd_text_encoder': 'Automatic'}, native='TE: qwen_3_06b_base')

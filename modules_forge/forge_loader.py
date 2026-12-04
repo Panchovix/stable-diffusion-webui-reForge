@@ -10,7 +10,7 @@ from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
-from modules_forge import _comfy, attention_kernel, families, family_ui, forge_clip, forge_memory, forge_model, role_loader
+from modules_forge import _comfy, attention_kernel, families, family_ui, forge_clip, forge_memory, forge_model, role_loader, torch_compile
 from modules_forge.unet_patcher import UnetPatcher
 from comfy.model_base import model_sampling, ModelType
 from comfy.ops import get_disabled_quant_formats
@@ -313,8 +313,7 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
         if module is not None:
             module.requires_grad_(False)
     apply_attention_override(unet)
-    if args.torch_compile:
-        from modules_forge import torch_compile
+    if torch_compile.wanted(family, args):
         if not family.compile_verified:
             print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
         torch_compile.apply(unet, args, family)
@@ -345,7 +344,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')
-        sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label, 'attention_kernel': attention_kernel.option()}
+        sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label, 'attention_kernel': attention_kernel.option(),
+                                  **torch_compile.load_settings(args, torch_compile.is_dynamic(sd_model))}
         return sd_model
     for key, name in UNSUPPORTED.items():
         if key in state_dict:
@@ -438,8 +438,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     # Transfer the separate TE flag to the sd_model
     if hasattr(forge_objects, '_separate_te_loaded'):
         sd_model._separate_te_loaded = True
-    if args.torch_compile:
-        from modules_forge import torch_compile
+    if torch_compile.wanted(None, args):
         torch_compile.apply(forge_objects.unet, args)
     timer.record("forge load real models")
     

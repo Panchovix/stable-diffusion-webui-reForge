@@ -13,6 +13,7 @@ from modules.paths_internal import data_path
 from modules_forge import block_modifiers
 
 COMPILE_KEY = "torch.compile"
+EAGER_SETTING = "torch_compile_eager is on in Settings"
 RECOMPILE_LIMIT = 64
 STEP_KEYS = ("sample_sigmas", "cond_or_uncond", "uuids", "sigmas")
 FLAG_OPTIONS = {
@@ -66,7 +67,24 @@ def dynamic_dims_hook(family):
     return mark_dims_dynamic
 
 
+def option():
+    from modules import shared
+    return getattr(shared.opts, "torch_compile", "Command line")
+
+
+def mode_option():
+    from modules import shared
+    return getattr(shared.opts, "torch_compile_mode", "Command line")
+
+
+def eager_option():
+    from modules import shared
+    return bool(getattr(shared.opts, "torch_compile_eager", False))
+
+
 def eager_reason(model, transformer_options):
+    if eager_option():
+        return EAGER_SETTING
     if block_modifiers.active(transformer_options):
         return "block modifiers are set"
     if getattr(model, "model_lowvram", False):
@@ -78,14 +96,59 @@ def eager_reason(model, transformer_options):
 
 
 def wanted(family, cmd_args):
+    selected = option()
+    if selected in ("on", "off"):
+        return selected == "on"
     return bool(cmd_args.torch_compile)
 
 
+def compile_mode(cmd_args):
+    selected = mode_option()
+    return cmd_args.torch_compile_mode if selected == "Command line" else selected
+
+
+def effective_mode(cmd_args):
+    return compile_mode(cmd_args) if cmd_args.torch_compile_backend == "inductor" else cmd_args.torch_compile_backend
+
+
+def compiles(family, cmd_args, dynamic):
+    # apply() does not compile a dynamically loaded diffusion model
+    return wanted(family, cmd_args) and not dynamic
+
+
+def is_dynamic(sd_model):
+    unet = getattr(getattr(sd_model, "forge_objects", None), "unet", None)
+    return bool(unet is not None and hasattr(unet, "is_dynamic") and unet.is_dynamic())
+
+
+def load_settings(cmd_args, dynamic):
+    compiled = compiles(None, cmd_args, dynamic)
+    return {"torch_compile": compiled, "torch_compile_mode": effective_mode(cmd_args) if compiled else None}
+
+
+def load_settings_changed(recorded, cmd_args, dynamic):
+    """Why a model loaded with the recorded compile would load with another one now, None if it would not"""
+    def describe(settings):
+        return settings.get("torch_compile_mode") if settings.get("torch_compile") else "off"
+
+    before, now = describe(recorded), describe(load_settings(cmd_args, dynamic))
+    if before != now:
+        return f"it was loaded with torch.compile {before}, the settings now give {now}"
+    return None
+
+
 class CompiledApplyModel:
-    def __init__(self, compiled, cudagraphs):
+    def __init__(self, compiled, cudagraphs, mode=None):
         self.compiled = compiled
         self.cudagraphs = cudagraphs
+        self.mode = mode
         self.eager_reason = None
+        self.new_batch()
+
+    def new_batch(self):
+        # the calls of the current batch, for the infotext
+        self.compiled_calls = 0
+        self.eager_reasons = []
 
     def __deepcopy__(self, memo):
         return self
@@ -97,7 +160,10 @@ class CompiledApplyModel:
             if reason is not None:
                 logging.warning("torch.compile: %s, running without torch.compile until that changes", reason)
         if reason is not None:
+            if reason not in self.eager_reasons:
+                self.eager_reasons.append(reason)
             return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        self.compiled_calls += 1
         original = comfy.utils.set_attr(executor.class_obj, "diffusion_model", self.compiled)
         try:
             if self.cudagraphs:
@@ -118,7 +184,7 @@ def compile_kwargs(cmd_args, sage):
     else:
         from torch._inductor import list_mode_options
 
-        mode = cmd_args.torch_compile_mode
+        mode = compile_mode(cmd_args)
         options = dict(list_mode_options(mode))
         options.update({key: True for key, flag in FLAG_OPTIONS.items() if getattr(cmd_args, flag)})
         if sage or not cmd_args.torch_compile_cudagraphs:
@@ -139,9 +205,19 @@ def warn_unsupported_attention():
     logging.warning("torch.compile: split and sub-quadratic attention are not supported under compile, running eager")
 
 
+def dynamic_notice(cmd_args):
+    # --torch-compile turns dynamic VRAM off unless --enable-dynamic-vram keeps it on
+    if getattr(cmd_args, "torch_compile", False):
+        print("torch.compile is on in Settings but the server runs with dynamic VRAM: --enable-dynamic-vram keeps it on, start the server without it to compile")
+    else:
+        print("torch.compile is on in Settings but the server runs with dynamic VRAM: start it with --disable-dynamic-vram (or --torch-compile) to compile")
+
+
 def apply(unet, cmd_args, family=None):
     if unet.is_dynamic():
         logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
+        if option() == "on":
+            dynamic_notice(cmd_args)
         return
     # the kernel forge_loader.apply_attention_override recorded on this model, a per-model override or the backend one
     kernel = getattr(unet, "attention_kernel", None)
@@ -180,7 +256,34 @@ def apply(unet, cmd_args, family=None):
         compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
-    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs))
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args)))
+
+
+def compiled_wrapper(sd_model):
+    unet = getattr(getattr(sd_model, "forge_objects", None), "unet", None)
+    if unet is None or not hasattr(unet, "get_wrappers"):
+        return None
+    return next((w for w in unet.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY) if isinstance(w, CompiledApplyModel)), None)
+
+
+def new_batch(sd_model):
+    wrapper = compiled_wrapper(sd_model)
+    if wrapper is not None:
+        wrapper.new_batch()
+
+
+def infotext(sd_model):
+    # models loaded without compile stay out, so references recorded without it do not change
+    wrapper = compiled_wrapper(sd_model)
+    if wrapper is None:
+        return None
+    if wrapper.compiled_calls == 0 and not wrapper.eager_reasons:
+        # before the first step of the batch (params.txt) only the setting is known
+        return f"eager ({EAGER_SETTING})" if eager_option() else wrapper.mode
+    if not wrapper.eager_reasons:
+        return wrapper.mode
+    reasons = ", ".join(wrapper.eager_reasons)
+    return f"eager ({reasons})" if wrapper.compiled_calls == 0 else f"{wrapper.mode}, partly eager ({reasons})"
 
 
 @contextlib.contextmanager

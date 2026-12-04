@@ -5,6 +5,7 @@ import struct
 
 import torch
 
+import comfy.memory_management
 import comfy.model_detection
 import comfy.model_management
 import comfy.sd
@@ -302,7 +303,9 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
     from modules_forge import forge_loader, torch_compile
     # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
-    with torch.inference_mode(not torch_compile.wanted(family, forge_loader.args)):
+    # with dynamic VRAM only GGUF weights load as a classic, compilable model
+    dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict)
+    with torch.inference_mode(not torch_compile.compiles(family, forge_loader.args, dynamic)):
         parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options)}
     option = text_encoder_option(family, checkpoint_info)
     encoder = option.create_text_encoder(family)
