@@ -45,8 +45,8 @@ How the classes without hints for every part load by role:
 | `StableAudio3` | Stable Audio 3, audio | not supported (audio stops before sampling) |
 | `StableAudio` | Stable Audio Open, audio | not supported (audio stops before sampling) |
 | `AuraFlow` | AuraFlow, image | loads, smoke-verified |
-| `PixArtAlpha` | PixArt-alpha, image | loads, smoke-verified (needs (width + height) / 2 above 256 px for the base_size ComfyUI computes: at 64x64 it divides by zero, tested at 512x512) |
-| `PixArtSigma` | PixArt-sigma, image | loads, smoke-verified (needs (width + height) / 2 above 256 px for the base_size ComfyUI computes: at 64x64 it divides by zero, tested at 512x512) |
+| `PixArtAlpha` | PixArt-alpha, image | loads, smoke-verified (fails with `ZeroDivisionError` when width plus height is 520 px or less (256x256, for example), as in ComfyUI: tested at 512x512) |
+| `PixArtSigma` | PixArt-sigma, image | loads, smoke-verified (fails with `ZeroDivisionError` when width plus height is 520 px or less (256x256, for example), as in ComfyUI: tested at 512x512) |
 | `HunyuanDiT` | Hunyuan-DiT, image | loads, smoke-verified |
 | `HunyuanDiT1` | Hunyuan-DiT 1.0, image | loads, not verified |
 | `FluxInpaint` | Flux.1 Fill, inpainting | loads, not verified |
