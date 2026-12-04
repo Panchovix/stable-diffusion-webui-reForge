@@ -1194,6 +1194,12 @@ def run_checks():
     checks["CN3: a model patch unit patches the model with its recipe in order, the image as IMAGE BHWC in the argument the recipe names, the VAE when the recipe takes one, and a ControlNet unit still goes on the conds"] = (
         patched == "unet+lllite+h3" and called == [("lllite", unit_patch, [1, 32, 32, 3], 0.7, 0.1, 0.9), ("h3_fun", "vae", [1, 32, 32, 3])]
         and "control" in pos[0][1] and a1111_patch)
+    import inspect
+    prepare = minimax_h3.MiniMaxH3FunControlPatch.prepare_control_latent
+    cached = types.SimpleNamespace(control_latent=torch.zeros(1), control_latent_shape=(1, 16, 2, 4, 4))
+    checks["CN3: the MiniMax H3 Fun patch encodes the control video with dynamo disabled, with the signature of the recipe, and still returns early on a cached shape"] = (
+        getattr(prepare, "_torchdynamo_disable", False) is True and list(inspect.signature(prepare).parameters) == ["self", "target_shape"]
+        and prepare(cached, [1, 16, 2, 4, 4]) is None)
 
     import importlib.util
     spec = importlib.util.spec_from_file_location("cn_script", os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet", "scripts", "controlnet.py"))

@@ -401,6 +401,10 @@ class MiniMaxH3FunControlPatch:
                 MiniMaxH3FunControlBlockPatch(self, block_index, previous), "dit", "double_block", block_index)
 
 
+# the VAE encode of the control video stays out of the compiled graph, comfy's CausalConv3d changes the weight memory format in forward
+MiniMaxH3FunControlPatch.prepare_control_latent = torch.compiler.disable(MiniMaxH3FunControlPatch.prepare_control_latent)
+
+
 class MiniMaxH3FunControlBlockPatch:
     def __init__(self, control_patch, block_index, previous):
         self.control_patch = control_patch
