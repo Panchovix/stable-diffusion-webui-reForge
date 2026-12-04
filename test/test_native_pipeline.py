@@ -1804,8 +1804,11 @@ def run_checks():
     from modules_forge import attention_kernel, attention_sage, attention_sage3, forge_loader, torch_compile
     from modules_forge.unet_patcher import UnetPatcher
 
-    def load_native(sage=False, sage3=None, available=True, compiled=False, twice=False, kernel="Automatic", registry=None):
+    def load_native(sage=False, sage3=None, available=True, compiled=False, twice=False, kernel="Automatic", registry=None, kitchen=None):
         unet = UnetPatcher.from_model_patcher(pdd_unet())
+        if kitchen is not None:
+            unet.model.diffusion_model.kitchen_attention = comfy_attention.ComfyAttention()
+            unet.model.diffusion_model.kitchen_attention.function = kitchen
         forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
         checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="h3i.safetensors")
         out = io.StringIO()
@@ -1879,6 +1882,51 @@ def run_checks():
     present = load_native(kernel="xformers", registry={"xformers": stub_x})
     checks["attention kernel: xformers registered by ComfyUI becomes the override"] = (
         present.override is not None and present.override(None, q, k, v, 2) == "xformers" and present.kernel == "xformers")
+    stub_f = mock.Mock(return_value="flash")
+    flash = load_native(kernel="flash", registry={"flash": stub_f})
+    checks["attention kernel: xformers and flash chosen by the setting on a native family are set guarded and keep their name on the model"] = (
+        getattr(present.setter.call_args.args[0], "kernel_name", None) == "xformers" and stub_x.call_count == 1
+        and getattr(flash.setter.call_args.args[0], "kernel_name", None) == "flash" and flash.override(None, q, k, v, 2) == "flash" and flash.kernel == flash.model_kernel == "flash")
+
+    def raising_xformers(*args, **kwargs):
+        raise RuntimeError("CompilationError: mslk")
+    raising_xformers.__name__ = "attention_xformers"
+    import logging
+    with mock.patch.object(comfy_attention, "optimized_attention", raising_xformers), mock.patch.object(comfy_attention, "attention_xformers", raising_xformers), \
+            mock.patch.object(logging, "error") as kernel_error:
+        backend = load_native()
+        backend_twice = load_native(twice=True)
+        kitchen = load_native(kitchen=mock.Mock(return_value="sol"))
+        results = [backend.override(None, q, k, v, 2) for _ in range(2)]
+    checks["attention kernel: with the backend on xformers a native family gets the guarded xformers override, records xformers, and a kernel error runs pytorch attention with one log"] = (
+        getattr(backend.setter.call_args.args[0], "kernel_name", None) == "xformers" and backend.kernel == backend.model_kernel == "xformers"
+        and all(torch.allclose(x, comfy_attention.attention_pytorch(q, k, v, 2)) for x in results) and kernel_error.call_count == 1
+        and kernel_error.call_args.args[1] == "xformers")
+    checks["attention kernel: with the backend on xformers a native family whose checkpoint picks the attention of a layer (comfy_kitchen) gets no override, so the layer keeps its attention"] = (
+        kitchen.override is None and kitchen.setter.call_count == 0 and kitchen.kernel == "xformers")
+    checks["attention kernel: the guarded backend override is applied once when the checkpoint path and native_model both call apply_attention_override"] = (
+        backend_twice.first is not None and backend_twice.override is backend_twice.first and backend_twice.setter.call_count == 1)
+    backend_other = []
+    for name in ("attention_pytorch", "attention_sub_quad", "attention_split"):
+        with mock.patch.object(comfy_attention, "optimized_attention", getattr(comfy_attention, name)):
+            backend_other.append(load_native())
+    checks["attention kernel: with the backend on pytorch, sub_quad or split a native family gets no override"] = (
+        [x.kernel for x in backend_other] == ["pytorch", "sub_quad", "split"] and all(x.override is None and x.setter.call_count == 0 for x in backend_other))
+
+    def plain_unet(cls, kernel="Automatic"):
+        setter = mock.Mock()
+        unet = types.SimpleNamespace(model_options={"transformer_options": {}}, model=types.SimpleNamespace(model_config=object.__new__(cls)),
+                                     set_model_optimized_attention=setter, load_device=torch.device("cpu"))
+        with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_xformers), mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), \
+                mock.patch.object(comfy_attention, "get_attention_function", lambda name, default=...: {"xformers": stub_x}.get(name, default)), \
+                mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False), contextlib.redirect_stdout(io.StringIO()):
+            forge_loader.apply_attention_override(unet)
+        return setter, unet.attention_kernel
+    import comfy.supported_models
+    sd_backend, sd_chosen, pixart = plain_unet(comfy.supported_models.SDXL), plain_unet(comfy.supported_models.SDXL, "xformers"), plain_unet(comfy.supported_models.PixArtSigma)
+    checks["attention kernel: the SD UNet keeps its path, no override with the backend on xformers and the unguarded kernel when the setting picks xformers, PixArt gets no override"] = (
+        sd_backend[0].call_count == 0 and sd_backend[1] == "xformers" and sd_chosen[0].call_args.args[0] is stub_x and sd_chosen[1] == "xformers"
+        and pixart[0].call_count == 0)
     with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_pytorch):
         on_gpu = [attention_kernel.infotext(types.SimpleNamespace(attention_kernel=name)) for name in ("sage", "pytorch")]
     with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_sub_quad):

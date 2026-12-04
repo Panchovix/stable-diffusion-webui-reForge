@@ -503,6 +503,56 @@ def flash_fake_checks():
     }
 
 
+def guard_checks():
+    import logging
+    import torch
+    import torch._dynamo
+    import comfy.ldm.modules.attention as comfy_attention
+    from modules_forge import attention_kernel
+
+    q, k, v = (torch.randn(1, 6, 2 * 64, generator=torch.Generator().manual_seed(i)) for i in range(3))
+    expected = comfy_attention.attention_pytorch(q, k, v, 2)
+    calls = []
+
+    def failing(*args, **kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("CompilationError: mslk")
+
+    def fallback(*args, **kwargs):
+        return comfy_attention.attention_pytorch(*args, **kwargs)
+
+    def run(guarded, compiling=False):
+        with mock.patch.object(logging, "error") as error, mock.patch.object(torch.compiler, "is_compiling", return_value=compiling):
+            try:
+                results = [guarded(q, k, v, 2, skip_output_reshape=False, transformer_options={}) for _ in range(2)]
+            except RuntimeError as e:
+                results = e
+        return results, [c.args for c in error.call_args_list]
+
+    failed, failed_logs = run(attention_kernel.guarded_attention("xformers", failing, fallback))
+    failed_calls = list(calls)
+    other, other_logs = run(attention_kernel.guarded_attention("xformers", failing, fallback))
+    worked, worked_logs = run(attention_kernel.guarded_attention("flash", comfy_attention.attention_pytorch, failing))
+    compiling, compiling_logs = run(attention_kernel.guarded_attention("xformers", failing, fallback), compiling=True)
+    torch._dynamo.reset()
+    traced = torch.compile(attention_kernel.guarded_attention("xformers", comfy_attention.attention_pytorch, failing), backend="eager", fullgraph=True)(q, k, v, 2)
+    torch._dynamo.reset()
+    return {
+        "guarded_attention: a kernel that raises returns the pytorch fallback with the same arguments, logs once and is not retried on the next call": (
+            isinstance(failed, list) and all(torch.allclose(x, expected) for x in failed) and len(failed_calls) == 1 and failed_calls[0]["transformer_options"] == {}
+            and len(failed_logs) == 1 and failed_logs[0][0] == "Error running %s attention: %s, using pytorch attention instead." and failed_logs[0][1] == "xformers"
+            and str(failed_logs[0][2]) == "CompilationError: mslk"),
+        "guarded_attention: the guard of another model logs its own kernel error": (
+            isinstance(other, list) and all(torch.allclose(x, expected) for x in other) and len(other_logs) == 1 and other_logs[0][1] == "xformers"),
+        "guarded_attention: a kernel that works returns its result and logs nothing": (
+            isinstance(worked, list) and all(torch.allclose(x, expected) for x in worked) and worked_logs == []),
+        "guarded_attention: while compiling the kernel runs without the try, so its error propagates and nothing is logged": (
+            isinstance(compiling, RuntimeError) and compiling_logs == []),
+        "guarded_attention: the guarded function carries the kernel name and compiles with fullgraph": (
+            attention_kernel.guarded_attention("flash", failing, fallback).kernel_name == "flash" and torch.allclose(traced, expected)),
+    }
+
+
 def wanted_checks():
     from modules_forge import torch_compile
 
@@ -914,7 +964,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **static_checks(), **knob_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **a1111_checks(), **inference_checks(), **flash_fake_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **reconcile_checks(), **unload_checks()}
+        checks = {**compile_checks(), **static_checks(), **knob_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **a1111_checks(), **inference_checks(), **flash_fake_checks(), **guard_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **reconcile_checks(), **unload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

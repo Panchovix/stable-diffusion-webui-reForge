@@ -1,4 +1,5 @@
 import functools
+import logging
 
 import torch
 
@@ -36,6 +37,27 @@ try:
     fix_flash_fake()
 except Exception as e:
     print(f"flash attention fake kernel not patched: {e}")
+
+
+def guarded_attention(kernel_name, kernel_fn, fallback_fn):
+    # one per model: after the first kernel error the model stays on the fallback, so a run is not a mix of both kernels and a failing compile is not retried
+    failed = False
+
+    def attention_guarded(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
+        nonlocal failed
+        # under compile dynamo traces the kernel itself, as without the guard
+        if torch.compiler.is_compiling():
+            return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+        if not failed:
+            try:
+                return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+            except Exception as e:
+                failed = True
+                logging.error("Error running %s attention: %s, using pytorch attention instead.", kernel_name, e)
+        return fallback_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+    attention_guarded.kernel_name = kernel_name
+    return attention_guarded
 
 
 def option():
