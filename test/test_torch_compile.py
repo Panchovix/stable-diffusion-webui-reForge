@@ -281,6 +281,76 @@ def inference_checks():
     }
 
 
+def flash_fake_checks():
+    import importlib.util
+    import torch
+    import torch._dynamo
+    from torch._library.custom_ops import CustomOpDef
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    import comfy.ldm.modules.attention as comfy_attention
+    from modules_forge import attention_kernel
+
+    # same contract as comfy::flash_attn: the real kernel allocates like flash-attn, empty_like(q), the fake contiguous
+    @torch.library.custom_op("reforge_test::flash_attn", mutates_args=())
+    def stand_in(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, dropout_p: float = 0.0, causal: bool = False, softmax_scale: float = -1.0) -> torch.Tensor:
+        ref = torch.nn.functional.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
+        return torch.empty_like(q).copy_(ref.transpose(1, 2))
+
+    @stand_in.register_fake
+    def _(q, k, v, dropout_p=0.0, causal=False, softmax_scale=-1.0):
+        return q.new_empty(q.shape)
+
+    def attention(q, k, v):
+        return stand_in(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
+
+    q, k, v = (torch.randn(1, 24, 64, 32) for _ in range(3))
+    eager = attention(q, k, v)
+
+    def compiled():
+        torch._dynamo.reset()
+        # a fresh cache per run, the FX graph cache does not key on the fake
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"TORCHINDUCTOR_CACHE_DIR": cache}):
+            try:
+                return torch.compile(attention, backend="inductor")(q, k, v)
+            except AssertionError as e:
+                return str(e)
+            finally:
+                torch._dynamo.reset()
+
+    before = compiled()
+    fixed = attention_kernel.fix_flash_fake(stand_in)
+    after = compiled()
+
+    def fake_strides(op):
+        with FakeTensorMode():
+            qt = torch.empty(1, 24, 64, 32).transpose(1, 2)
+            return op(qt, qt, qt).stride() == qt.stride()
+
+    def fake_contiguous(op):
+        with FakeTensorMode():
+            qt = torch.empty(1, 64, 32, 24).transpose(2, 3)
+            return op(qt, qt, qt).is_contiguous()
+
+    comfy_op = getattr(comfy_attention, "flash_attn_wrapper", None)
+    plain = lambda q, k, v, dropout_p=0.0, causal=False, softmax_scale=-1.0: q
+    out = io.StringIO()
+    with mock.patch.object(comfy_attention, "flash_attn_wrapper", plain), contextlib.redirect_stdout(out):
+        spec = importlib.util.spec_from_file_location("attention_kernel_plain", os.path.join(ROOT, "modules_forge", "attention_kernel.py"))
+        plain_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plain_module)
+        plain_default = plain_module.fix_flash_fake()
+
+    return {
+        "flash fake: a plain function, as comfy defines flash_attn_wrapper when torch has no custom_op, is left alone": attention_kernel.fix_flash_fake(plain) is False,
+        "flash fake: with the contiguous fake, inductor asserts on the strides of the output of a transposed q, as on Krea2 and Flux.2 Klein":
+            isinstance(before, str) and "stride" in before and "reforge_test.flash_attn" in before,
+        "flash fake: with the fake of fix_flash_fake the compiled call returns what eager returns": fixed is True and torch.is_tensor(after) and torch.allclose(after, eager, atol=1e-5),
+        "flash fake: a q whose last dim is not unit-stride gets a contiguous output, as flash-attn makes q contiguous first": fixed is True and fake_contiguous(stand_in),
+        "flash fake: the fake of comfy::flash_attn keeps the strides of q once attention_kernel is imported": not isinstance(comfy_op, CustomOpDef) or fake_strides(torch.ops.comfy.flash_attn),
+        "flash fake: attention_kernel imports without a line when comfy's flash_attn_wrapper is a plain function": plain_default is False and out.getvalue() == "",
+    }
+
+
 def wanted_checks():
     from modules_forge import torch_compile
 
@@ -649,7 +719,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **static_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **a1111_checks(), **inference_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **reconcile_checks(), **unload_checks()}
+        checks = {**compile_checks(), **static_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **a1111_checks(), **inference_checks(), **flash_fake_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **reconcile_checks(), **unload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

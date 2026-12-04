@@ -15,6 +15,8 @@ from modules_forge import block_modifiers
 COMPILE_KEY = "torch.compile"
 EAGER_SETTING = "torch_compile_eager is on in Settings"
 RECOMPILE_LIMIT = 64
+# bumped when a fake kernel changes, the FX graph cache does not key on fake implementations
+INDUCTOR_CACHE = "inductor-2"
 STEP_KEYS = ("sample_sigmas", "cond_or_uncond", "uuids", "sigmas")
 FLAG_OPTIONS = {
     "epilogue_fusion": "torch_compile_epilogue_fusion",
@@ -257,7 +259,7 @@ def apply(unet, cmd_args, family=None):
     from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 
     if os.environ.get("TORCHINDUCTOR_CACHE_DIR", default_cache_dir()) == default_cache_dir():
-        os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(data_path, "cache", "inductor")
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(data_path, "cache", INDUCTOR_CACHE)
     if hasattr(torch._dynamo.config, "recompile_limit"):
         torch._dynamo.config.recompile_limit = RECOMPILE_LIMIT
         torch._dynamo.config.accumulated_recompile_limit = 512

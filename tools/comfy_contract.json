@@ -152,7 +152,8 @@
  "hot_patches": [
   "comfy.k_diffusion.sampling.torch",
   "comfy.supported_models.models",
-  "comfy.ldm.modules.attention.register_attention_function"
+  "comfy.ldm.modules.attention.register_attention_function",
+  "comfy.ldm.modules.attention.flash_attn_wrapper"
  ],
  "python": "3.12",
  "recipes": {

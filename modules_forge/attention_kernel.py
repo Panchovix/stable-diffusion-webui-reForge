@@ -1,5 +1,7 @@
 import functools
 
+import torch
+
 CHOICES = ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3"]
 GLOBAL_NAMES = {
     "attention_pytorch": "pytorch",
@@ -10,6 +12,30 @@ GLOBAL_NAMES = {
     "attention_sub_quad": "sub_quad",
     "attention_basic": "basic",
 }
+
+
+def fix_flash_fake(op=None):
+    # flash-attn allocates its output with empty_like(q), comfy's fake returns it contiguous and inductor asserts on
+    # the strides when q is a transposed view (Krea2, Flux.2 Klein), upstream PR #15044
+    from torch._library.custom_ops import CustomOpDef
+    if op is None:
+        import comfy.ldm.modules.attention as comfy_attention
+        op = getattr(comfy_attention, "flash_attn_wrapper", None)
+    if not isinstance(op, CustomOpDef):
+        return False
+
+    def flash_attn_fake(q, k, v, dropout_p=0.0, causal=False, softmax_scale=-1.0):
+        # flash-attn makes q contiguous first when its last dim is not unit-stride (maybe_contiguous)
+        return torch.empty_like(q if q.stride(-1) == 1 else q.contiguous())
+
+    op.register_fake(flash_attn_fake)
+    return True
+
+
+try:
+    fix_flash_fake()
+except Exception as e:
+    print(f"flash attention fake kernel not patched: {e}")
 
 
 def option():
