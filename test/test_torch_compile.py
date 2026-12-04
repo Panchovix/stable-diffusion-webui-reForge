@@ -136,33 +136,44 @@ def sage_checks():
     import torch
     from modules_forge import args_parser, attention_sage, torch_compile
 
-    def sage_for(fam, *flags, override=False, comfy_sage=False):
+    def sage_for(fam, *flags, kernel=None, comfy_sage=False):
+        # kernel: what forge_loader.apply_attention_override recorded on the model, an override is set for every kernel but the global one
         cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
         diffusion_model = torch.nn.Linear(1, 1)
-        transformer_options = {"optimized_attention_override": lambda func, *a, **k: func(*a, **k)} if override else {}
+        transformer_options = {"optimized_attention_override": lambda func, *a, **k: func(*a, **k)} if kernel is not None else {}
         unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu",
                                      model_options={"transformer_options": transformer_options},
                                      get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: None)
+        if kernel is not None:
+            unet.attention_kernel = kernel
         with mock.patch.object(attention_sage, "available", return_value=True), \
                 mock.patch("comfy.model_management.sage_attention_enabled", return_value=comfy_sage), \
                 mock.patch.object(torch_compile, "compile_kwargs", return_value=None) as kwargs:
             torch_compile.apply(unet, cmd_args, fam)
         return kwargs.call_args.args[1] if kwargs.called else None
 
-    def sage3_for(fam, override):
+    def sage3_for(fam, kernel, *flags):
         from modules_forge import attention_sage3
         with mock.patch.object(attention_sage3, "function", return_value=object()) as function:
-            return sage_for(fam, "--use-sage-attention3", override=override), function.called
+            return sage_for(fam, *flags, kernel=kernel), function.called
 
     return {
-        "apply: a family with the sage override set on its model compiles with sage": sage_for(family("image", 2), "--use-sage-attention", override=True) is True,
+        "apply: a family with the sage override set on its model compiles with sage": sage_for(family("image", 2), "--use-sage-attention", kernel="sage") is True,
+        "apply: a family with the pytorch override from the Attention kernel setting compiles without sage, so CUDA graphs stay on": sage_for(family("image", 2), kernel="pytorch") is False,
+        "apply: a family with the xformers override, also with --use-sage-attention, compiles without sage": sage_for(family("image", 2), "--use-sage-attention", kernel="xformers") is False,
         "apply: a family with --use-sage-attention but no override on its model (PixArt, Hunyuan-DiT, ERNIE) compiles without sage": sage_for(family("image", 2), "--use-sage-attention") is False,
         "apply: a family without --use-sage-attention compiles without sage": sage_for(family("image", 2)) is False,
-        "apply: a family with --use-sage-attention3 and the sage 3 override compiles with sage": sage3_for(family("image", 2), True) == (True, True),
-        "apply: --use-sage-attention3 without an override on the model, as when sage 3 does not run on the device, compiles without sage": sage3_for(family("image", 2), False) == (False, False),
-        "apply: the SD path with the sage override compiles with sage": sage_for(None, "--use-sage-attention", override=True) is True,
+        "apply: a family with --use-sage-attention3 and the sage 3 override compiles with sage": sage3_for(family("image", 2), "sage3", "--use-sage-attention3") == (True, True),
+        "apply: sage 3 chosen by the Attention kernel setting without --use-sage-attention3 compiles with sage through the sage 3 op": sage3_for(family("image", 2), "sage3") == (True, True),
+        "apply: --use-sage-attention3 without an override on the model, as when sage 3 does not run on the device, compiles without sage": sage3_for(family("image", 2), None, "--use-sage-attention3") == (False, False),
+        "apply: --use-sage-attention3 with the sage override of the setting compiles with sage but not through the sage 3 op": sage3_for(family("image", 2), "sage", "--use-sage-attention3") == (True, False),
+        "apply: the SD path with the sage override compiles with sage": sage_for(None, "--use-sage-attention", kernel="sage") is True,
         "apply: the SD path without --use-sage-attention compiles without sage": sage_for(None) is False,
         "apply: a family compiles with sage when the backend attention is sage": sage_for(family("image", 2), comfy_sage=True) is True,
+        "apply: a model whose recorded kernel is split or sub_quad runs eager, also when --opt-split-attention or --opt-sub-quad-attention chose it": all(
+            sage_for(family("image", 2), flag, kernel=kernel) is None for flag, kernel in (("--opt-split-attention", "split"), ("--opt-sub-quad-attention", "sub_quad"), ("--attention-split", "split"))),
+        "apply: --attention-split with the sage or pytorch override of the setting compiles, the diffusion model does not run split attention": (
+            sage_for(family("image", 2), "--attention-split", kernel="sage") is True and sage_for(family("image", 2), "--attention-split", kernel="pytorch") is False),
     }
 
 
@@ -172,7 +183,7 @@ def loader_checks():
 
     def load(compile_verified):
         fam = family("image", 2, compile_verified=compile_verified)
-        unet = types.SimpleNamespace(model=types.SimpleNamespace(model_config=None, requires_grad_=lambda flag: None))
+        unet = types.SimpleNamespace(model=types.SimpleNamespace(model_config=None, requires_grad_=lambda flag: None), model_options={})
         forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
         checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="x.safetensors")
         out = io.StringIO()

@@ -19,6 +19,7 @@ from modules_forge import forge_loader
 from modules_forge import forge_memory
 from modules_forge import forge_model
 from modules_forge import role_loader
+from modules_forge import attention_kernel
 from modules_forge import family_ui
 import modules_forge.ops as forge_ops
 from comfy import model_management as model_management
@@ -933,6 +934,9 @@ def load_settings_changed(model):
     dtype = forge_loader.unet_dtype_option()
     if recorded['sd_unet_dtype'] != dtype:
         return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"
+    kernel = attention_kernel.option()
+    if recorded.get('attention_kernel', 'Automatic') != kernel:
+        return f"it was loaded with attention_kernel {recorded.get('attention_kernel', 'Automatic')}, the setting is now {kernel}"
     family = role_loader.native_diffusion_model(model.filename)
     if family is None:
         current = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
@@ -1021,7 +1025,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         sd_model.filename = checkpoint_info.filename
         if not hasattr(sd_model, 'load_settings'):
             # the A1111 path applies the text encoder setting after the load, in this function
-            sd_model.load_settings = {'sd_unet_dtype': sd_model.weights_info['selected'], 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic')}
+            sd_model.load_settings = {'sd_unet_dtype': sd_model.weights_info['selected'], 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'), 'attention_kernel': attention_kernel.option()}
     finally:
         # Always clear state dict, even on failure
         if 'state_dict' in locals():

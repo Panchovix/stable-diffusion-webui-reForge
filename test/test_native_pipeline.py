@@ -1781,15 +1781,17 @@ def run_checks():
         and "Shift" not in p.extra_generation_params and lines == ["Notice: MiniMax H3 Image takes no shift: 3.0 does not apply"])
     from unittest import mock
     import comfy.ldm.modules.attention as comfy_attention
-    from modules_forge import attention_sage, attention_sage3, forge_loader, torch_compile
+    from modules_forge import attention_kernel, attention_sage, attention_sage3, forge_loader, torch_compile
     from modules_forge.unet_patcher import UnetPatcher
 
-    def load_native(sage=False, sage3=None, available=True, compiled=False, twice=False):
+    def load_native(sage=False, sage3=None, available=True, compiled=False, twice=False, kernel="Automatic", registry=None):
         unet = UnetPatcher.from_model_patcher(pdd_unet())
         forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
         checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="h3i.safetensors")
         out = io.StringIO()
+        lookup = comfy_attention.get_attention_function if registry is None else (lambda name, default=...: registry.get(name, default))
         with mock.patch.multiple(forge_loader.args, use_sage_attention=sage, use_sage_attention3=sage3 is not None, torch_compile=compiled), \
+                mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), mock.patch.object(comfy_attention, "get_attention_function", lookup), \
                 mock.patch.object(attention_sage, "available", return_value=available), mock.patch.object(attention_sage, "register") as register, \
                 mock.patch.object(attention_sage, "attention_sage_reforge", wraps=attention_sage.attention_sage_reforge) as sage_spy, \
                 mock.patch.object(attention_sage3, "function", return_value=sage3), \
@@ -1801,20 +1803,65 @@ def run_checks():
             if twice:
                 forge_loader.apply_attention_override(unet)
                 first = unet.model_options["transformer_options"].get("optimized_attention_override")
-            forge_loader.native_model(types.SimpleNamespace(record=lambda name: None), checkpoint, forge_objects, "Automatic", torch.device("cpu"))
+            sd_model = forge_loader.native_model(types.SimpleNamespace(record=lambda name: None), checkpoint, forge_objects, "Automatic", torch.device("cpu"))
         override = unet.model_options["transformer_options"].get("optimized_attention_override")
         return types.SimpleNamespace(override=override, first=first if twice else None, setter=setter, register=register, sage_spy=sage_spy,
-                                     compile_sage=compile_kwargs.call_args.args[1] if compile_kwargs.called else None, lines=out.getvalue().splitlines())
+                                     compile_sage=compile_kwargs.call_args.args[1] if compile_kwargs.called else None, lines=out.getvalue().splitlines(),
+                                     kernel=unet.attention_kernel, model_kernel=sd_model.attention_kernel)
 
     q, k, v = (torch.randn(1, 6, 2 * 64, generator=torch.Generator().manual_seed(i)) for i in range(3))
     global_attention = comfy_attention.optimized_attention
     plain = load_native()
-    checks["sage: without --use-sage-attention a family loaded by role gets no attention override"] = plain.override is None and plain.setter.call_count == 0
+    global_name = attention_kernel.global_name()
+    checks["sage: without --use-sage-attention a family loaded by role gets no attention override and records the global kernel of ComfyUI"] = (
+        plain.override is None and plain.setter.call_count == 0 and plain.kernel == plain.model_kernel == global_name
+        and global_name == attention_kernel.GLOBAL_NAMES.get(global_attention.__name__, global_attention.__name__))
     loaded = load_native(sage=True)
     called = loaded.override(None, q, k, v, 2) if loaded.override is not None else None
     checks["sage: with --use-sage-attention native_model puts the reForge sage wrapper on the diffusion model of a family loaded by role through the per-model override, the global attention of ComfyUI stays"] = (
         loaded.override is not None and loaded.setter.call_count == 1 and loaded.register.call_count == 1 and loaded.sage_spy.call_count == 1
         and torch.allclose(called, comfy_attention.attention_pytorch(q, k, v, 2)) and comfy_attention.optimized_attention is global_attention)
+    checks["attention kernel: Automatic with --use-sage-attention keeps the flags' decision and records sage on the model"] = loaded.kernel == loaded.model_kernel == "sage"
+    with mock.patch.object(comfy_attention, "attention_pytorch", wraps=comfy_attention.attention_pytorch) as pytorch_spy:
+        chosen = load_native(kernel="pytorch", compiled=True)
+        called = chosen.override(None, q, k, v, 2) if chosen.override is not None else None
+    checks["attention kernel: pytorch on a family loaded by role sets pytorch attention as the override, records pytorch and compiles without sage, so CUDA graphs stay on"] = (
+        chosen.override is not None and chosen.setter.call_count == 1 and pytorch_spy.call_count == 1 and torch.allclose(called, comfy_attention.attention_pytorch(q, k, v, 2))
+        and chosen.kernel == chosen.model_kernel == "pytorch" and chosen.compile_sage is False and chosen.sage_spy.call_count == 0)
+    chosen = load_native(kernel="sage")
+    if chosen.override is not None:
+        chosen.override(None, q, k, v, 2)
+    checks["attention kernel: sage with the package available sets the reForge sage wrapper without --use-sage-attention"] = (
+        chosen.override is not None and chosen.register.call_count == 1 and chosen.sage_spy.call_count == 1 and chosen.kernel == chosen.model_kernel == "sage")
+    chosen = load_native(kernel="pytorch", sage=True)
+    checks["attention kernel: the setting wins over --use-sage-attention"] = chosen.kernel == "pytorch" and chosen.sage_spy.call_count == 0 and chosen.register.call_count == 0
+    kernel_notice = "Attention kernel xformers is not available, following the command line flags"
+    attention_kernel.unavailable_notice.cache_clear()
+    with mock.patch.object(forge_loader.args, "xformers", True, create=True):
+        missing = [load_native(kernel="xformers", registry={}) for _ in range(2)]
+    checks["attention kernel: xformers missing from the registry of ComfyUI prints the notice once and follows the flags, no override without them"] = (
+        all(x.override is None and x.setter.call_count == 0 and x.kernel == x.model_kernel == global_name for x in missing)
+        and sum(x.lines.count(kernel_notice) for x in missing) == 1)
+    attention_kernel.unavailable_notice.cache_clear()
+    with mock.patch.object(forge_loader.args, "xformers", False, create=True):
+        unflagged = load_native(kernel="xformers", registry={})
+    checks["attention kernel: xformers without --xformers falls back with a notice that names --xformers"] = (
+        unflagged.override is None and unflagged.kernel == global_name
+        and unflagged.lines.count("Attention kernel xformers needs --xformers on the command line, following the command line flags") == 1)
+    fallback = load_native(kernel="xformers", registry={}, sage=True)
+    checks["attention kernel: xformers missing with --use-sage-attention falls back to the sage override of the flags"] = (
+        fallback.override is not None and fallback.sage_spy.call_count == 0 and fallback.register.call_count == 1 and fallback.kernel == "sage")
+    stub_x = mock.Mock(return_value="xformers")
+    present = load_native(kernel="xformers", registry={"xformers": stub_x})
+    checks["attention kernel: xformers registered by ComfyUI becomes the override"] = (
+        present.override is not None and present.override(None, q, k, v, 2) == "xformers" and present.kernel == "xformers")
+    with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_pytorch):
+        on_gpu = [attention_kernel.infotext(types.SimpleNamespace(attention_kernel=name)) for name in ("sage", "pytorch")]
+    with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_sub_quad):
+        on_cpu = [attention_kernel.infotext(types.SimpleNamespace(attention_kernel=name)) for name in ("sub_quad", "pytorch")]
+    checks["attention kernel: the infotext carries Attention only when the kernel is not the backend default, sage but not pytorch on NVIDIA, pytorch but not sub_quad on CPU"] = (
+        on_gpu == ["sage", None] and on_cpu == [None, "pytorch"]
+        and attention_kernel.infotext(types.SimpleNamespace()) is None and attention_kernel.infotext(None) is None)
     again = load_native(sage=True, twice=True)
     checks["sage: the override is applied once when the checkpoint path and native_model both call apply_attention_override"] = (
         again.first is not None and again.override is again.first and again.setter.call_count == 1)
@@ -1823,7 +1870,8 @@ def run_checks():
     stub3 = mock.Mock(return_value="sage3")
     with_sage3 = load_native(sage3=stub3, compiled=True)
     checks["sage: with --use-sage-attention3 a family loaded by role gets sage 3 as its override and compiles with sage"] = (
-        with_sage3.override is not None and with_sage3.override(None, q, k, v, 2) == "sage3" and stub3.call_count == 1 and with_sage3.compile_sage is True and with_sage3.sage_spy.call_count == 0)
+        with_sage3.override is not None and with_sage3.override(None, q, k, v, 2) == "sage3" and stub3.call_count == 1 and with_sage3.compile_sage is True and with_sage3.sage_spy.call_count == 0
+        and with_sage3.kernel == "sage3")
     notice = "Sage attention requested but the sageattention package is not available, using the default attention"
     forge_loader.sage_unavailable_notice.cache_clear()
     missing = [load_native(sage=True, available=False) for _ in range(2)]
@@ -1831,16 +1879,17 @@ def run_checks():
         all(x.override is None and x.setter.call_count == 0 for x in missing) and sum(x.lines.count(notice) for x in missing) == 1)
     import comfy.supported_models
 
-    def ignored(cls):
+    def ignored(cls, kernel="Automatic", requested="sage"):
         setter = mock.Mock()
         unet = types.SimpleNamespace(model_options={"transformer_options": {}}, model=types.SimpleNamespace(model_config=object.__new__(cls)), set_model_optimized_attention=setter)
         out = io.StringIO()
-        with mock.patch.multiple(forge_loader.args, use_sage_attention=True, use_sage_attention3=False), \
+        with mock.patch.multiple(forge_loader.args, use_sage_attention=True, use_sage_attention3=False), mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), \
                 mock.patch.object(attention_sage, "available", return_value=True), mock.patch.object(attention_sage, "register"), contextlib.redirect_stdout(out):
             forge_loader.apply_attention_override(unet)
-        return setter.call_count == 0 and out.getvalue().splitlines() == [f"Sage attention does not reach the attention of {cls.__name__}, using the default attention"]
-    checks["sage: PixArt, Hunyuan-DiT and ERNIE, whose attention does not take the per-model override, get no override and a notice"] = all(
-        ignored(cls) for cls in (comfy.supported_models.PixArtSigma, comfy.supported_models.HunyuanDiT1, comfy.supported_models.ErnieImage))
+        return (setter.call_count == 0 and unet.attention_kernel == global_name
+                and out.getvalue().splitlines() == [f"Attention kernel {requested} does not reach the attention of {cls.__name__}, using the default attention"])
+    checks["sage: PixArt, Hunyuan-DiT and ERNIE, whose attention does not take the per-model override, get no override and a notice naming the requested kernel"] = all(
+        ignored(cls) and ignored(cls, "pytorch", "pytorch") for cls in (comfy.supported_models.PixArtSigma, comfy.supported_models.HunyuanDiT1, comfy.supported_models.ErnieImage))
 
     def sage3_route(head, skip_reshape=False, **kwargs):
         q3 = torch.zeros(1, 2, 4, head) if skip_reshape else torch.zeros(1, 4, 2 * head)

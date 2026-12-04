@@ -62,6 +62,40 @@ def run_checks(seen_at_init):
         argv == default and len(notes) == 1 and "has no effect on the reforge_comfy backend and is ignored" in notes[0]
         and "when dynamic VRAM is on it already offloads what does not fit in VRAM, without it use --always-low-vram" in notes[0]
         for argv, notes in lowvram)
+    attention = {"--opt-sdp-attention": "--use-pytorch-cross-attention", "--opt-sdp-no-mem-attention": "--use-pytorch-cross-attention",
+                 "--opt-split-attention": "--use-split-cross-attention", "--opt-split-attention-v1": "--use-split-cross-attention",
+                 "--opt-split-attention-invokeai": "--use-split-cross-attention", "--opt-sub-quad-attention": "--use-quad-cross-attention"}
+    checks["translate: each A1111 attention flag reaches the backend as its comfy attention flag, without a notice"] = all(
+        translate(flag) == ([[out], ["--disable-xformers"]], []) for flag, out in attention.items()) and all(out in known for out in attention.values())
+    checks["translate: two A1111 flags and the reForge flag that all want pytorch attention pass --use-pytorch-cross-attention once, without a notice"] = (
+        translate("--opt-sdp-attention", "--opt-sdp-no-mem-attention", "--attention-pytorch") == ([["--use-pytorch-cross-attention"], ["--disable-xformers"]], []))
+    comfy_attention = {"--use-split-cross-attention", "--use-quad-cross-attention", "--use-pytorch-cross-attention", "--use-flash-attention"}
+    def comfy_accepts(argv):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                comfy.cli_args.parser.parse_args([x for flag in argv for x in flag])
+            return True
+        except SystemExit:
+            return False
+
+    combos = {("--opt-sdp-attention", "--opt-split-attention"): ("--use-split-cross-attention", ["--opt-sdp-attention"], "--opt-split-attention"),
+              ("--opt-sub-quad-attention", "--opt-sdp-attention"): ("--use-pytorch-cross-attention", ["--opt-sub-quad-attention"], "--opt-sdp-attention"),
+              ("--opt-sdp-no-mem-attention", "--use-flash-attention"): ("--use-flash-attention", ["--opt-sdp-no-mem-attention"], "--use-flash-attention"),
+              ("--opt-split-attention", "--attention-pytorch"): ("--use-pytorch-cross-attention", ["--opt-split-attention"], "--attention-pytorch"),
+              ("--attention-split", "--opt-sub-quad-attention", "--opt-split-attention-v1"): ("--use-split-cross-attention", ["--opt-sub-quad-attention"], "--attention-split")}
+    results = {flags: translate(*flags) for flags in combos}
+    checks["translate: A1111 attention flags that want different backend attention pass one flag in the A1111 order, a reForge attention flag wins, the rest warn as ignored and ComfyUI parses the result"] = all(
+        [flag for flag in argv if flag[0] in comfy_attention] == [[out]] and comfy_accepts(argv)
+        and notes == [f"{name} is ignored, {winner} already chooses the attention" for name in dropped]
+        for flags, (out, dropped, winner) in combos.items() for argv, notes in [results[flags]])
+    xformers = translate("--xformers", "--opt-sdp-attention", "--opt-split-attention")
+    checks["translate: with --xformers the A1111 attention flags pass nothing and warn that --xformers chooses the attention, as A1111 preferred xformers"] = xformers == (
+        [], ["--opt-split-attention is ignored, --xformers already chooses the attention", "--opt-sdp-attention is ignored, --xformers already chooses the attention"])
+    ignored = [translate(*flag) for flag in (["--disable-opt-split-attention"], ["--sub-quad-q-chunk-size", "512"], ["--sub-quad-kv-chunk-size", "256"], ["--sub-quad-chunk-threshold", "80"])]
+    checks["translate: --disable-opt-split-attention and the --sub-quad-* sizes pass nothing and warn once with the ignored notice and their hint"] = all(
+        argv == default and len(notes) == 1 and "has no effect on the reforge_comfy backend and is ignored" in notes[0] for argv, notes in ignored) and (
+        "the default attention is already pytorch attention" in ignored[0][1][0] and all("sizes the sub-quadratic attention chunks itself" in notes[0] for _, notes in ignored[1:]))
+    checks["translate: the default --sub-quad-q-chunk-size 1024 gives no notice"] = translate("--sub-quad-q-chunk-size", "1024") == (default, [])
     checks["translate: on CPU --enable-dynamic-vram is dropped like the VRAM modes"] = translate("--enable-dynamic-vram", cpu=True)[0] == [["--cpu"], ["--disable-xformers"]]
     compiled, notes = translate("--torch-compile")
     checks["translate: --torch-compile disables dynamic VRAM with a warning, not with --enable-dynamic-vram, nor when it is already off: --disable-dynamic-vram, --always-gpu, --always-high-vram, --always-no-vram or CPU"] = (

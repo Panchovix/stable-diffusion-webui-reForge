@@ -143,7 +143,9 @@ def apply(unet, cmd_args, family=None):
     if unet.is_dynamic():
         logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
         return
-    if cmd_args.attention_split or cmd_args.attention_quad:
+    # the kernel forge_loader.apply_attention_override recorded on this model, a per-model override or the backend one
+    kernel = getattr(unet, "attention_kernel", None)
+    if kernel in ("split", "sub_quad"):
         warn_unsupported_attention()
         return
     w4a8 = sorted({m.quant_format for m in unet.model.diffusion_model.modules() if QUANT_ALGOS.get(getattr(m, "quant_format", None), {}).get("comfy_tensor_layout") == "AsymW4A8Int8Layout"})
@@ -152,13 +154,12 @@ def apply(unet, cmd_args, family=None):
         return
     import comfy.model_management
 
-    # sage counts only when forge_loader.apply_attention_override set reForge's sage wrapper on this model, not from the flags alone
-    override = "optimized_attention_override" in unet.model_options.get("transformer_options", {})
+    # sage counts only when that kernel is sage, or the backend attention is sage
     sage3 = None
-    if override and cmd_args.use_sage_attention3:
+    if kernel == "sage3":
         from modules_forge import attention_sage3
         sage3 = attention_sage3.function(unet.load_device)
-    sage = override or comfy.model_management.sage_attention_enabled()
+    sage = kernel in ("sage", "sage3") or comfy.model_management.sage_attention_enabled()
     kwargs = compile_kwargs(cmd_args, bool(sage))
     if kwargs is None:
         return

@@ -201,6 +201,7 @@ def configure_opts_onchange():
     shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
     startup_timer.record("opts onchange")
 
 

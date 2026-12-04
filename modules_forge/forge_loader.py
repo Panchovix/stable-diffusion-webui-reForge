@@ -10,7 +10,7 @@ from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
-from modules_forge import _comfy, families, family_ui, forge_clip, forge_memory, forge_model, role_loader
+from modules_forge import _comfy, attention_kernel, families, family_ui, forge_clip, forge_memory, forge_model, role_loader
 from modules_forge.unet_patcher import UnetPatcher
 from comfy.model_base import model_sampling, ModelType
 from comfy.ops import get_disabled_quant_formats
@@ -268,25 +268,40 @@ def sage_unavailable_notice():
 
 def apply_attention_override(unet):
     # per model, so the VAE and the text encoders keep the default attention
-    if not (args.use_sage_attention3 or args.use_sage_attention):
-        return
     if "optimized_attention_override" in unet.model_options.get("transformer_options", {}):
+        return
+    unet.attention_kernel = attention_kernel.global_name()
+    selected = attention_kernel.option()
+    flags = "sage3" if args.use_sage_attention3 else "sage" if args.use_sage_attention else None
+    requested = flags if selected == "Automatic" else selected
+    if requested is None:
         return
     import comfy.supported_models
     # their attention does not take transformer_options, so the override would never run and only turn off CUDA graphs under compile
     if isinstance(unet.model.model_config, (comfy.supported_models.PixArtAlpha, comfy.supported_models.HunyuanDiT, comfy.supported_models.ErnieImage)):
-        print(f"Sage attention does not reach the attention of {type(unet.model.model_config).__name__}, using the default attention")
+        print(f"Attention kernel {requested} does not reach the attention of {type(unet.model.model_config).__name__}, using the default attention")
         return
+    if selected != "Automatic":
+        function = attention_kernel.resolve(selected, unet.load_device)
+        if function is not None:
+            unet.set_model_optimized_attention(function)
+            unet.attention_kernel = selected
+            return
+        attention_kernel.unavailable_notice(selected)
+        if flags is None:
+            return
     if args.use_sage_attention3:
         from modules_forge import attention_sage3
         sage3 = attention_sage3.function(unet.load_device)
         if sage3 is not None:
             unet.set_model_optimized_attention(sage3)
+            unet.attention_kernel = "sage3"
     else:
         from modules_forge import attention_sage
         if attention_sage.available():
             attention_sage.register()
             unet.set_model_optimized_attention(attention_sage.attention_sage_reforge)
+            unet.attention_kernel = "sage"
         else:
             sage_unavailable_notice()
 
@@ -308,6 +323,7 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     sd_model.sd_model_checkpoint = checkpoint_info.filename
     sd_model.sd_checkpoint_info = checkpoint_info
     sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device, native_roles(family, forge_objects, load_device))
+    sd_model.attention_kernel = getattr(unet, 'attention_kernel', None)
     print(f"Weights format: {sd_model.weights_info['text']}")
     timer.record("forge native model")
     return sd_model
@@ -329,7 +345,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')
-        sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label}
+        sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label, 'attention_kernel': attention_kernel.option()}
         return sd_model
     for key, name in UNSUPPORTED.items():
         if key in state_dict:
@@ -445,6 +461,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     
     sd_model.ztsnr = ztsnr
     sd_model.weights_info = weights_info(forge_objects.unet.model, selected_dtype, load_device)
+    sd_model.attention_kernel = getattr(forge_objects.unet, 'attention_kernel', None)
 
     sd_model.is_sd3 = False
     sd_model.latent_channels = forge_objects.unet.model.latent_format.latent_channels

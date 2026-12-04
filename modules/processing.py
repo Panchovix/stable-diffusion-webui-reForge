@@ -36,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import dynamic_vram, media, native_pipeline, sampling_host, sampling_link
+from modules_forge import attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -833,6 +833,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "Model": p.sd_model_name if opts.add_model_name_to_info else None,
         **(native_pipeline.infotext(p) if native_pipeline.applies(p.sd_model) else {}),
         "Weights format": getattr(p.sd_model, "weights_info", {}).get("text"),
+        "Attention": attention_kernel.infotext(p.sd_model),
         "VAE hash": p.sd_vae_hash if opts.add_vae_hash_to_info else None,
         "VAE": p.sd_vae_name if opts.add_vae_name_to_info else None,
         "Variation seed": (None if p.subseed_strength == 0 else (p.all_subseeds[0] if use_main_prompt else all_subseeds[index])),

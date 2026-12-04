@@ -42,6 +42,17 @@ FLAGS = [
     ("mmap_torch_files", "--mmap-torch-files"),
     ("disable_mmap", "--disable-mmap"),
 ]
+# A1111 order of preference, the backend takes a single attention flag
+A1111_ATTENTION = [
+    ("opt_split_attention", "--use-split-cross-attention"),
+    ("opt_sdp_no_mem_attention", "--use-pytorch-cross-attention"),
+    ("opt_sdp_attention", "--use-pytorch-cross-attention"),
+    ("opt_sub_quad_attention", "--use-quad-cross-attention"),
+    ("opt_split_attention_v1", "--use-split-cross-attention"),
+    ("opt_split_attention_invokeai", "--use-split-cross-attention"),
+]
+ATTENTION_FLAGS = {"attention_split": "--use-split-cross-attention", "attention_quad": "--use-quad-cross-attention",
+                   "attention_pytorch": "--use-pytorch-cross-attention", "use_flash_attention": "--use-flash-attention"}
 VALUE_FLAGS = [("reserve_vram", "--reserve-vram"), ("vram_headroom", "--vram-headroom"), ("oneapi_device_selector", "--oneapi-device-selector")]
 MEMORY_FLAGS = [
     ("disable_async_offload", "--disable-async-offload"),
@@ -56,15 +67,20 @@ MEMORY_FLAGS = [
 VRAM_FLAGS = {"--gpu-only", "--highvram", "--lowvram", "--novram", "--enable-dynamic-vram"}
 FAST_DEFAULT = ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops"]
 LOW_VRAM_HINT = ", when dynamic VRAM is on it already offloads what does not fit in VRAM, without it use --always-low-vram"
+SUB_QUAD_HINT = ", the backend sizes the sub-quadratic attention chunks itself"
 IGNORED = {
     "always_normal_vram": "",
     "cuda_stream": "",
     "directml": ", use the lts branch for DirectML",
     "disable_ipex_hijack": "",
+    "disable_opt_split_attention": ", the default attention is already pytorch attention",
     "lowvram": LOW_VRAM_HINT,
     "medvram": LOW_VRAM_HINT,
     "medvram_sdxl": LOW_VRAM_HINT,
     "nightly_builds": "",
+    "sub_quad_q_chunk_size": SUB_QUAD_HINT,
+    "sub_quad_kv_chunk_size": SUB_QUAD_HINT,
+    "sub_quad_chunk_threshold": SUB_QUAD_HINT,
 }
 
 
@@ -72,11 +88,29 @@ def xformers_requested(args):
     return getattr(args, "xformers", False) or getattr(args, "force_enable_xformers", False)
 
 
+def a1111_attention(args, argv):
+    requested = [(name, flag) for name, flag in A1111_ATTENTION if getattr(args, name, False)]
+    if not requested:
+        return
+    chosen = next((("--" + name.replace("_", "-"), flag) for name, flag in ATTENTION_FLAGS.items() if getattr(args, name, False)), None)
+    if xformers_requested(args):
+        chosen = ("--xformers" if getattr(args, "xformers", False) else "--force-enable-xformers", None)
+    if chosen is None:
+        name, flag = requested[0]
+        chosen = ("--" + name.replace("_", "-"), flag)
+        argv.append([flag])
+    for name, flag in requested:
+        if flag != chosen[1]:
+            logging.warning("--%s is ignored, %s already chooses the attention", name.replace("_", "-"), chosen[0])
+
+
 def translate(args, cpu):
+    from modules_forge import args_parser
     argv = [["--cpu"]] if cpu else []
     for name, flag in FLAGS:
         if getattr(args, name) and [flag] not in argv and not (cpu and flag in VRAM_FLAGS):
             argv.append([flag])
+    a1111_attention(args, argv)
     if not xformers_requested(args) and ["--disable-xformers"] not in argv:
         argv.append(["--disable-xformers"])
     for name, flag in VALUE_FLAGS:
@@ -103,7 +137,8 @@ def translate(args, cpu):
         logging.warning("--pin-shared-memory has no effect: pinned memory is enabled by default, --disable-pinned-memory disables it")
     for name, hint in IGNORED.items():
         value = getattr(args, name, None)
-        if value is not None and value is not False:
+        # --sub-quad-q-chunk-size has a default of its own, only a value given on the command line warns
+        if value is not None and value is not False and value != args_parser.parser.get_default(name):
             logging.warning("--%s has no effect on the reforge_comfy backend and is ignored%s", name.replace("_", "-"), hint)
     return argv
 
