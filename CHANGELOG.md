@@ -149,6 +149,7 @@ The A1111 sampling loop keeps its code (`CFGDenoiser`, the `k_diff` and overlay 
 * InstantID acts with its ControlNet (verified on CPU only). Next to a Control-LoRA, that unit runs without the face embeddings instead of failing.
 * ControlNet reads the advanced weights written by the unit script again, as Forge did. The A1111 inpaint mask is applied to the control when the unit has no image of its own, and in the hires pass canny and MLSD use the soft projection.
 * Two differences from Forge: the conditioning modifiers of a unit are not passed on to the earlier networks of the chain, and `advanced_weighting` in list form (the IP-Adapter one) has no effect on ControlNet.
+* Every ControlNet kind that ComfyUI's loader recognizes (cldm in the original and diffusers layouts, Control-LoRA, T2I adapter, Stable Cascade and the DiT ControlNets) loads through `comfy.controlnet.load_controlnet_state_dict`. The ControlNet builder of the fork, kept while the GPU runs compared both paths, is removed. A file the loader does not recognize still goes to the T2I adapter loader, as before.
 * Known limitation: SpotDiffusion still fails with a 500 on `store.sigmas`, as it did before this release.
 
 ### Ports from main:

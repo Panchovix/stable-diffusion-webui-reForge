@@ -1215,23 +1215,23 @@ def run_checks():
         def __init__(self):
             self.control_model = types.SimpleNamespace()
 
-    saved = (supported_controlnet.load_controlnet_state_dict, supported_controlnet.load_t2i_adapter, supported_controlnet.FORK_BUILT)
+    saved = (supported_controlnet.load_controlnet_state_dict, supported_controlnet.load_t2i_adapter)
     supported_controlnet.load_controlnet_state_dict = lambda sd, model=None, model_options={}: taken.append(("pin", dict(model_options))) or Control()
-    supported_controlnet.load_t2i_adapter = lambda sd, model_options={}: taken.append(("fork t2i",)) or None
+    supported_controlnet.load_t2i_adapter = lambda sd, model_options={}: taken.append(("t2i fallback",)) or None
     try:
         shuffle = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"control_model.zero_convs.0.0.weight": 0}, "/x/control_v11e_sd15_shuffle.safetensors")
         plain = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"zero_convs.0.0.weight": 0}, "/x/canny.safetensors")
         lora = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"lora_controlnet": 0}, "/x/control-lora.safetensors")
+        diffusers = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"controlnet_cond_embedding.conv_in.weight": 0}, "/x/diffusers.safetensors")
         adapter = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"body.0.in_conv.weight": 0}, "/x/t2i.safetensors")
         unknown = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"image_proj.proj.weight": 0}, "/x/ip-adapter.safetensors")
-        supported_controlnet.FORK_BUILT = ("t2i_adapter",)
-        forked = supported_controlnet.ControlNetPatcher.try_build_from_state_dict({"body.0.in_conv.weight": 0}, "/x/t2i.safetensors")
     finally:
-        supported_controlnet.load_controlnet_state_dict, supported_controlnet.load_t2i_adapter, supported_controlnet.FORK_BUILT = saved
-    checks["CN4: every kind the pinned loader recognizes loads through load_controlnet_state_dict, global average pooling by the _shuffle name like load_controlnet, model_file_name for InstantID, a file it does not take and a kind kept on the fork go to the fork builder"] = (
-        taken == [("pin", {"global_average_pooling": True}), ("pin", {}), ("pin", {}), ("pin", {}), ("fork t2i",), ("fork t2i",)]
+        supported_controlnet.load_controlnet_state_dict, supported_controlnet.load_t2i_adapter = saved
+    checks["CN4: every kind the pinned loader recognizes (cldm, Control-LoRA, diffusers, T2I adapter) loads through load_controlnet_state_dict, global average pooling by the _shuffle name like load_controlnet, model_file_name for InstantID, a file it does not take goes to the T2I adapter fallback and gives None, the fork builder is gone"] = (
+        taken == [("pin", {"global_average_pooling": True}), ("pin", {}), ("pin", {}), ("pin", {}), ("pin", {}), ("t2i fallback",)]
         and shuffle.model_patcher.control_model.model_file_name == "control_v11e_sd15_shuffle.safetensors" and plain.model_patcher.control_model.model_file_name == "canny.safetensors"
-        and lora is not None and adapter is not None and unknown is None and forked is None and saved[2] == ())
+        and lora is not None and diffusers is not None and adapter is not None and unknown is None
+        and not any(hasattr(supported_controlnet, name) for name in ("FORK_BUILT", "cldm", "ControlLora", "ControlNet")))
 
     import ast as pyast
     ams_script = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py")).read())
