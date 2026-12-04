@@ -51,6 +51,17 @@ def _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, **k
     return comfy_attention.attention_pytorch(q, k, v, heads, mask=mask, skip_reshape=True, skip_output_reshape=skip_output_reshape, **kwargs)
 
 
+_kernel_error_logged = False
+
+
+def _log_kernel_error(e):
+    # once per process, the fallback itself stays per call because the error can depend on the shapes
+    global _kernel_error_logged
+    if not _kernel_error_logged:
+        _kernel_error_logged = True
+        logging.error("Error running sage attention: {}, using pytorch attention instead.".format(e))
+
+
 def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
     if q.device.type != "cuda" or kwargs.get("scale") is not None or kwargs.get("enable_gqa") or kwargs.get("low_precision_attention") is False:
         return comfy_attention.attention_pytorch(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
@@ -73,7 +84,7 @@ def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_
         try:
             out = _sage_kernel(q.device)(q, k, v, tensor_layout=tensor_layout, is_causal=False)
         except Exception as e:
-            logging.error("Error running sage attention: {}, using pytorch attention instead.".format(e))
+            _log_kernel_error(e)
             return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
     if tensor_layout == "HND":
         if not skip_output_reshape:

@@ -1,5 +1,6 @@
 import torch
 import contextlib
+import functools
 import os
 import json
 import collections
@@ -260,12 +261,43 @@ def native_roles(family, forge_objects, load_device):
     return roles
 
 
+@functools.cache
+def sage_unavailable_notice():
+    print("Sage attention requested but the sageattention package is not available, using the default attention")
+
+
+def apply_attention_override(unet):
+    # per model, so the VAE and the text encoders keep the default attention
+    if not (args.use_sage_attention3 or args.use_sage_attention):
+        return
+    if "optimized_attention_override" in unet.model_options.get("transformer_options", {}):
+        return
+    import comfy.supported_models
+    # their attention does not take transformer_options, so the override would never run and only turn off CUDA graphs under compile
+    if isinstance(unet.model.model_config, (comfy.supported_models.PixArtAlpha, comfy.supported_models.HunyuanDiT, comfy.supported_models.ErnieImage)):
+        print(f"Sage attention does not reach the attention of {type(unet.model.model_config).__name__}, using the default attention")
+        return
+    if args.use_sage_attention3:
+        from modules_forge import attention_sage3
+        sage3 = attention_sage3.function(unet.load_device)
+        if sage3 is not None:
+            unet.set_model_optimized_attention(sage3)
+    else:
+        from modules_forge import attention_sage
+        if attention_sage.available():
+            attention_sage.register()
+            unet.set_model_optimized_attention(attention_sage.attention_sage_reforge)
+        else:
+            sage_unavailable_notice()
+
+
 def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device):
     unet = forge_objects.unet
     family = families.describe(unet.model.model_config, model=unet.model, clip=forge_objects.clip)
     for module in (unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), getattr(forge_objects.vae, 'first_stage_model', None)):
         if module is not None:
             module.requires_grad_(False)
+    apply_attention_override(unet)
     if args.torch_compile:
         from modules_forge import torch_compile
         if not family.compile_verified:
@@ -359,18 +391,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     unet = UnetPatcher.from_model_patcher(out[0])
     if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
         model_management.load_models_gpu([unet], force_full_load=True)
-    if args.use_sage_attention3:
-        from modules_forge import attention_sage3
-        sage3 = attention_sage3.function(unet.load_device)
-        if sage3 is not None:
-            unet.set_model_optimized_attention(sage3)
-    elif args.use_sage_attention:
-        from modules_forge import attention_sage
-        if attention_sage.available():
-            attention_sage.register()
-            unet.set_model_optimized_attention(attention_sage.attention_sage_reforge)
-        else:
-            print("Sage attention requested but the sageattention package is not available, using the default attention")
+    apply_attention_override(unet)
     forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
     family = families.describe(forge_objects.unet.model.model_config)

@@ -57,7 +57,7 @@ def static_checks():
     def run(*flags):
         cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
         diffusion_model = torch.nn.Linear(1, 1)
-        unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu",
+        unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu", model_options={},
                                      get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: None)
         out = io.StringIO()
         with mock.patch.object(torch, "compile") as compile, contextlib.redirect_stdout(out):
@@ -136,10 +136,12 @@ def sage_checks():
     import torch
     from modules_forge import args_parser, attention_sage, torch_compile
 
-    def sage_for(fam, *flags, comfy_sage=False):
+    def sage_for(fam, *flags, override=False, comfy_sage=False):
         cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
         diffusion_model = torch.nn.Linear(1, 1)
+        transformer_options = {"optimized_attention_override": lambda func, *a, **k: func(*a, **k)} if override else {}
         unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu",
+                                     model_options={"transformer_options": transformer_options},
                                      get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: None)
         with mock.patch.object(attention_sage, "available", return_value=True), \
                 mock.patch("comfy.model_management.sage_attention_enabled", return_value=comfy_sage), \
@@ -147,9 +149,18 @@ def sage_checks():
             torch_compile.apply(unet, cmd_args, fam)
         return kwargs.call_args.args[1] if kwargs.called else None
 
+    def sage3_for(fam, override):
+        from modules_forge import attention_sage3
+        with mock.patch.object(attention_sage3, "function", return_value=object()) as function:
+            return sage_for(fam, "--use-sage-attention3", override=override), function.called
+
     return {
-        "apply: a family loaded by roles with --use-sage-attention compiles without sage": sage_for(family("image", 2), "--use-sage-attention") is False,
-        "apply: the SD path with --use-sage-attention and sage available compiles with sage": sage_for(None, "--use-sage-attention") is True,
+        "apply: a family with the sage override set on its model compiles with sage": sage_for(family("image", 2), "--use-sage-attention", override=True) is True,
+        "apply: a family with --use-sage-attention but no override on its model (PixArt, Hunyuan-DiT, ERNIE) compiles without sage": sage_for(family("image", 2), "--use-sage-attention") is False,
+        "apply: a family without --use-sage-attention compiles without sage": sage_for(family("image", 2)) is False,
+        "apply: a family with --use-sage-attention3 and the sage 3 override compiles with sage": sage3_for(family("image", 2), True) == (True, True),
+        "apply: --use-sage-attention3 without an override on the model, as when sage 3 does not run on the device, compiles without sage": sage3_for(family("image", 2), False) == (False, False),
+        "apply: the SD path with the sage override compiles with sage": sage_for(None, "--use-sage-attention", override=True) is True,
         "apply: the SD path without --use-sage-attention compiles without sage": sage_for(None) is False,
         "apply: a family compiles with sage when the backend attention is sage": sage_for(family("image", 2), comfy_sage=True) is True,
     }

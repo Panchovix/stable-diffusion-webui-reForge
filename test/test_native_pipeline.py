@@ -1769,7 +1769,7 @@ def run_checks():
         [x[:4] if x[0] == "tokenize" else x[:2] if x[0] == "decode" else x[0] for x in seen] == [("tokenize", prompt, [], "Picture %d: "), "encode", ("tokenize", "neg", None, None), "encode", "sample_native", ("decode", [1, 24, 1, 32, 32])]
         and positive[0][1] == {} and torch.equal(positive[0][0], direct_cond[0][0]) and latent is p.video_latent and list(latent.shape) == list(direct_latent["samples"].shape) == [1, 24, 1, 32, 32]
         and not latent.any() and [list(x.shape) for x in image] == [[3, 256, 256]] and lines == [])
-    checks["t2i-w4a8: the sampler runs on the PDD model sampling of the file with the sigmas of the oracle KSampler, euler and simple at 6 steps, and no attention override"] = (
+    checks["t2i-w4a8: the sampler runs on the PDD model sampling of the file with the sigmas of the oracle KSampler, euler and simple at 6 steps, and no attention override without the sage flags"] = (
         isinstance(ms, comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling) and torch.equal(ms.grid, pdd_sampling.grid) and torch.equal(kwargs["sigmas"], comfy.samplers.calculate_sigmas(pdd_sampling, "simple", 6))
         and {k: kwargs[k] for k in ("seed", "sampler", "scheduler", "steps", "cfg")} == {"seed": 12345, "sampler": "euler", "scheduler": "simple", "steps": 6, "cfg": 1.0}
         and "optimized_attention_override" not in used.model_options.get("transformer_options", {}))
@@ -1779,6 +1779,77 @@ def run_checks():
         family_controls.shift_label(pdd_sampling) is None and family_controls.shift_label(av_sampling()) == "Shift (video and audio)" and family_controls.shift_label(comfy.model_sampling.ModelSamplingDiscreteFlow()) == "Shift (flow)"
         and isinstance(used.get_model_object("model_sampling"), comfy.ldm.minimax.sampling.MiniMaxH3ImageModelSampling) and torch.equal(kwargs["sigmas"], comfy.samplers.calculate_sigmas(pdd_sampling, "simple", 6))
         and "Shift" not in p.extra_generation_params and lines == ["Notice: MiniMax H3 Image takes no shift: 3.0 does not apply"])
+    from unittest import mock
+    import comfy.ldm.modules.attention as comfy_attention
+    from modules_forge import attention_sage, attention_sage3, forge_loader, torch_compile
+    from modules_forge.unet_patcher import UnetPatcher
+
+    def load_native(sage=False, sage3=None, available=True, compiled=False, twice=False):
+        unet = UnetPatcher.from_model_patcher(pdd_unet())
+        forge_objects = types.SimpleNamespace(unet=unet, clip=None, vae=None)
+        checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="h3i.safetensors")
+        out = io.StringIO()
+        with mock.patch.multiple(forge_loader.args, use_sage_attention=sage, use_sage_attention3=sage3 is not None, torch_compile=compiled), \
+                mock.patch.object(attention_sage, "available", return_value=available), mock.patch.object(attention_sage, "register") as register, \
+                mock.patch.object(attention_sage, "attention_sage_reforge", wraps=attention_sage.attention_sage_reforge) as sage_spy, \
+                mock.patch.object(attention_sage3, "function", return_value=sage3), \
+                mock.patch.object(torch_compile, "compile_kwargs", return_value=None) as compile_kwargs, \
+                mock.patch.object(unet, "set_model_optimized_attention", wraps=unet.set_model_optimized_attention) as setter, \
+                mock.patch.object(forge_loader.forge_model, "NativeModel", lambda f, o: types.SimpleNamespace()), \
+                mock.patch.object(forge_loader, "weights_info", return_value={"text": "bf16"}), \
+                mock.patch.object(forge_loader, "native_roles", return_value={}), contextlib.redirect_stdout(out):
+            if twice:
+                forge_loader.apply_attention_override(unet)
+                first = unet.model_options["transformer_options"].get("optimized_attention_override")
+            forge_loader.native_model(types.SimpleNamespace(record=lambda name: None), checkpoint, forge_objects, "Automatic", torch.device("cpu"))
+        override = unet.model_options["transformer_options"].get("optimized_attention_override")
+        return types.SimpleNamespace(override=override, first=first if twice else None, setter=setter, register=register, sage_spy=sage_spy,
+                                     compile_sage=compile_kwargs.call_args.args[1] if compile_kwargs.called else None, lines=out.getvalue().splitlines())
+
+    q, k, v = (torch.randn(1, 6, 2 * 64, generator=torch.Generator().manual_seed(i)) for i in range(3))
+    global_attention = comfy_attention.optimized_attention
+    plain = load_native()
+    checks["sage: without --use-sage-attention a family loaded by role gets no attention override"] = plain.override is None and plain.setter.call_count == 0
+    loaded = load_native(sage=True)
+    called = loaded.override(None, q, k, v, 2) if loaded.override is not None else None
+    checks["sage: with --use-sage-attention native_model puts the reForge sage wrapper on the diffusion model of a family loaded by role through the per-model override, the global attention of ComfyUI stays"] = (
+        loaded.override is not None and loaded.setter.call_count == 1 and loaded.register.call_count == 1 and loaded.sage_spy.call_count == 1
+        and torch.allclose(called, comfy_attention.attention_pytorch(q, k, v, 2)) and comfy_attention.optimized_attention is global_attention)
+    again = load_native(sage=True, twice=True)
+    checks["sage: the override is applied once when the checkpoint path and native_model both call apply_attention_override"] = (
+        again.first is not None and again.override is again.first and again.setter.call_count == 1)
+    compiled = load_native(sage=True, compiled=True)
+    checks["sage: a family loaded by role with --use-sage-attention and --torch-compile compiles with sage, so CUDA graphs stay off"] = compiled.compile_sage is True and compiled.override is not None
+    stub3 = mock.Mock(return_value="sage3")
+    with_sage3 = load_native(sage3=stub3, compiled=True)
+    checks["sage: with --use-sage-attention3 a family loaded by role gets sage 3 as its override and compiles with sage"] = (
+        with_sage3.override is not None and with_sage3.override(None, q, k, v, 2) == "sage3" and stub3.call_count == 1 and with_sage3.compile_sage is True and with_sage3.sage_spy.call_count == 0)
+    notice = "Sage attention requested but the sageattention package is not available, using the default attention"
+    forge_loader.sage_unavailable_notice.cache_clear()
+    missing = [load_native(sage=True, available=False) for _ in range(2)]
+    checks["sage: without the sageattention package no override is set and the notice prints once per process"] = (
+        all(x.override is None and x.setter.call_count == 0 for x in missing) and sum(x.lines.count(notice) for x in missing) == 1)
+    import comfy.supported_models
+
+    def ignored(cls):
+        setter = mock.Mock()
+        unet = types.SimpleNamespace(model_options={"transformer_options": {}}, model=types.SimpleNamespace(model_config=object.__new__(cls)), set_model_optimized_attention=setter)
+        out = io.StringIO()
+        with mock.patch.multiple(forge_loader.args, use_sage_attention=True, use_sage_attention3=False), \
+                mock.patch.object(attention_sage, "available", return_value=True), mock.patch.object(attention_sage, "register"), contextlib.redirect_stdout(out):
+            forge_loader.apply_attention_override(unet)
+        return setter.call_count == 0 and out.getvalue().splitlines() == [f"Sage attention does not reach the attention of {cls.__name__}, using the default attention"]
+    checks["sage: PixArt, Hunyuan-DiT and ERNIE, whose attention does not take the per-model override, get no override and a notice"] = all(
+        ignored(cls) for cls in (comfy.supported_models.PixArtSigma, comfy.supported_models.HunyuanDiT1, comfy.supported_models.ErnieImage))
+
+    def sage3_route(head, skip_reshape=False, **kwargs):
+        q3 = torch.zeros(1, 2, 4, head) if skip_reshape else torch.zeros(1, 4, 2 * head)
+        with mock.patch.object(comfy_attention, "attention_pytorch", return_value="pytorch"), mock.patch.object(comfy_attention, "attention3_sage", return_value="sage3"):
+            return attention_sage3.attention_sage3_reforge(q3, q3, q3, 2, skip_reshape=skip_reshape, **kwargs)
+    checks["sage: the sage 3 override runs ComfyUI's sage 3 only for head sizes 64 and 128 without GQA, scale or low_precision_attention=False, the rest runs pytorch attention"] = (
+        [sage3_route(head) for head in (64, 128, 72, 96, 120, 256)] == ["sage3", "sage3", "pytorch", "pytorch", "pytorch", "pytorch"]
+        and [sage3_route(128, **kw) for kw in ({"enable_gqa": True}, {"scale": 0.1}, {"low_precision_attention": False}, {"low_precision_attention": True})] == ["pytorch", "pytorch", "pytorch", "sage3"]
+        and [sage3_route(head, skip_reshape=True) for head in (64, 96)] == ["sage3", "pytorch"])
     from modules.api import api, models
     from modules_forge import media
 

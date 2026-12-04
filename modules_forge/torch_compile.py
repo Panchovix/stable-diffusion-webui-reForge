@@ -151,14 +151,14 @@ def apply(unet, cmd_args, family=None):
         logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
         return
     import comfy.model_management
-    from modules_forge import attention_sage
 
-    # reForge registers its sage wrappers only for the SD UNet, a family loaded by roles keeps the attention of the backend
+    # sage counts only when forge_loader.apply_attention_override set reForge's sage wrapper on this model, not from the flags alone
+    override = "optimized_attention_override" in unet.model_options.get("transformer_options", {})
     sage3 = None
-    if family is None and cmd_args.use_sage_attention3:
+    if override and cmd_args.use_sage_attention3:
         from modules_forge import attention_sage3
         sage3 = attention_sage3.function(unet.load_device)
-    sage = (family is None and cmd_args.use_sage_attention and attention_sage.available()) or sage3 is not None or comfy.model_management.sage_attention_enabled()
+    sage = override or comfy.model_management.sage_attention_enabled()
     kwargs = compile_kwargs(cmd_args, bool(sage))
     if kwargs is None:
         return
