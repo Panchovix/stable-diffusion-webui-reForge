@@ -15,11 +15,12 @@ finished_list = []
 
 
 class Task:
-    def __init__(self, task_id, func, args, kwargs):
+    def __init__(self, task_id, func, args, kwargs, keep=True):
         self.task_id = task_id
         self.func = func
         self.args = args
         self.kwargs = kwargs
+        self.keep = keep
         self.result = None
         self.exception = None
 
@@ -40,8 +41,11 @@ def loop():
                 traceback.print_exc()
                 print(e)
                 task.exception = e
-            with lock:
-                finished_list.append(task)
+            if task.keep:
+                with lock:
+                    finished_list.append(task)
+            # the loop frame would otherwise hold the last task and its result until the next one
+            del task
 
 
 def async_run(func, *args, **kwargs):
@@ -49,6 +53,15 @@ def async_run(func, *args, **kwargs):
     with lock:
         last_id += 1
         new_task = Task(task_id=last_id, func=func, args=args, kwargs=kwargs)
+        waiting_list.append(new_task)
+    return new_task.task_id
+
+
+def run_detached(func, *args, **kwargs):
+    global lock, last_id, waiting_list
+    with lock:
+        last_id += 1
+        new_task = Task(task_id=last_id, func=func, args=args, kwargs=kwargs, keep=False)
         waiting_list.append(new_task)
     return new_task.task_id
 

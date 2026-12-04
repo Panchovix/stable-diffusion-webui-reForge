@@ -148,7 +148,7 @@ def initialize_rest(*, reload_script_modules=False):
 
     from modules_forge import main_thread
     import modules.sd_models
-    main_thread.async_run(modules.sd_models.model_data.get_sd_model)
+    main_thread.run_detached(modules.sd_models.model_data.get_sd_model)
 
     from modules import shared_items
     shared_items.reload_hypernetworks()

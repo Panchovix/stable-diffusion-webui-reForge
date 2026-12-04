@@ -207,6 +207,7 @@ def run_checks(seen_at_init):
     checks.update(te_checks())
     checks.update(stage_checks())
     checks.update(unload_checks())
+    checks.update(main_thread_checks())
     return checks
 
 
@@ -663,6 +664,45 @@ def unload_checks():
         loaded == [alive, leaked] and comfy.model_management.current_loaded_models is loaded)
     loaded.clear()
     return checks
+
+
+def main_thread_checks():
+    import gc
+    import threading
+    import time
+    import weakref
+    from modules_forge import main_thread
+
+    class Model:
+        pass
+
+    def detached():
+        model = Model()
+        main_thread.run_detached(lambda: model)
+        return weakref.ref(model)
+
+    def fails():
+        raise ValueError("detached failure")
+
+    threading.Thread(target=main_thread.loop, daemon=True).start()
+    model_ref = detached()
+    for _ in range(500):
+        gc.collect()
+        if model_ref() is None:
+            break
+        time.sleep(0.01)
+    freed = model_ref() is None and main_thread.finished_list == [] and main_thread.waiting_list == []
+    result = main_thread.run_and_wait_result(lambda x, y=0: x + y, 40, y=2)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        main_thread.run_detached(fails)
+        after_failure = main_thread.run_and_wait_result(lambda: "next")
+    return {
+        "main thread: a detached task (the first model load at startup) leaves nothing in finished_list and its result is freed once it ran, without waiting for another task, run_and_wait_result still returns its result": (
+            freed and result == 42 and main_thread.finished_list == []),
+        "main thread: a detached task that raises prints the error as before and is not kept, the next task runs": (
+            after_failure == "next" and "detached failure" in out.getvalue() and "ValueError" in err.getvalue() and main_thread.finished_list == []),
+    }
 
 
 def main():
