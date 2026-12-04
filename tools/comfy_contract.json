@@ -1310,11 +1310,6 @@
     "path": "modules_forge/families.py",
     "reason": "the SDXL with the Flux2 VAE of reForge subclasses the Flux2 latent format of the pin",
     "text": "class SDXL_Flux2(comfy.latent_formats.Flux2):"
-   },
-   {
-    "path": "modules_forge/forge_loader.py",
-    "reason": "rejection message of the A1111 loader for checkpoints with SD3 style DiT keys",
-    "text": "    'model.diffusion_model.x_embedder.proj.weight': 'SD3 and other DiT',"
    }
   ]
  },

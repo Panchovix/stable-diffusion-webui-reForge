@@ -198,7 +198,6 @@ def wrap_clip(clip, name, wrapper, source):
 
 
 UNSUPPORTED = {
-    'model.diffusion_model.x_embedder.proj.weight': 'SD3 and other DiT',
     'depth_model.model.pretrained.act_postprocess3.0.project.0.bias': 'depth2img',
     'embedder.model.ln_final.weight': 'unCLIP',
     'cond_stage_model.roberta.embeddings.word_embeddings.weight': 'AltDiffusion',
