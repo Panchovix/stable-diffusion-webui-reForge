@@ -2538,6 +2538,23 @@ def run_checks():
     checks["LTXAV models by role in inference mode like MiniMax H3: load_roles builds the DiT, text encoder, VAE and audio VAE in it and leaves the latent upscaler to its first use in the generation, also in inference mode and once"] = (
         at_load == [("dit", True), ("text_encoder", True), ("vae.safetensors", True), ("audio_vae.safetensors", True)]
         and calls == at_load + [("latent_upscaler.safetensors", True)] and again is first_use and sorted(ltx_parts) == ["audio_vae", "diffusion_model", "latent_upscaler", "text_encoder", "vae"])
+
+    import comfy.utils
+    from modules_forge import forge_loader
+    # HiDream-O1's checkpoint text encoder, as load_state_dict_guess_config builds it: a tokenizer without parameters
+    o1 = by_name["HiDreamO1"]({"image_model": "hidream_o1"})
+    te_sd = o1.process_clip_state_dict({})
+    o1_clip = comfy.sd.CLIP(o1.clip_target(), tokenizer_data=te_sd, parameters=comfy.utils.calculate_parameters(te_sd), state_dict=te_sd)
+    dit = torch.nn.Linear(4, 4, dtype=torch.bfloat16)
+    o1_unet = types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=dit, get_dtype=lambda: torch.bfloat16, model_config=types.SimpleNamespace(quant_config=None)))
+    o1_objects = types.SimpleNamespace(unet=o1_unet, clip=o1_clip, vae=comfy.sd.VAE(sd=o1.process_vae_state_dict({})))
+    cpu = torch.device("cpu")
+    o1_roles = forge_loader.native_roles(types.SimpleNamespace(arch="dit"), o1_objects, cpu)
+    o1_info = forge_loader.weights_info(o1_unet.model, "Automatic", cpu, o1_roles)
+    checks["Weights format: a text encoder without parameters (HiDream-O1) has no dtype and no TE role, the DiT and the VAE keep theirs"] = (
+        sum(1 for _ in o1_clip.cond_stage_model.parameters()) == 0 and forge_loader.module_dtype(o1_clip.cond_stage_model) is None
+        and forge_loader.module_dtype(dit) == torch.bfloat16 and forge_loader.role_weights(o1_clip.cond_stage_model, None, cpu) == ""
+        and o1_roles == {"DiT": "bfloat16", "VAE": "float32"} and o1_info["text"] == "DiT bfloat16, VAE float32")
     return checks
 
 

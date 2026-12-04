@@ -70,11 +70,11 @@ OTHER = {
     'WAN22_RelayVSR': 'relayvsr_x2_lightx2v_int8_convrot.safetensors', 'HunyuanVideo15_SR_Distilled': 'hunyuanvideo1.5_720p_sr_distilled_fp8_scaled.safetensors',
 }
 AUDIO_CLASSES = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'MiniMaxMusic3', 'YuE2'}
-# classes whose smoke window matched ComfyUI: 28 image and 11 video
+# classes whose smoke window matched ComfyUI: 31 image and 11 video
 SMOKE_VERIFIED = {
     'Chroma', 'ChromaRadiance', 'LongCatImage', 'PixelDiTT2I', 'Ideogram4', 'MageFlow', 'QwenImage21', 'QwenImage', 'HunyuanImage21', 'CosmosT2IPredict2',
     'MingImage', 'Omnigen2', 'Lens', 'ErnieImage', 'ZImagePixelSpace', 'ZImage', 'Boogu', 'JoyImage', 'Fibo2', 'Flux', 'Kandinsky5Image', 'Lumina2',
-    'AuraFlow', 'FluxSchnell', 'HunyuanDiT', 'PixArtSigma', 'PixArtAlpha', 'SD3',
+    'AuraFlow', 'FluxSchnell', 'HunyuanDiT', 'PixArtSigma', 'PixArtAlpha', 'SD3', 'HunyuanDiT1', 'SenseNovaU15', 'Flux3',
     'WAN22_T2V', 'WAN21_T2V', 'WAN21_CausalAR_T2V', 'WAN21_Vace', 'HunyuanVideo', 'HunyuanVideo15', 'Kandinsky5', 'CosmosT2V', 'GenmoMochi', 'PAN2', 'LTXV',
 }
 ROWS = IMAGE + VIDEO + AUDIO
@@ -158,7 +158,7 @@ def run_checks():
     by_name = {cls.__name__: cls for cls in comfy.supported_models.models}
     described = {name: families.describe(cls) for name, cls in by_name.items()}
     checks = {}
-    checks['smoke_verified is a descriptor field, true exactly for the 28 image and 11 video classes whose smoke window passed'] = len(SMOKE_VERIFIED) == 39 and {n for n, f in described.items() if f.smoke_verified is True} == SMOKE_VERIFIED and all(f.smoke_verified is False for n, f in described.items() if n not in SMOKE_VERIFIED)
+    checks['smoke_verified is a descriptor field, true exactly for the 31 image and 11 video classes whose smoke window passed'] = len(SMOKE_VERIFIED) == 42 and {n for n, f in described.items() if f.smoke_verified is True} == SMOKE_VERIFIED and all(f.smoke_verified is False for n, f in described.items() if n not in SMOKE_VERIFIED)
     checks['the image, video and audio classes on disk have a label and their smoke flag in the hints'] = all('label' in family_hints.HINTS.get(cls, {}) and family_hints.HINTS[cls].get('smoke_verified') is (cls in SMOKE_VERIFIED) for cls, *_ in ROWS if cls != 'Flux2')
     checks['every Wan class of the pin takes the WAN text encoder type'] = all(family_hints.CLIPTYPE.get(n) == 'WAN' for n in described if n.startswith('WAN') and described[n].kind != 'other')
     checks['audio: kind audio for the audio classes, ACE-Step by hint on its 2D latent'] = {n for n, f in described.items() if f.kind == 'audio'} == AUDIO_CLASSES

@@ -236,7 +236,13 @@ def quant_modes(module, load_device):
 
 
 def role_weights(module, dtype, load_device):
-    return ' '.join([str(dtype).removeprefix('torch.')] + [f'{f} {mode}' for f, mode in quant_modes(module, load_device).items()])
+    # dtype None: a part without parameters, its text keeps only the quantized formats
+    return ' '.join(([] if dtype is None else [str(dtype).removeprefix('torch.')]) + [f'{f} {mode}' for f, mode in quant_modes(module, load_device).items()])
+
+
+def module_dtype(module):
+    counts = collections.Counter(p.dtype for p in module.parameters() if not (hasattr(p, 'tensor_type') and p.dtype == torch.uint8))
+    return counts.most_common(1)[0][0] if counts else None
 
 
 def weights_info(model, selected, load_device, roles=None):
@@ -253,8 +259,10 @@ def native_roles(family, forge_objects, load_device):
     unet, clip = forge_objects.unet, forge_objects.clip
     roles = {'DiT' if family.arch == 'dit' else 'UNet': role_weights(unet.model.diffusion_model, unet.model.get_dtype(), load_device)}
     if clip is not None:
-        dtype = collections.Counter(p.dtype for p in clip.cond_stage_model.parameters() if not (hasattr(p, 'tensor_type') and p.dtype == torch.uint8)).most_common(1)[0][0]
-        roles['TE'] = role_weights(clip.cond_stage_model, dtype, clip.patcher.load_device)
+        # HiDream-O1's text encoder only tokenizes, the diffusion model encodes: no parameters and no role in the text
+        weights = role_weights(clip.cond_stage_model, module_dtype(clip.cond_stage_model), clip.patcher.load_device)
+        if weights:
+            roles['TE'] = weights
     for name, vae in (('VAE', forge_objects.vae), ('audio VAE', getattr(forge_objects, 'audio_vae', None))):
         if vae is not None:
             roles[name] = role_weights(vae.first_stage_model, vae.vae_dtype, vae.device)

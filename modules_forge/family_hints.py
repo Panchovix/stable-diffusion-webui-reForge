@@ -258,7 +258,8 @@ HINTS = {
     'FluxSchnell': {'label': 'Flux.1 schnell', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'FluxInpaint': {'label': 'Flux.1 Fill', 'roles': {'vae': 'ae'}, 'smoke_verified': False},
     # defaults of the official Klein templates, mu = ln(16) from their alpha 16: the distilled Klein samples 16 steps without CFG, Klein base 50 with CFG 4
-    'Flux3': {'label': 'Flux.3', 'defaults': {'steps': 16, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 2.772588722239781}, 'variants': {'base': {'match': 'klein-base', 'defaults': {'steps': 50, 'cfg': 4.0}}}, 'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'flux2-vae_small'}, 'smoke_verified': False},
+    # smoke window e5-f6-humo 04-dic: Klein int8 and bf16 bit-identical to the ComfyUI oracle
+    'Flux3': {'label': 'Flux.3', 'defaults': {'steps': 16, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 2.772588722239781}, 'variants': {'base': {'match': 'klein-base', 'defaults': {'steps': 50, 'cfg': 4.0}}}, 'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'flux2-vae_small'}, 'smoke_verified': True},
     'Chroma': {'label': 'Chroma', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled', 'vae': 'ae'}, 'smoke_verified': True},
     'ChromaRadiance': {'label': 'Chroma Radiance', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled'}, 'smoke_verified': True},
     'SD3': {'label': 'Stable Diffusion 3', 'smoke_verified': True},
@@ -266,7 +267,8 @@ HINTS = {
     'PixArtAlpha': {'label': 'PixArt-alpha', 'te_expected': 'pixart_t5.pixart_te', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled'}, 'smoke_verified': True},
     'PixArtSigma': {'label': 'PixArt-sigma', 'te_expected': 'pixart_t5.pixart_te', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled', 'vae': 'sdxl_vae'}, 'smoke_verified': True},
     'HunyuanDiT': {'label': 'Hunyuan-DiT', 'smoke_verified': True},
-    'HunyuanDiT1': {'label': 'Hunyuan-DiT 1.0', 'smoke_verified': False},
+    # smoke window e5-f6-humo 04-dic, bit-identical to the ComfyUI oracle
+    'HunyuanDiT1': {'label': 'Hunyuan-DiT 1.0', 'smoke_verified': True},
     'HunyuanImage21': {'label': 'HunyuanImage 2.1', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'hunyuan_image_2.1_vae_fp16'}, 'smoke_verified': True},
     'HunyuanImage21Refiner': {'label': 'HunyuanImage 2.1 refiner', 'kind': 'image', 'te_expected': 'hunyuan_image.te', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'hunyuan_image_refiner_vae_fp16'}, 'smoke_verified': False},
     'HiDream': {'label': 'HiDream-I1', 'roles': {'vae': 'ae'}, 'smoke_verified': False},
@@ -286,7 +288,8 @@ HINTS = {
     'MingImage': {'label': 'Ming-Image', 'kind': 'image', 'roles': {'text_encoder': 'ming_image_0.2_ling_mini_2.0_w4a8', 'vae': 'ming_image_vae_bf16'}, 'smoke_verified': True},
     'CosmosT2IPredict2': {'label': 'Cosmos Predict2 text to image', 'kind': 'image', 'roles': {'text_encoder': 'oldt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'PixelDiTT2I': {'label': 'PixelDiT', 'te_expected': 'pixeldit.pixeldit_te', 'roles': {'text_encoder': 'gemma_2_2b_it_elm_fp8_scaled'}, 'smoke_verified': True},
-    'SenseNovaU15': {'label': 'SenseNova U1.5', 'smoke_verified': False},
+    # smoke window e5-f6-humo 04-dic, bit-identical to the ComfyUI oracle, also with LoRA
+    'SenseNovaU15': {'label': 'SenseNova U1.5', 'smoke_verified': True},
     'Kandinsky5Image': {'label': 'Kandinsky 5 image', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'Stable_Cascade_C': {'label': 'Stable Cascade stage C', 'smoke_verified': False},
     'Stable_Cascade_B': {'label': 'Stable Cascade stage B', 'smoke_verified': False},

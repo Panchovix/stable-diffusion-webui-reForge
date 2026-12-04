@@ -7,7 +7,7 @@ What each status means:
 - **A1111 path**: SD1, SD2 and SDXL checkpoints and their variants run on the classic A1111 path. `modules_forge/families.py` picks it for subclasses of `SD15`, `SDXL` and `SDXLRefiner` and for `SD20` itself, so other classes built on SD2 (unCLIP, the x4 upscaler, Lotus) are not on it.
 - **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI. A family without them also counts as verified when its outputs match ComfyUI with the text encoder and VAE picked by hand (Flux.2).
 - **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes. Nothing checks the result. A separate text encoder loads with the text encoder type `modules_forge/family_hints.py` names for the class (its `CLIPTYPE` table, which covers every image class whose text encoder ComfyUI picks by type) or with ComfyUI's default type, and the hints of the image classes name the label, the kind when the latent format says video for an image model, and the text encoder and VAE files the Automatic choice takes. The load can still stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
-- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role at a tiny size and with few steps (a short video for video models, and for audio models the stop before sampling), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. The smoke windows ran on 3 and 4 December: 28 image classes and 11 video classes have the flag and show the status `loads, smoke-verified` in the table below.
+- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role at a tiny size and with few steps (a short video for video models, and for audio models the stop before sampling), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. The smoke windows ran on 3 and 4 December: 31 image classes and 11 video classes have the flag and show the status `loads, smoke-verified` in the table below.
 - **not supported**: audio models, which load and then stop before sampling with "native pipeline not implemented yet for audio models (<label>, <class>)" (the hints give them kind `audio`, ACE-Step included, whose latent format is 2D), even though the WebUI has video and audio outputs for the families that make them, and the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration, upscaling, super-resolution and multi-view models and a latent decoder. Their hints carry the reason as `rejected`: they are detected from the weights, left out of the checkpoint list (also a checkpoint of theirs in `models/Stable-diffusion`, while "List diffusion models as checkpoints" is on: with it off the list does not read the classes, so that checkpoint shows and stops when chosen), and loading one stops before reading its weights with "<label> (<class>): <what it is>, which reForge does not load". `SVD_img2vid` and `Stable_Zero123` also need an input image but are not excluded: the SVD and Zero123 tabs load them from `models/svd` and `models/z123`.
 
 
@@ -47,7 +47,7 @@ How the classes without hints for every part load by role:
 | `PixArtAlpha` | PixArt-alpha, image | loads, smoke-verified (fails with `ZeroDivisionError` when width plus height is 520 px or less (256x256, for example), as in ComfyUI: tested at 512x512) |
 | `PixArtSigma` | PixArt-sigma, image | loads, smoke-verified (fails with `ZeroDivisionError` when width plus height is 520 px or less (256x256, for example), as in ComfyUI: tested at 512x512) |
 | `HunyuanDiT` | Hunyuan-DiT, image | loads, smoke-verified |
-| `HunyuanDiT1` | Hunyuan-DiT 1.0, image | loads, not verified |
+| `HunyuanDiT1` | Hunyuan-DiT 1.0, image | loads, smoke-verified |
 | `FluxInpaint` | Flux.1 Fill, inpainting | loads, not verified |
 | `Flux` | Flux.1 dev, image | loads, smoke-verified |
 | `LongCatImage` | LongCat-Image, image | loads, smoke-verified |
@@ -97,7 +97,7 @@ How the classes without hints for every part load by role:
 | `TripoSplat` | TripoSplat, 3D Gaussian splats | not supported (rejected at load: 3D) |
 | `HiDream` | HiDream-I1, image | loads, not verified |
 | `HiDreamO1` | HiDream-O1, image in pixel space | loads, not verified |
-| `SenseNovaU15` | SenseNova U1.5, image in pixel space | loads, not verified |
+| `SenseNovaU15` | SenseNova U1.5, image in pixel space | loads, smoke-verified (also with a LoRA) |
 | `Chroma` | Chroma, image | loads, smoke-verified |
 | `SeedVR2` | SeedVR2, video and image restoration | not supported (rejected at load: restoration) |
 | `ChromaRadiance` | Chroma Radiance, image in pixel space | loads, smoke-verified |
@@ -117,7 +117,7 @@ How the classes without hints for every part load by role:
 | `Fibo2` | Fibo 2, image editing (also the RMBG 3 background removal files) | loads, smoke-verified |
 | `PAN2` | PAN 2, video | loads, smoke-verified |
 | `Flux2` | Flux.2, image | generates natively, verified against ComfyUI |
-| `Flux3` | Flux.3, image | loads, not verified |
+| `Flux3` | Flux.3, image | loads, smoke-verified (Klein int8 and bf16) |
 | `Lens` | Lens, image | loads, smoke-verified |
 | `Kandinsky5Image` | Kandinsky 5 image, image | loads, smoke-verified |
 | `Kandinsky5` | Kandinsky 5 video, video | loads, smoke-verified |
