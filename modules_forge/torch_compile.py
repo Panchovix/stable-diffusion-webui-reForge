@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import functools
 import inspect
 import logging
@@ -18,12 +19,12 @@ RECOMPILE_LIMIT = 64
 # bumped when a fake kernel changes, the FX graph cache does not key on fake implementations
 INDUCTOR_CACHE = "inductor-2"
 STEP_KEYS = ("sample_sigmas", "cond_or_uncond", "uuids", "sigmas")
+# the inductor options of the torch_compile_options setting and their flags, triton.cudagraphs has its own setting
 FLAG_OPTIONS = {
     "epilogue_fusion": "torch_compile_epilogue_fusion",
     "max_autotune": "torch_compile_max_autotune",
     "fallback_random": "torch_compile_fallback_random",
     "shape_padding": "torch_compile_shape_padding",
-    "triton.cudagraphs": "torch_compile_cudagraphs",
     "trace.enabled": "torch_compile_trace",
     "trace.graph_diagram": "torch_compile_graph_diagram",
 }
@@ -69,19 +70,65 @@ def dynamic_dims_hook(family):
     return mark_dims_dynamic
 
 
-def option():
+def setting(name, default="Command line"):
     from modules import shared
-    return getattr(shared.opts, "torch_compile", "Command line")
+    return getattr(shared.opts, name, default)
+
+
+def option():
+    return setting("torch_compile")
 
 
 def mode_option():
-    from modules import shared
-    return getattr(shared.opts, "torch_compile_mode", "Command line")
+    return setting("torch_compile_mode")
 
 
 def eager_option():
-    from modules import shared
-    return bool(getattr(shared.opts, "torch_compile_eager", False))
+    return bool(setting("torch_compile_eager", False))
+
+
+def on_off(selected, flag):
+    if selected in ("on", "off"):
+        return selected == "on"
+    return bool(flag)
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    backend: str
+    mode: str
+    cudagraphs: bool
+    static: bool
+    options: tuple
+    # whether cudagraphs comes from the Settings radio, for the warnings only
+    cudagraphs_setting: bool = dataclasses.field(default=False, compare=False)
+
+
+@functools.cache
+def warn_unknown_mode(mode):
+    logging.warning("torch.compile: this torch has no mode %s, compiling with mode default", mode)
+
+
+def settings(cmd_args):
+    """The compile configuration of the Settings, each knob in Command line falls back to its flag"""
+    backend = setting("torch_compile_backend")
+    backend = cmd_args.torch_compile_backend if backend == "Command line" else backend
+    mode = mode_option()
+    mode = cmd_args.torch_compile_mode if mode == "Command line" else mode
+    if backend == "inductor":
+        from torch._inductor import list_mode_options
+
+        # lite is missing from older torch builds
+        if mode not in list_mode_options():
+            warn_unknown_mode(mode)
+            mode = "default"
+    graphs = setting("torch_compile_cudagraphs")
+    chosen = set(setting("torch_compile_options", None) or ()) | {key for key, flag in FLAG_OPTIONS.items() if getattr(cmd_args, flag, False)}
+    return Settings(backend=backend, mode=mode,
+                    cudagraphs=on_off(graphs, getattr(cmd_args, "torch_compile_cudagraphs", False)),
+                    static=on_off(setting("torch_compile_static"), getattr(cmd_args, "torch_compile_static", False)),
+                    options=tuple(key for key in FLAG_OPTIONS if key in chosen),
+                    cudagraphs_setting=graphs in ("on", "off"))
 
 
 def eager_reason(model, transformer_options):
@@ -98,19 +145,16 @@ def eager_reason(model, transformer_options):
 
 
 def wanted(family, cmd_args):
-    selected = option()
-    if selected in ("on", "off"):
-        return selected == "on"
-    return bool(cmd_args.torch_compile)
+    return on_off(option(), cmd_args.torch_compile)
 
 
 def compile_mode(cmd_args):
-    selected = mode_option()
-    return cmd_args.torch_compile_mode if selected == "Command line" else selected
+    return settings(cmd_args).mode
 
 
 def effective_mode(cmd_args):
-    return compile_mode(cmd_args) if cmd_args.torch_compile_backend == "inductor" else cmd_args.torch_compile_backend
+    config = settings(cmd_args)
+    return config.mode if config.backend == "inductor" else config.backend
 
 
 def compiles(family, cmd_args, dynamic):
@@ -146,16 +190,16 @@ def load_settings_changed(recorded, cmd_args):
 
 def settings_key(cmd_args):
     # what compile_kwargs reads from the settings and the flags, the rest of the kwargs is fixed for a loaded model
-    return (cmd_args.torch_compile_backend, compile_mode(cmd_args), cmd_args.torch_compile_static, cmd_args.torch_compile_cudagraphs,
-            tuple(bool(getattr(cmd_args, flag)) for flag in FLAG_OPTIONS.values()))
+    return settings(cmd_args)
 
 
 class CompiledApplyModel:
-    def __init__(self, compiled, cudagraphs, mode=None, settings=None):
+    def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False):
         self.compiled = compiled
         self.cudagraphs = cudagraphs
         self.mode = mode
         self.settings = settings
+        self.static = static
         self.eager_reason = None
         self.new_batch()
 
@@ -189,7 +233,8 @@ class CompiledApplyModel:
 
 
 def compile_kwargs(cmd_args, sage):
-    backend = cmd_args.torch_compile_backend
+    config = settings(cmd_args)
+    backend = config.backend
     if backend == "cudagraphs":
         if sage:
             logging.warning("torch.compile: the cudagraphs backend is not used with sage attention, the model runs without torch.compile")
@@ -198,16 +243,22 @@ def compile_kwargs(cmd_args, sage):
     else:
         from torch._inductor import list_mode_options
 
-        mode = compile_mode(cmd_args)
+        mode = config.mode
         options = dict(list_mode_options(mode))
-        options.update({key: True for key, flag in FLAG_OPTIONS.items() if getattr(cmd_args, flag)})
-        if sage or not cmd_args.torch_compile_cudagraphs:
+        options.update({key: True for key in config.options})
+        if config.cudagraphs:
+            options["triton.cudagraphs"] = True
+        if sage or not config.cudagraphs:
             if options.get("triton.cudagraphs"):
-                sources = ([f"mode {mode}"] if list_mode_options(mode).get("triton.cudagraphs") else []) + (["--torch-compile-cudagraphs"] if cmd_args.torch_compile_cudagraphs else [])
-                reason = "sage attention is active" if sage else "--torch-compile-cudagraphs is not set"
+                source = "the torch.compile CUDA graphs setting" if config.cudagraphs_setting else "--torch-compile-cudagraphs"
+                sources = ([f"mode {mode}"] if list_mode_options(mode).get("triton.cudagraphs") else []) + ([source] if config.cudagraphs else [])
+                if sage:
+                    reason = "sage attention is active"
+                else:
+                    reason = "torch.compile CUDA graphs is off in Settings" if config.cudagraphs_setting else "--torch-compile-cudagraphs is not set"
                 logging.warning("torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)", " and ".join(sources), reason)
             options["triton.cudagraphs"] = False
-    static = cmd_args.torch_compile_static
+    static = config.static
     print(f"torch.compile: {backend} backend, options {options}" + (", static shapes" if static else ""))
     options["guard_filter_fn"] = skip_step_guards
     limit = {"recompile_limit": RECOMPILE_LIMIT} if "recompile_limit" in inspect.signature(torch.compile).parameters else {}
@@ -252,6 +303,8 @@ def apply(unet, cmd_args, family=None):
     sage = kernel in ("sage", "sage3") or comfy.model_management.sage_attention_enabled()
     kwargs = compile_kwargs(cmd_args, bool(sage))
     if kwargs is None:
+        # a wrapper built with earlier settings would keep the model compiled
+        unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
         return
     if sage3 is not None:
         attention_sage3.compile_through_op()
@@ -266,11 +319,12 @@ def apply(unet, cmd_args, family=None):
     else:
         torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
     compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
-    if not cmd_args.torch_compile_static:
+    static = kwargs["dynamic"] is False
+    if not static:
         compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
-    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args)))
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args), static))
 
 
 def patcher_wrapper(unet):
@@ -311,7 +365,9 @@ def reconcile(sd_model, cmd_args):
             print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
         apply(unet, cmd_args, family)
         built = patcher_wrapper(unet)
-        if built is not None and built is not wrapper:
+        if built is None and wrapper is not None:
+            print("torch.compile: the model runs eager from the next step")
+        elif built is not None and built is not wrapper:
             print(f"torch.compile: {built.mode} from the next step")
     # a LoRA clone kept from an earlier generation (the LoRA did not change) does not see the base patcher again
     target = patcher_wrapper(unet)
@@ -335,13 +391,15 @@ def infotext(sd_model):
     wrapper = compiled_wrapper(sd_model)
     if wrapper is None:
         return None
+    # the cudagraphs backend already names its CUDA graphs
+    mode = wrapper.mode + (" cudagraphs" if wrapper.cudagraphs and wrapper.mode != "cudagraphs" else "") + (" static" if wrapper.static else "")
     if wrapper.compiled_calls == 0 and not wrapper.eager_reasons:
         # before the first step of the batch (params.txt) only the setting is known
-        return f"eager ({EAGER_SETTING})" if eager_option() else wrapper.mode
+        return f"eager ({EAGER_SETTING})" if eager_option() else mode
     if not wrapper.eager_reasons:
-        return wrapper.mode
+        return mode
     reasons = ", ".join(wrapper.eager_reasons)
-    return f"eager ({reasons})" if wrapper.compiled_calls == 0 else f"{wrapper.mode}, partly eager ({reasons})"
+    return f"eager ({reasons})" if wrapper.compiled_calls == 0 else f"{mode}, partly eager ({reasons})"
 
 
 @contextlib.contextmanager

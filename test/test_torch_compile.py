@@ -75,6 +75,104 @@ def static_checks():
     }
 
 
+def knob_checks():
+    import torch
+    from modules import shared
+    from modules_forge import args_parser, torch_compile
+    from torch._inductor import list_mode_options, list_options
+
+    line = dict(torch_compile_backend="Command line", torch_compile_mode="Command line", torch_compile_cudagraphs="Command line",
+                torch_compile_static="Command line", torch_compile_options=[])
+
+    def parse(*flags):
+        return args_parser.parser.parse_known_args(list(flags))[0]
+
+    def config(*flags, **values):
+        with mock.patch.dict(shared.opts.data, dict(line, **values)):
+            return torch_compile.settings(parse(*flags))
+
+    def kwargs(*flags, sage=False, **values):
+        with mock.patch.dict(shared.opts.data, dict(line, **values)), mock.patch("logging.warning") as warning, contextlib.redirect_stdout(io.StringIO()):
+            result = torch_compile.compile_kwargs(parse(*flags), sage)
+        warnings = [call.args for call in warning.call_args_list]
+        if result is None:
+            return None, warnings
+        return {k: v for k, v in result["options"].items() if k != "guard_filter_fn"}, warnings
+
+    def run(*flags, **values):
+        diffusion_model = torch.nn.Linear(1, 1)
+        added = []
+        unet = types.SimpleNamespace(is_dynamic=lambda: False, model=types.SimpleNamespace(diffusion_model=diffusion_model), load_device="cpu", model_options={},
+                                     get_model_object=lambda name: diffusion_model, remove_wrappers_with_key=lambda *a: None, add_wrapper_with_key=lambda *a: added.append(a[2]))
+        with mock.patch.dict(shared.opts.data, dict(line, **values)), mock.patch.object(torch, "compile") as compile, contextlib.redirect_stdout(io.StringIO()):
+            torch_compile.apply(unet, parse(*flags), family("image", 2))
+        return compile.call_args.kwargs["dynamic"], compile.return_value.register_forward_pre_hook.call_count, added[0].static
+
+    base = torch_compile.Settings(backend="inductor", mode="default", cudagraphs=False, static=False, options=())
+    flags = all(config(*f) == expected for f, expected in [
+        ((), base),
+        (("--torch-compile-backend", "cudagraphs"), torch_compile.Settings("cudagraphs", "default", False, False, ())),
+        (("--torch-compile-mode", "lite"), torch_compile.Settings("inductor", "lite", False, False, ())),
+        (("--torch-compile-cudagraphs",), torch_compile.Settings("inductor", "default", True, False, ())),
+        (("--torch-compile-static",), torch_compile.Settings("inductor", "default", False, True, ())),
+    ]) and all(config("--" + flag.replace("_", "-")).options == (key,) and kwargs("--" + flag.replace("_", "-"))[0].get(key) is True
+               for key, flag in torch_compile.FLAG_OPTIONS.items())
+    overrides = (config("--torch-compile-backend", "cudagraphs", torch_compile_backend="inductor").backend == "inductor"
+                 and config(torch_compile_backend="cudagraphs").backend == "cudagraphs"
+                 and config("--torch-compile-mode", "max-autotune", torch_compile_mode="lite").mode == "lite"
+                 and config("--torch-compile-cudagraphs", torch_compile_cudagraphs="off").cudagraphs is False and config(torch_compile_cudagraphs="on").cudagraphs is True
+                 and config("--torch-compile-static", torch_compile_static="off").static is False and config(torch_compile_static="on").static is True)
+    union = config("--torch-compile-epilogue-fusion", "--torch-compile-shape-padding", torch_compile_options=["trace.enabled", "shape_padding"])
+    union_options = kwargs("--torch-compile-epilogue-fusion", torch_compile_options=["trace.enabled"])[0]
+    lite = dict(list_mode_options("lite"), **{"triton.cudagraphs": False})
+    graphs = {mode: (kwargs(torch_compile_mode=mode, torch_compile_cudagraphs="on"), kwargs(torch_compile_mode=mode, torch_compile_cudagraphs="on", sage=True),
+                     kwargs("--torch-compile-mode", mode, "--torch-compile-cudagraphs", sage=True)) for mode in ("reduce-overhead", "max-autotune")}
+    sage_warning = "torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)"
+    unknown_warning = "torch.compile: this torch has no mode %s, compiling with mode default"
+
+    def without_lite(mode=None, dynamic=None):
+        if mode is None:
+            return {key: value for key, value in list_mode_options().items() if key != "lite"}
+        if mode == "lite":
+            raise RuntimeError("Unrecognized mode=lite")
+        return list_mode_options(mode, dynamic)
+
+    no_lite = []
+    for lite_flags, lite_values in (((), {"torch_compile_mode": "lite"}), (("--torch-compile-mode", "lite"), {})):
+        with mock.patch("torch._inductor.list_mode_options", without_lite), mock.patch("logging.warning"):
+            mode = config(*lite_flags, **lite_values).mode
+            # the warning is once per mode
+            torch_compile.warn_unknown_mode.cache_clear()
+            no_lite.append((mode, kwargs(*lite_flags, **lite_values)))
+    torch_compile.warn_unknown_mode.cache_clear()
+    backend_warning = ("torch.compile: the cudagraphs backend is not used with sage attention, the model runs without torch.compile",)
+    return {
+        "settings: every knob in Command line reproduces the flags, backend, mode, CUDA graphs, static and each inductor option": flags,
+        "settings: each knob from Settings wins over its flag, on and off both ways": overrides,
+        "settings: the inductor options are the union of the Settings list and the flags, in a fixed order": (
+            union.options == ("epilogue_fusion", "shape_padding", "trace.enabled") and union_options.get("epilogue_fusion") is True and union_options.get("trace.enabled") is True),
+        "settings: mode lite from Settings or the flag compiles with list_mode_options('lite'), whose keys torch.compile accepts": (
+            kwargs(torch_compile_mode="lite")[0] == lite and kwargs("--torch-compile-mode", "lite")[0] == lite and set(list_mode_options("lite")) <= set(list_options())),
+        "settings: CUDA graphs on from Settings keeps triton.cudagraphs for reduce-overhead and max-autotune without sage, without a warning": all(
+            plain == (dict(list_mode_options(mode), **{"triton.cudagraphs": True}), []) for mode, (plain, _, _) in graphs.items()),
+        "settings: CUDA graphs on from Settings with sage turns triton.cudagraphs off as the flag does, the warning names the source": all(
+            sage[0].get("triton.cudagraphs") is False and sage[0] == flag[0]
+            and sage[1] == [(sage_warning, f"mode {mode} and the torch.compile CUDA graphs setting", "sage attention is active")]
+            and flag[1] == [(sage_warning, f"mode {mode} and --torch-compile-cudagraphs", "sage attention is active")]
+            for mode, (_, sage, flag) in graphs.items()),
+        "settings: CUDA graphs off from Settings with --torch-compile-cudagraphs keeps reduce-overhead off without sage, the warning names the setting": (
+            kwargs("--torch-compile-cudagraphs", torch_compile_mode="reduce-overhead", torch_compile_cudagraphs="off")
+            == ({"triton.cudagraphs": False}, [(sage_warning, "mode reduce-overhead", "torch.compile CUDA graphs is off in Settings")])
+            and kwargs(torch_compile_mode="reduce-overhead") == ({"triton.cudagraphs": False}, [(sage_warning, "mode reduce-overhead", "--torch-compile-cudagraphs is not set")])),
+        "settings: a torch without mode lite compiles with default and a warning, from Settings or the flag": no_lite == [
+            ("default", ({"triton.cudagraphs": False}, [(unknown_warning, "lite")]))] * 2,
+        "settings: the cudagraphs backend from Settings runs eager with sage and the warning, and compiles without sage": (
+            kwargs(torch_compile_backend="cudagraphs", sage=True) == (None, [backend_warning]) and kwargs(torch_compile_backend="cudagraphs") == ({}, [])),
+        "settings: static shapes from Settings compile with dynamic=False and skip the dynamic dims hook, off wins over the flag": (
+            run(torch_compile_static="on") == (False, 0, True) and run("--torch-compile-static", torch_compile_static="off") == (None, 1, False)),
+    }
+
+
 def dims_checks():
     import torch
     from modules_forge import torch_compile
@@ -463,7 +561,17 @@ def settings_checks():
     import inspect
     from modules import processing
     batch_loop = inspect.getsource(processing.process_images_inner)
+    graphs_wrapper = apply(torch_compile_mode="reduce-overhead", torch_compile_cudagraphs="on")
+    static_wrapper = apply(torch_compile_mode="max-autotune-no-cudagraphs", torch_compile_static="on")
+    both_wrapper = apply("--torch-compile-mode", "max-autotune", "--torch-compile-cudagraphs", "--torch-compile-static")
+    backend_wrapper = apply(torch_compile_backend="cudagraphs", torch_compile_static="on")
+    suffixed_partial = infotexts(model(apply(torch_compile_mode="max-autotune-no-cudagraphs", torch_compile_static="on")), (False, False, True), (False, True, False))
     return {
+        "infotext: CUDA graphs and static shapes are appended to the mode, the cudagraphs backend is not named twice": (
+            torch_compile.infotext(model(graphs_wrapper)) == "reduce-overhead cudagraphs" and torch_compile.infotext(model(static_wrapper)) == "max-autotune-no-cudagraphs static"
+            and torch_compile.infotext(model(both_wrapper)) == "max-autotune cudagraphs static" and torch_compile.infotext(model(backend_wrapper)) == "cudagraphs static"),
+        "infotext: a partly eager batch keeps the suffixes of the mode":
+            suffixed_partial == ["max-autotune-no-cudagraphs static"] * 3 + [f"max-autotune-no-cudagraphs static, partly eager ({lowvram})"],
         "settings: torch_compile Command line follows --torch-compile": wanted("Command line", True) is True and wanted("Command line", False) is False,
         "settings: torch_compile on compiles with and without --torch-compile": wanted("on", True) is True and wanted("on", False) is True,
         "settings: torch_compile off does not compile with or without --torch-compile": wanted("off", True) is False and wanted("off", False) is False,
@@ -499,8 +607,9 @@ def settings_checks():
         "onchange: torch_compile on with a model loaded with compile support does not reload, the next generation compiles it": onchange("on", True) == ([], ""),
         "onchange: torch_compile off or Command line without --torch-compile never reloads": (
             onchange("off", False) == ([], "") and onchange("off", True) == ([], "") and onchange("Command line", False) == ([], "")),
-        "onchange: torch_compile_mode and torch_compile_eager have no onchange, a new mode never reloads": (
-            'onchange("torch_compile",' in registered and "torch_compile_mode" not in registered and "torch_compile_eager" not in registered),
+        "onchange: only torch_compile has an onchange, the mode, backend, CUDA graphs, static shapes, options and eager never reload": (
+            'onchange("torch_compile",' in registered and all(name not in registered for name in (
+                "torch_compile_mode", "torch_compile_eager", "torch_compile_backend", "torch_compile_cudagraphs", "torch_compile_static", "torch_compile_options"))),
     }
 
 
@@ -592,10 +701,10 @@ def reconcile_checks():
         return types.SimpleNamespace(forge_objects_original=types.SimpleNamespace(unet=base), forge_objects_after_applying_lora=after,
                                      forge_objects=types.SimpleNamespace(unet=after.unet), family=fam)
 
-    def reconcile(model, setting, mode="Command line", *flags):
+    def reconcile(model, setting, mode="Command line", *flags, **values):
         cmd_args = args_parser.parser.parse_known_args(list(flags))[0]
         out = io.StringIO()
-        with mock.patch.dict(shared.opts.data, {"torch_compile": setting, "torch_compile_mode": mode}), contextlib.redirect_stdout(out):
+        with mock.patch.dict(shared.opts.data, {"torch_compile": setting, "torch_compile_mode": mode, **values}), contextlib.redirect_stdout(out):
             torch_compile.reconcile(model, cmd_args)
         return torch_compile.patcher_wrapper(model.forge_objects_original.unet), out.getvalue()
 
@@ -626,6 +735,29 @@ def reconcile_checks():
     flag, flag_out = reconcile(sd_model(lora=False), "Command line", "Command line", "--torch-compile")
     line, line_out = reconcile(sd_model(), "Command line")
 
+    knobs = [((), {"torch_compile_backend": "cudagraphs"}), ((), {"torch_compile_mode": "lite"}), ((), {"torch_compile_cudagraphs": "on"}),
+             ((), {"torch_compile_static": "on"}), ((), {"torch_compile_options": ["shape_padding"]}), (("--torch-compile-trace",), {}),
+             (("--torch-compile-static",), {}), (("--torch-compile-cudagraphs",), {}), (("--torch-compile-backend", "cudagraphs"), {})]
+    knob_model = sd_model()
+    built = [reconcile(knob_model, "on")[0]]
+    for knob_flags, values in knobs:
+        # back to the plain settings after each knob, so each one changes one thing
+        built += [reconcile(knob_model, "on", "Command line", *knob_flags, **values)[0], reconcile(knob_model, "on")[0]]
+    # base, the five Settings knobs, then --torch-compile-trace and three flags that match a Settings knob
+    keys = [built[0].settings] + [wrapper.settings for wrapper in built[1::2]]
+
+    def with_sage(model, **values):
+        with mock.patch("comfy.model_management.sage_attention_enabled", return_value=True), mock.patch("logging.warning") as warning:
+            wrapper, out = reconcile(model, "on", "Command line", **values)
+        return wrapper, out, [call.args for call in warning.call_args_list]
+
+    sage_model = sd_model()
+    sage_first = with_sage(sage_model)
+    sage_switch = with_sage(sage_model, torch_compile_backend="cudagraphs")
+    sage_switch_clones = clones(sage_model)
+    sage_again = with_sage(sage_model, torch_compile_backend="cudagraphs")
+    sage_back = with_sage(sage_model)
+
     batch_loop = inspect.getsource(processing.process_images_inner)
     order = ["for n in range(p.n_iter)", "sd_models.reload_model_weights()", "torch_compile.reconcile(p.sd_model, args_parser.args)",
              "extra_networks.activate(p, p.extra_network_data)", "p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()"]
@@ -652,6 +784,15 @@ def reconcile_checks():
             and eager_off is None and eager_off_out == "" and eager_back is None and eager_back_out.count(unsupported) == 1),
         "reconcile: a verified family and the SD path compile without the unverified notice":
             verified is not None and "compiles without a verified compile window" not in verified_out,
+        "reconcile: every knob of the Settings and every flag changes settings_key and rebuilds the wrapper at the next reconcile": (
+            all(b is not a and b.settings != a.settings for a, b in zip(built, built[1:])) and len(set(keys[:7])) == 7 and keys[7:] == [keys[4], keys[3], keys[1]]),
+        "reconcile: the cudagraphs backend from Settings with sage drops the inductor wrapper from the base patcher and the LoRA clone and says so once": (
+            sage_first[0] is not None and sage_first[0].mode == "default"
+            and sage_switch[0] is None and sage_switch_clones == (None, None)
+            and sage_switch[1].count("torch.compile: the model runs eager from the next step") == 1
+            and sage_switch[2] == [("torch.compile: the cudagraphs backend is not used with sage attention, the model runs without torch.compile",)]
+            and sage_again[0] is None and sage_again[1] == "" and sage_again[2] == []
+            and sage_back[0] is not None and sage_back[0] is not sage_first[0] and "default from the next step" in sage_back[1]),
         "reconcile: Command line follows --torch-compile, nothing compiles without it": flag is not None and line is None and line_out == "",
         "processing: reconcile runs on the base patcher after the model reload and before the LoRA clone of each batch":
             all(batch_loop.index(a) < batch_loop.index(b) for a, b in zip(order, order[1:])),
@@ -719,7 +860,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**compile_checks(), **static_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **a1111_checks(), **inference_checks(), **flash_fake_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **reconcile_checks(), **unload_checks()}
+        checks = {**compile_checks(), **static_checks(), **knob_checks(), **dims_checks(), **specialized_checks(), **sage_checks(), **loader_checks(), **a1111_checks(), **inference_checks(), **flash_fake_checks(), **wanted_checks(), **settings_checks(), **role_loader_checks(), **reconcile_checks(), **unload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")
