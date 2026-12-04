@@ -313,10 +313,6 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
         if module is not None:
             module.requires_grad_(False)
     apply_attention_override(unet)
-    if torch_compile.wanted(family, args):
-        if not family.compile_verified:
-            print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
-        torch_compile.apply(unet, args, family)
     sd_model = forge_model.NativeModel(family, forge_objects)
     sd_model.sd_model_hash = checkpoint_info.calculate_shorthash()
     sd_model.sd_model_checkpoint = checkpoint_info.filename
@@ -326,6 +322,22 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     print(f"Weights format: {sd_model.weights_info['text']}")
     timer.record("forge native model")
     return sd_model
+
+
+def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
+    parts = dict(output_vae=True, output_clip=output_clip, output_clipvision=True, embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata)
+    if not compile_at_load:
+        return _comfy.load_state_dict_guess_config(sd, output_model=True, **parts)
+    # torch.compile needs a classic UNet with ordinary weights, also when it loads during a generation,
+    # the text encoder and the VAE load as they do without compile
+    with torch.inference_mode(False):
+        model = _comfy.load_state_dict_guess_config(dict(sd), output_model=True, output_vae=False, output_clip=False, output_clipvision=False,
+                                                    embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata, disable_dynamic=True)
+    # a file that is not a checkpoint comes back as a diffusion model with an empty VAE
+    if model is None or model[2] is not None:
+        return model
+    rest = _comfy.load_state_dict_guess_config(sd, output_model=False, **parts)
+    return (model[0],) + tuple(rest[1:])
 
 
 @torch.no_grad()
@@ -345,7 +357,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')
         sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label, 'attention_kernel': attention_kernel.option(),
-                                  **torch_compile.load_settings(args, torch_compile.is_dynamic(sd_model))}
+                                  **torch_compile.load_settings(sd_model)}
         return sd_model
     for key, name in UNSUPPORTED.items():
         if key in state_dict:
@@ -388,23 +400,18 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
     if dtype is not None:
         model_options["dtype"] = dtype
+    compile_at_load = torch_compile.wanted(None, args)
     with _comfy.cuda_device_context(load_device):
         try:
-            out = _comfy.load_state_dict_guess_config(
-                sd,
-                output_vae=True,
-                output_clip=not should_skip_clip,  # Skip CLIP loading if we'll replace it anyway
-                output_clipvision=True,
-                embedding_directory=cmd_opts.embeddings_dir,
-                output_model=True,
-                model_options=model_options,
-                metadata=metadata
-            )
+            # Skip CLIP loading if we'll replace it anyway
+            out = load_checkpoint(sd, metadata, model_options, not should_skip_clip, compile_at_load)
         except (KeyError, ValueError) as e:
             raise RuntimeError(f'Could not load the weights of {checkpoint_info.filename}: {type(e).__name__}: {e}') from e
     if out is None or out[0] is None or out[0].model.model_config is None:
         raise RuntimeError(f'Could not detect a supported model in {checkpoint_info.filename}{model_detection_error_hint(checkpoint_info.filename, state_dict)}')
     unet = UnetPatcher.from_model_patcher(out[0])
+    # only a UNet built for compile has ordinary weights, one loaded eager during a generation has inference weights
+    torch_compile.mark(unet, compile_at_load and not unet.is_dynamic())
     if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
         model_management.load_models_gpu([unet], force_full_load=True)
     apply_attention_override(unet)
@@ -438,8 +445,6 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     # Transfer the separate TE flag to the sd_model
     if hasattr(forge_objects, '_separate_te_loaded'):
         sd_model._separate_te_loaded = True
-    if torch_compile.wanted(None, args):
-        torch_compile.apply(forge_objects.unet, args)
     timer.record("forge load real models")
     
     embedders = [wrap_clip(forge_objects.clip, *text) for text in texts]

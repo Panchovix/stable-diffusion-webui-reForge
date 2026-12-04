@@ -36,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link, torch_compile
+from modules_forge import args_parser, attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link, torch_compile
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -1015,6 +1015,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 break
 
             sd_models.reload_model_weights()  # model can be changed for example by refiner
+            # on the base patcher, before extra_networks clones it for the LoRA
+            torch_compile.reconcile(p.sd_model, args_parser.args)
 
             p.sd_model.forge_objects = p.sd_model.forge_objects_original.shallow_copy()
             p.prompts = p.all_prompts[n * p.batch_size:(n + 1) * p.batch_size]
@@ -1480,6 +1482,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         self.sampler = None
         with sd_models.SkipWritingToConfig():
             sd_models.reload_model_weights(info=self.hr_checkpoint_info)
+        torch_compile.reconcile(self.sd_model, args_parser.args)
 
         return self.sample_hr_pass(samples, decoded_samples, seeds, subseeds, subseed_strength, prompts)
 

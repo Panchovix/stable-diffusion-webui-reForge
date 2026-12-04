@@ -110,7 +110,7 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
     return options
 
 
-def load_diffusion_model(sd, metadata, filename, options):
+def load_diffusion_model(sd, metadata, filename, options, classic=False):
     from modules_forge import forge_loader
     forge_loader.check_quant_formats(sd, metadata, filename)
     is_gguf = gguf_state_dict(sd)
@@ -119,7 +119,7 @@ def load_diffusion_model(sd, metadata, filename, options):
         options = dict(options, custom_operations=ops.GGMLOps)
         gguf_patcher.classic_notice()
     with _comfy.cuda_device_context(options['load_device']):
-        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf)
+        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf or classic)
     if patcher is None:
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
     if is_gguf:
@@ -303,10 +303,13 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
     from modules_forge import forge_loader, torch_compile
     # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
-    # with dynamic VRAM only GGUF weights load as a classic, compilable model
-    dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict)
-    with torch.inference_mode(not torch_compile.compiles(family, forge_loader.args, dynamic)):
-        parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options)}
+    # torch.compile does not compile a dynamically loaded model, so with compile on the family loads classic, as GGUF weights do
+    classic = torch_compile.wanted(family, forge_loader.args)
+    dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict) and not classic
+    ordinary = torch_compile.compiles(family, forge_loader.args, dynamic)
+    with torch.inference_mode(not ordinary):
+        parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options, classic=classic)}
+    torch_compile.mark(parts['diffusion_model'], ordinary and not parts['diffusion_model'].is_dynamic())
     option = text_encoder_option(family, checkpoint_info)
     encoder = option.create_text_encoder(family)
     encoder.option = option

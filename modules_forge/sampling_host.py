@@ -182,6 +182,8 @@ def sample_processing(p, mode):
             p.extra_generation_params["Refiner switch at"] = p.refiner_switch_at
             with sd_models.SkipWritingToConfig():
                 sd_models.reload_model_weights(info=p.refiner_checkpoint_info)
+            from modules_forge import args_parser, torch_compile
+            torch_compile.reconcile(p.sd_model, args_parser.args)
             if not p.disable_extra_networks:
                 extra_networks.activate(p, p.extra_network_data)
             p.setup_conds()

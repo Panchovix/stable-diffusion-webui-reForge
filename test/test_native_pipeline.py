@@ -1811,6 +1811,10 @@ def run_checks():
                 forge_loader.apply_attention_override(unet)
                 first = unet.model_options["transformer_options"].get("optimized_attention_override")
             sd_model = forge_loader.native_model(types.SimpleNamespace(record=lambda name: None), checkpoint, forge_objects, "Automatic", torch.device("cpu"))
+            # the compile is set up by the first generation, on a model loaded with compile support
+            torch_compile.mark(unet, True)
+            sd_model.forge_objects_original = forge_objects
+            torch_compile.reconcile(sd_model, forge_loader.args)
         override = unet.model_options["transformer_options"].get("optimized_attention_override")
         return types.SimpleNamespace(override=override, first=first if twice else None, setter=setter, register=register, sage_spy=sage_spy,
                                      compile_sage=compile_kwargs.call_args.args[1] if compile_kwargs.called else None, lines=out.getvalue().splitlines(),
@@ -2067,7 +2071,8 @@ def run_checks():
         def _load_clip_from_checkpoint(self):
             self.clip_model = quantized_encoder()
 
-    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args: modes.append(torch.is_inference_mode_enabled()) or "dit",
+    dit = types.SimpleNamespace(model=types.SimpleNamespace(), is_dynamic=lambda: False)
+    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args, **kwargs: modes.append(torch.is_inference_mode_enabled()) or dit,
              "text_encoder_option": lambda *args: types.SimpleNamespace(create_text_encoder=lambda family: QuantizedEncoder()), "vae_file": lambda *args: "vae.safetensors",
              "load_vae": lambda *args: modes.append(torch.is_inference_mode_enabled()) or "vae"}
     saved = {k: getattr(role_loader, k) for k in stubs}
@@ -2497,7 +2502,8 @@ def run_checks():
         and torch.equal(final.unbind()[1], graph_audio["samples"]) and flf_p.sd_model.forge_objects.vae.calls[0][0] == [1, 128, 2, 4, 8])
 
     calls = []
-    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args: calls.append(("dit", torch.is_inference_mode_enabled())) or "dit",
+    dit = types.SimpleNamespace(model=types.SimpleNamespace(), is_dynamic=lambda: False)
+    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args, **kwargs: calls.append(("dit", torch.is_inference_mode_enabled())) or dit,
              "text_encoder_option": lambda *args: types.SimpleNamespace(create_text_encoder=lambda family: types.SimpleNamespace(_load_clip_from_checkpoint=lambda: calls.append(("text_encoder", torch.is_inference_mode_enabled())))),
              "vae_file": lambda family, role, checkpoint_info: f"{role}.safetensors", "load_vae": lambda path, family=None: calls.append((path, torch.is_inference_mode_enabled())) or path}
     saved = {k: getattr(role_loader, k) for k in stubs}

@@ -221,6 +221,8 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
 
     with sd_models.SkipWritingToConfig():
         sd_models.reload_model_weights(info=refiner_checkpoint_info)
+    from modules_forge import args_parser, torch_compile
+    torch_compile.reconcile(sd_models.model_data.get_sd_model(), args_parser.args)
 
     if not cfg_denoiser.p.disable_extra_networks:
         extra_networks.activate(cfg_denoiser.p, cfg_denoiser.p.extra_network_data)

@@ -81,8 +81,8 @@ def cache_checks():
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'})
     checks['model cache: a checkpoint loaded with sd_unet_dtype fp16 while the setting is bf16 is torn down and loaded again (#504), the new model is first in the list'] = (
         result is not a and result.sd_checkpoint_info.title == 'a' and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')] and ('vae', 'a') not in seen
-        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'Automatic', 'torch_compile': False,
-                                     'torch_compile_mode': None, 'vae_file': '/models/VAE/sdxl_vae.safetensors'}
+        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'Automatic', 'torch_compile_capable': False,
+                                     'vae_file': '/models/VAE/sdxl_vae.safetensors'}
         and 'Reloading a: it was loaded with sd_unet_dtype fp16, the setting is now bf16' in printed)
 
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
@@ -101,31 +101,24 @@ def cache_checks():
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'sage'})
     checks['model cache: a checkpoint loaded with the attention_kernel of the setting is reused'] = result is a and seen == [('set', 'a', True), ('vae', 'a')] and 'Reloading' not in printed
 
-    # recorded is what the load compiled: this CPU process runs without --torch-compile and without dynamic VRAM
-    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', attention_kernel='Automatic', torch_compile=False, torch_compile_mode=None)
+    # recorded is whether the load can compile without a reload: this CPU process runs without --torch-compile and without dynamic VRAM
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', attention_kernel='Automatic', torch_compile_capable=False)
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'torch_compile': 'on'})
-    checks['model cache: a checkpoint loaded without compile while torch_compile is now on is torn down and loaded again, the new model records the compile'] = (
-        result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')]
-        and (result.load_settings['torch_compile'], result.load_settings['torch_compile_mode']) == (True, 'default')
-        and 'Reloading a: it was loaded with torch.compile off, the settings now give default' in printed)
+    checks['model cache: a checkpoint loaded without compile support while torch_compile is now on is torn down and loaded again, the new model records its support'] = (
+        result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')] and 'torch_compile_capable' in result.load_settings
+        and 'Reloading a: it was loaded without compile support, torch.compile is now on' in printed)
 
-    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=True, torch_compile_mode='default')
-    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'torch_compile': 'on', 'torch_compile_mode': 'reduce-overhead'})
-    checks['model cache: a compiled checkpoint whose compile mode changed is torn down and loaded again'] = (
-        result is not a and seen[:2] == [('teardown', 'a'), ('load', 'a')] and result.load_settings['torch_compile_mode'] == 'reduce-overhead'
-        and 'Reloading a: it was loaded with torch.compile default, the settings now give reduce-overhead' in printed)
-
-    for name, settings in (('torch_compile_mode changed while compile is off', {'torch_compile_mode': 'reduce-overhead'}),
-                           ('torch_compile Command line to off without --torch-compile', {'torch_compile': 'off', 'torch_compile_mode': 'reduce-overhead'}),
-                           ('torch_compile_eager', {'torch_compile_eager': True})):
-        a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=False, torch_compile_mode=None)
+    for name, settings in (('torch_compile on', {'torch_compile': 'on'}), ('torch_compile on with another mode', {'torch_compile': 'on', 'torch_compile_mode': 'reduce-overhead'}),
+                           ('torch_compile off', {'torch_compile': 'off'}), ('torch_compile_eager', {'torch_compile': 'on', 'torch_compile_eager': True})):
+        a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile_capable=True)
         result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', **settings})
-        checks[f'model cache: a checkpoint is reused when {name}, nothing compiles differently'] = result is a and seen == [('set', 'a', True), ('vae', 'a')] and 'Reloading' not in printed
+        checks[f'model cache: a checkpoint loaded with compile support is reused with {name}, the next generation applies it'] = result is a and seen == [('set', 'a', True), ('vae', 'a')] and 'Reloading' not in printed
 
-    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=False, torch_compile_mode=None)
-    a.forge_objects.unet = types.SimpleNamespace(is_dynamic=lambda: True)
-    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'torch_compile': 'on'})
-    checks['model cache: a dynamically loaded checkpoint is reused when torch_compile turns on, it would not compile'] = result is a and 'Reloading' not in printed
+    for name, settings in (('torch_compile off', {'torch_compile': 'off'}), ('torch_compile_mode changed while compile is off', {'torch_compile_mode': 'reduce-overhead'}),
+                           ('torch_compile Command line without --torch-compile', {'torch_compile': 'Command line'}), ('torch_compile_eager', {'torch_compile_eager': True})):
+        a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile_capable=False)
+        result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', **settings})
+        checks[f'model cache: a checkpoint loaded without compile support is reused when {name}, nothing would compile'] = result is a and seen == [('set', 'a', True), ('vae', 'a')] and 'Reloading' not in printed
 
     def onchange(active, settings):
         reloads = []
@@ -135,14 +128,16 @@ def cache_checks():
             initialize_util.reload_model_for_compile_change()
         return reloads, out.getvalue()
 
-    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile=False, torch_compile_mode=None)
-    mode_only = onchange(a, {'torch_compile_mode': 'reduce-overhead'})
-    to_off = onchange(a, {'torch_compile': 'off'})
-    to_on = onchange(a, {'torch_compile': 'on'})
-    unrecorded = onchange(model('a'), {'torch_compile': 'on'})
-    checks['onchange: the active model reloads only when a load would compile it otherwise, a model without recorded settings reloads as before'] = (
-        mode_only == ([], '') and to_off == ([], '') and onchange(None, {'torch_compile': 'on'}) == ([], '')
-        and to_on == ([True], 'Reloading a: it was loaded with torch.compile off, the settings now give default\n') and unrecorded[0] == [True])
+    def loaded_model(capable):
+        m = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', torch_compile_capable=capable)
+        m.forge_objects_original = types.SimpleNamespace(unet=types.SimpleNamespace(model=types.SimpleNamespace(compile_capable=capable)))
+        return m
+
+    reload_line = 'Reloading a: it was loaded without compile support, torch.compile is now on\n'
+    checks['onchange: the active model reloads once when torch_compile turns on and it was loaded without compile support, never for off or a new mode'] = (
+        onchange(loaded_model(False), {'torch_compile': 'on'}) == ([True], reload_line) and onchange(loaded_model(True), {'torch_compile': 'on'}) == ([], '')
+        and onchange(loaded_model(False), {'torch_compile': 'off'}) == ([], '') and onchange(loaded_model(False), {'torch_compile_mode': 'reduce-overhead'}) == ([], '')
+        and onchange(None, {'torch_compile': 'on'}) == ([], ''))
 
     a = model('a', sd_unet_dtype='Automatic', sd_text_encoder='TE: qwen_3_06b_base')
     same, same_seen, _, _ = run([b, a], 'a', {'sd_unet_dtype': 'Automatic', 'sd_text_encoder': 'Automatic'}, native='TE: qwen_3_06b_base')

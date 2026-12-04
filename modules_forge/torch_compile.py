@@ -116,32 +116,44 @@ def compiles(family, cmd_args, dynamic):
     return wanted(family, cmd_args) and not dynamic
 
 
-def is_dynamic(sd_model):
-    unet = getattr(getattr(sd_model, "forge_objects", None), "unet", None)
-    return bool(unet is not None and hasattr(unet, "is_dynamic") and unet.is_dynamic())
+def mark(unet, capable):
+    # on the inner model, which the clones of the patcher share
+    unet.model.compile_capable = bool(capable)
 
 
-def load_settings(cmd_args, dynamic):
-    compiled = compiles(None, cmd_args, dynamic)
-    return {"torch_compile": compiled, "torch_compile_mode": effective_mode(cmd_args) if compiled else None}
+def capable(unet):
+    """Whether the diffusion model was loaded classic with ordinary weights, so it can be compiled without a reload"""
+    return bool(getattr(getattr(unet, "model", None), "compile_capable", False))
 
 
-def load_settings_changed(recorded, cmd_args, dynamic):
-    """Why a model loaded with the recorded compile would load with another one now, None if it would not"""
-    def describe(settings):
-        return settings.get("torch_compile_mode") if settings.get("torch_compile") else "off"
+def model_unet(sd_model):
+    objects = getattr(sd_model, "forge_objects_original", None) or getattr(sd_model, "forge_objects", None)
+    return getattr(objects, "unet", None)
 
-    before, now = describe(recorded), describe(load_settings(cmd_args, dynamic))
-    if before != now:
-        return f"it was loaded with torch.compile {before}, the settings now give {now}"
+
+def load_settings(sd_model):
+    return {"torch_compile_capable": capable(model_unet(sd_model))}
+
+
+def load_settings_changed(recorded, cmd_args):
+    """Why a model loaded with the recorded compile support has to load again now, None if it does not"""
+    if wanted(None, cmd_args) and not recorded.get("torch_compile_capable", False):
+        return "it was loaded without compile support, torch.compile is now on"
     return None
 
 
+def settings_key(cmd_args):
+    # what compile_kwargs reads from the settings and the flags, the rest of the kwargs is fixed for a loaded model
+    return (cmd_args.torch_compile_backend, compile_mode(cmd_args), cmd_args.torch_compile_static, cmd_args.torch_compile_cudagraphs,
+            tuple(bool(getattr(cmd_args, flag)) for flag in FLAG_OPTIONS.values()))
+
+
 class CompiledApplyModel:
-    def __init__(self, compiled, cudagraphs, mode=None):
+    def __init__(self, compiled, cudagraphs, mode=None, settings=None):
         self.compiled = compiled
         self.cudagraphs = cudagraphs
         self.mode = mode
+        self.settings = settings
         self.eager_reason = None
         self.new_batch()
 
@@ -256,14 +268,58 @@ def apply(unet, cmd_args, family=None):
         compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
-    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args)))
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args)))
 
 
-def compiled_wrapper(sd_model):
-    unet = getattr(getattr(sd_model, "forge_objects", None), "unet", None)
+def patcher_wrapper(unet):
     if unet is None or not hasattr(unet, "get_wrappers"):
         return None
     return next((w for w in unet.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY) if isinstance(w, CompiledApplyModel)), None)
+
+
+def compiled_wrapper(sd_model):
+    return patcher_wrapper(getattr(getattr(sd_model, "forge_objects", None), "unet", None))
+
+
+def reconcile(sd_model, cmd_args):
+    """Brings the compile wrapper of the base patcher in line with the settings, before the LoRA clone of the generation"""
+    unet = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
+    if unet is None or not hasattr(unet, "get_wrappers"):
+        return
+    family = getattr(sd_model, "family", None)
+    if not wanted(family, cmd_args):
+        state = "off"
+    elif not capable(unet):
+        state = "unsupported"
+    else:
+        state = settings_key(cmd_args)
+    # each message once per change of state, not per generation
+    if getattr(sd_model, "compile_state", None) == state:
+        return
+    sd_model.compile_state = state
+    wrapper = patcher_wrapper(unet)
+    if state == "off":
+        if wrapper is not None:
+            unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+            print("torch.compile: off in Settings, the model runs eager")
+    elif state == "unsupported":
+        print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
+    elif wrapper is None or wrapper.mode != effective_mode(cmd_args) or wrapper.settings != state:
+        if family is not None and not family.compile_verified:
+            print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
+        apply(unet, cmd_args, family)
+        built = patcher_wrapper(unet)
+        if built is not None and built is not wrapper:
+            print(f"torch.compile: {built.mode} from the next step")
+    # a LoRA clone kept from an earlier generation (the LoRA did not change) does not see the base patcher again
+    target = patcher_wrapper(unet)
+    for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
+        other = getattr(objects, "unet", None)
+        if other is None or other is unet or not hasattr(other, "get_wrappers") or patcher_wrapper(other) is target:
+            continue
+        other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+        if target is not None:
+            other.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, target)
 
 
 def new_batch(sd_model):
@@ -288,7 +344,8 @@ def infotext(sd_model):
 
 @contextlib.contextmanager
 def uniform_grad_mode(patcher):
-    if patcher.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY):
+    # a model that can be compiled keeps its weights ordinary also while the wrapper is off, so it can turn on without a reload
+    if capable(patcher) or patcher.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY):
         with torch.inference_mode(False), torch.no_grad():
             yield
     else:

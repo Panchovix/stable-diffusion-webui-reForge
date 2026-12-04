@@ -937,7 +937,7 @@ def load_settings_changed(model):
     kernel = attention_kernel.option()
     if recorded.get('attention_kernel', 'Automatic') != kernel:
         return f"it was loaded with attention_kernel {recorded.get('attention_kernel', 'Automatic')}, the setting is now {kernel}"
-    changed = torch_compile.load_settings_changed(recorded, forge_loader.args, torch_compile.is_dynamic(model))
+    changed = torch_compile.load_settings_changed(recorded, forge_loader.args)
     if changed:
         return changed
     family = role_loader.native_diffusion_model(model.filename)
@@ -1029,7 +1029,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         if not hasattr(sd_model, 'load_settings'):
             # the A1111 path applies the text encoder setting after the load, in this function
             sd_model.load_settings = {'sd_unet_dtype': sd_model.weights_info['selected'], 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'), 'attention_kernel': attention_kernel.option(),
-                                      **torch_compile.load_settings(forge_loader.args, torch_compile.is_dynamic(sd_model))}
+                                      **torch_compile.load_settings(sd_model)}
     finally:
         # Always clear state dict, even on failure
         if 'state_dict' in locals():

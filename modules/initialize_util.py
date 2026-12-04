@@ -189,20 +189,13 @@ def reload_model_for_text_encoder_change():
     return sd_models.reload_model_weights(forced_reload=True)
 
 def reload_model_for_compile_change():
-    """Reloads the active model only when a load would now compile it otherwise"""
+    """Reloads the active model once when torch.compile turns on and it was loaded without compile support, the next generation applies the rest"""
     from modules import sd_models
     from modules_forge import forge_loader, torch_compile
     model = sd_models.model_data.sd_model
-    if model is None:
+    if model is None or not torch_compile.wanted(getattr(model, 'family', None), forge_loader.args) or torch_compile.capable(torch_compile.model_unet(model)):
         return
-    recorded = getattr(model, 'load_settings', None)
-    if recorded is not None:
-        changed = torch_compile.load_settings_changed(recorded, forge_loader.args, torch_compile.is_dynamic(model))
-        if changed is None:
-            if torch_compile.option() == "on" and torch_compile.is_dynamic(model):
-                torch_compile.dynamic_notice(forge_loader.args)
-            return
-        print(f"Reloading {model.sd_checkpoint_info.title}: {changed}")
+    print(f"Reloading {model.sd_checkpoint_info.title}: it was loaded without compile support, torch.compile is now on")
     return sd_models.reload_model_weights(forced_reload=True)
 
 def configure_opts_onchange():
@@ -220,7 +213,6 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
     shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
     shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
-    shared.opts.onchange("torch_compile_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
     startup_timer.record("opts onchange")
 
 
