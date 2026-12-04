@@ -883,6 +883,13 @@ def hires(p, family, unet, objects, latent, variant=None):
                   scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True)
 
 
+def cold_start(unet):
+    # HiDream-O1 keeps the prompt prefix K/V between calls, so a generation would depend on the previous one
+    clear = getattr(getattr(unet.model, 'diffusion_model', None), 'clear_kv_cache', None)
+    if clear is not None:
+        clear()
+
+
 def generate(p):
     import torch
     from modules import shared
@@ -910,6 +917,7 @@ def generate(p):
     feature_gate.check_video(p, family)
     enhance(p, family)
     objects = p.sd_model.forge_objects
+    cold_start(objects.unet)
     groups = batches(p.prompts, p.negative_prompts)
     scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps) for g in groups]
     positive, negative = (prompt_route.flat(x) for x in scheduled[0])

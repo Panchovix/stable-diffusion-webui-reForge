@@ -886,6 +886,11 @@ def run_checks():
     p = hires_p("Anima", 48, 48, "None")
     out, seen, _ = toy_generate(p)
     checks["toy generate hires with an image upscaler (None, a PIL resize): decode, resize and encode per image before the second pass"] = len(seen) == 7 and list(out[0].shape) == [3, 6, 6] and [c[0] for c in p.sd_model.forge_objects.vae.calls] == ["decode", "encode", "decode"]
+    p = hires_p("Anima", 48, 48)
+    cleared = []
+    p.sd_model.forge_objects.unet.model.diffusion_model.clear_kv_cache = lambda: cleared.append(len(calls))
+    _, seen, _ = toy_generate(p)
+    checks["toy generate hires: generate clears the K/V cache of the diffusion model (HiDream-O1) once, before the first pass, and keeps it for the second"] = cleared == [0] and len(seen) == 7
     try:
         toy_generate(hires_p("Anima", 48, 48, firstpass_image=object()))
         refused = False
