@@ -122,18 +122,16 @@ def vae_branches():
 
 
 def has_parts(config, sd, prefix):
-    # keys outside the diffusion model that comfy takes as VAE or text encoder, without the sentinels some classes add
+    # keys outside the diffusion model that comfy takes as VAE or text encoder, without the sentinels some classes add,
+    # or both parts from sentinels alone: a class that keeps them inside its diffusion model (HiDream-O1)
     rest = {k: v for k, v in sd.items() if not k.startswith(prefix)}
-    if not rest:
-        return False
     try:
-        parts = list(config.process_vae_state_dict(comfy.utils.state_dict_prefix_replace(dict(rest), {k: '' for k in config.vae_key_prefix}, filter_keys=True)).values())
-        if config.clip_target(state_dict=dict(rest)) is not None:
-            parts += list(config.process_clip_state_dict(dict(rest)).values())
+        vae = config.process_vae_state_dict(comfy.utils.state_dict_prefix_replace(dict(rest), {k: '' for k in config.vae_key_prefix}, filter_keys=True))
+        clip = config.process_clip_state_dict(dict(rest)) if config.clip_target(state_dict=dict(rest)) is not None else {}
     except Exception:
         return False
     found = {id(tensor) for tensor in rest.values()}
-    return any(id(tensor) in found for tensor in parts)
+    return any(id(tensor) in found for tensor in list(vae.values()) + list(clip.values())) or bool(vae and clip)
 
 
 def detect(path, header, base):

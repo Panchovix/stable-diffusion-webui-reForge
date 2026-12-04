@@ -377,7 +377,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
         checkpoint = next((x for x in (f'{res.get("Model")} [{res["Family"]}]', res.get("Model")) if x in sd_models.checkpoint_aliases), None)
         if checkpoint is not None:
             res["Model hash"] = checkpoint
-        encoder = next((x for x in sd_text_encoder.text_encoder_options if os.path.basename(getattr(getattr(x, "te_info", None), "filename", None) or "") == res.get("Text encoder")), None)
+        encoder = next((x for x in sd_text_encoder.text_encoder_options if getattr(getattr(x, "te_info", None), "filename", None) and sd_text_encoder.infotext_name(x.te_info) == res.get("Text encoder")), None)
         if encoder is not None:
             res["Text encoder"] = encoder.label
 

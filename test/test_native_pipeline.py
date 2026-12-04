@@ -458,6 +458,12 @@ def run_checks():
         native = infotext_utils.parse_generation_parameters("a cat\nNegative prompt: low\nSteps: 2, Sampler: Euler, CFG scale: 4.0, Seed: 1, Size: 64x64, Model hash: bd43b7cffe, Model: anima-base-v1.0, Family: Anima, Text encoder: qwen_3_06b_base.safetensors, Sampling mode: native, VAE: qwen_image_vae.safetensors")
         sd = infotext_utils.parse_generation_parameters("a cat\nSteps: 2, Sampler: Euler, CFG scale: 5.0, Seed: 1, Size: 64x64, Model hash: 6ce0161689, Model: v1-5-pruned-emaonly, VAE: x.safetensors")
         mapped = infotext_utils.create_override_settings_dict([f"{k}: {native[k]}" for k in ("Model hash", "Text encoder", "VAE")])
+        sd3 = ["/x/sd3/clip_g.safetensors", "/x/sd3/clip_l.safetensors", "/x/sd3/t5xxl.safetensors"]
+        folder = types.SimpleNamespace(label="TE: sd3 (L+G+T5)", te_info=types.SimpleNamespace(filename=sd3[0], filenames=sd3))
+        sd_text_encoder.text_encoder_options[:] = [types.SimpleNamespace(label="TE: sd3/clip_g", te_info=types.SimpleNamespace(filename=sd3[0])), folder]
+        sd_text_encoder.current_text_encoder_option = folder
+        folder_fields = native_pipeline.infotext(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=anima), variant=None))
+        folder_native = infotext_utils.parse_generation_parameters(f"a cat\nSteps: 2, Sampler: Euler, CFG scale: 4.0, Seed: 1, Size: 64x64, Model: anima-base-v1.0, Family: Anima, Text encoder: {folder_fields['Text encoder']}, Sampling mode: native")
     finally:
         sd_text_encoder.current_text_encoder_option = saved[0]
         sd_models.checkpoint_aliases.clear()
@@ -468,6 +474,7 @@ def run_checks():
     checks["infotext: family class, text encoder file and sampling mode for native families"] = fields == {"Family": "Anima", "Variant": None, "Text encoder": "qwen_3_06b_base.safetensors", "Sampling mode": "native"}
     checks["paste back: the checkpoint by title with the class suffix, the text encoder by file and the VAE map to their settings"] = mapped == {"sd_model_checkpoint": "anima-base-v1.0 [Anima]", "sd_text_encoder": "TE: qwen_3_06b_base", "sd_vae": "qwen_image_vae.safetensors"}
     checks["paste back: an SD infotext keeps its model hash and has no text encoder"] = sd["Model hash"] == "6ce0161689" and "Text encoder" not in sd
+    checks["infotext: a text encoder folder writes all of its files and pastes back as the folder, not as the single file of its first part"] = folder_fields["Text encoder"] == "clip_g.safetensors+clip_l.safetensors+t5xxl.safetensors" and folder_native["Text encoder"] == "TE: sd3 (L+G+T5)"
 
     import comfy.model_base
     import comfy.model_patcher

@@ -15,10 +15,9 @@ What each status means:
 
 How the classes without hints for every part load by role:
 
-- Pixel space classes (`ZImagePixelSpace`, `PixelDiTT2I`, `ChromaRadiance`, `HiDreamO1`, `SenseNovaU15`) sample RGB pixels: loaded by role they take no VAE file, as the `pixel_space` choice of ComfyUI's VAELoader.
-- Classes whose text encoder is two files (Flux.1 with `clip_l` and `t5xxl`, Kandinsky 5 image and video with Qwen2.5-VL 7B and `clip_l`, NewBie on `Lumina2` with `gemma_3_4b` and `jina_clip_v2`, HunyuanVideo with `llava_llama3` and `clip_l`, HunyuanVideo 1.5 with Qwen2.5-VL 7B and `byt5_small_glyphxl`, ACE-Step 1.5 with its two Qwen3 files) load it from a folder in `models/text_encoders` that holds exactly those two `.safetensors` files, chosen in the Text Encoder setting. One file alone loads a different encoder.
-- SD3 (three text encoder files) and HiDream-I1 (four) cannot load their whole text encoder by role: with one file the text encoder type of the hints loads only that part. Their checkpoints with the text encoders inside load whole.
-- HiDream-O1 runs its text encoder inside the diffusion model, and the role loader always asks for a text encoder file, so it does not load by role.
+- Pixel space classes (`ZImagePixelSpace`, `PixelDiTT2I`, `ChromaRadiance`, `SenseNovaU15`) sample RGB pixels: loaded by role they take no VAE file, as the `pixel_space` choice of ComfyUI's VAELoader.
+- Classes whose text encoder is two, three or four files load it from a folder in `models/text_encoders` that holds exactly those `.safetensors` files, or a GGUF text encoder for one of them, chosen in the Text Encoder setting, as ComfyUI's Dual, Triple and Quadruple CLIP loaders. Two files: Flux.1 with `clip_l` and `t5xxl`, Kandinsky 5 image and video with Qwen2.5-VL 7B and `clip_l`, NewBie on `Lumina2` with `gemma_3_4b` and `jina_clip_v2`, HunyuanVideo with `llava_llama3` and `clip_l`, HunyuanVideo 1.5 with Qwen2.5-VL 7B and `byt5_small_glyphxl`, ACE-Step 1.5 with its two Qwen3 files. Three files: SD3 with `clip_l`, `clip_g` and `t5xxl`. Four files: HiDream-I1 with `clip_l`, `clip_g`, `t5xxl` and `llama`. ComfyUI builds three files only as SD3's encoder and four only as HiDream-I1's, so another class stops with an error. One file alone loads a different encoder, or only that part of it.
+- HiDream-O1, also a pixel space class, runs its text encoder inside the diffusion model: its single file is indexed as a checkpoint and loads whole, without a text encoder or VAE file.
 
 | Class | What it is | Status in reForge |
 |---|---|---|

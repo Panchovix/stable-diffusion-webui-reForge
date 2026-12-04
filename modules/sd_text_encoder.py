@@ -12,6 +12,8 @@ from comfy.sd import CLIP
 
 # Global state for text encoder management
 text_encoder_options = []
+# a folder of text encoder files loads as one encoder, as ComfyUI's Dual, Triple and Quadruple CLIP loaders
+FOLDER_PARTS = {2: 'L+G', 3: 'L+G+T5', 4: 'L+G+T5+Llama'}
 current_text_encoder_option = None
 current_text_encoder = None
 
@@ -214,6 +216,11 @@ class CheckpointTextEncoder(SdTextEncoder):
             # Clear the reference
             self.clip_model = None
 
+def infotext_name(info):
+    # a folder writes all of its files, so pasting it back restores the folder and not its first file
+    return '+'.join(os.path.basename(x) for x in getattr(info, 'filenames', None) or [info.filename])
+
+
 def gguf_text_encoder(path):
     from modules_forge import model_index
     entry = model_index.scan(path)
@@ -276,9 +283,9 @@ def list_text_encoders():
     
     for name in sorted(os.listdir(te_dir)) if os.path.isdir(te_dir) else []:
         folder = os.path.join(te_dir, name)
-        files = sorted(os.path.join(folder, x) for x in os.listdir(folder) if x.lower().endswith('.safetensors')) if os.path.isdir(folder) else []
-        if len(files) == 2:
-            text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} (L+G)", model_name=name, filenames=files)))
+        files = sorted(path for path in (os.path.join(folder, x) for x in os.listdir(folder)) if path.lower().endswith('.safetensors') or path.lower().endswith('.gguf') and gguf_text_encoder(path)) if os.path.isdir(folder) else []
+        if len(files) in FOLDER_PARTS:
+            text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} ({FOLDER_PARTS[len(files)]})", model_name=name, filenames=files)))
 
     # Allow extensions to add their own text encoder options
     new_options = script_callbacks.list_text_encoders_callback()

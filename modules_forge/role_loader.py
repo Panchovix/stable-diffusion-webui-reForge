@@ -157,6 +157,10 @@ def load_text_encoders(paths, family, options=None):
     from modules import shared
     from modules_forge import forge_loader
     options = options or {}
+    # ComfyUI builds three files as SD3's text encoder and four as HiDream-I1's, whatever the type
+    built = {3: 'SD3', 4: 'HIDREAM'}.get(len(paths))
+    if built is not None and clip_type(family) != getattr(comfy.sd.CLIPType, built):
+        raise RuntimeError(f"{family.label or family.name} cannot load the text encoder {', '.join(os.path.basename(p) for p in paths)}: ComfyUI reads {len(paths)} files only as the {'SD3' if built == 'SD3' else 'HiDream-I1'} text encoder")
     state_dicts, tokenizer_data, labels = [], {}, []
     gguf_paths = [path for path in paths if path.lower().endswith('.gguf')]
     if gguf_paths:

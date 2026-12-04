@@ -1,5 +1,6 @@
 import dataclasses
 import importlib
+import math
 import os
 import re
 import subprocess
@@ -84,6 +85,8 @@ def run_checks():
     checks["priority families unverified until their windows"] = all(not f.verified for f in families_now.values())
     checks["smoke_verified only where the hints set it, 39 classes and none of the priority families"] = {n for n, f in families_now.items() if f.smoke_verified} == {n for n, h in family_hints.HINTS.items() if h.get("smoke_verified")} and len({n for n, f in families_now.items() if f.smoke_verified}) == 39 and not any(families_now[n].smoke_verified for n in ("Anima", "MOSSImage", "Krea2", "MiniMaxH3", "MiniMaxH3Image", "LTXAV", "Flux2"))
     checks["Anima, MOSS-Image, MiniMax H3, LTXAV and Krea2 have a verified compile window"] = {n for n, f in families_now.items() if f.compile_verified} == {"Anima", "MOSSImage", "MiniMaxH3", "LTXAV", "Krea2"}
+    flux3 = families_now["Flux3"]
+    checks["Flux3: roles for the Automatic choice and the defaults of the official Klein templates, distilled and base"] = flux3.roles == {"text_encoder": "qwen3vl_4b_fp8_scaled", "vae": "flux2-vae_small"} and flux3.defaults == {"steps": 16, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "shift": math.log(16)} and flux3.variants == {"base": {"match": "klein-base", "defaults": {"steps": 50, "cfg": 4.0}}} and flux3.clip_type == "FLUX3"
     checks["the a1111 descriptors keep the hint fields at their defaults"] = all((f.clip_type, f.label, f.defaults, f.verified) == (None, None, None, False) for n, f in families_now.items() if n in A1111)
     return checks
 

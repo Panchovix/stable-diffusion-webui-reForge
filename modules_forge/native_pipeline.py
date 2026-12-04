@@ -643,12 +643,11 @@ def composable(p, family, unet, parts, cfg):
 
 
 def infotext(p):
-    import os
     from modules import sd_text_encoder
 
     family = p.sd_model.family
-    encoder = getattr(getattr(sd_text_encoder.current_text_encoder_option, 'te_info', None), 'filename', None)
-    out = {'Family': family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': os.path.basename(encoder) if encoder else None, 'Sampling mode': 'native'}
+    encoder = getattr(sd_text_encoder.current_text_encoder_option, 'te_info', None)
+    out = {'Family': family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': sd_text_encoder.infotext_name(encoder) if getattr(encoder, 'filename', None) else None, 'Sampling mode': 'native'}
     if family.kind in ('video', 'av'):
         out.update({'Frames': getattr(p, 'frames', None), 'FPS': fps(p)})
         upscale = getattr(p, 'video_upscaled', None)

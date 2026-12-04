@@ -254,7 +254,8 @@ HINTS = {
     'Flux': {'label': 'Flux.1', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'FluxSchnell': {'label': 'Flux.1 schnell', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'FluxInpaint': {'label': 'Flux.1 Fill', 'roles': {'vae': 'ae'}, 'smoke_verified': False},
-    'Flux3': {'label': 'Flux.3', 'smoke_verified': False},
+    # defaults of the official Klein templates, mu = ln(16) from their alpha 16: the distilled Klein samples 16 steps without CFG, Klein base 50 with CFG 4
+    'Flux3': {'label': 'Flux.3', 'defaults': {'steps': 16, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 2.772588722239781}, 'variants': {'base': {'match': 'klein-base', 'defaults': {'steps': 50, 'cfg': 4.0}}}, 'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'flux2-vae_small'}, 'smoke_verified': False},
     'Chroma': {'label': 'Chroma', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled', 'vae': 'ae'}, 'smoke_verified': True},
     'ChromaRadiance': {'label': 'Chroma Radiance', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled'}, 'smoke_verified': True},
     'SD3': {'label': 'Stable Diffusion 3', 'smoke_verified': True},

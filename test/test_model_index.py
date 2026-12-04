@@ -95,6 +95,91 @@ def synthetic_checks(model_index, scratch):
     return checks
 
 
+# files under the bases of the expected table and the role and class their header gives
+ON_DISK = {
+    'checkpoints/hidream_o1_image_dev_fp8_scaled.safetensors': ('checkpoint', 'HiDreamO1'),
+    'diffusion_models/flux3-image-klein-bf16.safetensors': ('diffusion_model', 'Flux3'),
+}
+
+
+def folder_checks(scratch):
+    import types
+    from unittest import mock
+    import comfy.sd
+    import comfy.supported_models
+    import torch
+    from modules import paths, sd_text_encoder, shared
+    from modules_forge import families, role_loader
+
+    checks = {}
+    encoders = os.path.join(scratch, 'text_encoders')
+    parts = {'one': ['clip_l'], 'pair': ['clip_l', 't5xxl'], 'sd3': ['clip_g', 'clip_l', 't5xxl'], 'hidream': ['clip_g', 'clip_l', 'llama', 't5xxl'], 'five': ['a', 'b', 'c', 'd', 'e']}
+    for folder, names in parts.items():
+        os.makedirs(os.path.join(encoders, folder))
+        for name in names:
+            write_safetensors(os.path.join(encoders, folder, name + '.safetensors'), {f'{name}.weight': [2, 2]})
+    # a GGUF part counts when it is a text encoder: llama of HiDream-I1 next to three safetensors, not a stray GGUF next to a pair
+    os.makedirs(os.path.join(encoders, 'hidream_gguf'))
+    for name in ('clip_g.safetensors', 'clip_l.safetensors', 't5xxl.safetensors', 'llama.gguf'):
+        open(os.path.join(encoders, 'hidream_gguf', name), 'wb').close()
+    open(os.path.join(encoders, 'pair', 'stray.gguf'), 'wb').close()
+    with mock.patch.object(paths, 'models_path', scratch), mock.patch.object(shared.cmd_opts, 'text_encoders_dir', None), mock.patch.object(shared.cmd_opts, 'ckpt_dir', None), mock.patch.object(sd_text_encoder, 'gguf_text_encoder', lambda path: os.path.basename(path) == 'llama.gguf'):
+        sd_text_encoder.list_text_encoders()
+        folders = {option.label: option for option in sd_text_encoder.text_encoder_options if option.te_info.filenames}
+    print('text encoder folders listed:', {label: len(option.te_info.filenames) for label, option in folders.items()})
+    checks['text encoder folders of 2, 3 and 4 files are one choice each with its label, of 1 and 5 files none, a GGUF text encoder counts as a part and another GGUF does not'] = (
+        sorted(folders) == ['TE: hidream (L+G+T5+Llama)', 'TE: hidream_gguf (L+G+T5+Llama)', 'TE: pair (L+G)', 'TE: sd3 (L+G+T5)'] and len(folders['TE: pair (L+G)'].te_info.filenames) == 2)
+
+    calls = []
+
+    def load(state_dicts, **kwargs):
+        calls.append((len(state_dicts), kwargs['clip_type']))
+        return types.SimpleNamespace(cond_stage_model=torch.nn.Module())
+
+    loaded = {}
+    with mock.patch.object(comfy.sd, 'load_text_encoder_state_dicts', load):
+        for label, cls in (('TE: sd3 (L+G+T5)', comfy.supported_models.SD3), ('TE: hidream (L+G+T5+Llama)', comfy.supported_models.HiDream)):
+            option = folders.get(label)
+            if option is not None:
+                loaded[label] = option.create_text_encoder(families.describe(cls))._load_clip_from_checkpoint() is not None
+    print('state dicts and clip type passed to load_text_encoder_state_dicts:', calls)
+    checks['the loader passes every file of a folder of 3 or 4 to load_text_encoder_state_dicts with the clip type of the family'] = calls == [(3, comfy.sd.CLIPType.SD3), (4, comfy.sd.CLIPType.HIDREAM)] and all(loaded.values()) and len(loaded) == 2
+    errors = []
+    with mock.patch.object(comfy.sd, 'load_text_encoder_state_dicts', load):
+        for label, cls in (('TE: sd3 (L+G+T5)', comfy.supported_models.HiDream), ('TE: hidream (L+G+T5+Llama)', comfy.supported_models.SD3)):
+            try:
+                role_loader.load_text_encoders(folders[label].te_info.filenames, families.describe(cls))
+            except RuntimeError as e:
+                errors.append(str(e))
+    print('mismatched folders:', errors)
+    checks['three files for HiDream-I1 and four for SD3 stop before loading, ComfyUI would build the other encoder'] = len(calls) == 2 and errors == [
+        'HiDream-I1 cannot load the text encoder clip_g.safetensors, clip_l.safetensors, t5xxl.safetensors: ComfyUI reads 3 files only as the SD3 text encoder',
+        'Stable Diffusion 3 cannot load the text encoder clip_g.safetensors, clip_l.safetensors, llama.safetensors, t5xxl.safetensors: ComfyUI reads 4 files only as the HiDream-I1 text encoder']
+    sd_text_encoder.list_text_encoders()
+    return checks
+
+
+def checkpoint_checks(model_index, scratch, expected=None):
+    checks = {}
+    os.makedirs(scratch)
+    hidream_o1, flux3 = os.path.join(scratch, 'hidream_o1.safetensors'), os.path.join(scratch, 'flux3.safetensors')
+    write_safetensors(hidream_o1, {'model.t_embedder1.mlp.0.weight': [4, 4], 'model.x_embedder.proj1.weight': [4, 4], 'model.language_model.embed_tokens.weight': [4, 4]})
+    write_safetensors(flux3, {'content_mode_blocks.image.0.attn_out.weight': [256, 256], 'single_stream_modulations.txt.lin.weight': [4, 256], 'txt_mode_blocks.0.attn_out.weight': [4, 4], 'single_blocks.0.qkv.weight': [4, 4]})
+    entries = {name: model_index.scan(path) for name, path in (('HiDreamO1', hidream_o1), ('Flux3', flux3))}
+    print('synthetic entries:', entries)
+    checks['a HiDream-O1 file with its text encoder and VAE inside is a checkpoint, a Flux3 file a diffusion model'] = (
+        [(entry['role'], entry.get('cls')) for entry in entries.values()] == [('checkpoint', 'HiDreamO1'), ('diffusion_model', 'Flux3')])
+    for rel, want in ON_DISK.items() if expected else []:
+        found = [base + rel for base in sorted(set(bases(expected).values())) if os.path.exists(base + rel)]
+        if not found:
+            print('skip: not found', rel)
+        for path in found:
+            entry = model_index.scan(path)
+            print(rel, {k: entry.get(k) for k in ('role', 'cls', 'prefix', 'read')})
+            checks[f'{os.path.basename(path)} from its header: {want[0]} of {want[1]}'] = (entry['role'], entry.get('cls')) == want
+    return checks
+
+
 def table_checks(model_index, expected, scratch):
     checks = {}
     base = bases(expected)
@@ -168,9 +253,14 @@ def run_checks(expected_path=None, scratch=None):
 
     scratch = scratch or tempfile.mkdtemp()
     checks = synthetic_checks(model_index, os.path.join(scratch, 'synthetic'))
+    checks.update(folder_checks(os.path.join(scratch, 'folders')))
+    expected = None
     if expected_path:
         with open(expected_path, encoding='utf-8') as f:
-            checks.update(table_checks(model_index, json.load(f), os.path.join(scratch, 'table')))
+            expected = json.load(f)
+    checks.update(checkpoint_checks(model_index, os.path.join(scratch, 'checkpoints'), expected))
+    if expected:
+        checks.update(table_checks(model_index, expected, os.path.join(scratch, 'table')))
     else:
         print('no expected table given: the checks over model folders are skipped')
     return checks
