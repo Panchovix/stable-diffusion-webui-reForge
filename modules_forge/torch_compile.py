@@ -4,6 +4,7 @@ import functools
 import inspect
 import logging
 import os
+import warnings
 
 import torch
 
@@ -28,6 +29,12 @@ FLAG_OPTIONS = {
     "trace.enabled": "torch_compile_trace",
     "trace.graph_diagram": "torch_compile_graph_diagram",
 }
+
+
+# TRITON_LIBDEVICE_PATH the server started with, otherwise inductor sets it while emulate_precision_casts is on
+STARTUP_LIBDEVICE = os.environ.get("TRITON_LIBDEVICE_PATH")
+# without a CUDA toolkit emulate_precision_casts keeps Triton's bundled libdevice, a 1 ULP difference in pow and erf
+warnings.filterwarnings("ignore", message=r".*; using Triton's bundled libdevice")
 
 
 def skip_step_guards(guard_entries):
@@ -100,6 +107,7 @@ class Settings:
     cudagraphs: bool
     static: bool
     options: tuple
+    emulate_precision_casts: bool = True
     # whether cudagraphs comes from the Settings radio, for the warnings only
     cudagraphs_setting: bool = dataclasses.field(default=False, compare=False)
 
@@ -128,6 +136,7 @@ def settings(cmd_args):
                     cudagraphs=on_off(graphs, getattr(cmd_args, "torch_compile_cudagraphs", False)),
                     static=on_off(setting("torch_compile_static"), getattr(cmd_args, "torch_compile_static", False)),
                     options=tuple(key for key in FLAG_OPTIONS if key in chosen),
+                    emulate_precision_casts=on_off(setting("torch_compile_emulate_precision_casts"), not getattr(cmd_args, "torch_compile_no_emulate_precision_casts", False)),
                     cudagraphs_setting=graphs in ("on", "off"))
 
 
@@ -190,7 +199,20 @@ def load_settings_changed(recorded, cmd_args):
 
 def settings_key(cmd_args):
     # what compile_kwargs reads from the settings and the flags, the rest of the kwargs is fixed for a loaded model
-    return settings(cmd_args)
+    config = settings(cmd_args)
+    # emulate_precision_casts is an inductor option, it does not rebuild the cudagraphs backend
+    return config if config.backend == "inductor" else dataclasses.replace(config, emulate_precision_casts=True)
+
+
+def toolkit_libdevice_off():
+    """Undoes the CUDA toolkit libdevice an emulated compile left in the process, so off compiles like a server started with it off"""
+    if STARTUP_LIBDEVICE is not None or os.environ.pop("TRITON_LIBDEVICE_PATH", None) is None:
+        return
+    try:
+        from triton import knobs
+    except ImportError:
+        return
+    del knobs.nvidia.libdevice_path
 
 
 class CompiledApplyModel:
@@ -246,6 +268,8 @@ def compile_kwargs(cmd_args, sage):
         mode = config.mode
         options = dict(list_mode_options(mode))
         options.update({key: True for key in config.options})
+        # keeps the bf16/fp16 rounding of eager between fused ops, explicit so TORCHINDUCTOR_EMULATE_PRECISION_CASTS does not decide
+        options["emulate_precision_casts"] = config.emulate_precision_casts
         if config.cudagraphs:
             options["triton.cudagraphs"] = True
         if sage or not config.cudagraphs:
@@ -308,6 +332,8 @@ def apply(unet, cmd_args, family=None):
         return
     if sage3 is not None:
         attention_sage3.compile_through_op()
+    if kwargs["options"].get("emulate_precision_casts") is False:
+        toolkit_libdevice_off()
     import torch._dynamo
     from torch._inductor.runtime.cache_dir_utils import default_cache_dir
 

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import warnings
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -82,7 +83,7 @@ def knob_checks():
     from torch._inductor import list_mode_options, list_options
 
     line = dict(torch_compile_backend="Command line", torch_compile_mode="Command line", torch_compile_cudagraphs="Command line",
-                torch_compile_static="Command line", torch_compile_options=[])
+                torch_compile_static="Command line", torch_compile_options=[], torch_compile_emulate_precision_casts="Command line")
 
     def parse(*flags):
         return args_parser.parser.parse_known_args(list(flags))[0]
@@ -124,7 +125,8 @@ def knob_checks():
                  and config("--torch-compile-static", torch_compile_static="off").static is False and config(torch_compile_static="on").static is True)
     union = config("--torch-compile-epilogue-fusion", "--torch-compile-shape-padding", torch_compile_options=["trace.enabled", "shape_padding"])
     union_options = kwargs("--torch-compile-epilogue-fusion", torch_compile_options=["trace.enabled"])[0]
-    lite = dict(list_mode_options("lite"), **{"triton.cudagraphs": False})
+    emulate = {"emulate_precision_casts": True}
+    lite = dict(list_mode_options("lite"), **emulate, **{"triton.cudagraphs": False})
     graphs = {mode: (kwargs(torch_compile_mode=mode, torch_compile_cudagraphs="on"), kwargs(torch_compile_mode=mode, torch_compile_cudagraphs="on", sage=True),
                      kwargs("--torch-compile-mode", mode, "--torch-compile-cudagraphs", sage=True)) for mode in ("reduce-overhead", "max-autotune")}
     sage_warning = "torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)"
@@ -145,6 +147,49 @@ def knob_checks():
             torch_compile.warn_unknown_mode.cache_clear()
             no_lite.append((mode, kwargs(*lite_flags, **lite_values)))
     torch_compile.warn_unknown_mode.cache_clear()
+    modes = list(list_mode_options())
+    casts = "--torch-compile-no-emulate-precision-casts"
+    emulate_default = all(kwargs(torch_compile_mode=mode)[0].get("emulate_precision_casts") is True and kwargs("--torch-compile-mode", mode)[0].get("emulate_precision_casts") is True
+                          for mode in modes) and config().emulate_precision_casts is True
+    emulate_flag = all(kwargs(casts, torch_compile_mode=mode)[0].get("emulate_precision_casts") is False for mode in modes) and config(casts).emulate_precision_casts is False
+    emulate_setting = (config(casts, torch_compile_emulate_precision_casts="on").emulate_precision_casts is True
+                       and kwargs(casts, torch_compile_emulate_precision_casts="on")[0].get("emulate_precision_casts") is True
+                       and config(torch_compile_emulate_precision_casts="off").emulate_precision_casts is False
+                       and kwargs(torch_compile_emulate_precision_casts="off")[0].get("emulate_precision_casts") is False
+                       and config(casts, torch_compile_emulate_precision_casts="Command line").emulate_precision_casts is False)
+
+    def key(*flags, **values):
+        with mock.patch.dict(shared.opts.data, dict(line, **values)):
+            return torch_compile.settings_key(parse(*flags))
+
+    emulate_key = key() != key(casts) and key() != key(torch_compile_emulate_precision_casts="off") and key(casts) == key(torch_compile_emulate_precision_casts="off")
+    backend_key = key(torch_compile_backend="cudagraphs") == key(casts, torch_compile_backend="cudagraphs") == key(torch_compile_backend="cudagraphs", torch_compile_emulate_precision_casts="off")
+
+    def resets(*flags, **values):
+        with mock.patch.object(torch_compile, "toolkit_libdevice_off") as off:
+            run(*flags, **values)
+        return off.call_count
+
+    def libdevice(startup, env):
+        # what an emulated compile left (the env var and the Triton knob) after toolkit_libdevice_off
+        knobs = types.SimpleNamespace(nvidia=types.SimpleNamespace(libdevice_path="/cuda/libdevice.10.bc"))
+        with mock.patch.object(torch_compile, "STARTUP_LIBDEVICE", startup), mock.patch.dict(os.environ), mock.patch.dict(sys.modules, {"triton": types.SimpleNamespace(knobs=knobs)}):
+            os.environ.pop("TRITON_LIBDEVICE_PATH", None)
+            if env is not None:
+                os.environ["TRITON_LIBDEVICE_PATH"] = env
+            torch_compile.toolkit_libdevice_off()
+            return os.environ.get("TRITON_LIBDEVICE_PATH"), getattr(knobs.nvidia, "libdevice_path", None)
+
+    libdevice_reset = (resets(casts) == 1 and resets(torch_compile_emulate_precision_casts="off") == 1 and resets() == 0
+                       and resets(casts, torch_compile_emulate_precision_casts="on") == 0
+                       and libdevice(None, "/cuda/libdevice.10.bc") == (None, None)
+                       and libdevice("/user/libdevice.10.bc", "/user/libdevice.10.bc") == ("/user/libdevice.10.bc", "/cuda/libdevice.10.bc")
+                       and libdevice(None, None) == (None, "/cuda/libdevice.10.bc"))
+    bundled = [f[1] for f in warnings.filters if f[0] == "ignore" and f[1] is not None and "bundled libdevice" in f[1].pattern]
+    bundled_quiet = len(bundled) == 1 and all(bundled[0].match(message) for message in (
+        "CUDA_HOME not set; using Triton's bundled libdevice which may cause minor precision differences in pow operations.",
+        "CUDA libdevice not found at /usr/local/cuda/nvvm/libdevice/libdevice.10.bc; using Triton's bundled libdevice which may cause",
+        "torch.utils.cpp_extension not available; using Triton's bundled libdevice which may cause")) and not bundled[0].match("an unrelated warning")
     backend_warning = ("torch.compile: the cudagraphs backend is not used with sage attention, the model runs without torch.compile",)
     return {
         "settings: every knob in Command line reproduces the flags, backend, mode, CUDA graphs, static and each inductor option": flags,
@@ -154,7 +199,7 @@ def knob_checks():
         "settings: mode lite from Settings or the flag compiles with list_mode_options('lite'), whose keys torch.compile accepts": (
             kwargs(torch_compile_mode="lite")[0] == lite and kwargs("--torch-compile-mode", "lite")[0] == lite and set(list_mode_options("lite")) <= set(list_options())),
         "settings: CUDA graphs on from Settings keeps triton.cudagraphs for reduce-overhead and max-autotune without sage, without a warning": all(
-            plain == (dict(list_mode_options(mode), **{"triton.cudagraphs": True}), []) for mode, (plain, _, _) in graphs.items()),
+            plain == (dict(list_mode_options(mode), **emulate, **{"triton.cudagraphs": True}), []) for mode, (plain, _, _) in graphs.items()),
         "settings: CUDA graphs on from Settings with sage turns triton.cudagraphs off as the flag does, the warning names the source": all(
             sage[0].get("triton.cudagraphs") is False and sage[0] == flag[0]
             and sage[1] == [(sage_warning, f"mode {mode} and the torch.compile CUDA graphs setting", "sage attention is active")]
@@ -162,12 +207,21 @@ def knob_checks():
             for mode, (_, sage, flag) in graphs.items()),
         "settings: CUDA graphs off from Settings with --torch-compile-cudagraphs keeps reduce-overhead off without sage, the warning names the setting": (
             kwargs("--torch-compile-cudagraphs", torch_compile_mode="reduce-overhead", torch_compile_cudagraphs="off")
-            == ({"triton.cudagraphs": False}, [(sage_warning, "mode reduce-overhead", "torch.compile CUDA graphs is off in Settings")])
-            and kwargs(torch_compile_mode="reduce-overhead") == ({"triton.cudagraphs": False}, [(sage_warning, "mode reduce-overhead", "--torch-compile-cudagraphs is not set")])),
+            == ({**emulate, "triton.cudagraphs": False}, [(sage_warning, "mode reduce-overhead", "torch.compile CUDA graphs is off in Settings")])
+            and kwargs(torch_compile_mode="reduce-overhead") == ({**emulate, "triton.cudagraphs": False}, [(sage_warning, "mode reduce-overhead", "--torch-compile-cudagraphs is not set")])),
         "settings: a torch without mode lite compiles with default and a warning, from Settings or the flag": no_lite == [
-            ("default", ({"triton.cudagraphs": False}, [(unknown_warning, "lite")]))] * 2,
+            ("default", ({**emulate, "triton.cudagraphs": False}, [(unknown_warning, "lite")]))] * 2,
         "settings: the cudagraphs backend from Settings runs eager with sage and the warning, and compiles without sage": (
             kwargs(torch_compile_backend="cudagraphs", sage=True) == (None, [backend_warning]) and kwargs(torch_compile_backend="cudagraphs") == ({}, [])),
+        "emulate: without the flag every inductor mode compiles with emulate_precision_casts True, from Settings or the flag": emulate_default,
+        "emulate: --torch-compile-no-emulate-precision-casts compiles every inductor mode with emulate_precision_casts False": emulate_flag,
+        "emulate: the setting on and off wins over the flag both ways, Command line follows it": emulate_setting,
+        "emulate: settings_key changes with emulate_precision_casts, so a change rebuilds the wrapper": emulate_key,
+        "emulate: torch accepts emulate_precision_casts as an inductor option": "emulate_precision_casts" in list_options() and hasattr(torch._inductor.config, "emulate_precision_casts"),
+        "emulate: the cudagraphs backend passes no inductor options": kwargs(torch_compile_backend="cudagraphs")[0] == {},
+        "emulate: with the cudagraphs backend emulate_precision_casts does not change settings_key, so it does not rebuild the wrapper": backend_key,
+        "emulate: off undoes the CUDA toolkit libdevice an emulated compile left (env var and Triton knob), a TRITON_LIBDEVICE_PATH of the server stays": libdevice_reset,
+        "emulate: torch's warning about Triton's bundled libdevice without a CUDA toolkit is filtered, others are not": bundled_quiet,
         "settings: static shapes from Settings compile with dynamic=False and skip the dynamic dims hook, off wins over the flag": (
             run(torch_compile_static="on") == (False, 0, True) and run("--torch-compile-static", torch_compile_static="off") == (None, 1, False)),
     }
@@ -607,9 +661,9 @@ def settings_checks():
         "onchange: torch_compile on with a model loaded with compile support does not reload, the next generation compiles it": onchange("on", True) == ([], ""),
         "onchange: torch_compile off or Command line without --torch-compile never reloads": (
             onchange("off", False) == ([], "") and onchange("off", True) == ([], "") and onchange("Command line", False) == ([], "")),
-        "onchange: only torch_compile has an onchange, the mode, backend, CUDA graphs, static shapes, options and eager never reload": (
+        "onchange: only torch_compile has an onchange, the mode, backend, CUDA graphs, static shapes, options, emulate precision casts and eager never reload": (
             'onchange("torch_compile",' in registered and all(name not in registered for name in (
-                "torch_compile_mode", "torch_compile_eager", "torch_compile_backend", "torch_compile_cudagraphs", "torch_compile_static", "torch_compile_options"))),
+                "torch_compile_mode", "torch_compile_eager", "torch_compile_backend", "torch_compile_cudagraphs", "torch_compile_static", "torch_compile_options", "torch_compile_emulate_precision_casts"))),
     }
 
 

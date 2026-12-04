@@ -101,6 +101,7 @@ parser.add_argument("--torch-compile-cudagraphs", action='store_true', help="Ena
 parser.add_argument("--torch-compile-trace", action='store_true', help="Enable tracing")
 parser.add_argument("--torch-compile-graph-diagram", action='store_true', help="Enable graph diagram")
 parser.add_argument("--torch-compile-static", action='store_true', help="Compile with static shapes: no dimension is marked dynamic and dynamic=False, so every new resolution, batch size or prompt length compiles again. Faster kernels, more recompilations")
+parser.add_argument("--torch-compile-no-emulate-precision-casts", action='store_true', help="Let inductor fuse across the low precision casts of the model: faster in theory, the numerics drift from eager (Flux.2 Klein GGUF measured 31 dB against eager without emulation, 41 dB with it)")
 
 
 parser.add_argument("--supports-fp8-compute", action="store_true", help="ComfyUI will act like if the device supports fp8 compute.")
