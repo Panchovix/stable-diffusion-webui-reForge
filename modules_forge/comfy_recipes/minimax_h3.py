@@ -403,6 +403,8 @@ class MiniMaxH3FunControlPatch:
 
 # the VAE encode of the control video stays out of the compiled graph, comfy's CausalConv3d changes the weight memory format in forward
 MiniMaxH3FunControlPatch.prepare_control_latent = torch.compiler.disable(MiniMaxH3FunControlPatch.prepare_control_latent)
+# the control blocks run eagerly too, the control weights may be comfy_kitchen quantized and its kernels cannot be traced
+MiniMaxH3FunControlPatch.after_block = torch.compiler.disable(MiniMaxH3FunControlPatch.after_block)
 
 
 class MiniMaxH3FunControlBlockPatch:

@@ -1200,6 +1200,13 @@ def run_checks():
     checks["CN3: the MiniMax H3 Fun patch encodes the control video with dynamo disabled, with the signature of the recipe, and still returns early on a cached shape"] = (
         getattr(prepare, "_torchdynamo_disable", False) is True and list(inspect.signature(prepare).parameters) == ["self", "target_shape"]
         and prepare(cached, [1, 16, 2, 4, 4]) is None)
+    after = minimax_h3.MiniMaxH3FunControlPatch.after_block
+    inactive = types.SimpleNamespace(active=False)
+    checks["CN3: the MiniMax H3 Fun patch runs the control blocks with dynamo disabled, with the signature of the recipe, while the block patch and the base block stay compiled"] = (
+        getattr(after, "_torchdynamo_disable", False) is True and list(inspect.signature(after).parameters) == ["self", "block_index", "args", "out"]
+        and after(inactive, 0, {}, "out") == "out"
+        and not getattr(minimax_h3.MiniMaxH3FunControlBlockPatch.__call__, "_torchdynamo_disable", False)
+        and not getattr(minimax_h3.MiniMaxH3FunControlPatch.before_block, "_torchdynamo_disable", False))
 
     import importlib.util
     spec = importlib.util.spec_from_file_location("cn_script", os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet", "scripts", "controlnet.py"))
