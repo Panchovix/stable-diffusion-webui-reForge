@@ -136,6 +136,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * `override_settings` sets `sd_text_encoder`, `sd_vae`, `sd_audio_vae` and `sd_latent_upscaler` before the checkpoint of the request loads, so a family without hints such as Flux2 loads with the roles of the request and not of the previous model. With the checkpoint already loaded, a different `sd_text_encoder` reloads the text encoder, and it goes back when the request restores its settings. A role or a checkpoint that does not exist returns 422 with the name and where to put the file.
 * With "List diffusion models as checkpoints" on, the Checkpoints page serves the previews of the diffusion model folders, gives their subfolders folder buttons and saves previews next to them, also for a folder created after startup (#502).
 * The memory cleanup after a model load no longer leaves weak references on the weights, which made a quantized text encoder (int8 convrot) fail to load with `Cannot swap t1 because it has weakref associated with it` when dynamic VRAM was off (#503, not verified on the GPU).
+* With "Maximum number of checkpoints loaded at the same time" above 1, switching back to a checkpoint that stayed loaded reloads it when the Diffusion model dtype (`sd_unet_dtype`) or the text encoder setting changed since it was loaded, instead of reusing the weights of the old setting, and the VAE setting is applied to it again (#504).
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

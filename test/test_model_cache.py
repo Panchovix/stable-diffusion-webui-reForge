@@ -1,0 +1,161 @@
+import contextlib
+import importlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def cache_checks():
+    from modules import script_callbacks, sd_hijack, sd_models, sd_text_encoder, sd_vae, shared
+    from modules_forge import forge_loader, role_loader
+
+    calls = []
+
+    def checkpoint(title):
+        return types.SimpleNamespace(title=title, filename=f'/models/{title}.safetensors', sha256=None, is_safetensors=True)
+
+    def model(title, **load_settings):
+        info = checkpoint(title)
+        m = types.SimpleNamespace(filename=info.filename, sd_checkpoint_info=info, forge_objects=types.SimpleNamespace(), weights_info={'selected': shared.opts.sd_unet_dtype})
+        if load_settings:
+            m.load_settings = load_settings
+        return m
+
+    def fresh_load(timer, checkpoint_info, state_dict, metadata):
+        calls.append(('load', checkpoint_info.title))
+        return model(checkpoint_info.title)
+
+    def text_encoder(label):
+        def option(family, info, fallback=True):
+            calls.append(('te', fallback))
+            if isinstance(label, Exception):
+                raise label
+            return types.SimpleNamespace(label=label)
+        return option
+
+    def run(cached, title, settings, native=None, vae=None, active=None, vae_file='/models/VAE/sdxl_vae.safetensors'):
+        # native: the text encoder label role_loader resolves for a native family (or the error it raises), None for an A1111 checkpoint
+        calls.clear()
+        loaded = list(cached)
+        family = types.SimpleNamespace(name='family') if native else None
+        out = io.StringIO()
+        with mock.patch.object(sd_models.model_data, 'loaded_sd_models', loaded), mock.patch.object(sd_models.model_data, 'sd_model', active), \
+                mock.patch.object(sd_models.model_data, 'set_sd_model', lambda m, already_loaded=False: calls.append(('set', m.sd_checkpoint_info.title, already_loaded))), \
+                mock.patch.object(sd_models, 'complete_model_teardown', lambda m: calls.append(('teardown', m.sd_checkpoint_info.title))), \
+                mock.patch.object(sd_models, 'force_memory_deallocation', lambda: None), mock.patch.object(sd_models, 'get_empty_cond', lambda m: None), \
+                mock.patch.object(sd_models, 'get_checkpoint_state_dict', lambda info, timer: ({}, None)), \
+                mock.patch.object(forge_loader, 'load_model_for_a1111', fresh_load), mock.patch.object(role_loader, 'reject', lambda path: None), \
+                mock.patch.object(role_loader, 'native_diffusion_model', lambda path: family), \
+                mock.patch.object(role_loader, 'text_encoder_option', text_encoder(native)), \
+                mock.patch.object(sd_vae, 'reload_vae_weights', vae or (lambda m: calls.append(('vae', m.sd_checkpoint_info.title)))), \
+                mock.patch.object(sd_vae, 'delete_base_vae', lambda: None), mock.patch.object(sd_vae, 'clear_loaded_vae', lambda: None), \
+                mock.patch.object(sd_vae, 'resolve_vae', lambda filename: types.SimpleNamespace(vae=vae_file, tuple=lambda: (vae_file, 'specified in settings'))), \
+                mock.patch.object(sd_vae, 'load_vae', lambda m, vae_file, vae_source: None), \
+                mock.patch.object(script_callbacks, 'model_loaded_callback', lambda m: None), mock.patch.object(sd_text_encoder, 'apply_text_encoder', lambda: None), \
+                mock.patch.dict(shared.opts.data, dict(settings, sd_checkpoints_limit=3)), contextlib.redirect_stdout(out):
+            result = sd_models.load_model(checkpoint(title))
+            return result, list(calls), list(loaded), out.getvalue()
+
+    checks = {}
+    a, b = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic'), model('b', sd_unet_dtype='bf16', sd_text_encoder='Automatic')
+    result, seen, loaded, _ = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic'})
+    checks['model cache: a loaded checkpoint with the dtype and text encoder of the settings is reused, moved to the front, not torn down, its VAE setting resolved again once'] = (
+        result is a and loaded == [a, b] and seen == [('set', 'a', True), ('vae', 'a')] and a.load_settings['vae_file'] == '/models/VAE/sdxl_vae.safetensors')
+
+    result, seen, loaded, _ = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic'})
+    checks['model cache: switching back to a checkpoint whose VAE setting resolves to the file recorded for it, also one it rejected, does not load the VAE again'] = (
+        result is a and seen == [('set', 'a', True)])
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='TE: clip_l', vae_file=None)
+    result, seen, loaded, printed = run([a, b], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'}, active=a)
+    checks['model cache: the active checkpoint is reused without comparing its load settings or resolving its VAE, as on every generation and with override_settings'] = (
+        result is a and loaded == [a, b] and seen == [('set', 'a', True)] and 'Reloading' not in printed)
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'})
+    checks['model cache: a checkpoint loaded with sd_unet_dtype fp16 while the setting is bf16 is torn down and loaded again (#504), the new model is first in the list'] = (
+        result is not a and result.sd_checkpoint_info.title == 'a' and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')] and ('vae', 'a') not in seen
+        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'vae_file': '/models/VAE/sdxl_vae.safetensors'}
+        and 'Reloading a: it was loaded with sd_unet_dtype fp16, the setting is now bf16' in printed)
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'TE: clip_l'})
+    checks['model cache: an A1111 checkpoint loaded with another text encoder setting is torn down and loaded again, the new model is first in the list'] = (
+        result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')]
+        and 'Reloading a: it was loaded with text encoder Automatic, the setting is now TE: clip_l' in printed)
+
+    a = model('a', sd_unet_dtype='Automatic', sd_text_encoder='TE: qwen_3_06b_base')
+    same, same_seen, _, _ = run([b, a], 'a', {'sd_unet_dtype': 'Automatic', 'sd_text_encoder': 'Automatic'}, native='TE: qwen_3_06b_base')
+    other, other_seen, other_loaded, _ = run([b, a], 'a', {'sd_unet_dtype': 'Automatic', 'sd_text_encoder': 'TE: qwen_3_4b'}, native='TE: qwen_3_4b')
+    checks['model cache: a native family compares the text encoder it resolves, Automatic resolving to the loaded one is reused, another one is torn down and loaded again'] = (
+        same is a and same_seen == [('te', False), ('set', 'a', True), ('vae', 'a')]
+        and other is not a and other_loaded == [other, b] and other_seen[:3] == [('te', False), ('teardown', 'a'), ('load', 'a')])
+
+    a = model('a', sd_unet_dtype='Automatic', sd_text_encoder='TE: qwen_3_06b_base')
+    result, seen, loaded, _ = run([b, a], 'a', {'sd_unet_dtype': 'Automatic', 'sd_text_encoder': 'TE: clip_l'}, native=RuntimeError('sd_text_encoder TE: clip_l is a clip_l text encoder'))
+    checks['model cache: a native family whose text encoder setting does not resolve keeps the loaded one, without the fallback notice and without raising'] = (
+        result is a and loaded == [a, b] and seen == [('te', False), ('set', 'a', True), ('vae', 'a')])
+
+    a = model('a')
+    result, seen, loaded, _ = run([b, a], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'TE: clip_l'})
+    checks['model cache: a loaded checkpoint without recorded load settings is reused as before'] = result is a and loaded == [a, b] and seen == [('set', 'a', True), ('vae', 'a')]
+
+    def failing_vae(m):
+        calls.append(('vae', m.sd_checkpoint_info.title))
+        raise RuntimeError('the VAE does not fit')
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        result, seen, loaded, _ = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic'}, vae=failing_vae)
+    checks['model cache: an error resolving the VAE of a reused checkpoint is shown and the checkpoint is still reused'] = (
+        result is a and loaded == [a, b] and seen == [('set', 'a', True), ('vae', 'a')] and 'loading the VAE of a: RuntimeError' in err.getvalue())
+
+    db = types.SimpleNamespace(expected_shape=None, get_expected_shape=lambda: None)
+    stored = {}
+    a, b = model('a'), model('b')
+    a.base_vae, a.loaded_vae_file = None, None
+    b.base_vae, b.loaded_vae_file = {'decoder': 'base of b'}, '/models/VAE/x.safetensors'
+    with mock.patch.object(sd_hijack.model_hijack, 'embedding_db', db), mock.patch.object(sd_models.model_data, 'sd_model', None), \
+            mock.patch.object(sd_vae, 'base_vae', None), mock.patch.object(sd_vae, 'loaded_vae_file', None), mock.patch.object(sd_vae, 'checkpoint_info', None):
+        sd_models.model_data.set_sd_model(b, already_loaded=True)
+        stored['b'] = sd_vae.checkpoint_info, sd_vae.base_vae
+        sd_models.model_data.set_sd_model(a, already_loaded=True)
+        stored['a'] = sd_vae.checkpoint_info
+        a.first_stage_model = types.SimpleNamespace(state_dict=lambda: {'decoder': 'base of a'})
+        sd_vae.store_base_vae(a)
+        stored['stored'] = sd_vae.checkpoint_info, sd_vae.base_vae
+    checks['model cache: a reused checkpoint without a stored base VAE gets its own stored by the next VAE load, so Automatic can restore it'] = (
+        stored['b'] == (b.sd_checkpoint_info, {'decoder': 'base of b'}) and stored['a'] is None and stored['stored'] == (a.sd_checkpoint_info, {'decoder': 'base of a'}))
+    return checks
+
+
+def main():
+    sys.path.insert(0, ROOT)
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [os.path.join(ROOT, 'launch.py'), '--always-cpu', '--skip-prepare-environment', '--data-dir', data, '--no-download-sd-model']
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+        importlib.import_module('modules.processing')
+        checks = cache_checks()
+    for name, ok in checks.items():
+        print('ok  ' if ok else 'FAIL', name)
+    print('OK' if all(checks.values()) else 'FAIL')
+    return 0 if all(checks.values()) else 1
+
+
+def test_model_cache():
+    result = subprocess.run([sys.executable, '-I', '-B', __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=''), capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ['OK'], result.stdout + result.stderr
+
+
+if __name__ == '__main__':
+    sys.exit(main())

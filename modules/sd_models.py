@@ -818,7 +818,8 @@ class SdModelData:
         if already_loaded:
             sd_vae.base_vae = getattr(v, "base_vae", None)
             sd_vae.loaded_vae_file = getattr(v, "loaded_vae_file", None)
-            sd_vae.checkpoint_info = v.sd_checkpoint_info
+            # with no base VAE stored, the next VAE load has to store the one the model has now
+            sd_vae.checkpoint_info = v.sd_checkpoint_info if sd_vae.base_vae is not None else None
 
 
 model_data = SdModelData()
@@ -924,6 +925,28 @@ def aggressive_memory_cleanup():
     
     return f"Memory cleanup complete. Current usage: {mem_info.rss/(1024*1024*1024):.2f} GB"
 
+def load_settings_changed(model):
+    """Why a loaded model no longer matches the settings a fresh load of it would read, None if it still does"""
+    recorded = getattr(model, 'load_settings', None)
+    if recorded is None:
+        return None
+    dtype = forge_loader.unet_dtype_option()
+    if recorded['sd_unet_dtype'] != dtype:
+        return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"
+    family = role_loader.native_diffusion_model(model.filename)
+    if family is None:
+        current = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
+    else:
+        try:
+            current = role_loader.text_encoder_option(family, model.sd_checkpoint_info, fallback=False).label
+        except RuntimeError:
+            # the setting does not resolve for this family: the loaded text encoder stays
+            return None
+    if recorded['sd_text_encoder'] != current:
+        return f"it was loaded with text encoder {recorded['sd_text_encoder']}, the setting is now {current}"
+    return None
+
+
 def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_reload=False):
     import logging as log
     global model_data
@@ -936,11 +959,29 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
+                # the active model reloads from the onchange of these settings, only switching back to a cached one compares them
+                switched = loaded_model is not model_data.sd_model
+                changed = load_settings_changed(loaded_model) if switched else None
+                if changed:
+                    print(f"Reloading {loaded_model.sd_checkpoint_info.title}: {changed}")
+                    model_data.loaded_sd_models.remove(loaded_model)
+                    complete_model_teardown(loaded_model)
+                    break
                 log.debug(f"Using already loaded model {loaded_model.sd_checkpoint_info.title}")
                 # Set this model as active by moving it to the front
                 model_data.loaded_sd_models.remove(loaded_model)
                 model_data.loaded_sd_models.insert(0, loaded_model)
                 model_data.set_sd_model(loaded_model, already_loaded=True)
+                load_settings = getattr(loaded_model, 'load_settings', None)
+                vae_file = sd_vae.resolve_vae(checkpoint_info.filename).vae if switched else None
+                # a VAE the model rejected resolves the same again and is not retried
+                if switched and (load_settings is None or load_settings.get('vae_file') != vae_file):
+                    try:
+                        sd_vae.reload_vae_weights(loaded_model)
+                    except Exception as e:
+                        errors.display(e, f"loading the VAE of {loaded_model.sd_checkpoint_info.title}")
+                    if load_settings is not None:
+                        load_settings['vae_file'] = vae_file
                 while len(model_data.loaded_sd_models) > max(shared.opts.sd_checkpoints_limit, 1):
                     unload_first_loaded_model()
                 return loaded_model
@@ -978,6 +1019,9 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         # Load the model
         sd_model = forge_loader.load_model_for_a1111(timer=timer, checkpoint_info=checkpoint_info, state_dict=state_dict, metadata=metadata)
         sd_model.filename = checkpoint_info.filename
+        if not hasattr(sd_model, 'load_settings'):
+            # the A1111 path applies the text encoder setting after the load, in this function
+            sd_model.load_settings = {'sd_unet_dtype': sd_model.weights_info['selected'], 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic')}
     finally:
         # Always clear state dict, even on failure
         if 'state_dict' in locals():
@@ -998,6 +1042,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         sd_vae.delete_base_vae()
         sd_vae.clear_loaded_vae()
         vae_file, vae_source = sd_vae.resolve_vae(checkpoint_info.filename).tuple()
+        sd_model.load_settings['vae_file'] = vae_file
         sd_vae.load_vae(sd_model, vae_file, vae_source)
         timer.record("load VAE")
         # validate_and_fix_vae(sd_model) # comment it for now, go back if any issue happens.
