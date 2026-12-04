@@ -214,7 +214,7 @@ def te_checks():
     import torch
     import comfy.model_patcher
     import comfy.ops
-    from modules import sd_hijack, sd_models
+    from modules import sd_hijack, sd_models, sd_models_xl
     from modules_forge import forge_clip
 
     checks = {}
@@ -305,6 +305,22 @@ def te_checks():
         [name for name, _ in module.named_parameters(remove_duplicate=False)] == ["wrapped.weight"] and list(module.state_dict()) == ["wrapped.weight"]
         and module.weight is wrapped.weight and loaded == ["token_embedding.wrapped"]
         and torch.equal(outputs[True], reference) and torch.equal(outputs[False][:, [0, 1, 3]], reference[:, [0, 1, 3]]) and torch.equal(outputs[False][0, 2], torch.full((4,), 0.1)))
+
+    class InitText(torch.nn.Module):
+        def __init__(self, width, where):
+            super().__init__()
+            self.width, self.where = width, where
+
+        def encode_embedding_init_text(self, init_text, nvpt):
+            return torch.zeros(nvpt, self.width, device=self.where)
+
+    def expected_width(*where):
+        conditioner = sd_models_xl.Conditioner([InitText(width, device) for width, device in zip((768, 1280), where)])
+        with mock.patch.object(sd_models.model_data, "get_sd_model", lambda: types.SimpleNamespace(cond_stage_model=conditioner)):
+            return sd_hijack.model_hijack.embedding_db.get_expected_shape(), conditioner.encode_embedding_init_text(",", 1).device.type
+
+    checks["SDXL embedding init text joins the CLIP-L and CLIP-G rows on the device of the first: the expected TI width is 768 + 1280 = 2048 with both on CPU and with the CLIP-L rows on another device (meta here)"] = (
+        expected_width("cpu", "cpu") == (2048, "cpu") and expected_width("meta", "cpu") == (2048, "meta"))
     return checks
 
 

@@ -86,7 +86,7 @@ class Conditioner(torch.nn.Module):
         res = []
         for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'encode_embedding_init_text')]:
             res.append(embedder.encode_embedding_init_text(init_text, nvpt))
-        return torch.cat(res, dim=1)
+        return torch.cat([r.to(res[0].device) for r in res], dim=1)
 
     def tokenize(self, texts):
         for embedder in [embedder for embedder in self.embedders if hasattr(embedder, 'tokenize')]:
