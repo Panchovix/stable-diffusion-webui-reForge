@@ -5,6 +5,7 @@ import gc
 from modules import prompt_parser, sd_samplers_common, sd_models
 import modules.shared as shared
 from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
+from modules.script_callbacks import CFGDenoisedParams, cfg_denoised_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
 from modules_forge import forge_sampler
 from comfy.conds import CONDRegular
@@ -263,6 +264,10 @@ class CFGDenoiser(torch.nn.Module):
             denoised = sampling_function(model, x, sigma, None, cond_patched, 1.0, model_options, seed)
         else:
             denoised = sampling_function(model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed)
+
+        denoised_params = CFGDenoisedParams(denoised, shared.state.sampling_step, shared.state.sampling_steps, self.inner_model)
+        cfg_denoised_callback(denoised_params)
+        denoised = denoised_params.x
 
         if self.need_last_noise_uncond:
             if skip_uncond:

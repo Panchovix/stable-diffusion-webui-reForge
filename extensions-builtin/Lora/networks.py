@@ -12,8 +12,9 @@ import torch
 from typing import Union
 
 from modules import shared, sd_models, errors, scripts
+import comfy.sd
 from comfy.utils import load_torch_file
-from comfy.sd import load_lora_for_models
+from modules_forge import unet_patcher
 
 
 @functools.lru_cache(maxsize=5)
@@ -35,6 +36,16 @@ class BundledTIHash(str):
 
     def __str__(self):
         return self.hash if shared.opts.lora_bundled_ti_to_infotext else ''
+
+
+def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None):
+    # comfy takes no file name: the new patch tuples get it as their 6th element, which comfy does not read
+    patchers = (model, getattr(clip, 'patcher', None))
+    before = [unet_patcher.patch_counts(patcher) if patcher is not None else {} for patcher in patchers]
+    model, clip = comfy.sd.load_lora_for_models(model, clip, lora, strength_model, strength_clip)
+    for patcher, counts in zip((model, getattr(clip, 'patcher', None)), before):
+        unet_patcher.tag_patches(patcher, counts, filename)
+    return model, clip
 
 
 def load_network(name, network_on_disk):
@@ -113,7 +124,7 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         lora_sd = load_lora_state_dict(filename)
         before = patch_count(current_sd.forge_objects)
         current_sd.forge_objects.unet, current_sd.forge_objects.clip = load_lora_for_models(
-            current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip)
+            current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip, filename=filename)
         current_sd.lora_matched_keys[filename] = patch_count(current_sd.forge_objects) - before
         if getattr(current_sd, 'family', None) is not None:
             print(f"LoRA {os.path.basename(filename)}: {current_sd.lora_matched_keys[filename]} keys match the model")

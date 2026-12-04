@@ -1,3 +1,5 @@
+import functools
+
 import torch
 
 from comfy.model_patcher import ModelPatcher, ModelPatcherDynamic
@@ -60,6 +62,15 @@ class UnetPatcher(ModelPatcher):
     def model_patches_to(self, *args, **kwargs):
         with self.uniform_grad_mode():
             return super().model_patches_to(*args, **kwargs)
+
+    def add_patches(self, patches, strength_patch=1.0, strength_model=1.0, *, filename=None, online_mode=None):
+        # the signature of Forge Neo: filename becomes the 6th element of the new patch tuples, comfy reads the first 5
+        if online_mode:
+            online_lora_notice()
+        before = patch_counts(self)
+        keys = super().add_patches(patches, strength_patch, strength_model)
+        tag_patches(self, before, filename)
+        return keys
 
     def add_extra_preserved_memory_during_sampling(self, memory_in_bytes: int):
         # Use this to ask Forge to preserve a certain amount of memory during sampling.
@@ -237,6 +248,24 @@ class UnetPatcher(ModelPatcher):
 
 class DynamicUnetPatcher(UnetPatcher, ModelPatcherDynamic):
     pass
+
+
+def patch_counts(patcher):
+    return {key: len(patches) for key, patches in patcher.patches.items()}
+
+
+def tag_patches(patcher, before, filename):
+    if patcher is None or filename is None:
+        return
+    for key, patches in patcher.patches.items():
+        for i in range(before.get(key, 0), len(patches)):
+            if len(patches[i]) == 5:
+                patches[i] = (*patches[i], filename)
+
+
+@functools.cache
+def online_lora_notice():
+    print('Notice: reForge has no online (on the fly) LoRA, online_mode is ignored and the patches apply as usual')
 
 
 def copy_and_update_model_options(model_options, patch, name, block_name, number, transformer_index=None):

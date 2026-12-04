@@ -1,0 +1,44 @@
+# Extension contract
+
+What third-party extensions read to recognize reForge, which A1111 hooks each sampling route fires and with what types, and the file name that LoRA patches carry. `test/test_extensions_contract.py` fails if a detection string changes, `test/test_extension_hooks.py` covers the hooks and the LoRA patches on the CPU.
+
+## Detection
+
+| Value | Today | Read by | Comparison |
+|---|---|---|---|
+| `modules.launch_utils.git_tag()` | `'f' + forge_version.version + '-' + git_tag_a1111()`, so it starts with `f1` | LoRA Block Weight, Regional Prompter, SuperMerger | `git_tag()[0:2] == "f1"` (Forge is `f2`, Forge Neo starts with `neo`) |
+| `modules.ui.versions_html()` | contains `reForge`, from the version link to `github.com/Panchovix/stable-diffusion-webui-reForge` | NegPiP | `"reForge" in versions_html()` |
+| `modules_forge.forge_version.version` | `1.0.0v2-v1.10.1RC` | IC-Light | `"1.10.1" in version`, otherwise it takes the WebUI for Forge Classic |
+| `import modules_forge.forge_version` | importable | Detail Daemon, IC-Light | the import succeeds (Detail Daemon then runs its Forge mode) |
+
+There is no top-level `backend` package. IC-Light imports `backend.shared` first to recognize Forge and Forge Neo. NegPiP imports `ldm.modules.attention` first, which the `ldm/modules/attention.py` shim of reForge lets through, and only tries `backend.diffusion_engine.base` when that import fails: without the shim it would set both `classic` and `reforge`. Changing the version string, the format of `git_tag()`, the link in `versions_html()`, removing the `ldm` shim or adding a `backend` package changes what these extensions run.
+
+## Hooks by sampling route
+
+SD1, SD2 and SDXL sample on the A1111 route, `CFGDenoiser.forward` in `modules/sd_samplers_cfg_denoiser.py`. The other model families sample on the native route, `sample_native` in `modules_forge/sampling_host.py`, with `comfy.samplers.CFGGuider` or the guider of a recipe (the dual CFG of LTX 2.5, for example). On the native route the CFG hooks run in a `PREDICT_NOISE` wrapper of the guider (key `reforge_hooks`), so they also cover the guiders of the recipes.
+
+| Hook | A1111 route | Native route |
+|---|---|---|
+| `process_before_every_sampling(p, x, noise, c, uc)` | before the first pass and before hires fix, `c` and `uc` are A1111 conds | once per generation, before the recipes, `c` and `uc` are comfy conds (lists of `[tensor, dict]`), `x` and `noise` are the empty or init latent |
+| `on_cfg_denoiser` | every model call, before the conditioning_modifiers | every `predict_noise` of the guider, before the conditioning_modifiers |
+| `model_options['conditioning_modifiers']` | `(model, x, sigma, uncond, cond, cond_scale, model_options, seed)` on the patched conds | same signature on the conds of the guider, the changes hold for that `predict_noise` only. The dual CFG guider of LTX 2.5 sets its own scales, so a `cond_scale` a modifier returns has no effect there |
+| `on_cfg_denoised` | after `sampling_function` | after `predict_noise` |
+| `on_cfg_after_cfg` | last, after the inpaint mask blend, its `x` replaces the denoised | last, its `x` replaces the denoised. The inpaint mask blend runs after it, in comfy's `KSamplerX0Inpaint`, so it sees the unblended denoised |
+| `process_before_every_step`, `on_mask_blend` | yes | no |
+
+With no callback registered and no conditioning_modifiers the native wrapper only calls `predict_noise`: the latent is the one without the wrapper.
+
+What the CFG callbacks get on the native route:
+
+- `CFGDenoiserParams.text_cond` and `text_uncond` are shallow copies of the processed conds of the guider, lists of comfy cond dicts (`cross_attn`, `model_conds`, ...), not A1111 tensors or `DictWithShape`. An extension that reads `.shape` on them fails on a native family, the error is reported by `script_callbacks` and the generation goes on. Replacing an item of the list holds for that `predict_noise` only, as the conds the A1111 route rebuilds at every step, but a change inside a cond dict stays for the rest of the sampling. `image_cond` is `None`.
+- If `on_cfg_denoiser` replaces `x`, `sigma`, `text_cond` or `text_uncond`, the new values are the ones sampled, as on the A1111 route.
+- `params.denoiser` is a `NativeDenoiser`: `step` counts the `predict_noise` calls (the model evaluations), `steps` is the number of steps of the sigmas and `total_steps` doubles it for the samplers with the `second_order` option (Heun, DPM2, DPM2 a, DPM++ 2S a, DPM++ SDE), as `SamplerData.total_steps` on the A1111 route. A sampler a recipe passes as an object keeps `total_steps` equal to `steps`. `p` is the processing object (`None` when `sample_native` is called without it) and `inner_model` the comfy model of the guider.
+- `sampling_step` is 0 for the first step and then the index of the last step the sampler reported, the value of `shared.state.sampling_step` on the A1111 route, and `total_sampling_steps` is the number of steps of the sigmas.
+- `CFGDenoisedParams.x` is the output of `predict_noise` (after CFG), its `inner_model` the comfy model. On the A1111 route it is the output of `sampling_function`, also after CFG, and `inner_model` the k-diffusion wrapper of the model. On both routes an `x` the callback sets replaces the denoised.
+- Samplers with several model evaluations per step (Heun, DPM2) fire the callbacks more than once per step, as on the A1111 route.
+
+## LoRA patches and their file name
+
+`UnetPatcher.add_patches(patches, strength_patch=1.0, strength_model=1.0, *, filename=None, online_mode=None)` takes the signature of Forge Neo. With a `filename`, each patch tuple it adds gets it as a 6th element: `(strength_patch, patch, strength_model, offset, function, filename)`. The weight code of ComfyUI reads only the first five, so the weights do not change, with dynamic VRAM and with GGUF as well. One ComfyUI export unpacks exactly five: `create_bypass_injections_from_patches` in `comfy/weight_adapter/bypass.py` raises on a tagged tuple. Nothing in reForge calls it, and the bypass LoRA loader does not read `patches`. `online_mode=True` prints once that reForge has no on-the-fly LoRA and the patches apply as usual.
+
+`networks.load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None)` in `extensions-builtin/Lora/networks.py` calls `comfy.sd.load_lora_for_models` without `lora_metadata` and puts `filename` on the new tuples of the UNet and of the CLIP patcher. `load_networks` passes the path of the LoRA file. An extension that wraps it with a 6th argument (LoRA Block Weight) gets the file name in the tuples and can tell the patches of several LoRAs apart.

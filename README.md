@@ -41,6 +41,7 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbat
 
 - Nothing under `comfy/` or `node_helpers.py` is edited by hand. What reForge needs on top of the backend lives in `modules_forge/`: the bootstrap that translates the reForge flags into `comfy/cli_args.py` flags, the loader, the model families, sage attention and the sampler overlay.
 - `ldm_patched.*` is kept only as a compatibility alias for third-party extensions (`modules_forge/compat/ldm_patched_alias.py`). It returns the same `comfy` module objects, logs a warning once per module and will be removed.
+- What third-party extensions read to recognize reForge, the A1111 hooks each sampling route fires and the file name LoRA patches carry: [docs/extensions_contract.md](docs/extensions_contract.md).
 - The backend is synced with ComfyUI from the repository side, in periodic reviews. How, and the few runtime patches reForge applies on the `comfy` namespace: [docs/backend_sync.md](docs/backend_sync.md).
 
 # Model families

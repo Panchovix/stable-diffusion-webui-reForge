@@ -35,8 +35,84 @@ def native_prepare_sampling(executor, model, noise_shape, conds, model_options=N
     return real_model, conds, models
 
 
+def same_conds(new, old):
+    return new is old or isinstance(new, list) and isinstance(old, list) and len(new) == len(old) and all(a is b for a, b in zip(new, old))
+
+
+def second_order(sampler):
+    from modules import sd_samplers_kdiffusion
+
+    return any(options.get("second_order", False) for label, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
+               if isinstance(funcname, str) and funcname.removeprefix("sample_") == sampler)
+
+
+class NativeDenoiser:
+    """The A1111 CFG callbacks and conditioning_modifiers on the native route, as a PREDICT_NOISE wrapper of the guider.
+
+    It runs in the order of CFGDenoiser.forward: on_cfg_denoiser, the conditioning_modifiers of model_options, the
+    predict_noise of the guider, on_cfg_denoised and on_cfg_after_cfg, whose x is returned. With none registered it only
+    calls the executor. The callbacks get this object as params.denoiser.
+
+    Differences with the A1111 route: text_cond and text_uncond are shallow copies of the processed conds of the guider
+    (lists of comfy cond dicts), not A1111 tensors, image_cond is None, and inner_model is the comfy model of the guider.
+    As on the A1111 route, step counts the model evaluations, steps is the number of steps of the sigmas, total_steps
+    doubles it for the samplers with the second_order option, and sampling_step starts at 0 and then holds the index of
+    the last step the sampler reported, as shared.state.sampling_step.
+    """
+
+    def __init__(self, p, steps, total_steps=None):
+        self.p = p
+        self.step = 0
+        self.steps = steps
+        self.total_steps = steps if total_steps is None else total_steps
+        self.sampling_step = 0
+        self.inner_model = None
+
+    def predict_noise(self, executor, x, timestep, model_options={}, seed=None):
+        from modules import script_callbacks
+        from modules.script_callbacks import AfterCFGCallbackParams, CFGDenoisedParams, CFGDenoiserParams
+
+        modifiers = model_options.get("conditioning_modifiers", [])
+        if not modifiers and not any(script_callbacks.callback_map["callbacks_" + name] for name in ("cfg_denoiser", "cfg_denoised", "cfg_after_cfg")):
+            self.step += 1
+            return executor(x, timestep, model_options, seed)
+
+        guider = executor.class_obj
+        self.inner_model = guider.inner_model
+        conds = guider.conds
+        positive, negative = (None if conds.get(name) is None else list(conds[name]) for name in ("positive", "negative"))
+        params = CFGDenoiserParams(x, None, timestep, self.sampling_step, self.steps, positive, negative, self)
+        script_callbacks.cfg_denoiser_callback(params)
+        model, x, sigma, uncond, cond, cfg = guider.inner_model, params.x, params.sigma, params.text_uncond, params.text_cond, guider.cfg
+        for modifier in modifiers:
+            model, x, sigma, uncond, cond, cfg, model_options, seed = modifier(model, x, sigma, uncond, cond, cfg, model_options, seed)
+
+        changed = {}
+        if not same_conds(cond, conds.get("positive")) or not same_conds(uncond, conds.get("negative")):
+            changed["conds"] = dict(conds, positive=cond, negative=uncond)
+        if cfg != guider.cfg:
+            changed["cfg"] = cfg
+        if model is not guider.inner_model:
+            changed["inner_model"] = model
+        saved = {name: getattr(guider, name) for name in changed}
+        for name, value in changed.items():
+            setattr(guider, name, value)
+        try:
+            denoised = executor(x, sigma, model_options, seed)
+        finally:
+            for name, value in saved.items():
+                setattr(guider, name, value)
+
+        denoised_params = CFGDenoisedParams(denoised, self.sampling_step, self.steps, guider.inner_model)
+        script_callbacks.cfg_denoised_callback(denoised_params)
+        after = AfterCFGCallbackParams(denoised_params.x, self.sampling_step, self.steps)
+        script_callbacks.cfg_after_cfg_callback(after)
+        self.step += 1
+        return after.x
+
+
 def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
-                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None):
+                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None, p=None):
     import comfy.model_management
     import comfy.model_patcher
     import comfy.nested_tensor
@@ -71,12 +147,16 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     guider.model_options = comfy.model_patcher.create_model_options_clone(guider.model_options)
     comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING, "sampling_host",
                                                  native_prepare_sampling, guider.model_options, is_model_options=True)
+    denoiser = NativeDenoiser(p, len(sigmas) - 1, (len(sigmas) - 1) * (2 if second_order(sampler_name) else 1))
+    comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREDICT_NOISE, "reforge_hooks",
+                                                 denoiser.predict_noise, guider.model_options, is_model_options=True)
 
     last_x0 = None
 
     def step_callback(step, x0, x, total_steps):
         nonlocal last_x0
         last_x0 = x0
+        denoiser.sampling_step = step
         shared.state.sampling_step = step
         shared.state.sampling_steps = total_steps
         if preview is not None:
@@ -107,7 +187,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
 Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform", "guider"], defaults=[None, None])
 
 
-def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None):
+def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None):
     import torch
     import comfy.nested_tensor
     from modules import shared
@@ -122,7 +202,7 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
             noise = comfy.nested_tensor.NestedTensor([torch.zeros_like(t) for t in latent.unbind()]) if latent.is_nested else torch.zeros_like(latent)
         latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, sampler=stage.sampler,
                                steps=len(stage.sigmas) - 1, sigmas=stage.sigmas, cfg=stage.cfg, denoise_mask=denoise_mask,
-                               noise=noise, callback=callback, guider=stage.guider)
+                               noise=noise, callback=callback, guider=stage.guider, p=p)
         if shared.state.interrupted or shared.state.skipped:
             break
     return latent
@@ -191,7 +271,7 @@ def sample_processing(p, mode):
             yield Stage(p.sd_model.forge_objects.unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[switch:])
 
     seed = None if p.seed is None else p.seeds[0]
-    samples = sample_stages(stages(), latent, seed=seed, noise=noise, denoise_mask=mask)
+    samples = sample_stages(stages(), latent, seed=seed, noise=noise, denoise_mask=mask, p=p)
     images = p.sd_model.forge_objects.vae.decode(samples).movedim(-1, 1)
     return DecodedSamples(images * 2.0 - 1.0 if mode == "nativo-ab" else images)
 

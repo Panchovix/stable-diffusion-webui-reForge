@@ -717,7 +717,7 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
     unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
     return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
-                                       guider=guider(p, family, positive, negative, cfg))
+                                       guider=guider(p, family, positive, negative, cfg), p=p)
 
 
 def stage_sigmas(p, family, count):
@@ -822,7 +822,7 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
         # SamplerCustomAdvanced of the pin: the noise of the stage seed over every stream and the noise mask of the latent
         samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if seed is None else seed, sampler=sampler,
                                               steps=p.steps if sigmas is None else len(sigmas) - 1, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
-                                              denoise_mask=latent.get('noise_mask'), preview=live_preview(p, family, unet), guider=factory)
+                                              denoise_mask=latent.get('noise_mask'), preview=live_preview(p, family, unet), guider=factory, p=p)
         latent = dict({key: value for key, value in latent.items() if key not in ('downscale_ratio_spacial', 'downscale_ratio_temporal')}, samples=samples)
         if shared.state.interrupted or shared.state.skipped:
             break
