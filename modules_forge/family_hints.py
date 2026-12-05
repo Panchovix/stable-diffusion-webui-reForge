@@ -107,9 +107,11 @@ RECIPES = {
     'flf2v_sampler': {'function': 'custom_sampler.sampler_euler_ancestral', 'applies_to': 'sampler'},
     'lt_crop_guides': {'function': 'lt.ltxv_crop_guides', 'applies_to': 'latent'},
     'controlnet_apply': {'function': 'controlnet_apply.apply_controlnet', 'applies_to': 'control'},
+    'controlnet_inpaint_apply': {'function': 'controlnet_apply.apply_inpaint_controlnet', 'applies_to': 'control'},
     # model patches of a ControlNet unit: the keys ModelPatchLoader tests for the patch and the argument of the image
     'lllite': {'function': 'model_patch.anima_lllite_apply', 'applies_to': 'patch', 'keys': ('lllite_conditioning1.conv1.weight',)},
     'fun_control': {'function': 'model_patch.diffsynth_controlnet', 'applies_to': 'patch', 'keys': ('control_all_x_embedder.2-1.weight',)},
+    'qwen21_fun': {'function': 'model_patch.diffsynth_controlnet', 'applies_to': 'patch', 'keys': ('control_img_in.weight', 'control_blocks.0.img_mlp.out.weight')},
     'h3_fun': {
         'function': 'minimax_h3.minimax_h3_fun_controlnet_apply', 'applies_to': 'patch', 'image': 'control_video',
         'keys': ('control_proj_in.weight', 'control_blocks.0.adaln_proj.linear.weight', 'control_blocks.0.after_proj.weight', 'control_blocks.0.before_proj.weight',
@@ -291,7 +293,7 @@ HINTS = {
     'Lumina2': {'label': 'Lumina Image 2.0', 'te_expected': ('lumina2.te', 'newbie.te'), 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'Omnigen2': {'label': 'OmniGen2', 'roles': {'text_encoder': 'qwen_2.5_vl_fp16', 'vae': 'ae'}, 'smoke_verified': True},
     'QwenImage': {'label': 'Qwen-Image', 'kind': 'image', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'qwen_image_vae'}, 'smoke_verified': True},
-    'QwenImage21': {'label': 'Qwen-Image 2.1', 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'qwen_image_2.1_vae_bf16'}, 'smoke_verified': True},
+    'QwenImage21': {'label': 'Qwen-Image 2.1', 'recipes': ('qwen21_fun',), 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'qwen_image_2.1_vae_bf16'}, 'smoke_verified': True},
     'JoyImage': {'label': 'JoyImage Edit', 'kind': 'image', 'roles': {'text_encoder': 'qwen3vl_8b_joyimage_edit_int8_convrot', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'Boogu': {'label': 'Boogu Image Edit', 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'ae'}, 'smoke_verified': True},
     'MageFlow': {'label': 'Mage-Flow', 'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'mage_flow_vae_bf16'}, 'smoke_verified': True},

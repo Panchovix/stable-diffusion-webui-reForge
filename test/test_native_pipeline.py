@@ -1373,7 +1373,7 @@ def run_checks():
     model_index.control_file = {"/x/lllite.safetensors": {"patch": "lllite"}}.get
     cn_script.logger.addHandler(collect)
     try:
-        for name, model, units in (("sd", sdxl, union_units), ("native", flux, union_units[:1])):
+        for name, model, units in (("sd", sdxl, union_units), ("native", flux, union_units[:2])):
             sd_models.model_data.sd_model = model
             union_script = cn_script.ControlNetForForgeOfficial()
             union_script.process_unit_after_click_generate = lambda p, unit, params, *args, **kwargs: setattr(params, "model", patchers[unit.model])
@@ -1386,14 +1386,14 @@ def run_checks():
         cn_script.logger.removeHandler(collect)
         global_state.controlnet_filename_dict, model_index.control_file, sd_models.model_data.sd_model = saved
     plain_text = cn_infotext.serialize_unit(from_dict(model="plain [2]"))
-    checks["CN5: the union type a unit carries from the Control Type filter stays in the infotext only where a union ControlNet on SD takes it, elsewhere the console says it does not apply, with no notice"] = (
+    checks["CN5: the union type a unit carries from the Control Type filter stays in the infotext only where a union ControlNet takes it, on SD and on a native family, elsewhere the console says it does not apply, with no notice"] = (
         written["sd"]["ControlNet 0"] == cn_infotext.serialize_unit(from_dict(model="union [1]", union_control_type="Hard Edge")) == cn_infotext.serialize_unit(from_dict(model="union [1]")) + ", Union Control Type: ControlNetUnionControlType.HARD_EDGE"
         and written["sd"]["ControlNet 1"] == written["sd"]["ControlNet 2"] == plain_text
         and written["sd"]["ControlNet 3"] == cn_infotext.serialize_unit(from_dict(model="union [1]"))
         and written["sd"]["ControlNet 4"] == cn_infotext.serialize_unit(from_dict(model="lllite [3]"))
-        and written["native"]["ControlNet 0"] == cn_infotext.serialize_unit(from_dict(model="union [1]"))
+        and written["native"]["ControlNet 0"] == written["sd"]["ControlNet 0"] and written["native"]["ControlNet 1"] == plain_text
         and [x for x in collect.lines if "union control type" in x] == ["ControlNet plain [2] is not a union ControlNet: the union control type Hard Edge does not apply",
-                                                                       "ControlNet union [1] on Flux: the union control type Hard Edge does not apply"]
+                                                                       "ControlNet plain [2] on Flux: the union control type Hard Edge does not apply"]
         and [x for x in union_out.getvalue().splitlines() if x.startswith("Notice")] == ["Notice: ControlNet lllite [3] has no effect on SDXL: lllite.safetensors is a model patch, it applies only on a native family. Skipped"])
     types_in_order = [t for t in UnionType if t is not UnionType.UNKNOWN]
     checks["CN5: every union type of the unit has its number in comfy's UNION_CONTROLNET_TYPES, the order of the enum"] = (
@@ -1436,6 +1436,173 @@ def run_checks():
         same_checkpoint == [diff, plain] and other_checkpoint[0] is not diff and other_checkpoint[0].diff_base() is other_unet.model
         and loads == ["diff_control_sd15_canny_fp16.safetensors", "canny.safetensors", "diff_control_sd15_canny_fp16.safetensors", "canny.safetensors"]
         and taken[2:] == [other_unet, None])
+
+    import comfy.ldm.flux.controlnet
+    import comfy.ldm.qwen_image21.model
+    import comfy.ops
+
+    class MaskControl(comfy.controlnet.ControlBase):
+        # concat_mask as load_controlnet_qwen_instantx and load_controlnet_flux_instantx set it for an inpaint file
+        def __init__(self, concat_mask):
+            super().__init__()
+            self.concat_mask = concat_mask
+
+        def copy(self):
+            c = MaskControl(self.concat_mask)
+            self.copy_to(c)
+            return c
+
+    def conds():
+        return [[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]]
+
+    def mask_unit(control, **fields):
+        return dict(dict(control=control, image=images, image_hr=images, mask=masks, mask_hr=masks, strength=0.8, start=0.1, end=0.9, first=True, hires=True), **fields)
+
+    torch.manual_seed(0)
+    images, masks = torch.rand(2, 3, 32, 32), (torch.rand(2, 32, 32) > 0.5).float()
+    inpaint, plain = MaskControl(True), MaskControl(False)
+    applied, inpainted = [], []
+    originals = (controlnet_apply.apply_controlnet, controlnet_apply.apply_inpaint_controlnet)
+    controlnet_apply.apply_controlnet = lambda *args, **kwargs: applied.append((args, kwargs)) or originals[0](*args, **kwargs)
+    controlnet_apply.apply_inpaint_controlnet = lambda *args, **kwargs: inpainted.append((args, kwargs)) or originals[1](*args, **kwargs)
+    p = types.SimpleNamespace(native_controlnets=[mask_unit(inpaint, mask_hr=1.0 - masks)], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae")))
+    try:
+        _, pos, neg = native_pipeline.controlled(p, None, *conds())
+        _, row_pos, _ = native_pipeline.controlled(p, None, *conds(), rows=[1])
+        _, hires_pos, _ = native_pipeline.controlled(p, None, *conds(), hires=True)
+        p.native_controlnets = [mask_unit(plain)]
+        _, plain_pos, _ = native_pipeline.controlled(p, None, *conds())
+        p.native_controlnets = [mask_unit(inpaint, mask=None, mask_hr=None)]
+        _, unmasked_pos, _ = native_pipeline.controlled(p, None, *conds())
+    finally:
+        controlnet_apply.apply_controlnet, controlnet_apply.apply_inpaint_controlnet = originals
+    direct_pos, direct_neg = controlnet_apply.apply_inpaint_controlnet(*conds(), inpaint, "vae", images.movedim(1, -1), masks, 0.8, 0.1, 0.9)
+    row_direct, _ = controlnet_apply.apply_inpaint_controlnet(*conds(), inpaint, "vae", images[1:2].movedim(1, -1), masks[1:2], 0.8, 0.1, 0.9)
+    hires_direct, _ = controlnet_apply.apply_inpaint_controlnet(*conds(), inpaint, "vae", images.movedim(1, -1), 1.0 - masks, 0.8, 0.1, 0.9)
+    hung, direct = pos[0][1]["control"], direct_pos[0][1]["control"]
+
+    def same_hint(a, b):
+        return torch.equal(a.cond_hint_original, b.cond_hint_original) and len(a.extra_concat_orig) == len(b.extra_concat_orig) == 1 and torch.equal(a.extra_concat_orig[0], b.extra_concat_orig[0])
+    checks["CN6: a unit mask on a ControlNet with concat_mask goes through ControlNetInpaintingAliMamaApply, the recipe controlnet_inpaint_apply: the masked image and the extra_concat mask are the ones of the node body, on the positive and the negative, with the VAE of the model, the rows of the sub-batch and the hires mask"] = (
+        family_hints.RECIPES["controlnet_inpaint_apply"] == {"function": "controlnet_apply.apply_inpaint_controlnet", "applies_to": "control"}
+        and native_pipeline.recipe("controlnet_inpaint_apply") is controlnet_apply.apply_inpaint_controlnet
+        and same_hint(hung, direct) and same_hint(neg[0][1]["control"], direct_neg[0][1]["control"]) and neg[0][1]["control"] is hung
+        and same_hint(row_pos[0][1]["control"], row_direct[0][1]["control"]) and same_hint(hires_pos[0][1]["control"], hires_direct[0][1]["control"])
+        and torch.equal(hung.cond_hint_original, images * (1.0 - masks).unsqueeze(1)) and torch.equal(hung.extra_concat_orig[0], (1.0 - masks).unsqueeze(1))
+        and (hung.strength, hung.timestep_percent_range) == (0.8, (0.1, 0.9))
+        and [(a[2] is inpaint, a[3], list(a[4].shape), list(a[5].shape), a[6:]) for a, _ in inpainted] == [(True, "vae", [2, 32, 32, 3], [2, 32, 32], (0.8, 0.1, 0.9)), (True, "vae", [1, 32, 32, 3], [1, 32, 32], (0.8, 0.1, 0.9)), (True, "vae", [2, 32, 32, 3], [2, 32, 32], (0.8, 0.1, 0.9))])
+    checks["CN6: a unit mask on a ControlNet without concat_mask, and an inpaint ControlNet without a mask, go through controlnet_apply as before: the image unmasked, no extra_concat or the mask of ones set_cond_hint adds"] = (
+        [(a[2], list(a[3].shape), a[4:], k) for a, k in applied] == [(plain, [2, 32, 32, 3], (0.8, 0.1, 0.9), {"vae": "vae"}), (inpaint, [2, 32, 32, 3], (0.8, 0.1, 0.9), {"vae": "vae"})]
+        and torch.equal(plain_pos[0][1]["control"].cond_hint_original, images) and plain_pos[0][1]["control"].extra_concat_orig == []
+        and torch.equal(unmasked_pos[0][1]["control"].cond_hint_original, images) and [x.tolist() for x in unmasked_pos[0][1]["control"].extra_concat_orig] == [[[[[1.0]]]]])
+
+    def harmonious(p, cond, mask, *args, **kwargs):
+        # the hook of inpaint_global_harmonious
+        mask = mask.round()
+        return cond * (1.0 - mask) - mask, None
+
+    def native_params(control, mask, preprocessor=None):
+        params = cn_script.ControlNetCachedParameters()
+        params.model = control if isinstance(control, supported_controlnet.ModelPatchPatcher) else supported_controlnet.ControlNetPatcher(control)
+        params.control_cond = params.control_cond_for_hr_fix = images[:1]
+        params.control_mask = params.control_mask_for_hr_fix = mask
+        params.preprocessor = preprocessor or types.SimpleNamespace(name="none", process_before_every_sampling=lambda p, cond, mask, *args, **kwargs: (cond, mask))
+        return params
+
+    def native_kept(model, unit, params):
+        p = types.SimpleNamespace(sd_model=model, batch_size=1, iteration=0, native_controlnets=[])
+        return script.native_unit(p, unit, params), p.native_controlnets
+
+    script = cn_script.ControlNetForForgeOfficial()
+    qwen_model = types.SimpleNamespace(family=types.SimpleNamespace(sampling_mode="native", label="Qwen-Image", name="qwen"), forge_objects=types.SimpleNamespace(unet="unet"))
+    mask_out = io.StringIO()
+    with contextlib.redirect_stdout(mask_out):
+        kept = {name: native_kept(qwen_model, from_dict(module="none", model=f"{name} [1]"), native_params(control, mask))
+                for name, control, mask in (("inpaint", inpaint, masks[:1].unsqueeze(1)), ("plain", plain, masks[:1].unsqueeze(1)), ("nomask", inpaint, None))}
+    checks["CN6: the extension keeps the unit mask as a ComfyUI MASK (B H W) for a ControlNet with concat_mask, with no notice, and for any other control says the mask does not apply"] = (
+        all(kept[name][0] is True and len(kept[name][1]) == 1 for name in kept)
+        and torch.equal(kept["inpaint"][1][0]["mask"], masks[:1]) and torch.equal(kept["inpaint"][1][0]["mask_hr"], masks[:1])
+        and all(kept[name][1][0]["mask"] is None and kept[name][1][0]["mask_hr"] is None and kept[name][1][0]["control_type"] is None for name in ("plain", "nomask"))
+        and [x for x in mask_out.getvalue().splitlines() if x.startswith("Notice")] == ["Notice: ControlNet plain [1] on Qwen-Image: the unit mask does not apply, the control has no mask"])
+
+    inpaint_preprocessor = types.SimpleNamespace(name="inpaint_global_harmonious", tags=["Inpaint"], process_before_every_sampling=harmonious)
+    soft_masks = masks[:1].unsqueeze(1) * 0.75
+    patch = supported_controlnet.ModelPatchPatcher(types.SimpleNamespace(model=None), "fun_control")
+    tagged_out = io.StringIO()
+    with contextlib.redirect_stdout(tagged_out):
+        tagged = {name: native_kept(qwen_model, from_dict(module="inpaint_global_harmonious", model=f"{name} [1]"), native_params(control, soft_masks, preprocessor))
+                  for name, control, preprocessor in (("inpaint", inpaint, inpaint_preprocessor), ("plain", plain, inpaint_preprocessor), ("patch", patch, None))}
+    tagged_pos, _ = native_pipeline.controlled(types.SimpleNamespace(native_controlnets=tagged["inpaint"][1], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae"))), None, *conds())[1:]
+    tagged_direct, _ = controlnet_apply.apply_inpaint_controlnet(*conds(), inpaint, "vae", images[:1].movedim(1, -1), soft_masks[:, 0], 1.0, 0.0, 1.0)
+    checks["CN6: with an Inpaint preprocessor, a ControlNet with concat_mask keeps the image and the mask from before the preprocessor and samples as the node body, any other ControlNet keeps the preprocessed image as before, and a mask on a model patch gives the notice of its recipe"] = (
+        all(tagged[name][0] is True and len(tagged[name][1]) == 1 for name in tagged)
+        and torch.equal(tagged["inpaint"][1][0]["image"], images[:1]) and torch.equal(tagged["inpaint"][1][0]["mask"], soft_masks[:, 0]) and torch.equal(tagged["inpaint"][1][0]["mask_hr"], soft_masks[:, 0])
+        and same_hint(tagged_pos[0][1]["control"], tagged_direct[0][1]["control"])
+        and torch.equal(tagged["plain"][1][0]["image"], harmonious(None, images[:1], soft_masks)[0]) and tagged["plain"][1][0]["mask"] is None
+        and tagged["patch"][1][0]["patch"] == "fun_control" and tagged["patch"][1][0]["mask"] is None
+        and [x for x in tagged_out.getvalue().splitlines() if x.startswith("Notice")] == ["Notice: ControlNet patch [1] on Qwen-Image: the unit mask does not apply, the recipe of the model patch passes no mask"])
+
+    flux_config = dict(in_channels=16, out_channels=16, vec_in_dim=8, context_in_dim=8, hidden_size=32, mlp_ratio=2.0, num_heads=2, depth=1, depth_single_blocks=1, axes_dim=[4, 6, 6],
+                       theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[])
+    instantx = {modes: comfy.controlnet.ControlNet(comfy.ldm.flux.controlnet.ControlNetFlux(latent_input=True, num_union_modes=modes, control_latent_channels=16, operations=comfy.ops.disable_weight_init, **flux_config),
+                                                   load_device=torch.device("cpu"))
+                for modes in (0, 10)}
+    flux_model = types.SimpleNamespace(family=types.SimpleNamespace(sampling_mode="native", label="Flux", name="flux"), forge_objects=types.SimpleNamespace(unet="unet"))
+    union_kept, sampled = {}, {}
+    for modes, control in instantx.items():
+        for union_type in ("Unknown", "Hard Edge"):
+            union_kept[modes, union_type] = native_kept(flux_model, from_dict(module="none", model="instantx [1]", union_control_type=union_type), native_params(control, None))[1][0]
+    controlnet_apply.apply_controlnet = lambda *args, **kwargs: applied.append((args, kwargs)) or originals[0](*args, **kwargs)
+    try:
+        for key, kept_unit in union_kept.items():
+            applied.clear()
+            positive, negative = conds()
+            _, pos, _ = native_pipeline.controlled(types.SimpleNamespace(native_controlnets=[kept_unit], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae"))), None, positive, negative)
+            sampled[key] = (pos[0][1]["control"], applied[0], (positive, negative))
+    finally:
+        controlnet_apply.apply_controlnet = originals[0]
+    checks["CN6: a Flux InstantX union ControlNet (controlnet_mode_embedder) is union, the one without the embedder is not, and the unit keeps the union type of SetUnionControlNetType only for the union one"] = (
+        supported_controlnet.ControlNetPatcher(instantx[10]).is_union() and not supported_controlnet.ControlNetPatcher(instantx[0]).is_union()
+        and union_kept[10, "Hard Edge"]["control_type"] == [3] and union_kept[10, "Unknown"]["control_type"] == []
+        and union_kept[0, "Hard Edge"]["control_type"] is None and union_kept[0, "Unknown"]["control_type"] is None)
+    checks["CN6: the union type reaches extra_args of the copy a native union ControlNet samples with, [] in automatic, never the cached ControlNet; a ControlNet that is not union reaches controlnet_apply itself with the same arguments as before and samples with no extra_args"] = (
+        sampled[10, "Hard Edge"][0].extra_args == {"control_type": [3]} and sampled[10, "Unknown"][0].extra_args == {"control_type": []} and instantx[10].extra_args == {}
+        and all(sampled[10, t][1][0][2] is not instantx[10] and sampled[10, t][1][0][2].control_model is instantx[10].control_model for t in ("Unknown", "Hard Edge"))
+        and all(sampled[0, t][0].extra_args == {} and all(x is y for x, y in zip(sampled[0, t][1][0][:3], sampled[0, t][2] + (instantx[0],))) and sampled[0, t][1][0][4:] == (1.0, 0.0, 1.0)
+                and sampled[0, t][1][1] == {"vae": "vae"} and torch.equal(sampled[0, t][1][0][3], images[:1].movedim(1, -1)) for t in ("Unknown", "Hard Edge")))
+
+    qwen21_keys = {"control_img_in.weight": [8, 129], "control_blocks.0.before_proj.weight": [8, 8], "control_blocks.0.after_proj.weight": [8, 8], "control_blocks.0.attn.norm_q.weight": [4],
+                   "control_blocks.0.img_mlp.gate_up.weight": [32, 8], "control_blocks.0.img_mlp.out.weight": [8, 16]}
+    qwen21_built, qwen21_called = [], []
+    qwen21_path = os.path.join(tempfile.mkdtemp(), "qwen_image_2.1_fun_controlnet.safetensors")
+    saved = (comfy.ldm.qwen_image21.model.QwenImage21FunControl, comfy.model_patcher.CoreModelPatcher)
+    comfy.ldm.qwen_image21.model.QwenImage21FunControl = lambda **kwargs: qwen21_built.append({k: kwargs[k] for k in ("num_blocks", "inner_dim", "attention_head_dim", "mlp_ratio", "fused_mlp")}) or FakePatch()
+    comfy.model_patcher.CoreModelPatcher = lambda model, **kwargs: types.SimpleNamespace(model=model, is_dynamic=lambda: False)
+    try:
+        safetensors.torch.save_file({key: torch.zeros(shape) for key, shape in qwen21_keys.items()}, qwen21_path)
+        qwen21_loaded = model_patch.load_model_patch(qwen21_path)
+        qwen21_found = (model_index.control_kind({key: None for key in qwen21_keys}), model_index.control_patch({key: None for key in qwen21_keys}), model_index.control_file(qwen21_path))
+    finally:
+        comfy.ldm.qwen_image21.model.QwenImage21FunControl, comfy.model_patcher.CoreModelPatcher = saved
+    saved = (global_state.controlnet_filename_dict, model_index.control_file, model_patch.diffsynth_controlnet)
+    global_state.controlnet_filename_dict = {"qwen21 [1]": qwen21_path}
+    model_index.control_file = {qwen21_path: {"patch": "qwen21_fun"}}.get
+    model_patch.diffsynth_controlnet = lambda model, model_patch, vae, image=None, strength=1.0, inpaint_image=None, mask=None, start_percent=0.0, end_percent=1.0: (
+        qwen21_called.append((model, model_patch, vae, list(image.shape), strength, start_percent, end_percent, inpaint_image, mask)) or f"{model}+qwen21_fun")
+    try:
+        qwen21_problems = [cn_script.ControlNetForForgeOfficial.native_problem(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=families.describe(by_name[name]))), from_dict(model="qwen21 [1]"), None)
+                           for name in ("QwenImage21", "QwenImage")]
+        p = types.SimpleNamespace(native_controlnets=[unit([0.25], patch="qwen21_fun", control=qwen21_loaded, strength=0.7, start=0.1, end=0.9)], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae")))
+        qwen21_unet, _, _ = native_pipeline.controlled(p, "unet", *conds())
+    finally:
+        global_state.controlnet_filename_dict, model_index.control_file, model_patch.diffsynth_controlnet = saved
+    checks["CN6: Qwen-Image 2.1 Fun is the model patch recipe qwen21_fun, found by the keys ModelPatchLoader tests for QwenImage21FunControl and not a ControlNet of the pinned loader, Qwen-Image 2.1 takes it and Qwen-Image does not"] = (
+        family_hints.RECIPES["qwen21_fun"] == {"function": "model_patch.diffsynth_controlnet", "applies_to": "patch", "keys": ("control_img_in.weight", "control_blocks.0.img_mlp.out.weight")}
+        and qwen21_found == (None, "qwen21_fun", {"patch": "qwen21_fun"}) and qwen21_built == [{"num_blocks": 1, "inner_dim": 8, "attention_head_dim": 4, "mlp_ratio": 2, "fused_mlp": True}]
+        and families.describe(by_name["QwenImage21"]).recipes == ("qwen21_fun",) and "qwen21_fun" not in families.describe(by_name["QwenImage"]).recipes
+        and qwen21_problems == [None, "qwen_image_2.1_fun_controlnet.safetensors is a model patch Qwen-Image has no recipe for"])
+    checks["CN6: a Qwen-Image 2.1 Fun unit patches the model with QwenImageDiffsynthControlnet, with the model patch, the VAE, the image as IMAGE BHWC, the strength and the range"] = (
+        qwen21_unet == "unet+qwen21_fun" and qwen21_called == [("unet", qwen21_loaded, "vae", [1, 32, 32, 3], 0.7, 0.1, 0.9, None, None)])
 
     import ast as pyast
     ams_script = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py")).read())

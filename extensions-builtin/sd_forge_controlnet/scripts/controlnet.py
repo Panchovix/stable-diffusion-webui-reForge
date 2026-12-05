@@ -593,7 +593,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         for i, unit in enumerate(units):
             union_type = external_code.union_control_type_from_value(unit.union_control_type)
             params = self.current_params[i]
-            if union_type == ControlNetUnionControlType.UNKNOWN or (not native and params is not None and self.union_control_type(unit, params.model) is not None):
+            if union_type == ControlNetUnionControlType.UNKNOWN or (params is not None and self.union_control_type(unit, params.model) is not None):
                 continue
             if params is not None:
                 where = f'on {native_pipeline.label(p.sd_model.family)}' if native else 'is not a union ControlNet'
@@ -638,11 +638,13 @@ class ControlNetForForgeOfficial(scripts.Script):
         # the native pipeline hangs the control on its conds in each pass, from what is kept on p here
         has_high_res_fix = isinstance(p, StableDiffusionProcessingTxt2Img) and getattr(p, 'enable_hr', False)
         hr_option = unit.hr_option if has_high_res_fix else HiResFixOption.BOTH
-        images = []
+        # an inpaint ControlNet (Qwen InstantX inpaint, Flux AliMama) takes the unit mask as ControlNetInpaintingAliMamaApply
+        concat_mask = getattr(params.model.model_patcher, 'concat_mask', False)
+        images, masks = [], []
         for cond, mask in ((params.control_cond, params.control_mask), (params.control_cond_for_hr_fix, params.control_mask_for_hr_fix)):
             cond = torch.split(cond, p.batch_size)[p.iteration] if isinstance(cond, torch.Tensor) else cond
             mask = torch.split(mask, p.batch_size)[p.iteration] if isinstance(mask, torch.Tensor) else mask
-            unet, reason = p.sd_model.forge_objects.unet, None
+            unet, reason, before = p.sd_model.forge_objects.unet, None, (cond, mask)
             try:
                 cond, mask = params.preprocessor.process_before_every_sampling(p, cond, mask, *args, **dict(kwargs, unit=unit, params=params, cond_original=cond.clone() if isinstance(cond, torch.Tensor) else cond, mask_original=mask.clone() if isinstance(mask, torch.Tensor) else mask))
             except Exception as e:
@@ -653,13 +655,20 @@ class ControlNetForForgeOfficial(scripts.Script):
                 p.sd_model.forge_objects.unet = unet
                 self.native_skip(p, unit, reason)
                 return False
+            if concat_mask and 'Inpaint' in getattr(params.preprocessor, 'tags', ()):
+                # the inpaint recipe blanks the image and concats the mask itself, an Inpaint preprocessor fills the mask with -1 and drops it
+                cond, mask = before
             images.append(cond)
-            if mask is not None:
-                native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the unit mask does not apply, the control has no mask')
+            # the MASK of ComfyUI, B H W
+            masks.append(mask[:, 0] if isinstance(mask, torch.Tensor) and concat_mask else None)
+            if mask is not None and not concat_mask:
+                why = 'the recipe of the model patch passes no mask' if getattr(params.model, 'recipe', None) is not None else 'the control has no mask'
+                native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the unit mask does not apply, {why}')
         if unit.control_mode not in (external_code.ControlMode.BALANCED, external_code.ControlMode.BALANCED.value) or unit.advanced_weighting is not None:
             native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the control has one strength for every block, the control mode and advanced weighting do not apply')
         p.native_controlnets.append(dict(control=params.model.model_patcher, patch=getattr(params.model, 'recipe', None), image=images[0], image_hr=images[1], strength=float(unit.weight),
-                                         start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled))
+                                         start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled,
+                                         mask=masks[0], mask_hr=masks[1], control_type=self.union_control_type(unit, params.model)))
         logger.info(f"ControlNet Method {params.preprocessor.name} hung on the native conds.")
         return True
 

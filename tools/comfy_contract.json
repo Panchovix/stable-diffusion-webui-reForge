@@ -191,6 +191,16 @@
    "source": "nodes.py",
    "symbol": "ControlNetApplyAdvanced.apply_controlnet"
   },
+  "controlnet_apply.apply_inpaint_controlnet": {
+   "body_hash": "7d85d4eeab293646d7fb2757ee79b2989ec1bc86f074b5eb94fc562a9c206a08",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "453c9652c25fcc4d7a061a9822a85df4ddc9d019f072d91a829bd50c6b0c193b",
+    "note": "nodes.ControlNetApplyAdvanced().apply_controlnet is the recipe apply_controlnet of this module under the name apply_controlnet_advanced, reForge has no nodes.py"
+   },
+   "source": "comfy_extras/nodes_controlnet.py",
+   "symbol": "ControlNetInpaintingAliMamaApply.execute"
+  },
   "custom_sampler.manual_sigmas": {
    "body_hash": "e3f386f8ed00d4d21454418307ede333c8973081f59970bd48feb6bec203aa5b",
    "commit": "026ed501",

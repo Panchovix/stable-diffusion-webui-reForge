@@ -77,8 +77,10 @@ class ControlNetPatcher(ControlModelPatcher):
         return self.diff_base is not None and self.diff_base() is not unet.model
 
     def is_union(self):
-        # a union cldm (xinsir union and promax) has the task embedding that control_type indexes
-        return getattr(getattr(self.model_patcher, 'control_model', None), 'task_embedding', None) is not None
+        # a union cldm (xinsir union and promax) has the task embedding that control_type indexes, a union Flux InstantX
+        # ControlNet the mode embedder
+        control_model = getattr(self.model_patcher, 'control_model', None)
+        return getattr(control_model, 'task_embedding', None) is not None or getattr(control_model, 'controlnet_mode_embedder', None) is not None
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         unet = process.sd_model.forge_objects.unet

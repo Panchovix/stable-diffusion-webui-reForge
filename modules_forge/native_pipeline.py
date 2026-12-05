@@ -811,7 +811,7 @@ def controlled(p, unet, positive, negative, rows=None, hires=False):
     from modules_forge import family_hints
 
     # the ControlNet units the extension kept on p, the images of the pass and of the rows of the sub-batch: a ControlNet
-    # on the conds, a model patch on the model by its recipe
+    # on the conds, with the unit mask when it takes one, a model patch on the model by its recipe
     vae = p.sd_model.forge_objects.vae
     for unit in getattr(p, 'native_controlnets', None) or []:
         if not unit['hires' if hires else 'first']:
@@ -820,7 +820,17 @@ def controlled(p, unet, positive, negative, rows=None, hires=False):
         image = (image if rows is None else image[rows[0]:rows[-1] + 1]).movedim(1, -1)
         name = unit.get('patch')
         if name is None:
-            positive, negative = call('controlnet_apply', recipe('controlnet_apply'), positive, negative, unit['control'], image, unit['strength'], unit['start'], unit['end'], vae=vae)
+            control = unit['control']
+            if unit.get('control_type') is not None:
+                # a union ControlNet samples with a copy that has the type, as SetUnionControlNetType gives it
+                control = control.copy()
+                control.set_extra_arg('control_type', unit['control_type'])
+            mask = unit.get('mask_hr' if hires else 'mask')
+            if mask is not None and control.concat_mask:
+                mask = mask if rows is None else mask[rows[0]:rows[-1] + 1]
+                positive, negative = call('controlnet_inpaint_apply', recipe('controlnet_inpaint_apply'), positive, negative, control, vae, image, mask, unit['strength'], unit['start'], unit['end'])
+                continue
+            positive, negative = call('controlnet_apply', recipe('controlnet_apply'), positive, negative, control, image, unit['strength'], unit['start'], unit['end'], vae=vae)
             continue
         function = recipe(name)
         fixed = {'model_patch': unit['control'], family_hints.RECIPES[name].get('image', 'image'): image, 'strength': unit['strength'], 'start_percent': unit['start'], 'end_percent': unit['end']}
