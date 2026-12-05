@@ -8,7 +8,6 @@ from contextlib import ExitStack
 
 import gradio as gr
 import gradio.utils
-import numpy as np
 from PIL import Image, PngImagePlugin  # noqa: F401
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call, wrap_gradio_call, wrap_gradio_call_no_job # noqa: F401
 
@@ -27,6 +26,7 @@ from modules import prompt_parser
 from modules.sd_hijack import model_hijack
 from modules.infotext_utils import image_from_url_text, PasteField
 from modules_forge import family_controls, family_ui
+from modules_forge.forge_canvas.canvas import ForgeCanvas, canvas_head
 
 create_setting_component = ui_settings.create_setting_component
 
@@ -115,10 +115,8 @@ def resize_from_to_html(width, height, scale_by):
 
 def process_interrogate(interrogation_function, mode, ii_input_dir, ii_output_dir, *ii_singles):
     mode = int(mode)
-    if mode in {0, 1, 3, 4}:
+    if mode in {0, 1, 2, 3, 4}:
         return [interrogation_function(ii_singles[mode]), None]
-    elif mode == 2:
-        return [interrogation_function(ii_singles[mode]["image"]), None]
     elif mode == 5:
         assert not shared.cmd_opts.hide_ui_dir_config, "Launched with --hide-ui-dir-config, batch img2img disabled"
         images = shared.listfiles(ii_input_dir)
@@ -563,26 +561,16 @@ def create_ui():
                                 add_copy_image_controls('img2img', init_img)
 
                             with gr.TabItem('Sketch', id='img2img_sketch', elem_id="img2img_img2img_sketch_tab") as tab_sketch:
-                                sketch = gr.Image(label="Image for img2img", elem_id="img2img_sketch", show_label=False, source="upload", interactive=True, type="pil", image_mode="RGB", height=opts.img2img_editor_height)
+                                sketch = ForgeCanvas(elem_id="img2img_sketch", height=opts.img2img_editor_height, scribble_color=opts.img2img_sketch_default_brush_color)
                                 add_copy_image_controls('sketch', sketch)
 
                             with gr.TabItem('Inpaint', id='inpaint', elem_id="img2img_inpaint_tab") as tab_inpaint:
-                                init_img_with_mask = gr.Image(label="Image for inpainting with mask", show_label=False, elem_id="img2maskimg", source="upload", interactive=True, type="pil", image_mode="RGBA", height=opts.img2img_editor_height)
+                                init_img_with_mask = ForgeCanvas(elem_id="img2maskimg", height=opts.img2img_editor_height, contrast_scribbles=opts.img2img_inpaint_mask_high_contrast, scribble_color=opts.img2img_inpaint_mask_brush_color, scribble_color_fixed=True, scribble_alpha=opts.img2img_inpaint_mask_scribble_alpha, scribble_alpha_fixed=True, scribble_softness_fixed=True)
                                 add_copy_image_controls('inpaint', init_img_with_mask)
 
                             with gr.TabItem('Inpaint sketch', id='inpaint_sketch', elem_id="img2img_inpaint_sketch_tab") as tab_inpaint_color:
-                                inpaint_color_sketch = gr.Image(label="Color sketch inpainting", show_label=False, elem_id="inpaint_sketch", source="upload", interactive=True, type="pil", image_mode="RGB", height=opts.img2img_editor_height)
-                                inpaint_color_sketch_orig = gr.State(None)
+                                inpaint_color_sketch = ForgeCanvas(elem_id="inpaint_sketch", height=opts.img2img_editor_height, scribble_color=opts.img2img_inpaint_sketch_default_brush_color)
                                 add_copy_image_controls('inpaint_sketch', inpaint_color_sketch)
-
-                                def update_orig(image, state):
-                                    if image is not None:
-                                        same_size = state is not None and state.size == image.size
-                                        has_exact_match = np.any(np.all(np.array(image) == np.array(state), axis=-1))
-                                        edited = same_size and has_exact_match
-                                        return image if not edited or state is None else state
-
-                                inpaint_color_sketch.change(update_orig, [inpaint_color_sketch, inpaint_color_sketch_orig], inpaint_color_sketch_orig)
 
                             with gr.TabItem('Inpaint upload', id='inpaint_upload', elem_id="img2img_inpaint_upload_tab") as tab_inpaint_upload:
                                 init_img_inpaint = gr.Image(label="Image for img2img", show_label=False, source="upload", interactive=True, type="pil", elem_id="img_inpaint_base")
@@ -609,18 +597,29 @@ def create_ui():
                             for i, tab in enumerate(img2img_tabs):
                                 tab.select(fn=lambda tabnum=i: tabnum, inputs=[], outputs=[img2img_selected_tab])
 
-                        def copy_image(img):
-                            if isinstance(img, dict) and 'image' in img:
-                                return img['image']
+                        def copy_image(img, strokes=None):
+                            # sketch and inpaint sketch take their strokes along, the inpaint mask stays behind
+                            if img is not None and strokes is not None:
+                                return Image.alpha_composite(img, strokes)
 
                             return img
 
+                        def copy_image_to_canvas(*args):
+                            return copy_image(*args), None
+
                         for button, name, elem in copy_image_buttons:
-                            button.click(
-                                fn=copy_image,
-                                inputs=[elem],
-                                outputs=[copy_image_destinations[name]],
-                            )
+                            destination = copy_image_destinations[name]
+                            if not isinstance(elem, ForgeCanvas):
+                                inputs = [elem]
+                            elif elem is init_img_with_mask:
+                                inputs = [elem.background]
+                            else:
+                                inputs = [elem.background, elem.foreground]
+
+                            if isinstance(destination, ForgeCanvas):
+                                button.click(fn=copy_image_to_canvas, inputs=inputs, outputs=[destination.background, destination.foreground])
+                            else:
+                                button.click(fn=copy_image, inputs=inputs, outputs=[destination])
                             button.click(
                                 fn=lambda: None,
                                 _js=f"switch_to_{name.replace(' ', '_')}",
@@ -728,7 +727,7 @@ def create_ui():
             # the code below is meant to update the resolution label after the image in the image selection UI has changed.
             # as it is now the event keeps firing continuously for inpaint edits, which ruins the page with constant requests.
             # I assume this must be a gradio bug and for now we'll just do it for non-inpaint inputs.
-            for component in [init_img, sketch]:
+            for component in [init_img, sketch.background]:
                 component.change(fn=lambda: None, _js="updateImg2imgResizeToTextAfterChangingImage", inputs=[], outputs=[], show_progress=False)
 
             def select_img2img_tab(tab):
@@ -753,10 +752,12 @@ def create_ui():
                     toprow.negative_prompt,
                     toprow.ui_styles.dropdown,
                     init_img,
-                    sketch,
-                    init_img_with_mask,
-                    inpaint_color_sketch,
-                    inpaint_color_sketch_orig,
+                    sketch.background,
+                    sketch.foreground,
+                    init_img_with_mask.background,
+                    init_img_with_mask.foreground,
+                    inpaint_color_sketch.background,
+                    inpaint_color_sketch.foreground,
                     init_img_inpaint,
                     init_mask_inpaint,
                     mask_blur,
@@ -799,9 +800,9 @@ def create_ui():
                     img2img_batch_input_dir,
                     img2img_batch_output_dir,
                     init_img,
-                    sketch,
-                    init_img_with_mask,
-                    inpaint_color_sketch,
+                    sketch.background,
+                    init_img_with_mask.background,
+                    inpaint_color_sketch.background,
                     init_img_inpaint,
                 ],
                 outputs=[toprow.prompt, dummy_component],
@@ -869,7 +870,7 @@ def create_ui():
                 *scripts.scripts_img2img.infotext_fields
             ]
             parameters_copypaste.add_paste_fields("img2img", init_img, img2img_paste_fields, override_settings)
-            parameters_copypaste.add_paste_fields("inpaint", init_img_with_mask, img2img_paste_fields, override_settings)
+            parameters_copypaste.add_paste_fields("inpaint", init_img_with_mask.background, img2img_paste_fields, override_settings)
             parameters_copypaste.register_paste_params_button(parameters_copypaste.ParamBinding(
                 paste_button=toprow.paste, tabname="img2img", source_text_component=toprow.prompt, source_image_component=None,
             ))
@@ -932,7 +933,7 @@ def create_ui():
     for _interface, label, _ifid in interfaces:
         shared.tab_names.append(label)
 
-    with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion") as demo:
+    with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion", head=canvas_head) as demo:
         settings.add_quicksettings()
         family_controls.model_parts(settings)
 

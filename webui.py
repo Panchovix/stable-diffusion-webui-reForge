@@ -113,8 +113,10 @@ def webui_worker():
             elif shared.opts.auto_launch_browser == "Local":
                 auto_launch_browser = not cmd_opts.webui_is_non_local
 
+        from modules_forge.forge_canvas.canvas import canvas_js_root_path
+
         # Gradio 3 also served the checkout because it was the cwd, Gradio 4 only serves allowed_paths
-        allowed_paths = list(dict.fromkeys([*cmd_opts.gradio_allowed_path, script_path]))
+        allowed_paths = list(dict.fromkeys([*cmd_opts.gradio_allowed_path, script_path, canvas_js_root_path]))
 
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,

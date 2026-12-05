@@ -1710,6 +1710,19 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         return res
 
 
+def dump_mask(p):
+    # --dump-mask: the initial image and the mask that img2img processing starts from
+    folder = getattr(shared.cmd_opts, 'dump_mask', None)
+    if not folder:
+        return
+    os.makedirs(folder, exist_ok=True)
+    index = len([name for name in os.listdir(folder) if name.endswith('-init.png')])
+    if p.init_images and isinstance(p.init_images[0], Image.Image):
+        p.init_images[0].save(os.path.join(folder, f'{index:05}-init.png'))
+    if isinstance(p.image_mask, Image.Image):
+        p.image_mask.save(os.path.join(folder, f'{index:05}-mask.png'))
+
+
 @dataclass(repr=False)
 class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
     init_images: list = None
@@ -1757,6 +1770,7 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             self.mask_blur_y = value
 
     def init(self, all_prompts, all_seeds, all_subseeds):
+        dump_mask(self)
         self.extra_generation_params["Denoising strength"] = self.denoising_strength
 
         self.image_cfg_scale: float = self.image_cfg_scale if shared.sd_model.cond_stage_key == "edit" else None

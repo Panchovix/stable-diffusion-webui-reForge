@@ -168,7 +168,8 @@ def default_to_empty_string(grclass):
 
     @wraps(original)
     def __init__(self, *args, **kwargs):
-        if not args and "value" not in kwargs:
+        # a subclass that converts its own values (the hidden image fields of ForgeCanvas) keeps the Gradio 4 default
+        if not args and "value" not in kwargs and type(self).postprocess is grclass.postprocess:
             kwargs["value"] = ""
         original(self, *args, **kwargs)
 
