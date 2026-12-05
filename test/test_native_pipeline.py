@@ -4551,6 +4551,184 @@ def run_checks():
     checks["ACE-Step encode keeps its arguments: no seed or duration for TextEncodeAceStepAudio, no seconds from it, the duration of the request reaches ace_latent"] = (
         not isinstance(result, Exception) and [x[1:] for x in spied if x[0] == "text_encode_ace_step_audio"] == [((p.sd_model.forge_objects.clip, "pop, female vocals, acoustic guitar, upbeat, bright, 110 bpm", "", 1.0), {})]
         and p.native_seconds is None and [x[2] for x in spied if x[0] == "empty_ace_step_latent_audio"] == [{"batch_size": 1, "seconds": 10.0}])
+
+    from modules_forge.comfy_recipes import yue2
+
+    yue2_family = families.describe(by_name["YuE2"])
+    checks["YuE2 hints: kind audio on its 1D latent without a size multiple, the literal route, the zero negative, the blueprint defaults without ABC planning, the latent and encode recipes, no roles and the YUE2 text encoder type"] = (
+        yue2_family.kind == "audio" and yue2_family.latent["dimensions"] == 1 and yue2_family.size_multiple is None and yue2_family.text_route == "literal" and yue2_family.negative_cond == "zero"
+        and yue2_family.clip_type == "YUE2" and yue2_family.defaults == {"steps": 32, "cfg": 1.0, "sampler": "dpm_2", "scheduler": "sgm_uniform", "duration": 120.0, "recipes": {"yue2_encode": {}}}
+        and yue2_family.recipes == ("yue2_latent", "yue2_encode") and yue2_family.roles is None and yue2_family.preview is None and yue2_family.smoke_verified is False
+        and native_pipeline.check(yue2_family, "DPM2", "SGM Uniform") is None and native_pipeline.sampler_name("DPM2") == "dpm_2" and native_pipeline.scheduler_name("SGM Uniform") == "sgm_uniform"
+        and family_hints.RECIPES["yue2_latent"] == {"function": "yue2.empty_yue2_latent_audio", "applies_to": "audio_latent"}
+        and family_hints.RECIPES["yue2_encode"] == {"function": "yue2.yue2_encode", "applies_to": "audio_encode", "infotext": "Audio encode recipe", "required": True, "choices": {"mode": ("full", "melody")}}
+        and native_pipeline.audio_latent_recipe(yue2_family) == "yue2_latent" and native_pipeline.recipe("yue2_latent") is yue2.empty_yue2_latent_audio)
+
+    class YuE2Toy(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+            self.seen = []
+
+        def forward(self, x, timestep, context, yue2_chunks, **kwargs):
+            # the check of comfy.ldm.yue2.model.YuE2: the latent is as long as the music tokens of the encode
+            if x.shape[-1] != yue2_chunks[-1][1]:
+                raise ValueError("YuE2 latent duration must match the seconds output of YuE2 Text Encode.")
+            self.seen.append((list(x.shape), list(context.shape), yue2_chunks))
+            return x * self.scale + context.mean(dim=(1, 2)).reshape(-1, 1, 1)
+
+    def yue2_unet():
+        model = comfy.model_base.YuE2(by_name["YuE2"]({"disable_unet_model_creation": True}), device=torch.device("cpu"))
+        model.diffusion_model = YuE2Toy()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class YuE2Clip:
+        # the language model of the toy stops 3 music tokens before max_tokens, 9000 by default as in the YuE2 tokenizer
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text, **kwargs):
+            self.seen.append((text, kwargs))
+            return text, kwargs.get("max_tokens", 9000)
+
+        def encode_from_tokens_scheduled(self, tokens):
+            text, frames = tokens
+            frames -= 3
+            return [[torch.full([1, 2 * frames, 8], float(len(text))), {"pooled_output": None, "yue2_chunks": [(0, frames)], "yue2_frames": frames, "yue2_abc_ids": [], "yue2_truncated": False}]]
+
+    yue2_decoded = []
+
+    class ToyOobleck(torch.nn.Module):
+        # the Oobleck VAE of YuE2 gives 1920 samples per latent frame at 48 kHz in stereo
+        def __init__(self, **config):
+            super().__init__()
+            self.config = config
+            self.weight = torch.nn.Parameter(torch.zeros(1))
+
+        def decode(self, latents):
+            yue2_decoded.append(list(latents.shape))
+            ramp = torch.linspace(-0.5, 0.5, latents.shape[-1] * 1920)
+            return torch.stack([ramp, -ramp]).expand(latents.shape[0], 2, -1).clone()
+
+    original_oobleck = comfy.sd.AudioOobleckVAE
+    comfy.sd.AudioOobleckVAE = ToyOobleck
+    try:
+        yue2_vae = comfy.sd.VAE(sd={"decoder.layers.1.layers.0.beta": torch.zeros(1), "decoder.layers.6.layers.1.weight_v": torch.zeros(1)})
+    finally:
+        comfy.sd.AudioOobleckVAE = original_oobleck
+    checks["YuE2 VAE: the Oobleck branch of comfy.sd.VAE for the YuE2 keys, 64 channels and strides of 1920 at 48000 Hz"] = (
+        isinstance(yue2_vae.first_stage_model, ToyOobleck) and yue2_vae.first_stage_model.config.get("channels") == 64 and yue2_vae.first_stage_model.config.get("strides") == [2, 2, 4, 4, 5, 6]
+        and yue2_vae.audio_sample_rate == 48000 and yue2_vae.upscale_ratio == 1920 and yue2_vae.latent_channels == 64 and yue2_vae.latent_dim == 1)
+    yue2_spied, original_yue2 = [], {k: getattr(yue2, k) for k in ("yue2_generate_music", "empty_yue2_latent_audio")}
+    style = "inspiring female uplifting pop airy vocal electronic bright vocal"
+
+    def yue2_generate(prompts=(style,), negatives=None, p=None, **fields):
+        if p is None:
+            objects = types.SimpleNamespace(unet=yue2_unet(), clip=YuE2Clip(), vae=yue2_vae)
+            p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=yue2_family, forge_objects=objects), prompts=list(prompts), negative_prompts=list(negatives or [""] * len(prompts)),
+                                      seeds=[12345 + i for i in range(len(prompts))], steps=2, cfg_scale=1.0, sampler_name="DPM2", scheduler="SGM Uniform", batch_size=len(prompts),
+                                      width=512, height=512, scripts=None, extra_generation_params={}, recipes=None, shift=None, frames=None, is_api=True, duration=None, lyrics="")
+        for key, value in fields.items():
+            setattr(p, key, value)
+        sampled, original_native = [], sampling_host.sample_native
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((unet, positive, negative, list(latent.shape), kwargs.get("downscale_ratio_temporal")))
+            return original_native(unet, positive, negative, latent, **kwargs)
+
+        def spy(key):
+            def run(*args, **kwargs):
+                yue2_spied.append((key, args, kwargs))
+                return original_yue2[key](*args, **kwargs)
+            return run
+
+        yue2_spied.clear()
+        yue2_decoded.clear()
+        sampling_host.sample_native = spy_native
+        for key in original_yue2:
+            setattr(yue2, key, spy(key))
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+            for key, value in original_yue2.items():
+                setattr(yue2, key, value)
+        return p, result, sampled, [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+
+    def yue2_calls(key):
+        return [x[1:] for x in yue2_spied if x[0] == key]
+
+    def lm_args(lyrics="", seed=12345, max_tokens=250, cot="off", abc="", cfg_scale=1.01):
+        return {"lyrics": lyrics, "cot": cot, "seed": seed, "abc": abc, "max_tokens": max_tokens, "temperature": 1.0, "top_p": 0.95, "top_k": 100, "repetition_penalty": 1.2, "cfg_scale": cfg_scale}
+
+    yue2_lyrics = "[verse]\nWalking down the empty street tonight\nStars above are shining bright\n\n[chorus]\nWe are young and we are free\nSinging out in harmony"
+    case_recipes = {"yue2_encode": {"temperature": 1.0, "top_p": 0.95, "top_k": 100, "repetition_penalty": 1.2}}
+    p, result, sampled, lines = yue2_generate(lyrics=yue2_lyrics, duration=10.0, recipes=case_recipes)
+    unet, positive, negative, shape, temporal = sampled[0] if sampled else (None,) * 5
+    clip = p.sd_model.forge_objects.clip
+    toy = p.sd_model.forge_objects.unet.model.diffusion_model
+    checks["YuE2 encode: the lyrics case reaches YuE2GenerateMusic with the prompt as style, the lyrics, seed = the seed of the request, mode full, max_duration 10, the sampling arguments of the case, abc empty and cfg_scale None, the text encoder runs once"] = (
+        not isinstance(result, Exception) and yue2_calls("yue2_generate_music") == [((clip, style, yue2_lyrics, 12345, "full", 10.0, 1.0, 0.95, 100, 1.2, "", None), {})]
+        and len(positive) == 1 and positive[0][1]["yue2_frames"] == 247 and positive[0][1]["yue2_chunks"] == [(0, 247)])
+    checks["YuE2 encode: the copy of the node turns the empty ABC into the off mode with its cfg_scale 1.01, and asks the language model for 250 music tokens"] = clip.seen == [(style, lm_args(yue2_lyrics))]
+    checks["YuE2 latent: the 9.88 s of the 247 music tokens reach EmptyYuE2LatentAudio instead of the 10 s of the request, [1, 64, 247] with its temporal ratio 1920 reaches the sampling, the model and the VAE"] = (
+        yue2_calls("empty_yue2_latent_audio") == [((), {"batch_size": 1, "seconds": 247 / 25})] and p.native_seconds == 247 / 25 and p.native_duration == 247 / 25
+        and shape == [1, 64, 247] and temporal == 1920 and yue2_decoded == [[1, 64, 247]] and len(toy.seen) > 0 and all(x[0][1:] == [64, 247] and x[2] == [(0, 247)] for x in toy.seen))
+    zeroed = audio_recipes.zero_out(positive) if positive else None
+    checks["YuE2 negative: ConditioningZeroOut of the encoded prompt, the music token chunks kept, CFG 1 runs the model on the positive alone"] = (
+        negative is not None and len(negative) == 1 and torch.equal(negative[0][0], torch.zeros_like(positive[0][0])) and torch.equal(negative[0][0], zeroed[0][0])
+        and negative[0][1]["yue2_chunks"] == [(0, 247)] and negative[0][1]["yue2_frames"] == 247 and all(x[1] == [1, 494, 8] for x in toy.seen))
+    native_audio = getattr(p, "native_audio", None) or []
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{style}\n{line}")
+    checks["YuE2 decode and infotext: [C, T] float32 at 48000 Hz from VAEDecodeAudio on the Oobleck VAE, Family YuE2, Duration 10.0, Audio duration 9.88 s, Lyrics, the encode recipe without arguments at the node values, and it pastes back"] = (
+        len(native_audio) == 1 and list(native_audio[0].shape) == [2, 247 * 1920] and native_audio[0].dtype == torch.float32 and p.native_sample_rate == 48000 and list(result[0].shape) == [3, 256, 1024]
+        and info["Family"] == "YuE2" and info["Sampling mode"] == "native" and info["Size"] is None and info["Duration"] == 10.0 and info["Audio duration"] == "9.88 s" and info["Sample rate"] == 48000
+        and info["Audio encode recipe"] == "yue2_encode" and "Audio encode recipe arguments" not in info and "\n" not in line and parsed.get("Lyrics") == yue2_lyrics
+        and native_pipeline.pasted_recipes(parsed) == {"yue2_encode": {}} and lines == [])
+
+    abc = "X:1\nL:1/8\nK:C\nCDEF GABc|"
+    p, result, sampled, lines = yue2_generate(p=p, lyrics="", recipes={"yue2_encode": {"mode": "melody", "abc": abc, "temperature": 0.8}})
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{style}\n{line}")
+    checks["YuE2 request with ABC: mode melody and the ABC text reach the node, cfg_scale None gives its 1.0, arguments off the defaults go to the infotext on one line and paste back"] = (
+        not isinstance(result, Exception) and [x[0][4:] for x in yue2_calls("yue2_generate_music")] == [("melody", 10.0, 0.8, 0.95, 100, 1.2, abc, None)]
+        and p.sd_model.forge_objects.clip.seen[-1] == (style, dict(lm_args(cot="melody", abc=abc, cfg_scale=1.0), temperature=0.8))
+        and p.extra_generation_params.get("Audio encode recipe arguments") == json.dumps({"mode": "melody", "abc": abc, "temperature": 0.8}) and "\n" not in line
+        and native_pipeline.pasted_recipes(parsed) == {"yue2_encode": {"mode": "melody", "abc": abc, "temperature": 0.8}})
+
+    p, result, sampled, lines = yue2_generate(negatives=["low quality, noise"], duration=10.0, recipes=case_recipes)
+    negative = sampled[0][2] if sampled else None
+    checks["YuE2 style case: no lyrics, the negative prompt ignored with a notice and No effect on this family, the text encoder never sees it"] = (
+        not isinstance(result, Exception) and p.sd_model.forge_objects.clip.seen == [(style, lm_args())] and native_pipeline.infotext(p)["Lyrics"] is None
+        and lines == ["Notice: YuE2 takes the zeroed prompt as its negative: the negative prompt is ignored"] and p.extra_generation_params.get("No effect on this family") == "Negative prompt"
+        and torch.equal(negative[0][0], torch.zeros([1, 494, 8])))
+    p, result, sampled, lines = yue2_generate(prompts=(style, style), duration=10.0)
+    checks["YuE2 batch of 2 equal prompts: one encode for the batch with the seed of the request, the latent [2, 64, 247]"] = (
+        not isinstance(result, Exception) and p.seeds == [12345, 12346] and p.sd_model.forge_objects.clip.seen == [(style, lm_args())]
+        and yue2_calls("empty_yue2_latent_audio") == [((), {"batch_size": 2, "seconds": 247 / 25})] and [x[3] for x in sampled] == [[2, 64, 247]] and len(p.native_audio) == 2)
+    p, result, sampled, lines = yue2_generate()
+    checks["YuE2 without a duration: the 120 s of the blueprint reach max_duration, 3000 music tokens"] = (
+        not isinstance(result, Exception) and [x[0][5] for x in yue2_calls("yue2_generate_music")] == [120.0] and p.sd_model.forge_objects.clip.seen[0][1]["max_tokens"] == 3000 and sampled[0][3] == [1, 64, 2997])
+    p.native_seconds = 9.88
+    p, result, sampled, lines = yue2_generate(p=p, duration=10.0, init_latent=torch.zeros([1, 64, 247]))
+    checks["YuE2 img2img and inpaint stop before the text encoder with the message of the audio families, and the request drops the seconds of the one before"] = (
+        isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (YuE2, YuE2)" and sampled == [] and yue2_spied == [] and p.native_seconds is None)
+    stops = [yue2_generate(duration=10.0, recipes={"yue2_encode": off}) for off in (None, False)]
+    checks["YuE2 encode cannot be turned off: null and false stop with an error before the text encoder runs"] = all(
+        isinstance(result, ValueError) and str(result) == "recipe yue2_encode: encodes the prompt of YuE2, it cannot be turned off"
+        and sampled == [] and p.sd_model.forge_objects.clip.seen == [] for p, result, sampled, lines in stops)
+    p, result, sampled, lines = yue2_generate(duration=10.0, recipes={"yue2_encode": {"mode": "verse"}})
+    checks["YuE2 encode: mode takes full or melody, as the node, and stops before the text encoder runs"] = (
+        isinstance(result, ValueError) and str(result) == "recipe yue2_encode: mode takes one of full, melody, not 'verse'" and p.sd_model.forge_objects.clip.seen == [] and sampled == [])
     return checks
 
 

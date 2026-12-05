@@ -1490,6 +1490,27 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_scail.py",
    "symbol": "WanSCAILToVideo.execute"
+  },
+  "yue2.empty_yue2_latent_audio": {
+   "body_hash": "fefd1455d4dd8568ee1181a4cb429702e4126f0b4fc283e9b6b111c6137bd04f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_yue2.py",
+   "symbol": "EmptyYuE2LatentAudio.execute"
+  },
+  "yue2.yue2_encode": {
+   "body_hash": "57bf348883a9e4333da72692774534f797ee2ca58d1c466a9966f669fcb225b2",
+   "calls": [
+    "yue2.yue2_generate_music"
+   ],
+   "kind": "local"
+  },
+  "yue2.yue2_generate_music": {
+   "body_hash": "97f4feba47b4d80b7024e1ef3d8053b9bbef421e5bf9d1d77e2c6cb4964ed206",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_yue2.py",
+   "symbol": "YuE2GenerateMusic.execute"
   }
  },
  "registry": {

@@ -199,6 +199,9 @@ RECIPES = {
     # EmptyMiniMaxMusic3LatentAudio
     'minimax_music_latent': {'function': 'minimax_music.empty_minimax_music3_latent_audio', 'applies_to': 'audio_latent'},
     'minimax_music_encode': {'function': 'minimax_music.minimax_music_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe', 'required': True},
+    # YuE2GenerateMusic with the prompt as style, which returns the seconds the latent takes, and EmptyYuE2LatentAudio
+    'yue2_latent': {'function': 'yue2.empty_yue2_latent_audio', 'applies_to': 'audio_latent'},
+    'yue2_encode': {'function': 'yue2.yue2_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe', 'required': True, 'choices': {'mode': ('full', 'melody')}},
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -513,7 +516,14 @@ HINTS = {
         'recipes': ('minimax_music_latent', 'minimax_music_encode'), 'roles': {'text_encoder': 'minimax_music3_text_encoder_pruned_int8_convrot', 'vae': 'minimax_music3_dav'},
         'smoke_verified': False,
     },
-    'YuE2': {'label': 'YuE2', 'smoke_verified': False},
+    # defaults of ComfyUI's YuE2 text to music blueprint without its ABC planning: 32 steps, CFG 1, DPM2, SGM Uniform and
+    # 120 s, and the negative ConditioningZeroOut of the prompt. The checkpoint carries the text encoder and the VAE. Its
+    # tokenizer gives token ids without weights, so the text route is declared instead of probed
+    'YuE2': {
+        'label': 'YuE2', 'kind': 'audio', 'text_route': 'literal', 'size_multiple': None, 'negative_cond': 'zero',
+        'defaults': {'steps': 32, 'cfg': 1.0, 'sampler': 'dpm_2', 'scheduler': 'sgm_uniform', 'duration': 120.0, 'recipes': {'yue2_encode': {}}},
+        'recipes': ('yue2_latent', 'yue2_encode'), 'smoke_verified': False,
+    },
     # classes the pin registers that do not generate from a prompt: kind other, and the load stops with this reason
     'SAM3': {'label': 'SAM 3', 'kind': 'other', 'rejected': 'image and video segmentation model, which reForge does not load'},
     'SAM31': {'label': 'SAM 3.1', 'kind': 'other', 'rejected': 'image and video segmentation model, which reForge does not load'},
