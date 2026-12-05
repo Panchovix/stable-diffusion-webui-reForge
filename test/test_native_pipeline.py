@@ -4198,6 +4198,191 @@ def run_checks():
     p, result, sampled, lines = ace_generate(duration=10.0, init_latent=torch.zeros([1, 8, 16, 107]))
     checks["ACE-Step img2img and inpaint stop before the text encoder with the message of the audio families"] = (
         isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (ACE-Step, ACEStep)" and sampled == [] and spied == [])
+
+    ace15_family = families.describe(by_name["ACEStep15"])
+    checks["ACE-Step 1.5 hints: ace15_latent is the audio_latent recipe of the class, ace15_encode its encode, the choices of timesignature, language and keyscale those of TextEncodeAceStepAudio15"] = (
+        native_pipeline.audio_latent_recipe(ace15_family) == "ace15_latent" and native_pipeline.recipe("ace15_latent") is ace.empty_ace_step15_latent_audio and native_pipeline.recipe("ace15_encode") is ace.ace15_encode
+        and family_hints.RECIPES["ace15_encode"]["choices"] == {"timesignature": ("2", "3", "4", "6"), "language": family_hints.ACE15_LANGUAGES, "keyscale": family_hints.ACE15_KEYSCALES, "generate_audio_codes": (False, True)}
+        and len(family_hints.ACE15_LANGUAGES) == 51 and family_hints.ACE15_LANGUAGES[:2] == ("ar", "az") and family_hints.ACE15_LANGUAGES[-3:] == ("yue", "zh", "unknown")
+        and family_hints.ACE15_KEYSCALES == tuple(f"{root} {quality}" for quality in ("major", "minor") for root in ("C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B")))
+    refused = {}
+    for key, value in (("timesignature", 3), ("timesignature", "5"), ("language", "xx"), ("keyscale", "H major"), ("generate_audio_codes", "yes")):
+        try:
+            native_pipeline.chosen(types.SimpleNamespace(recipes={"ace15_encode": {key: value}}), ace15_family)
+        except ValueError as e:
+            refused[key, value] = str(e)
+    checks["ACE-Step 1.5 recipe arguments: timesignature as the text of the combo, language, keyscale and generate_audio_codes are checked against the node choices"] = refused == {
+        ("timesignature", 3): "recipe ace15_encode: timesignature takes one of 2, 3, 4, 6, not 3", ("timesignature", "5"): "recipe ace15_encode: timesignature takes one of 2, 3, 4, 6, not '5'",
+        ("language", "xx"): f"recipe ace15_encode: language takes one of {', '.join(family_hints.ACE15_LANGUAGES)}, not 'xx'",
+        ("keyscale", "H major"): f"recipe ace15_encode: keyscale takes one of {', '.join(family_hints.ACE15_KEYSCALES)}, not 'H major'",
+        ("generate_audio_codes", "yes"): "recipe ace15_encode: generate_audio_codes takes one of False, True, not 'yes'"}
+
+    class Ace15Toy(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+            self.seen = []
+
+        def forward(self, x, t, context=None, lyric_embed=None, audio_codes=None, refer_audio=None, **kwargs):
+            self.seen.append((list(x.shape), None if audio_codes is None else audio_codes.tolist(), list(refer_audio.shape)))
+            return x * self.scale + context[:, 0, 0].reshape(-1, *[1] * (x.ndim - 1))
+
+    def ace15_unet():
+        model = comfy.model_base.ACEStep15(by_name["ACEStep15"]({"disable_unet_model_creation": True}), device=torch.device("cpu"))
+        model.diffusion_model = Ace15Toy()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class Ace15Clip:
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text, **kwargs):
+            self.seen.append((text, kwargs))
+            return text, kwargs
+
+        def encode_from_tokens_scheduled(self, tokens):
+            text, kwargs = tokens
+            extra = {"pooled_output": None, "conditioning_lyrics": torch.full([1, 2, 4], float(len(kwargs["lyrics"]) + 1))}
+            if kwargs["generate_audio_codes"]:
+                extra["audio_codes"] = [[7, 8, 9]]
+            return [[torch.full([1, 3, 4], float(len(text))), extra]]
+
+    class Ace15VAE:
+        # the Oobleck VAE of ACE-Step 1.5 gives 1920 samples per latent frame at 48 kHz in stereo
+        audio_sample_rate = 48000
+
+        def __init__(self):
+            self.calls = []
+
+        def decode(self, latent):
+            self.calls.append(list(latent.shape))
+            ramp = torch.linspace(-0.5, 0.5, latent.shape[-1] * 1920)
+            return torch.stack([ramp, -ramp], -1).expand(latent.shape[0], -1, 2).clone()
+
+    ace15_route = dataclasses.replace(ace15_family, text_route="literal")
+    ace15_spied, original_ace15 = [], {k: getattr(ace, k) for k in ("text_encode_ace_step_audio15", "empty_ace_step15_latent_audio")}
+
+    def ace15_spy(key):
+        def run(*args, **kwargs):
+            ace15_spied.append((key, args, kwargs))
+            return original_ace15[key](*args, **kwargs)
+        return run
+
+    def ace15_generate(prompts=("synthwave, retro, driving bass, analog synths, male vocals, energetic",), negatives=None, **fields):
+        objects = types.SimpleNamespace(unet=ace15_unet(), clip=Ace15Clip(), vae=Ace15VAE())
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=ace15_route, forge_objects=objects), prompts=list(prompts), negative_prompts=list(negatives or [""] * len(prompts)),
+                                  seeds=[12345 + i for i in range(len(prompts))], steps=2, cfg_scale=1.0, sampler_name="Euler", scheduler="Simple", batch_size=len(prompts),
+                                  width=512, height=512, scripts=None, extra_generation_params={}, recipes=None, shift=None, frames=None, is_api=True, duration=None, lyrics="")
+        for key, value in fields.items():
+            setattr(p, key, value)
+        sampled, original_native = [], sampling_host.sample_native
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((unet, positive, negative, list(latent.shape), kwargs.get("downscale_ratio_temporal"), kwargs.get("seed")))
+            return original_native(unet, positive, negative, latent, **kwargs)
+
+        ace15_spied.clear()
+        sampling_host.sample_native = spy_native
+        for key in original_ace15:
+            setattr(ace, key, ace15_spy(key))
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+            for key, value in original_ace15.items():
+                setattr(ace, key, value)
+        return p, result, sampled, [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+
+    def ace15_calls(key):
+        return [x[1:] for x in ace15_spied if x[0] == key]
+
+    def ace15_args(codes, bpm=120, timesignature="4", language="en", keyscale="E minor"):
+        return {"bpm": bpm, "timesignature": timesignature, "language": language, "keyscale": keyscale, "generate_audio_codes": codes, "cfg_scale": 2.0, "temperature": 0.85, "top_p": 0.9, "top_k": 0, "min_p": 0.0}
+
+    es_tags, es_lyrics = "flamenco pop, spanish guitar, handclaps, female vocals, passionate", "[verse]\nBajo la luna canta el mar\nmis pasos vuelven a bailar\n[chorus]\nVen conmigo, ven a soñar"
+    p, result, sampled, lines = ace15_generate(prompts=(es_tags,), lyrics=es_lyrics, duration=10.0, recipes={"ace15_encode": ace15_args(False, 90, "3", "es", "A minor")})
+    unet, positive, negative, shape, temporal, seed = sampled[0] if sampled else (None,) * 6
+    clip, toy = p.sd_model.forge_objects.clip, p.sd_model.forge_objects.unet.model.diffusion_model
+    checks["ACE-Step 1.5 encode, case args: TextEncodeAceStepAudio15 gets the prompt as tags, the lyrics field, the seed of the request, duration 10 and bpm 90, 3, es, A minor without audio codes, once"] = (
+        not isinstance(result, Exception) and ace15_calls("text_encode_ace_step_audio15") == [((clip, es_tags, es_lyrics, 12345, 90, 10.0, "3", "es", "A minor", False, 2.0, 0.85, 0.9, 0, 0.0), {})]
+        and clip.seen == [(es_tags, {"lyrics": es_lyrics, "bpm": 90, "duration": 10.0, "timesignature": 3, "language": "es", "keyscale": "A minor", "seed": 12345, "generate_audio_codes": False,
+                                     "cfg_scale": 2.0, "temperature": 0.85, "top_p": 0.9, "top_k": 0, "min_p": 0.0})]
+        and len(positive) == 1 and "audio_codes" not in positive[0][1] and seed == 12345)
+    checks["ACE-Step 1.5 negative: ConditioningZeroOut of the encoded prompt, its lyrics zeroed, the negative prompt not encoded"] = (
+        negative is not None and len(negative) == 1 and torch.equal(negative[0][0], torch.zeros([1, 3, 4])) and torch.equal(negative[0][1]["conditioning_lyrics"], torch.zeros([1, 2, 4]))
+        and torch.equal(positive[0][1]["conditioning_lyrics"], torch.full([1, 2, 4], float(len(es_lyrics) + 1))) and len(clip.seen) == 1)
+    checks["ACE-Step 1.5 latent: ace15_latent gets seconds = duration, the [1, 64, 250] of EmptyAceStep15LatentAudio reaches the sampling with its downscale_ratio_temporal 1764 and the VAE untouched"] = (
+        ace15_calls("empty_ace_step15_latent_audio") == [((), {"batch_size": 1, "seconds": 10.0})] and shape == [1, 64, 250] and temporal == 1764
+        and len(toy.seen) > 0 and all(x == ([1, 64, 250], None, [1, 64, 250]) for x in toy.seen) and p.sd_model.forge_objects.vae.calls == [[1, 64, 250]])
+    native_audio = getattr(p, "native_audio", None) or []
+    base = ace15_unet()
+    aura = model_advanced.model_sampling_aura_flow(base, 3.0).get_model_object("model_sampling")
+    sampling = unet.get_model_object("model_sampling") if unet is not None else None
+    checks["ACE-Step 1.5 sampling and decode: the model_sampling of the class is the ModelSamplingAuraFlow 3 of the blueprint, no shift is set, the audio is [2, 480000] float32 at 48000 Hz"] = (
+        sampling is not None and (sampling.shift, sampling.multiplier) == (aura.shift, aura.multiplier) == (3.0, 1.0) and torch.equal(sampling.sigmas, aura.sigmas)
+        and "Shift" not in p.extra_generation_params and len(native_audio) == 1 and list(native_audio[0].shape) == [2, 480000] and native_audio[0].dtype == torch.float32
+        and p.native_sample_rate == 48000 and list(result[0].shape) == [3, 256, 1024])
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{es_tags}\n{line}")
+    changed = {"bpm": 90, "timesignature": "3", "language": "es", "keyscale": "A minor", "generate_audio_codes": False}
+    checks["ACE-Step 1.5 infotext: Family, Duration 10.0, Audio duration 10.00 s, Sample rate 48000, the lyrics on one line and the encode recipe with the arguments that differ from the node defaults, and it pastes back"] = (
+        info["Family"] == "ACEStep15" and info["Size"] is None and info["Duration"] == 10.0 and info["Audio duration"] == "10.00 s" and info["Sample rate"] == 48000
+        and info["Audio encode recipe"] == "ace15_encode" and info["Audio encode recipe arguments"] == json.dumps(changed) and "\n" not in line
+        and all(x in line for x in ('Audio encode recipe arguments: "{', '\\"bpm\\": 90', '\\"timesignature\\": \\"3\\"', '\\"language\\": \\"es\\"', '\\"keyscale\\": \\"A minor\\"'))
+        and parsed.get("Lyrics") == es_lyrics and parsed.get("Audio encode recipe") == "ace15_encode" and native_pipeline.pasted_recipes(parsed) == {"ace15_encode": changed} and lines == [])
+
+    lyrics15 = "[verse]\nNeon lights are calling through the midnight rain\nEngines humming softly down the empty lane\n[chorus]\nDrive, drive into the night"
+    runs = {codes: ace15_generate(lyrics=lyrics15, duration=10.0, recipes={"ace15_encode": ace15_args(codes)}) + (ace15_calls("text_encode_ace_step_audio15"),) for codes in (False, True)}
+    (p0, r0, s0, _, c0), (p1, r1, s1, _, c1) = runs[False], runs[True]
+    synthwave = "synthwave, retro, driving bass, analog synths, male vocals, energetic"
+    seen1 = p1.sd_model.forge_objects.unet.model.diffusion_model.seen
+    checks["ACE-Step 1.5 cases sin-codes and codes: the same call but generate_audio_codes, the audio codes of the encode reach the model, the negative keeps them as ConditioningZeroOut does"] = (
+        not isinstance(r0, Exception) and not isinstance(r1, Exception)
+        and [x[0][1:] for x in c0] == [(synthwave, lyrics15, 12345, 120, 10.0, "4", "en", "E minor", False, 2.0, 0.85, 0.9, 0, 0.0)]
+        and [x[0][1:] for x in c1] == [(synthwave, lyrics15, 12345, 120, 10.0, "4", "en", "E minor", True, 2.0, 0.85, 0.9, 0, 0.0)]
+        and "audio_codes" not in s0[0][1][0][1] and s1[0][1][0][1]["audio_codes"] == [[7, 8, 9]] and s1[0][2][0][1]["audio_codes"] == [[7, 8, 9]]
+        and len(seen1) > 0 and all(x == ([1, 64, 250], [[7, 8, 9]], [1, 64, 250]) for x in seen1)
+        and p0.extra_generation_params.get("Audio encode recipe arguments") == '{"timesignature": "4", "keyscale": "E minor", "generate_audio_codes": false}'
+        and p1.extra_generation_params.get("Audio encode recipe arguments") == '{"timesignature": "4", "keyscale": "E minor"}')
+
+    lote = "ambient, piano, strings, calm, cinematic, instrumental"
+    p, result, sampled, lines = ace15_generate(prompts=(lote, lote), duration=10.0, recipes={"ace15_encode": ace15_args(True)})
+    checks["ACE-Step 1.5 case lote: batch 2 of one prompt encodes once with the seed of the request, the first of the batch, as the sampling, and samples and decodes [2, 64, 250]"] = (
+        not isinstance(result, Exception) and p.seeds == [12345, 12346] and len(ace15_calls("text_encode_ace_step_audio15")) == 1 and ace15_calls("text_encode_ace_step_audio15")[0][0][3] == 12345
+        and len(p.sd_model.forge_objects.clip.seen) == 1 and ace15_calls("empty_ace_step15_latent_audio") == [((), {"batch_size": 2, "seconds": 10.0})]
+        and [x[3:] for x in sampled] == [([2, 64, 250], 1764, 12345)] and p.sd_model.forge_objects.vae.calls == [[2, 64, 250]] and len(p.native_audio) == 2 and len(result) == 2)
+    p, result, sampled, lines = ace15_generate(prompts=("a calm piano", "a loud drum"), duration=10.0)
+    checks["ACE-Step 1.5 batch of two prompts: one encode per prompt, both with the seed of the request"] = (
+        not isinstance(result, Exception) and [(x[0][1], x[0][3]) for x in ace15_calls("text_encode_ace_step_audio15")] == [("a calm piano", 12345), ("a loud drum", 12345)])
+
+    p, result, sampled, lines = ace15_generate(negatives=["noisy, distorted"])
+    checks["ACE-Step 1.5 without a duration or recipe arguments: the 120 s of the blueprint reach the encode and the latent [1, 64, 3000], the encode gets the node defaults, the infotext names the recipe without arguments"] = (
+        not isinstance(result, Exception) and ace15_calls("text_encode_ace_step_audio15") == [((p.sd_model.forge_objects.clip, "synthwave, retro, driving bass, analog synths, male vocals, energetic", "", 12345, 120, 120.0, "2", "en", "C major", True, 2.0, 0.85, 0.9, 0, 0.0), {})]
+        and ace15_calls("empty_ace_step15_latent_audio") == [((), {"batch_size": 1, "seconds": 120.0})] and sampled[0][3] == [1, 64, 3000]
+        and p.extra_generation_params.get("Audio encode recipe") == "ace15_encode" and "Audio encode recipe arguments" not in p.extra_generation_params)
+    checks["ACE-Step 1.5 negative prompt: ignored with a notice and No effect on this family, the text encoder never sees it"] = (
+        [x[0] for x in p.sd_model.forge_objects.clip.seen] == ["synthwave, retro, driving bass, analog synths, male vocals, energetic"]
+        and lines == ["Notice: ACE-Step 1.5 takes the zeroed prompt as its negative: the negative prompt is ignored"] and p.extra_generation_params.get("No effect on this family") == "Negative prompt")
+    p, result, sampled, _ = ace15_generate(recipes={"ace15_latent": {"seconds": 30.0}})
+    checks["ACE-Step 1.5: seconds given to ace15_latent without a duration reach the encode as its duration, as one value feeds both nodes in the blueprint"] = (
+        not isinstance(result, Exception) and [x[0][5] for x in ace15_calls("text_encode_ace_step_audio15")] == [30.0]
+        and ace15_calls("empty_ace_step15_latent_audio") == [((), {"batch_size": 1, "seconds": 30.0})] and sampled[0][3] == [1, 64, 750])
+    p, zero_duration, sampled, _ = ace15_generate(duration=0)
+    _, own_seed, _, _ = ace15_generate(duration=10.0, recipes={"ace15_encode": {"seed": 1}})
+    _, own_duration, _, _ = ace15_generate(recipes={"ace15_encode": {"duration": 5.0}})
+    checks["ACE-Step 1.5: a duration of 0 stops before the language model runs, the seed and the duration are not recipe arguments"] = (
+        str(zero_duration) == "ACE-Step 1.5: duration takes a number of seconds above 0, not 0" and sampled == [] and p.sd_model.forge_objects.clip.seen == []
+        and str(own_seed) == "recipe ace15_encode: multiple values for argument 'seed'" and str(own_duration) == "recipe ace15_encode: multiple values for argument 'duration'")
+    p, result, sampled, lines = ace15_generate(duration=10.0, init_latent=torch.zeros([1, 64, 250]))
+    checks["ACE-Step 1.5 img2img and inpaint stop before the text encoder with the message of the audio families"] = (
+        isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (ACE-Step 1.5, ACEStep15)" and sampled == [] and ace15_spied == [])
     return checks
 
 

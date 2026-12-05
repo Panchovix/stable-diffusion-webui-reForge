@@ -114,7 +114,7 @@ def shift(p, family, unet, variant=None):
     return unet
 
 
-def conds(p, clip, prompt, negative, steps):
+def conds(p, clip, prompt, negative, steps, variant=None):
     from modules import shared
     from modules_forge import dynamic_vram, prompt_route
 
@@ -130,7 +130,7 @@ def conds(p, clip, prompt, negative, steps):
     if zero and negative.strip():
         notice(p, f'{label(family)} takes the zeroed prompt as its negative: the negative prompt is ignored')
         no_effect(p, 'Negative prompt')
-    encoder = references(p, family) or audio_encoder(p, family)
+    encoder = references(p, family) or audio_encoder(p, family, variant)
     try:
         positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder)
         scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
@@ -217,21 +217,26 @@ def empty_latent(family, batch_size, width, height, frames=None):
     return torch.zeros([batch_size, latent['channels'], *time, height // ratio, width // ratio])
 
 
-def audio_latent(p, family, variant):
+def audio_seconds(p, family, variant, default=True):
     from modules_forge import family_controls
 
-    # the empty latent node of the family: the duration in seconds and the batch size, no width or height. A duration in
-    # the request wins over the duration of the family defaults
+    # a duration in the request wins over the duration of the family defaults
+    seconds = getattr(p, 'duration', None)
+    if seconds is None and default:
+        seconds = family_controls.family_defaults(family, variant).get('duration')
+    if seconds is not None and not seconds > 0:
+        raise ValueError(f'{label(family)}: duration takes a number of seconds above 0, not {seconds!r}')
+    return seconds
+
+
+def audio_latent(p, family, variant):
+    # the empty latent node of the family: the duration in seconds and the batch size, no width or height
     name = audio_latent_recipe(family)
     picked = chosen(p, family)
     if name in picked and picked[name] is None:
         raise ValueError(f'recipe {name}: builds the latent of {label(family)}, it cannot be turned off')
     args = picked.get(name) or {}
-    seconds = getattr(p, 'duration', None)
-    if seconds is None and 'seconds' not in args:
-        seconds = family_controls.family_defaults(family, variant).get('duration')
-    if seconds is not None and not seconds > 0:
-        raise ValueError(f'{label(family)}: duration takes a number of seconds above 0, not {seconds!r}')
+    seconds = audio_seconds(p, family, variant, 'seconds' not in args)
     fixed = {'batch_size': p.batch_size, **({} if seconds is None else {'seconds': seconds})}
     kwargs = keywords(name, fixed, args)
     # the seconds of the latent, for the conditioning recipes that take them
@@ -715,18 +720,28 @@ def image_recipe(p, family):
     return encoder
 
 
-def audio_encoder(p, family):
+def audio_encoder(p, family, variant=None):
+    import inspect
     from modules_forge import family_hints, prompt_route
 
-    # the audio encode recipe encodes the prompt in place of the text encoder call, with the lyrics of the request
+    # the audio encode recipe encodes the prompt in place of the text encoder call, with the lyrics of the request and,
+    # when its function takes them, the seed of the sampling and the duration of the audio latent
     found = active(p, family, 'audio_encode')[:1]
     if not found:
         return None
     name, function, args = found[0]
+    takes = inspect.signature(function).parameters
+    fixed = {'lyrics': getattr(p, 'lyrics', None) or ''}
+    if 'seed' in takes:
+        fixed['seed'] = p.seeds[0]
+    if 'duration' in takes:
+        # the seconds given to the latent recipe, as both widgets share one value in the ComfyUI graph
+        latent = chosen(p, family).get(audio_latent_recipe(family)) or {}
+        fixed['duration'] = latent['seconds'] if 'seconds' in latent else audio_seconds(p, family, variant)
     p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
 
     def encoder(clip, route, text):
-        return call(name, function, clip, prompt_route.text(route, text), **keywords(name, {'lyrics': getattr(p, 'lyrics', None) or ''}, args))
+        return call(name, function, clip, prompt_route.text(route, text), **keywords(name, fixed, args))
     return encoder
 
 
@@ -1242,7 +1257,7 @@ def generate(p):
     if found is not None and p.batch_size > 1:
         raise ValueError(f'{label(family)} takes a batch size of 1 with its video conditioning recipe: the request asks for {p.batch_size}')
     groups = batches(p.prompts, p.negative_prompts)
-    scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps) for g in groups]
+    scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps, variant) for g in groups]
     made = conditioned_video(p, family, objects, scheduled[0], found)
     positive, negative = (prompt_route.flat(x) for x in scheduled[0])
     size, init = (None, None, None) if audio else fit(p, family), getattr(p, 'init_latent', None)

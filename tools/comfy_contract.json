@@ -157,6 +157,13 @@
  ],
  "python": "3.12",
  "recipes": {
+  "ace.ace15_encode": {
+   "body_hash": "0b4687c8881031bd995e74ce1ef9bc9dc3af582e907582ba4bdbf6c1f25927f8",
+   "calls": [
+    "ace.text_encode_ace_step_audio15"
+   ],
+   "kind": "local"
+  },
   "ace.ace_encode": {
    "body_hash": "7aac2ea5c79b407b434a4279c96901ee88be6790de2a8580ebd0823425e447fd",
    "calls": [
@@ -171,6 +178,13 @@
     "ace.latent_operation_tonemap_reinhard"
    ],
    "kind": "local"
+  },
+  "ace.empty_ace_step15_latent_audio": {
+   "body_hash": "8caa1b3eaa475d4931e2e45122d9d5b86d816f0ffb2a3a9366add04cc4eeb74e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "EmptyAceStep15LatentAudio.execute"
   },
   "ace.empty_ace_step_latent_audio": {
    "body_hash": "996173979ad094db7fc5eecdb499ff1295e2d26a1bd6f2325d0301a5c3039947",
@@ -199,6 +213,13 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_ace.py",
    "symbol": "TextEncodeAceStepAudio.execute"
+  },
+  "ace.text_encode_ace_step_audio15": {
+   "body_hash": "2c1f6a210b313c83b3ca746dd6d5abedba109e294e9fe17e1c2748edb6999195",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "TextEncodeAceStepAudio15.execute"
   },
   "audio.conditioning_stable_audio": {
    "body_hash": "2a9e74b2e806232fba73a503c9c69114f1d5838b360de3d935e1da364a99ae85",

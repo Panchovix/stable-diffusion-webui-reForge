@@ -69,6 +69,17 @@ IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav',
 # camera_pose choices of WanCameraEmbedding
 CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom In', 'Zoom Out', 'Anti Clockwise (ACW)', 'ClockWise (CW)')
 
+# language and keyscale choices of TextEncodeAceStepAudio15
+ACE15_LANGUAGES = (
+    'ar', 'az', 'bg', 'bn', 'ca', 'cs', 'da', 'de', 'el', 'en', 'es', 'fa', 'fi', 'fr', 'he', 'hi', 'hr', 'ht', 'hu', 'id', 'is', 'it', 'ja', 'ko', 'la', 'lt',
+    'ms', 'ne', 'nl', 'no', 'pa', 'pl', 'pt', 'ro', 'ru', 'sa', 'sk', 'sr', 'sv', 'sw', 'ta', 'te', 'th', 'tl', 'tr', 'uk', 'ur', 'vi', 'yue', 'zh', 'unknown',
+)
+ACE15_KEYSCALES = (
+    'C major', 'C# major', 'Db major', 'D major', 'D# major', 'Eb major', 'E major', 'F major', 'F# major', 'Gb major', 'G major', 'G# major', 'Ab major',
+    'A major', 'A# major', 'Bb major', 'B major', 'C minor', 'C# minor', 'Db minor', 'D minor', 'D# minor', 'Eb minor', 'E minor', 'F minor', 'F# minor',
+    'Gb minor', 'G minor', 'G# minor', 'Ab minor', 'A minor', 'A# minor', 'Bb minor', 'B minor',
+)
+
 # recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills, the
 # arguments the CFG of the request fills, for a frame or guide recipe the frames it takes and the recipes its images go
 # through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
@@ -81,7 +92,8 @@ CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom I
 # conditioning recipe takes the positive and the negative before each sampling pass, the frame rate when it takes one,
 # and the argument its duration key names gets the seconds of the audio latent unless the request sets it. An
 # audio_encode recipe encodes the prompt in place of the text encoder call: it takes the text encoder, the prompt text
-# and the lyrics of the request
+# and, when its function names them, the lyrics, the seed of the request (the first of the batch, as the sampling) and
+# the duration of the request or of the family defaults
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -174,6 +186,13 @@ RECIPES = {
     'ace_latent': {'function': 'ace.empty_ace_step_latent_audio', 'applies_to': 'audio_latent'},
     'ace_encode': {'function': 'ace.ace_encode', 'applies_to': 'audio_encode', 'value': 'lyrics_strength', 'infotext': 'Audio encode recipe'},
     'ace_tonemap': {'function': 'ace.ace_tonemap', 'applies_to': 'unet', 'value': 'multiplier', 'infotext': 'Audio CFG recipe'},
+    # EmptyAceStep15LatentAudio, and TextEncodeAceStepAudio15 with the prompt as tags, the seed of the request for its
+    # language model and the duration of the request
+    'ace15_latent': {'function': 'ace.empty_ace_step15_latent_audio', 'applies_to': 'audio_latent'},
+    'ace15_encode': {
+        'function': 'ace.ace15_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe',
+        'choices': {'timesignature': ('2', '3', '4', '6'), 'language': ACE15_LANGUAGES, 'keyscale': ACE15_KEYSCALES, 'generate_audio_codes': (False, True)},
+    },
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -472,7 +491,14 @@ HINTS = {
         'defaults': {'steps': 50, 'cfg': 5.0, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 5.0, 'duration': 120.0, 'recipes': {'ace_encode': {}, 'ace_tonemap': {}}},
         'recipes': ('ace_latent', 'ace_encode', 'ace_tonemap'), 'smoke_verified': False,
     },
-    'ACEStep15': {'label': 'ACE-Step 1.5', 'roles': {'vae': 'ace_1.5_vae'}, 'smoke_verified': False},
+    # defaults of ComfyUI's Text to Audio (ACE-Step 1.5) blueprint: 8 steps, CFG 1, Euler, Simple and 120 s, the
+    # negative ConditioningZeroOut of the prompt. Its ModelSamplingAuraFlow shift 3 is the one of the class. The text
+    # encoder is the folder of its two Qwen3 files, chosen in the Text Encoder setting
+    'ACEStep15': {
+        'label': 'ACE-Step 1.5', 'kind': 'audio', 'size_multiple': None, 'negative_cond': 'zero',
+        'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'duration': 120.0, 'recipes': {'ace15_encode': {}}},
+        'recipes': ('ace15_latent', 'ace15_encode'), 'roles': {'vae': 'ace_1.5_vae'}, 'smoke_verified': False,
+    },
     'MiniMaxMusic3': {'label': 'MiniMax Music 3', 'roles': {'text_encoder': 'minimax_music3_text_encoder_pruned_int8_convrot', 'vae': 'minimax_music3_dav'}, 'smoke_verified': False},
     'YuE2': {'label': 'YuE2', 'smoke_verified': False},
     # classes the pin registers that do not generate from a prompt: kind other, and the load stops with this reason

@@ -119,6 +119,40 @@ def run_checks():
                 missing = str(e)
     checks["Automatic loads the text encoder the Stable Audio hints name from models/text_encoders, and without it stops naming the file"] = (
         picked == ["TE: t5-base", "TE: t5gemma_b_b_ul2"] and missing == "Stable Audio 3 needs a text encoder: put t5gemma_b_b_ul2.safetensors in models/text_encoders or choose one in the Text Encoder setting")
+
+    from modules import paths
+    ace15 = families_now["ACEStep15"]
+    checks["ACE-Step 1.5: kind audio on its 1D latent without a size multiple, the zero negative, the defaults of the blueprint with the shift 3 of the class, ace15_latent and ace15_encode, the VAE role, the ACE type and no text encoder role"] = (
+        (ace15.kind, ace15.latent["dimensions"], ace15.size_multiple, ace15.negative_cond, ace15.clip_type, ace15.shift_default, ace15.multiplier) == ("audio", 1, None, "zero", "ACE", 3.0, 1.0)
+        and ace15.defaults == {"steps": 8, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "duration": 120.0, "recipes": {"ace15_encode": {}}}
+        and ace15.recipes == ("ace15_latent", "ace15_encode") and ace15.roles == {"vae": "ace_1.5_vae"} and ace15.label == "ACE-Step 1.5"
+        and family_hints.RECIPES["ace15_latent"] == {"function": "ace.empty_ace_step15_latent_audio", "applies_to": "audio_latent"}
+        and {k: v for k, v in family_hints.RECIPES["ace15_encode"].items() if k != "choices"} == {"function": "ace.ace15_encode", "applies_to": "audio_encode", "infotext": "Audio encode recipe"})
+    with tempfile.TemporaryDirectory() as models:
+        folder = os.path.join(models, "text_encoders", "ace15_qwen_06b_17b")
+        os.makedirs(folder)
+        files = [os.path.join(folder, name) for name in ("qwen_0.6b_ace15.safetensors", "qwen_1.7b_ace15.safetensors")]
+        for path in files:
+            open(path, "wb").close()
+        saved, loaded, missing = list(sd_text_encoder.text_encoder_options), [], None
+        with (mock.patch.object(paths, "models_path", models), mock.patch.object(shared.cmd_opts, "ckpt_dir", None), mock.patch.object(shared.cmd_opts, "text_encoders_dir", []),
+              mock.patch.object(role_loader, "load_text_encoders", lambda found, family: loaded.append((found, family)) or "clip")):
+            try:
+                sd_text_encoder.list_text_encoders()
+                with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "TE: ace15_qwen_06b_17b (L+G)"}):
+                    option = role_loader.text_encoder_option(ace15, types.SimpleNamespace(model_name="acestep_v1.5_turbo"), fallback=False)
+                    clip = option.create_text_encoder(ace15)._load_clip_from_checkpoint()
+                with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}):
+                    try:
+                        role_loader.text_encoder_option(ace15, types.SimpleNamespace(model_name="acestep_v1.5_turbo"))
+                    except RuntimeError as e:
+                        missing = str(e)
+            finally:
+                sd_text_encoder.text_encoder_options[:] = saved
+    checks["ACE-Step 1.5 text encoder: the folder of its two Qwen3 files lists as TE: ace15_qwen_06b_17b (L+G), the setting picks it without a fallback, both files load with the ACE type, Automatic asks for one"] = (
+        option.label == "TE: ace15_qwen_06b_17b (L+G)" and option.te_info.filenames == files and sd_text_encoder.infotext_name(option.te_info) == "qwen_0.6b_ace15.safetensors+qwen_1.7b_ace15.safetensors"
+        and clip == "clip" and loaded == [(files, ace15)] and role_loader.clip_type(ace15) is comfy.sd.CLIPType.ACE
+        and missing == "ACE-Step 1.5 needs a text encoder: put a text encoder in models/text_encoders or choose one in the Text Encoder setting")
     return checks
 
 
