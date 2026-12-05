@@ -54,15 +54,15 @@ def on_ui_tabs():
     with gr.Blocks() as model_block:
         with ResizeHandleRow():
             with gr.Column():
-                input_image = gr.Image(label='Input Image', source='upload', type='numpy', height=400)
+                input_image = gr.Image(label='Input Image', sources=['upload'], type='numpy', height=400)
 
                 with gr.Row():
                     filename = gr.Dropdown(label="Zero123 Checkpoint Filename",
                                            choices=model_filenames,
-                                           value=model_filenames[0] if len(model_filenames) > 0 else None)
+                                           value=model_filenames[0] if len(model_filenames) > 0 else None, allow_custom_value=True)
                     refresh_button = ToolButton(value=refresh_symbol, tooltip="Refresh")
                     refresh_button.click(
-                        fn=lambda: gr.update(choices=update_model_filenames),
+                        fn=lambda: gr.update(choices=update_model_filenames()),
                         inputs=[], outputs=filename)
 
                 width = gr.Slider(label='Width', minimum=16, maximum=8192, step=8, value=256)

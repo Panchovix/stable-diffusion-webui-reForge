@@ -129,7 +129,7 @@ def create(elem_id):
 
     with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as accordion:
         with FormRow():
-            variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, elem_id=elem_id('family_variant'))
+            variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
             defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
         with FormRow():
             shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
