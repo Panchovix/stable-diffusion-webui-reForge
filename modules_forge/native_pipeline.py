@@ -863,7 +863,8 @@ def controlled(p, unet, positive, negative, rows=None, hires=False):
         if not unit['hires' if hires else 'first']:
             continue
         image = unit['image_hr' if hires else 'image']
-        image = (image if rows is None else image[rows[0]:rows[-1] + 1]).movedim(1, -1)
+        # contiguous B H W C as LoadImage gives it: the layout changes the convolution kernels cuDNN picks to encode the hint
+        image = (image if rows is None else image[rows[0]:rows[-1] + 1]).movedim(1, -1).contiguous()
         name = unit.get('patch')
         if name is None:
             control = unit['control']

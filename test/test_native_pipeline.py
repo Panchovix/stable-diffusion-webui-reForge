@@ -1199,6 +1199,22 @@ def run_checks():
     checks["CN3: a model patch unit patches the model with its recipe in order, the image as IMAGE BHWC in the argument the recipe names, the VAE when the recipe takes one, and a ControlNet unit still goes on the conds"] = (
         patched == "unet+lllite+h3" and called == [("lllite", unit_patch, [1, 32, 32, 3], 0.7, 0.1, 0.9), ("h3_fun", "vae", [1, 32, 32, 3])]
         and "control" in pos[0][1] and a1111_patch)
+
+    # the extension batches the control images N C H W with torch.cat, the recipes get them B H W C contiguous like LoadImage
+    batched = torch.cat([torch.rand([1, 24, 32, 3]).movedim(-1, 1) for _ in range(3)], dim=0).contiguous()
+    given = []
+    originals = (controlnet_apply.apply_controlnet, model_patch.diffsynth_controlnet)
+    controlnet_apply.apply_controlnet = lambda positive, negative, control_net, image, *args, **kwargs: given.append(("controlnet_apply", image)) or (positive, negative)
+    model_patch.diffsynth_controlnet = lambda model, model_patch, vae, image=None, strength=1.0, inpaint_image=None, mask=None, start_percent=0.0, end_percent=1.0: given.append(("fun_control", image)) or model
+    try:
+        p = types.SimpleNamespace(native_controlnets=[unit([0.0], image=batched), unit([0.0], image=batched, patch="fun_control")], sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae="vae")))
+        native_pipeline.controlled(p, "unet", [[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]])
+        native_pipeline.controlled(p, "unet", [[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], rows=[1, 2])
+    finally:
+        controlnet_apply.apply_controlnet, model_patch.diffsynth_controlnet = originals
+    checks["CN3: the control image of an N C H W batch reaches controlnet_apply and the fun_control patch as a contiguous B H W C tensor with the same values, also for the rows of a sub-batch"] = (
+        [name for name, _ in given] == ["controlnet_apply", "fun_control"] * 2 and all(image.is_contiguous() for _, image in given)
+        and all(torch.equal(image, batched.movedim(1, -1)) for _, image in given[:2]) and all(torch.equal(image, batched[1:3].movedim(1, -1)) for _, image in given[2:]))
     import inspect
     prepare = minimax_h3.MiniMaxH3FunControlPatch.prepare_control_latent
     cached = types.SimpleNamespace(control_latent=torch.zeros(1), control_latent_shape=(1, 16, 2, 4, 4))
