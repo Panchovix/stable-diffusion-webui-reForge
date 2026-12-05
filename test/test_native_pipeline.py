@@ -2971,7 +2971,7 @@ def run_checks():
         and family_controls.detect_variant(wan22, "/x/wan2.2_fun_control_5B_bf16.safetensors") == "fun_control" and family_controls.detect_variant(wan22, "/x/Wan2_2-TI2V-5B_fp8_e5m2_scaled_KJ.safetensors") == "None"
         and wan22.smoke_verified)
     checks["the recipes of Wan, the clip vision loader and the audio encoder loader are in the contract that tools/recipes_check.py compares with the pin"] = (
-        {k: (v["source"], v["symbol"], v["local_delta"] is None) for k, v in contract.items() if k.split(".")[0] in ("wan", "clip_vision", "audio_encoder")} == {
+        {k: (v["source"], v["symbol"], v["local_delta"] is None) for k, v in contract.items() if k.split(".")[0] in ("wan", "clip_vision", "audio_encoder") and v.get("kind") != "local"} == {
             "wan.wan_fun_control_to_video": ("comfy_extras/nodes_wan.py", "WanFunControlToVideo.execute", True), "wan.wan22_fun_control_to_video": ("comfy_extras/nodes_wan.py", "Wan22FunControlToVideo.execute", True),
             "wan.trim_video_latent": ("comfy_extras/nodes_wan.py", "TrimVideoLatent.execute", True), "clip_vision.clip_vision_loader": ("nodes.py", "CLIPVisionLoader.load_clip", False),
             "audio_encoder.audio_encoder_loader": ("comfy_extras/nodes_audio_encoder.py", "AudioEncoderLoader.execute", False),
@@ -3011,13 +3011,14 @@ def run_checks():
             control_bytes = f.read()
     control_read = media.read_video(io.BytesIO(control_bytes))[0]
 
-    def wan_generate(name="WAN21_FunControl2V", prompts=("a cat walks",), sd_model=None, vae=None, **fields):
+    def wan_generate(name="WAN21_FunControl2V", prompts=("a cat walks",), sd_model=None, vae=None, audio_encoder=None, **fields):
         received.clear()
         made.clear()
         p = toy_p(list(prompts), name=name, **dict({"width": 64, "height": 48, "frames": 17}, **fields))
         if sd_model is not None:
             p.sd_model = types.SimpleNamespace(**dict(vars(p.sd_model), **sd_model))
         p.sd_model.forge_objects.vae = vae or WanVAE()
+        p.sd_model.forge_objects.audio_encoder = audio_encoder
         p.sd_model.family = dataclasses.replace(p.sd_model.family, text_route="weighted")
         sampled = []
 
@@ -3300,6 +3301,196 @@ def run_checks():
         infotext_utils.paste_fields.update(saved_paste)
     checks["API: an infotext with Camera pose gives it back to camera_pose with the recipe arguments, a camera pose the request sets wins, a pose outside the node choices is left out"] = (
         pasted.camera_pose == "Anti Clockwise (ACW)" and pasted.recipes == {"wan_camera": {"speed": 2.0}} and kept.camera_pose == "Pan Up" and unknown.camera_pose is None)
+
+    import shutil
+    import wave
+    from modules_forge.comfy_recipes import wan_audio
+
+    s2v, humo, dancer = (families.describe(by_name[name]) for name in ("WAN22_S2V", "WAN21_HuMo", "WAN22_WanDancer"))
+    family["WAN22_S2V"], family["WAN21_HuMo"], family["WAN22_WanDancer"] = s2v, humo, dancer
+    umt5 = {"text_encoder": "umt5_xxl_fp8_e4m3fn_scaled", "vae": "wan_2.1_vae"}
+    checks["Wan audio hints: wan_s2v, wan_humo and wan_dancer as video conditioning recipes on by default, the reference audio to the audio of the node, the reference image and the control video where the node takes them, the first frame as the start image of WanDancer"] = (
+        family_hints.RECIPES["wan_s2v"] == {"function": "wan_audio.wan_s2v", "applies_to": "video_cond", "inputs": {"reference_audios": "audio", "reference_images": "ref_image", "control_video": "control_video"}, "infotext": "Wan recipe"}
+        and family_hints.RECIPES["wan_humo"] == {"function": "wan_audio.wan_humo", "applies_to": "video_cond", "inputs": {"reference_audios": "audio", "reference_images": "ref_image"}, "infotext": "Wan recipe"}
+        and family_hints.RECIPES["wan_dancer"] == {"function": "wan_audio.wan_dancer", "applies_to": "video_cond", "inputs": {"reference_audios": "audio", "first_frame": "start_image"}, "infotext": "Wan recipe"}
+        and (native_pipeline.recipe("wan_s2v"), native_pipeline.recipe("wan_humo"), native_pipeline.recipe("wan_dancer")) == (wan_audio.wan_s2v, wan_audio.wan_humo, wan_audio.wan_dancer)
+        and (s2v.recipes, humo.recipes, dancer.recipes) == (("wan_s2v",), ("wan_humo",), ("wan_dancer",)) and not any(x.smoke_verified for x in (s2v, humo, dancer)))
+    checks["Wan audio hints: the audio encoder role with the file of each family, wav2vec2 for S2V and whisper for HuMo, none for WanDancer, and the frames, fps, steps, CFG and sampler of each"] = (
+        s2v.roles == dict(umt5, audio_encoder="wav2vec2_large_english_fp16") and humo.roles == dict(umt5, audio_encoder="whisper_large_v3_fp16") and dancer.roles == umt5
+        and [x.frames_rule for x in (s2v, humo, dancer)] == [{"step": 4, "offset": 1, "fps": rate} for rate in (16, 25, 30)]
+        and s2v.defaults == {"steps": 40, "cfg": 4.5, "sampler": "euler", "scheduler": "simple", "recipes": {"wan_s2v": {}}}
+        and humo.defaults == {"steps": 30, "cfg": 6.0, "sampler": "euler", "scheduler": "simple", "recipes": {"wan_humo": {}}}
+        and dancer.defaults == {"steps": 25, "cfg": 5.0, "sampler": "euler", "scheduler": "simple", "recipes": {"wan_dancer": {}}}
+        and family_controls.extra_roles(s2v) == family_controls.extra_roles(humo) == ["audio_encoder"] and family_controls.extra_roles(dancer) == []
+        and family_ui.takes_references(s2v) and family_ui.takes_references(humo) and not family_ui.takes_references(dancer))
+
+    bodies, glued = ("audio_encoder_encode", "wan_sound_image_to_video", "wan_humo_image_to_video", "wan_dancer_encode_audio", "wan_dancer_video"), []
+    saved_bodies, node_out = {k: getattr(wan_audio, k) for k in bodies}, ("positive", "negative", {"samples": "latent"})
+
+    def spy(kind, out):
+        return lambda *args, **kwargs: glued.append((kind, args, kwargs)) or out
+
+    for key, kind, out in zip(bodies, ("encode", "s2v", "humo", "dancer audio", "dancer"), ("encoded audio", node_out, node_out, ("dancer features", " fps"), node_out)):
+        setattr(wan_audio, key, spy(kind, out))
+    try:
+        outs = [wan_audio.wan_s2v("pos", "neg", "vae", 64, 48, 9, 1, audio_encoder="encoder", audio="audio", ref_image="image", control_video="control"),
+                wan_audio.wan_s2v("pos", "neg", "vae", 64, 48, 9, 1, audio="audio"),
+                wan_audio.wan_humo("pos", "neg", "vae", 64, 48, 9, 1, audio_encoder="encoder", audio="audio", ref_image="image"),
+                wan_audio.wan_humo("pos", "neg", "vae", 64, 48, 9, 1, audio_encoder="encoder"),
+                wan_audio.wan_dancer("pos", "neg", "vae", 48, 64, 9, 1, audio="audio"),
+                wan_audio.wan_dancer("pos", "neg", "vae", 48, 64, 9, 1, audio="audio", start_image="image", video_frames=13, audio_inject_scale=0.8),
+                wan_audio.wan_dancer("pos", "neg", "vae", 48, 64, 9, 1)]
+    finally:
+        for k, v in saved_bodies.items():
+            setattr(wan_audio, k, v)
+    sized, dancer_sized = ("pos", "neg", "vae", 64, 48, 9, 1), ("pos", "neg", "vae", 48, 64, 9)
+    checks["wan_s2v and wan_humo: AudioEncoderEncode with the encoder and the audio, then the node with its output and the inputs, no encode without an encoder or an audio; wan_dancer: WanDancerEncodeAudio with the frames of the request or video_frames, then WanDancerVideo without a batch size"] = (
+        glued == [("encode", ("encoder", "audio"), {}), ("s2v", sized, {"ref_image": "image", "audio_encoder_output": "encoded audio", "control_video": "control"}),
+                  ("s2v", sized, {"ref_image": None, "audio_encoder_output": None, "control_video": None}),
+                  ("encode", ("encoder", "audio"), {}), ("humo", sized, {"ref_image": "image", "audio_encoder_output": "encoded audio"}),
+                  ("humo", sized, {"ref_image": None, "audio_encoder_output": None}),
+                  ("dancer audio", (9, 1.0, "audio"), {}), ("dancer", dancer_sized, {"start_image": None, "audio_encoder_output": "dancer features"}),
+                  ("dancer audio", (13, 0.8, "audio"), {}), ("dancer", dancer_sized, {"start_image": "image", "audio_encoder_output": "dancer features"}),
+                  ("dancer", dancer_sized, {"start_image": None, "audio_encoder_output": None})]
+        and all(x == node_out for x in outs))
+
+    class ToyAudioEncoder:
+        def __init__(self, layers):
+            self.layers, self.seen = layers, []
+
+        def encode_audio(self, waveform, sample_rate):
+            self.seen.append((waveform, sample_rate))
+            ramp = torch.linspace(0.5, 1.5, waveform.shape[-1] * 50 // sample_rate)[None, :, None].repeat(1, 1, 4)
+            return {"encoded_audio_all_layers": [ramp + i for i in range(self.layers)], "audio_samples": waveform.shape[-1]}
+
+    voice = io.BytesIO()
+    with wave.open(voice, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        t = numpy.arange(16000) / 16000
+        w.writeframes((numpy.sin(2 * numpy.pi * (220 + 330 * t) * t) * (0.5 + 0.5 * numpy.sin(2 * numpy.pi * 4 * t)) * 12000).astype("<i2").tobytes())
+    voice_bytes = voice.getvalue()
+    heard = native_pipeline.sound(voice_bytes)
+    zero_conds = ([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]])
+
+    s2v_encoder = ToyAudioEncoder(3)
+    p, result, sampled, lines = wan_generate(name="WAN22_S2V", frames=9, audio_encoder=s2v_encoder, reference_audios=[voice_bytes], reference_images=[start])
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan_audio.wan_s2v(*zero_conds, WanVAE(), 64, 48, 9, 1, audio_encoder=ToyAudioEncoder(3), audio=heard, ref_image=native_pipeline.picture(start))
+    written = native_pipeline.infotext(p) if not isinstance(result, Exception) else {}
+    checks["Wan S2V: the first reference audio read like LoadAudio reaches AudioEncoderEncode with the audio encoder of the role, WanSoundImageToVideo writes the audio embeds, the reference latent and the control video on both conds as the recipe called directly"] = (
+        not isinstance(result, Exception) and len(s2v_encoder.seen) == 1 and torch.equal(s2v_encoder.seen[0][0], heard["waveform"]) and s2v_encoder.seen[0][1] == heard["sample_rate"] == 16000
+        and list(heard["waveform"].shape) == [1, 1, 16000] and sorted(positive[0][1]) == sorted(negative[0][1]) == ["audio_embed", "control_video", "reference_latents"]
+        and all(torch.equal(x[0][1][k], d[0][1][k]) for x, d in ((positive, direct[0]), (negative, direct[1])) for k in ("audio_embed", "control_video"))
+        and torch.equal(positive[0][1]["reference_latents"][0], direct[0][0][1]["reference_latents"][0]) and bool(positive[0][1]["audio_embed"].any()) and not negative[0][1]["audio_embed"].any()
+        and latent is p.video_latent and torch.equal(latent, direct[2]["samples"]) and list(latent.shape) == [1, 16, 3, 6, 8] and mask is None and p.trim_latent == 0 and lines == [])
+    checks["Wan S2V: the infotext writes Family, Sampling mode native, Frames and the wan_s2v recipe without arguments"] = (
+        written.get("Family") == "WAN22_S2V" and written.get("Sampling mode") == "native" and written.get("Frames") == 9 and written.get("FPS") == 16
+        and p.extra_generation_params.get("Wan recipe") == "wan_s2v" and "Wan recipe arguments" not in p.extra_generation_params)
+
+    humo_encoder = ToyAudioEncoder(33)
+    p, result, sampled, lines = wan_generate(name="WAN21_HuMo", frames=9, audio_encoder=humo_encoder, reference_audios=[voice_bytes, voice_bytes], reference_images=[start])
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan_audio.wan_humo(*zero_conds, WanVAE(), 64, 48, 9, 1, audio_encoder=ToyAudioEncoder(33), audio=heard, ref_image=native_pipeline.picture(start))
+    checks["Wan HuMo: one reference audio through AudioEncoderEncode, WanHuMoImageToVideo writes the audio windows and the reference latent as the recipe called directly, zeros on the negative, the other audio left out with a notice"] = (
+        not isinstance(result, Exception) and len(humo_encoder.seen) == 1 and torch.equal(humo_encoder.seen[0][0], heard["waveform"])
+        and sorted(positive[0][1]) == sorted(negative[0][1]) == ["audio_embed", "reference_latents"]
+        and all(torch.equal(x[0][1]["audio_embed"], d[0][1]["audio_embed"]) and torch.equal(x[0][1]["reference_latents"][0], d[0][1]["reference_latents"][0]) for x, d in ((positive, direct[0]), (negative, direct[1])))
+        and bool(positive[0][1]["audio_embed"].any()) and not negative[0][1]["audio_embed"].any() and not negative[0][1]["reference_latents"][0].any()
+        and torch.equal(latent, direct[2]["samples"]) and mask is None and p.extra_generation_params.get("Wan recipe") == "wan_humo"
+        and lines == ["Notice: HuMo on Wan 2.1 takes one of the reference audios with its wan_humo recipe: 1 left out"])
+
+    deaf = wan_generate(name="WAN22_S2V", frames=9, reference_audios=[voice_bytes])
+    silent = wan_generate(name="WAN22_S2V", frames=9)
+    checks["Wan S2V without an audio encoder: the recipe runs with no audio encoder output, a reference audio is left out with a notice, no notice without one"] = (
+        not isinstance(deaf[1], Exception) and sorted(deaf[2][0][0][0][1]) == ["control_video"] and deaf[3] == [
+            "Notice: Wan 2.2 speech to video has no audio encoder for its wan_s2v recipe: the reference audio is left out, choose one in the Audio encoder setting"]
+        and not isinstance(silent[1], Exception) and sorted(silent[2][0][0][0][1]) == ["control_video"] and silent[3] == [])
+
+    p, result, sampled, lines = wan_generate(name="WAN22_WanDancer", frames=9, width=48, height=64, reference_audios=[voice_bytes], recipes={"wan_dancer": {"video_frames": 9, "audio_inject_scale": 0.8}})
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan_audio.wan_dancer(*zero_conds, WanVAE(), 48, 64, 9, 1, audio=heard, video_frames=9, audio_inject_scale=0.8)
+    features, fps_string = wan_audio.wan_dancer_encode_audio(9, 0.8, heard)
+    plain = wan_generate(name="WAN22_WanDancer", frames=9, width=48, height=64, reference_audios=[voice_bytes])
+    checks["WanDancer: WanDancerEncodeAudio reads the reference audio with no audio encoder, its features, fps and audio_inject_scale reach both conds as the recipe called directly; a second of audio over 9 frames gives the fps 10 of the node"] = (
+        not isinstance(result, Exception) and sorted(positive[0][1]) == sorted(negative[0][1]) == ["audio_embed", "audio_inject_scale", "fps"]
+        and all(torch.equal(x[0][1]["audio_embed"], d[0][1]["audio_embed"]) and x[0][1]["fps"] == d[0][1]["fps"] and x[0][1]["audio_inject_scale"] == 0.8 for x, d in ((positive, direct[0]), (negative, direct[1])))
+        and torch.equal(positive[0][1]["audio_embed"], features["audio_feature"]) and features["fps"] == positive[0][1]["fps"] == 10.0 and fps_string.endswith("10.0000")
+        and list(latent.shape) == [1, 16, 3, 8, 6] and torch.equal(latent, direct[2]["samples"]) and mask is None and lines == []
+        and not isinstance(plain[1], Exception) and plain[2][0][0][0][1]["fps"] == 10.0 and plain[2][0][0][0][1]["audio_inject_scale"] == 1.0 and plain[3] == [])
+    record = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in p.extra_generation_params.items() if k in ("Wan recipe", "Wan recipe arguments"))
+    checks["WanDancer: the infotext writes the wan_dancer recipe with video_frames and audio_inject_scale, which differ from the defaults, and pasting it gives them back to recipes; without them only the recipe"] = (
+        p.extra_generation_params.get("Wan recipe") == "wan_dancer" and p.extra_generation_params.get("Wan recipe arguments") == '{"video_frames": 9, "audio_inject_scale": 0.8}'
+        and native_pipeline.pasted_recipes(infotext_utils.parse_generation_parameters(f"a dancer\nSteps: 4, Sampler: Euler, Seed: 1, Size: 48x64, {record}")) == {"wan_dancer": {"video_frames": 9, "audio_inject_scale": 0.8}}
+        and plain[0].extra_generation_params.get("Wan recipe") == "wan_dancer" and "Wan recipe arguments" not in plain[0].extra_generation_params)
+
+    os.makedirs(os.path.join(paths.models_path, "audio_encoders"), exist_ok=True)
+    safetensors.torch.save_file({"weight": torch.zeros([2, 2])}, os.path.join(paths.models_path, "audio_encoders", "wav2vec2_large_english_fp16.safetensors"))
+    saved_option, saved, loads, loader = shared.opts.data.get("sd_audio_encoder"), {k: getattr(role_loader, k) for k in stubs}, [], audio_encoder.audio_encoder_loader
+    out = io.StringIO()
+    try:
+        for k, v in stubs.items():
+            setattr(role_loader, k, v)
+        audio_encoder.audio_encoder_loader = lambda path: loads.append(os.path.basename(path)) or "audio encoder model"
+        with contextlib.redirect_stdout(out):
+            shared.opts.data["sd_audio_encoder"] = "Automatic"
+            automatic = [role_loader.optional_file(x, "audio_encoder") for x in (s2v, humo, dancer)]
+            loaded_parts = [role_loader.load_roles(types.SimpleNamespace(filename="dit.safetensors"), x, None, None, "Automatic") for x in (s2v, humo, dancer)]
+            named = [native_pipeline.infotext(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=x), variant=None)).get("Audio encoder") for x in (s2v, humo)]
+            shared.opts.data["sd_audio_encoder"] = "wav2vec2_large_english_fp16.safetensors"
+            set_file = role_loader.optional_file(humo, "audio_encoder")
+            accepted = family_controls.role_error({"sd_audio_encoder": "wav2vec2_large_english_fp16.safetensors"})
+    finally:
+        for k, v in saved.items():
+            setattr(role_loader, k, v)
+        audio_encoder.audio_encoder_loader = loader
+        if saved_option is None:
+            shared.opts.data.pop("sd_audio_encoder", None)
+        else:
+            shared.opts.data["sd_audio_encoder"] = saved_option
+    printed = out.getvalue().splitlines()
+    checks["audio encoder role: Automatic loads the file the family names through AudioEncoderLoader and names it in the infotext, none with a notice when the file is not in models/audio_encoders, none for a family that names none, and a file of the setting wins by its file name"] = (
+        [x if x is None else os.path.basename(x) for x in automatic] == ["wav2vec2_large_english_fp16.safetensors", None, None]
+        and [x.get("audio_encoder", "absent") for x in loaded_parts] == ["audio encoder model", None, "absent"] and loads == ["wav2vec2_large_english_fp16.safetensors"]
+        and "Loaded audio encoder wav2vec2_large_english_fp16.safetensors by role" in printed
+        and "Notice: HuMo on Wan 2.1 takes the audio encoder whisper_large_v3_fp16, not found in models/audio_encoders: none is loaded" in printed
+        and named == ["wav2vec2_large_english_fp16.safetensors", None] and os.path.basename(set_file) == "wav2vec2_large_english_fp16.safetensors" and accepted is None)
+
+    functions = {k: v for k, v in contract.items() if v.get("kind") == "local"}
+    copies = {k: (v["source"], v["symbol"]) for k, v in contract.items() if k.startswith("wan_audio.") and v.get("kind") != "local" and v["local_delta"] is None}
+    checks["contract: wan_camera_image_to_video, wan_s2v, wan_humo and wan_dancer are local functions with the hash of their source and the copies they call, the node bodies of S2V, HuMo, WanDancer and AudioEncoderEncode and their helpers are copies of the pin"] = (
+        {k: (v["calls"], sorted(v)) for k, v in functions.items()} == {
+            "wan.wan_camera_image_to_video": (["wan.wan_camera_embedding", "wan.wan_camera_image_to_video_node"], ["body_hash", "calls", "kind"]),
+            "wan_audio.wan_s2v": (["wan_audio.audio_encoder_encode", "wan_audio.wan_sound_image_to_video"], ["body_hash", "calls", "kind"]),
+            "wan_audio.wan_humo": (["wan_audio.audio_encoder_encode", "wan_audio.wan_humo_image_to_video"], ["body_hash", "calls", "kind"]),
+            "wan_audio.wan_dancer": (["wan_audio.wan_dancer_encode_audio", "wan_audio.wan_dancer_video"], ["body_hash", "calls", "kind"])}
+        and len(copies) == 30 and {k: copies[k] for k in ("wan_audio.audio_encoder_encode", "wan_audio.wan_sound_image_to_video", "wan_audio.wan_humo_image_to_video", "wan_audio.wan_dancer_encode_audio", "wan_audio.wan_dancer_video", "wan_audio.wan_sound_to_video")} == {
+            "wan_audio.audio_encoder_encode": ("comfy_extras/nodes_audio_encoder.py", "AudioEncoderEncode.execute"), "wan_audio.wan_sound_image_to_video": ("comfy_extras/nodes_wan.py", "WanSoundImageToVideo.execute"),
+            "wan_audio.wan_humo_image_to_video": ("comfy_extras/nodes_wan.py", "WanHuMoImageToVideo.execute"), "wan_audio.wan_dancer_encode_audio": ("comfy_extras/nodes_wandancer.py", "WanDancerEncodeAudio.execute"),
+            "wan_audio.wan_dancer_video": ("comfy_extras/nodes_wandancer.py", "WanDancerVideo.execute"), "wan_audio.wan_sound_to_video": ("comfy_extras/nodes_wan.py", "wan_sound_to_video")}
+        and sum(v[0] == "comfy_extras/nodes_wandancer.py" for v in copies.values()) == 22)
+
+    spec = importlib.util.spec_from_file_location("test_recipes_check", os.path.join(ROOT, "tools", "recipes_check.py"))
+    recipes_check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recipes_check)
+    forged_contract = dict(contract, **{"wan_audio.wan_s2v": dict(contract["wan_audio.wan_s2v"], source="comfy_extras/nodes_wan.py"),
+                                        "wan_audio.wan_humo": dict(contract["wan_audio.wan_humo"], calls=["wan_audio.wan_s2v", "wan_audio.wan_dancer_video"])})
+    with tempfile.TemporaryDirectory() as folder:
+        for name in ("wan", "wan_audio"):
+            shutil.copy(os.path.join(ROOT, "modules_forge", "comfy_recipes", f"{name}.py"), folder)
+        clean = list(recipes_check.verify_local(contract, folder))
+        forged = [x for x in recipes_check.verify_local(forged_contract, folder) if x[0] != "ok"]
+        copied = os.path.join(folder, "wan_audio.py")
+        with open(copied, encoding="utf-8") as f:
+            text = f.read()
+        with open(copied, "w", encoding="utf-8") as f:
+            f.write(text.replace("video_frames=None, audio_inject_scale=1.0):", "video_frames=None, audio_inject_scale=0.5):"))
+        changed = [x for x in recipes_check.verify_local(contract, folder) if x[0] != "ok"]
+    checks["recipes_check: the local functions pass on a copy of the recipes, one whose source changed fails its hash, one also registered as a copy and a call that is not a copy or not made fail"] = (
+        [x[0] for x in clean] == ["ok"] * 4 and len(changed) == 1 and changed[0][1].startswith("wan_audio.wan_dancer: the source of wan_dancer is not the one of body_hash (now ")
+        and forged == [("red", "wan_audio.wan_humo: calls wan_audio.wan_s2v, which is not a copy in the contract"), ("red", "wan_audio.wan_humo: does not call wan_audio.wan_dancer_video"),
+                       ("red", "wan_audio.wan_s2v: is a local function and also registered as a copy (source)")])
     return checks
 
 

@@ -562,11 +562,18 @@ def check_contract(report, clone=None, old=None, new=None):
 
 def check_recipes(report, clone, commit, old=None):
     recipes = contract_recipes()
-    if recipes and clone is None:
-        report.add("yellow", "recipes", f"no --clone given: {len(recipes)} recipes were not compared with upstream")
+    # local functions of reForge that chain copies, checked by recipes_check.py against the hash of their source
+    local = {name for name, recipe in recipes.items() if recipe.get("kind") == "local"}
+    if len(recipes) > len(local) and clone is None:
+        report.add("yellow", "recipes", f"no --clone given: {len(recipes) - len(local)} recipes were not compared with upstream")
+        for level, message in load_recipes_check().verify_local(recipes):
+            if level != "ok":
+                report.add(level, "recipes", message)
         return
     problems = 0
     for name, recipe in sorted(recipes.items()):
+        if name in local:
+            continue
         missing = [key for key in RECIPE_KEYS if key not in recipe]
         if missing:
             report.add("red", "recipes", f"{name} lacks {', '.join(missing)}")
@@ -581,14 +588,17 @@ def check_recipes(report, clone, commit, old=None):
             problems += 1
             if old and old != commit:
                 print(git(["log", "--format=%h %as %s", f"-L{where[0]},{where[1]}:{recipe['source']}", f"{old}..{commit}"], cwd=clone))
-    complete = {name: recipe for name, recipe in recipes.items() if all(key in recipe for key in RECIPE_KEYS)}
-    if complete:
-        for level, message in load_recipes_check().verify(clone, complete):
-            if level != "ok":
-                report.add(level, "recipes", message)
-                problems += 1
+    complete = {name: recipe for name, recipe in recipes.items() if name not in local and all(key in recipe for key in RECIPE_KEYS)}
+    checker = load_recipes_check()
+    found = list(checker.verify(clone, complete)) if complete else []
+    for level, message in found + list(checker.verify_local(recipes)):
+        if level != "ok":
+            report.add(level, "recipes", message)
+            problems += 1
     if not problems:
-        report.add("ok", "recipes", f"{len(recipes)} recipes" + (f" identical to {commit[:10]}, local copies match their origin" if recipes else ""))
+        copies = len(recipes) - len(local)
+        report.add("ok", "recipes", f"{copies} recipes" + (f" identical to {commit[:10]}, local copies match their origin" if copies else "")
+                   + (f", {len(local)} local functions match their source and call copies" if local else ""))
 
 
 def check_registry(report, root=REPO):

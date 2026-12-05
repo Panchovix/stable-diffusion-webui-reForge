@@ -1070,6 +1070,14 @@
    "source": "comfy_extras/nodes_camera_trajectory.py",
    "symbol": "WanCameraEmbedding.execute"
   },
+  "wan.wan_camera_image_to_video": {
+   "body_hash": "207ab8ac580981f64501e35e518aa397cfce4c56f5d59129e28832a4cc1e1c77",
+   "calls": [
+    "wan.wan_camera_embedding",
+    "wan.wan_camera_image_to_video_node"
+   ],
+   "kind": "local"
+  },
   "wan.wan_camera_image_to_video_node": {
    "body_hash": "8155d1c10b12978fb2a9560a295920accd0ad24cdb0f82dee0528ff0c4d0fc9b",
    "commit": "026ed501",
@@ -1083,6 +1091,240 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_wan.py",
    "symbol": "WanFunControlToVideo.execute"
+  },
+  "wan_audio._compute_mel_spectrogram": {
+   "body_hash": "55168ba4d5a257a8bbdf6b2b5ed8e3bd191b6d38cde079799402eb303de5316a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_compute_mel_spectrogram"
+  },
+  "wan_audio._create_mel_filterbank": {
+   "body_hash": "f926e4151123c6743d9be4f23bf9c1b383fb0342e6aa6c7655b620a2daf3fa3b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_create_mel_filterbank"
+  },
+  "wan_audio._localmax": {
+   "body_hash": "800c2cf272c89f733ed26c2d3481364e2f93c05c31979014027a930649ac3af6",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_localmax"
+  },
+  "wan_audio._parabolic_interpolation": {
+   "body_hash": "4ef27e5b03dc9bc044738de7164415ad57c0c3c90defe61cabae656089060b6f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_parabolic_interpolation"
+  },
+  "wan_audio.audio_encoder_encode": {
+   "body_hash": "f0405592f8edf4bb832ee27158edde9e5407f1bd4e3dba9fec64ebe9bba2e607",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio_encoder.py",
+   "symbol": "AudioEncoderEncode.execute"
+  },
+  "wan_audio.compute_chroma_cens": {
+   "body_hash": "a93d0c745cfc30661dde601d6a2f45803d67dc3c8b83fa57f088da2720232e33",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_chroma_cens"
+  },
+  "wan_audio.compute_cqt": {
+   "body_hash": "c73f78b37e9935ac08dbf101937ecc721747677181944269fe50ed9df3bc1911",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_cqt"
+  },
+  "wan_audio.compute_mfcc": {
+   "body_hash": "57a0de739e074eb35094007a57ddcdc20294ed940441c9e9608e53fab41f13ce",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_mfcc"
+  },
+  "wan_audio.compute_onset_envelope": {
+   "body_hash": "6a18fbc74fa2e36d9a7338f32f273f644308fb5c0fe33450cf1412186bfc536b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_onset_envelope"
+  },
+  "wan_audio.cq_to_chroma_mapping": {
+   "body_hash": "f7f79d3c0f35ffae363aad1c4263a0b39c1fae6e90e0801fa0dd059e085bd4f7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "cq_to_chroma_mapping"
+  },
+  "wan_audio.detect_onset_peaks": {
+   "body_hash": "fffa80cc8e97406233d22a1a4a31862174817862875e34360f54f07c903725df",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "detect_onset_peaks"
+  },
+  "wan_audio.estimate_tempo_from_onset": {
+   "body_hash": "027bd657336c00c8ff8517f3b4640a2d96c1a0295b67527a2dc77bfba28bc455",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "estimate_tempo_from_onset"
+  },
+  "wan_audio.estimate_tuning": {
+   "body_hash": "cd6e5d5b563e55ccd7f1c44bca035b54053ff0f8bc74caea50620a1654835be2",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "estimate_tuning"
+  },
+  "wan_audio.get_audio_emb_window": {
+   "body_hash": "8bb886615085aafff70ebe2a69f3c569b003fb71ba8828f268fa2aa3c9ba5102",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "get_audio_emb_window"
+  },
+  "wan_audio.get_audio_embed_bucket_fps": {
+   "body_hash": "66cacb0e290362ac0ddee3230df649fa12719c0d9fe3dda3712d9c4ceba80aef",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "get_audio_embed_bucket_fps"
+  },
+  "wan_audio.get_sample_indices": {
+   "body_hash": "981504f1f7824560bdbe0b677cd63f11e337fd1f61d8ac468821d15561117db0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "get_sample_indices"
+  },
+  "wan_audio.hz_to_mel": {
+   "body_hash": "7d109fa8f49745832d10924df132a4165999ae04716721866587481dfedabe20",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "hz_to_mel"
+  },
+  "wan_audio.hz_to_octs": {
+   "body_hash": "631fef111612fe2ba64c54f06e9632820172de74856056e87be0b0f1b07be3bf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "hz_to_octs"
+  },
+  "wan_audio.linear_interpolation": {
+   "body_hash": "2eab8ca208854ac9ba5a84880c2807e654dbda9dff927c09d0da53be7b46aacf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "linear_interpolation"
+  },
+  "wan_audio.mel_to_hz": {
+   "body_hash": "9d2d731181e71ce1c5d4ba1924a67d326bdd82dbee0f19fb9566029ca441a4a8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "mel_to_hz"
+  },
+  "wan_audio.piptrack": {
+   "body_hash": "59d9cb97d024c1dd27259e1a15a5a87101f99228687d7de56747a1b26f65a4b6",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "piptrack"
+  },
+  "wan_audio.pitch_tuning": {
+   "body_hash": "9923ca330b8443c29521663facac9de23fc7627bae6bc732518eb9f6b083c5b0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "pitch_tuning"
+  },
+  "wan_audio.power_to_db": {
+   "body_hash": "6368b4c581504d8e91b314aba16251f6734be2f2d02ac12a9302ef1b80c7ccb9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "power_to_db"
+  },
+  "wan_audio.quick_tempo_estimate": {
+   "body_hash": "af867ab18f483e82715f61a1ba243d2088df6da55ea2ce2e6e7afb22eb2e46ba",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "quick_tempo_estimate"
+  },
+  "wan_audio.track_beats": {
+   "body_hash": "2d510e6bab9ddbb6f00a06fff8925dfca52c83fd4b60a5a70aa52746374280ab",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "track_beats"
+  },
+  "wan_audio.wan_dancer": {
+   "body_hash": "530842dce2bd1b166fe8d790061b2a180390f97cb2a4a6d1f20e026af9cbcc59",
+   "calls": [
+    "wan_audio.wan_dancer_encode_audio",
+    "wan_audio.wan_dancer_video"
+   ],
+   "kind": "local"
+  },
+  "wan_audio.wan_dancer_encode_audio": {
+   "body_hash": "a0cfeb9e91d55ab4dc469e90b2e425a7a59746989a2d2a43017492bdfa9e5e69",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "WanDancerEncodeAudio.execute"
+  },
+  "wan_audio.wan_dancer_video": {
+   "body_hash": "1063fbcb32e39ba0e3211b582c0c432005001c790e51d136f300b08a121eb09c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "WanDancerVideo.execute"
+  },
+  "wan_audio.wan_humo": {
+   "body_hash": "b2dcc66cdad3583f6574606e1f34a08aba2d0ebe3522578aa62a59b9a3f9e3d6",
+   "calls": [
+    "wan_audio.audio_encoder_encode",
+    "wan_audio.wan_humo_image_to_video"
+   ],
+   "kind": "local"
+  },
+  "wan_audio.wan_humo_image_to_video": {
+   "body_hash": "b7c0a003af65ad389d1a49abfe6f0e08f7046d048871e3d91cdf92a975b395b5",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanHuMoImageToVideo.execute"
+  },
+  "wan_audio.wan_s2v": {
+   "body_hash": "15fee833f22680bb8583db18b67c547f44294b3068a6036a4d61abf4a389f2ee",
+   "calls": [
+    "wan_audio.audio_encoder_encode",
+    "wan_audio.wan_sound_image_to_video"
+   ],
+   "kind": "local"
+  },
+  "wan_audio.wan_sound_image_to_video": {
+   "body_hash": "09b2b6146a6d048809914ecddbd30aed733b8136783d9f847dc8d34fc6bc7349",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanSoundImageToVideo.execute"
+  },
+  "wan_audio.wan_sound_to_video": {
+   "body_hash": "69ed737a5e2789062217ed8635d373f0128b4259dd0310b2b833570a567e99b8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "wan_sound_to_video"
   }
  },
  "registry": {

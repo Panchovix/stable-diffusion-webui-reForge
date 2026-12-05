@@ -13,6 +13,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTRACT = os.path.join(REPO, "tools", "comfy_contract.json")
 RECIPES = os.path.join(REPO, "modules_forge", "comfy_recipes")
 KEYS = ["source", "symbol", "commit", "body_hash", "local_delta"]
+# a function of reForge that chains copies: the hash of its own source and the copies it calls
+LOCAL_KEYS = ["kind", "calls", "body_hash"]
 DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
@@ -129,12 +131,59 @@ def compare(name, recipe, origin_module, local_module, siblings):
     return problems
 
 
+def local(recipe):
+    return recipe.get("kind") == "local"
+
+
+def compare_local(name, recipe, recipes, local_module):
+    file, local_name = name.split(".", 1)
+    copied = [key for key in KEYS if key in recipe and key != "body_hash"]
+    if copied:
+        return [f"is a local function and also registered as a copy ({', '.join(copied)})"]
+    missing = [key for key in LOCAL_KEYS if key not in recipe]
+    if missing:
+        return [f"lacks {', '.join(missing)}"]
+    node = find(local_module, local_name)[1] if local_module is not None else None
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return [f"{local_name} is missing in {file}.py"]
+    problems, source_hash = [], hashlib.sha256(ast.unparse(node).encode("utf-8")).hexdigest()
+    if source_hash != recipe["body_hash"]:
+        problems.append(f"the source of {local_name} is not the one of body_hash (now {source_hash})")
+    called = {f"{file}.{n.func.id}" if isinstance(n.func, ast.Name) else ast.unparse(n.func) for n in ast.walk(node) if isinstance(n, ast.Call)}
+    if not recipe["calls"]:
+        problems.append("calls no copy")
+    for call in recipe["calls"]:
+        if call not in recipes or local(recipes[call]):
+            problems.append(f"calls {call}, which is not a copy in the contract")
+        elif call not in called:
+            problems.append(f"does not call {call}")
+    return problems
+
+
+def verify_local(recipes, local_dir=RECIPES):
+    # the local functions, checked against every recipe of the contract: no clone needed
+    modules = {}
+    for name, recipe in sorted(recipes.items()):
+        if not local(recipe):
+            continue
+        file = name.split(".", 1)[0]
+        if file not in modules:
+            modules[file] = local_source(local_dir, file)
+        problems = compare_local(name, recipe, recipes, modules[file])
+        for problem in problems:
+            yield "red", f"{name}: {problem}"
+        if not problems:
+            yield "ok", f"{name} is local, its source matches body_hash and it calls {', '.join(recipe['calls'])}"
+
+
 def verify(clone, recipes, local_dir=RECIPES):
     origins, locals_by_file, siblings = {}, {}, {}
     for name, recipe in recipes.items():
         if "." in recipe.get("symbol", ""):
             siblings.setdefault(name.split(".", 1)[0], {})[name.split(".", 1)[1]] = recipe["symbol"]
     for name, recipe in sorted(recipes.items()):
+        if local(recipe):
+            continue
         missing = [key for key in KEYS if key not in recipe]
         if missing:
             yield "red", f"{name} lacks {', '.join(missing)}"
@@ -151,10 +200,11 @@ def verify(clone, recipes, local_dir=RECIPES):
         if not problems:
             delta = recipe["local_delta"]
             yield "ok", f"{name} matches {recipe['symbol']} at {recipe['commit']}" + (f" with local_delta: {delta['note']}" if delta else "")
+    yield from verify_local(recipes, local_dir)
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="recipes_check.py", description="Compare every recipe of modules_forge/comfy_recipes with the upstream body it was copied from")
+    parser = argparse.ArgumentParser(prog="recipes_check.py", description="Compare every recipe of modules_forge/comfy_recipes with the upstream body it was copied from, and every local function with the hash of its source")
     parser.add_argument("--clone", required=True, help="ComfyUI clone with the commit of every recipe, never fetched")
     args = parser.parse_args()
     with open(CONTRACT, encoding="utf-8") as f:
@@ -163,7 +213,8 @@ def main():
     for level, message in verify(os.path.abspath(args.clone), recipes):
         problems += level != "ok"
         print(f"{level.upper():<7}{message}")
-    print(f"recipes_check: {len(recipes)} recipes, {problems} problems")
+    functions = sum(local(recipe) for recipe in recipes.values())
+    print(f"recipes_check: {len(recipes) - functions} recipes, {functions} local functions, {problems} problems")
     return 1 if problems else 0
 
 

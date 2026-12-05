@@ -644,6 +644,7 @@ def pasted_recipes(params):
 
 
 def conditioned_video(p, family, objects, parts, found):
+    import inspect
     from modules_forge import family_hints, prompt_route
 
     p.trim_latent = 0
@@ -660,13 +661,19 @@ def conditioned_video(p, family, objects, parts, found):
         raise ValueError(f'{label(family)} takes no prompt editing with its video conditioning recipe: the prompt or the negative prompt changes during sampling')
     given = {key: getattr(p, key, None) for key in takes}
     given = {key: value for key, value in given.items() if value is not None and not (isinstance(value, list) and not value)}
+    # the audio encoder of the role reaches the recipes that take it, as the VAE does: without one the recipe runs with no
+    # audio encoder output
+    encoder = {'audio_encoder': getattr(objects, 'audio_encoder', None)} if 'audio_encoder' in inspect.signature(function).parameters else {}
+    if 'audio_encoder' in encoder and encoder['audio_encoder'] is None and 'reference_audios' in given:
+        notice(p, f'{label(family)} has no audio encoder for its {name} recipe: the reference audio is left out, choose one in the Audio encoder setting')
+        del given['reference_audios']
     for key in ('reference_images', 'reference_audios'):
         if len(given.get(key, ())) > 1:
             notice(p, f"{label(family)} takes one of the {key.replace('_', ' ')} with its {name} recipe: {len(given[key]) - 1} left out")
     inputs = {takes[key]: cond_input(key, value) for key, value in given.items()}
     width, height, length = fit(p, family)
     positive, negative = (prompt_route.flat(x) for x in parts)
-    fixed = dict(vae=objects.vae, width=width, height=height, length=length, batch_size=p.batch_size, **inputs)
+    fixed = dict(vae=objects.vae, width=width, height=height, length=length, batch_size=p.batch_size, **encoder, **inputs)
     values = dict(zip(spec.get('outputs', ('positive', 'negative', 'latent')), call(name, function, positive, negative, **keywords(name, fixed, args))))
     for schedules, made in zip(parts, (values['positive'], values['negative'])):
         replace_conds(name, schedules, made)

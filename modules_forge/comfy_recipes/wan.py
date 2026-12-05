@@ -6,8 +6,9 @@
 # the node layer: the conditioning ones take the positive and the negative and return both with the latent, the trim one
 # takes the latent and returns it trimmed, the camera embedding returns the embedding with its size.
 # tools/comfy_contract.json keeps the hash of every upstream body. wan_camera_image_to_video is reForge's, not a copy,
-# and has no entry in the contract: it runs WanCameraEmbedding and gives its embedding to WanCameraImageToVideo as
-# camera_conditions, as the template wires the two nodes.
+# and the contract keeps it as a local function with the hash of its source and the copies it calls: it runs
+# WanCameraEmbedding and gives its embedding to WanCameraImageToVideo as camera_conditions, as the template wires the
+# two nodes.
 import numpy as np
 import torch
 from einops import rearrange

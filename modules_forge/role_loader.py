@@ -299,20 +299,28 @@ def latent_upscaler(family, checkpoint_info):
 def optional_file(family, role):
     from modules import shared
     from modules_forge import family_controls
-    # a role the family runs without: Automatic loads none
+    # a role the family runs without: Automatic loads the file the family names, none when it names none or the file is
+    # not there
     name = getattr(shared.opts, family_controls.ROLES[role], None)
-    if not name or name == 'Automatic':
+    preferred = (family.roles or {}).get(role)
+    if (not name or name == 'Automatic') and preferred is None:
         return None
     found = {key: entry['file'] for entry in family_controls.role_entries(role) for key in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+    if not name or name == 'Automatic':
+        return found.get(preferred)
     if name not in found:
         raise RuntimeError(f"{family.label or family.name}: {family_controls.ROLES[role]} {name!r} not found: put it in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]} or use Automatic")
     return found[name]
 
 
 def optional_role(family, role):
+    from modules_forge import family_controls
     # CLIPVisionLoader and AudioEncoderLoader of the pin on the file of the setting
     path = optional_file(family, role)
     if path is None:
+        preferred = (family.roles or {}).get(role)
+        if preferred is not None:
+            print(f"Notice: {family.label or family.name} takes the {role.replace('_', ' ')} {preferred}, not found in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]}: none is loaded")
         return None
     if role == 'clip_vision':
         from modules_forge.comfy_recipes import clip_vision

@@ -133,6 +133,15 @@ RECIPES = {
         'function': 'wan.wan_camera_image_to_video', 'applies_to': 'video_cond', 'inputs': {'camera_pose': 'camera_pose', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe',
         'choices': {'camera_pose': CAMERA_POSES},
     },
+    # AudioEncoderEncode into WanSoundImageToVideo and into WanHuMoImageToVideo: the audio encoder of the role encodes the
+    # reference audio
+    'wan_s2v': {
+        'function': 'wan_audio.wan_s2v', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'reference_images': 'ref_image', 'control_video': 'control_video'},
+        'infotext': 'Wan recipe',
+    },
+    'wan_humo': {'function': 'wan_audio.wan_humo', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'reference_images': 'ref_image'}, 'infotext': 'Wan recipe'},
+    # WanDancerEncodeAudio into WanDancerVideo: the node reads the audio itself, with no audio encoder
+    'wan_dancer': {'function': 'wan_audio.wan_dancer', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe'},
     'trim_video_latent': {'function': 'wan.trim_video_latent', 'applies_to': 'latent'},
 }
 
@@ -346,13 +355,31 @@ HINTS = {
         'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_camera': {}}},
         'recipes': ('wan_camera',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
     },
-    'WAN22_S2V': {'label': 'Wan 2.2 speech to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN21_HuMo': {'label': 'HuMo on Wan 2.1', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
+    # wan_s2v by default with the wav2vec2 audio encoder, the 16 fps, 40 steps and CFG 4.5 of the Wan 2.2 S2V config,
+    # Euler and Simple as Wan Fun Control
+    'WAN22_S2V': {
+        'label': 'Wan 2.2 speech to video', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
+        'defaults': {'steps': 40, 'cfg': 4.5, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_s2v': {}}},
+        'recipes': ('wan_s2v',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae', 'audio_encoder': 'wav2vec2_large_english_fp16'}, 'smoke_verified': False,
+    },
+    # wan_humo by default with the whisper audio encoder, the 25 fps, 30 steps and CFG 6 of the workflow the HuMo file
+    # carries, Euler in place of its UniPC
+    'WAN21_HuMo': {
+        'label': 'HuMo on Wan 2.1', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 25},
+        'defaults': {'steps': 30, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_humo': {}}},
+        'recipes': ('wan_humo',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae', 'audio_encoder': 'whisper_large_v3_fp16'}, 'smoke_verified': False,
+    },
     'WAN22_Animate': {'label': 'Wan 2.2 Animate', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
     'WAN_Animate2': {'label': 'Wan Animate 2', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
     'WAN21_SCAIL': {'label': 'SCAIL on Wan 2.1', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
     'WAN21_SCAIL2': {'label': 'SCAIL 2 on Wan 2.1', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN22_WanDancer': {'label': 'WanDancer on Wan 2.2', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
+    # wan_dancer by default, without an audio encoder. 30 fps is the base rate of WanDancerEncodeAudio, 25 steps at CFG 5
+    # with Euler and Simple the global stage of ComfyUI's blueprint without the distilled LoRA
+    'WAN22_WanDancer': {
+        'label': 'WanDancer on Wan 2.2', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 30},
+        'defaults': {'steps': 25, 'cfg': 5.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_dancer': {}}},
+        'recipes': ('wan_dancer',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
     'HunyuanVideo': {'label': 'HunyuanVideo', 'roles': {'vae': 'hunyuan_video_vae_bf16'}, 'smoke_verified': True},
     'HunyuanVideoI2V': {'label': 'HunyuanVideo image to video', 'roles': {'vae': 'hunyuan_video_vae_bf16'}, 'smoke_verified': False},
     'HunyuanVideoSkyreelsI2V': {'label': 'SkyReels image to video', 'roles': {'vae': 'hunyuan_video_vae_bf16'}, 'smoke_verified': False},
