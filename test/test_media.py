@@ -74,6 +74,7 @@ def run_checks(data):
     chosen = {}
 
     def fabricated(p):
+        chosen["p"] = p
         result = results[chosen["kind"]]
         return processing.Processed(p, [Image.fromarray(video[0].numpy())], seed=1, info=text, infotexts=[text], media=[] if result is None else [result])
 
@@ -132,6 +133,13 @@ def run_checks(data):
         checks["API: an image result keeps images and gives empty videos and audios"] = status == 200 and len(body["images"]) == 1 and body["videos"] == [] and body["audios"] == []
         status, body = post("av", send_images=False)
         checks["API: send_images false sends no images, videos or audios"] = status == 200 and body["images"] == [] and body["videos"] == [] and body["audios"] == []
+        fields = []
+        for extra in ({}, {"duration": 12.5, "lyrics": "la la\nla"}, {"infotext": 'a cat\nSteps: 20, Sampler: Euler, Seed: 1, Duration: 30.5, Lyrics: "la, la"'}):
+            status, body = post("none", **extra)
+            fields.append((status, chosen["p"].duration, chosen["p"].lyrics))
+        refused = [post("none", duration=value)[0] for value in (0, -1)]
+        checks["API: duration and lyrics are typed fields that reach p, also pasted from an infotext, a duration of 0 or less is a 422"] = (
+            fields == [(200, None, ""), (200, 12.5, "la la\nla"), (200, 30.5, "la, la")] and refused == [422, 422])
     finally:
         api.process_images = original
     checks.update(output_checks(data, by_name, video, audio, text))
@@ -347,6 +355,46 @@ def output_checks(data, by_name, video, audio, text):
     family_controls.setup(p, "None", 0, False, 40, 12.5, first, None, "None", 2.0, None, None, None)
     sd_models.model_data.sd_model = None
     checks["Family script: frames, FPS, first and last frame reach p only for video families"] = video_p == (40, 12.5, first, None) and (p.frames, p.fps, p.first_frame) == (None, None, None)
+    checks.update(audio_checks(data, audio, stub, described))
+    return checks
+
+
+def audio_checks(data, audio, stub, described):
+    import numpy
+    import torch
+    from modules import processing, sd_models
+    from modules_forge import family_controls, media
+
+    checks = {}
+    first, second = media.waveform_image(audio), media.waveform_image(audio.clone())
+    checks["waveform image: an RGB canvas of 1024x256, two calls with the same audio give the same bytes"] = first.mode == "RGB" and first.size == media.WAVEFORM_SIZE == (1024, 256) and first.tobytes() == second.tobytes()
+    silence = numpy.asarray(media.waveform_image(torch.zeros([2, 44100])))
+    full = numpy.asarray(media.waveform_image(torch.tensor([[1.0, -1.0] * 2048])))
+    odd = [media.waveform_image(x).size for x in (torch.zeros([2, 0]), torch.full([1, 100], float("nan")), torch.rand([2, 37]) * 4 - 2, audio.bfloat16())]
+    checks["waveform image: silence draws the middle row only, a full scale square wave fills every column, empty, NaN, short, loud and bfloat16 audio do not fail"] = (
+        (silence[128] == media.WAVEFORM_COLOR).all() and (silence[:128] == media.WAVEFORM_BACKGROUND).all() and (silence[129:] == media.WAVEFORM_BACKGROUND).all()
+        and (full == media.WAVEFORM_COLOR).all() and odd == [media.WAVEFORM_SIZE] * 4)
+
+    tab = family_controls.tabs["txt2img"]
+    values = [None] * len(family_controls.watched)
+    states = {}
+    for name in ("StableAudio3", "ACEStep", "MiniMaxH3", "Anima"):
+        sd_models.model_data.sd_model = stub(name)
+        out = family_controls.refresh(None, *values)
+        states[name] = (out[tab.controls.audio].get("visible"), out[tab.width].get("visible"), out[tab.height].get("visible"), out[tab.controls.video].get("visible"))
+    sd_models.model_data.sd_model = None
+    checks["Audio accordion: shown for audio families with the size hidden and the Video accordion hidden, hidden for video and image families"] = states == {
+        "StableAudio3": (True, False, False, False), "ACEStep": (True, False, False, False), "MiniMaxH3": (False, True, True, True), "Anima": (False, True, True, False)}
+    pasted = [(field.label, field.api) for field in tab.controls.paste_fields if field.api in ("duration", "lyrics")]
+    checks["Audio accordion: Duration and Lyrics paste from the infotext and map to the API fields"] = pasted == [("Duration", "duration"), ("Lyrics", "lyrics")]
+    made = []
+    for name, duration, lyrics in (("StableAudio3", 30.5, "la la\nla"), ("StableAudio3", 0, ""), ("Anima", 30.5, "la la")):
+        p = processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat")
+        sd_models.model_data.sd_model = stub(name)
+        family_controls.setup(p, "None", 0, False, 40, 12.5, None, None, "None", 2.0, duration, lyrics, None, None, None)
+        made.append((p.duration, p.lyrics, p.frames))
+    sd_models.model_data.sd_model = None
+    checks["Family script: Duration and Lyrics reach p only for audio families, 0 leaves the duration to the family"] = made == [(30.5, "la la\nla", None), (None, "", None), (None, "", None)]
     return checks
 
 

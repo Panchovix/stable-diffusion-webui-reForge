@@ -12,6 +12,10 @@ BT709_NCL = 1
 LAYOUTS = {1: 'mono', 2: 'stereo', 6: '5.1'}
 EIGHT_BIT = ('yuvj420p', 'yuvj422p', 'yuvj444p', 'rgb24', 'rgba', 'pal8')
 FLOAT_PLANES = ('gbrpf16le', 'gbrpf16be', 'gbrapf16le', 'gbrapf16be', 'grayf16le', 'grayf16be', 'gbrpf32le', 'gbrpf32be', 'gbrapf32le', 'gbrapf32be', 'grayf32le', 'grayf32be')
+# the waveform image a sample of an audio model shows in the gallery: width, height, background and line
+WAVEFORM_SIZE = (1024, 256)
+WAVEFORM_BACKGROUND = (24, 24, 24)
+WAVEFORM_COLOR = (90, 180, 255)
 # files of the last generation from the UI, for the video and audio outputs under the gallery
 latest = types.SimpleNamespace(key=None, files=[])
 
@@ -100,6 +104,26 @@ def flac(result, file, infotext=None):
         frame.pts = 0
         output.mux(stream.encode(frame))
         output.mux(stream.encode(None))
+
+
+def waveform_image(audio):
+    import numpy
+    from PIL import Image, ImageDraw
+
+    # the min and max of the channel mean over the samples of each column, from +1 at the top to -1 at the bottom,
+    # drawn without antialiasing: the same audio gives the same bytes
+    width, height = WAVEFORM_SIZE
+    image = Image.new('RGB', WAVEFORM_SIZE, WAVEFORM_BACKGROUND)
+    waveform = pcm(audio)
+    if waveform.size == 0:
+        return image
+    mono = numpy.nan_to_num(waveform.reshape(-1, waveform.shape[-1]).mean(axis=0))
+    starts = numpy.arange(width) * mono.size // width
+    rows = [numpy.rint((1 - numpy.clip(x, -1, 1)) * (height - 1) / 2).astype(int) for x in (numpy.maximum.reduceat(mono, starts), numpy.minimum.reduceat(mono, starts))]
+    draw = ImageDraw.Draw(image)
+    for x, (top, bottom) in enumerate(zip(*rows)):
+        draw.line([(x, int(top)), (x, int(bottom))], fill=WAVEFORM_COLOR)
+    return image
 
 
 def encode(result):

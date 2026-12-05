@@ -153,6 +153,10 @@ def create(elem_id):
         with FormRow():
             upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
             upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
+    # audio_duration, since duration is the length text of the Video accordion
+    with gr.Accordion('Audio', open=True, visible=False, elem_id=elem_id('family_audio')) as audio:
+        audio_duration = gr.Number(label='Duration (seconds, 0 = family default)', value=0, minimum=0, elem_id=elem_id('family_audio_duration'))
+        lyrics = gr.Textbox(label='Lyrics', lines=4, elem_id=elem_id('family_lyrics'))
     paste_fields = [
         PasteField(variant, 'Variant', api='variant'),
         PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
@@ -160,10 +164,12 @@ def create(elem_id):
         PasteField(fps, 'FPS', api='fps'),
         PasteField(upscaler, lambda d: d.get('Video upscaler', 'None'), api='video_upscaler'),
         PasteField(upscale_by, lambda d: d.get('Video upscale by', 2.0), api='video_upscale_by'),
+        PasteField(audio_duration, 'Duration', api='duration'),
+        PasteField(lyrics, 'Lyrics', api='lyrics'),
     ]
     return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, references=references, enhancer=enhancer,
-                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, video=video, frames=frames, fps=fps, duration=duration,
-                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, *images], paste_fields=paste_fields)
+                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, video=video, frames=frames, fps=fps, duration=duration, audio=audio,
+                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, audio_duration, lyrics, *images], paste_fields=paste_fields)
 
 
 def frames_run(rule, frames):
@@ -192,7 +198,7 @@ def duration_text(frames, fps):
     return f'<p>{note}{aligned / fps:.2f} s</p>'
 
 
-def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, *images):
+def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, audio_duration, lyrics, *images):
     from modules_forge import family_ui
     model, family, sampling = loaded()
     if family is None:
@@ -202,6 +208,8 @@ def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_fr
         p.first_frame, p.last_frame = first_frame, last_frame
         if upscaler and upscaler != 'None':
             p.video_upscaler, p.video_upscale_by = upscaler, float(upscale_by)
+    if family.kind == 'audio':
+        p.duration, p.lyrics = float(audio_duration) if audio_duration else None, lyrics or ''
     chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
     if family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *images)
@@ -293,7 +301,7 @@ def outputs():
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
-        found += [tab.controls.video, tab.controls.frames, tab.controls.fps, tab.controls.duration]
+        found += [tab.controls.video, tab.controls.frames, tab.controls.fps, tab.controls.duration, tab.controls.audio]
     return found
 
 
@@ -328,7 +336,10 @@ def refresh(previous, *values):
         out[c.shift] = gr.update(visible=shift is not None, label=shift or 'Shift', **({'value': sampling.shift} if fresh and shift is not None else {}))
         out[c.mu_by_resolution] = gr.update(visible=family is not None and mu_default(family, variant) is not None, **({'value': bool(mu_default(family, variant))} if fresh and family is not None and mu_default(family, variant) is not None else {}))
         step = family.size_multiple if family is not None and family.size_multiple else SIZE_STEP
-        out[tab.width] = out[tab.height] = gr.update(step=step)
+        audio = family is not None and family.kind == 'audio'
+        # an audio family takes no size: the gallery shows a waveform image of a fixed size
+        out[tab.width] = out[tab.height] = gr.update(step=step, visible=not audio)
+        out[c.audio] = gr.update(visible=audio)
         out[tab.seed_extra] = gr.update(visible=True) if family is None else gr.update(visible=False, value=False)
         video = family is not None and family.kind in VIDEO_KINDS
         out[c.video] = gr.update(visible=video)

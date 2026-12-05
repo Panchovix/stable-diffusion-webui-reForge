@@ -112,7 +112,7 @@ class NativeDenoiser:
 
 
 def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
-                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None, p=None):
+                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None, p=None, downscale_ratio_temporal=None):
     import comfy.model_management
     import comfy.model_patcher
     import comfy.nested_tensor
@@ -132,7 +132,8 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
             raise ValueError(f"unknown sampler for native sampling: {sampler!r}")
         sampler_name, sampler = sampler, comfy.samplers.sampler_object(sampler)
 
-    latent = comfy.sample.fix_empty_latent_channels(unet, latent)
+    # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
+    latent = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if downscale_ratio_temporal is None else {'downscale_ratio_temporal': downscale_ratio_temporal}))
     if noise is None:
         noise = comfy.sample.prepare_noise(latent, seed)
     if sigmas is None:

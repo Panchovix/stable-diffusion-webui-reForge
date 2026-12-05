@@ -201,6 +201,8 @@ class StableDiffusionProcessing:
     background_video: str = None
     character_mask: str = None
     camera_pose: str = None
+    duration: float = None
+    lyrics: str = ''
 
     scripts_value: scripts.ScriptRunner = field(default=None, init=False)
     script_args_value: list = field(default=None, init=False)

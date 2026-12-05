@@ -164,6 +164,13 @@
    "source": "comfy_extras/nodes_audio.py",
    "symbol": "vae_decode_audio"
   },
+  "audio.zero_out": {
+   "body_hash": "89299fa26232be0f87708a1363dce423982656504971514cdebba6ad63f7c86a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "nodes.py",
+   "symbol": "ConditioningZeroOut.zero_out"
+  },
   "audio_encoder.audio_encoder_loader": {
    "body_hash": "099bf98384e08293bc4b2928eabc55c65db6c9a6de51ceff33faf1f5579912b8",
    "commit": "026ed501",

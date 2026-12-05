@@ -123,6 +123,8 @@ FAMILY_FIELDS = [
     {"key": "background_video", "type": Optional[str], "default": None, "description": "background video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
     {"key": "character_mask", "type": Optional[str], "default": None, "description": "character mask as a base64 video or image file, for the video conditioning recipes that take it: a mask of 1 minus its alpha channel when the alpha varies over the file, as the MASK of LoadImage, else of the luminance of each frame"},
     {"key": "camera_pose", "type": Optional[Literal[family_hints.CAMERA_POSES]], "default": None, "description": f"camera motion for the video conditioning recipes that take it, one of {', '.join(family_hints.CAMERA_POSES)}"},
+    {"key": "duration", "type": Optional[confloat(gt=0)], "default": None, "description": "seconds of audio for a model that makes only audio, the duration of the family defaults without it"},
+    {"key": "lyrics", "type": Optional[str], "default": "", "description": "lyrics for a model that makes only audio, for the family recipes that take them"},
 ]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(

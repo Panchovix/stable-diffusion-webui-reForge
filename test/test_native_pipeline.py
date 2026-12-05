@@ -627,9 +627,10 @@ def run_checks():
     from modules_forge.comfy_recipes import model_advanced
 
     offered, offered_schedulers = native_pipeline.samplers(), native_pipeline.schedulers()
-    checks["samplers offered to native families: every one reaches a ComfyUI sampler, the A1111 timestep samplers and LCM do not appear"] = (
+    checks["samplers offered to native families: every one reaches a ComfyUI sampler, the A1111 timestep samplers do not appear, LCM does as ComfyUI's lcm"] = (
         all(native_pipeline.sampler_name(x) in comfy.samplers.SAMPLER_NAMES for x in offered)
-        and not {"DDIM", "PLMS", "UniPC", "LCM", "Restart", "Euler Dy"} & set(offered) and {"Euler", "Euler a", "ER SDE", "DPM++ 2M", "Heun", "RES Multistep"} <= set(offered))
+        and not {"DDIM", "PLMS", "UniPC", "Restart", "Euler Dy"} & set(offered) and {"Euler", "Euler a", "ER SDE", "DPM++ 2M", "Heun", "RES Multistep", "LCM"} <= set(offered)
+        and native_pipeline.sampler_name("LCM") == "lcm")
     checks["schedulers offered to native families: the ones calculate_sigmas knows, Automatic as normal"] = offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta"]
     known = []
     for x in sd_schedulers.schedulers:
@@ -692,14 +693,14 @@ def run_checks():
                 toy_generate(toy_p(["cat"], scheduler=scheduler))
             except ValueError as e:
                 refused.append(str(e) == f"Schedule type {scheduler} is not available for Anima: native sampling takes the ComfyUI schedulers")
-        for sampler in ("DDIM", "PLMS", "UniPC", "LCM", "Restart"):
+        for sampler in ("DDIM", "PLMS", "UniPC", "Restart"):
             try:
                 toy_generate(toy_p(["cat"], sampler_name=sampler))
             except ValueError as e:
                 refused.append(str(e) == f"Sampler {sampler} is not available for Anima: native sampling takes the ComfyUI samplers")
     finally:
         comfy.samplers.calculate_sigmas = original_calculate
-    checks["toy generate: an A1111-only scheduler or sampler stops with a legible error and never reaches calculate_sigmas"] = len(refused) == len(sd_schedulers.schedulers) - len(offered_schedulers) + 5 and all(refused) and seen_schedulers == []
+    checks["toy generate: an A1111-only scheduler or sampler stops with a legible error and never reaches calculate_sigmas"] = len(refused) == len(sd_schedulers.schedulers) - len(offered_schedulers) + 4 and all(refused) and seen_schedulers == []
     native_model = types.SimpleNamespace(is_sdxl=False, family=family["Anima"])
     try:
         sd_samplers.create_sampler("DDIM", native_model)
@@ -3703,6 +3704,237 @@ def run_checks():
         not isinstance(result, Exception) and len(sampled[0][0]) == 1 and sampled[0][0][0][1]["ref_mask_flag"] is True and (sampled[0][0][0][1]["start_percent"], sampled[0][0][0][1]["end_percent"]) == (0.0, 1.0)
         and "pose_video_latent" in sampled[0][0][0][1] and sampled[0][3] is None and p.extra_generation_params.get("Wan recipe") == "wan_scail" and "Wan recipe arguments" not in p.extra_generation_params
         and lines == [] and bad_mode == "recipe wan_scail: replacement_mode takes one of False, True, not 'yes'")
+
+    from modules.api import api as webui_api
+    from modules_forge import media
+    from modules_forge.comfy_recipes import audio as audio_recipes
+
+    checks["no family hint declares an audio_latent recipe or a zero negative yet"] = (
+        not any(spec["applies_to"] == "audio_latent" for spec in family_hints.RECIPES.values()) and not any("negative_cond" in hint for hint in family_hints.HINTS.values()))
+    checks["LCM passes the sampler check of a native family"] = native_pipeline.check(family["Anima"], "LCM", "Simple") is None
+    received = []
+
+    def toy_audio_latent(seconds, batch_size):
+        received.append((seconds, batch_size))
+        return {"samples": torch.zeros([batch_size, 64, 2048]), "type": "audio", "downscale_ratio_temporal": 2048}
+
+    def toy_ace_latent(seconds, batch_size):
+        received.append((seconds, batch_size))
+        return {"samples": torch.zeros([batch_size, 8, 16, round(seconds * 10)]), "type": "audio"}
+
+    class WaveVAE:
+        audio_sample_rate = 44100
+
+        def __init__(self):
+            self.calls = []
+
+        def decode(self, latent):
+            self.calls.append(list(latent.shape))
+            ramp = torch.linspace(-0.1, 0.1, latent.shape[-1] * 4)
+            return torch.stack([ramp, ramp.flip(0)], -1).expand(latent.shape[0], -1, 2).clone()
+
+    class AudioClip:
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text):
+            self.seen.append(text)
+            return text
+
+        def encode_from_tokens_scheduled(self, text):
+            return [[torch.full([1, 2, 4], float(len(text))), {"pooled_output": torch.ones([1, 3])}]]
+
+    def audio_p(fam, unet_name, prompts=("a calm piano",), negatives=None, **fields):
+        objects = types.SimpleNamespace(unet=cpu_unet(unet_name), clip=AudioClip(), vae=WaveVAE())
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=fam, forge_objects=objects), prompts=list(prompts), negative_prompts=list(negatives or [""] * len(prompts)),
+                                  seeds=[12345 + i for i in range(len(prompts))], steps=2, cfg_scale=4.0, sampler_name="Euler", scheduler="Simple", batch_size=len(prompts),
+                                  width=512, height=512, scripts=None, extra_generation_params={}, recipes=None, shift=None, frames=None, is_api=True, duration=None, lyrics="")
+        for key, value in fields.items():
+            setattr(p, key, value)
+        return p
+
+    def audio_generate(p):
+        sampled = []
+        original_native = sampling_host.sample_native
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((positive, negative, list(latent.shape), kwargs.get("downscale_ratio_temporal")))
+            return original_native(unet, positive, negative, latent, **kwargs)
+
+        received.clear()
+        sampling_host.sample_native = spy_native
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+        return result, sampled, [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+
+    def gallery(result):
+        return [(255. * numpy.moveaxis(x.cpu().numpy(), 0, 2)).astype(numpy.uint8) for x in result]
+
+    sa3 = dataclasses.replace(families.describe(by_name["StableAudio3"]), text_route="weighted")
+    toy_audio = dataclasses.replace(sa3, recipes=("toy_audio_latent",), defaults={"recipes": {"toy_audio_latent": {}}})
+    toy_ace = dataclasses.replace(families.describe(by_name["ACEStep"]), text_route="weighted", recipes=("toy_ace_latent",), defaults={"recipes": {"toy_ace_latent": {}}, "duration": 3.2})
+    audio_recipes.toy_audio_latent, audio_recipes.toy_ace_latent = toy_audio_latent, toy_ace_latent
+    family_hints.RECIPES["toy_audio_latent"] = {"function": "audio.toy_audio_latent", "applies_to": "audio_latent"}
+    family_hints.RECIPES["toy_ace_latent"] = {"function": "audio.toy_ace_latent", "applies_to": "audio_latent"}
+    stop = "native pipeline not implemented yet for audio models (Stable Audio 3, StableAudio3)"
+    try:
+        lyrics = "la la\nla, la: la"
+        p = audio_p(toy_audio, "StableAudio3", duration=12.5, lyrics=lyrics)
+        result, sampled, lines = audio_generate(p)
+        vae = p.sd_model.forge_objects.vae
+        ramp = torch.linspace(-0.1, 0.1, 4096)
+        made = native_pipeline.media(p, 0, "text")
+        sent = webui_api.api_media(types.SimpleNamespace(media=made))
+        heard = media.read_audio(io.BytesIO(base64.b64decode(sent["audios"][0].data)))[0] if sent["audios"] else None
+        checks["audio toy generate, 1D latent: the duration of the request reaches the latent recipe, the sampling gets [1, 64, 2048] and its downscale_ratio_temporal, the VAE decodes [1, 256, 1024]"] = (
+            not isinstance(result, Exception) and received == [(12.5, 1)] and [x[2:] for x in sampled] == [([1, 64, 2048], 2048)] and vae.calls == [[1, 256, 1024]] and lines == [])
+        checks["audio toy generate: p.native_audio holds float32 [C, T] per sample as VAEDecodeAudio gives it, with the sample rate of the VAE"] = (
+            len(p.native_audio) == 1 and p.native_audio[0].dtype == torch.float32 and torch.equal(p.native_audio[0], torch.stack([ramp, ramp.flip(0)])) and p.native_sample_rate == 44100)
+        checks["audio toy generate: the gallery gets the waveform image of each sample byte for byte, and the size of the request becomes its 1024x256"] = (
+            not isinstance(result, Exception) and len(result) == 1 and list(result[0].shape) == [3, 256, 1024]
+            and numpy.array_equal(gallery(result)[0], numpy.asarray(media.waveform_image(p.native_audio[0]))) and (p.width, p.height) == media.WAVEFORM_SIZE)
+        checks["audio toy generate: one MediaResult audio per sample, sent by the API in audios as flac with its sample rate, no videos"] = (
+            len(made) == 1 and made[0].kind == "audio" and made[0].audio is p.native_audio[0] and made[0].sample_rate == 44100 and made[0].frames is None
+            and sent["videos"] == [] and len(sent["audios"]) == 1 and sent["audios"][0].mime == "audio/flac" and sent["audios"][0].sample_rate == 44100
+            and sent["audios"][0].fps is None and heard is not None and float((heard - p.native_audio[0]).abs().max()) <= 2 ** -15)
+        info = native_pipeline.infotext(p)
+        merged = {"Size": "512x512", **info}
+        line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in merged.items() if v is not None)
+        parsed = infotext_utils.parse_generation_parameters(f"a calm piano\n{line}")
+        checks["audio infotext: Duration as requested, Audio duration with two decimals, Sample rate and Lyrics, no Size, Frames or FPS, lyrics quoted on one line paste back"] = (
+            info["Size"] is None and merged["Size"] is None and not {"Frames", "FPS"} & set(info) and info["Duration"] == 12.5 and info["Audio duration"] == "0.09 s" and info["Sample rate"] == 44100
+            and parsed.get("Lyrics") == lyrics and parsed.get("Duration") == "12.5" and parsed.get("Audio duration") == "0.09 s" and "Size-1" not in parsed and "\n" not in line)
+
+        p = audio_p(toy_ace, "ACEStep")
+        result, sampled, lines = audio_generate(p)
+        checks["audio toy generate, 4D latent: without a duration in the request the family default reaches the recipe, the latent [1, 8, 16, T] goes through without fit nor a ratio"] = (
+            not isinstance(result, Exception) and received == [(3.2, 1)] and [x[2:] for x in sampled] == [([1, 8, 16, 32], None)] and p.sd_model.forge_objects.vae.calls == [[1, 8, 16, 32]]
+            and list(p.native_audio[0].shape) == [2, 128] and list(result[0].shape) == [3, 256, 1024] and lines == [])
+        result, sampled, lines = audio_generate(audio_p(toy_audio, "StableAudio3"))
+        checks["audio toy generate: without a duration in the request or the family defaults the recipe stops with a legible error before sampling"] = (
+            isinstance(result, ValueError) and str(result) == "recipe toy_audio_latent: missing a required argument: 'seconds'" and sampled == [])
+
+        calls_fix, original_fix = [], comfy.sample.fix_empty_latent_channels
+
+        def spy_fix(model, latent_image, *args, **kwargs):
+            calls_fix.append((list(latent_image.shape), args, kwargs))
+            return original_fix(model, latent_image, *args, **kwargs)
+
+        comfy.sample.fix_empty_latent_channels = spy_fix
+        try:
+            p = audio_p(toy_audio, "StableAudio3", prompts=("a calm piano", "a loud drum"), duration=1.0)
+            result, sampled, lines = audio_generate(p)
+            grouped = list(calls_fix)
+            unet = cpu_unet("StableAudio3")
+            conds = [[torch.zeros([1, 2, 4]), {}]]
+            calls_fix.clear()
+            with_ratio = sampling_host.sample_native(unet, conds, conds, torch.zeros([1, 64, 2048]), seed=1, sampler="euler", steps=1, scheduler="simple", cfg=1.0, downscale_ratio_temporal=2048)
+            without = sampling_host.sample_native(unet, conds, conds, torch.zeros([1, 64, 2048]), seed=1, sampler="euler", steps=1, scheduler="simple", cfg=1.0)
+            sub, noise = native_pipeline.sub_batch(types.SimpleNamespace(seeds=[7]), unet, torch.zeros([2, 64, 2048]), [1], 2048)
+            plain, _ = native_pipeline.sub_batch(types.SimpleNamespace(seeds=[7]), unet, torch.zeros([2, 64, 2048]), [1])
+            direct = list(calls_fix)
+        finally:
+            comfy.sample.fix_empty_latent_channels = original_fix
+        checks["downscale_ratio_temporal reaches fix_empty_latent_channels in sample_native and sub_batch as common_ksampler passes it, and without it the call is as before"] = (
+            list(with_ratio.shape) == [1, 256, 1024] and list(without.shape) == [1, 256, 2048] and list(sub.shape) == list(noise.shape) == [1, 256, 1024] and list(plain.shape) == [1, 256, 2048]
+            and [x[1:] for x in direct] == [((), {"downscale_ratio_temporal": 2048}), ((), {}), ((), {"downscale_ratio_temporal": 2048}), ((), {})])
+        checks["two prompts in a batch: the ratio applies once per sub-batch, in sub_batch, and the decode gets [2, 256, 1024]"] = (
+            not isinstance(result, Exception) and [x[2:] for x in sampled] == [([1, 256, 1024], None), ([1, 256, 1024], None)] and p.sd_model.forge_objects.vae.calls == [[2, 256, 1024]]
+            and [x[2] for x in grouped] == [{"downscale_ratio_temporal": 2048}, {}, {"downscale_ratio_temporal": 2048}, {}] and len(p.native_audio) == 2)
+
+        result, sampled, lines = audio_generate(audio_p(sa3, "StableAudio3"))
+        p = audio_p(toy_audio, "StableAudio3", duration=1.0)
+        try:
+            native_pipeline.init_latent(p, None)
+            refused = None
+        except NotImplementedError as e:
+            refused = str(e)
+        img2img, _, _ = audio_generate(audio_p(toy_audio, "StableAudio3", duration=1.0, init_latent=torch.zeros([1, 64, 2048])))
+        checks["an audio family without an audio_latent recipe stops as before, before the text encoder runs"] = isinstance(result, NotImplementedError) and str(result) == stop and sampled == []
+        checks["img2img and inpaint of an audio family stop with the message of before, also when the family has an audio_latent recipe"] = refused == stop and isinstance(img2img, NotImplementedError) and str(img2img) == stop
+
+        zero_family = dataclasses.replace(toy_audio, negative_cond="zero")
+        p = audio_p(zero_family, "StableAudio3", negatives=["noisy, [distorted:clean:1]"], duration=1.0)
+        result, sampled, lines = audio_generate(p)
+        positive, negative = sampled[0][:2] if sampled else (None, None)
+        expected = audio_recipes.zero_out(positive) if positive else None
+        checks["zero negative: the negative is ConditioningZeroOut of the positive, the negative prompt is not encoded, a notice and No effect on this family name it"] = (
+            not isinstance(result, Exception) and p.sd_model.forge_objects.clip.seen == ["a calm piano"] and len(negative) == len(positive) == 1
+            and torch.equal(negative[0][0], torch.zeros_like(positive[0][0])) and torch.equal(negative[0][1]["pooled_output"], torch.zeros([1, 3]))
+            and torch.equal(positive[0][1]["pooled_output"], torch.ones([1, 3])) and torch.equal(negative[0][0], expected[0][0])
+            and lines == ["Notice: Stable Audio 3 takes the zeroed prompt as its negative: the negative prompt is ignored"]
+            and p.extra_generation_params.get("No effect on this family") == "Negative prompt")
+        p = audio_p(zero_family, "StableAudio3", duration=1.0)
+        result, sampled, lines = audio_generate(p)
+        checks["zero negative: an empty negative prompt gives no notice and no infotext line"] = not isinstance(result, Exception) and lines == [] and "No effect on this family" not in p.extra_generation_params
+
+        edited, sampled_edit, _ = audio_generate(audio_p(toy_audio, "StableAudio3", prompts=("a [calm:loud:1] piano",), duration=1.0))
+        anded, sampled_and, _ = audio_generate(audio_p(toy_audio, "StableAudio3", prompts=("piano AND violin",), duration=1.0))
+        broken, _, break_lines = audio_generate(audio_p(toy_audio, "StableAudio3", prompts=("piano BREAK violin",), duration=1.0))
+        checks["audio prompts: prompt editing and AND stop with a legible error before the text encoder, BREAK stays in the text with its notice"] = (
+            isinstance(edited, ValueError) and str(edited) == "Stable Audio 3 takes no prompt editing: the prompt or the negative prompt changes during sampling" and sampled_edit == []
+            and isinstance(anded, ValueError) and str(anded) == "Stable Audio 3 takes no AND: the prompt splits into 2 parts, write and in lower case to keep the word" and sampled_and == []
+            and not isinstance(broken, Exception) and break_lines == ["Notice: Stable Audio 3 takes BREAK as text: it only splits prompts for CLIP"])
+        p = audio_p(toy_audio, "StableAudio3", duration=1.0, enable_hr=True)
+        result, sampled, lines = audio_generate(p)
+        checks["hires fix on an audio family is skipped with a notice and named in No effect on this family"] = (
+            not isinstance(result, Exception) and len(sampled) == 1 and lines == ["Notice: Stable Audio 3 makes audio: hires fix does not apply"]
+            and p.extra_generation_params.get("No effect on this family") == "Hires fix")
+
+        zero_seconds, sampled_zero, _ = audio_generate(audio_p(toy_audio, "StableAudio3", duration=0))
+        switched_off, sampled_off, _ = audio_generate(audio_p(toy_audio, "StableAudio3", duration=1.0, recipes={"toy_audio_latent": False}))
+        checks["audio latent: a duration of 0 seconds, as a pasted infotext can bring it, and an audio_latent recipe turned off stop with a legible error before sampling"] = (
+            isinstance(zero_seconds, ValueError) and str(zero_seconds) == "Stable Audio 3: duration takes a number of seconds above 0, not 0" and sampled_zero == []
+            and isinstance(switched_off, ValueError) and str(switched_off) == "recipe toy_audio_latent: builds the latent of Stable Audio 3, it cannot be turned off" and sampled_off == [])
+
+        decoded = []
+
+        def toy_audio_decode(audio_vae, samples):
+            decoded.append(list(samples["samples"].shape))
+            return {"waveform": torch.full([samples["samples"].shape[0], 1, 64], 0.25), "sample_rate": 22050}
+
+        audio_recipes.toy_audio_decode = toy_audio_decode
+        family_hints.RECIPES["toy_audio_decode"] = {"function": "audio.toy_audio_decode", "applies_to": "audio"}
+        try:
+            p = audio_p(dataclasses.replace(toy_audio, audio_decode="toy_audio_decode"), "StableAudio3", duration=1.0)
+            result, sampled, lines = audio_generate(p)
+            missing, _, _ = audio_generate(audio_p(dataclasses.replace(toy_audio, audio_decode="missing_decode"), "StableAudio3", duration=1.0))
+        finally:
+            del family_hints.RECIPES["toy_audio_decode"], audio_recipes.toy_audio_decode
+        checks["audio toy generate: the audio_decode recipe of the family decodes in place of VAEDecodeAudio, as in decode_audio, and a missing one stops"] = (
+            not isinstance(result, Exception) and decoded == [[1, 256, 1024]] and p.sd_model.forge_objects.vae.calls == [] and p.native_sample_rate == 22050
+            and torch.equal(p.native_audio[0], torch.full([1, 64], 0.25)) and isinstance(missing, ValueError)
+            and str(missing) == "Stable Audio 3 decodes its audio with its missing_decode recipe, not available yet")
+
+        saved_folder, writes = getattr(shared.cmd_opts, "dump_native_audio", "missing"), []
+        original_save = comfy.utils.save_torch_file
+        comfy.utils.save_torch_file = lambda *args, **kwargs: writes.append(args) or original_save(*args, **kwargs)
+        try:
+            audio_generate(audio_p(toy_audio, "StableAudio3", duration=1.0))
+            unwritten = list(writes)
+            with tempfile.TemporaryDirectory() as folder:
+                shared.cmd_opts.dump_native_audio = os.path.join(folder, "dump")
+                p = audio_p(toy_audio, "StableAudio3", prompts=("a", "a"), duration=1.0, iteration=1)
+                audio_generate(p)
+                names = sorted(os.listdir(shared.cmd_opts.dump_native_audio))
+                dumped = [safetensors.torch.load_file(os.path.join(shared.cmd_opts.dump_native_audio, name)) for name in names]
+        finally:
+            comfy.utils.save_torch_file = original_save
+            shared.cmd_opts.dump_native_audio = saved_folder
+        checks["--dump-native-audio: a hidden option, off by default, that writes nothing without it"] = saved_folder is None and unwritten == []
+        checks["--dump-native-audio: one safetensors per sample named by its place in the request and its seed, waveform [C, T] float32 and sample_rate as an int tensor"] = (
+            names == ["native_audio-00002-12345.safetensors", "native_audio-00003-12346.safetensors"] and all(sorted(x) == ["sample_rate", "waveform"] for x in dumped)
+            and all(x["waveform"].dtype == torch.float32 and torch.equal(x["waveform"], w) for x, w in zip(dumped, p.native_audio))
+            and all(x["sample_rate"].dtype == torch.int64 and x["sample_rate"].tolist() == [44100] for x in dumped))
+    finally:
+        del family_hints.RECIPES["toy_audio_latent"], family_hints.RECIPES["toy_ace_latent"]
+        del audio_recipes.toy_audio_latent, audio_recipes.toy_ace_latent
     return checks
 
 

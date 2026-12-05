@@ -74,7 +74,10 @@ CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom I
 # through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
 # whether a video recipe takes reference images, the choices of an argument that is a list or a boolean in the node,
 # and for a video conditioning recipe the request fields it takes with the node argument each one fills, the outputs of
-# the node when they are more than positive, negative and latent, and the infotext label of the recipe
+# the node when they are more than positive, negative and latent, and the infotext label of the recipe. An audio_latent
+# recipe makes the empty latent of an audio family in txt2img: it takes seconds, the duration of the request, and
+# batch_size, and returns the latent dict of the node, with the downscale_ratio_temporal the sampling passes to
+# fix_empty_latent_channels when the node sets one. An audio family without one stops before the text encoder runs
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -170,6 +173,9 @@ REJECTED = {
     'gguf': 'GGUF VAEs are not supported, use a safetensors VAE',
 }
 
+# hint keys of the audio families: negative_cond 'zero' makes the negative the zeroed positive, as ConditioningZeroOut,
+# and the negative prompt is ignored with a notice. defaults duration is the seconds of the empty latent when the
+# request sets no duration
 HINTS = {
     'Anima': {
         'label': 'Anima',
@@ -340,7 +346,7 @@ HINTS = {
     'Stable_Cascade_C': {'label': 'Stable Cascade stage C', 'smoke_verified': False},
     'Stable_Cascade_B': {'label': 'Stable Cascade stage B', 'smoke_verified': False},
     # video and audio families without a verification window, smoke_verified set by the W4-13b smoke window. Audio
-    # families stop before sampling: the native path has no audio pipeline yet
+    # families stop before sampling until their hints declare an audio_latent recipe
     # Wan 2.2 Fun Control 5B detects as this class: its variant runs Wan22FunControlToVideo, the steps and CFG of the
     # VideoX-Fun card
     'WAN22_T2V': {

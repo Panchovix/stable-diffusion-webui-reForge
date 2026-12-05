@@ -73,6 +73,7 @@ class Family:
     max_batch: int = None
     seed_required: bool = False
     audio_decode: str = None
+    negative_cond: str = None
     stages: dict = None
     decode_tiled: dict = None
     defaults: dict = None
