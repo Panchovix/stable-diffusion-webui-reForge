@@ -2,7 +2,7 @@
 
 The details behind the model families table of the README, which keeps only a summary.
 
-MOSS-Image, Anima, MiniMax H3 (video with audio, and MiniMax H3 Image), LTX 2.5 (video with audio), Krea2 (image) and Flux2 (image) generate and are verified against ComfyUI. The other model classes the backend knows are listed with their status in [supported_models.md](supported_models.md).
+MOSS-Image, Anima, MiniMax H3 (video with audio, and MiniMax H3 Image), LTX 2.5 (video with audio), Krea2 (image), Flux2 (image) and the Wan families Fun Control, Fun Camera, S2V, HuMo, Animate, Animate 2, SCAIL and SCAIL 2 (video) generate and are verified against ComfyUI. The other model classes the backend knows are listed with their status in [supported_models.md](supported_models.md).
 
 - **Files by role.** A family ships as separate files: the diffusion model (DiT) goes in `models/diffusion_models` (or `models/unet`), the text encoder in `models/text_encoders` (or `models/text_encoder`, `models/clip`) and the VAE in `models/VAE` (or `models/vae`). `--diffusion-models-dir`, `--text-encoders-dir` and `--vae-dir` add folders. The diffusion models appear in the checkpoint list with their family as a suffix, and the family is detected from the weights.
 - **Automatic choice.** With the Text Encoder and VAE settings on `Automatic`, reForge loads the file with the name of the checkpoint or else the file the family names in the table. With a family loaded, those settings only list files that fit it. A file that does not fit is replaced by one that does, with a notice, and a missing role stops the load with a message that names the file to add.
