@@ -471,6 +471,10 @@ class Api:
             if name not in set_fields and params.get(label) is not None:
                 setattr(request, name, request.__fields__[name].type_(params[label]))
 
+        from modules_forge import family_hints
+        if 'camera_pose' not in set_fields and params.get('Camera pose') in family_hints.CAMERA_POSES:
+            request.camera_pose = params['Camera pose']
+
         if 'recipes' not in set_fields:
             from modules_forge import native_pipeline
             request.recipes = native_pipeline.pasted_recipes(params) or request.recipes

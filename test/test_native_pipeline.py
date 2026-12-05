@@ -2974,7 +2974,11 @@ def run_checks():
         {k: (v["source"], v["symbol"], v["local_delta"] is None) for k, v in contract.items() if k.split(".")[0] in ("wan", "clip_vision", "audio_encoder")} == {
             "wan.wan_fun_control_to_video": ("comfy_extras/nodes_wan.py", "WanFunControlToVideo.execute", True), "wan.wan22_fun_control_to_video": ("comfy_extras/nodes_wan.py", "Wan22FunControlToVideo.execute", True),
             "wan.trim_video_latent": ("comfy_extras/nodes_wan.py", "TrimVideoLatent.execute", True), "clip_vision.clip_vision_loader": ("nodes.py", "CLIPVisionLoader.load_clip", False),
-            "audio_encoder.audio_encoder_loader": ("comfy_extras/nodes_audio_encoder.py", "AudioEncoderLoader.execute", False)})
+            "audio_encoder.audio_encoder_loader": ("comfy_extras/nodes_audio_encoder.py", "AudioEncoderLoader.execute", False),
+            "wan.wan_camera_image_to_video_node": ("comfy_extras/nodes_wan.py", "WanCameraImageToVideo.execute", True),
+            "wan.wan_camera_embedding": ("comfy_extras/nodes_camera_trajectory.py", "WanCameraEmbedding.execute", True),
+            "wan.process_pose_params": ("comfy_extras/nodes_camera_trajectory.py", "process_pose_params", True), "wan.Camera": ("comfy_extras/nodes_camera_trajectory.py", "Camera", True),
+            "wan.ray_condition": ("comfy_extras/nodes_camera_trajectory.py", "ray_condition", True), "wan.get_camera_motion": ("comfy_extras/nodes_camera_trajectory.py", "get_camera_motion", True)})
 
     class WanVAE(ToyVAE):
         def __init__(self, channels=16, ratio=8):
@@ -3213,6 +3217,89 @@ def run_checks():
         and poses == ["Pan Left", [("camera_pose",)]] and family_hints.CAMERA_POSES == (
             "Static", "Pan Up", "Pan Down", "Pan Left", "Pan Right", "Zoom In", "Zoom Out", "Anti Clockwise (ACW)", "ClockWise (CW)")
         and torch.equal(native_pipeline.cond_input("character_mask", png_bytes), native_pipeline.picture(png_bytes)) and torch.equal(native_pipeline.cond_input("character_mask", control_bytes), control_read))
+
+    import inspect
+    cam21, cam22 = families.describe(by_name["WAN21_Camera"]), families.describe(by_name["WAN22_Camera"])
+    family["WAN21_Camera"], family["WAN22_Camera"] = cam21, cam22
+    checks["Wan Fun Camera hints: wan_camera on by default for 2.1 and 2.2, camera pose from its field (the poses of CAMERA_DICT) and the first frame as start_image, the frames, steps, CFG and sampler of Wan Fun Control"] = (
+        family_hints.RECIPES["wan_camera"] == {"function": "wan.wan_camera_image_to_video", "applies_to": "video_cond", "inputs": {"camera_pose": "camera_pose", "first_frame": "start_image"}, "infotext": "Wan recipe",
+                                               "choices": {"camera_pose": family_hints.CAMERA_POSES}}
+        and native_pipeline.recipe("wan_camera") is wan.wan_camera_image_to_video and (cam21.label, cam22.label) == ("Wan 2.1 Fun Camera", "Wan 2.2 Fun Camera")
+        and tuple(k for k in wan.CAMERA_DICT if not k.startswith("base_")) == family_hints.CAMERA_POSES
+        and all(x.recipes == ("wan_camera",) and x.frames_rule == {"step": 4, "offset": 1, "fps": 16} and not x.smoke_verified and not family_ui.takes_references(x)
+                and x.defaults == {"steps": 50, "cfg": 6.0, "sampler": "euler", "scheduler": "simple", "recipes": {"wan_camera": {}}} for x in (cam21, cam22)))
+    try:
+        native_pipeline.chosen(types.SimpleNamespace(recipes={"wan_camera": {"camera_pose": "Spin"}}), cam21)
+        bad_pose = None
+    except ValueError as e:
+        bad_pose = str(e)
+    checks["wan_camera: a camera pose given as a recipe argument is checked against the node choices"] = (
+        bad_pose == "recipe wan_camera: camera_pose takes one of Static, Pan Up, Pan Down, Pan Left, Pan Right, Zoom In, Zoom Out, Anti Clockwise (ACW), ClockWise (CW), not 'Spin'"
+        and native_pipeline.chosen(types.SimpleNamespace(recipes={"wan_camera": {"camera_pose": "Pan Up"}}), cam21) == {"wan_camera": {"camera_pose": "Pan Up"}})
+
+    glue, embedding = inspect.signature(wan.wan_camera_image_to_video).parameters, inspect.signature(wan.wan_camera_embedding).parameters
+    glued, saved_camera = [], (wan.wan_camera_embedding, wan.wan_camera_image_to_video_node)
+    wan.wan_camera_embedding = lambda *args, **kwargs: glued.append(("embedding", args, kwargs)) or ("camera embedding", args[1], args[2], args[3])
+    wan.wan_camera_image_to_video_node = lambda *args, **kwargs: glued.append(("node", args, kwargs)) or ("positive", "negative", {"samples": "latent"})
+    try:
+        bare = wan.wan_camera_image_to_video("pos", "neg", "vae", 64, 48, 17, 1)
+        given = wan.wan_camera_image_to_video("pos", "neg", "vae", 64, 48, 17, 1, start_image="image", camera_pose="Zoom In", speed=2.0, fx=0.4, fy=0.6, cx=0.3, cy=0.7)
+    finally:
+        wan.wan_camera_embedding, wan.wan_camera_image_to_video_node = saved_camera
+    checks["wan_camera: WanCameraEmbedding with the pose, the size and the scalars, then WanCameraImageToVideo with its embedding as camera_conditions, Static and the node defaults when they are not given"] = (
+        glued == [("embedding", ("Static", 64, 48, 17, 1.0, 0.5, 0.5, 0.5, 0.5), {}),
+                  ("node", ("pos", "neg", "vae", 64, 48, 17, 1), {"start_image": None, "camera_conditions": "camera embedding"}),
+                  ("embedding", ("Zoom In", 64, 48, 17, 2.0, 0.4, 0.6, 0.3, 0.7), {}),
+                  ("node", ("pos", "neg", "vae", 64, 48, 17, 1), {"start_image": "image", "camera_conditions": "camera embedding"})]
+        and bare == given == ("positive", "negative", {"samples": "latent"}) and glue["camera_pose"].default == family_hints.CAMERA_POSES[0] == "Static"
+        and all(glue[k].default == embedding[k].default for k in ("speed", "fx", "fy", "cx", "cy")))
+
+    poses_seen, original_embedding = [], wan.wan_camera_embedding
+    wan.wan_camera_embedding = lambda *args, **kwargs: poses_seen.append(args) or original_embedding(*args, **kwargs)
+    try:
+        p, result, sampled, lines = wan_generate(name="WAN21_Camera", first_frame=start, camera_pose="Anti Clockwise (ACW)", recipes={"wan_camera": {"speed": 2.0}})
+        static = wan_generate(name="WAN21_Camera", last_frame=start, control_video=control_bytes)
+        low_noise = wan_generate(name="WAN22_Camera", camera_pose="Zoom In")
+    finally:
+        wan.wan_camera_embedding = original_embedding
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan.wan_camera_image_to_video([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], WanVAE(), 64, 48, 17, 1, start_image=native_pipeline.picture(start), camera_pose="Anti Clockwise (ACW)", speed=2.0)
+    turned = wan.wan_camera_embedding("Anti Clockwise (ACW)", 64, 48, 17, 2.0)[0]
+    checks["Wan Fun Camera: the request camera pose reaches the recipe as a str, its embedding and the first frame are written on both conds as WanCameraImageToVideo does, the zero latent sampled without a mask"] = (
+        not isinstance(result, Exception) and poses_seen[:1] == [("Anti Clockwise (ACW)", 64, 48, 17, 2.0, 0.5, 0.5, 0.5, 0.5)] and type(poses_seen[0][0]) is str
+        and sorted(positive[0][1]) == sorted(negative[0][1]) == ["camera_conditions", "concat_latent_image", "concat_mask"] and list(positive[0][1]["camera_conditions"].shape) == [1, 24, 5, 48, 64]
+        and all(torch.equal(x[0][1][k], d[0][1][k]) for x, d in ((positive, direct[0]), (negative, direct[1])) for k in ("camera_conditions", "concat_latent_image", "concat_mask"))
+        and torch.equal(positive[0][1]["camera_conditions"], turned) and latent is p.video_latent and torch.equal(latent, direct[2]["samples"]) and mask is None
+        and p.sd_model.forge_objects.vae.calls == [("encode", [1, 48, 64, 3]), ("decode", [1, 16, 5, 6, 8])] and lines == [])
+    checks["Wan Fun Camera: the infotext writes the recipe, its arguments that differ from the node defaults and the camera pose"] = (
+        p.extra_generation_params.get("Wan recipe") == "wan_camera" and p.extra_generation_params.get("Wan recipe arguments") == '{"speed": 2.0}'
+        and p.extra_generation_params.get("Camera pose") == "Anti Clockwise (ACW)")
+    still_camera = wan.wan_camera_embedding("Static", 64, 48, 17)[0]
+    checks["Wan Fun Camera: without camera_pose the recipe runs Static and the infotext has no Camera pose, the last frame and a control video are left out with a notice"] = (
+        not isinstance(static[1], Exception) and poses_seen[1:2] == [("Static", 64, 48, 17, 1.0, 0.5, 0.5, 0.5, 0.5)] and sorted(static[2][0][0][0][1]) == ["camera_conditions"]
+        and torch.equal(static[2][0][0][0][1]["camera_conditions"], still_camera) and static[0].extra_generation_params.get("Wan recipe") == "wan_camera"
+        and "Camera pose" not in static[0].extra_generation_params and "Wan recipe arguments" not in static[0].extra_generation_params
+        and static[3] == ["Notice: Wan 2.1 Fun Camera takes no last frame with its video conditioning recipe: left out",
+                          "Notice: Wan 2.1 Fun Camera takes control_video only in a video from a recipe that takes them: they are left out"])
+    checks["Wan 2.2 Fun Camera: the same recipe on its one model, the camera pose in the infotext"] = (
+        not isinstance(low_noise[1], Exception) and poses_seen[2:3] == [("Zoom In", 64, 48, 17, 1.0, 0.5, 0.5, 0.5, 0.5)] and sorted(low_noise[2][0][0][0][1]) == ["camera_conditions"]
+        and low_noise[0].extra_generation_params.get("Wan recipe") == "wan_camera" and low_noise[0].extra_generation_params.get("Camera pose") == "Zoom In" and low_noise[3] == [])
+
+    written = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in p.extra_generation_params.items() if k in ("Wan recipe", "Wan recipe arguments", "Camera pose"))
+    saved_paste = dict(infotext_utils.paste_fields)
+    infotext_utils.paste_fields["txt2img"] = {"init_img": None, "fields": [], "override_settings_component": None}
+    try:
+        pasted = models.StableDiffusionTxt2ImgProcessingAPI(infotext=f"a cat\nSteps: 4, Sampler: Euler, Seed: 1, Size: 64x48, {written}")
+        api.Api.apply_infotext(None, pasted, "txt2img")
+        kept = models.StableDiffusionTxt2ImgProcessingAPI(infotext=f"a cat\nSteps: 4, Sampler: Euler, Seed: 1, Size: 64x48, {written}", camera_pose="Pan Up")
+        api.Api.apply_infotext(None, kept, "txt2img")
+        unknown = models.StableDiffusionTxt2ImgProcessingAPI(infotext="a cat\nSteps: 4, Sampler: Euler, Seed: 1, Camera pose: Spin")
+        api.Api.apply_infotext(None, unknown, "txt2img")
+    finally:
+        infotext_utils.paste_fields.clear()
+        infotext_utils.paste_fields.update(saved_paste)
+    checks["API: an infotext with Camera pose gives it back to camera_pose with the recipe arguments, a camera pose the request sets wins, a pose outside the node choices is left out"] = (
+        pasted.camera_pose == "Anti Clockwise (ACW)" and pasted.recipes == {"wan_camera": {"speed": 2.0}} and kept.camera_pose == "Pan Up" and unknown.camera_pose is None)
     return checks
 
 

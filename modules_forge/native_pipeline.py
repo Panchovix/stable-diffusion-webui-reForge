@@ -672,6 +672,8 @@ def conditioned_video(p, family, objects, parts, found):
         replace_conds(name, schedules, made)
     p.video_latent, p.trim_latent = values['latent']['samples'], values.get('trim_latent') or 0
     p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    if given.get('camera_pose', 'Static') != 'Static':
+        p.extra_generation_params['Camera pose'] = given['camera_pose']
     return values['latent']
 
 

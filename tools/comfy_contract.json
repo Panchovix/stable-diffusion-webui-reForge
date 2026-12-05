@@ -1021,6 +1021,34 @@
    "source": "comfy_extras/nodes_video_model.py",
    "symbol": "VideoLinearCFGGuidance.patch"
   },
+  "wan.Camera": {
+   "body_hash": "494054cdfec8603c6ac838d5520d6f668ef0637f073d2c87bf1c582b757d583d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "Camera"
+  },
+  "wan.get_camera_motion": {
+   "body_hash": "6308326254ccb51f93095df8e30d29169acbaf6aa02feaa152feced2cf89073b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "get_camera_motion"
+  },
+  "wan.process_pose_params": {
+   "body_hash": "d6558a51333851a3061b8639a6bf5ab5e3fe2d63d89d3b1ef1f6c56919261843",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "process_pose_params"
+  },
+  "wan.ray_condition": {
+   "body_hash": "feb1490c86c331506d4cdbd58f24f7887b5938b44c7a661fcc027b9106b6a23e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "ray_condition"
+  },
   "wan.trim_video_latent": {
    "body_hash": "70883db3a5a1acbd1fda4e5e6bd61af4da44a519b808519eca5f7eb0f3af78dc",
    "commit": "026ed501",
@@ -1034,6 +1062,20 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_wan.py",
    "symbol": "Wan22FunControlToVideo.execute"
+  },
+  "wan.wan_camera_embedding": {
+   "body_hash": "3ef0e0f13ee290d64266b9c89d6722bb95b9c9a2523181b3aef47f91561e4a5b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "WanCameraEmbedding.execute"
+  },
+  "wan.wan_camera_image_to_video_node": {
+   "body_hash": "8155d1c10b12978fb2a9560a295920accd0ad24cdb0f82dee0528ff0c4d0fc9b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanCameraImageToVideo.execute"
   },
   "wan.wan_fun_control_to_video": {
    "body_hash": "682a4485c2a06e7ae06a92dcbbfa596cc9911d8374b15f91ea90884544110cd1",

@@ -66,6 +66,9 @@ CLIPTYPE = {
 # lowercase names that refer to a family in code, read by tools/comfy_sync.py nofam-regex
 IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav', 'ltxv')
 
+# camera_pose choices of WanCameraEmbedding
+CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom In', 'Zoom Out', 'Anti Clockwise (ACW)', 'ClockWise (CW)')
+
 # recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills, the
 # arguments the CFG of the request fills, for a frame or guide recipe the frames it takes and the recipes its images go
 # through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
@@ -124,11 +127,14 @@ RECIPES = {
     'wan22_fun_control': {
         'function': 'wan.wan22_fun_control_to_video', 'applies_to': 'video_cond', 'inputs': {'control_video': 'control_video', 'reference_images': 'ref_image'}, 'infotext': 'Wan recipe',
     },
+    # WanCameraEmbedding into WanCameraImageToVideo: camera_pose comes from its API field, speed, fx, fy, cx and cy are
+    # arguments of the recipe
+    'wan_camera': {
+        'function': 'wan.wan_camera_image_to_video', 'applies_to': 'video_cond', 'inputs': {'camera_pose': 'camera_pose', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe',
+        'choices': {'camera_pose': CAMERA_POSES},
+    },
     'trim_video_latent': {'function': 'wan.trim_video_latent', 'applies_to': 'latent'},
 }
-
-# camera_pose choices of WanCameraEmbedding
-CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom In', 'Zoom Out', 'Anti Clockwise (ACW)', 'ClockWise (CW)')
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
 # model_index.control_kind, and the class they are made for
@@ -327,8 +333,19 @@ HINTS = {
         'recipes': ('wan_fun_control',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
     },
     'WAN21_Vace': {'label': 'Wan VACE', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
-    'WAN21_Camera': {'label': 'Wan 2.1 Fun Camera', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN22_Camera': {'label': 'Wan 2.2 Fun Camera', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
+    # the wan_camera recipe by default, with the frames, steps, CFG and sampler of Wan Fun Control
+    'WAN21_Camera': {
+        'label': 'Wan 2.1 Fun Camera', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
+        'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_camera': {}}},
+        'recipes': ('wan_camera',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
+    # as Wan 2.1 Fun Camera. Only the low noise expert is supported: it samples the whole schedule alone, since the native
+    # path samples every stage on the same diffusion model and cannot run the high and low noise pair of the template
+    'WAN22_Camera': {
+        'label': 'Wan 2.2 Fun Camera', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
+        'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_camera': {}}},
+        'recipes': ('wan_camera',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
     'WAN22_S2V': {'label': 'Wan 2.2 speech to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
     'WAN21_HuMo': {'label': 'HuMo on Wan 2.1', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
     'WAN22_Animate': {'label': 'Wan 2.2 Animate', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
