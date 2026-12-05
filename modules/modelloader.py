@@ -121,11 +121,35 @@ def load_upscalers():
     ]
 
 
-def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *args, **kwargs) -> spandrel.ImageModelDescriptor:
+_spandrel_extra_init_state = None
+
+
+def _init_spandrel_extra_archs() -> None:
+    """
+    Try to install the architectures of `spandrel_extra_arches` (exactly once).
+    """
+    global _spandrel_extra_init_state
+    if _spandrel_extra_init_state is not None:
+        return
+
+    try:
+        import spandrel_extra_arches
+        spandrel_extra_arches.install(ignore_duplicates=True)
+        _spandrel_extra_init_state = True
+    except ImportError:
+        logger.warning("Failed to load spandrel_extra_arches", exc_info=True)
+        _spandrel_extra_init_state = False
+
+
+def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *, expected_architecture: str | None = None) -> spandrel.ImageModelDescriptor:
+    _init_spandrel_extra_archs()
+
     sd = load_torch_file(path, safe_load=True, device=device)
     model_descriptor = spandrel.ModelLoader(device=device).load_from_state_dict(sd)
 
     arch = model_descriptor.architecture
+    if expected_architecture and arch.name != expected_architecture:
+        logger.warning(f"Model {path!r} is not a {expected_architecture!r} model (got {arch.name!r})")
     logger.info(f'Loaded {arch.name} Model: "{os.path.basename(path)}"')
 
     if prefer_half:
