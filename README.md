@@ -61,6 +61,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | Wan Fun Camera | text to video with a camera pose and a first frame, Wan 2.1 and 2.2 |
 | Wan 2.2 S2V | speech to video from an audio and a reference image |
 | HuMo | video from text, a reference image and audio |
+| Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video and a character mask |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
