@@ -235,7 +235,7 @@ class UiSettings:
             )
 
             list_models_btn.click(
-                fn=lambda: (sd_models.list_loaded_models(), gr.Number.update(maximum=get_max_model_index())),
+                fn=lambda: (sd_models.list_loaded_models(), gr.update(maximum=get_max_model_index())),
                 inputs=[],
                 outputs=[self.result, model_index_input]
             )

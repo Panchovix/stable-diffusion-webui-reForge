@@ -1761,12 +1761,12 @@
    {
     "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                    gr.Group.update(visible=(mode == \"SD3\")),"
+    "text": "                    gr.update(visible=(mode == \"SD3\")),"
    },
    {
     "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                    gr.Group.update(visible=(mode == \"Flux\"))"
+    "text": "                    gr.update(visible=(mode == \"Flux\"))"
    },
    {
     "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",

@@ -22,7 +22,7 @@ def modelmerger(*args):
     except Exception as e:
         errors.report("Error loading/saving model file", exc_info=True)
         sd_models.list_models()  # to remove the potentially missing models from the list
-        return [*[gr.Dropdown.update(choices=sd_models.checkpoint_tiles()) for _ in range(4)], f"Error merging checkpoints: {e}"]
+        return [*[gr.update(choices=sd_models.checkpoint_tiles()) for _ in range(4)], f"Error merging checkpoints: {e}"]
     return results
 
 

@@ -611,7 +611,7 @@ class ControlNetUiGroup(object):
         def fn_save_ipa_custom(value):
             with open(IPA_CW_PATH, "w") as file:
                 file.write(value)
-            return gr.Dropdown.update(value=list(external_code.ipa_block_weight_presets.keys())[-1])
+            return gr.update(value=list(external_code.ipa_block_weight_presets.keys())[-1])
                 
         self.type_filter.change(toggle_ipa_controlls, inputs=self.type_filter, outputs=self.ipa_block_weight)
         self.type_filter.change(toggle_ipa_controlls, inputs=self.type_filter, outputs=self.ipa_block_weight_selector)
@@ -740,7 +740,7 @@ class ControlNetUiGroup(object):
                 interm = np.asarray(image.get("image"))
                 return closesteight(interm.shape[1]), closesteight(interm.shape[0])
             else:
-                return gr.Slider.update(), gr.Slider.update()
+                return gr.update(), gr.update()
 
         self.send_dimen_button.click(
             fn=send_dimensions,
@@ -774,7 +774,7 @@ class ControlNetUiGroup(object):
     def register_refresh_all_models(self):
         def refresh_all_models():
             global_state.update_controlnet_filenames()
-            return gr.Dropdown.update(
+            return gr.update(
                 choices=global_state.get_family_controlnet_names(),
             )
 
@@ -791,7 +791,7 @@ class ControlNetUiGroup(object):
         preprocessor = global_state.get_preprocessor(module)
         native = native_pipeline.applies(sd_models.model_data.sd_model)
         return (
-            gr.Dropdown.update(choices=global_state.get_filtered_controlnet_names(type_filter)),
+            gr.update(choices=global_state.get_filtered_controlnet_names(type_filter)),
             gr.update(visible=preprocessor is not None and preprocessor.show_control_mode and not native),
         )
 
@@ -873,15 +873,15 @@ class ControlNetUiGroup(object):
             if self.prevent_next_n_module_update > 0:
                 self.prevent_next_n_module_update -= 1
                 return [
-                    gr.Dropdown.update(choices=filtered_preprocessor_list),
-                    gr.Dropdown.update(choices=filtered_controlnet_names),
+                    gr.update(choices=filtered_preprocessor_list),
+                    gr.update(choices=filtered_controlnet_names),
                 ]
             else:
                 return [
-                    gr.Dropdown.update(
+                    gr.update(
                         value=default_preprocessor, choices=filtered_preprocessor_list
                     ),
-                    gr.Dropdown.update(
+                    gr.update(
                         value=default_controlnet_name, choices=filtered_controlnet_names
                     ),
                 ]
@@ -1028,20 +1028,20 @@ class ControlNetUiGroup(object):
 
     def register_create_canvas(self):
         self.open_new_canvas_button.click(
-            lambda: gr.Accordion.update(visible=True),
+            lambda: gr.update(visible=True),
             inputs=None,
             outputs=self.create_canvas,
             show_progress=False,
         )
         self.canvas_cancel_button.click(
-            lambda: gr.Accordion.update(visible=False),
+            lambda: gr.update(visible=False),
             inputs=None,
             outputs=self.create_canvas,
             show_progress=False,
         )
 
         def fn_canvas(h, w):
-            return np.zeros(shape=(h, w, 3), dtype=np.uint8), gr.Accordion.update(
+            return np.zeros(shape=(h, w, 3), dtype=np.uint8), gr.update(
                 visible=False
             )
 
