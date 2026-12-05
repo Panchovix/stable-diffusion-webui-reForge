@@ -4383,6 +4383,174 @@ def run_checks():
     p, result, sampled, lines = ace15_generate(duration=10.0, init_latent=torch.zeros([1, 64, 250]))
     checks["ACE-Step 1.5 img2img and inpaint stop before the text encoder with the message of the audio families"] = (
         isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (ACE-Step 1.5, ACEStep15)" and sampled == [] and ace15_spied == [])
+
+    import comfy.ldm.minimax_music.dav
+    from modules_forge.comfy_recipes import minimax_music
+
+    mm_family = families.describe(by_name["MiniMaxMusic3"])
+    checks["MiniMax Music 3 hints: kind audio on its 1D latent without a size multiple, the zero negative, the blueprint defaults, the latent and encode recipes and the MINIMAX text encoder type"] = (
+        mm_family.kind == "audio" and mm_family.latent["dimensions"] == 1 and mm_family.size_multiple is None and mm_family.negative_cond == "zero" and mm_family.clip_type == "MINIMAX"
+        and mm_family.defaults == {"steps": 30, "cfg": 1.7, "sampler": "euler", "scheduler": "simple", "duration": 60.0, "recipes": {"minimax_music_encode": {}}}
+        and mm_family.recipes == ("minimax_music_latent", "minimax_music_encode") and mm_family.roles == {"text_encoder": "minimax_music3_text_encoder_pruned_int8_convrot", "vae": "minimax_music3_dav"}
+        and mm_family.preview is None and mm_family.smoke_verified is False and native_pipeline.check(mm_family, "Euler", "Simple") is None
+        and family_hints.RECIPES["minimax_music_latent"] == {"function": "minimax_music.empty_minimax_music3_latent_audio", "applies_to": "audio_latent"}
+        and family_hints.RECIPES["minimax_music_encode"] == {"function": "minimax_music.minimax_music_encode", "applies_to": "audio_encode", "infotext": "Audio encode recipe", "required": True}
+        and native_pipeline.audio_latent_recipe(mm_family) == "minimax_music_latent" and native_pipeline.recipe("minimax_music_latent") is minimax_music.empty_minimax_music3_latent_audio)
+
+    class MiniMaxToy(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+            self.seen = []
+
+        def forward(self, x, timestep, context, conditioning_scale, **kwargs):
+            self.seen.append((list(x.shape), list(context.shape), conditioning_scale.flatten().tolist()))
+            return x * self.scale + context.mean(dim=(1, 2)).reshape(-1, 1, 1) * conditioning_scale[:, :1, :1]
+
+    def mm_unet():
+        model = comfy.model_base.MiniMaxMusic3(by_name["MiniMaxMusic3"]({"disable_unet_model_creation": True}), device=torch.device("cpu"))
+        model.diffusion_model = MiniMaxToy()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class MiniMaxClip:
+        # the language model of the toy stops 3 frames before max_audio_frames
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text, lyrics="", seed=None, max_audio_frames=None, cfg_scale=None, top_k=None):
+            self.seen.append((text, lyrics, seed, max_audio_frames, cfg_scale, top_k))
+            return text, max_audio_frames
+
+        def encode_from_tokens_scheduled(self, tokens):
+            text, frames = tokens
+            return [[torch.full([1, frames - 3, 8], float(len(text))), {"pooled_output": None}]]
+
+    mm_decoded = []
+
+    class ToyDAV(torch.nn.Module):
+        # the DAV gives 512 samples per latent frame in stereo
+        def __init__(self, operations=None):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(1))
+
+        def decode(self, latents):
+            mm_decoded.append(list(latents.shape))
+            ramp = torch.linspace(-0.5, 0.5, latents.shape[-1] * 512)
+            return torch.stack([ramp, -ramp]).expand(latents.shape[0], 2, -1).clone()
+
+    original_dav = comfy.ldm.minimax_music.dav.MiniMaxMusic3DAV
+    comfy.ldm.minimax_music.dav.MiniMaxMusic3DAV = ToyDAV
+    try:
+        mm_vae = comfy.sd.VAE(sd={"dec_in_proj.weight": torch.zeros(1), "decoder.model.0.weight_g": torch.zeros(1)})
+    finally:
+        comfy.ldm.minimax_music.dav.MiniMaxMusic3DAV = original_dav
+    mm_route = dataclasses.replace(mm_family, text_route="literal")
+    mm_spied, original_mm = [], {k: getattr(minimax_music, k) for k in ("minimax_music3_text_encode", "empty_minimax_music3_latent_audio")}
+    caption = "A dreamy bedroom pop ballad with soft female vocals, warm electric piano and gentle brushed drums."
+
+    def mm_generate(prompts=(caption,), negatives=None, seconds=None, p=None, **fields):
+        # seconds: what the copy of the encode node returns as its seconds, None for its own, False for none at all
+        if p is None:
+            objects = types.SimpleNamespace(unet=mm_unet(), clip=MiniMaxClip(), vae=mm_vae)
+            p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=mm_route, forge_objects=objects), prompts=list(prompts), negative_prompts=list(negatives or [""] * len(prompts)),
+                                      seeds=[12345 + i for i in range(len(prompts))], steps=2, cfg_scale=1.7, sampler_name="Euler", scheduler="Simple", batch_size=len(prompts),
+                                      width=512, height=512, scripts=None, extra_generation_params={}, recipes=None, shift=None, frames=None, is_api=True, duration=None, lyrics="")
+        for key, value in fields.items():
+            setattr(p, key, value)
+        sampled, original_native = [], sampling_host.sample_native
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((unet, positive, negative, list(latent.shape), kwargs.get("downscale_ratio_temporal")))
+            return original_native(unet, positive, negative, latent, **kwargs)
+
+        def spy_encode(*args, **kwargs):
+            mm_spied.append(("minimax_music3_text_encode", args, kwargs))
+            cond, made = original_mm["minimax_music3_text_encode"](*args, **kwargs)
+            return cond if seconds is False else (cond, made if seconds is None else seconds)
+
+        def spy_latent(*args, **kwargs):
+            mm_spied.append(("empty_minimax_music3_latent_audio", args, kwargs))
+            return original_mm["empty_minimax_music3_latent_audio"](*args, **kwargs)
+
+        mm_spied.clear()
+        mm_decoded.clear()
+        sampling_host.sample_native = spy_native
+        minimax_music.minimax_music3_text_encode, minimax_music.empty_minimax_music3_latent_audio = spy_encode, spy_latent
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+            for key, value in original_mm.items():
+                setattr(minimax_music, key, value)
+        return p, result, sampled, [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+
+    def mm_calls(key):
+        return [x[1:] for x in mm_spied if x[0] == key]
+
+    mm_lyrics = "[Verse]\nMidnight and the city hums\nNeon fading, morning comes\n[Chorus]\nHold on, hold on to the light"
+    p, result, sampled, lines = mm_generate(seconds=12.3, lyrics=mm_lyrics, duration=10.0, recipes={"minimax_music_encode": {"cfg_scale": 1.7, "top_k": 50}})
+    unet, positive, negative, shape, temporal = sampled[0] if sampled else (None,) * 5
+    clip = p.sd_model.forge_objects.clip
+    toy = p.sd_model.forge_objects.unet.model.diffusion_model
+    checks["MiniMax Music 3 encode: the lyrics request reaches MiniMaxMusic3TextEncode with the prompt as caption, the lyrics, seed = the seed of the request, max_duration 10, cfg_scale 1.7 and top_k 50, the text encoder runs once"] = (
+        not isinstance(result, Exception) and mm_calls("minimax_music3_text_encode") == [((clip, caption, mm_lyrics, 12345, 10.0, 1.7, 50), {})]
+        and clip.seen == [(caption, mm_lyrics, 12345, 250, 1.7, 50)] and len(positive) == 1 and torch.equal(positive[0][1]["conditioning_scale"], torch.ones([1, 1, 1])))
+    checks["MiniMax Music 3 latent: the 12.3 s the encode returns reach EmptyMiniMaxMusic3LatentAudio instead of the 10 s of the request, [1, 128, 1061] with its temporal ratio 512 reaches the sampling and the DAV"] = (
+        mm_calls("empty_minimax_music3_latent_audio") == [((), {"batch_size": 1, "seconds": 12.3})] and p.native_seconds == 12.3 and p.native_duration == 12.3
+        and shape == [1, 128, 1061] and temporal == 512 and mm_decoded == [[1, 128, 1061]] and len(toy.seen) > 0 and all(x[0][1:] == [128, 1061] for x in toy.seen))
+    checks["MiniMax Music 3 negative: ConditioningZeroOut of the encoded prompt, conditioning_scale zeroed, so the CFG 1.7 runs the model with the scale 1 and 0"] = (
+        negative is not None and len(negative) == 1 and torch.equal(negative[0][0], torch.zeros_like(positive[0][0])) and torch.equal(negative[0][1]["conditioning_scale"], torch.zeros([1, 1, 1]))
+        and {v for x in toy.seen for v in x[2]} == {0.0, 1.0})
+    native_audio = getattr(p, "native_audio", None) or []
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{caption}\n{line}")
+    checks["MiniMax Music 3 decode and infotext: [C, T] float32 at 44100 Hz from VAEDecodeAudio on the DAV, Duration 10.0, Audio duration 12.32 s, Lyrics, the encode recipe without arguments at the blueprint values, and it pastes back"] = (
+        len(native_audio) == 1 and list(native_audio[0].shape) == [2, 1061 * 512] and native_audio[0].dtype == torch.float32 and p.native_sample_rate == 44100 and list(result[0].shape) == [3, 256, 1024]
+        and info["Size"] is None and info["Duration"] == 10.0 and info["Audio duration"] == "12.32 s" and info["Sample rate"] == 44100 and info["Audio encode recipe"] == "minimax_music_encode"
+        and "Audio encode recipe arguments" not in info and "\n" not in line and parsed.get("Lyrics") == mm_lyrics and native_pipeline.pasted_recipes(parsed) == {"minimax_music_encode": {}} and lines == [])
+
+    p, result, sampled, lines = mm_generate(seconds=False, p=p, recipes={"minimax_music_encode": {"cfg_scale": 2.5, "top_k": 20}})
+    checks["MiniMax Music 3 next request: the seconds of the request before are gone, an encode that returns none leaves the 10 s of the request to the latent, arguments off the defaults go to the infotext"] = (
+        not isinstance(result, Exception) and mm_calls("empty_minimax_music3_latent_audio") == [((), {"batch_size": 1, "seconds": 10.0})] and p.native_seconds is None and sampled[0][3] == [1, 128, 861]
+        and [x[0][4:] for x in mm_calls("minimax_music3_text_encode")] == [(10.0, 2.5, 20)] and p.extra_generation_params.get("Audio encode recipe arguments") == '{"cfg_scale": 2.5, "top_k": 20}')
+
+    p, result, sampled, lines = mm_generate(negatives=["low quality, noise"], duration=10.0)
+    unet, positive, negative = sampled[0][:3] if sampled else (None,) * 3
+    checks["MiniMax Music 3 caption case: the copy of the node returns the frames of the language model over 25, 9.88 s, which make the latent [1, 128, 850]"] = (
+        not isinstance(result, Exception) and [x[0][1:] for x in mm_calls("minimax_music3_text_encode")] == [(caption, "", 12345, 10.0, 1.7, 50)] and p.native_seconds == 247 / 25
+        and mm_calls("empty_minimax_music3_latent_audio") == [((), {"batch_size": 1, "seconds": 247 / 25})] and sampled[0][3] == [1, 128, 850] and native_pipeline.infotext(p)["Lyrics"] is None)
+    checks["MiniMax Music 3 negative prompt: ignored with a notice and No effect on this family, the text encoder never sees it"] = (
+        p.sd_model.forge_objects.clip.seen == [(caption, "", 12345, 250, 1.7, 50)] and lines == ["Notice: MiniMax Music 3 takes the zeroed prompt as its negative: the negative prompt is ignored"]
+        and p.extra_generation_params.get("No effect on this family") == "Negative prompt" and torch.equal(negative[0][1]["conditioning_scale"], torch.zeros([1, 1, 1])))
+    p, result, sampled, lines = mm_generate(prompts=(caption, caption), duration=10.0)
+    checks["MiniMax Music 3 batch of 2 equal prompts: one encode for the batch with the seed of the request, the latent [2, 128, 850]"] = (
+        not isinstance(result, Exception) and p.seeds == [12345, 12346] and p.sd_model.forge_objects.clip.seen == [(caption, "", 12345, 250, 1.7, 50)]
+        and mm_calls("empty_minimax_music3_latent_audio") == [((), {"batch_size": 2, "seconds": 247 / 25})] and [x[3] for x in sampled] == [[2, 128, 850]] and len(p.native_audio) == 2)
+    p, result, sampled, lines = mm_generate()
+    checks["MiniMax Music 3 without a duration: the 60 s of the blueprint reach max_duration, 1500 frames"] = (
+        not isinstance(result, Exception) and [x[0][4] for x in mm_calls("minimax_music3_text_encode")] == [60.0] and p.sd_model.forge_objects.clip.seen[0][3] == 1500 and sampled[0][3] == [1, 128, 5157])
+    p.native_seconds = 12.3
+    p, result, sampled, lines = mm_generate(p=p, duration=10.0, init_latent=torch.zeros([1, 128, 850]))
+    checks["MiniMax Music 3 img2img and inpaint stop before the text encoder with the message of the audio families, and the request drops the seconds of the one before"] = (
+        isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (MiniMax Music 3, MiniMaxMusic3)" and sampled == [] and mm_spied == [] and p.native_seconds is None)
+    stops = [mm_generate(duration=10.0, recipes={"minimax_music_encode": off}) for off in (None, False)]
+    checks["MiniMax Music 3 encode cannot be turned off: null and false stop with an error before the text encoder runs"] = all(
+        isinstance(result, ValueError) and str(result) == "recipe minimax_music_encode: encodes the prompt of MiniMax Music 3, it cannot be turned off"
+        and sampled == [] and p.sd_model.forge_objects.clip.seen == [] for p, result, sampled, lines in stops)
+    p, result, sampled, lines = mm_generate(seconds=12.3, recipes={"minimax_music_latent": {"seconds": 8.0}})
+    checks["MiniMax Music 3 latent: seconds the request gives minimax_music_latent win over the seconds of the encode"] = (
+        not isinstance(result, Exception) and mm_calls("empty_minimax_music3_latent_audio") == [((), {"batch_size": 1, "seconds": 8.0})] and p.native_seconds == 12.3 and sampled[0][3] == [1, 128, 689])
+    p, result, sampled, lines = ace_generate(duration=10.0)
+    checks["ACE-Step encode keeps its arguments: no seed or duration for TextEncodeAceStepAudio, no seconds from it, the duration of the request reaches ace_latent"] = (
+        not isinstance(result, Exception) and [x[1:] for x in spied if x[0] == "text_encode_ace_step_audio"] == [((p.sd_model.forge_objects.clip, "pop, female vocals, acoustic guitar, upbeat, bright, 110 bpm", "", 1.0), {})]
+        and p.native_seconds is None and [x[2] for x in spied if x[0] == "empty_ace_step_latent_audio"] == [{"batch_size": 1, "seconds": 10.0}])
     return checks
 
 

@@ -93,7 +93,9 @@ ACE15_KEYSCALES = (
 # and the argument its duration key names gets the seconds of the audio latent unless the request sets it. An
 # audio_encode recipe encodes the prompt in place of the text encoder call: it takes the text encoder, the prompt text
 # and, when its function names them, the lyrics, the seed of the request (the first of the batch, as the sampling) and
-# the duration of the request or of the family defaults
+# the duration of the request or of the family defaults. When it also returns the seconds of the audio it made, the
+# audio_latent recipe takes them in place of the duration. A required recipe cannot be turned off: the family does not
+# sample without it
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -193,6 +195,10 @@ RECIPES = {
         'function': 'ace.ace15_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe',
         'choices': {'timesignature': ('2', '3', '4', '6'), 'language': ACE15_LANGUAGES, 'keyscale': ACE15_KEYSCALES, 'generate_audio_codes': (False, True)},
     },
+    # MiniMaxMusic3TextEncode with the prompt as caption, which returns the seconds the latent takes, and
+    # EmptyMiniMaxMusic3LatentAudio
+    'minimax_music_latent': {'function': 'minimax_music.empty_minimax_music3_latent_audio', 'applies_to': 'audio_latent'},
+    'minimax_music_encode': {'function': 'minimax_music.minimax_music_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe', 'required': True},
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -499,7 +505,14 @@ HINTS = {
         'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'duration': 120.0, 'recipes': {'ace15_encode': {}}},
         'recipes': ('ace15_latent', 'ace15_encode'), 'roles': {'vae': 'ace_1.5_vae'}, 'smoke_verified': False,
     },
-    'MiniMaxMusic3': {'label': 'MiniMax Music 3', 'roles': {'text_encoder': 'minimax_music3_text_encoder_pruned_int8_convrot', 'vae': 'minimax_music3_dav'}, 'smoke_verified': False},
+    # defaults of ComfyUI's MiniMax Music 3 blueprint: 30 steps, CFG 1.7, Euler, Simple and 60 s, and the negative
+    # ConditioningZeroOut of the prompt. The audio decodes with VAEDecodeAudio, without tiles
+    'MiniMaxMusic3': {
+        'label': 'MiniMax Music 3', 'kind': 'audio', 'size_multiple': None, 'negative_cond': 'zero',
+        'defaults': {'steps': 30, 'cfg': 1.7, 'sampler': 'euler', 'scheduler': 'simple', 'duration': 60.0, 'recipes': {'minimax_music_encode': {}}},
+        'recipes': ('minimax_music_latent', 'minimax_music_encode'), 'roles': {'text_encoder': 'minimax_music3_text_encoder_pruned_int8_convrot', 'vae': 'minimax_music3_dav'},
+        'smoke_verified': False,
+    },
     'YuE2': {'label': 'YuE2', 'smoke_verified': False},
     # classes the pin registers that do not generate from a prompt: kind other, and the load stops with this reason
     'SAM3': {'label': 'SAM 3', 'kind': 'other', 'rejected': 'image and video segmentation model, which reForge does not load'},

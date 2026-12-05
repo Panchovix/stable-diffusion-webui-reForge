@@ -230,13 +230,16 @@ def audio_seconds(p, family, variant, default=True):
 
 
 def audio_latent(p, family, variant):
-    # the empty latent node of the family: the duration in seconds and the batch size, no width or height
+    # the empty latent node of the family: the duration in seconds and the batch size, no width or height. The seconds an
+    # audio encode recipe returned take the place of the duration, unless the request gives the recipe its seconds
     name = audio_latent_recipe(family)
     picked = chosen(p, family)
     if name in picked and picked[name] is None:
         raise ValueError(f'recipe {name}: builds the latent of {label(family)}, it cannot be turned off')
     args = picked.get(name) or {}
     seconds = audio_seconds(p, family, variant, 'seconds' not in args)
+    if getattr(p, 'native_seconds', None) is not None and 'seconds' not in args:
+        seconds = p.native_seconds
     fixed = {'batch_size': p.batch_size, **({} if seconds is None else {'seconds': seconds})}
     kwargs = keywords(name, fixed, args)
     # the seconds of the latent, for the conditioning recipes that take them
@@ -725,7 +728,11 @@ def audio_encoder(p, family, variant=None):
     from modules_forge import family_hints, prompt_route
 
     # the audio encode recipe encodes the prompt in place of the text encoder call, with the lyrics of the request and,
-    # when its function takes them, the seed of the sampling and the duration of the audio latent
+    # when its function takes them, the seed of the sampling and the duration of the audio latent. A recipe the family
+    # requires cannot be turned off
+    for name, args in chosen(p, family).items():
+        if args is None and name in family.recipes and family_hints.RECIPES.get(name, {}).get('required'):
+            raise ValueError(f'recipe {name}: encodes the prompt of {label(family)}, it cannot be turned off')
     found = active(p, family, 'audio_encode')[:1]
     if not found:
         return None
@@ -741,7 +748,12 @@ def audio_encoder(p, family, variant=None):
     p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
 
     def encoder(clip, route, text):
-        return call(name, function, clip, prompt_route.text(route, text), **keywords(name, fixed, args))
+        out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, fixed, args))
+        # a recipe that also returns the seconds of the audio it made, as the node does, gives them to the latent
+        if isinstance(out, tuple):
+            out, seconds = out
+            p.native_seconds = float(seconds)
+        return out
     return encoder
 
 
@@ -1225,6 +1237,7 @@ def generate(p):
     from modules_forge import family_controls, feature_gate, media, prompt_route
 
     family = p.sd_model.family
+    p.native_seconds = None
     stop_audio(family, txt2img=getattr(p, 'init_latent', None) is None)
     check(family, p.sampler_name, p.scheduler)
     if family.seed_required and p.seed is None:

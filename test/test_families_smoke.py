@@ -71,7 +71,7 @@ OTHER = {
 }
 AUDIO_CLASSES = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'MiniMaxMusic3', 'YuE2'}
 # audio classes whose hints declare an audio_latent recipe: txt2img goes on to sampling
-AUDIO_TXT2IMG = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15'}
+AUDIO_TXT2IMG = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'MiniMaxMusic3'}
 # classes whose smoke window matched ComfyUI: 32 image and 11 video
 SMOKE_VERIFIED = {
     'Chroma', 'ChromaRadiance', 'LongCatImage', 'PixelDiTT2I', 'Ideogram4', 'MageFlow', 'QwenImage21', 'QwenImage', 'HunyuanImage21', 'CosmosT2IPredict2',
@@ -182,7 +182,7 @@ def run_checks():
 
     checks['audio: txt2img, img2img and inpaint stop before sampling with a message that names the family and its class, except txt2img of the classes with an audio_latent recipe'] = (
         all(stops.get((n, path)) == stop(n) for n in AUDIO_CLASSES for path in ('txt2img', 'img2img', 'generate') if not (n in AUDIO_TXT2IMG and path == 'txt2img')))
-    checks['audio: txt2img of Stable Audio Open and 3 and ACE-Step 1.0 and 1.5 goes past the stop, the other audio classes declare no audio_latent recipe'] = all(
+    checks['audio: txt2img of Stable Audio Open and 3, ACE-Step 1.0 and 1.5 and MiniMax Music 3 goes past the stop, the other audio classes declare no audio_latent recipe'] = all(
         stops.get((n, 'txt2img')) is not None and 'native pipeline not implemented yet' not in stops[n, 'txt2img'] and native_pipeline.stop_audio(described[n], txt2img=True) is None
         and native_pipeline.audio_latent_recipe(described[n]) is not None for n in AUDIO_TXT2IMG) and not any(native_pipeline.audio_latent_recipe(described[n]) for n in AUDIO_CLASSES - AUDIO_TXT2IMG)
     checks['kind image by hint for the image classes with a 3D latent'] = all(described[n].kind == 'image' and described[n].frames_rule is None for n in ('QwenImage', 'JoyImage', 'MingImage', 'CosmosT2IPredict2', 'HunyuanImage21Refiner'))

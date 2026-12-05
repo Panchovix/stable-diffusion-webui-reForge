@@ -741,6 +741,27 @@
    "source": "comfy_extras/nodes_minimax_h3.py",
    "symbol": "video_latent_t"
   },
+  "minimax_music.empty_minimax_music3_latent_audio": {
+   "body_hash": "a627bce3c086272f7ee4982567cdcee89d2b2224d3b2bff6b6641d084d27ddb9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_music.py",
+   "symbol": "EmptyMiniMaxMusic3LatentAudio.execute"
+  },
+  "minimax_music.minimax_music3_text_encode": {
+   "body_hash": "d74f31b4bc57c675cfc37000cfe8ea9d1b70afd8fcd909c718d040de83a07c35",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_music.py",
+   "symbol": "MiniMaxMusic3TextEncode.execute"
+  },
+  "minimax_music.minimax_music_encode": {
+   "body_hash": "9e291fc0485da5edc8d4a369f868bd1b9ee40b9a4dafe0a1bc35ddff571cb443",
+   "calls": [
+    "minimax_music.minimax_music3_text_encode"
+   ],
+   "kind": "local"
+  },
   "model_advanced.LCM": {
    "body_hash": "a61e46c0abfc9fc3dd7859ad88b5d86db12e1d3f13e474a387e301f621b28410",
    "commit": "026ed501",
