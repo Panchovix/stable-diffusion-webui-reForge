@@ -1,7 +1,7 @@
-import os, re
+import re
 from functools import lru_cache
 from modules import modelloader, devices, errors
-from modules.shared import opts, cmd_opts
+from modules.shared import opts
 from modules.upscaler import Upscaler, UpscalerData
 from modules.upscaler_utils import upscale_with_model
 from modules_forge.forge_util import prepare_free_memory
@@ -56,20 +56,6 @@ class UpscalerESRGAN(Upscaler):
             tile_overlap=opts.ESRGAN_tile_overlap,
         )
 
-    def load_model(self, path: str):
-        if not os.path.isfile(path):
-            raise FileNotFoundError(f"Model file {path} not found")
-        else:
-            filename = path
-
-        return modelloader.load_spandrel_model(
-            filename,
-            device=('cpu' if devices.device_esrgan.type == 'mps' else None),
-            prefer_half=(not cmd_opts.no_half and not cmd_opts.upcast_sampling),
-            expected_architecture='ESRGAN',
-        )
-
-
     @lru_cache(maxsize=4, typed=False)
     def load_model(self, path: str):
         if not path.startswith("http"):
@@ -81,6 +67,6 @@ class UpscalerESRGAN(Upscaler):
                 file_name=path.rsplit("/", 1)[-1],
             )
 
-        model = modelloader.load_spandrel_model(filename, device=devices.cpu, prefer_half=PREFER_HALF)
+        model = modelloader.load_spandrel_model(filename, device=devices.cpu, prefer_half=PREFER_HALF, expected_architecture='ESRGAN')
         model.to(devices.device_esrgan)
         return model
