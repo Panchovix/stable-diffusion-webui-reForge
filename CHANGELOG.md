@@ -187,6 +187,9 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * The memory cleanup after a model load no longer leaves weak references on the weights, which made a quantized text encoder (int8 convrot) fail to load with `Cannot swap t1 because it has weakref associated with it` when dynamic VRAM was off (#503, not verified on the GPU).
 * With "Maximum number of checkpoints loaded at the same time" above 1, switching back to a checkpoint that stayed loaded reloads it when the Diffusion model dtype (`sd_unet_dtype`) or the text encoder setting changed since it was loaded, instead of reusing the weights of the old setting, and the VAE setting is applied to it again (#504).
 
+### UI:
+* Component updates go through `gr.update`, the form Gradio 4 keeps, instead of the per-component `update` methods that Gradio 4 removed, with the same result in Gradio 3. `tools/ui_inventory.py` lists the components of a running server by tab and accordion (type, label, value, choices, visibility) from its `/config`, and `--diff` compares two lists, to check that the UI stays the same between Gradio versions. Not verified on the GPU yet.
+
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 
 The A1111 sampling loop keeps its code (`CFGDenoiser`, the `k_diff` and overlay samplers, prompt editing, `AND`, the callbacks) and now runs inside ComfyUI's real `CFGGuider.sample`, with `comfy/` still a verbatim copy of the pin. Schedule tables, the Zero Terminal SNR rescale and `alphas_cumprod` come from one place, on a device chosen by rule and never by where the model happens to be loaded. The extensions derived from ComfyUI nodes are rebuilt as copies of the pinned node bodies, the five `UnetPatcher` hooks that had no reader act again, and `--torch-compile` works on the reforge_comfy backend. With the default options, SD1, SD2 and SDXL keep their images, seeds and infotexts except where a line below says otherwise.
