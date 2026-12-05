@@ -174,6 +174,8 @@ def replace_torchsde_browinan():
     def torchsde_randn(size, dtype, device, seed):
         return devices.randn_local(seed, size).to(device=device, dtype=dtype)
 
+    brownian_interval = torchsde._brownian.brownian_interval
+    brownian_interval._randn_torchsde = getattr(brownian_interval, '_randn_torchsde', brownian_interval._randn)
     torchsde._brownian.brownian_interval._randn = torchsde_randn
 
 

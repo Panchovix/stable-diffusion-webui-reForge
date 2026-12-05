@@ -20,6 +20,20 @@ def scoped_torch_hijack(hijack):
             module.torch = original
 
 
+@contextlib.contextmanager
+def comfy_sde_noise():
+    # A1111 replaces torchsde's noise at import, ComfyUI's SDE samplers seed a CPU generator
+    import torchsde._brownian.brownian_interval
+
+    brownian_interval = torchsde._brownian.brownian_interval
+    replaced = brownian_interval._randn
+    brownian_interval._randn = getattr(brownian_interval, '_randn_torchsde', replaced)
+    try:
+        yield
+    finally:
+        brownian_interval._randn = replaced
+
+
 def native_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
     import comfy.model_management
     from modules_forge import torch_compile
@@ -170,7 +184,8 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
             raise InterruptedException
 
     try:
-        samples = guider.sample(noise, latent, sampler, sigmas, denoise_mask=denoise_mask, callback=step_callback, seed=seed)
+        with comfy_sde_noise():
+            samples = guider.sample(noise, latent, sampler, sigmas, denoise_mask=denoise_mask, callback=step_callback, seed=seed)
     except InterruptedException:
         if last_x0 is None:
             raise

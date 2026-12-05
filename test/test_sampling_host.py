@@ -287,6 +287,99 @@ def run_guider_checks():
     return checks
 
 
+def run_sde_noise_checks():
+    import torch
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.samplers
+    import comfy.supported_models
+    import torchsde._brownian.brownian_interval
+    from k_diff.k_diffusion import sampling as k_diff_sampling
+    from modules_forge import sampling_host
+
+    brownian_interval = torchsde._brownian.brownian_interval
+    checks = {
+        "torchsde's own noise function is kept before A1111 replaces it": (
+            brownian_interval._randn_torchsde.__module__ == "torchsde._brownian.brownian_interval"
+            and brownian_interval._randn.__module__ == "modules.sd_samplers_common"),
+    }
+
+    calls = []
+    torchsde_randn, a1111_randn = brownian_interval._randn_torchsde, brownian_interval._randn
+
+    def spy(name, func):
+        def randn(size, dtype, device, seed):
+            calls.append(name)
+            return func(size, dtype, device, seed)
+        return randn
+
+    class ToyDiT(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+
+        def forward(self, x, t, context=None, **kwargs):
+            return x * self.scale
+
+    def toy_unet():
+        model = comfy.model_base.BaseModel(comfy.supported_models.SD15({"disable_unet_model_creation": True}), comfy.model_base.ModelType.EPS, device=torch.device("cpu"))
+        model.diffusion_model = ToyDiT()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class FailingGuider(comfy.samplers.CFGGuider):
+        def sample(self, *args, **kwargs):
+            calls.append(brownian_interval._randn)
+            raise RuntimeError("sampling failed")
+
+    class ToyDenoiser:
+        pass
+
+    class ToySampler:
+        def __init__(self, x):
+            self.model_wrap_cfg = ToyDenoiser()
+            self.sampler_extra_args = {}
+            self.last_latent = x
+
+        def callback_state(self, d):
+            self.last_latent = d["denoised"]
+
+        @staticmethod
+        def func(model, x, sigmas, extra_args=None, callback=None, disable=None):
+            noise_sampler = k_diff_sampling.BrownianTreeNoiseSampler(x, sigmas[sigmas > 0].min(), sigmas.max(), seed=1)
+            x = x + noise_sampler(sigmas[0], sigmas[1])
+            callback({"i": 0, "x": x, "denoised": x})
+            return x
+
+    pos, neg = ([[torch.full([1, 2, 4], v), {}]] for v in (1.0, -1.0))
+    latent = torch.zeros([1, 4, 8, 8])
+    sigmas = torch.tensor([14.6, 3.0, 0.0])
+    a1111_spy = spy("a1111", a1111_randn)
+    brownian_interval._randn_torchsde, brownian_interval._randn = spy("torchsde", torchsde_randn), a1111_spy
+    try:
+        result = sampling_host.sample_native(toy_unet(), pos, neg, latent, seed=12345, sampler="dpmpp_3m_sde", steps=2, sigmas=sigmas, cfg=5.0)
+        checks["the native DPM++ 3M SDE draws its Brownian noise from torchsde's own function, and A1111's is back afterwards"] = (
+            len(calls) > 0 and set(calls) == {"torchsde"} and brownian_interval._randn is a1111_spy and torch.isfinite(result).all().item())
+
+        calls.clear()
+        try:
+            sampling_host.sample_native(toy_unet(), pos, neg, latent, seed=12345, sampler="dpmpp_3m_sde", steps=2, sigmas=sigmas, cfg=5.0, guider=FailingGuider)
+            raised = False
+        except RuntimeError:
+            raised = True
+        checks["A1111's noise function is back after a native sampling that raises"] = (
+            raised and len(calls) == 1 and calls[0] is brownian_interval._randn_torchsde and brownian_interval._randn is a1111_spy)
+
+        calls.clear()
+        x = torch.zeros([1, 4, 8, 8])
+        sampling_host.sample_a1111(ToySampler(x), toy_unet(), x, sigmas, {"sigmas": sigmas}, seed=12345)
+        checks["the A1111 samplers keep A1111's noise function"] = len(calls) > 0 and set(calls) == {"a1111"} and brownian_interval._randn is a1111_spy
+    finally:
+        brownian_interval._randn_torchsde, brownian_interval._randn = torchsde_randn, a1111_randn
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     importlib.import_module("modules_forge.sampling_host")
@@ -300,6 +393,7 @@ def main():
         importlib.import_module("modules.processing")
         checks = {"importing sampling_host does not load comfy.samplers": lazy}
         checks.update(run_guider_checks())
+        checks.update(run_sde_noise_checks())
         checks.update(run_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
