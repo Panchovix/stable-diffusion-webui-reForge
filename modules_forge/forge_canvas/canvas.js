@@ -722,6 +722,7 @@ class ForgeCanvas {
         image.style.width = "0";
         image.style.height = "0";
         this.saveState();
+        this.updateBackgroundImageData();
         if (!this.no_upload) {
             document.getElementById(`uploadHint_${this.uuid}`).style.display = "inline-block";
         }
