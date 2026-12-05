@@ -67,6 +67,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | ACE-Step 1.0 | text to music from tags and lyrics, lyrics strength and the tonemap on or off (API) |
 | ACE-Step 1.5 | text to music from tags and lyrics, batches, bpm, time signature, language, key and audio codes (API) |
 | MiniMax Music 3 | text to music from a caption and lyrics, the text encoder sets the length |
+| YuE2 | text to music from a style and lyrics, the language model sets the length |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
