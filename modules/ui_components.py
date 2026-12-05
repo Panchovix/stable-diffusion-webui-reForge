@@ -1,7 +1,7 @@
 from functools import wraps
 
 import gradio as gr
-from modules import gradio_extensons  # noqa: F401
+from modules import gradio_extensions  # noqa: F401
 
 
 class FormComponent:
@@ -105,6 +105,8 @@ class InputAccordionImpl(gr.Checkbox):
 
     webui_do_not_create_gradio_pyi_thank_you = True
 
+    accordion_id_set = set()
+
     global_index = 0
 
     @wraps(gr.Checkbox.__init__)
@@ -117,6 +119,16 @@ class InputAccordionImpl(gr.Checkbox):
         if self.accordion_id is None:
             self.accordion_id = f"input-accordion-{InputAccordionImpl.global_index}"
             InputAccordionImpl.global_index += 1
+
+        if not InputAccordionImpl.accordion_id_set:
+            from modules import script_callbacks
+            script_callbacks.on_script_unloaded(InputAccordionImpl.reset)
+        if self.accordion_id in InputAccordionImpl.accordion_id_set:
+            count = 1
+            while (unique_id := f'{self.accordion_id}-{count}') in InputAccordionImpl.accordion_id_set:
+                count += 1
+            self.accordion_id = unique_id
+        InputAccordionImpl.accordion_id_set.add(self.accordion_id)
 
         kwargs_checkbox = {
             **kwargs,
@@ -162,6 +174,11 @@ class InputAccordionImpl(gr.Checkbox):
 
     def get_block_name(self):
         return "checkbox"
+
+    @classmethod
+    def reset(cls):
+        cls.global_index = 0
+        cls.accordion_id_set.clear()
 
 
 def InputAccordion(value=None, **kwargs):

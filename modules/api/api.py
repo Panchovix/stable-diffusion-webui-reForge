@@ -25,12 +25,33 @@ from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusion
 from PIL import Image, PngImagePlugin
 from modules.sd_models_config import find_checkpoint_config_near_filename
 from modules.realesrgan_model import get_realesrgan_models
-from typing import Any
+from typing import Annotated, Any, Union, get_args, get_origin
+import types
 import piexif
 import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
 from modules_forge import family_controls, media
+
+def field_type(model, name):
+    """The type a field of an API model holds, without Optional, constraints or the list or dict around it, as pydantic 1 gave it."""
+    annotation = model.model_fields[name].annotation
+    while True:
+        origin, args = get_origin(annotation), get_args(annotation)
+        if origin is Annotated:
+            annotation = args[0]
+        elif origin in (Union, types.UnionType):
+            rest = [x for x in args if x is not type(None)]
+            if len(rest) != 1:
+                return annotation
+            annotation = rest[0]
+        elif origin in (list, set, frozenset) and args:
+            annotation = args[0]
+        elif origin is dict and len(args) == 2:
+            annotation = args[1]
+        else:
+            return annotation
+
 
 def script_name_to_index(name, scripts):
     try:
@@ -432,7 +453,7 @@ class Api:
             return {}
 
         possible_fields = infotext_utils.paste_fields[tabname]["fields"]
-        set_fields = request.model_dump(exclude_unset=True) if hasattr(request, "request") else request.dict(exclude_unset=True)  # pydantic v1/v2 have different names for this
+        set_fields = request.model_dump(exclude_unset=True)
         params = infotext_utils.parse_generation_parameters(request.infotext)
 
         def get_field_value(field, params):
@@ -440,15 +461,15 @@ class Api:
             if value is None:
                 return None
 
-            if field.api in request.__fields__:
-                target_type = request.__fields__[field.api].type_
+            if field.api in type(request).model_fields:
+                target_type = field_type(type(request), field.api)
             else:
                 target_type = type(field.component.value)
 
             if target_type == type(None):
                 return None
 
-            if isinstance(value, dict) and value.get('__type__') == 'generic_update':  # this is a gradio.update rather than a value
+            if isinstance(value, dict) and value.get('__type__') in ('generic_update', 'update'):  # a gr.update from Gradio 3 or 4 rather than a value
                 value = value.get('value')
 
             if value is not None and isinstance(target_type, type) and not isinstance(value, target_type):
@@ -469,7 +490,7 @@ class Api:
 
         for label, name in (('Frames', 'frames'), ('FPS', 'fps'), ('Video upscaler', 'video_upscaler'), ('Video upscale by', 'video_upscale_by'), ('Duration', 'duration'), ('Lyrics', 'lyrics')):
             if name not in set_fields and params.get(label) is not None:
-                setattr(request, name, request.__fields__[name].type_(params[label]))
+                setattr(request, name, field_type(type(request), name)(params[label]))
 
         from modules_forge import family_hints
         if 'camera_pose' not in set_fields and params.get('Camera pose') in family_hints.CAMERA_POSES:
@@ -513,7 +534,7 @@ class Api:
         selectable_scripts, selectable_script_idx = self.get_selectable_script(txt2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(txt2imgreq.sampler_name or txt2imgreq.sampler_index, txt2imgreq.scheduler)
 
-        populate = txt2imgreq.copy(update={  # Override __init__ params
+        populate = txt2imgreq.model_copy(update={  # Override __init__ params
             "sampler_name": validate_sampler_name(sampler),
             "do_not_save_samples": not txt2imgreq.save_images,
             "do_not_save_grid": not txt2imgreq.save_images,
@@ -583,7 +604,7 @@ class Api:
         selectable_scripts, selectable_script_idx = self.get_selectable_script(img2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(img2imgreq.sampler_name or img2imgreq.sampler_index, img2imgreq.scheduler)
 
-        populate = img2imgreq.copy(update={  # Override __init__ params
+        populate = img2imgreq.model_copy(update={  # Override __init__ params
             "sampler_name": validate_sampler_name(sampler),
             "do_not_save_samples": not img2imgreq.save_images,
             "do_not_save_grid": not img2imgreq.save_images,
@@ -749,7 +770,10 @@ class Api:
             else:
                 options.update({key: shared.opts.data.get(key, None)})
 
-        return options
+        # as pydantic 1 answered: the values of opts.data go through the model, the other options keep their default as
+        # it is, where pydantic 2 would write the int default of a float option as a float
+        values = models.OptionsModel.model_validate(options)
+        return JSONResponse(jsonable_encoder({k: getattr(values, k) if k in values.model_fields_set else field.default for k, field in models.OptionsModel.model_fields.items()}))
 
     def set_config(self, req: dict[str, Any]):
         message = family_controls.role_error(req)

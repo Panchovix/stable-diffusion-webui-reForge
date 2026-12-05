@@ -7,8 +7,10 @@ clean-fid
 diskcache
 einops
 facexlib
-fastapi>=0.90.1
-gradio==3.41.2
+fastapi==0.127.1
+gradio==4.40.0
+gradio_client==1.2.0
+gradio_rangeslider==0.0.8
 inflection
 jsonmerge
 kornia
@@ -20,13 +22,18 @@ open-clip-torch
 piexif
 protobuf==3.20.0
 psutil
+pydantic==2.10.6
+pydantic-core==2.27.2
+python-multipart==0.0.22
 pytorch_lightning
 requests
 resize-right
 
 safetensors
 scikit-image>=0.19
+starlette==0.50.0
 tomesd
+tomlkit==0.12.0
 torch
 torchdiffeq
 torchsde

@@ -6,7 +6,7 @@ What the launcher (`modules/launch_utils.py`) installs and how to change it. For
 
 - 3.12 is recommended, 3.11 also works. Outside 3.11 to 3.14 the launcher prints a warning (it does not stop), `--skip-python-version-check` hides it.
 - On Linux, 3.13 and 3.14 also work, but numpy 1.26.4 (and pillow 10.4.0 on 3.14) have no wheels for them and are built from source, so you need gcc and the Python development headers. On 3.14 the launcher sets `CFLAGS=-Wno-error=incompatible-pointer-types` for that build.
-- 3.15 is not supported until the move away from Gradio 3.41.2, which needs numpy 1 and pillow older than 11 (scipy for 3.15 needs numpy 2).
+- 3.15 is not supported yet: Gradio 4.40.0 needs pillow older than 11, and numpy stays at 1.26.4 (scipy for 3.15 needs numpy 2).
 - Windows 7 is not supported: Python 3.11 does not run on it.
 
 ## torch

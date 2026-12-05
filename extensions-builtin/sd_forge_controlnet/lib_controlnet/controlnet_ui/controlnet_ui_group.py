@@ -269,17 +269,10 @@ class ControlNetUiGroup(object):
                         with gr.Group(elem_classes=["cnet-input-image-group"]):
                             self.image = gr.Image(
                                 source="upload",
-                                brush_radius=20,
                                 mirror_webcam=False,
                                 type="numpy",
-                                tool="sketch",
                                 elem_id=f"{elem_id_tabname}_{tabname}_input_image",
                                 elem_classes=["cnet-image"],
-                                brush_color=shared.opts.img2img_inpaint_mask_brush_color
-                                if hasattr(
-                                    shared.opts, "img2img_inpaint_mask_brush_color"
-                                )
-                                else None,
                             )
                             self.image.preprocess = functools.partial(
                                 svg_preprocess, preprocess=self.image.preprocess
@@ -321,14 +314,7 @@ class ControlNetUiGroup(object):
                                 elem_id=f"{elem_id_tabname}_{tabname}_mask_image",
                                 elem_classes=["cnet-mask-image"],
                                 interactive=True,
-                                brush_radius=20,
                                 type="numpy",
-                                tool="sketch",
-                                brush_color=shared.opts.img2img_inpaint_mask_brush_color
-                                if hasattr(
-                                    shared.opts, "img2img_inpaint_mask_brush_color"
-                                )
-                                else None,
                             )
 
                 with gr.Tab(label="Batch Folder") as self.batch_tab:

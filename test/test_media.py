@@ -248,8 +248,10 @@ def review_checks(data, video, audio, text):
 
 
 def output_checks(data, by_name, video, audio, text):
+    import asyncio
     import av
     import gradio as gr
+    import gradio.processing_utils
     import torch
     from PIL import Image
     from modules import images, processing, sd_models, shared, ui_common
@@ -296,8 +298,18 @@ def output_checks(data, by_name, video, audio, text):
     shown = processing.Processed(processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat"), [first], seed=1, info=text, infotexts=[text], media=[av_result, flac_result])
     media.remember(ui_p, shown)
     video_update, audio_update = ui_common.media_outputs(shown.js())
-    served = gr.Video().postprocess(video_update["value"])[0]["name"]
-    heard = gr.Audio().postprocess(audio_update["value"])["name"]
+
+    def served_copy(component, value):
+        """The path Gradio serves for an output value: postprocess, then the move to its cache that a running demo does."""
+        demo, shared.demo = shared.demo, gr.Blocks()
+        try:
+            moved = asyncio.run(gradio.processing_utils.async_move_files_to_cache(component.postprocess(value), component, postprocess=True))
+        finally:
+            shared.demo = demo
+        return moved["video"]["path"] if "video" in moved else moved["path"]
+
+    served = served_copy(gr.Video(), video_update["value"])
+    heard = served_copy(gr.Audio(), audio_update["value"])
     with open(served, "rb") as a, open(av_result.path, "rb") as b:
         same = a.read() == b.read()
     checks["UI: the video and the audio of the last generation are shown, Gradio serves a copy under the data dir without re-encoding"] = (

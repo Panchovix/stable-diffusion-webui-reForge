@@ -1109,7 +1109,9 @@ def run_checks():
         finally:
             ControlNetUiGroup.all_ui_groups = saved
         settings_blocks.render()
-    hooked = [(d["inputs"], d["outputs"]) for d in demo.config["dependencies"] if d["targets"] == [settings_json._id] and d["trigger"] == "change"]
+    # Gradio 3 lists target ids and one trigger, Gradio 4 lists (id, event) pairs
+    hooked = [(d["inputs"], d["outputs"]) for d in demo.config["dependencies"]
+              if [tuple(t) if isinstance(t, (list, tuple)) else (t, d.get("trigger")) for t in d["targets"]] == [(settings_json._id, "change")]]
 
     saved = (global_state.controlnet_filename_dict, global_state.controlnet_names, model_index.control_file, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once)
     global_state.controlnet_filename_dict, global_state.controlnet_names = listed, list(listed)
@@ -2435,7 +2437,7 @@ def run_checks():
         and ("vae.encode", [22, 64, 64, 3]) in order(seen) and len(heard) == 2 and torch.equal(heard[0], read_track[0][None][:1].movedim(1, -1)) and torch.equal(heard[1], read_voice[0][None][:1].movedim(1, -1))
         and stream_shapes(latent) == [[1, 24, 7, 18, 32], [1, 32, 2, 37]] and kwargs == sampled and lines == [])
     checks["API: reference_videos, reference_video_audios and reference_audios are typed fields, decoded from base64 or a data URL into the file bytes, null kept, bad base64 is a 422"] = (
-        all(k in models.StableDiffusionTxt2ImgProcessingAPI.__fields__ and k in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and models.StableDiffusionTxt2ImgProcessingAPI.__fields__[k].field_info.description for k in ("reference_videos", "reference_video_audios", "reference_audios"))
+        all(k in models.StableDiffusionTxt2ImgProcessingAPI.model_fields and k in models.StableDiffusionImg2ImgProcessingAPI.model_fields and models.StableDiffusionTxt2ImgProcessingAPI.model_fields[k].description for k in ("reference_videos", "reference_video_audios", "reference_audios"))
         and as_api == {"reference_videos": [clip_bytes], "reference_video_audios": [None, track_bytes]} and refused == (422, "reference_audios: invalid base64 file"))
     left = [ref_generate(frames=22, variant="ref2va", first_frame=first_png), ref_generate(frames=22, reference_videos=[b"x"], reference_audios=[b"y"]), ref_generate(frames=1, variant="ref2va", reference_images=[first_png])]
     checks["inputs a recipe does not take are left out with a notice: frames on ref2va, reference videos and audios on fl2va, reference images on a still"] = (
@@ -2843,8 +2845,8 @@ def run_checks():
         and manual_lines == ["Notice: LTX-2 samples with the sigmas of its stages, 2 steps in the first one: the 8 steps of the request do not apply"]
         and short_error == "LTX-2 samples in 2 stages: stage_sigmas has 1 lists of sigmas" and many_error == "recipe lt_stages: LTX-2 samples in 1 to 2 stages, not 3"
         and dev_manual_lines == ["Notice: LTX-2 takes its sigmas from its lt_scheduler: stage_sigmas does not apply"]
-        and typed.stage_sigmas == ["1, 0.5, 0", [0.6, 0.3, 0.0]] and models.StableDiffusionTxt2ImgProcessingAPI.__fields__["stage_sigmas"].field_info.description
-        and "stage_sigmas" in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and "stage_sigmas" in {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)})
+        and typed.stage_sigmas == ["1, 0.5, 0", [0.6, 0.3, 0.0]] and models.StableDiffusionTxt2ImgProcessingAPI.model_fields["stage_sigmas"].description
+        and "stage_sigmas" in models.StableDiffusionImg2ImgProcessingAPI.model_fields and "stage_sigmas" in {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)})
     _, tiny, _, tiny_error = staged_run(stage_sigmas=[[1.0, 0.5, 0.00005, 0.0], "0.6, 0.3, 0"])
     import pydantic
     refused = []
@@ -2852,7 +2854,8 @@ def run_checks():
         try:
             models.StableDiffusionTxt2ImgProcessingAPI(stage_sigmas=loose)
         except pydantic.ValidationError as e:
-            refused.append([x["loc"] for x in e.errors()])
+            # pydantic 2 adds the union member that failed after the list index
+            refused.append([x["loc"][:2] for x in e.errors()])
     _, short, _, short_stage_error = staged_run(stage_sigmas=["1.0", "0.0"])
     _, late, _, late_stage_error = staged_run(stage_sigmas=["1, 0.5, 0", [0.3]])
     checks["stage_sigmas: a bare number is refused by the API model and not taken as a text, a stage with fewer than 2 sigmas gets a legible error before it samples"] = (
@@ -3228,7 +3231,7 @@ def run_checks():
         except pydantic.ValidationError as e:
             poses.append([x["loc"] for x in e.errors()])
     checks["API: control, pose, face and background videos, character mask and camera pose are typed fields with a description, the files decoded from base64 or a data URL, bad base64 a 422 and a camera pose outside the node choices refused"] = (
-        all(k in models.StableDiffusionTxt2ImgProcessingAPI.__fields__ and k in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and models.StableDiffusionTxt2ImgProcessingAPI.__fields__[k].field_info.description for k in fields)
+        all(k in models.StableDiffusionTxt2ImgProcessingAPI.model_fields and k in models.StableDiffusionImg2ImgProcessingAPI.model_fields and models.StableDiffusionTxt2ImgProcessingAPI.model_fields[k].description for k in fields)
         and set(fields) <= {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)}
         and as_api == {"control_video": control_bytes, "pose_video": control_bytes, "character_mask": png_bytes}
         and refused == [(422, f"{name}: invalid base64 file") for name in fields[:5]]

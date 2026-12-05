@@ -101,7 +101,7 @@ def webui_worker():
         startup_timer.record("create ui")
 
         if not cmd_opts.no_gradio_queue:
-            shared.demo.queue(64)
+            shared.demo.queue(default_concurrency_limit=64)
 
         gradio_auth_creds = list(initialize_util.get_gradio_auth_creds()) or None
 

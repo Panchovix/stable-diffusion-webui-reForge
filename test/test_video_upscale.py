@@ -196,7 +196,7 @@ def run_checks():
     fields = {f["key"]: f for f in api_models.FAMILY_FIELDS}
     txt2img = processing.StableDiffusionProcessingTxt2Img(prompt="a cat")
     checks["API: video_upscaler and video_upscale_by in FAMILY_FIELDS and in both request models, attributes of processing"] = (
-        {"video_upscaler", "video_upscale_by"} <= set(fields) and all({"video_upscaler", "video_upscale_by"} <= set(m.__fields__) for m in (api_models.StableDiffusionTxt2ImgProcessingAPI, api_models.StableDiffusionImg2ImgProcessingAPI))
+        {"video_upscaler", "video_upscale_by"} <= set(fields) and all({"video_upscaler", "video_upscale_by"} <= set(m.model_fields) for m in (api_models.StableDiffusionTxt2ImgProcessingAPI, api_models.StableDiffusionImg2ImgProcessingAPI))
         and txt2img.video_upscaler is None and txt2img.video_upscale_by is None)
 
     def stub(name):
