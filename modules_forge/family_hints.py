@@ -69,7 +69,9 @@ IDENTIFIERS = ('anima', 'moss_image', 'krea2', 'minimax', 'minimax_h3', 'ltxav',
 # recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills, the
 # arguments the CFG of the request fills, for a frame or guide recipe the frames it takes and the recipes its images go
 # through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
-# whether a video recipe takes reference images, and the choices of an argument that is a list in the node
+# whether a video recipe takes reference images, the choices of an argument that is a list in the node, and for a video
+# conditioning recipe the request fields it takes with the node argument each one fills, the outputs of the node when
+# they are more than positive, negative and latent, and the infotext label of the recipe
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -113,7 +115,18 @@ RECIPES = {
         'keys': ('control_proj_in.weight', 'control_blocks.0.adaln_proj.linear.weight', 'control_blocks.0.after_proj.weight', 'control_blocks.0.before_proj.weight',
                  'control_blocks.0.attn.qkv_proj.weight', 'control_blocks.0.attn.q_norm.weight', 'control_blocks.0.mlp.fc1.weight'),
     },
+    'wan_fun_control': {
+        'function': 'wan.wan_fun_control_to_video', 'applies_to': 'video_cond', 'inputs': {'control_video': 'control_video', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe',
+    },
+    # the node schema takes no start_image, so the first frame is not one of its inputs
+    'wan22_fun_control': {
+        'function': 'wan.wan22_fun_control_to_video', 'applies_to': 'video_cond', 'inputs': {'control_video': 'control_video', 'reference_images': 'ref_image'}, 'infotext': 'Wan recipe',
+    },
+    'trim_video_latent': {'function': 'wan.trim_video_latent', 'applies_to': 'latent'},
 }
+
+# camera_pose choices of WanCameraEmbedding
+CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom In', 'Zoom Out', 'Anti Clockwise (ACW)', 'ClockWise (CW)')
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
 # model_index.control_kind, and the class they are made for
@@ -296,11 +309,21 @@ HINTS = {
     'Stable_Cascade_B': {'label': 'Stable Cascade stage B', 'smoke_verified': False},
     # video and audio families without a verification window, smoke_verified set by the W4-13b smoke window. Audio
     # families stop before sampling: the native path has no audio pipeline yet
-    'WAN22_T2V': {'label': 'Wan 2.2 5B', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan2.2_vae'}, 'smoke_verified': True},
+    # Wan 2.2 Fun Control 5B detects as this class: its variant runs Wan22FunControlToVideo, the steps and CFG of the
+    # VideoX-Fun card
+    'WAN22_T2V': {
+        'label': 'Wan 2.2 5B', 'variants': {'fun_control': {'match': 'fun_control', 'recipe': 'wan22_fun_control', 'defaults': {'steps': 50, 'cfg': 6.0}}},
+        'recipes': ('wan22_fun_control',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan2.2_vae'}, 'smoke_verified': True,
+    },
     'WAN21_T2V': {'label': 'Wan 2.1 text to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'WAN21_CausalAR_T2V': {'label': 'Wan 2.1 causal text to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'WAN21_I2V': {'label': 'Wan 2.1 image to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN21_FunControl2V': {'label': 'Wan Fun Control', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
+    # WanFunControlToVideo by default at the 16 fps of Wan 2.1, 50 steps of flow Euler at CFG 6 as the VideoX-Fun card
+    'WAN21_FunControl2V': {
+        'label': 'Wan Fun Control', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
+        'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_fun_control': {}}},
+        'recipes': ('wan_fun_control',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
     'WAN21_Vace': {'label': 'Wan VACE', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'WAN21_Camera': {'label': 'Wan 2.1 Fun Camera', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
     'WAN22_Camera': {'label': 'Wan 2.2 Fun Camera', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},

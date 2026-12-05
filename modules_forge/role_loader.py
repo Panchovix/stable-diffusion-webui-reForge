@@ -296,6 +296,34 @@ def latent_upscaler(family, checkpoint_info):
     return functools.cache(lambda: hunyuan.latent_upscale_model_loader(vae_file(family, 'latent_upscaler', checkpoint_info)))
 
 
+def optional_file(family, role):
+    from modules import shared
+    from modules_forge import family_controls
+    # a role the family runs without: Automatic loads none
+    name = getattr(shared.opts, family_controls.ROLES[role], None)
+    if not name or name == 'Automatic':
+        return None
+    found = {key: entry['file'] for entry in family_controls.role_entries(role) for key in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+    if name not in found:
+        raise RuntimeError(f"{family.label or family.name}: {family_controls.ROLES[role]} {name!r} not found: put it in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]} or use Automatic")
+    return found[name]
+
+
+def optional_role(family, role):
+    # CLIPVisionLoader and AudioEncoderLoader of the pin on the file of the setting
+    path = optional_file(family, role)
+    if path is None:
+        return None
+    if role == 'clip_vision':
+        from modules_forge.comfy_recipes import clip_vision
+        model = clip_vision.clip_vision_loader(path)
+    else:
+        from modules_forge.comfy_recipes import audio_encoder
+        model = audio_encoder.audio_encoder_loader(path)
+    print(f"Loaded {role.replace('_', ' ')} {os.path.basename(path)} by role")
+    return model
+
+
 @torch.inference_mode()
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     from modules import sd_vae
@@ -334,4 +362,7 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
         parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
     if 'latent_upscaler' in (family.roles or {}):
         parts['latent_upscaler'] = latent_upscaler(family, checkpoint_info)
+    for role in ('clip_vision', 'audio_encoder'):
+        if role in (family.roles or {}):
+            parts[role] = optional_role(family, role)
     return parts

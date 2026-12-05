@@ -104,8 +104,8 @@ def takes_references(family=None, variant=None):
     needs = ((family.variants or {}).get(variant) or {}).get('recipe')
     if needs is not None:
         names = [name for name in names if specs.get(name, {}).get('applies_to') != specs[needs]['applies_to']] + [needs]
-    video = next((name for name in names if name in family.recipes and specs.get(name, {}).get('applies_to') == 'video'), None)
-    return video is not None and bool(specs[video].get('references'))
+    video = next((name for name in names if name in family.recipes and specs.get(name, {}).get('applies_to') in ('video', 'video_cond')), None)
+    return video is not None and bool(specs[video].get('references') or 'reference_images' in specs[video].get('inputs', {}))
 
 
 def set_reference_images(p, *images):

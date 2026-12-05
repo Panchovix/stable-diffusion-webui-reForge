@@ -472,7 +472,8 @@ def references(p, family):
     encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
     takes_latent = any('latent' in inspect.signature(function).parameters for _, function, _ in cond)
     if not images or not encode and not takes_latent:
-        if images and not any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1]):
+        taken = 'reference_images' in cond_inputs(p, family) or any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1])
+        if images and not taken:
             notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
         return None
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
@@ -497,10 +498,26 @@ def references(p, family):
     return encoder
 
 
+def clip_frames(x):
+    import io
+    from modules_forge import media
+
+    # the images of LoadVideo and GetVideoComponents in the pin
+    return media.read_video(io.BytesIO(x) if isinstance(x, bytes) else x)[0]
+
+
+def sound(x):
+    import io
+    from modules_forge import media
+
+    # LoadAudio of the pin
+    waveform, sample_rate = media.read_audio(io.BytesIO(x) if isinstance(x, bytes) else x)
+    return {'waveform': waveform.unsqueeze(0), 'sample_rate': sample_rate}
+
+
 def video(p, family):
     import inspect
-    import io
-    from modules_forge import media, prompt_route
+    from modules_forge import prompt_route
 
     p.video_latent = None
     frames = {key: getattr(p, key, None) for key in ('first_frame', 'last_frame')}
@@ -512,9 +529,13 @@ def video(p, family):
     takes = accepts if length is not None else {}
     # as in generate: when it samples in stages its frame recipes take the frames
     in_stages = family.stages is not None and getattr(p, 'init_latent', None) is None and fit(p, family)[2] is not None
-    if not in_stages and any(x is not None for key, x in frames.items() if key not in takes):
+    taken = cond_inputs(p, family)
+    dropped = [key for key, x in frames.items() if x is not None and key not in takes and key not in taken]
+    if not in_stages and dropped and any(key in taken for key in frames):
+        notice(p, f"{label(family)} takes no {' and no '.join(key.replace('_', ' ') for key in dropped)} with its video conditioning recipe: left out")
+    elif not in_stages and dropped:
         notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
-    left = [f'reference_{key}' for key, x in refs.items() if x and f'ref_{key}' not in takes and (key != 'images' or 'ref_images' in accepts)]
+    left = [f'reference_{key}' for key, x in refs.items() if x and f'ref_{key}' not in takes and (key != 'images' or 'ref_images' in accepts) and f'reference_{key}' not in taken]
     if left:
         notice(p, f"{label(family)} takes {', '.join(left)} only in a video from a recipe that takes them: they are left out")
     if length is None:
@@ -523,16 +544,6 @@ def video(p, family):
         raise ValueError(f'{label(family)} takes a batch size of 1 with its video recipe: the request asks for {p.batch_size}')
     name, function, args = found[0]
     objects = p.sd_model.forge_objects
-
-    def clip_frames(x):
-        # the images of LoadVideo and GetVideoComponents in the pin
-        return media.read_video(io.BytesIO(x) if isinstance(x, bytes) else x)[0]
-
-    def sound(x):
-        # LoadAudio of the pin
-        waveform, sample_rate = media.read_audio(io.BytesIO(x) if isinstance(x, bytes) else x)
-        return {'waveform': waveform.unsqueeze(0), 'sample_rate': sample_rate}
-
     load = {'images': picture, 'videos': clip_frames, 'video_audios': sound, 'audios': sound}
     inputs = {key: None if x is None else read_input(key, picture, x) for key, x in frames.items() if key in takes}
     for key, items in refs.items():
@@ -564,6 +575,104 @@ def image_recipe(p, family):
         p.video_latent = latent['samples']
         return cond
     return encoder
+
+
+# typed fields of the API that only a video conditioning recipe takes
+VIDEO_FIELDS = ('control_video', 'pose_video', 'face_video', 'background_video', 'character_mask', 'camera_pose')
+
+
+def video_cond(p, family):
+    # the video conditioning recipe that runs: in a video from txt2img, as the video recipes
+    found = active(p, family, 'video_cond')[:1] if getattr(p, 'init_latent', None) is None else []
+    return found[0] if found and fit(p, family)[2] is not None else None
+
+
+def cond_inputs(p, family):
+    from modules_forge import family_hints
+
+    found = video_cond(p, family)
+    return family_hints.RECIPES[found[0]].get('inputs', {}) if found is not None else {}
+
+
+def cond_input(key, value):
+    # videos read like LoadVideo, images like LoadImage (a character mask can be either), audios like LoadAudio, of a
+    # list field its first item
+    loaders = {'first_frame': picture, 'reference_images': picture, 'character_mask': picture, 'reference_audios': sound, 'camera_pose': None}
+    field = key
+    if isinstance(value, list):
+        value, field = value[0], f'{key}[0]'
+    load = loaders.get(key, clip_frames)
+    return value if load is None else read_input(field, load, value)
+
+
+def replace_conds(name, schedules, made):
+    # the recipe returns new conds: they take the place of the encoded ones, so the sampling gets them
+    entries = [entries for scheduled in schedules for _, entries in scheduled]
+    if sum(len(x) for x in entries) != len(made):
+        raise ValueError(f'recipe {name}: returns {len(made)} conds for {sum(len(x) for x in entries)}')
+    made = list(made)
+    for x in entries:
+        x[:], made = made[:len(x)], made[len(x):]
+
+
+def recipe_infotext(spec, name, function, args):
+    import inspect
+    import json
+
+    key = spec.get('infotext')
+    if key is None:
+        return {}
+    params = inspect.signature(function).parameters
+    scalars = {k: v for k, v in args.items() if isinstance(v, (bool, int, float, str)) and k in params and v != params[k].default}
+    return {key: name, **({f'{key} arguments': json.dumps(scalars)} if scalars else {})}
+
+
+def pasted_recipes(params):
+    import json
+    from modules_forge import family_hints
+
+    found = {}
+    for name, spec in family_hints.RECIPES.items():
+        key = spec.get('infotext')
+        if key is None or params.get(key) != name:
+            continue
+        try:
+            found[name] = json.loads(params.get(f'{key} arguments') or '{}')
+        except ValueError:
+            found[name] = {}
+    return found
+
+
+def conditioned_video(p, family, objects, parts, found):
+    from modules_forge import family_hints, prompt_route
+
+    p.trim_latent = 0
+    spec = family_hints.RECIPES[found[0]] if found is not None else {}
+    takes = spec.get('inputs', {})
+    left = [key for key in VIDEO_FIELDS if getattr(p, key, None) is not None and key not in takes]
+    if left:
+        notice(p, f"{label(family)} takes {', '.join(left)} only in a video from a recipe that takes them: they are left out")
+    if found is None:
+        return None
+    name, function, args = found
+    # the recipe writes into the conds once, after they are encoded
+    if any(len(x) > 1 for x in parts[0] + parts[1]):
+        raise ValueError(f'{label(family)} takes no prompt editing with its video conditioning recipe: the prompt or the negative prompt changes during sampling')
+    given = {key: getattr(p, key, None) for key in takes}
+    given = {key: value for key, value in given.items() if value is not None and not (isinstance(value, list) and not value)}
+    for key in ('reference_images', 'reference_audios'):
+        if len(given.get(key, ())) > 1:
+            notice(p, f"{label(family)} takes one of the {key.replace('_', ' ')} with its {name} recipe: {len(given[key]) - 1} left out")
+    inputs = {takes[key]: cond_input(key, value) for key, value in given.items()}
+    width, height, length = fit(p, family)
+    positive, negative = (prompt_route.flat(x) for x in parts)
+    fixed = dict(vae=objects.vae, width=width, height=height, length=length, batch_size=p.batch_size, **inputs)
+    values = dict(zip(spec.get('outputs', ('positive', 'negative', 'latent')), call(name, function, positive, negative, **keywords(name, fixed, args))))
+    for schedules, made in zip(parts, (values['positive'], values['negative'])):
+        replace_conds(name, schedules, made)
+    p.video_latent, p.trim_latent = values['latent']['samples'], values.get('trim_latent') or 0
+    p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    return values['latent']
 
 
 def untag(prompt):
@@ -655,6 +764,9 @@ def infotext(p):
             out.update({'Video upscaler': upscale[0], 'Video upscale by': upscale[1]})
     if 'audio_vae' in (family.roles or {}):
         out['Audio VAE'] = audio_vae(p, family)
+    for role, key in (('clip_vision', 'CLIP vision'), ('audio_encoder', 'Audio encoder')):
+        if role in (family.roles or {}):
+            out[key] = role_name(family, role)
     return out
 
 
@@ -666,6 +778,17 @@ def audio_vae(p, family):
         return os.path.basename(role_loader.vae_file(family, 'audio_vae', p.sd_model.sd_checkpoint_info))
     except Exception:
         return None
+
+
+def role_name(family, role):
+    import os
+    from modules_forge import role_loader
+
+    try:
+        path = role_loader.optional_file(family, role)
+    except Exception:
+        return None
+    return None if path is None else os.path.basename(path)
 
 
 def conditioned(p, family, positive, negative):
@@ -918,8 +1041,12 @@ def generate(p):
     enhance(p, family)
     objects = p.sd_model.forge_objects
     cold_start(objects.unet)
+    found = video_cond(p, family)
+    if found is not None and p.batch_size > 1:
+        raise ValueError(f'{label(family)} takes a batch size of 1 with its video conditioning recipe: the request asks for {p.batch_size}')
     groups = batches(p.prompts, p.negative_prompts)
     scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps) for g in groups]
+    made = conditioned_video(p, family, objects, scheduled[0], found)
     positive, negative = (prompt_route.flat(x) for x in scheduled[0])
     size, init = fit(p, family), getattr(p, 'init_latent', None)
     latent = init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
@@ -931,10 +1058,12 @@ def generate(p):
         samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
     else:
         samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
-                         1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None))
+                         1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'))
     if hires_fix and not (shared.state.interrupted or shared.state.skipped):
         samples = hires(p, family, unet, objects, samples, variant)
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
+    if p.trim_latent:
+        samples = call('trim_video_latent', recipe('trim_video_latent'), {'samples': samples}, p.trim_latent)['samples']
     pixels = decode(objects.vae, samples, family.decode_tiled) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1], family.decode_tiled) for g in groups])
     out = DecodedSamples(images(p, pixels))
     if getattr(p, 'native_frames', None):

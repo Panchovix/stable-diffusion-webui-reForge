@@ -29,6 +29,8 @@ FOLDERS = {
     'lora': ('Lora', 'loras'),
     'upscaler': ('latent_upscale_models',),
     'model_patch': ('model_patches',),
+    'clip_vision': ('clip_vision',),
+    'audio_encoder': ('audio_encoders',),
 }
 FLAGS = {'checkpoint': 'ckpt_dir', 'diffusion_model': 'diffusion_models_dir', 'text_encoder': 'text_encoders_dir', 'vae': 'vae_dir', 'lora': 'lora_dir', 'model_patch': 'model_patches_dir'}
 LORA_KEYS = ('lora_up', 'lora_down', 'lora_A', 'lora_B', 'lora.up', 'lora.down', 'hada_w1', 'lokr_w1')

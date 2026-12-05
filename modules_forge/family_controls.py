@@ -6,8 +6,8 @@ import gradio as gr
 from modules import shared
 from modules_forge import media
 
-ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler'}
-INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler'}
+ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler', 'clip_vision': 'sd_clip_vision', 'audio_encoder': 'sd_audio_encoder'}
+INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler', 'clip_vision': 'clip_vision', 'audio_encoder': 'audio_encoder'}
 CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
 SIZE_STEP = 8
 VIDEO_KINDS = ('video', 'av')
@@ -356,7 +356,7 @@ def role_known(role, value):
 
 def role_error(settings):
     from modules import sd_models, sd_text_encoder, sd_vae
-    from modules_forge import family_ui
+    from modules_forge import family_ui, model_index
     for key, value in settings.items():
         if not isinstance(value, str):
             continue
@@ -368,7 +368,7 @@ def role_error(settings):
             return f"sd_vae {value!r} not found: put it in models/VAE or models/vae or use a name from /sdapi/v1/sd-vae"
         role = next((role for role, option in ROLES.items() if option == key), None)
         if role is not None and value != 'Automatic' and not role_known(role, value):
-            return f"{key} {value!r} not found: put it in models/{'vae' if INDEX_ROLES[role] == 'vae' else 'latent_upscale_models'} or use Automatic"
+            return f"{key} {value!r} not found: put it in models/{'vae' if INDEX_ROLES[role] == 'vae' else model_index.FOLDERS[INDEX_ROLES[role]][0]} or use Automatic"
     return None
 
 

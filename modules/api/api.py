@@ -122,14 +122,15 @@ def decode_family_images(args):
             decoded[name] = [decode_family_image(x) for x in value] if isinstance(value, list) else decode_family_image(value)
         except HTTPException as e:
             raise HTTPException(status_code=422, detail=f"{name}: {e.detail}") from e
-    for name in ('reference_videos', 'reference_video_audios', 'reference_audios'):
+    for name in ('reference_videos', 'reference_video_audios', 'reference_audios', 'control_video', 'pose_video', 'face_video', 'background_video', 'character_mask'):
         value = args.pop(name, None)
         if value is None:
             continue
         try:
-            decoded[name] = [None if x is None else base64.b64decode(x.split(",", 1)[1] if x.startswith("data:") else x) for x in value]
+            files = [None if x is None else base64.b64decode(x.split(",", 1)[1] if x.startswith("data:") else x) for x in (value if isinstance(value, list) else [value])]
         except ValueError as e:
             raise HTTPException(status_code=422, detail=f"{name}: invalid base64 file") from e
+        decoded[name] = files if isinstance(value, list) else files[0]
     return decoded
 
 
@@ -469,6 +470,10 @@ class Api:
         for label, name in (('Frames', 'frames'), ('FPS', 'fps'), ('Video upscaler', 'video_upscaler'), ('Video upscale by', 'video_upscale_by')):
             if name not in set_fields and params.get(label) is not None:
                 setattr(request, name, request.__fields__[name].type_(params[label]))
+
+        if 'recipes' not in set_fields:
+            from modules_forge import native_pipeline
+            request.recipes = native_pipeline.pasted_recipes(params) or request.recipes
 
         if request.override_settings is None:
             request.override_settings = {}

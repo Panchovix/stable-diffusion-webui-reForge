@@ -5,6 +5,7 @@ from typing import Any, Optional, Literal
 from inflection import underscore
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img
 from modules.shared import sd_upscalers, opts, parser
+from modules_forge import family_hints
 
 API_NOT_ALLOWED = [
     "self",
@@ -116,6 +117,12 @@ FAMILY_FIELDS = [
     {"key": "reference_video_audios", "type": Optional[list[Optional[str]]], "default": None, "description": "soundtracks of the reference videos as base64 audio files, read like LoadAudio: the one at each position goes with the video at the same position, null for none"},
     {"key": "reference_audios", "type": Optional[list[str]], "default": None, "description": "reference audios as base64 audio files, for the family recipes that take them: read like LoadAudio"},
     {"key": "stage_sigmas", "type": Optional[list[StrictStr | list[float]]], "default": None, "description": "sigmas of each stage of a family that samples in stages, like ManualSigmas: one text or list of numbers per stage, in place of the ones of the family"},
+    {"key": "control_video", "type": Optional[str], "default": None, "description": "control video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "pose_video", "type": Optional[str], "default": None, "description": "pose video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "face_video", "type": Optional[str], "default": None, "description": "face video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "background_video", "type": Optional[str], "default": None, "description": "background video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "character_mask", "type": Optional[str], "default": None, "description": "character mask as a base64 video or image file, for the video conditioning recipes that take it: read like LoadVideo, or like LoadImage for an image"},
+    {"key": "camera_pose", "type": Optional[Literal[family_hints.CAMERA_POSES]], "default": None, "description": f"camera motion for the video conditioning recipes that take it, one of {', '.join(family_hints.CAMERA_POSES)}"},
 ]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(

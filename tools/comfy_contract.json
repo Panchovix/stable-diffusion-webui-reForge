@@ -164,6 +164,26 @@
    "source": "comfy_extras/nodes_audio.py",
    "symbol": "vae_decode_audio"
   },
+  "audio_encoder.audio_encoder_loader": {
+   "body_hash": "099bf98384e08293bc4b2928eabc55c65db6c9a6de51ceff33faf1f5579912b8",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "cf005092a458aaf7bc2422fb0d29f1b8ffa55821a05de9ab4fb5a99a5d6dd04c",
+    "note": "takes the path the audio encoder role resolves in place of audio_encoder_name and folder_paths, which reForge does not have"
+   },
+   "source": "comfy_extras/nodes_audio_encoder.py",
+   "symbol": "AudioEncoderLoader.execute"
+  },
+  "clip_vision.clip_vision_loader": {
+   "body_hash": "a4fe3fa65c1e19e26131445a44d0cee33ea035c94e0387fbdc470321b65a7056",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "0253cfedf32042498bd465e836b6b053826aae18d29d7f6d98057543225cc043",
+    "note": "takes the path the clip vision role resolves in place of clip_name and folder_paths, which reForge does not have"
+   },
+   "source": "nodes.py",
+   "symbol": "CLIPVisionLoader.load_clip"
+  },
   "controlnet_apply.apply_controlnet": {
    "body_hash": "f8c831ce04e8a0838ba3c7271507896f125c455664e0eed4a79d07545a6e00b1",
    "commit": "026ed501",
@@ -990,6 +1010,27 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_video_model.py",
    "symbol": "VideoLinearCFGGuidance.patch"
+  },
+  "wan.trim_video_latent": {
+   "body_hash": "70883db3a5a1acbd1fda4e5e6bd61af4da44a519b808519eca5f7eb0f3af78dc",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "TrimVideoLatent.execute"
+  },
+  "wan.wan22_fun_control_to_video": {
+   "body_hash": "06c3f84a6d54fc087d82e308224cb658096b5d0dbaef0527befa90cec446a182",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "Wan22FunControlToVideo.execute"
+  },
+  "wan.wan_fun_control_to_video": {
+   "body_hash": "682a4485c2a06e7ae06a92dcbbfa596cc9911d8374b15f91ea90884544110cd1",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanFunControlToVideo.execute"
   }
  },
  "registry": {

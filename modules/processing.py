@@ -195,6 +195,12 @@ class StableDiffusionProcessing:
     reference_video_audios: list = None
     reference_audios: list = None
     stage_sigmas: list = None
+    control_video: str = None
+    pose_video: str = None
+    face_video: str = None
+    background_video: str = None
+    character_mask: str = None
+    camera_pose: str = None
 
     scripts_value: scripts.ScriptRunner = field(default=None, init=False)
     script_args_value: list = field(default=None, init=False)
@@ -871,7 +877,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
     return f"{prompt_text}{negative_prompt_text}\n{generation_params_text}".strip()
 
 
-role_options = ('sd_text_encoder', 'sd_vae', 'sd_audio_vae', 'sd_latent_upscaler')
+role_options = ('sd_text_encoder', 'sd_vae', 'sd_audio_vae', 'sd_latent_upscaler', 'sd_clip_vision', 'sd_audio_encoder')
 
 
 def process_images(p: StableDiffusionProcessing) -> Processed:

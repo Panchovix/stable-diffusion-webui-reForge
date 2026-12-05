@@ -2781,6 +2781,271 @@ def run_checks():
         sum(1 for _ in o1_clip.cond_stage_model.parameters()) == 0 and forge_loader.module_dtype(o1_clip.cond_stage_model) is None
         and forge_loader.module_dtype(dit) == torch.bfloat16 and forge_loader.role_weights(o1_clip.cond_stage_model, None, cpu) == ""
         and o1_roles == {"DiT": "bfloat16", "VAE": "float32"} and o1_info["text"] == "DiT bfloat16, VAE float32")
+
+    import node_helpers
+    import pydantic
+    from modules import infotext_utils, paths
+    from modules_forge import family_hints, family_ui, model_index, role_loader
+    from modules_forge.comfy_recipes import audio_encoder, clip_vision, wan
+
+    fun = families.describe(by_name["WAN21_FunControl2V"])
+    wan22 = families.describe(by_name["WAN22_T2V"])
+    family["WAN21_FunControl2V"], family["WAN22_T2V"] = fun, wan22
+    with open(os.path.join(ROOT, "tools", "comfy_contract.json"), encoding="utf-8") as f:
+        contract = json.load(f)["recipes"]
+    checks["Wan Fun Control hints: WanFunControlToVideo as the video conditioning recipe wan_fun_control on by default, 4k+1 frames at 16 fps, the steps, CFG and sampler of the card"] = (
+        family_hints.RECIPES["wan_fun_control"] == {"function": "wan.wan_fun_control_to_video", "applies_to": "video_cond", "inputs": {"control_video": "control_video", "first_frame": "start_image"}, "infotext": "Wan recipe"}
+        and native_pipeline.recipe("wan_fun_control") is wan.wan_fun_control_to_video and native_pipeline.recipe("trim_video_latent") is wan.trim_video_latent
+        and fun.recipes == ("wan_fun_control",) and fun.frames_rule == {"step": 4, "offset": 1, "fps": 16} and not fun.smoke_verified
+        and fun.defaults == {"steps": 50, "cfg": 6.0, "sampler": "euler", "scheduler": "simple", "recipes": {"wan_fun_control": {}}})
+    checks["Wan 2.2 Fun Control 5B detects as WAN22_T2V: its fun_control variant, from the file name, runs Wan22FunControlToVideo, the TI2V file keeps no recipe"] = (
+        family_hints.RECIPES["wan22_fun_control"]["inputs"] == {"control_video": "control_video", "reference_images": "ref_image"} and native_pipeline.recipe("wan22_fun_control") is wan.wan22_fun_control_to_video
+        and wan22.recipes == ("wan22_fun_control",) and wan22.defaults is None and wan22.variants == {"fun_control": {"match": "fun_control", "recipe": "wan22_fun_control", "defaults": {"steps": 50, "cfg": 6.0}}}
+        and family_controls.detect_variant(wan22, "/x/wan2.2_fun_control_5B_bf16.safetensors") == "fun_control" and family_controls.detect_variant(wan22, "/x/Wan2_2-TI2V-5B_fp8_e5m2_scaled_KJ.safetensors") == "None"
+        and wan22.smoke_verified)
+    checks["the recipes of Wan, the clip vision loader and the audio encoder loader are in the contract that tools/recipes_check.py compares with the pin"] = (
+        {k: (v["source"], v["symbol"], v["local_delta"] is None) for k, v in contract.items() if k.split(".")[0] in ("wan", "clip_vision", "audio_encoder")} == {
+            "wan.wan_fun_control_to_video": ("comfy_extras/nodes_wan.py", "WanFunControlToVideo.execute", True), "wan.wan22_fun_control_to_video": ("comfy_extras/nodes_wan.py", "Wan22FunControlToVideo.execute", True),
+            "wan.trim_video_latent": ("comfy_extras/nodes_wan.py", "TrimVideoLatent.execute", True), "clip_vision.clip_vision_loader": ("nodes.py", "CLIPVisionLoader.load_clip", False),
+            "audio_encoder.audio_encoder_loader": ("comfy_extras/nodes_audio_encoder.py", "AudioEncoderLoader.execute", False)})
+
+    class WanVAE(ToyVAE):
+        def __init__(self, channels=16, ratio=8):
+            super().__init__()
+            self.latent_channels, self.ratio = channels, ratio
+
+        def spacial_compression_encode(self):
+            return self.ratio
+
+        def encode(self, pixels):
+            self.calls.append(("encode", list(pixels.shape)))
+            frames = pixels[::4, ::self.ratio, ::self.ratio, :].mean(-1)
+            return frames[None, None].repeat(1, self.latent_channels, 1, 1, 1)
+
+    control = torch.stack([torch.stack(torch.meshgrid(torch.linspace(0, 1, 48), torch.linspace(0, 1, 64), indexing="ij") + (torch.full([48, 64], t / 20),), -1) for t in range(20)])
+    start = Image.fromarray(numpy.random.RandomState(11).randint(0, 256, (48, 64, 3), dtype=numpy.uint8))
+    received, made = [], []
+
+    def fake_cond(positive, negative, vae, width, height, length, batch_size, start_image=None, control_video=None, strength=1.0):
+        received.append({"size": (width, height, length, batch_size), "start_image": start_image, "control_video": control_video, "strength": strength, "conds": (positive, negative)})
+        latent = {"samples": torch.full([batch_size, 16, (length - 1) // 4 + 1, height // 8, width // 8], 0.25), "noise_mask": torch.full([1, 1, (length - 1) // 4 + 1, height // 8, width // 8], 0.5)}
+        out = (node_helpers.conditioning_set_values(positive, {"fake": 1}), node_helpers.conditioning_set_values(negative, {"fake": 2}), latent, 2)
+        made.append(out)
+        return out
+
+    with tempfile.TemporaryDirectory() as folder:
+        clip_path = os.path.join(folder, "control.mp4")
+        media.mp4(media.MediaResult("video", native_pipeline.frames_uint8(control), 16.0), clip_path)
+        with open(clip_path, "rb") as f:
+            control_bytes = f.read()
+    control_read = media.read_video(io.BytesIO(control_bytes))[0]
+
+    def wan_generate(name="WAN21_FunControl2V", prompts=("a cat walks",), sd_model=None, vae=None, **fields):
+        received.clear()
+        made.clear()
+        p = toy_p(list(prompts), name=name, **dict({"width": 64, "height": 48, "frames": 17}, **fields))
+        if sd_model is not None:
+            p.sd_model = types.SimpleNamespace(**dict(vars(p.sd_model), **sd_model))
+        p.sd_model.forge_objects.vae = vae or WanVAE()
+        p.sd_model.family = dataclasses.replace(p.sd_model.family, text_route="weighted")
+        sampled = []
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((positive, negative, latent, kwargs["denoise_mask"]))
+            return latent + 1
+
+        original_native, sampling_host.sample_native = sampling_host.sample_native, spy_native
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+        return p, result, sampled, [x for x in out.getvalue().splitlines() if "live previews" not in x]
+
+    fake_family = dataclasses.replace(fun, recipes=("fake_cond",), defaults=dict(fun.defaults, recipes={"fake_cond": {}}))
+    wan.fake_cond = fake_cond
+    family_hints.RECIPES["fake_cond"] = {"function": "wan.fake_cond", "applies_to": "video_cond", "inputs": {"control_video": "control_video", "first_frame": "start_image"},
+                                         "outputs": ("positive", "negative", "latent", "trim_latent"), "infotext": "Test recipe"}
+    try:
+        p, result, sampled, lines = wan_generate(sd_model={"family": fake_family}, control_video=control_bytes, first_frame=start, recipes={"fake_cond": {"strength": 0.5}})
+        node, args, calls_made = made[0] if made else None, received[0] if received else {}, len(received)
+        decoded = p.sd_model.forge_objects.vae.calls
+        batched = wan_generate(prompts=("a cat walks", "a cat walks"), sd_model={"family": fake_family}, control_video=control_bytes)
+        batched_made = len(made)
+        edited = wan_generate(prompts=("a [cat:dog:2] walks",), sd_model={"family": fake_family}, control_video=control_bytes)
+        edited_made = len(made)
+        hires = wan_generate(sd_model={"family": fake_family}, control_video=control_bytes, enable_hr=True, hr_sampler_name=None, hr_scheduler=None)
+    finally:
+        del family_hints.RECIPES["fake_cond"]
+        del wan.fake_cond
+    checks["video conditioning recipe: one call after the encode with the flat conds, the size, one video and the inputs read like LoadVideo and LoadImage"] = (
+        not isinstance(result, Exception) and calls_made == 1 and args["size"] == (64, 48, 17, 1) and args["strength"] == 0.5
+        and torch.equal(args["control_video"], control_read) and torch.equal(args["start_image"], native_pipeline.picture(start))
+        and [x[0].tolist() for x in args["conds"][0]] != [x[0].tolist() for x in args["conds"][1]] and lines == [])
+    checks["video conditioning recipe: the conds and the latent of the node are what sample_native gets, its noise_mask as the denoise mask"] = (
+        len(sampled) == 1 and all(a is b for a, b in zip(sampled[0][0], node[0])) and all(a is b for a, b in zip(sampled[0][1], node[1]))
+        and len(sampled[0][0]) == len(node[0]) and len(sampled[0][1]) == len(node[1]) and sampled[0][0][0][1]["fake"] == 1 and sampled[0][1][0][1]["fake"] == 2
+        and sampled[0][2] is node[2]["samples"] and sampled[0][3] is node[2]["noise_mask"])
+    checks["video conditioning recipe: a trim_latent the node returns cuts the sampled latent like TrimVideoLatent before the decode"] = (
+        p.trim_latent == 2 and decoded == [("decode", [1, 16, 3, 6, 8])] and list(p.native_frames[0].shape) == [9, 48, 64, 3])
+    checks["video conditioning recipe: the infotext writes the recipe and its arguments that differ from the node defaults, and pasting it gives them back to recipes"] = (
+        p.extra_generation_params["Test recipe"] == "fake_cond" and p.extra_generation_params["Test recipe arguments"] == '{"strength": 0.5}'
+        and native_pipeline.recipe_infotext({"infotext": "Test recipe"}, "fake_cond", fake_cond, {"strength": 1.0}) == {"Test recipe": "fake_cond"}
+        and native_pipeline.recipe_infotext({}, "fake_cond", fake_cond, {"strength": 0.5}) == {})
+    checks["video conditioning recipe: a batch of 2 and prompt editing stop with a legible error, the batch before the encode, and hires fix on a video is refused as before"] = (
+        isinstance(batched[1], ValueError) and str(batched[1]) == "Wan Fun Control takes a batch size of 1 with its video conditioning recipe: the request asks for 2" and batched_made == 0 and batched[2] == []
+        and isinstance(edited[1], ValueError) and str(edited[1]) == "Wan Fun Control takes no prompt editing with its video conditioning recipe: the prompt or the negative prompt changes during sampling" and edited_made == 0 and edited[2] == []
+        and isinstance(hires[1], ValueError) and str(hires[1]).startswith("Wan Fun Control does not run hires fix, img2img or inpaint on a video"))
+
+    p, result, sampled, lines = wan_generate(control_video=control_bytes, first_frame=start, last_frame=start, pose_video=control_bytes, camera_pose="Pan Left")
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan.wan_fun_control_to_video([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], WanVAE(), 64, 48, 17, 1, start_image=native_pipeline.picture(start), control_video=control_read)
+    checks["Wan Fun Control: the default recipe writes the concat latent of WanFunControlToVideo on both conds, samples its zero latent without a mask and decodes it whole"] = (
+        not isinstance(result, Exception) and torch.equal(positive[0][1]["concat_latent_image"], direct[0][0][1]["concat_latent_image"]) and torch.equal(negative[0][1]["concat_latent_image"], direct[1][0][1]["concat_latent_image"])
+        and sorted(positive[0][1]) == ["concat_latent_image"] and latent is p.video_latent and torch.equal(latent, direct[2]["samples"]) and mask is None and p.trim_latent == 0
+        and p.sd_model.forge_objects.vae.calls == [("encode", [1, 48, 64, 3]), ("encode", [17, 48, 64, 3]), ("decode", [1, 16, 5, 6, 8])]
+        and p.extra_generation_params["Wan recipe"] == "wan_fun_control" and "Wan recipe arguments" not in p.extra_generation_params)
+    checks["Wan Fun Control: inputs its recipe does not take are left out with a notice, the last frame alone as its recipe takes the first, the typed video fields by name"] = lines == [
+        "Notice: Wan Fun Control takes no last frame with its video conditioning recipe: left out",
+        "Notice: Wan Fun Control takes pose_video, camera_pose only in a video from a recipe that takes them: they are left out"]
+    still = wan_generate(frames=1, control_video=control_bytes)
+    unread = wan_generate(control_video=b"x" * 64)
+    plain = wan_generate(name="Anima", control_video=control_bytes, vae=LatentVAE())
+    checks["Wan Fun Control: a still runs without the recipe and leaves the control video out, an unreadable control video stops with its field before the recipe, another family leaves it out"] = (
+        not isinstance(still[1], Exception) and still[2][0][0][0][1] == {} and "Wan recipe" not in still[0].extra_generation_params
+        and still[3] == ["Notice: Wan Fun Control takes control_video only in a video from a recipe that takes them: they are left out"]
+        and isinstance(unread[1], ValueError) and str(unread[1]).startswith("control_video: ") and unread[2] == []
+        and not isinstance(plain[1], Exception) and "Notice: Anima takes control_video only in a video from a recipe that takes them: they are left out" in plain[3])
+    params = infotext_utils.parse_generation_parameters('a cat\nSteps: 4, Sampler: Euler, Seed: 1, Size: 64x48, Wan recipe: wan_fun_control, Frames: 17')
+    camera = infotext_utils.parse_generation_parameters('a cat\nSteps: 4, Sampler: Euler, Seed: 1, Size: 64x48, Wan recipe: wan22_fun_control, Wan recipe arguments: ' + infotext_utils.quote('{"speed": 2.0}'))
+    checks["paste back: the recipe of the infotext and its arguments become recipes, a text without one gives none"] = (
+        native_pipeline.pasted_recipes(params) == {"wan_fun_control": {}} and native_pipeline.pasted_recipes(camera) == {"wan22_fun_control": {"speed": 2.0}}
+        and native_pipeline.pasted_recipes(infotext_utils.parse_generation_parameters("a cat\nSteps: 4, Sampler: Euler, Seed: 1")) == {})
+    saved_paste = dict(infotext_utils.paste_fields)
+    infotext_utils.paste_fields["txt2img"] = {"init_img": None, "fields": [], "override_settings_component": None}
+    try:
+        text = "a cat\nSteps: 4, Sampler: Euler, Seed: 1, Size: 64x48, Wan recipe: wan22_fun_control, Wan recipe arguments: " + infotext_utils.quote('{"speed": 2.0}')
+        pasted = models.StableDiffusionTxt2ImgProcessingAPI(infotext=text)
+        api.Api.apply_infotext(None, pasted, "txt2img")
+        kept = models.StableDiffusionTxt2ImgProcessingAPI(infotext=text, recipes={"wan22_fun_control": {}})
+        api.Api.apply_infotext(None, kept, "txt2img")
+        bare = models.StableDiffusionTxt2ImgProcessingAPI(infotext="a cat\nSteps: 4, Sampler: Euler, Seed: 1")
+        api.Api.apply_infotext(None, bare, "txt2img")
+    finally:
+        infotext_utils.paste_fields.clear()
+        infotext_utils.paste_fields.update(saved_paste)
+    checks["API: an infotext with a recipe fills recipes of the request, recipes the request sets win, an infotext without one leaves it unset"] = (
+        pasted.recipes == {"wan22_fun_control": {"speed": 2.0}} and kept.recipes == {"wan22_fun_control": {}} and bare.recipes is None)
+
+    vae22 = WanVAE(48, 16)
+    variant22 = {"family": wan22, "sd_checkpoint_info": types.SimpleNamespace(filename="/x/wan2.2_fun_control_5B_bf16.safetensors")}
+    p, result, sampled, lines = wan_generate(name="WAN22_T2V", sd_model=variant22, vae=vae22, control_video=control_bytes, reference_images=[start, start], width=64, height=64)
+    direct = wan.wan22_fun_control_to_video([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], WanVAE(48, 16), 64, 64, 17, 1, ref_image=native_pipeline.picture(start), control_video=control_read)
+    ti2v = wan_generate(name="WAN22_T2V", sd_model={"family": wan22, "sd_checkpoint_info": types.SimpleNamespace(filename="/x/Wan2_2-TI2V-5B_fp8_e5m2_scaled_KJ.safetensors")}, vae=WanVAE(48, 16), width=64, height=64)
+    checks["Wan 2.2 Fun Control: the fun_control variant runs Wan22FunControlToVideo with the control video and the first reference image, the TI2V file samples as before"] = (
+        not isinstance(result, Exception) and sorted(sampled[0][0][0][1]) == ["concat_latent_image", "concat_mask", "concat_mask_index", "reference_latents"]
+        and all(torch.equal(sampled[0][0][0][1][k], direct[0][0][1][k]) for k in ("concat_latent_image", "concat_mask")) and torch.equal(sampled[0][0][0][1]["reference_latents"][0], direct[0][0][1]["reference_latents"][0])
+        and list(sampled[0][2].shape) == [1, 48, 5, 4, 4] and p.extra_generation_params["Wan recipe"] == "wan22_fun_control"
+        and lines == ["Notice: Wan 2.2 5B takes one of the reference images with its wan22_fun_control recipe: 1 left out"]
+        and not isinstance(ti2v[1], Exception) and ti2v[2][0][0][0][1] == {} and ti2v[2][0][3] is None and "Wan recipe" not in ti2v[0].extra_generation_params and ti2v[3] == [])
+    checks["UI: reference slots for the Wan 2.2 fun_control variant, whose recipe takes a reference image, not for the TI2V file nor Wan Fun Control 2.1"] = (
+        family_ui.takes_references(wan22, "fun_control") and not family_ui.takes_references(wan22, "None") and not family_ui.takes_references(fun))
+
+    checks["roles: clip vision in models/clip_vision and audio encoder in models/audio_encoders, with their settings, Model parts and the early settings of a request"] = (
+        model_index.FOLDERS["clip_vision"] == ("clip_vision",) and model_index.FOLDERS["audio_encoder"] == ("audio_encoders",)
+        and family_controls.INDEX_ROLES["clip_vision"] == "clip_vision" and family_controls.INDEX_ROLES["audio_encoder"] == "audio_encoder"
+        and family_controls.ROLES["clip_vision"] == "sd_clip_vision" and family_controls.ROLES["audio_encoder"] == "sd_audio_encoder"
+        and all(shared.opts.data_labels[k].default == "Automatic" for k in ("sd_clip_vision", "sd_audio_encoder"))
+        and {"sd_clip_vision", "sd_audio_encoder"} <= set(processing.role_options)
+        and family_controls.extra_roles(types.SimpleNamespace(roles={"clip_vision": None, "audio_encoder": None})) == ["clip_vision", "audio_encoder"] and family_controls.extra_roles(fun) == [])
+    for folder, name in (("clip_vision", "toy_clip_vision"), ("audio_encoders", "toy_audio_encoder")):
+        os.makedirs(os.path.join(paths.models_path, folder), exist_ok=True)
+        safetensors.torch.save_file({"weight": torch.zeros([2, 2])}, os.path.join(paths.models_path, folder, f"{name}.safetensors"))
+    optional = types.SimpleNamespace(name="Toy", label="Toy family", roles={"clip_vision": None, "audio_encoder": None})
+    loads, saved_opts = [], {k: shared.opts.data.get(k) for k in ("sd_clip_vision", "sd_audio_encoder")}
+    stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args, **kwargs: types.SimpleNamespace(model=types.SimpleNamespace(), is_dynamic=lambda: False),
+             "text_encoder_option": lambda *args: types.SimpleNamespace(create_text_encoder=lambda family: types.SimpleNamespace(_load_clip_from_checkpoint=lambda: None)),
+             "vae_file": lambda *args: "vae.safetensors", "load_vae": lambda *args: "vae"}
+    saved = {k: getattr(role_loader, k) for k in stubs}
+    loaders = clip_vision.clip_vision_loader, audio_encoder.audio_encoder_loader
+    failures, found_parts = [], []
+    try:
+        for k, v in stubs.items():
+            setattr(role_loader, k, v)
+        with contextlib.redirect_stdout(io.StringIO()):
+            shared.opts.data.update(sd_clip_vision="Automatic", sd_audio_encoder="Automatic")
+            found_parts.append(role_loader.load_roles(types.SimpleNamespace(filename="dit.safetensors"), optional, None, None, "Automatic"))
+            infotext_automatic = native_pipeline.infotext(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=dataclasses.replace(fun, roles=dict(fun.roles, clip_vision=None, audio_encoder=None))), variant=None))
+            for role, value in (("clip_vision", "toy_clip_vision"), ("audio_encoder", "toy_audio_encoder.safetensors")):
+                shared.opts.data[family_controls.ROLES[role]] = value
+                try:
+                    role_loader.optional_role(optional, role)
+                except RuntimeError as e:
+                    failures.append(str(e))
+            items = family_controls.role_items("clip_vision"), family_controls.role_items("audio_encoder")
+            clip_vision.clip_vision_loader = lambda path: loads.append(("clip_vision", os.path.basename(path))) or "clip vision model"
+            audio_encoder.audio_encoder_loader = lambda path: loads.append(("audio_encoder", os.path.basename(path))) or "audio encoder model"
+            found_parts.append(role_loader.load_roles(types.SimpleNamespace(filename="dit.safetensors"), optional, None, None, "Automatic"))
+            infotext_set = native_pipeline.infotext(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=dataclasses.replace(fun, roles=dict(fun.roles, clip_vision=None, audio_encoder=None))), variant=None))
+            shared.opts.data["sd_clip_vision"] = "missing_clip_vision"
+            try:
+                role_loader.optional_file(optional, "clip_vision")
+                missing = None
+            except RuntimeError as e:
+                missing = str(e)
+            unknown = family_controls.role_error({"sd_clip_vision": "missing_clip_vision", "sd_audio_encoder": "Automatic"})
+    finally:
+        for k, v in saved.items():
+            setattr(role_loader, k, v)
+        clip_vision.clip_vision_loader, audio_encoder.audio_encoder_loader = loaders
+        for k, v in saved_opts.items():
+            if v is None:
+                shared.opts.data.pop(k, None)
+            else:
+                shared.opts.data[k] = v
+    checks["roles: Automatic loads no clip vision and no audio encoder, a file of the setting loads by name or stem through CLIPVisionLoader and AudioEncoderLoader, with a legible error for a file that is not one"] = (
+        found_parts[0]["clip_vision"] is None and found_parts[0]["audio_encoder"] is None and "clip_vision" in found_parts[0] and "audio_encoder" in found_parts[0]
+        and found_parts[1]["clip_vision"] == "clip vision model" and found_parts[1]["audio_encoder"] == "audio encoder model"
+        and loads == [("clip_vision", "toy_clip_vision.safetensors"), ("audio_encoder", "toy_audio_encoder.safetensors")]
+        and failures == ["ERROR: clip vision file is invalid and does not contain a valid vision model.", "ERROR: audio encoder not supported."]
+        and items == (["Automatic", "toy_clip_vision.safetensors"], ["Automatic", "toy_audio_encoder.safetensors"])
+        and missing == "Toy family: sd_clip_vision 'missing_clip_vision' not found: put it in models/clip_vision or use Automatic"
+        and unknown == "sd_clip_vision 'missing_clip_vision' not found: put it in models/clip_vision or use Automatic")
+    checks["roles: the infotext names the clip vision and the audio encoder of a family that takes them, none with Automatic, and families without the roles write nothing"] = (
+        infotext_automatic["CLIP vision"] is None and infotext_automatic["Audio encoder"] is None
+        and infotext_set["CLIP vision"] == "toy_clip_vision.safetensors" and infotext_set["Audio encoder"] == "toy_audio_encoder.safetensors"
+        and "CLIP vision" not in native_pipeline.infotext(types.SimpleNamespace(sd_model=types.SimpleNamespace(family=fun), variant=None)))
+    loaded = forge_loader.ForgeSD("unet", "clip", "vae", None)
+    loaded.clip_vision, loaded.audio_encoder = "clip vision model", "audio encoder model"
+    checks["ForgeSD.shallow_copy keeps the clip vision and the audio encoder of the loader, SD objects get None"] = (
+        (loaded.shallow_copy().shallow_copy().clip_vision, loaded.shallow_copy().audio_encoder) == ("clip vision model", "audio encoder model")
+        and (lambda x: (x.clip_vision, x.audio_encoder))(forge_loader.ForgeSD("unet", "clip", "vae", None).shallow_copy()) == (None, None))
+
+    fields = ("control_video", "pose_video", "face_video", "background_video", "character_mask", "camera_pose")
+    png_bytes = base64.b64decode(png(start))
+    as_api = api.decode_family_images({"control_video": base64.b64encode(control_bytes).decode(), "pose_video": "data:video/mp4;base64," + base64.b64encode(control_bytes).decode(), "character_mask": png(start), "camera_pose": "Pan Left"})
+    refused, poses = [], []
+    for name in fields[:5]:
+        try:
+            api.decode_family_images({name: "abc"})
+        except api.HTTPException as e:
+            refused.append((e.status_code, e.detail))
+    for pose in ("Pan Left", "Spin"):
+        try:
+            poses.append(models.StableDiffusionTxt2ImgProcessingAPI(camera_pose=pose).camera_pose)
+        except pydantic.ValidationError as e:
+            poses.append([x["loc"] for x in e.errors()])
+    checks["API: control, pose, face and background videos, character mask and camera pose are typed fields with a description, the files decoded from base64 or a data URL, bad base64 a 422 and a camera pose outside the node choices refused"] = (
+        all(k in models.StableDiffusionTxt2ImgProcessingAPI.__fields__ and k in models.StableDiffusionImg2ImgProcessingAPI.__fields__ and models.StableDiffusionTxt2ImgProcessingAPI.__fields__[k].field_info.description for k in fields)
+        and set(fields) <= {f.name for f in dataclasses.fields(processing.StableDiffusionProcessing)}
+        and as_api == {"control_video": control_bytes, "pose_video": control_bytes, "character_mask": png_bytes}
+        and refused == [(422, f"{name}: invalid base64 file") for name in fields[:5]]
+        and poses == ["Pan Left", [("camera_pose",)]] and family_hints.CAMERA_POSES == (
+            "Static", "Pan Up", "Pan Down", "Pan Left", "Pan Right", "Zoom In", "Zoom Out", "Anti Clockwise (ACW)", "ClockWise (CW)")
+        and torch.equal(native_pipeline.cond_input("character_mask", png_bytes), native_pipeline.picture(png_bytes)) and torch.equal(native_pipeline.cond_input("character_mask", control_bytes), control_read))
     return checks
 
 
