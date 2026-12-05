@@ -1,9 +1,35 @@
-# Recipes from ComfyUI comfy_extras/nodes_audio.py at 026ed501 (vae_decode_audio, lines 99-113, the body of
-# VAEDecodeAudio, copied as it is) and nodes.py at 026ed501 (ConditioningZeroOut.zero_out, lines 285-303). The decode
-# takes the audio VAE and the latent and returns the dict of the node, the waveform [B, C, T] and the sample rate of the
-# VAE. zero_out returns the conditioning with its tensors zeroed, the negative of the audio families that declare it.
-# tools/comfy_contract.json keeps the hash of every upstream body.
+# Recipes from ComfyUI comfy_extras/nodes_audio.py at 026ed501 (EmptyLatentAudio, lines 31-35, ConditioningStableAudio,
+# lines 58-62, and vae_decode_audio, lines 99-113, the body of VAEDecodeAudio, copied as they are) and nodes.py at
+# 026ed501 (ConditioningZeroOut.zero_out, lines 285-303). The decode takes the audio VAE and the latent and returns the
+# dict of the node, the waveform [B, C, T] and the sample rate of the VAE. The empty latent takes the seconds and the
+# batch size and returns the latent dict of the node, the conditioning one takes and returns the positive and the
+# negative. zero_out returns the conditioning with its tensors zeroed, the negative of the audio families that declare
+# it. tools/comfy_contract.json keeps the hash of every upstream body. conditioning_stable_audio is reForge's, not a
+# copy, and the contract keeps it as a local function with the hash of its source and the copy it calls: it gives
+# seconds_start its node default.
 import torch
+
+import comfy.model_management
+import node_helpers
+
+
+# EmptyLatentAudio.execute
+def empty_latent_audio(seconds, batch_size):
+    length = round((seconds * 44100 / 2048) / 2) * 2
+    latent = torch.zeros([batch_size, 64, length], device=comfy.model_management.intermediate_device())
+    return {"samples": latent, "type": "audio", "downscale_ratio_temporal": 2048}
+
+
+# ConditioningStableAudio.execute
+def conditioning_stable_audio_node(positive, negative, seconds_start, seconds_total):
+    positive = node_helpers.conditioning_set_values(positive, {"seconds_start": seconds_start, "seconds_total": seconds_total})
+    negative = node_helpers.conditioning_set_values(negative, {"seconds_start": seconds_start, "seconds_total": seconds_total})
+    return positive, negative
+
+
+# reForge's, not a copy: ConditioningStableAudio with seconds_start at its node default
+def conditioning_stable_audio(positive, negative, seconds_total, seconds_start=0.0):
+    return conditioning_stable_audio_node(positive, negative, seconds_start, seconds_total)
 
 
 # vae_decode_audio, which VAEDecodeAudio.execute returns

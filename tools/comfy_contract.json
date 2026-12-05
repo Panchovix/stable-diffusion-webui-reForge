@@ -157,6 +157,27 @@
  ],
  "python": "3.12",
  "recipes": {
+  "audio.conditioning_stable_audio": {
+   "body_hash": "2a9e74b2e806232fba73a503c9c69114f1d5838b360de3d935e1da364a99ae85",
+   "calls": [
+    "audio.conditioning_stable_audio_node"
+   ],
+   "kind": "local"
+  },
+  "audio.conditioning_stable_audio_node": {
+   "body_hash": "bf9dc7aa7d3629e2027fcc60959989bf3d2c53a0cea02ef32e9d572411681ae8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio.py",
+   "symbol": "ConditioningStableAudio.execute"
+  },
+  "audio.empty_latent_audio": {
+   "body_hash": "972f6bbbb527d2bea2f78b468250e0df259d446444589fe61685a44f44504d4d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio.py",
+   "symbol": "EmptyLatentAudio.execute"
+  },
   "audio.vae_decode_audio": {
    "body_hash": "b42e66d93955cc91cae11d3f6e8840ec1e6bc7333e4973b4bd8a08c01b82b3a2",
    "commit": "026ed501",

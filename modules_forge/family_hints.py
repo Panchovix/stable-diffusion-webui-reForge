@@ -77,7 +77,9 @@ CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom I
 # the node when they are more than positive, negative and latent, and the infotext label of the recipe. An audio_latent
 # recipe makes the empty latent of an audio family in txt2img: it takes seconds, the duration of the request, and
 # batch_size, and returns the latent dict of the node, with the downscale_ratio_temporal the sampling passes to
-# fix_empty_latent_channels when the node sets one. An audio family without one stops before the text encoder runs
+# fix_empty_latent_channels when the node sets one. An audio family without one stops before the text encoder runs. A
+# conditioning recipe takes the positive and the negative before each sampling pass, the frame rate when it takes one,
+# and the argument its duration key names gets the seconds of the audio latent unless the request sets it
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -161,6 +163,10 @@ RECIPES = {
         'outputs': ('positive', 'negative', 'latent', 'video_frame_offset'), 'choices': {'replacement_mode': (False, True)},
     },
     'trim_video_latent': {'function': 'wan.trim_video_latent', 'applies_to': 'latent'},
+    # EmptyLatentAudio, also the latent of Stable Audio 3: its 64 channels and ratio 2048 go through
+    # fix_empty_latent_channels as in ComfyUI. ConditioningStableAudio, off by default
+    'sa_latent': {'function': 'audio.empty_latent_audio', 'applies_to': 'audio_latent'},
+    'sa_conditioning': {'function': 'audio.conditioning_stable_audio', 'applies_to': 'conditioning', 'duration': 'seconds_total', 'infotext': 'Audio conditioning recipe'},
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -441,8 +447,16 @@ HINTS = {
     'CogVideoX_I2V': {'label': 'CogVideoX image to video', 'te_expected': 'cogvideo.cogvideo_te', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled', 'vae': 'cogvideox_vae'}, 'smoke_verified': False},
     'CogVideoX_Inpaint': {'label': 'CogVideoX inpaint', 'te_expected': 'cogvideo.cogvideo_te', 'roles': {'text_encoder': 't5xxl_fp8_e4m3fn_scaled', 'vae': 'cogvideox_vae'}, 'smoke_verified': False},
     'PAN2': {'label': 'PAN 2', 'roles': {'text_encoder': 'qwen3.5_9b_bf16', 'vae': 'wan2.2_vae'}, 'smoke_verified': True},
-    'StableAudio': {'label': 'Stable Audio Open', 'smoke_verified': False},
-    'StableAudio3': {'label': 'Stable Audio 3', 'smoke_verified': False},
+    # Stable Audio Open: the defaults of ComfyUI's audio example, its sampler without the _gpu noise. Stable Audio 3: the
+    # steps, CFG, sampler and scheduler of the Stable Audio 3 blueprint and the 120 s of the small music model card
+    'StableAudio': {
+        'label': 'Stable Audio Open', 'defaults': {'steps': 50, 'cfg': 4.98, 'sampler': 'dpmpp_3m_sde', 'scheduler': 'exponential', 'duration': 47.6, 'recipes': {'sa_latent': {}}},
+        'recipes': ('sa_latent', 'sa_conditioning'), 'roles': {'text_encoder': 't5-base'}, 'smoke_verified': False,
+    },
+    'StableAudio3': {
+        'label': 'Stable Audio 3', 'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'lcm', 'scheduler': 'simple', 'duration': 120.0, 'recipes': {'sa_latent': {}}},
+        'recipes': ('sa_latent',), 'roles': {'text_encoder': 't5gemma_b_b_ul2'}, 'smoke_verified': False,
+    },
     'ACEStep': {'label': 'ACE-Step', 'kind': 'audio', 'smoke_verified': False},
     'ACEStep15': {'label': 'ACE-Step 1.5', 'roles': {'vae': 'ace_1.5_vae'}, 'smoke_verified': False},
     'MiniMaxMusic3': {'label': 'MiniMax Music 3', 'roles': {'text_encoder': 'minimax_music3_text_encoder_pruned_int8_convrot', 'vae': 'minimax_music3_dav'}, 'smoke_verified': False},

@@ -70,6 +70,8 @@ OTHER = {
     'WAN22_RelayVSR': 'relayvsr_x2_lightx2v_int8_convrot.safetensors', 'HunyuanVideo15_SR_Distilled': 'hunyuanvideo1.5_720p_sr_distilled_fp8_scaled.safetensors',
 }
 AUDIO_CLASSES = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'MiniMaxMusic3', 'YuE2'}
+# audio classes whose hints declare an audio_latent recipe: txt2img goes on to sampling
+AUDIO_TXT2IMG = {'StableAudio', 'StableAudio3'}
 # classes whose smoke window matched ComfyUI: 32 image and 11 video
 SMOKE_VERIFIED = {
     'Chroma', 'ChromaRadiance', 'LongCatImage', 'PixelDiTT2I', 'Ideogram4', 'MageFlow', 'QwenImage21', 'QwenImage', 'HunyuanImage21', 'CosmosT2IPredict2',
@@ -166,13 +168,22 @@ def run_checks():
     for name in sorted(AUDIO_CLASSES):
         # without a VAE or with an init latent anything past the stop raises something else
         p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=described[name], forge_objects=None), init_latent=object(), resize_mode=0)
-        for path, run in (('txt2img', lambda: native_pipeline.empty_latent(described[name], 1, 64, 64)), ('img2img', lambda: native_pipeline.init_latent(p, None)), ('generate', lambda: native_pipeline.generate(p))):
+        txt2img = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=described[name], forge_objects=None), init_latent=None)
+        first = (lambda: native_pipeline.generate(txt2img)) if name in AUDIO_TXT2IMG else (lambda: native_pipeline.empty_latent(described[name], 1, 64, 64))
+        for path, run in (('txt2img', first), ('img2img', lambda: native_pipeline.init_latent(p, None)), ('generate', lambda: native_pipeline.generate(p))):
             try:
                 run()
             except Exception as e:
                 stops[name, path] = str(e) if isinstance(e, NotImplementedError) else repr(e)
     print('audio stops:', stops)
-    checks['audio: txt2img, img2img and inpaint stop before sampling with a message that names the family and its class'] = all(stops.get((n, path)) == f'native pipeline not implemented yet for audio models ({described[n].label}, {n})' for n in AUDIO_CLASSES for path in ('txt2img', 'img2img', 'generate'))
+
+    def stop(n):
+        return f'native pipeline not implemented yet for audio models ({described[n].label}, {n})'
+
+    checks['audio: txt2img, img2img and inpaint stop before sampling with a message that names the family and its class, except txt2img of Stable Audio Open and 3'] = (
+        all(stops.get((n, path)) == stop(n) for n in AUDIO_CLASSES for path in ('txt2img', 'img2img', 'generate') if not (n in AUDIO_TXT2IMG and path == 'txt2img')))
+    checks['audio: txt2img of Stable Audio Open and 3 goes past the stop'] = all(
+        stops.get((n, 'txt2img')) is not None and 'native pipeline not implemented yet' not in stops[n, 'txt2img'] and native_pipeline.stop_audio(described[n], txt2img=True) is None for n in AUDIO_TXT2IMG)
     checks['kind image by hint for the image classes with a 3D latent'] = all(described[n].kind == 'image' and described[n].frames_rule is None for n in ('QwenImage', 'JoyImage', 'MingImage', 'CosmosT2IPredict2', 'HunyuanImage21Refiner'))
     checks['pixel space: exactly the classes with an RGB latent at full size'] = {n for n, f in described.items() if role_loader.pixel_space(f)} == PIXEL_SPACE
     vae = comfy.sd.VAE(sd={'pixel_space_vae': torch.tensor(1.0)})

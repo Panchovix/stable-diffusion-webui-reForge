@@ -92,6 +92,33 @@ def run_checks():
     flux3 = families_now["Flux3"]
     checks["Flux3: roles for the Automatic choice and the defaults of the official Klein templates, distilled and base"] = flux3.roles == {"text_encoder": "qwen3vl_4b_fp8_scaled", "vae": "flux2-vae_small"} and flux3.defaults == {"steps": 16, "cfg": 1.0, "sampler": "euler", "scheduler": "simple", "shift": math.log(16)} and flux3.variants == {"base": {"match": "klein-base", "defaults": {"steps": 50, "cfg": 4.0}}} and flux3.clip_type == "FLUX3"
     checks["the a1111 descriptors keep the hint fields at their defaults"] = all((f.clip_type, f.label, f.defaults, f.verified) == (None, None, None, False) for n, f in families_now.items() if n in A1111)
+
+    from unittest import mock
+    from modules import sd_text_encoder, shared
+    from modules_forge import role_loader
+    sa, sa3 = families_now["StableAudio"], families_now["StableAudio3"]
+    checks["Stable Audio Open and 3: still kind audio on their 1D latent, their text encoder role, the defaults of the ComfyUI example and of the blueprint with the card duration, sa_latent on both and sa_conditioning on Open, off"] = (
+        (sa.kind, sa3.kind, sa.size_multiple, sa3.size_multiple, sa.clip_type, sa3.clip_type) == ("audio", "audio", None, None, None, None)
+        and (sa.roles, sa3.roles) == ({"text_encoder": "t5-base"}, {"text_encoder": "t5gemma_b_b_ul2"})
+        and sa.defaults == {"steps": 50, "cfg": 4.98, "sampler": "dpmpp_3m_sde", "scheduler": "exponential", "duration": 47.6, "recipes": {"sa_latent": {}}}
+        and sa3.defaults == {"steps": 8, "cfg": 1.0, "sampler": "lcm", "scheduler": "simple", "duration": 120.0, "recipes": {"sa_latent": {}}}
+        and (sa.recipes, sa3.recipes) == (("sa_latent", "sa_conditioning"), ("sa_latent",))
+        and family_hints.RECIPES["sa_latent"] == {"function": "audio.empty_latent_audio", "applies_to": "audio_latent"}
+        and family_hints.RECIPES["sa_conditioning"] == {"function": "audio.conditioning_stable_audio", "applies_to": "conditioning", "duration": "seconds_total", "infotext": "Audio conditioning recipe"}
+        and (sa.te_expected, sa3.te_expected) == ("sa_t5.SAT5Model", "sa3.SAT5GemmaModel") and not (sa.negative_cond or sa3.negative_cond))
+    with tempfile.TemporaryDirectory() as folder:
+        options = [types.SimpleNamespace(label=f"TE: {name}", model_name=name, te_info=types.SimpleNamespace(filename=os.path.join(folder, f"{name}.safetensors")))
+                   for name in ("t5xxl_fp8_e4m3fn_scaled", "t5-base", "t5gemma_b_b_ul2")]
+        with mock.patch.object(shared.cmd_opts, "text_encoders_dir", [folder]), mock.patch.object(sd_text_encoder, "text_encoder_options", options), mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}):
+            picked = [role_loader.text_encoder_option(f, types.SimpleNamespace(model_name=checkpoint)).label for f, checkpoint in ((sa, "stable-audio-open-1.0"), (sa3, "stable_audio_3_small_music"))]
+            options.pop()
+            try:
+                role_loader.text_encoder_option(sa3, types.SimpleNamespace(model_name="stable_audio_3_small_music"))
+                missing = None
+            except RuntimeError as e:
+                missing = str(e)
+    checks["Automatic loads the text encoder the Stable Audio hints name from models/text_encoders, and without it stops naming the file"] = (
+        picked == ["TE: t5-base", "TE: t5gemma_b_b_ul2"] and missing == "Stable Audio 3 needs a text encoder: put t5gemma_b_b_ul2.safetensors in models/text_encoders or choose one in the Text Encoder setting")
     return checks
 
 

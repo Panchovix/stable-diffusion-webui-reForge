@@ -233,7 +233,10 @@ def audio_latent(p, family, variant):
     if seconds is not None and not seconds > 0:
         raise ValueError(f'{label(family)}: duration takes a number of seconds above 0, not {seconds!r}')
     fixed = {'batch_size': p.batch_size, **({} if seconds is None else {'seconds': seconds})}
-    return call(name, recipe(name), **keywords(name, fixed, args))
+    kwargs = keywords(name, fixed, args)
+    # the seconds of the latent, for the conditioning recipes that take them
+    p.native_duration = kwargs.get('seconds')
+    return call(name, recipe(name), **kwargs)
 
 
 def encode(vae, pixels):
@@ -943,8 +946,15 @@ def role_name(family, role):
 
 
 def conditioned(p, family, positive, negative):
+    import inspect
+    from modules_forge import family_hints
+
     for name, function, args in active(p, family, 'conditioning'):
-        positive, negative = call(name, function, positive, negative, **keywords(name, {'frame_rate': fps(p)}, args))
+        spec = family_hints.RECIPES[name]
+        fixed = {'frame_rate': fps(p)} if 'frame_rate' in inspect.signature(function).parameters else {}
+        given = {spec['duration']: getattr(p, 'native_duration', None)} if 'duration' in spec else {}
+        positive, negative = call(name, function, positive, negative, **keywords(name, fixed, dict(given, **args)))
+        p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
     return positive, negative
 
 
