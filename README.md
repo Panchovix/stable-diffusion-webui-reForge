@@ -66,6 +66,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | Stable Audio Open and 3 | text to audio and music, duration from the request, LCM and the DPM++ SDE samplers as in ComfyUI |
 | ACE-Step 1.0 | text to music from tags and lyrics, lyrics strength and the tonemap on or off (API) |
 | ACE-Step 1.5 | text to music from tags and lyrics, batches, bpm, time signature, language, key and audio codes (API) |
+| MiniMax Music 3 | text to music from a caption and lyrics, the text encoder sets the length |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
