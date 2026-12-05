@@ -93,7 +93,7 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
         if i == gallery_index:
             if shared.opts.hires_button_gallery_inset:
                 fake_image = Image.new(mode="RGB", size=(1, 1))
-                fake_image.already_saved_as = image["name"].rsplit('?', 1)[0]
+                fake_image.already_saved_as = image[0].filename.rsplit('?', 1)[0]
                 new_gallery.append(fake_image)
                 geninfo["infotexts"][gallery_index+1: gallery_index+1] = processed.infotexts
             else:
@@ -101,7 +101,7 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
             new_gallery.extend(processed.images)
         else:
             fake_image = Image.new(mode="RGB", size=(1, 1))
-            fake_image.already_saved_as = image["name"].rsplit('?', 1)[0]
+            fake_image.already_saved_as = image[0].filename.rsplit('?', 1)[0]
             new_gallery.append(fake_image)
 
     return new_gallery, json.dumps(geninfo), plaintext_to_html(processed.info), plaintext_to_html(processed.comments, classname="comments")

@@ -91,6 +91,13 @@ def image_from_url_text(filedata):
 
         filedata = filedata[0]
 
+    # Gradio 4 gallery item: (image, caption)
+    if isinstance(filedata, tuple) and len(filedata) == 2:
+        filedata = filedata[0]
+
+    if isinstance(filedata, Image.Image):
+        return filedata
+
     if filedata.startswith("data:image/png;base64,"):
         filedata = filedata[len("data:image/png;base64,"):]
 
@@ -426,7 +433,8 @@ def create_override_settings_dict(text_pairs):
     res = {}
 
     params = {}
-    for pair in text_pairs:
+    # Gradio 4 sends None for the empty hidden multiselect, Gradio 3 sent []
+    for pair in text_pairs or []:
         k, v = pair.split(":", maxsplit=1)
 
         params[k] = v.strip()

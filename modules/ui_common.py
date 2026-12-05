@@ -199,7 +199,7 @@ def create_output_panel(tabname, outdir, toprow=None):
 
         with gr.Column(variant='panel', elem_id=f"{tabname}_results_panel"):
             with gr.Group(elem_id=f"{tabname}_gallery_container"):
-                res.gallery = gr.Gallery(label='Output', show_label=False, elem_id=f"{tabname}_gallery", columns=4, preview=True, height=shared.opts.gallery_height or None)
+                res.gallery = gr.Gallery(label='Output', show_label=False, elem_id=f"{tabname}_gallery", columns=4, preview=True, height=shared.opts.gallery_height or None, interactive=False, type="pil")
             if tabname != "extras":
                 res.video = gr.Video(label='Video', interactive=False, visible=False, elem_id=f"{tabname}_video")
                 res.audio = gr.Audio(label='Audio', interactive=False, visible=False, elem_id=f"{tabname}_audio")

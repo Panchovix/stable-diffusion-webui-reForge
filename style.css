@@ -398,7 +398,7 @@ div#extras_scale_to_tab div.form{
     z-index: 5;
 }
 
-.image-buttons > .form{
+.image-buttons, .image-buttons > .form{
     justify-content: center;
 }
 
