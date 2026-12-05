@@ -1264,6 +1264,179 @@ def run_checks():
         and lora is not None and diffusers is not None and adapter is not None and unknown is None
         and not any(hasattr(supported_controlnet, name) for name in ("FORK_BUILT", "cldm", "ControlLora", "ControlNet")))
 
+    import comfy.cldm.cldm
+    from comfy.cldm.control_types import UNION_CONTROLNET_TYPES
+    from lib_controlnet import external_code, infotext as cn_infotext
+    from lib_controlnet.enums import ControlNetUnionControlType as UnionType
+
+    def from_dict(**fields):
+        return external_code.ControlNetUnit.from_dict(dict(dict(enabled=True, module="canny", model="m [1]"), **fields))
+
+    rejected = []
+    for bad in ("hard edge", "Canny", 3):
+        try:
+            from_dict(union_control_type=bad)
+            rejected.append(None)
+        except (ValueError, TypeError) as e:
+            rejected.append((type(e).__name__, str(e)))
+    checks["CN5: the API unit takes union_control_type with the values of ControlNetUnionControlType, Unknown when it is left out, and rejects any other value"] = (
+        all(from_dict(union_control_type=t.value).union_control_type is t for t in UnionType) and from_dict().union_control_type is UnionType.UNKNOWN
+        and [r[0] for r in rejected] == ["ValueError", "ValueError", "TypeError"]
+        and rejected[0][1] == 'union_control_type must be one of OpenPose, Depth, Soft Edge, Hard Edge, Normal Map, Segmentation, Tile, Inpaint, Unknown, not "hard edge"')
+
+    typed_text, auto_text = cn_infotext.serialize_unit(from_dict(union_control_type="Hard Edge")), cn_infotext.serialize_unit(from_dict())
+    pasted = {"ControlNet 0": typed_text, "ControlNet 1": auto_text}
+    cn_infotext.Infotext.on_infotext_pasted("", pasted)
+    # the paste turns each value into the string of its textbox, and the unit reads the textbox through from_dict
+    restored = [from_dict(union_control_type=str(pasted[f"ControlNet {i} union_control_type"])).union_control_type for i in (0, 1)]
+    checks["CN5: the infotext writes a union type like the control mode, leaves the automatic one out so other units keep their infotext, and pasting it restores both"] = (
+        typed_text == auto_text + ", Union Control Type: ControlNetUnionControlType.HARD_EDGE"
+        and auto_text == "Module: canny, Model: m [1], Weight: 1.0, Resize Mode: ResizeMode.INNER_FIT, Guidance Start: 0.0, Guidance End: 1.0, Pixel Perfect: False, Control Mode: ControlMode.BALANCED, Hr Option: HiResFixOption.BOTH"
+        and restored == [UnionType.HARD_EDGE, UnionType.UNKNOWN]
+        and all(cn_infotext.serialize_unit(external_code.ControlNetUnit(module="canny", model="m [1]", union_control_type=v)) == auto_text for v in ("Unknown", "ControlNetUnionControlType.UNKNOWN")))
+
+    import ast as pyast
+    ui_source = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet", "lib_controlnet", "controlnet_ui", "controlnet_ui_group.py")).read())
+    unit_args = next(n.value for n in pyast.walk(ui_source) if isinstance(n, pyast.Assign) and getattr(n.targets[0], "id", None) == "unit_args")
+    ui_inputs = [e.value.attr if e.attr == "input_gallery" else e.attr for e in unit_args.elts]
+    checks["CN5: the hidden Union Control Type textbox of the UI is an input of the unit, at the place of its field, so create_unit reads it into union_control_type"] = (
+        ui_inputs == list(vars(external_code.ControlNetUnit()))[:len(ui_inputs)] and ui_inputs[-1] == "union_control_type")
+
+    def tiny_cldm(union):
+        torch.manual_seed(0)
+        model = comfy.cldm.cldm.ControlNet(image_size=8, in_channels=4, model_channels=320, hint_channels=3, num_res_blocks=1, channel_mult=(1,), num_head_channels=64, use_spatial_transformer=True,
+                                           transformer_depth=[0], transformer_depth_middle=-1, context_dim=8, union_controlnet_num_control_type=8 if union else None)
+        with torch.no_grad():
+            for weight in model.parameters():
+                weight.normal_(0, 0.02)
+        return model
+
+    union_model, plain_model = tiny_cldm(True), tiny_cldm(False)
+    inputs = dict(x=torch.randn(1, 4, 8, 8), hint=torch.rand(1, 3, 64, 64), timesteps=torch.tensor([500.0]), context=torch.randn(1, 2, 8))
+
+    def same(a, b):
+        return all(torch.equal(x, y) for key in ("middle", "output") for x, y in zip(a[key], b[key]))
+    with torch.no_grad():
+        union_none, union_auto, union_hard = (union_model(**inputs, **kwargs) for kwargs in ({}, {"control_type": []}, {"control_type": [3]}))
+        plain_none, plain_auto = (plain_model(**inputs, **kwargs) for kwargs in ({}, {"control_type": []}))
+    checks["CN5: control_type [] gives a union cldm the output it has without the argument and a type changes it, and a cldm that is not union ignores it"] = (
+        same(union_none, union_auto) and not same(union_none, union_hard) and same(plain_none, plain_auto))
+
+    class ChainUnet:
+        def __init__(self, chain=()):
+            self.chain = list(chain)
+
+        def clone(self):
+            return ChainUnet(self.chain)
+
+        def add_patched_controlnet(self, cnet):
+            self.chain.append(cnet)
+
+    cached = {"union": comfy.controlnet.ControlNet(union_model, load_device=torch.device("cpu")), "plain": comfy.controlnet.ControlNet(plain_model, load_device=torch.device("cpu"))}
+    copies, notices, union_script = {}, [], cn_script.ControlNetForForgeOfficial()
+    for kind, control in cached.items():
+        patcher = supported_controlnet.ControlNetPatcher(control)
+        for union_type in ("Unknown", "Hard Edge"):
+            params = cn_script.ControlNetCachedParameters()
+            params.model, params.control_cond, params.control_mask = patcher, torch.rand(1, 3, 64, 64), None
+            params.preprocessor = types.SimpleNamespace(name="none", use_soft_projection_in_hr_fix=False, process_before_every_sampling=lambda p, cond, mask, *args, **kwargs: (cond, mask))
+            p = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=ChainUnet()), is_sdxl=True), batch_size=1, iteration=0)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                union_script.process_unit_before_every_sampling(p, from_dict(module="none", union_control_type=union_type), params)
+            copies[kind, union_type] = p.sd_model.forge_objects.unet.chain[-1].control
+            notices += [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+    checks["CN5: the union type of the unit reaches extra_args of the copy the unit samples with as SetUnionControlNetType sets it, [] in automatic, and never the cached ControlNet"] = (
+        copies["union", "Hard Edge"].extra_args == {"control_type": [3]} and copies["union", "Unknown"].extra_args == {"control_type": []}
+        and all(control.extra_args == {} for control in cached.values()) and all(copies[k] is not cached[k[0]] for k in copies)
+        and all(copies[k].control_model is cached[k[0]].control_model for k in copies))
+    checks["CN5: a ControlNet that is not union keeps the extra_args of a plain copy in automatic and with a union type, and sampling prints no notice for it"] = (
+        copies["plain", "Unknown"].extra_args == copies["plain", "Hard Edge"].extra_args == cached["plain"].copy().extra_args == {} and notices == [])
+
+    import logging
+
+    class Collect(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.lines = []
+
+        def emit(self, record):
+            self.lines.append(record.getMessage())
+
+    patchers = {"union [1]": supported_controlnet.ControlNetPatcher(cached["union"]), "plain [2]": supported_controlnet.ControlNetPatcher(cached["plain"])}
+    union_units = [dict(enabled=True, module="canny", model=model, union_control_type=union_type)
+                   for model, union_type in (("union [1]", "Hard Edge"), ("plain [2]", "Hard Edge"), ("plain [2]", "Unknown"), ("union [1]", "Unknown"), ("lllite [3]", "Hard Edge"))]
+    flux = types.SimpleNamespace(family=types.SimpleNamespace(sampling_mode="native", label="Flux", name="flux"), forge_objects=sdxl.forge_objects)
+    collect, written, union_out = Collect(), {}, io.StringIO()
+    saved = (global_state.controlnet_filename_dict, model_index.control_file, sd_models.model_data.sd_model)
+    global_state.controlnet_filename_dict = {"None": "model.safetensors", "union [1]": "/x/union.safetensors", "plain [2]": "/x/plain.safetensors", "lllite [3]": "/x/lllite.safetensors"}
+    model_index.control_file = {"/x/lllite.safetensors": {"patch": "lllite"}}.get
+    cn_script.logger.addHandler(collect)
+    try:
+        for name, model, units in (("sd", sdxl, union_units), ("native", flux, union_units[:1])):
+            sd_models.model_data.sd_model = model
+            union_script = cn_script.ControlNetForForgeOfficial()
+            union_script.process_unit_after_click_generate = lambda p, unit, params, *args, **kwargs: setattr(params, "model", patchers[unit.model])
+            union_script.native_problem = lambda p, unit, preprocessor: None
+            p = types.SimpleNamespace(sd_model=model, extra_generation_params={})
+            with contextlib.redirect_stdout(union_out):
+                union_script.process(p, *units)
+            written[name] = dict(p.extra_generation_params)
+    finally:
+        cn_script.logger.removeHandler(collect)
+        global_state.controlnet_filename_dict, model_index.control_file, sd_models.model_data.sd_model = saved
+    plain_text = cn_infotext.serialize_unit(from_dict(model="plain [2]"))
+    checks["CN5: the union type a unit carries from the Control Type filter stays in the infotext only where a union ControlNet on SD takes it, elsewhere the console says it does not apply, with no notice"] = (
+        written["sd"]["ControlNet 0"] == cn_infotext.serialize_unit(from_dict(model="union [1]", union_control_type="Hard Edge")) == cn_infotext.serialize_unit(from_dict(model="union [1]")) + ", Union Control Type: ControlNetUnionControlType.HARD_EDGE"
+        and written["sd"]["ControlNet 1"] == written["sd"]["ControlNet 2"] == plain_text
+        and written["sd"]["ControlNet 3"] == cn_infotext.serialize_unit(from_dict(model="union [1]"))
+        and written["sd"]["ControlNet 4"] == cn_infotext.serialize_unit(from_dict(model="lllite [3]"))
+        and written["native"]["ControlNet 0"] == cn_infotext.serialize_unit(from_dict(model="union [1]"))
+        and [x for x in collect.lines if "union control type" in x] == ["ControlNet plain [2] is not a union ControlNet: the union control type Hard Edge does not apply",
+                                                                       "ControlNet union [1] on Flux: the union control type Hard Edge does not apply"]
+        and [x for x in union_out.getvalue().splitlines() if x.startswith("Notice")] == ["Notice: ControlNet lllite [3] has no effect on SDXL: lllite.safetensors is a model patch, it applies only on a native family. Skipped"])
+    types_in_order = [t for t in UnionType if t is not UnionType.UNKNOWN]
+    checks["CN5: every union type of the unit has its number in comfy's UNION_CONTROLNET_TYPES, the order of the enum"] = (
+        [UNION_CONTROLNET_TYPES[cn_script.UNION_TYPE_NAMES[t]] for t in types_in_order] == [t.int_value() for t in types_in_order] == list(range(8))
+        and sorted(cn_script.UNION_TYPE_NAMES.values()) == sorted(UNION_CONTROLNET_TYPES))
+
+    class Unet:
+        def __init__(self, model):
+            self.model = model
+
+    class Base:
+        pass
+
+    taken = []
+    base = Base()
+    loaded_unet, lora_unet = Unet(base), Unet(base)
+    files = {"/x/diff_control_sd15_canny_fp16.safetensors": {"control_model.zero_convs.0.0.weight": 0, "difference": 0}, "/x/canny.safetensors": {"control_model.zero_convs.0.0.weight": 0}}
+    loads = []
+
+    @functools.lru_cache(maxsize=5)
+    def fake_cache(filename):
+        loads.append(os.path.basename(filename))
+        return supported_controlnet.ControlNetPatcher.try_build_from_state_dict(dict(files[filename]), filename)
+
+    saved = (supported_controlnet.load_controlnet_state_dict, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once, cn_script.cached_controlnet_loader)
+    supported_controlnet.load_controlnet_state_dict = lambda sd, model=None, model_options={}: taken.append(model) or Control()
+    loaded = types.SimpleNamespace(forge_objects_original=types.SimpleNamespace(unet=loaded_unet), forge_objects=types.SimpleNamespace(unet=lora_unet))
+    sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once, cn_script.cached_controlnet_loader = loaded, True, fake_cache
+    try:
+        diff = cn_script.load_control_model("/x/diff_control_sd15_canny_fp16.safetensors", lora_unet)
+        plain = cn_script.load_control_model("/x/canny.safetensors", lora_unet)
+        same_checkpoint = [cn_script.load_control_model(name, Unet(base)) for name in files]
+        loaded.forge_objects_original.unet = loaded.forge_objects.unet = other_unet = Unet(Base())
+        other_checkpoint = [cn_script.load_control_model(name, other_unet) for name in files]
+    finally:
+        supported_controlnet.load_controlnet_state_dict, sd_models.model_data.sd_model, sd_models.model_data.was_loaded_at_least_once, cn_script.cached_controlnet_loader = saved
+    checks["CN5: a Diff ControlNet (difference key) loads with model= the UNet patcher of the loaded checkpoint without LoRAs as DiffControlNetLoader, any other file without a model as before"] = (
+        taken[:2] == [loaded_unet, None] and diff.diff_base() is base and plain.diff_base is None)
+    checks["CN5: the cached Diff ControlNet loads again with the new checkpoint after a checkpoint change, and stays cached while the checkpoint stays"] = (
+        same_checkpoint == [diff, plain] and other_checkpoint[0] is not diff and other_checkpoint[0].diff_base() is other_unet.model
+        and loads == ["diff_control_sd15_canny_fp16.safetensors", "canny.safetensors", "diff_control_sd15_canny_fp16.safetensors", "canny.safetensors"]
+        and taken[2:] == [other_unet, None])
+
     import ast as pyast
     ams_script = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py")).read())
     radios = {kw.value.value: [e.value for e in node.args[0].elts] for node in pyast.walk(ams_script)

@@ -14,7 +14,8 @@ def apply_controlnet_advanced(
         negative_advanced_weighting=None,
         advanced_frame_weighting=None,
         advanced_sigma_weighting=None,
-        advanced_mask_weighting=None
+        advanced_mask_weighting=None,
+        control_type=None
 ):
     """
 
@@ -58,9 +59,16 @@ def apply_controlnet_advanced(
     This should be a tensor with shape B 1 H W where the H and W can be arbitrary.
     This mask will be resized automatically to match the shape of all injection layers.
 
+    # control_type
+
+    The control_type extra argument of a union ControlNet, set on the copy as SetUnionControlNetType does:
+    a list with the number of the type, [] for automatic. None leaves the extra arguments as they are.
+
     """
 
     cnet = controlnet.copy().set_cond_hint(image_bchw, strength, (start_percent, end_percent))
+    if control_type is not None:
+        cnet.set_extra_arg('control_type', control_type)
     cnet.positive_advanced_weighting = positive_advanced_weighting
     cnet.negative_advanced_weighting = negative_advanced_weighting
     cnet.advanced_frame_weighting = advanced_frame_weighting

@@ -1,4 +1,5 @@
 import os
+import weakref
 from comfy.controlnet import load_t2i_adapter, load_controlnet_state_dict
 from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.shared import add_supported_control_model
@@ -37,13 +38,21 @@ class ControlNetPatcher(ControlModelPatcher):
         if kind is not None:
             # comfy.controlnet.load_controlnet takes the global average pooling from the name the same way
             filename = os.path.splitext(ckpt_path)[0]
-            control = load_controlnet_state_dict(controlnet_data, model_options={'global_average_pooling': True} if filename.endswith(("_shuffle", "_shuffle_fp16")) else {})
+            # a Diff ControlNet adds the weights of the loaded checkpoint, without LoRAs, to its own, as DiffControlNetLoader does
+            model = None
+            if 'difference' in controlnet_data:
+                from modules import shared
+                model = shared.sd_model.forge_objects_original.unet
+            control = load_controlnet_state_dict(controlnet_data, model=model, model_options={'global_average_pooling': True} if filename.endswith(("_shuffle", "_shuffle_fp16")) else {})
             if control is None:
                 return None
             if getattr(control, 'control_model', None) is not None:
                 # the InstantID modifier of IPAdapterPlus.py finds its ControlNet by this name
                 control.control_model.model_file_name = os.path.basename(ckpt_path)
-            return ControlNetPatcher(control)
+            patcher = ControlNetPatcher(control)
+            if model is not None:
+                patcher.diff_base = weakref.ref(model.model)
+            return patcher
 
         net = load_t2i_adapter(controlnet_data)
         if net is None:
@@ -60,6 +69,16 @@ class ControlNetPatcher(ControlModelPatcher):
         self.advanced_frame_weighting = None
         self.advanced_sigma_weighting = None
         self.advanced_mask_weighting = None
+        self.control_type = None
+        self.diff_base = None
+
+    def diff_base_changed(self, unet):
+        # a Diff ControlNet holds the weights of the UNet it loaded with
+        return self.diff_base is not None and self.diff_base() is not unet.model
+
+    def is_union(self):
+        # a union cldm (xinsir union and promax) has the task embedding that control_type indexes
+        return getattr(getattr(self.model_patcher, 'control_model', None), 'task_embedding', None) is not None
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         unet = process.sd_model.forge_objects.unet
@@ -74,7 +93,8 @@ class ControlNetPatcher(ControlModelPatcher):
             negative_advanced_weighting=self.negative_advanced_weighting,
             advanced_frame_weighting=self.advanced_frame_weighting,
             advanced_sigma_weighting=self.advanced_sigma_weighting,
-            advanced_mask_weighting=self.advanced_mask_weighting
+            advanced_mask_weighting=self.advanced_mask_weighting,
+            control_type=self.control_type
         )
         process.sd_model.forge_objects.unet = unet
         return

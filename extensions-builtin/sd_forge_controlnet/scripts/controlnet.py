@@ -26,9 +26,9 @@ from lib_controlnet.controlnet_ui.photopea import Photopea
 from lib_controlnet.logging import logger
 from modules.processing import StableDiffusionProcessingImg2Img, StableDiffusionProcessingTxt2Img, \
     StableDiffusionProcessing
-from lib_controlnet.infotext import Infotext
+from lib_controlnet.infotext import Infotext, field_to_displaytext
 from modules_forge.forge_util import HWC3, numpy_to_pytorch
-from lib_controlnet.enums import HiResFixOption
+from lib_controlnet.enums import HiResFixOption, ControlNetUnionControlType
 from lib_controlnet.api import controlnet_api
 
 import numpy as np
@@ -37,8 +37,9 @@ import functools
 from PIL import Image
 from modules_forge.shared import try_load_supported_control_model
 from modules_forge import model_index, native_pipeline
-from modules_forge.supported_controlnet import ControlModelPatcher, ModelPatchPatcher
+from modules_forge.supported_controlnet import ControlModelPatcher, ControlNetPatcher, ModelPatchPatcher
 from modules_forge.comfy_recipes import model_patch
+from comfy.cldm.control_types import UNION_CONTROLNET_TYPES
 
 # Gradio 3.32 bug fix
 import tempfile
@@ -48,6 +49,18 @@ os.makedirs(gradio_tempfile_path, exist_ok=True)
 
 global_state.update_controlnet_filenames()
 
+# the union type of a unit as the name SetUnionControlNetType takes
+UNION_TYPE_NAMES = {
+    ControlNetUnionControlType.OPENPOSE: "openpose",
+    ControlNetUnionControlType.DEPTH: "depth",
+    ControlNetUnionControlType.SOFT_EDGE: "hed/pidi/scribble/ted",
+    ControlNetUnionControlType.HARD_EDGE: "canny/lineart/anime_lineart/mlsd",
+    ControlNetUnionControlType.NORMAL_MAP: "normal",
+    ControlNetUnionControlType.SEGMENTATION: "segment",
+    ControlNetUnionControlType.TILE: "tile",
+    ControlNetUnionControlType.INPAINT: "repaint",
+}
+
 
 @functools.lru_cache(maxsize=shared.opts.data.get("control_net_model_cache_size", 5))
 def cached_controlnet_loader(filename):
@@ -55,6 +68,15 @@ def cached_controlnet_loader(filename):
     if patch is not None:
         return ModelPatchPatcher(model_patch.load_model_patch(filename), patch)
     return try_load_supported_control_model(filename)
+
+
+def load_control_model(filename, unet):
+    model = cached_controlnet_loader(filename)
+    if isinstance(model, ControlNetPatcher) and model.diff_base_changed(unet):
+        # the cache keys by file name, and a Diff ControlNet holds the weights of the checkpoint it loaded with
+        cached_controlnet_loader.cache_clear()
+        model = cached_controlnet_loader(filename)
+    return model
 
 
 class ControlNetCachedParameters:
@@ -441,7 +463,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         else:
             assert unit.model != 'None', 'You have not selected any control model!'
             model_filename = global_state.get_controlnet_filename(unit.model)
-            params.model = cached_controlnet_loader(model_filename)
+            params.model = load_control_model(model_filename, p.sd_model.forge_objects.unet)
             assert params.model is not None, logger.error(f"Recognizing Control Model failed: {model_filename}")
 
         params.preprocessor = preprocessor
@@ -503,6 +525,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         params.model.advanced_frame_weighting = None
         params.model.advanced_sigma_weighting = None
         params.model.target_blocks = unit.ipa_block_weight
+        params.model.control_type = self.union_control_type(unit, params.model)
 
         soft_weighting = {
             'input': [0.09941396206337118, 0.12050177219802567, 0.14606275417942507, 0.17704576264172736,
@@ -554,6 +577,29 @@ class ControlNetForForgeOfficial(scripts.Script):
 
         logger.info(f"ControlNet Method {params.preprocessor.name} patched.")
         return
+
+    @staticmethod
+    def union_control_type(unit: ControlNetUnit, model) -> Optional[List[int]]:
+        # the control_type of SetUnionControlNetType, [] for automatic; None leaves a ControlNet that is not union as it is
+        if not (isinstance(model, ControlNetPatcher) and model.is_union()):
+            return None
+        union_type = external_code.union_control_type_from_value(unit.union_control_type)
+        return [] if union_type == ControlNetUnionControlType.UNKNOWN else [UNION_CONTROLNET_TYPES[UNION_TYPE_NAMES[union_type]]]
+
+    def drop_unused_union_types(self, p, units: List[ControlNetUnit]) -> None:
+        # The Control Type filter of the UI sets a union type on every unit. Where no union ControlNet takes it, the
+        # console says so and the infotext of the unit stays as it is without the type.
+        native = native_pipeline.applies(p.sd_model)
+        for i, unit in enumerate(units):
+            union_type = external_code.union_control_type_from_value(unit.union_control_type)
+            params = self.current_params[i]
+            if union_type == ControlNetUnionControlType.UNKNOWN or (not native and params is not None and self.union_control_type(unit, params.model) is not None):
+                continue
+            if params is not None:
+                where = f'on {native_pipeline.label(p.sd_model.family)}' if native else 'is not a union ControlNet'
+                logger.info(f'ControlNet {unit.model} {where}: the union control type {union_type.value} does not apply')
+            key = Infotext.unit_prefix(i)
+            p.extra_generation_params[key] = p.extra_generation_params[key].replace(f', {field_to_displaytext("union_control_type")}: {unit.union_control_type}', '')
 
     @staticmethod
     def native_problem(p, unit: ControlNetUnit, preprocessor) -> Optional[str]:
@@ -670,6 +716,7 @@ class ControlNetForForgeOfficial(scripts.Script):
             params = ControlNetCachedParameters()
             self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
             self.current_params[i] = params
+        self.drop_unused_union_types(p, enabled_units)
         return
 
     @torch.no_grad()

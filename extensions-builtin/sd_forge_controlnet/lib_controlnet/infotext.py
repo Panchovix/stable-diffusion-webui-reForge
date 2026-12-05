@@ -5,6 +5,7 @@ import gradio as gr
 from modules.processing import StableDiffusionProcessing
 
 from lib_controlnet import external_code
+from lib_controlnet.enums import ControlNetUnionControlType
 from lib_controlnet.logging import logger
 
 
@@ -33,7 +34,8 @@ def serialize_unit(unit: external_code.ControlNetUnit) -> str:
         field_to_displaytext(field): getattr(unit, field)
         for field in external_code.ControlNetUnit.infotext_fields()
         if getattr(unit, field) != -1
-        # Note: exclude hidden slider values.
+        and not (field == "union_control_type" and str(getattr(unit, field)) in (ControlNetUnionControlType.UNKNOWN.value, str(ControlNetUnionControlType.UNKNOWN)))
+        # Note: exclude hidden slider values, and the automatic union type so the infotext of other units does not change.
     }
     if not all("," not in str(v) and ":" not in str(v) for v in log_value.values()):
         logger.error(f"Unexpected tokens encountered:\n{log_value}")

@@ -111,6 +111,21 @@ def control_mode_from_value(value: Union[str, int, ControlMode]) -> ControlMode:
         raise TypeError(f"ControlMode value must be str, int, or ControlMode, not {type(value)}")
 
 
+def union_control_type_from_value(value: Union[str, ControlNetUnionControlType]) -> ControlNetUnionControlType:
+    if isinstance(value, ControlNetUnionControlType):
+        return value
+    if isinstance(value, str):
+        if value.startswith("ControlNetUnionControlType."):
+            member = ControlNetUnionControlType.__members__.get(value.split(".", 1)[1])
+            if member is not None:
+                return member
+        try:
+            return ControlNetUnionControlType(value)
+        except ValueError:
+            raise ValueError(f'union_control_type must be one of {", ".join(e.value for e in ControlNetUnionControlType)}, not "{value}"') from None
+    raise TypeError(f"ControlNetUnionControlType value must be str or ControlNetUnionControlType, not {type(value)}")
+
+
 def visualize_inpaint_mask(img):
     if img.ndim == 3 and img.shape[2] == 4:
         result = img.copy()
@@ -268,6 +283,8 @@ class ControlNetUnit:
     # even advanced_weighting is set.
     advanced_weighting: Optional[List[float]] = None
     ipa_block_weight: Optional[str] = None
+    # Control type of a union ControlNet (xinsir union and promax); Unknown leaves it automatic.
+    union_control_type: ControlNetUnionControlType = ControlNetUnionControlType.UNKNOWN
 
     # Following fields should only be used in the API.
     # ====== Start of API only fields ======
@@ -295,6 +312,7 @@ class ControlNetUnit:
             "pixel_perfect",
             "control_mode",
             "hr_option",
+            "union_control_type",
         )
 
     @staticmethod
@@ -329,6 +347,7 @@ class ControlNetUnit:
         unit.hr_option = HiResFixOption.from_value(unit.hr_option)
         unit.resize_mode = resize_mode_from_value(unit.resize_mode)
         unit.control_mode = control_mode_from_value(unit.control_mode)
+        unit.union_control_type = union_control_type_from_value(unit.union_control_type)
         return unit
 
 

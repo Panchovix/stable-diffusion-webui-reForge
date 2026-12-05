@@ -238,6 +238,7 @@ class ControlNetUiGroup(object):
         self.batch_image_dir_state = None
         self.output_dir_state = None
         self.advanced_weighting = gr.State(None)
+        self.union_control_type = None
 
         # Internal states for UI state pasting.
         self.prevent_next_n_module_update = 0
@@ -681,6 +682,7 @@ class ControlNetUiGroup(object):
             self.control_mode,
             self.advanced_weighting,
             self.ipa_block_weight,
+            self.union_control_type,
         )
 
         unit = gr.State(self.default_unit)
