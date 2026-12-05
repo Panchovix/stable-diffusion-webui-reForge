@@ -57,12 +57,12 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | LTX 2.5 | text to video with audio in one or two stages, image to video with a first frame, first and last frame |
 | Krea2 | txt2img, hires fix, LoRA, style reference with up to three reference images |
 | Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
-| Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B |
-| Wan Fun Camera | text to video with a camera pose and a first frame, Wan 2.1 and 2.2 |
-| Wan 2.2 S2V | speech to video from an audio and a reference image |
-| HuMo | video from text, a reference image and audio |
-| Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video and a character mask |
-| SCAIL and SCAIL 2 | character animation from a pose video and a reference image |
+| Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B (API) |
+| Wan Fun Camera | text to video with a camera pose and a first frame, Wan 2.1 and 2.2 (API) |
+| Wan 2.2 S2V | speech to video from an audio and a reference image (API) |
+| HuMo | video from text, a reference image and audio (API) |
+| Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video and a character mask (API) |
+| SCAIL and SCAIL 2 | character animation from a pose video and a reference image (API) |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
