@@ -21,7 +21,7 @@ onOptionsChanged(function() {
         } else if (div.classList.contains('gradio-radio')) {
             span = div.querySelector('span').firstChild;
         } else {
-            var elem = div.querySelector('label span');
+            var elem = div.querySelector('label span') || div.querySelector('span[data-testid="block-info"]');
             if (elem) span = elem.firstChild;
         }
 

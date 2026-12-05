@@ -814,7 +814,7 @@ def setup_ui(ui, gallery):
     def save_preview(index, images, filename):
         # this function is here for backwards compatibility and likely will be removed soon
 
-        if len(images) == 0:
+        if not images:
             print("There is no image in gallery to save as a preview.")
             return [page.create_html(ui.tabname) for page in ui.stored_extra_pages]
 

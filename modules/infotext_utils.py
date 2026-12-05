@@ -17,7 +17,7 @@ re_param_code = r'\s*(\w[\w \-/]+):\s*("(?:\\.|[^\\"])+"|[^,]*)(?:,|$)'
 re_param = re.compile(re_param_code)
 re_imagesize = re.compile(r"^(\d+)x(\d+)$")
 re_hypernet_hash = re.compile(r"\(([0-9a-f]+)\)$")
-type_of_gr_update = type(gr.update())
+type_of_gr_update = type(gr.skip())
 
 
 class ParamBinding:
@@ -155,19 +155,19 @@ def connect_paste_params_buttons():
         destination_height_component = next(iter([field for field, name in fields if name == "Size-2"] if fields else []), None)
 
         if binding.source_image_component and destination_image_component:
-            need_send_dementions = destination_width_component and binding.tabname != 'inpaint'
+            need_send_dimensions = destination_width_component and binding.tabname != 'inpaint'
             if isinstance(binding.source_image_component, gr.Gallery):
-                func = send_image_and_dimensions if need_send_dementions else image_from_url_text
+                func = send_image_and_dimensions if need_send_dimensions else image_from_url_text
                 jsfunc = "extract_image_from_gallery"
             else:
-                func = send_image_and_dimensions if need_send_dementions else lambda x: x
+                func = send_image_and_dimensions if need_send_dimensions else lambda x: x
                 jsfunc = None
 
             binding.paste_button.click(
                 fn=func,
                 _js=jsfunc,
                 inputs=[binding.source_image_component],
-                outputs=[destination_image_component, destination_width_component, destination_height_component] if need_send_dementions else [destination_image_component],
+                outputs=[destination_image_component, destination_width_component, destination_height_component] if need_send_dimensions else [destination_image_component],
                 show_progress=False,
             )
 
@@ -206,8 +206,8 @@ def send_image_and_dimensions(x):
         w = img.width
         h = img.height
     else:
-        w = gr.update()
-        h = gr.update()
+        w = gr.skip()
+        h = gr.skip()
 
     return img, w, h
 
@@ -518,7 +518,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
                 v = params.get(key, None)
 
             if v is None:
-                res.append(gr.update())
+                res.append(gr.skip())
             elif isinstance(v, type_of_gr_update):
                 res.append(v)
             else:
@@ -534,7 +534,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
 
                     res.append(gr.update(value=val))
                 except Exception:
-                    res.append(gr.update())
+                    res.append(gr.skip())
 
         return res
 

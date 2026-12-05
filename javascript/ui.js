@@ -214,7 +214,7 @@ function submit_extras() {
         showSubmitButtons('extras', true);
     });
 
-    var res = create_submit_args(arguments);
+    var res = create_submit_args(arguments, 3);
 
     res[0] = id;
 
@@ -286,7 +286,7 @@ function modelmerger() {
     var id = randomId();
     requestProgress(id, gradioApp().getElementById('modelmerger_results_panel'), null, function() {});
 
-    var res = create_submit_args(arguments);
+    var res = create_submit_args(arguments, 5);
     res[0] = id;
     return res;
 }
@@ -358,7 +358,12 @@ let txt2img_textarea, img2img_textarea = undefined;
 
 function restart_reload() {
     document.body.style.backgroundColor = "var(--background-fill-primary)";
-    document.body.innerHTML = '<h1 style="font-family:monospace;margin-top:20%;color:lightgray;text-align:center;">Reloading...</h1>';
+    // hide the page instead of replacing it: Gradio 4 keeps updating its components until the reload and logs an
+    // error for each one that is no longer in the document
+    for (const child of Array.from(document.body.children)) {
+        child.style.display = 'none';
+    }
+    document.body.insertAdjacentHTML('beforeend', '<h1 style="font-family:monospace;margin-top:20%;color:lightgray;text-align:center;">Reloading...</h1>');
     var requestPing = function() {
         requestGet("./internal/ping", {}, function(data) {
             location.reload();
