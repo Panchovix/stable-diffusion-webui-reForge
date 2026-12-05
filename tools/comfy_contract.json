@@ -157,6 +157,49 @@
  ],
  "python": "3.12",
  "recipes": {
+  "ace.ace_encode": {
+   "body_hash": "7aac2ea5c79b407b434a4279c96901ee88be6790de2a8580ebd0823425e447fd",
+   "calls": [
+    "ace.text_encode_ace_step_audio"
+   ],
+   "kind": "local"
+  },
+  "ace.ace_tonemap": {
+   "body_hash": "6299f914e127d7c90a2033c4a9fc40e2fc2f240aea64b8a18c76e507a7fa0c3c",
+   "calls": [
+    "ace.latent_apply_operation_cfg",
+    "ace.latent_operation_tonemap_reinhard"
+   ],
+   "kind": "local"
+  },
+  "ace.empty_ace_step_latent_audio": {
+   "body_hash": "996173979ad094db7fc5eecdb499ff1295e2d26a1bd6f2325d0301a5c3039947",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "EmptyAceStepLatentAudio.execute"
+  },
+  "ace.latent_apply_operation_cfg": {
+   "body_hash": "a5e7eef76d42803862be5caa391ef7a0630cfcadef045841472f060be577425b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_latent.py",
+   "symbol": "LatentApplyOperationCFG.execute"
+  },
+  "ace.latent_operation_tonemap_reinhard": {
+   "body_hash": "1c65dc0545eebbf3899a6789cc9a46d094b02ce9068b9e5674db37cb67a51737",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_latent.py",
+   "symbol": "LatentOperationTonemapReinhard.execute"
+  },
+  "ace.text_encode_ace_step_audio": {
+   "body_hash": "d6b0240a85b0c2adb44c92956d322b5d96fa48b516dce602c4ae4a6e15c268b4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "TextEncodeAceStepAudio.execute"
+  },
   "audio.conditioning_stable_audio": {
    "body_hash": "2a9e74b2e806232fba73a503c9c69114f1d5838b360de3d935e1da364a99ae85",
    "calls": [

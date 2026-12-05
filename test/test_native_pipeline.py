@@ -3474,7 +3474,7 @@ def run_checks():
         and "Notice: HuMo on Wan 2.1 takes the audio encoder whisper_large_v3_fp16, not found in models/audio_encoders: none is loaded" in printed
         and named == ["wav2vec2_large_english_fp16.safetensors", None] and os.path.basename(set_file) == "wav2vec2_large_english_fp16.safetensors" and accepted is None)
 
-    functions = {k: v for k, v in contract.items() if v.get("kind") == "local" and not k.startswith(("wan_pose.", "audio."))}
+    functions = {k: v for k, v in contract.items() if v.get("kind") == "local" and k.split(".")[0] in ("wan", "wan_audio")}
     copies = {k: (v["source"], v["symbol"]) for k, v in contract.items() if k.startswith("wan_audio.") and v.get("kind") != "local" and v["local_delta"] is None}
     checks["contract: wan_camera_image_to_video, wan_s2v, wan_humo and wan_dancer are local functions with the hash of their source and the copies they call, the node bodies of S2V, HuMo, WanDancer and AudioEncoderEncode and their helpers are copies of the pin"] = (
         {k: (v["calls"], sorted(v)) for k, v in functions.items()} == {
@@ -3494,8 +3494,9 @@ def run_checks():
     forged_contract = dict(contract, **{"wan_audio.wan_s2v": dict(contract["wan_audio.wan_s2v"], source="comfy_extras/nodes_wan.py"),
                                         "wan_audio.wan_humo": dict(contract["wan_audio.wan_humo"], calls=["wan_audio.wan_s2v", "wan_audio.wan_dancer_video"])})
     with tempfile.TemporaryDirectory() as folder:
-        for name in ("wan", "wan_audio", "wan_pose", "audio"):
-            shutil.copy(os.path.join(ROOT, "modules_forge", "comfy_recipes", f"{name}.py"), folder)
+        for name in os.listdir(os.path.join(ROOT, "modules_forge", "comfy_recipes")):
+            if name.endswith(".py"):
+                shutil.copy(os.path.join(ROOT, "modules_forge", "comfy_recipes", name), folder)
         clean = list(recipes_check.verify_local(contract, folder))
         forged = [x for x in recipes_check.verify_local(forged_contract, folder) if x[0] != "ok"]
         copied = os.path.join(folder, "wan_audio.py")
@@ -3505,7 +3506,7 @@ def run_checks():
             f.write(text.replace("video_frames=None, audio_inject_scale=1.0):", "video_frames=None, audio_inject_scale=0.5):"))
         changed = [x for x in recipes_check.verify_local(contract, folder) if x[0] != "ok"]
     checks["recipes_check: the local functions pass on a copy of the recipes, one whose source changed fails its hash, one also registered as a copy and a call that is not a copy or not made fail"] = (
-        [x[0] for x in clean] == ["ok"] * 8 and len(changed) == 1 and changed[0][1].startswith("wan_audio.wan_dancer: the source of wan_dancer is not the one of body_hash (now ")
+        [x[0] for x in clean] == ["ok"] * sum(v.get("kind") == "local" for v in contract.values()) and len(changed) == 1 and changed[0][1].startswith("wan_audio.wan_dancer: the source of wan_dancer is not the one of body_hash (now ")
         and forged == [("red", "wan_audio.wan_humo: calls wan_audio.wan_s2v, which is not a copy in the contract"), ("red", "wan_audio.wan_humo: does not call wan_audio.wan_dancer_video"),
                        ("red", "wan_audio.wan_s2v: is a local function and also registered as a copy (source)")])
 
@@ -3709,10 +3710,8 @@ def run_checks():
     from modules_forge import media
     from modules_forge.comfy_recipes import audio as audio_recipes
 
-    checks["the only audio_latent recipe is sa_latent, declared by Stable Audio Open and 3 alone, and no family hint declares a zero negative yet"] = (
-        [name for name, spec in family_hints.RECIPES.items() if spec["applies_to"] == "audio_latent"] == ["sa_latent"]
-        and {name for name, hint in family_hints.HINTS.items() if "sa_latent" in hint.get("recipes", ())} == {"StableAudio", "StableAudio3"}
-        and not any("negative_cond" in hint for hint in family_hints.HINTS.values()))
+    declaring = {name for name, hint in family_hints.HINTS.items() if "negative_cond" in hint or any(family_hints.RECIPES.get(x, {}).get("applies_to") == "audio_latent" for x in hint.get("recipes", ()))}
+    checks["only audio families declare an audio_latent recipe or a zero negative"] = bool(declaring) and all(families.describe(by_name[name]).kind == "audio" for name in declaring)
     checks["LCM passes the sampler check of a native family"] = native_pipeline.check(family["Anima"], "LCM", "Simple") is None
     received = []
 
@@ -4033,6 +4032,172 @@ def run_checks():
         checks["Stable Audio Open and 3: img2img and inpaint still stop before the text encoder with the message of before"] = stopped == [True, True]
     finally:
         audio_recipes.empty_latent_audio, comfy.sample.fix_empty_latent_channels = original_latent, original_fix
+
+    import comfy.ldm.ace.vae.music_dcae_pipeline
+    from modules_forge.comfy_recipes import ace
+
+    ace_family = families.describe(by_name["ACEStep"])
+    checks["ACE-Step hints: kind audio on its [B, 8, 16, T] latent without a size multiple, the zero negative, the official workflow defaults and the three recipes"] = (
+        ace_family.kind == "audio" and ace_family.latent["dimensions"] == 2 and ace_family.caps["latent_dims"] == 4 and ace_family.size_multiple is None and ace_family.negative_cond == "zero"
+        and ace_family.defaults == {"steps": 50, "cfg": 5.0, "sampler": "euler", "scheduler": "simple", "shift": 5.0, "duration": 120.0, "recipes": {"ace_encode": {}, "ace_tonemap": {}}}
+        and ace_family.recipes == ("ace_latent", "ace_encode", "ace_tonemap") and ace_family.preview is None and ace_family.smoke_verified is False
+        and family_hints.RECIPES["ace_latent"] == {"function": "ace.empty_ace_step_latent_audio", "applies_to": "audio_latent"}
+        and family_hints.RECIPES["ace_encode"] == {"function": "ace.ace_encode", "applies_to": "audio_encode", "value": "lyrics_strength", "infotext": "Audio encode recipe"}
+        and family_hints.RECIPES["ace_tonemap"] == {"function": "ace.ace_tonemap", "applies_to": "unet", "value": "multiplier", "infotext": "Audio CFG recipe"}
+        and native_pipeline.audio_latent_recipe(ace_family) == "ace_latent" and native_pipeline.recipe("ace_latent") is ace.empty_ace_step_latent_audio)
+    checks["ACE-Step recipes: a bare value fills lyrics_strength and multiplier, null turns the tonemap off"] = (
+        native_pipeline.chosen(types.SimpleNamespace(recipes={"ace_encode": 0.5, "ace_tonemap": None}), ace_family) == {"ace_encode": {"lyrics_strength": 0.5}, "ace_tonemap": None}
+        and native_pipeline.chosen(types.SimpleNamespace(recipes={"ace_tonemap": 2.0}), ace_family) == {"ace_encode": {}, "ace_tonemap": {"multiplier": 2.0}})
+
+    class AceToy(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+            self.seen = []
+
+        def forward(self, x, t, context=None, lyric_token_idx=None, lyrics_strength=None, **kwargs):
+            self.seen.append((list(x.shape), lyric_token_idx.tolist(), lyrics_strength))
+            return x * self.scale + context[:, 0, 0].reshape(-1, *[1] * (x.ndim - 1))
+
+    def ace_unet():
+        model = comfy.model_base.ACEStep(by_name["ACEStep"]({"disable_unet_model_creation": True}), device=torch.device("cpu"))
+        model.diffusion_model = AceToy()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class AceClip:
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text, lyrics=""):
+            self.seen.append((text, lyrics))
+            return text, lyrics
+
+        def encode_from_tokens_scheduled(self, tokens):
+            text, lyrics = tokens
+            return [[torch.full([1, 3, 4], float(len(text))), {"pooled_output": None, "conditioning_lyrics": torch.tensor([[len(lyrics) + 1, 7, 9]])}]]
+
+    ace_decoded = []
+
+    class ToyMusicDCAE(torch.nn.Module):
+        # MusicDCAE gives 4096 samples per latent frame at 44.1 kHz in stereo
+        def __init__(self, source_sample_rate=None):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(1))
+
+        def decode(self, latents, audio_lengths=None, sr=None):
+            ace_decoded.append(list(latents.shape))
+            ramp = torch.linspace(-0.5, 0.5, latents.shape[-1] * 4096)
+            return torch.stack([ramp, -ramp]).expand(latents.shape[0], 2, -1).clone()
+
+    original_dcae = comfy.ldm.ace.vae.music_dcae_pipeline.MusicDCAE
+    comfy.ldm.ace.vae.music_dcae_pipeline.MusicDCAE = ToyMusicDCAE
+    try:
+        ace_vae = comfy.sd.VAE(sd={"vocoder.backbone.channel_layers.0.0.bias": torch.zeros(1)})
+    finally:
+        comfy.ldm.ace.vae.music_dcae_pipeline.MusicDCAE = original_dcae
+    ace_route = dataclasses.replace(ace_family, text_route="weighted")
+    spied, original_ace = [], {k: getattr(ace, k) for k in ("text_encode_ace_step_audio", "empty_ace_step_latent_audio", "latent_apply_operation_cfg")}
+
+    def ace_spy(key):
+        def run(*args, **kwargs):
+            spied.append((key, args, kwargs))
+            return original_ace[key](*args, **kwargs)
+        return run
+
+    def ace_generate(prompts=("pop, female vocals, acoustic guitar, upbeat, bright, 110 bpm",), negatives=None, **fields):
+        objects = types.SimpleNamespace(unet=ace_unet(), clip=AceClip(), vae=ace_vae)
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=ace_route, forge_objects=objects), prompts=list(prompts), negative_prompts=list(negatives or [""] * len(prompts)),
+                                  seeds=[12345 + i for i in range(len(prompts))], steps=2, cfg_scale=5.0, sampler_name="Euler", scheduler="Simple", batch_size=len(prompts),
+                                  width=512, height=512, scripts=None, extra_generation_params={}, recipes=None, shift=None, frames=None, is_api=True, duration=None, lyrics="")
+        for key, value in fields.items():
+            setattr(p, key, value)
+        sampled, original_native = [], sampling_host.sample_native
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((unet, positive, negative, list(latent.shape), kwargs.get("preview")))
+            return original_native(unet, positive, negative, latent, **kwargs)
+
+        spied.clear()
+        ace_decoded.clear()
+        sampling_host.sample_native = spy_native
+        for key in original_ace:
+            setattr(ace, key, ace_spy(key))
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+            for key, value in original_ace.items():
+                setattr(ace, key, value)
+        return p, result, sampled, [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+
+    lyrics = "[verse]\nSunlight on the window, coffee in my hand\n[chorus]\nSing it out: sing it loud"
+    tags = "pop, female vocals, acoustic guitar, upbeat, bright, 110 bpm"
+    p, result, sampled, lines = ace_generate(lyrics=lyrics, duration=10.0, shift=5.0, recipes={"ace_encode": {"lyrics_strength": 0.5}, "ace_tonemap": {"multiplier": 1.0}})
+    unet, positive, negative, shape, preview = sampled[0] if sampled else (None,) * 5
+    calls_of = {key: [x[1:] for x in spied if x[0] == key] for key in original_ace}
+    toy = p.sd_model.forge_objects.unet.model.diffusion_model
+    checks["ACE-Step encode: the request reaches TextEncodeAceStepAudio with the prompt as tags, the lyrics field and lyrics_strength 0.5, the text encoder sees the prompt once"] = (
+        not isinstance(result, Exception) and calls_of["text_encode_ace_step_audio"] == [((p.sd_model.forge_objects.clip, tags, lyrics, 0.5), {})]
+        and p.sd_model.forge_objects.clip.seen == [(tags, lyrics)] and len(positive) == 1 and positive[0][1]["lyrics_strength"] == 0.5
+        and torch.equal(positive[0][1]["conditioning_lyrics"], torch.tensor([[len(lyrics) + 1, 7, 9]])))
+    zeroed = audio_recipes.zero_out(positive) if positive else None
+    checks["ACE-Step negative: ConditioningZeroOut of the encoded prompt, the lyric tokens zeroed and lyrics_strength kept, so the model gets the lyrics of the prompt and none in the negative"] = (
+        negative is not None and len(negative) == 1 and torch.equal(negative[0][0], torch.zeros_like(positive[0][0])) and torch.equal(negative[0][1]["conditioning_lyrics"], torch.zeros([1, 3], dtype=torch.int64))
+        and negative[0][1]["lyrics_strength"] == 0.5 and torch.equal(negative[0][0], zeroed[0][0]) and torch.equal(negative[0][1]["conditioning_lyrics"], zeroed[0][1]["conditioning_lyrics"])
+        and len(toy.seen) > 0 and all(x[2] == 0.5 and sorted(x[1]) == sorted([[len(lyrics) + 1, 7, 9], [0, 0, 0]]) for x in toy.seen))
+    native_audio = getattr(p, "native_audio", None) or []
+    checks["ACE-Step latent: ace_latent gets seconds = duration, the [1, 8, 16, 107] of EmptyAceStepLatentAudio reaches the sampling and the MusicDCAE decode untouched, no live preview"] = (
+        calls_of["empty_ace_step_latent_audio"] == [((), {"batch_size": 1, "seconds": 10.0})] and shape == [1, 8, 16, 107] and ace_decoded == [[1, 8, 16, 107]]
+        and all(x[0][1:] == [8, 16, 107] for x in toy.seen) and preview is None and native_pipeline.live_preview(p, ace_route, unet) is None)
+    checks["ACE-Step decode: waves gives [C, T] float32 per sample from VAEDecodeAudio on the MusicDCAE, 44100 Hz, and the waveform image of 1024x256"] = (
+        not isinstance(result, Exception) and len(native_audio) == 1 and list(native_audio[0].shape) == [2, 107 * 4096] and native_audio[0].dtype == torch.float32
+        and p.native_sample_rate == 44100 and list(result[0].shape) == [3, 256, 1024])
+    base = ace_unet()
+    reference = model_advanced.model_sampling_sd3(base, 5.0).get_model_object("model_sampling")
+    sampling = unet.get_model_object("model_sampling") if unet is not None else None
+    timesteps = torch.tensor([1.0, 100.0, 250.0, 500.0, 750.0, 999.0, 1000.0])
+    checks["ACE-Step shift 5: the native shift gives the model_sampling of ModelSamplingSD3 with shift 5 and multiplier 1000, the same sigma(t) at every t and the same sigmas, Shift 5.0 in the infotext"] = (
+        base.get_model_object("model_sampling").shift == 3.0 and sampling is not None and (sampling.shift, sampling.multiplier) == (reference.shift, reference.multiplier) == (5.0, 1000)
+        and isinstance(sampling, comfy.model_sampling.ModelSamplingDiscreteFlow) and isinstance(sampling, comfy.model_sampling.CONST) and torch.equal(sampling.sigma(timesteps), reference.sigma(timesteps))
+        and torch.allclose(sampling.sigma(timesteps), 5 * (timesteps / 1000) / (1 + 4 * (timesteps / 1000))) and torch.equal(sampling.sigmas, reference.sigmas)
+        and p.extra_generation_params.get("Shift") == 5.0)
+    applied = calls_of["latent_apply_operation_cfg"]
+    pre_cfg = unet.model_options.get("sampler_pre_cfg_function", []) if unet is not None else []
+    cond_out, uncond_out = torch.randn([1, 8, 16, 5], generator=torch.Generator().manual_seed(1)), torch.randn([1, 8, 16, 5], generator=torch.Generator().manual_seed(2))
+    tonemapped = pre_cfg[0]({"conds_out": [cond_out, uncond_out], "sigma": torch.tensor([0.5])}) if len(pre_cfg) == 1 else None
+    checks["ACE-Step tonemap: on by default, LatentApplyOperationCFG patches the model after the shift with the Reinhard operation, the sampling gets its pre-CFG function"] = (
+        len(applied) == 1 and applied[0][0][0].get_model_object("model_sampling").shift == 5.0 and len(pre_cfg) == 1
+        and torch.equal(tonemapped[0], ace.latent_operation_tonemap_reinhard(1.0)(latent=cond_out - uncond_out) + uncond_out) and torch.equal(tonemapped[1], uncond_out))
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{tags}\n{line}")
+    checks["ACE-Step infotext: Duration, Audio duration, Sample rate 44100, Lyrics on one line, the encode recipe with its lyrics_strength and the CFG recipe, no Size, and it pastes back"] = (
+        info["Size"] is None and info["Duration"] == 10.0 and info["Audio duration"] == "9.94 s" and info["Sample rate"] == 44100 and info["Audio encode recipe"] == "ace_encode"
+        and info["Audio encode recipe arguments"] == '{"lyrics_strength": 0.5}' and info["Audio CFG recipe"] == "ace_tonemap" and "Audio CFG recipe arguments" not in info and "\n" not in line
+        and parsed.get("Lyrics") == lyrics and parsed.get("Audio encode recipe arguments") == '{"lyrics_strength": 0.5}' and parsed.get("Shift") == "5.0"
+        and native_pipeline.pasted_recipes(parsed) == {"ace_encode": {"lyrics_strength": 0.5}, "ace_tonemap": {}} and lines == [])
+
+    p, result, sampled, lines = ace_generate(negatives=["low quality, noise"], duration=10.0, recipes={"ace_tonemap": None})
+    unet, positive, negative = sampled[0][:3] if sampled else (None,) * 3
+    checks["ACE-Step without tonemap: null leaves the model without the pre-CFG function and the infotext without the CFG recipe, the encode recipe runs with lyrics_strength 1.0 and empty lyrics"] = (
+        not isinstance(result, Exception) and [x[0] for x in spied if x[0] == "latent_apply_operation_cfg"] == [] and unet.model_options.get("sampler_pre_cfg_function", []) == []
+        and "Audio CFG recipe" not in p.extra_generation_params and p.extra_generation_params.get("Audio encode recipe") == "ace_encode" and "Audio encode recipe arguments" not in p.extra_generation_params
+        and [x[1][1:] for x in spied if x[0] == "text_encode_ace_step_audio"] == [(tags, "", 1.0)] and positive[0][1]["lyrics_strength"] == 1.0 and native_pipeline.infotext(p)["Lyrics"] is None)
+    checks["ACE-Step negative prompt: ignored with a notice and No effect on this family, the text encoder never sees it"] = (
+        p.sd_model.forge_objects.clip.seen == [(tags, "")] and lines == ["Notice: ACE-Step takes the zeroed prompt as its negative: the negative prompt is ignored"]
+        and p.extra_generation_params.get("No effect on this family") == "Negative prompt" and torch.equal(negative[0][0], torch.zeros_like(positive[0][0])))
+    p, result, sampled, lines = ace_generate()
+    checks["ACE-Step without a duration: the 120 s of the family defaults reach ace_latent, [1, 8, 16, 1291]"] = (
+        not isinstance(result, Exception) and [x[2] for x in spied if x[0] == "empty_ace_step_latent_audio"] == [{"batch_size": 1, "seconds": 120.0}] and sampled[0][3] == [1, 8, 16, 1291])
+    p, result, sampled, lines = ace_generate(duration=10.0, init_latent=torch.zeros([1, 8, 16, 107]))
+    checks["ACE-Step img2img and inpaint stop before the text encoder with the message of the audio families"] = (
+        isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (ACE-Step, ACEStep)" and sampled == [] and spied == [])
     return checks
 
 

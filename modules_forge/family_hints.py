@@ -79,7 +79,9 @@ CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom I
 # batch_size, and returns the latent dict of the node, with the downscale_ratio_temporal the sampling passes to
 # fix_empty_latent_channels when the node sets one. An audio family without one stops before the text encoder runs. A
 # conditioning recipe takes the positive and the negative before each sampling pass, the frame rate when it takes one,
-# and the argument its duration key names gets the seconds of the audio latent unless the request sets it
+# and the argument its duration key names gets the seconds of the audio latent unless the request sets it. An
+# audio_encode recipe encodes the prompt in place of the text encoder call: it takes the text encoder, the prompt text
+# and the lyrics of the request
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -167,6 +169,11 @@ RECIPES = {
     # fix_empty_latent_channels as in ComfyUI. ConditioningStableAudio, off by default
     'sa_latent': {'function': 'audio.empty_latent_audio', 'applies_to': 'audio_latent'},
     'sa_conditioning': {'function': 'audio.conditioning_stable_audio', 'applies_to': 'conditioning', 'duration': 'seconds_total', 'infotext': 'Audio conditioning recipe'},
+    # EmptyAceStepLatentAudio, TextEncodeAceStepAudio with the prompt as tags, and LatentOperationTonemapReinhard into
+    # LatentApplyOperationCFG on the model
+    'ace_latent': {'function': 'ace.empty_ace_step_latent_audio', 'applies_to': 'audio_latent'},
+    'ace_encode': {'function': 'ace.ace_encode', 'applies_to': 'audio_encode', 'value': 'lyrics_strength', 'infotext': 'Audio encode recipe'},
+    'ace_tonemap': {'function': 'ace.ace_tonemap', 'applies_to': 'unet', 'value': 'multiplier', 'infotext': 'Audio CFG recipe'},
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -457,7 +464,14 @@ HINTS = {
         'label': 'Stable Audio 3', 'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'lcm', 'scheduler': 'simple', 'duration': 120.0, 'recipes': {'sa_latent': {}}},
         'recipes': ('sa_latent',), 'roles': {'text_encoder': 't5gemma_b_b_ul2'}, 'smoke_verified': False,
     },
-    'ACEStep': {'label': 'ACE-Step', 'kind': 'audio', 'smoke_verified': False},
+    # defaults of ComfyUI's official ACE-Step 1.0 workflow: 50 steps, CFG 5, Euler, Simple, 120 s and ModelSamplingSD3
+    # with shift 5, the negative ConditioningZeroOut of the prompt and the Reinhard tonemap on the CFG. The latent is
+    # [B, 8, 16, T]: no size multiple
+    'ACEStep': {
+        'label': 'ACE-Step', 'kind': 'audio', 'size_multiple': None, 'negative_cond': 'zero',
+        'defaults': {'steps': 50, 'cfg': 5.0, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 5.0, 'duration': 120.0, 'recipes': {'ace_encode': {}, 'ace_tonemap': {}}},
+        'recipes': ('ace_latent', 'ace_encode', 'ace_tonemap'), 'smoke_verified': False,
+    },
     'ACEStep15': {'label': 'ACE-Step 1.5', 'roles': {'vae': 'ace_1.5_vae'}, 'smoke_verified': False},
     'MiniMaxMusic3': {'label': 'MiniMax Music 3', 'roles': {'text_encoder': 'minimax_music3_text_encoder_pruned_int8_convrot', 'vae': 'minimax_music3_dav'}, 'smoke_verified': False},
     'YuE2': {'label': 'YuE2', 'smoke_verified': False},

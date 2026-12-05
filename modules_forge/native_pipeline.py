@@ -130,7 +130,7 @@ def conds(p, clip, prompt, negative, steps):
     if zero and negative.strip():
         notice(p, f'{label(family)} takes the zeroed prompt as its negative: the negative prompt is ignored')
         no_effect(p, 'Negative prompt')
-    encoder = references(p, family)
+    encoder = references(p, family) or audio_encoder(p, family)
     try:
         positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder)
         scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
@@ -544,6 +544,8 @@ def recipes(p, family, unet):
             notice(p, f'{label(family)} has no recipe {name}: skipped')
         elif family_hints.RECIPES[name]['applies_to'] == 'unet':
             unet = call(name, function, unet, **args)
+            if 'infotext' in family_hints.RECIPES[name]:
+                p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
     return unet
 
 
@@ -710,6 +712,21 @@ def image_recipe(p, family):
         cond, latent = call(name, function, clip, prompt_route.text(route, text), width, height, **keywords(name, {'vae': p.sd_model.forge_objects.vae}, args))
         p.video_latent = latent['samples']
         return cond
+    return encoder
+
+
+def audio_encoder(p, family):
+    from modules_forge import family_hints, prompt_route
+
+    # the audio encode recipe encodes the prompt in place of the text encoder call, with the lyrics of the request
+    found = active(p, family, 'audio_encode')[:1]
+    if not found:
+        return None
+    name, function, args = found[0]
+    p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
+
+    def encoder(clip, route, text):
+        return call(name, function, clip, prompt_route.text(route, text), **keywords(name, {'lyrics': getattr(p, 'lyrics', None) or ''}, args))
     return encoder
 
 
