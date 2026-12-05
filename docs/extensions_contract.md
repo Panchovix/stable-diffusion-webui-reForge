@@ -42,3 +42,22 @@ What the CFG callbacks get on the native route:
 `UnetPatcher.add_patches(patches, strength_patch=1.0, strength_model=1.0, *, filename=None, online_mode=None)` takes the signature of Forge Neo. With a `filename`, each patch tuple it adds gets it as a 6th element: `(strength_patch, patch, strength_model, offset, function, filename)`. The weight code of ComfyUI reads only the first five, so the weights do not change, with dynamic VRAM and with GGUF as well. One ComfyUI export unpacks exactly five: `create_bypass_injections_from_patches` in `comfy/weight_adapter/bypass.py` raises on a tagged tuple. Nothing in reForge calls it, and the bypass LoRA loader does not read `patches`. `online_mode=True` prints once that reForge has no on-the-fly LoRA and the patches apply as usual.
 
 `networks.load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None)` in `extensions-builtin/Lora/networks.py` calls `comfy.sd.load_lora_for_models` without `lora_metadata` and puts `filename` on the new tuples of the UNet and of the CLIP patcher. `load_networks` passes the path of the LoRA file. An extension that wraps it with a 6th argument (LoRA Block Weight) gets the file name in the tuples and can tell the patches of several LoRAs apart.
+
+## Verified extensions
+
+These extensions were verified on the GPU on SD1.5 and SDXL through the API, each at a fixed commit: two passes of the same request give the same image (a = b) and the extension has the expected effect.
+
+| Extension | Commit | Notes |
+|---|---|---|
+| Forge Couple (`sd-forge-couple`) | `c7884e8` | |
+| Regional Prompter (`sd-webui-regional-prompter`) | `9d6c1f4` | Attention and Latent modes. Latent has an effect because `on_cfg_denoised` fires |
+| LoRA Block Weight (`sd-webui-lora-block-weight`) | `d9a20b0` | with two LoRAs the block weights follow each file, through the file name in the patches |
+| NegPiP (`sd-webui-negpip`) | `97140e4` | |
+| steer-cfg attention guidance (`sd-steer-cfg-attention-guidance`) | `de87a39` | |
+| Detail Daemon (`sd-webui-detail-daemon`) | `1947999` | |
+
+With the neutral settings of each extension the image is identical to the one without it, except Forge Couple with a single region covering the whole image, which is not an exact identity by design. These extensions are not verified on the native families.
+
+IC-Light (`sd-forge-ic-light` `18e51f2`) does not load: it imports `rembg`, which the venv does not ship, and its `patch_weight.py` replaces `comfy.lora.calculate_weight` with a wrapper that takes no keyword arguments while ComfyUI calls it with `intermediate_dtype=`, so it would break every LoRA of the session even with `rembg` installed.
+
+Regional Prompter keeps state after its generation that NegPiP reads (`rpscript.hooked`), so a NegPiP generation on SD1.5 right after a Regional Prompter one can differ from the same request on a fresh server. This is an interaction between the two extensions, not of reForge: they behave the same on A1111 and Forge Neo.
