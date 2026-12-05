@@ -63,6 +63,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | HuMo | video from text, a reference image and audio (API) |
 | Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video and a character mask (API) |
 | SCAIL and SCAIL 2 | character animation from a pose video and a reference image (API) |
+| Stable Audio Open and 3 | text to audio and music, duration from the request, LCM and the DPM++ SDE samplers as in ComfyUI |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
