@@ -13,6 +13,7 @@ from io import BytesIO
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.exceptions import HTTPException
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 from secrets import compare_digest
@@ -252,7 +253,8 @@ def api_middleware(app: FastAPI):
             "error": type(e).__name__,
             "detail": vars(e).get('detail', ''),
             "body": vars(e).get('body', ''),
-            "errors": str(e),
+            # Starlette 0.50 added __str__ to HTTPException: keep the previous empty errors field
+            "errors": "" if isinstance(e, StarletteHTTPException) else str(e),
         }
         if not isinstance(e, HTTPException):  # do not print backtrace on known httpexceptions
             message = f"API error: {request.method}: {request.url} {err}"
