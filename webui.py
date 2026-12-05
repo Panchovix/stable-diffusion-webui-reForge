@@ -87,6 +87,7 @@ def webui_worker():
     launch_api = cmd_opts.api
 
     from modules import shared, ui_tempdir, script_callbacks, ui, progress, ui_extra_networks
+    from modules.paths import script_path
 
     warning_if_invalid_install_dir()
 
@@ -112,6 +113,9 @@ def webui_worker():
             elif shared.opts.auto_launch_browser == "Local":
                 auto_launch_browser = not cmd_opts.webui_is_non_local
 
+        # Gradio 3 also served the checkout because it was the cwd, Gradio 4 only serves allowed_paths
+        allowed_paths = list(dict.fromkeys([*cmd_opts.gradio_allowed_path, script_path]))
+
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,
             server_name=initialize_util.gradio_server_name(),
@@ -123,7 +127,7 @@ def webui_worker():
             auth=gradio_auth_creds,
             inbrowser=auto_launch_browser,
             prevent_thread_lock=True,
-            allowed_paths=cmd_opts.gradio_allowed_path,
+            allowed_paths=allowed_paths,
             app_kwargs={
                 "docs_url": "/docs",
                 "redoc_url": "/redoc",
