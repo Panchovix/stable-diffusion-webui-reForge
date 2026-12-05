@@ -108,12 +108,18 @@ def load_upscalers():
     ]
 
     all_scalers = []
+    seen_names = set()
     for cls, cmd_opt_name in upscaler_classes:
         commandline_model_path = getattr(shared.cmd_opts, cmd_opt_name, None)
         upscaler = cls(commandline_model_path)
         upscaler.user_path = commandline_model_path
         upscaler.model_download_path = commandline_model_path or upscaler.model_path
-        all_scalers.extend(upscaler.scalers)
+        for scaler in upscaler.scalers:
+            if scaler.name in seen_names:
+                logger.info(f'Skipping upscaler "{scaler.name}" from {scaler.data_path!r}: an upscaler with that name is already listed')
+                continue
+            seen_names.add(scaler.name)
+            all_scalers.append(scaler)
 
     shared.sd_upscalers = [
         *UpscalerNone().scalers,
