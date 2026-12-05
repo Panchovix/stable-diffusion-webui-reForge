@@ -3217,7 +3217,7 @@ def run_checks():
         and refused == [(422, f"{name}: invalid base64 file") for name in fields[:5]]
         and poses == ["Pan Left", [("camera_pose",)]] and family_hints.CAMERA_POSES == (
             "Static", "Pan Up", "Pan Down", "Pan Left", "Pan Right", "Zoom In", "Zoom Out", "Anti Clockwise (ACW)", "ClockWise (CW)")
-        and torch.equal(native_pipeline.cond_input("character_mask", png_bytes), native_pipeline.picture(png_bytes)) and torch.equal(native_pipeline.cond_input("character_mask", control_bytes), control_read))
+        and torch.equal(native_pipeline.cond_input("character_mask", png_bytes), native_pipeline.mask_frames(png_bytes)) and torch.equal(native_pipeline.cond_input("character_mask", control_bytes), native_pipeline.mask_frames(control_bytes)))
 
     import inspect
     cam21, cam22 = families.describe(by_name["WAN21_Camera"]), families.describe(by_name["WAN22_Camera"])
@@ -3457,7 +3457,7 @@ def run_checks():
         and "Notice: HuMo on Wan 2.1 takes the audio encoder whisper_large_v3_fp16, not found in models/audio_encoders: none is loaded" in printed
         and named == ["wav2vec2_large_english_fp16.safetensors", None] and os.path.basename(set_file) == "wav2vec2_large_english_fp16.safetensors" and accepted is None)
 
-    functions = {k: v for k, v in contract.items() if v.get("kind") == "local"}
+    functions = {k: v for k, v in contract.items() if v.get("kind") == "local" and not k.startswith("wan_pose.")}
     copies = {k: (v["source"], v["symbol"]) for k, v in contract.items() if k.startswith("wan_audio.") and v.get("kind") != "local" and v["local_delta"] is None}
     checks["contract: wan_camera_image_to_video, wan_s2v, wan_humo and wan_dancer are local functions with the hash of their source and the copies they call, the node bodies of S2V, HuMo, WanDancer and AudioEncoderEncode and their helpers are copies of the pin"] = (
         {k: (v["calls"], sorted(v)) for k, v in functions.items()} == {
@@ -3477,7 +3477,7 @@ def run_checks():
     forged_contract = dict(contract, **{"wan_audio.wan_s2v": dict(contract["wan_audio.wan_s2v"], source="comfy_extras/nodes_wan.py"),
                                         "wan_audio.wan_humo": dict(contract["wan_audio.wan_humo"], calls=["wan_audio.wan_s2v", "wan_audio.wan_dancer_video"])})
     with tempfile.TemporaryDirectory() as folder:
-        for name in ("wan", "wan_audio"):
+        for name in ("wan", "wan_audio", "wan_pose"):
             shutil.copy(os.path.join(ROOT, "modules_forge", "comfy_recipes", f"{name}.py"), folder)
         clean = list(recipes_check.verify_local(contract, folder))
         forged = [x for x in recipes_check.verify_local(forged_contract, folder) if x[0] != "ok"]
@@ -3488,9 +3488,205 @@ def run_checks():
             f.write(text.replace("video_frames=None, audio_inject_scale=1.0):", "video_frames=None, audio_inject_scale=0.5):"))
         changed = [x for x in recipes_check.verify_local(contract, folder) if x[0] != "ok"]
     checks["recipes_check: the local functions pass on a copy of the recipes, one whose source changed fails its hash, one also registered as a copy and a call that is not a copy or not made fail"] = (
-        [x[0] for x in clean] == ["ok"] * 4 and len(changed) == 1 and changed[0][1].startswith("wan_audio.wan_dancer: the source of wan_dancer is not the one of body_hash (now ")
+        [x[0] for x in clean] == ["ok"] * 7 and len(changed) == 1 and changed[0][1].startswith("wan_audio.wan_dancer: the source of wan_dancer is not the one of body_hash (now ")
         and forged == [("red", "wan_audio.wan_humo: calls wan_audio.wan_s2v, which is not a copy in the contract"), ("red", "wan_audio.wan_humo: does not call wan_audio.wan_dancer_video"),
                        ("red", "wan_audio.wan_s2v: is a local function and also registered as a copy (source)")])
+
+    from modules_forge.comfy_recipes import wan_pose
+    animate, animate2, scail, scail2 = (families.describe(by_name[x]) for x in ("WAN22_Animate", "WAN_Animate2", "WAN21_SCAIL", "WAN21_SCAIL2"))
+    family["WAN22_Animate"], family["WAN_Animate2"], family["WAN21_SCAIL"], family["WAN21_SCAIL2"] = animate, animate2, scail, scail2
+    outputs = ("positive", "negative", "latent", "trim_latent", "trim_image", "video_frame_offset")
+    checks["Wan Animate, Animate 2 and SCAIL recipes: the reference image, the pose, face and background videos and the character mask of the request by node argument, the outputs of each node"] = (
+        family_hints.RECIPES["wan_animate"] == {"function": "wan_pose.wan_animate_to_video", "applies_to": "video_cond", "infotext": "Wan recipe", "outputs": outputs, "inputs": {
+            "reference_images": "reference_image", "pose_video": "pose_video", "face_video": "face_video", "background_video": "background_video", "character_mask": "character_mask"}}
+        and family_hints.RECIPES["wan_animate2"] == {"function": "wan_pose.wan_animate2_to_video", "applies_to": "video_cond", "infotext": "Wan recipe", "outputs": outputs,
+                                                     "inputs": {"reference_images": "reference_image", "pose_video": "pose_video"}}
+        and family_hints.RECIPES["wan_scail"] == {"function": "wan_pose.wan_scail_to_video", "applies_to": "video_cond", "infotext": "Wan recipe", "outputs": ("positive", "negative", "latent", "video_frame_offset"),
+                                                  "inputs": {"pose_video": "pose_video", "reference_images": "reference_image"}, "choices": {"replacement_mode": (False, True)}}
+        and native_pipeline.recipe("wan_animate") is wan_pose.wan_animate_to_video and native_pipeline.recipe("wan_animate2") is wan_pose.wan_animate2_to_video and native_pipeline.recipe("wan_scail") is wan_pose.wan_scail_to_video)
+    checks["Wan Animate, Animate 2, SCAIL and SCAIL 2 hints: their recipe on by default, 4k+1 frames at 16 fps, Euler and Simple without steps or CFG, sides of 32 for SCAIL, reference slots, no other family takes the recipes"] = (
+        [(x.label, x.recipes, x.defaults) for x in (animate, animate2, scail, scail2)] == [
+            ("Wan 2.2 Animate", ("wan_animate",), {"sampler": "euler", "scheduler": "simple", "recipes": {"wan_animate": {}}}),
+            ("Wan Animate 2", ("wan_animate2",), {"sampler": "euler", "scheduler": "simple", "recipes": {"wan_animate2": {}}}),
+            ("SCAIL on Wan 2.1", ("wan_scail",), {"sampler": "euler", "scheduler": "simple", "recipes": {"wan_scail": {}}}),
+            ("SCAIL 2 on Wan 2.1", ("wan_scail",), {"sampler": "euler", "scheduler": "simple", "recipes": {"wan_scail": {}}})]
+        and all(x.frames_rule == {"step": 4, "offset": 1, "fps": 16} and not x.smoke_verified and family_ui.takes_references(x) for x in (animate, animate2, scail, scail2))
+        and (animate.size_multiple, animate2.size_multiple, scail.size_multiple, scail2.size_multiple) == (16, 16, 32, 32)
+        and {name for name, hint in family_hints.HINTS.items() if set(hint.get("recipes", ())) & {"wan_animate", "wan_animate2", "wan_scail"}} == {"WAN22_Animate", "WAN_Animate2", "WAN21_SCAIL", "WAN21_SCAIL2"})
+    checks["Wan Animate, Animate 2 and SCAIL: the node bodies and the SCAIL mask helper are in the contract that tools/recipes_check.py compares with the pin, Animate 2 with its class constant as a module constant, the recipes are local functions that call the node bodies"] = (
+        {k: (v["calls"], sorted(v)) for k, v in contract.items() if k.startswith("wan_pose.") and v.get("kind") == "local"} == {
+            "wan_pose.wan_animate_to_video": (["wan_pose.wan_animate_to_video_node"], ["body_hash", "calls", "kind"]),
+            "wan_pose.wan_animate2_to_video": (["wan_pose.wan_animate2_to_video_node"], ["body_hash", "calls", "kind"]),
+            "wan_pose.wan_scail_to_video": (["wan_pose.wan_scail_to_video_node"], ["body_hash", "calls", "kind"])}
+        and {k: (v["source"], v["symbol"], v["local_delta"] is None) for k, v in contract.items() if k.startswith("wan_pose.") and v.get("kind") != "local"} == {
+            "wan_pose.wan_animate_to_video_node": ("comfy_extras/nodes_wan.py", "WanAnimateToVideo.execute", True),
+            "wan_pose.wan_animate2_to_video_node": ("comfy_extras/nodes_wan.py", "WanAnimate2ToVideo.execute", False),
+            "wan_pose._extract_mask_to_28ch": ("comfy_extras/nodes_scail.py", "_extract_mask_to_28ch", True),
+            "wan_pose.wan_scail_to_video_node": ("comfy_extras/nodes_scail.py", "WanSCAILToVideo.execute", True)} and wan_pose.CONTINUE_MOTION_FRAMES == 1)
+
+    nodes = ("wan_animate_to_video_node", "wan_animate2_to_video_node", "wan_scail_to_video_node")
+    saved_nodes, glued = {k: getattr(wan_pose, k) for k in nodes}, []
+    for key in nodes:
+        setattr(wan_pose, key, lambda *args, key=key, **kwargs: glued.append((key, args, kwargs)) or key)
+    try:
+        bare = [wan_pose.wan_animate_to_video("pos", "neg", "vae", 64, 48, 17, 1), wan_pose.wan_animate2_to_video("pos", "neg", "vae", 64, 48, 17, 1), wan_pose.wan_scail_to_video("pos", "neg", "vae", 64, 48, 17, 1)]
+        wan_pose.wan_animate_to_video("pos", "neg", "vae", 64, 48, 17, 1, reference_image="ref", face_video="face", pose_video="pose", background_video="bg", character_mask="mask", continue_motion_max_frames=9, video_frame_offset=3)
+        wan_pose.wan_animate2_to_video("pos", "neg", "vae", 64, 48, 17, 1, reference_image="ref", pose_video="pose", video_frame_offset=2, pose_strength=0.75, pose_start_percent=0.1, pose_end_percent=0.6, reference_image_strength=0.9)
+        wan_pose.wan_scail_to_video("pos", "neg", "vae", 64, 48, 17, 1, pose_video="pose", reference_image="ref", replacement_mode=True, pose_strength=0.8, pose_start=0.1, pose_end=0.6, previous_frame_count=9, video_frame_offset=4)
+    finally:
+        for k, v in saved_nodes.items():
+            setattr(wan_pose, k, v)
+    signature = {k: inspect.signature(getattr(wan_pose, k)).parameters for k in ("wan_animate_to_video", "wan_animate2_to_video", "wan_scail_to_video", "wan_animate2_to_video_node", "wan_scail_to_video_node")}
+    checks["Wan pose recipes: each one calls its node body with the inputs and the scalars, the required scalars of the node with its defaults, positive_pose, clip vision and continue_motion left out"] = (
+        bare == list(nodes) and glued == [
+            ("wan_animate_to_video_node", ("pos", "neg", "vae", 64, 48, 17, 1, 5, 0), {"reference_image": None, "face_video": None, "pose_video": None, "background_video": None, "character_mask": None}),
+            ("wan_animate2_to_video_node", ("pos", "neg", "vae", 64, 48, 17, 1, 0), {"reference_image": None, "pose_video": None, "pose_strength": 1.0, "pose_start_percent": 0.0, "pose_end_percent": 1.0, "reference_image_strength": 1.0}),
+            ("wan_scail_to_video_node", ("pos", "neg", "vae", 64, 48, 17, 1, 1.0, 0.0, 1.0, 0, 5), {"replacement_mode": False, "reference_image": None, "pose_video": None}),
+            ("wan_animate_to_video_node", ("pos", "neg", "vae", 64, 48, 17, 1, 9, 3), {"reference_image": "ref", "face_video": "face", "pose_video": "pose", "background_video": "bg", "character_mask": "mask"}),
+            ("wan_animate2_to_video_node", ("pos", "neg", "vae", 64, 48, 17, 1, 2), {"reference_image": "ref", "pose_video": "pose", "pose_strength": 0.75, "pose_start_percent": 0.1, "pose_end_percent": 0.6, "reference_image_strength": 0.9}),
+            ("wan_scail_to_video_node", ("pos", "neg", "vae", 64, 48, 17, 1, 0.8, 0.1, 0.6, 4, 9), {"replacement_mode": True, "reference_image": "ref", "pose_video": "pose"})]
+        and all(signature["wan_animate2_to_video"][k].default == signature["wan_animate2_to_video_node"][k].default for k in ("pose_strength", "pose_start_percent", "pose_end_percent", "reference_image_strength"))
+        and signature["wan_scail_to_video"]["replacement_mode"].default is signature["wan_scail_to_video_node"]["replacement_mode"].default is False)
+
+    def png_file(image):
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    def luma(images):
+        return (images.double() @ torch.tensor([0.299, 0.587, 0.114], dtype=torch.float64)).float()
+
+    rgba = numpy.random.RandomState(12).randint(0, 256, (48, 64, 4), dtype=numpy.uint8)
+    alpha_png, gray_png = png_file(Image.fromarray(rgba, "RGBA")), png_file(Image.fromarray(numpy.repeat(rgba[..., :1], 3, -1), "RGB"))
+    with_alpha = media.read_video(io.BytesIO(alpha_png), with_alpha=True)
+    unmasked = 1.0 - torch.from_numpy(rgba[..., 3]).float() / 255.0
+    checks["character mask: 1 minus the alpha channel of an image as the MASK of LoadImage, the luminance of an image without alpha and of every frame of a video, Pillow images alike"] = (
+        torch.equal(native_pipeline.mask_frames(alpha_png), unmasked[None]) and torch.equal(with_alpha[2][..., 0], torch.from_numpy(rgba[..., 3]).float()[None] / 255.0)
+        and torch.equal(with_alpha[0], native_pipeline.picture(alpha_png)) and media.read_video(io.BytesIO(png_bytes), with_alpha=True)[2] is None and len(media.read_video(io.BytesIO(alpha_png))) == 2
+        and torch.equal(native_pipeline.mask_frames(png_bytes), luma(native_pipeline.picture(png_bytes)))
+        and torch.equal(native_pipeline.mask_frames(gray_png), native_pipeline.picture(gray_png)[..., 0])
+        and torch.equal(native_pipeline.mask_frames(control_bytes), luma(control_read)) and list(native_pipeline.mask_frames(control_bytes).shape) == [20, 48, 64]
+        and torch.equal(native_pipeline.mask_frames(Image.fromarray(rgba, "RGBA")), unmasked[None]) and torch.equal(native_pipeline.mask_frames(start), luma(native_pipeline.picture(start)))
+        and torch.equal(native_pipeline.cond_input("character_mask", alpha_png), unmasked[None]))
+    square = numpy.zeros((48, 64), dtype=numpy.uint8)
+    square[12:36, 16:48] = 255
+    opaque = Image.new("L", (64, 48), 255)
+    palette = Image.fromarray(square, "L").convert("P")
+    buffer = io.BytesIO()
+    palette.save(buffer, format="PNG", transparency=0)
+    trns_png = buffer.getvalue()
+    flat = {name: png_file(image) for name, image in (("palette", palette), ("gray alpha", Image.merge("LA", [Image.fromarray(square, "L"), opaque])),
+                                                      ("rgba", Image.merge("RGBA", [Image.fromarray(square, "L")] * 3 + [opaque])))}
+    trns_alpha = media.read_video(io.BytesIO(trns_png), with_alpha=True)[2]
+    checks["character mask: an alpha with one value holds no mask, so an opaque palette, gray with alpha or RGBA PNG gives its luminance, a palette PNG with transparency 1 minus its alpha"] = (
+        all(torch.equal(native_pipeline.mask_frames(data), luma(native_pipeline.picture(data))) and native_pipeline.mask_frames(data).amax() > 0.99 for data in flat.values())
+        and torch.equal(native_pipeline.mask_frames(Image.merge("RGBA", [Image.fromarray(square, "L")] * 3 + [opaque])), luma(native_pipeline.picture(flat["rgba"])))
+        and media.read_video(io.BytesIO(flat["palette"]), with_alpha=True)[2] is not None
+        and trns_alpha.amin() < trns_alpha.amax() and torch.equal(native_pipeline.mask_frames(trns_png), 1.0 - trns_alpha[..., -1]))
+
+    pose_calls = []
+
+    def spying(key, change=None):
+        def run(*args, **kwargs):
+            pose_calls.append((key, args, kwargs))
+            out = saved_nodes[key](*args, **kwargs)
+            return out if change is None else change(out)
+        return run
+
+    def pose_generate(name, spies=None, **fields):
+        pose_calls.clear()
+        for key in nodes:
+            setattr(wan_pose, key, (spies or {}).get(key, spying(key)))
+        try:
+            return wan_generate(name=name, **fields)
+        finally:
+            for k, v in saved_nodes.items():
+                setattr(wan_pose, k, v)
+
+    picture_start = native_pipeline.picture(start)
+    p, result, sampled, lines = pose_generate("WAN22_Animate", reference_images=[start], pose_video=control_bytes, face_video=control_bytes)
+    call_args = pose_calls[0][2] if pose_calls else {}
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan_pose.wan_animate_to_video([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], WanVAE(), 64, 48, 17, 1, reference_image=picture_start, pose_video=control_read, face_video=control_read)
+    checks["Wan Animate: the reference image, the pose and the face videos read like LoadImage and LoadVideo reach WanAnimateToVideo with length = the frames of the request, its values on both conds, the face of the negative at -1"] = (
+        not isinstance(result, Exception) and pose_calls[0][0] == "wan_animate_to_video_node" and pose_calls[0][1][3:] == (64, 48, 17, 1, 5, 0)
+        and torch.equal(call_args["reference_image"], picture_start) and torch.equal(call_args["pose_video"], control_read) and torch.equal(call_args["face_video"], control_read)
+        and call_args["background_video"] is None and call_args["character_mask"] is None
+        and sorted(positive[0][1]) == sorted(negative[0][1]) == ["concat_latent_image", "concat_mask", "face_video_pixels", "pose_video_latent"]
+        and all(torch.equal(x[0][1][k], d[0][1][k]) for x, d in ((positive, direct[0]), (negative, direct[1])) for k in ("concat_latent_image", "concat_mask", "face_video_pixels", "pose_video_latent"))
+        and bool((negative[0][1]["face_video_pixels"] == -1).all()) and list(positive[0][1]["face_video_pixels"].shape) == [1, 3, 17, 512, 512] and lines == [])
+    checks["Wan Animate: the latent of the node with the reference frame is sampled without a mask, trim_latent cuts that frame before the decode, the video has the frames of the request"] = (
+        latent is p.video_latent and list(latent.shape) == [1, 16, 6, 6, 8] and mask is None and p.trim_latent == direct[3] == 1
+        and p.sd_model.forge_objects.vae.calls[-1] == ("decode", [1, 16, 5, 6, 8]) and list(p.native_frames[0].shape) == [17, 48, 64, 3]
+        and p.extra_generation_params.get("Wan recipe") == "wan_animate" and "Wan recipe arguments" not in p.extra_generation_params)
+
+    p, result, sampled, lines = pose_generate("WAN22_Animate", reference_images=[start, start], pose_video=control_bytes, background_video=control_bytes, character_mask=alpha_png, first_frame=start)
+    call_args = pose_calls[0][2] if pose_calls else {}
+    direct = wan_pose.wan_animate_to_video([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], WanVAE(), 64, 48, 17, 1, reference_image=picture_start, pose_video=control_read,
+                                           background_video=control_read, character_mask=unmasked[None])
+    checks["Wan Animate: the background video and the character mask reach the node, the mask as a MASK, without a face video no face values, one reference image taken and the first frame left out with a notice"] = (
+        not isinstance(result, Exception) and torch.equal(call_args["background_video"], control_read) and torch.equal(call_args["character_mask"], unmasked[None]) and call_args["face_video"] is None
+        and sorted(sampled[0][0][0][1]) == ["concat_latent_image", "concat_mask", "pose_video_latent"]
+        and all(torch.equal(sampled[0][0][0][1][k], direct[0][0][1][k]) for k in ("concat_latent_image", "concat_mask"))
+        and lines == ["Notice: Wan 2.2 Animate takes the first and last frames only in a video from its video recipe: they are left out",
+                      "Notice: Wan 2.2 Animate takes one of the reference images with its wan_animate recipe: 1 left out"])
+
+    windowed = {"pose_strength": 0.75, "pose_start_percent": 0.1, "pose_end_percent": 0.6, "reference_image_strength": 0.9}
+    p, result, sampled, lines = pose_generate("WAN_Animate2", reference_images=[start], pose_video=control_bytes, frames=15, recipes={"wan_animate2": windowed})
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    window_call = pose_calls[0] if pose_calls else (None, (), {})
+    plain = pose_generate("WAN_Animate2", reference_images=[start], pose_video=control_bytes)
+    ranges = [(x[1]["start_percent"], x[1]["end_percent"]) for x in positive or []]
+    checks["Wan Animate 2: the pose window splits each cond in three sampling ranges that sample_native gets, the pose values only in the window, the positive prompt as the pose prompt, the scalars by recipes"] = (
+        not isinstance(result, Exception) and window_call[1][3:] == (64, 48, 17, 1, 0) and {k: window_call[2].get(k) for k in windowed} == windowed
+        and torch.equal(window_call[2]["reference_image"], picture_start) and torch.equal(window_call[2]["pose_video"], control_read)
+        and len(positive) == len(negative) == 3 and ranges == [(0.1, 0.6), (0.0, 0.1), (0.6, 1.0)]
+        and sorted(positive[0][1]) == ["concat_latent_image", "concat_mask", "cross_attn_pose", "end_percent", "pose_strength", "pose_video_latent", "reference_strength", "start_percent"]
+        and all("pose_video_latent" not in x[1] and x[1]["reference_strength"] == 0.9 for x in positive[1:] + negative[1:]) and positive[0][1]["pose_strength"] == 0.75
+        and torch.equal(positive[0][1]["cross_attn_pose"], positive[0][0]) and torch.equal(negative[0][1]["cross_attn_pose"], positive[0][0]) and not torch.equal(negative[0][0], positive[0][0])
+        and lines == ["Notice: Wan Animate 2 makes 4k+1 frames: 15 frames run as 17"])
+    checks["Wan Animate 2: the reference frame is cut before the decode, the infotext writes the recipe and the scalars that differ from the node defaults, without a window one cond each"] = (
+        p.trim_latent == 1 and list(latent.shape) == [1, 16, 6, 6, 8] and p.sd_model.forge_objects.vae.calls[-1] == ("decode", [1, 16, 5, 6, 8]) and list(p.native_frames[0].shape) == [17, 48, 64, 3]
+        and p.extra_generation_params.get("Wan recipe") == "wan_animate2" and json.loads(p.extra_generation_params.get("Wan recipe arguments", "{}")) == windowed
+        and not isinstance(plain[1], Exception) and len(plain[2][0][0]) == len(plain[2][0][1]) == 1 and "start_percent" not in plain[2][0][0][0][1]
+        and sorted(plain[2][0][0][0][1]) == ["concat_latent_image", "concat_mask", "cross_attn_pose", "pose_video_latent"] and "Wan recipe arguments" not in plain[0].extra_generation_params)
+    anded = pose_generate("WAN_Animate2", prompts=("a cat AND a dog",), reference_images=[start], pose_video=control_bytes)
+    anded_window = pose_generate("WAN_Animate2", prompts=("a cat AND a dog",), reference_images=[start], pose_video=control_bytes, recipes={"wan_animate2": windowed})
+    checks["Wan Animate 2: a prompt with AND keeps one cond per part, with a pose window it stops with an error, since the split conds have no part to go to"] = (
+        not isinstance(anded[1], Exception) and len(anded[2][0][0]) == 2 and all("cross_attn_pose" in x[1] for x in anded[2][0][0])
+        and isinstance(anded_window[1], ValueError) and str(anded_window[1]) == "recipe wan_animate2: returns 6 conds for 2" and anded_window[2] == [])
+
+    noise = torch.full([1, 1, 5, 8, 8], 0.5)
+
+    def with_noise(out):
+        out[2]["noise_mask"] = noise
+        return out
+
+    scalars = {"pose_strength": 0.8, "pose_start": 0.1, "pose_end": 0.6, "replacement_mode": True}
+    p, result, sampled, lines = pose_generate("WAN21_SCAIL", spies={"wan_scail_to_video_node": spying("wan_scail_to_video_node", with_noise)}, reference_images=[start], pose_video=control_bytes, recipes={"wan_scail": scalars})
+    positive, negative, latent, mask = sampled[0] if sampled else (None, None, None, None)
+    direct = wan_pose.wan_scail_to_video([[torch.zeros([1, 2, 4]), {}]], [[torch.zeros([1, 2, 4]), {}]], WanVAE(), 64, 64, 17, 1, pose_video=control_read, reference_image=picture_start, **scalars)
+    checks["SCAIL: sides of 32, the reference and the pose video reach WanSCAILToVideo, the pose window splits each cond in three ranges with the pose latent in the middle one, replacement_mode by recipes"] = (
+        not isinstance(result, Exception) and pose_calls[0][1][3:] == (64, 64, 17, 1, 0.8, 0.1, 0.6, 0, 5) and pose_calls[0][2]["replacement_mode"] is True
+        and torch.equal(pose_calls[0][2]["reference_image"], picture_start) and torch.equal(pose_calls[0][2]["pose_video"], control_read)
+        and [(x[1]["start_percent"], x[1]["end_percent"]) for x in positive] == [(x[1]["start_percent"], x[1]["end_percent"]) for x in direct[0]] == [(0.0, 0.1 - 1e-5), (0.1, 0.6), (0.6 + 1e-5, 1.0)]
+        and ["pose_video_latent" in x[1] for x in positive + negative] == [False, True, False] * 2 and torch.equal(positive[1][1]["pose_video_latent"], direct[0][1][1]["pose_video_latent"])
+        and all(x[1]["ref_mask_flag"] is False and torch.equal(x[1]["reference_latents"][0], direct[0][0][1]["reference_latents"][0]) for x in positive + negative)
+        and lines == ["Notice: SCAIL on Wan 2.1 uses sides that are multiples of 32: 64x48 runs as 64x64"])
+    checks["SCAIL: the noise_mask of the node latent is the denoise mask of the sampling, nothing is cut before the decode, the infotext writes the scalars and pasting gives them back"] = (
+        mask is noise and latent is p.video_latent and list(latent.shape) == [1, 16, 5, 8, 8] and p.trim_latent == 0 and p.sd_model.forge_objects.vae.calls[-1] == ("decode", [1, 16, 5, 8, 8])
+        and p.extra_generation_params.get("Wan recipe") == "wan_scail" and json.loads(p.extra_generation_params.get("Wan recipe arguments", "{}")) == scalars
+        and native_pipeline.pasted_recipes({"Wan recipe": "wan_scail", "Wan recipe arguments": p.extra_generation_params.get("Wan recipe arguments")}) == {"wan_scail": scalars})
+    p, result, sampled, lines = pose_generate("WAN21_SCAIL2", reference_images=[start], pose_video=control_bytes, width=64, height=64)
+    try:
+        native_pipeline.chosen(types.SimpleNamespace(recipes={"wan_scail": {"replacement_mode": "yes"}}), scail2)
+        bad_mode = None
+    except ValueError as e:
+        bad_mode = str(e)
+    checks["SCAIL 2: the same recipe by default, ref_mask_flag true and the pose on the whole schedule without a window, no noise mask, replacement_mode checked against the node choices"] = (
+        not isinstance(result, Exception) and len(sampled[0][0]) == 1 and sampled[0][0][0][1]["ref_mask_flag"] is True and (sampled[0][0][0][1]["start_percent"], sampled[0][0][0][1]["end_percent"]) == (0.0, 1.0)
+        and "pose_video_latent" in sampled[0][0][0][1] and sampled[0][3] is None and p.extra_generation_params.get("Wan recipe") == "wan_scail" and "Wan recipe arguments" not in p.extra_generation_params
+        and lines == [] and bad_mode == "recipe wan_scail: replacement_mode takes one of False, True, not 'yes'")
     return checks
 
 

@@ -72,9 +72,9 @@ CAMERA_POSES = ('Static', 'Pan Up', 'Pan Down', 'Pan Left', 'Pan Right', 'Zoom I
 # recipe keys of HINTS: function in modules_forge/comfy_recipes, what it applies to, the argument a bare value fills, the
 # arguments the CFG of the request fills, for a frame or guide recipe the frames it takes and the recipes its images go
 # through, and for a guide recipe the most stages it runs in, its sampler recipe and the recipe that crops its guides,
-# whether a video recipe takes reference images, the choices of an argument that is a list in the node, and for a video
-# conditioning recipe the request fields it takes with the node argument each one fills, the outputs of the node when
-# they are more than positive, negative and latent, and the infotext label of the recipe
+# whether a video recipe takes reference images, the choices of an argument that is a list or a boolean in the node,
+# and for a video conditioning recipe the request fields it takes with the node argument each one fills, the outputs of
+# the node when they are more than positive, negative and latent, and the infotext label of the recipe
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
@@ -142,6 +142,21 @@ RECIPES = {
     'wan_humo': {'function': 'wan_audio.wan_humo', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'reference_images': 'ref_image'}, 'infotext': 'Wan recipe'},
     # WanDancerEncodeAudio into WanDancerVideo: the node reads the audio itself, with no audio encoder
     'wan_dancer': {'function': 'wan_audio.wan_dancer', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe'},
+    # WanAnimateToVideo, WanAnimate2ToVideo and WanSCAILToVideo for one segment: the scalars of the node are arguments of
+    # the recipe with the node defaults. Animate and Animate 2 return the latent frame of the reference as trim_latent
+    'wan_animate': {
+        'function': 'wan_pose.wan_animate_to_video', 'applies_to': 'video_cond', 'infotext': 'Wan recipe',
+        'inputs': {'reference_images': 'reference_image', 'pose_video': 'pose_video', 'face_video': 'face_video', 'background_video': 'background_video', 'character_mask': 'character_mask'},
+        'outputs': ('positive', 'negative', 'latent', 'trim_latent', 'trim_image', 'video_frame_offset'),
+    },
+    'wan_animate2': {
+        'function': 'wan_pose.wan_animate2_to_video', 'applies_to': 'video_cond', 'infotext': 'Wan recipe', 'inputs': {'reference_images': 'reference_image', 'pose_video': 'pose_video'},
+        'outputs': ('positive', 'negative', 'latent', 'trim_latent', 'trim_image', 'video_frame_offset'),
+    },
+    'wan_scail': {
+        'function': 'wan_pose.wan_scail_to_video', 'applies_to': 'video_cond', 'infotext': 'Wan recipe', 'inputs': {'pose_video': 'pose_video', 'reference_images': 'reference_image'},
+        'outputs': ('positive', 'negative', 'latent', 'video_frame_offset'), 'choices': {'replacement_mode': (False, True)},
+    },
     'trim_video_latent': {'function': 'wan.trim_video_latent', 'applies_to': 'latent'},
 }
 
@@ -369,10 +384,36 @@ HINTS = {
         'defaults': {'steps': 30, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_humo': {}}},
         'recipes': ('wan_humo',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae', 'audio_encoder': 'whisper_large_v3_fp16'}, 'smoke_verified': False,
     },
-    'WAN22_Animate': {'label': 'Wan 2.2 Animate', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN_Animate2': {'label': 'Wan Animate 2', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN21_SCAIL': {'label': 'SCAIL on Wan 2.1', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
-    'WAN21_SCAIL2': {'label': 'SCAIL 2 on Wan 2.1', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
+    # Wan with a pose video and a reference image, one recipe by default, 4k+1 frames at the 16 fps of Wan 2.1, flow Euler
+    # with Simple. The blueprints of the pin run them with a step distill LoRA, so no steps or CFG are set for the base
+    # weights. The recipe gets length = the frames of the request after the frame rule. WanAnimateToVideo takes the
+    # first length frames of the pose and face videos, holds the last pose frame when the pose video is shorter, scales
+    # the face video to 512x512, puts the background video in place of the grey frames and takes the character mask as
+    # a MASK: one image is repeated over the frames, a video goes frame by frame. The latent has one more frame, the
+    # reference, cut before the decode
+    'WAN22_Animate': {
+        'label': 'Wan 2.2 Animate', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16}, 'defaults': {'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_animate': {}}},
+        'recipes': ('wan_animate',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
+    # WanAnimate2ToVideo holds the last pose frame as Animate, reads the positive prompt as the prompt of the pose and
+    # splits each cond in sampling ranges when the pose window is narrower than 0 to 1. The reference frame is cut
+    # before the decode
+    'WAN_Animate2': {
+        'label': 'Wan Animate 2', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16}, 'defaults': {'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_animate2': {}}},
+        'recipes': ('wan_animate2',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
+    # WanSCAILToVideo takes sides in steps of 32, encodes the pose video at half the size, cut to 4k+1 frames and at
+    # most length (not held), and the reference as reference_latents: nothing is cut before the decode. SCAIL 2 runs the
+    # same recipe without its identity masks. Its nvfp4 and mxfp8 weights run natively on a Blackwell GPU (compute
+    # capability 10 or higher)
+    'WAN21_SCAIL': {
+        'label': 'SCAIL on Wan 2.1', 'size_multiple': 32, 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16}, 'defaults': {'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_scail': {}}},
+        'recipes': ('wan_scail',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
+    'WAN21_SCAIL2': {
+        'label': 'SCAIL 2 on Wan 2.1', 'size_multiple': 32, 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16}, 'defaults': {'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_scail': {}}},
+        'recipes': ('wan_scail',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
+    },
     # wan_dancer by default, without an audio encoder. 30 fps is the base rate of WanDancerEncodeAudio, 25 steps at CFG 5
     # with Euler and Simple the global stage of ComfyUI's blueprint without the distilled LoRA
     'WAN22_WanDancer': {

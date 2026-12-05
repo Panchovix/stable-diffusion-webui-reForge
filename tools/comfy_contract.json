@@ -1325,6 +1325,58 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_wan.py",
    "symbol": "wan_sound_to_video"
+  },
+  "wan_pose._extract_mask_to_28ch": {
+   "body_hash": "b380a777ad08232f079b1b916dba41fe0ab222925aeba51b05a2704bcea60cd4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_scail.py",
+   "symbol": "_extract_mask_to_28ch"
+  },
+  "wan_pose.wan_animate2_to_video": {
+   "body_hash": "cb84157a5b42bef9e1abc271177ede495f37ba1ea668557ad98aa6feac82df17",
+   "calls": [
+    "wan_pose.wan_animate2_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan_pose.wan_animate2_to_video_node": {
+   "body_hash": "e98b43d38b2a83b98756ff9a2e2b0bee55753764632bec49fd5e6542b884609e",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "dd8f1e2214f9362f47c48d92c9b136410aaa02a7e1d20332a918f77deea87a69",
+    "note": "the class constant cls.CONTINUE_MOTION_FRAMES is the module constant CONTINUE_MOTION_FRAMES"
+   },
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanAnimate2ToVideo.execute"
+  },
+  "wan_pose.wan_animate_to_video": {
+   "body_hash": "0fb0e4cb78addd0f138da43b73d3d65053b30f1a88786e8f2c5b5109e6ed7f9c",
+   "calls": [
+    "wan_pose.wan_animate_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan_pose.wan_animate_to_video_node": {
+   "body_hash": "03f6eb78471bb4273ad9846cb2af6168f09d25d8ca1834859268b742cd869870",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanAnimateToVideo.execute"
+  },
+  "wan_pose.wan_scail_to_video": {
+   "body_hash": "fa591ef3c184f37624f22a75f07757a6e59c8884bb095764e3d92e6127098223",
+   "calls": [
+    "wan_pose.wan_scail_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan_pose.wan_scail_to_video_node": {
+   "body_hash": "1904622e5231945682b5e6df2c96e13528ac05f635d03791a6051aee75bdfae0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_scail.py",
+   "symbol": "WanSCAILToVideo.execute"
   }
  },
  "registry": {

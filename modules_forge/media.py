@@ -179,12 +179,14 @@ class Orientation:
         return 0, False
 
 
-def read_video(file):
+def read_video(file, with_alpha=False):
     import av
     import numpy
     import torch
 
-    # VideoFromFile.get_components of the pin without trim or crop: frames float32 [N, H, W, 3] in 0..1 and the frame rate
+    # VideoFromFile.get_components of the pin without trim or crop: frames float32 [N, H, W, 3] in 0..1 and the frame rate,
+    # with_alpha adds its alpha [N, H, W, 1], None for a file without alpha
+    alphas = []
     with av.open(file, mode='r') as container:
         if not container.streams.video:
             raise ValueError("No video stream found in the file.")
@@ -232,11 +234,17 @@ def read_video(file):
             if rotation or mirrored:
                 img = numpy.rot90(img, k=rotation).copy()
             frames.append(img[..., :3])
+            if with_alpha and alpha:
+                alphas.append(img[..., -1:])
         fps = Fraction(stream.average_rate) if stream.average_rate else Fraction(1)
     if not frames:
-        return torch.zeros(0, 0, 0, 3), fps
+        return (torch.zeros(0, 0, 0, 3), fps) + ((None,) if with_alpha else ())
     images = torch.from_numpy(numpy.stack(frames))
-    return (torch.div(images, 255.0) if images.dtype == torch.uint8 else images), fps
+    images = torch.div(images, 255.0) if images.dtype == torch.uint8 else images
+    if not with_alpha:
+        return images, fps
+    planes = torch.from_numpy(numpy.stack(alphas)) if alphas else None
+    return images, fps, (torch.div(planes, 255.0) if planes is not None and planes.dtype == torch.uint8 else planes)
 
 
 def read_audio(file):

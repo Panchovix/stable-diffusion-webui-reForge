@@ -419,7 +419,7 @@ def chosen(p, family):
     for name, args in out.items():
         for key, allowed in family_hints.RECIPES.get(name, {}).get('choices', {}).items():
             if args is not None and key in args and args[key] not in allowed:
-                raise ValueError(f'recipe {name}: {key} takes one of {", ".join(allowed)}, not {args[key]!r}')
+                raise ValueError(f'recipe {name}: {key} takes one of {", ".join(map(str, allowed))}, not {args[key]!r}')
     return out
 
 
@@ -504,6 +504,39 @@ def clip_frames(x):
 
     # the images of LoadVideo and GetVideoComponents in the pin
     return media.read_video(io.BytesIO(x) if isinstance(x, bytes) else x)[0]
+
+
+def mask_frames(x):
+    import io
+    import numpy
+    import torch
+    from PIL import Image, ImageOps, ImageSequence
+    from modules_forge import media
+
+    # a MASK [N, H, W] from an image or a video: 1 minus the alpha channel, the MASK of LoadImage, when the alpha varies over
+    # the file, else the luminance of each frame as LoadVideo reads it, with the ITU-R 601 weights of Pillow's L in float64 so
+    # an RGB gray frame keeps its value. An alpha with one value (an opaque file, a palette PNG without transparency) holds no mask
+    def masked(images, alpha):
+        if alpha is None or alpha.min() == alpha.max():
+            return (images.double() @ torch.tensor([0.299, 0.587, 0.114], dtype=torch.float64)).float()
+        return 1.0 - alpha[..., -1]
+
+    if isinstance(x, str):
+        from modules.api import api
+        x = api.decode_family_image(x)
+    if isinstance(x, bytes):
+        images, _, alpha = media.read_video(io.BytesIO(x), with_alpha=True)
+        if images.shape[0] > 0:
+            return masked(images, alpha)
+        x = Image.open(io.BytesIO(x))
+    # Pillow, as picture: an image of the UI or a file with no frames in PyAV (animated webp)
+    frames = [ImageOps.exif_transpose(i) for i in ImageSequence.Iterator(x)]
+    frames = [i for i in frames if i.size == frames[0].size]
+    images = torch.stack([torch.from_numpy(numpy.array(i.convert('RGB')).astype(numpy.float32) / 255.0) for i in frames])
+    alpha = None
+    if 'A' in frames[0].getbands():
+        alpha = torch.stack([torch.from_numpy(numpy.array(i.getchannel('A')).astype(numpy.float32)[..., None] / 255.0) for i in frames])
+    return masked(images, alpha)
 
 
 def sound(x):
@@ -595,9 +628,9 @@ def cond_inputs(p, family):
 
 
 def cond_input(key, value):
-    # videos read like LoadVideo, images like LoadImage (a character mask can be either), audios like LoadAudio, of a
-    # list field its first item
-    loaders = {'first_frame': picture, 'reference_images': picture, 'character_mask': picture, 'reference_audios': sound, 'camera_pose': None}
+    # videos read like LoadVideo, images like LoadImage, the character mask (an image or a video) as a MASK, audios like
+    # LoadAudio, of a list field its first item
+    loaders = {'first_frame': picture, 'reference_images': picture, 'character_mask': mask_frames, 'reference_audios': sound, 'camera_pose': None}
     field = key
     if isinstance(value, list):
         value, field = value[0], f'{key}[0]'
@@ -606,8 +639,12 @@ def cond_input(key, value):
 
 
 def replace_conds(name, schedules, made):
-    # the recipe returns new conds: they take the place of the encoded ones, so the sampling gets them
+    # the recipe returns new conds: they take the place of the encoded ones, so the sampling gets them. A recipe that
+    # splits the conds in sampling ranges (start_percent and end_percent) returns more: a prompt of one part takes them all
     entries = [entries for scheduled in schedules for _, entries in scheduled]
+    if len(entries) == 1:
+        entries[0][:] = made
+        return
     if sum(len(x) for x in entries) != len(made):
         raise ValueError(f'recipe {name}: returns {len(made)} conds for {sum(len(x) for x in entries)}')
     made = list(made)

@@ -121,7 +121,7 @@ FAMILY_FIELDS = [
     {"key": "pose_video", "type": Optional[str], "default": None, "description": "pose video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
     {"key": "face_video", "type": Optional[str], "default": None, "description": "face video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
     {"key": "background_video", "type": Optional[str], "default": None, "description": "background video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
-    {"key": "character_mask", "type": Optional[str], "default": None, "description": "character mask as a base64 video or image file, for the video conditioning recipes that take it: read like LoadVideo, or like LoadImage for an image"},
+    {"key": "character_mask", "type": Optional[str], "default": None, "description": "character mask as a base64 video or image file, for the video conditioning recipes that take it: a mask of 1 minus its alpha channel when the alpha varies over the file, as the MASK of LoadImage, else of the luminance of each frame"},
     {"key": "camera_pose", "type": Optional[Literal[family_hints.CAMERA_POSES]], "default": None, "description": f"camera motion for the video conditioning recipes that take it, one of {', '.join(family_hints.CAMERA_POSES)}"},
 ]
 
