@@ -59,6 +59,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
 | Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B |
 | Wan Fun Camera | text to video with a camera pose and a first frame, Wan 2.1 and 2.2 |
+| Wan 2.2 S2V | speech to video from an audio and a reference image |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
