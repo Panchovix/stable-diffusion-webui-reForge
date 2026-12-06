@@ -935,6 +935,8 @@ def create_ui():
 
     with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion", head=canvas_head) as demo:
         settings.add_quicksettings()
+        if "Settings" in shared.opts.hidden_tabs:
+            settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
         family_controls.model_parts(settings)
 
         parameters_copypaste.connect_paste_params_buttons()
@@ -954,7 +956,8 @@ def create_ui():
 
             loadsave.add_component(f"webui/Tabs@{tabs.elem_id}", tabs)
 
-            loadsave.setup_ui()
+            if "Settings" not in shared.opts.hidden_tabs:
+                loadsave.setup_ui()
 
         if os.path.exists(os.path.join(script_path, "notification.mp3")) and shared.opts.notification_audio:
             gr.Audio(interactive=False, value=os.path.join(script_path, "notification.mp3"), elem_id="audio_notification", visible=False)
@@ -969,12 +972,17 @@ def create_ui():
         settings.text_settings.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
         demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
 
-        role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict]
-        settings.text_settings.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
+        role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
+        if role_keys:
+            settings.text_settings.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
         settings.text_settings.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
         demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
 
-        modelmerger_ui.setup_ui(dummy_component=dummy_component, sd_model_checkpoint_component=settings.component_dict['sd_model_checkpoint'])
+        if "Checkpoint Merger" not in shared.opts.hidden_tabs:
+            ckpt_comp = settings.component_dict.get('sd_model_checkpoint')
+            if getattr(ckpt_comp, '_id', None) not in demo.blocks:
+                ckpt_comp = dummy_component
+            modelmerger_ui.setup_ui(dummy_component=dummy_component, sd_model_checkpoint_component=ckpt_comp)
 
     if ui_settings_from_file != loadsave.ui_settings:
         loadsave.dump_defaults()

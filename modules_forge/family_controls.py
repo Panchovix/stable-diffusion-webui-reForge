@@ -298,6 +298,10 @@ def inputs():
 
 
 def outputs():
+    root = gr.context.Context.root_block
+    if root is not None:
+        for key in [k for k, comp in clip_options.items() if getattr(comp, '_id', None) not in root.blocks]:
+            del clip_options[key]
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
