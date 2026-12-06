@@ -209,14 +209,25 @@ re_AND = re.compile(r"\bAND\b")
 re_weight = re.compile(r"^((?:\s|.)*?)(?:\s*:\s*([-+]?(?:\d+\.?|\d*\.\d+)))?\s*$")
 
 
-def get_multicond_prompt_list(prompts: SdConditioning | list[str]):
+def get_multicond_prompt_list(prompts: SdConditioning | list[str], *, is_negative: bool = False):
     res_indexes = []
 
     prompt_indexes = {}
     prompt_flat_list = SdConditioning(prompts)
     prompt_flat_list.clear()
 
+    is_neg = is_negative or getattr(prompts, "is_negative_prompt", False)
+
     for prompt in prompts:
+        if is_neg and not re_AND.search(prompt):
+            index = prompt_indexes.get(prompt, None)
+            if index is None:
+                index = len(prompt_flat_list)
+                prompt_flat_list.append(prompt)
+                prompt_indexes[prompt] = index
+            res_indexes.append([(index, 1.0)])
+            continue
+
         subprompts = re_AND.split(prompt)
 
         indexes = []
@@ -267,6 +278,15 @@ def get_multicond_learned_conditioning(model, prompts, steps, hires_steps=None, 
     for indexes in res_indexes:
         res.append([ComposableScheduledPromptConditioning(learned_conditioning[i], weight) for i, weight in indexes])
 
+    return MulticondLearnedConditioning(shape=(len(prompts),), batch=res)
+
+
+def get_negative_multicond_learned_conditioning(model, prompts, steps, hires_steps=None, use_old_scheduling=False) -> MulticondLearnedConditioning:
+    res_indexes, prompt_flat_list, prompt_indexes = get_multicond_prompt_list(prompts, is_negative=True)
+    learned_conditioning = get_learned_conditioning(model, prompt_flat_list, steps, hires_steps, use_old_scheduling)
+    res = []
+    for indexes in res_indexes:
+        res.append([ComposableScheduledPromptConditioning(learned_conditioning[i], weight) for i, weight in indexes])
     return MulticondLearnedConditioning(shape=(len(prompts),), batch=res)
 
 

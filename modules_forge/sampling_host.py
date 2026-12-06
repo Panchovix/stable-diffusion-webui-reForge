@@ -264,7 +264,8 @@ def sample_processing(p, mode):
 
     def conds(clip):
         if mode == "nativo-ab":
-            return [[prompt_parser.reconstruct_multicond_batch(p.c, 0)[1], {}]], [[prompt_parser.reconstruct_cond_batch(p.uc, 0), {}]]
+            uc = prompt_parser.reconstruct_multicond_batch(p.uc, 0)[1] if isinstance(p.uc, prompt_parser.MulticondLearnedConditioning) or hasattr(p.uc, "batch") else prompt_parser.reconstruct_cond_batch(p.uc, 0)
+            return [[prompt_parser.reconstruct_multicond_batch(p.c, 0)[1], {}]], [[uc, {}]]
         if len(set(p.prompts)) > 1 or len(set(p.negative_prompts)) > 1:
             raise NotImplementedError("native sampling takes one prompt and one negative prompt per batch")
         return [clip.encode_from_tokens_scheduled(clip.tokenize(text)) for text in (p.prompts[0], p.negative_prompts[0])]

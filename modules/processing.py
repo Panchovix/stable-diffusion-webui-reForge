@@ -133,6 +133,12 @@ def txt2img_image_conditioning(sd_model, x, width, height):
         return x.new_zeros(x.shape[0], 5, 1, 1, dtype=x.dtype, device=x.device)
 
 
+def negative_cond_function(negative_prompts):
+    if any(prompt_parser.re_AND.search(p) for p in negative_prompts):
+        return prompt_parser.get_negative_multicond_learned_conditioning
+    return prompt_parser.get_learned_conditioning
+
+
 @dataclass(repr=False)
 class StableDiffusionProcessing:
     sd_model: object = None
@@ -572,7 +578,7 @@ class StableDiffusionProcessing:
             try:
                 for clip_skip in unique_clip_skips:
                     opts.CLIP_stop_at_last_layers = clip_skip
-                    uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+                    uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
                     c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
                     cond_sets[clip_skip] = (c, uc)
             finally:
@@ -586,7 +592,7 @@ class StableDiffusionProcessing:
             if selected_clip_skip in cond_sets:
                 self.c, self.uc = cond_sets[selected_clip_skip]
             else:
-                self.uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+                self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
                 self.c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
 
             self.clip_skip = start_clip_skip
@@ -596,7 +602,7 @@ class StableDiffusionProcessing:
                 self.extra_generation_params["Dynamic clip skip"] = f"{start_clip_skip}->2"
                 self.extra_generation_params["Dynamic clip skip start"] = start_clip_skip
         else:
-            self.uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+            self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
             self.c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
             self.clip_skip = opts.CLIP_stop_at_last_layers
 
@@ -1679,10 +1685,10 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             elif self.hr_cfg == 0:
                 self.hr_cfg = self.cfg_scale
                 actual_hr_cfg = self.cfg_scale
-                self.hr_uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
             else:
                 actual_hr_cfg = self.hr_cfg
-                self.hr_uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
 
             if self.extra_generation_params.get("Hires CFG Scale", None) == 0:
                 self.extra_generation_params["Hires CFG Scale"] = actual_hr_cfg

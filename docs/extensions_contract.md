@@ -19,7 +19,7 @@ SD1, SD2 and SDXL sample on the A1111 route, `CFGDenoiser.forward` in `modules/s
 
 | Hook | A1111 route | Native route |
 |---|---|---|
-| `process_before_every_sampling(p, x, noise, c, uc)` | before the first pass and before hires fix, `c` and `uc` are A1111 conds | once per generation, before the recipes, `c` and `uc` are comfy conds (lists of `[tensor, dict]`), `x` and `noise` are the empty or init latent |
+| `process_before_every_sampling(p, x, noise, c, uc)` | before the first pass and before hires fix, `c` is a `MulticondLearnedConditioning`, `uc` is a `list[list[ScheduledPromptConditioning]]` as in A1111 or a `MulticondLearnedConditioning` when the negative prompt has `AND` | once per generation, before the recipes, `c` and `uc` are comfy conds (lists of `[tensor, dict]`), `x` and `noise` are the empty or init latent |
 | `on_cfg_denoiser` | every model call, before the conditioning_modifiers | every `predict_noise` of the guider, before the conditioning_modifiers |
 | `model_options['conditioning_modifiers']` | `(model, x, sigma, uncond, cond, cond_scale, model_options, seed)` on the patched conds | same signature on the conds of the guider, the changes hold for that `predict_noise` only. The dual CFG guider of LTX 2.5 sets its own scales, so a `cond_scale` a modifier returns has no effect there |
 | `on_cfg_denoised` | after `sampling_function` | after `predict_noise` |

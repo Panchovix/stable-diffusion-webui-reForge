@@ -63,7 +63,7 @@ class CFGDenoiser(torch.nn.Module):
         raise NotImplementedError()
 
     def combine_denoised(self, x_out, conds_list, uncond, cond_scale):
-        denoised_uncond = x_out[-uncond.shape[0]:]
+        denoised_uncond = x_out[-x_out.shape[0]:]
         denoised = torch.clone(denoised_uncond)
         return denoised
 
@@ -150,7 +150,10 @@ class CFGDenoiser(torch.nn.Module):
                 if selected is not None:
                     cond, uncond = selected
         cond_composition, cond = prompt_parser.reconstruct_multicond_batch(cond, self.step)
-        uncond = prompt_parser.reconstruct_cond_batch(uncond, self.step)
+        if isinstance(uncond, prompt_parser.MulticondLearnedConditioning) or hasattr(uncond, 'batch'):
+            uncond_composition, uncond = prompt_parser.reconstruct_multicond_batch(uncond, self.step)
+        else:
+            uncond_composition, uncond = None, prompt_parser.reconstruct_cond_batch(uncond, self.step)
 
         is_edit_model = shared.sd_model.cond_stage_key == "edit" and self.image_cfg_scale is not None and self.image_cfg_scale != 1.0
 
@@ -224,7 +227,13 @@ class CFGDenoiser(torch.nn.Module):
             model_options["sampler_post_cfg_function"] = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
         seed = self.p.seeds[0]
 
-        uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
+        if uncond_composition is not None and len(denoiser_params.text_uncond) == len(uncond):
+            uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_uncond, uncond_composition)
+            if sum(c.get('strength', 1.0) for c in uncond_patched) <= 0:
+                for c in uncond_patched:
+                    c['strength'] = 1.0
+        else:
+            uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
         cond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_cond, cond_composition)
         for kind, patched in (("uncond", uncond_patched), ("cond", cond_patched)):
             for i, c in enumerate(patched):
@@ -265,7 +274,7 @@ class CFGDenoiser(torch.nn.Module):
             if skip_uncond:
                 self.last_noise_uncond = torch.zeros_like(x)  # or another appropriate default
             else:
-                self.last_noise_uncond = torch.clone(denoised[-uncond.shape[0]:])
+                self.last_noise_uncond = torch.clone(denoised[-x.shape[0]:])
 
         if is_edit_model:
             denoised = self.combine_denoised_for_edit_model(denoised, cond_scale * self.cond_scale_miltiplier)
