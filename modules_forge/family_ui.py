@@ -57,6 +57,14 @@ def vae_fits(path, model):
 
 def text_encoder_fits(option):
     from modules_forge import role_loader
+    info = getattr(option, 'te_info', None)
+    filenames = getattr(info, 'filenames', None) if info is not None else None
+    if filenames and len(filenames) > 1:
+        for path in filenames:
+            te = model_index.scan(path).get('te_model')
+            if te is not None and not te.startswith('CLIP_'):
+                return False
+        return True
     found = role_loader.te_model(option)
     return found is None or found.startswith('CLIP_')
 

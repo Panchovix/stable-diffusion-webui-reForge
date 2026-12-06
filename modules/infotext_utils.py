@@ -380,13 +380,25 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
     res.pop("Cache FP16 weight for LoRA", None)
 
     if "Family" in res:
-        from modules import sd_models, sd_text_encoder
+        from modules import sd_models
         checkpoint = next((x for x in (f'{res.get("Model")} [{res["Family"]}]', res.get("Model")) if x in sd_models.checkpoint_aliases), None)
         if checkpoint is not None:
             res["Model hash"] = checkpoint
-        encoder = next((x for x in sd_text_encoder.text_encoder_options if getattr(getattr(x, "te_info", None), "filename", None) and sd_text_encoder.infotext_name(x.te_info) == res.get("Text encoder")), None)
+
+    if "Text encoder" in res:
+        from modules import sd_text_encoder
+        te_value = res["Text encoder"]
+        encoder = next((x for x in sd_text_encoder.text_encoder_options if getattr(getattr(x, "te_info", None), "filename", None) and sd_text_encoder.infotext_name(x.te_info) == te_value), None)
         if encoder is not None:
             res["Text encoder"] = encoder.label
+        elif "+" in te_value:
+            raw_parts = te_value.split("+")
+            for idx in range(1, len(raw_parts)):
+                left = sd_text_encoder._resolve_single_te_option("+".join(raw_parts[:idx]))
+                right = sd_text_encoder._resolve_single_te_option("+".join(raw_parts[idx:]))
+                if left is not None and right is not None:
+                    res["Text encoder"] = f"{left.label} + {right.label}"
+                    break
 
     prompt_attention = prompt_parser.parse_prompt_attention(prompt)
     prompt_attention += prompt_parser.parse_prompt_attention(negative_prompt)

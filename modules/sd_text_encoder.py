@@ -70,6 +70,92 @@ class CheckpointTextEncoderOption(SdTextEncoderOption):
     def create_text_encoder(self, family=None):
         return CheckpointTextEncoder(self.te_info, family)
 
+def _is_clip_g_keys(keys):
+    return (
+        "transformer.resblocks.0.ln_1.weight" in keys
+        or "text_model.encoder.layers.30.mlp.fc1.weight" in keys
+        or "encoder.layers.30.mlp.fc1.weight" in keys
+    )
+
+
+def _extract_sdxl_te_from_file(path, slot, full_sd=None):
+    if slot == "clip_l":
+        prefixes = ("conditioner.embedders.0.transformer.", "conditioner.embedders.0.model.")
+    else:
+        prefixes = ("conditioner.embedders.1.model.", "conditioner.embedders.1.transformer.")
+
+    out = {}
+    if full_sd is None and path.lower().endswith(".safetensors"):
+        import safetensors
+        with safetensors.safe_open(path, framework="pt", device="cpu") as f:
+            keys = list(f.keys())
+            is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
+            if not is_ckpt:
+                return {k: f.get_tensor(k) for k in keys}
+            for prefix in prefixes:
+                matched = [k for k in keys if k.startswith(prefix)]
+                if matched:
+                    for k in matched:
+                        out[k[len(prefix):]] = f.get_tensor(k)
+                    return out
+            return out
+
+    sd = full_sd if full_sd is not None else comfy.utils.load_torch_file(path)
+    keys = list(sd.keys())
+    is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
+    if not is_ckpt:
+        return sd
+    for prefix in prefixes:
+        matched = [k for k in keys if k.startswith(prefix)]
+        if matched:
+            for k in matched:
+                out[k[len(prefix):]] = sd[k]
+            return out
+    return out
+
+
+def _load_sdxl_dual_clip(filenames, embedding_directory):
+    metas = []
+    for path in filenames:
+        if path.lower().endswith(".safetensors"):
+            import safetensors
+            with safetensors.safe_open(path, framework="pt", device="cpu") as f:
+                keys = set(f.keys())
+            full_sd = None
+        else:
+            full_sd = comfy.utils.load_torch_file(path)
+            keys = set(full_sd.keys())
+        is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
+        metas.append((path, keys, is_ckpt, full_sd))
+
+    if not any(m[2] for m in metas):
+        return comfy.sd.load_clip(
+            filenames,
+            embedding_directory=embedding_directory,
+            clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+        )
+
+    slots = ["clip_l", "clip_g"]
+    if metas[0][2] != metas[1][2]:
+        standalone_idx = 1 if metas[0][2] else 0
+        standalone_is_g = _is_clip_g_keys(metas[standalone_idx][1])
+        if standalone_idx == 0 and standalone_is_g:
+            slots = ["clip_g", "clip_l"]
+        elif standalone_idx == 1 and not standalone_is_g:
+            slots = ["clip_g", "clip_l"]
+
+    state_dicts = [
+        _extract_sdxl_te_from_file(path, slot, full_sd=full_sd)
+        for (path, _, _, full_sd), slot in zip(metas, slots)
+    ]
+    del metas
+    return comfy.sd.load_text_encoder_state_dicts(
+        state_dicts=state_dicts,
+        embedding_directory=embedding_directory,
+        clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+    )
+
+
 class CheckpointTextEncoder(SdTextEncoder):
     """Text encoder loaded from a checkpoint file"""
     def __init__(self, te_info: TextEncoderInfo, family=None):
@@ -81,6 +167,8 @@ class CheckpointTextEncoder(SdTextEncoder):
         if self.family is not None:
             from modules_forge import role_loader
             self.clip_model = role_loader.load_text_encoders(filenames, self.family)
+        elif len(filenames) == 2:
+            self.clip_model = _load_sdxl_dual_clip(filenames, shared.cmd_opts.embeddings_dir)
         else:
             self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
         timer.record("load standalone text encoder")
@@ -281,15 +369,44 @@ def list_text_encoders():
             option = CheckpointTextEncoderOption(te_info)
             text_encoder_options.append(option)
     
-    for name in sorted(os.listdir(te_dir)) if os.path.isdir(te_dir) else []:
-        folder = os.path.join(te_dir, name)
-        files = sorted(path for path in (os.path.join(folder, x) for x in os.listdir(folder)) if path.lower().endswith('.safetensors') or path.lower().endswith('.gguf') and gguf_text_encoder(path)) if os.path.isdir(folder) else []
-        if len(files) in FOLDER_PARTS:
-            text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} ({FOLDER_PARTS[len(files)]})", model_name=name, filenames=files)))
+    te_roots = []
+    seen_roots = set()
+    for root in [te_dir] + list(shared.cmd_opts.text_encoders_dir or []):
+        real_root = os.path.realpath(root)
+        if real_root not in seen_roots:
+            seen_roots.add(real_root)
+            te_roots.append(root)
+
+    part_exts = ('.safetensors', '.ckpt', '.pth', '.bin')
+    for root in te_roots:
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            folder = os.path.join(root, name)
+            files = sorted(
+                path
+                for path in (os.path.join(folder, x) for x in os.listdir(folder))
+                if os.path.isfile(path)
+                and (path.lower().endswith(part_exts) or (path.lower().endswith('.gguf') and gguf_text_encoder(path)))
+            ) if os.path.isdir(folder) else []
+            if len(files) in FOLDER_PARTS:
+                text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} ({FOLDER_PARTS[len(files)]})", model_name=name, filenames=files)))
 
     # Allow extensions to add their own text encoder options
     new_options = script_callbacks.list_text_encoders_callback()
     text_encoder_options.extend(new_options)
+
+
+def _resolve_single_te_option(token):
+    token = token.strip()
+    if not token:
+        return None
+    for x in text_encoder_options:
+        info = getattr(x, 'te_info', None)
+        if info is None or getattr(info, 'filenames', None):
+            continue
+        if x.label == token or os.path.basename(info.filename) == token or x.model_name == token or f"TE: {x.model_name}" == token:
+            return x
+    return None
+
 
 def get_text_encoder_option(option=None):
     """Get text encoder option by name or automatic selection"""
@@ -310,15 +427,41 @@ def get_text_encoder_option(option=None):
         return None  # Use checkpoint's built-in text encoder
         
     # Find by label
-    from modules_forge import family_ui
     found = next((x for x in text_encoder_options if x.label == option), None)
-    return found if found is None or family_ui.text_encoder_fits(found) else None
+    if found is not None:
+        return found
+    if " + " in option or "+" in option:
+        from modules_forge import family_ui
+        sep = " + " if " + " in option else "+"
+        raw_parts = option.split(sep)
+        for idx in range(1, len(raw_parts)):
+            opt_l = _resolve_single_te_option(sep.join(raw_parts[:idx]))
+            opt_g = _resolve_single_te_option(sep.join(raw_parts[idx:]))
+            if opt_l is not None and opt_g is not None:
+                pair = CheckpointTextEncoderOption(
+                    TextEncoderInfo(
+                        filename=opt_l.te_info.filename,
+                        title=f"TE: {opt_l.model_name} + {opt_g.model_name} (L+G)",
+                        model_name=f"{opt_l.model_name}+{opt_g.model_name}",
+                        filenames=[opt_l.te_info.filename, opt_g.te_info.filename],
+                    )
+                )
+                if family_ui.text_encoder_fits(pair):
+                    return pair
+                break
+    return None
 
 def apply_text_encoder(option=None):
     """Apply a text encoder option"""
     global current_text_encoder_option, current_text_encoder
     
+    from modules import sd_models
     new_option = get_text_encoder_option(option)
+    sd_model = sd_models.model_data.sd_model
+    if new_option is not None and sd_model is not None and getattr(sd_model, "family", None) is None:
+        from modules_forge import family_ui
+        if not family_ui.text_encoder_fits(new_option):
+            new_option = None
     if new_option == current_text_encoder_option:
         return
         

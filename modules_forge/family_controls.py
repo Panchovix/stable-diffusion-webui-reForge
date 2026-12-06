@@ -373,7 +373,7 @@ def role_error(settings):
             continue
         if key == 'sd_model_checkpoint' and value not in sd_models.checkpoint_aliases:
             return f"sd_model_checkpoint {value!r} not found: use a title or name from /sdapi/v1/sd-models"
-        if key == 'sd_text_encoder' and value not in ('Automatic', 'None') and not any(x.label == value for x in sd_text_encoder.text_encoder_options):
+        if key == 'sd_text_encoder' and value not in ('Automatic', 'None') and not any(x.label == value for x in sd_text_encoder.text_encoder_options) and sd_text_encoder.get_text_encoder_option(value) is None:
             return f"sd_text_encoder {value!r} not found: put {value.removeprefix('TE: ')}.safetensors in models/text_encoders or use a label from the Text Encoder setting"
         if key == 'sd_vae' and value not in ('Automatic', 'auto', 'None') and value not in sd_vae.vae_dict and family_ui.role_file('vae', value) is None:
             return f"sd_vae {value!r} not found: put it in models/VAE or models/vae or use a name from /sdapi/v1/sd-vae"

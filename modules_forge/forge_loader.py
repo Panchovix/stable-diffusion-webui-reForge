@@ -47,13 +47,14 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 return forge_objects
             else:
                 # User explicitly selected a specific TE
-                matching_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
-                if matching_te and family is None and not family_ui.text_encoder_fits(matching_te):
-                    print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(matching_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
+                raw_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+                if raw_te is not None and family is None and not family_ui.text_encoder_fits(raw_te):
+                    print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
                     return forge_objects
+                matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option)
                 if matching_te:
                     # Check if the selected TE is the same as the checkpoint
-                    if checkpoint_info and matching_te.te_info.model_name == checkpoint_info.model_name:
+                    if checkpoint_info and not getattr(matching_te.te_info, 'filenames', None) and matching_te.te_info.model_name == checkpoint_info.model_name:
                         # Same model - use checkpoint's built-in TE
                         print(f"Selected text encoder matches checkpoint model - using checkpoint's built-in text encoder")
                         return forge_objects
@@ -84,7 +85,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 else:
                     selected_option = matching_options[0]
             else:
-                selected_option = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+                selected_option = sd_text_encoder.get_text_encoder_option(text_encoder_option)
                 if selected_option is None:
                     raise RuntimeError(f"Text encoder '{text_encoder_option}' not found and checkpoint CLIP was not loaded")
         
@@ -420,7 +421,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
                 print(f"Skipping checkpoint CLIP loading - will use separate TE: {matching_options[0].label}")
         # If explicitly set to use a separate TE, also skip
         elif text_encoder_option != 'None' and text_encoder_option != 'Automatic':
-            separate_option = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+            separate_option = sd_text_encoder.get_text_encoder_option(text_encoder_option)
             if separate_option and family_ui.text_encoder_fits(separate_option):
                 should_skip_clip = True
                 print(f"Skipping checkpoint CLIP loading - will use separate TE: {text_encoder_option}")

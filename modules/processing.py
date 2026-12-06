@@ -466,6 +466,8 @@ class StableDiffusionProcessing:
             opts.sd_unet_dtype,
             opts.emphasis,
             opts.use_old_emphasis_implementation,
+            getattr(opts, "sd_text_encoder", "Automatic"),
+            id(getattr(shared.sd_model, "cond_stage_model", None)),
         )
 
     def _minimal_clip_skip(self):
@@ -768,6 +770,21 @@ def program_version():
     return res
 
 
+def _non_native_text_encoder_infotext(sd_model):
+    if native_pipeline.applies(sd_model):
+        return None
+    selected = getattr(opts, "sd_text_encoder", "Automatic")
+    if not selected or selected in ("Automatic", "None"):
+        return None
+    if not getattr(sd_model, "_separate_te_loaded", False):
+        return None
+    from modules import sd_text_encoder
+    te_info = getattr(sd_text_encoder.current_text_encoder_option, "te_info", None)
+    if te_info is None or not getattr(te_info, "filename", None):
+        return None
+    return sd_text_encoder.infotext_name(te_info)
+
+
 def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iteration=0, position_in_batch=0, use_main_prompt=False, index=None, all_negative_prompts=None):
     """
     this function is used to generate the infotext that is stored in the generated images, it's contains the parameters that are required to generate the imagee
@@ -845,7 +862,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "Size": f"{p.width}x{p.height}",
         "Model hash": p.sd_model_hash if opts.add_model_hash_to_info else None,
         "Model": p.sd_model_name if opts.add_model_name_to_info else None,
-        **(native_pipeline.infotext(p) if native_pipeline.applies(p.sd_model) else {}),
+        **(native_pipeline.infotext(p) if native_pipeline.applies(p.sd_model) else {"Text encoder": _non_native_text_encoder_infotext(p.sd_model)}),
         "Weights format": getattr(p.sd_model, "weights_info", {}).get("text"),
         "Attention": attention_kernel.infotext(p.sd_model),
         "Compile": torch_compile.infotext(p.sd_model),
