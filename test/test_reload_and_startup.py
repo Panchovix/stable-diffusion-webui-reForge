@@ -186,6 +186,31 @@ def reload_if_changed_checks():
         and settings_changed_calls == 1
         and refiner_calls == 1
     )
+
+    merged_model = types.SimpleNamespace(name="merged", filename="/models/merged.safetensors")
+    with mock.patch.object(sd_hijack.model_hijack, "embedding_db", dummy_db), \
+            mock.patch.object(sd_models, "reload_model_weights", fake_reload), \
+            mock.patch.object(sd_models, "load_settings_changed", lambda m: None), \
+            mock.patch.object(sd_models.model_data, "loaded_sd_models", [base_model]), \
+            mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "base.safetensors", "reload_checkpoint_only_when_changed": False}), \
+            mock.patch.object(shared.cmd_opts, "only_reload_changed_checkpoint", False):
+        shared.sd_model = merged_model
+        reloads.clear()
+        preserved = sd_models.reload_model_weights_if_changed()
+        preserved_calls = len(reloads)
+
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "other.safetensors"}):
+            reloads.clear()
+            sd_models.reload_model_weights_if_changed()
+            after_switch_calls = len(reloads)
+
+        sd_models.model_data.set_sd_model(None)
+
+    checks["in-memory merged model assigned to shared.sd_model is preserved with default settings until sd_model_checkpoint changes"] = (
+        preserved is merged_model
+        and preserved_calls == 0
+        and after_switch_calls == 1
+    )
     return checks
 
 

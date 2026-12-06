@@ -794,6 +794,7 @@ class SdModelData:
         self.lock = threading.Lock()
         self._active_checkpoint_setting = None
         self._refiner_swapped = False
+        self._in_memory_custom_model = False
 
     def get_sd_model(self):
         if self.was_loaded_at_least_once:
@@ -820,11 +821,14 @@ class SdModelData:
         if v is None:
             self._active_checkpoint_setting = None
             self._refiner_swapped = False
+            self._in_memory_custom_model = False
         elif SkipWritingToConfig.skip:
             self._refiner_swapped = True
+            self._in_memory_custom_model = False
         else:
             self._active_checkpoint_setting = getattr(shared.opts, 'sd_model_checkpoint', None)
             self._refiner_swapped = False
+            self._in_memory_custom_model = v not in self.loaded_sd_models
         if v is not None:
             db = sd_hijack.model_hijack.embedding_db
             if db.expected_shape != db.get_expected_shape():
@@ -1187,15 +1191,17 @@ def reload_model_weights(sd_model=None, info=None, forced_reload=False):
 
 
 def reload_model_weights_if_changed(sd_model=None, info=None):
+    if info is not None or model_data.sd_model is None or model_data._refiner_swapped:
+        return reload_model_weights(sd_model=sd_model, info=info)
+    if getattr(shared.opts, 'sd_model_checkpoint', None) != model_data._active_checkpoint_setting:
+        return reload_model_weights(sd_model=sd_model, info=info)
+    if model_data._in_memory_custom_model:
+        return model_data.sd_model
     skip_enabled = (
         getattr(shared.opts, 'reload_checkpoint_only_when_changed', False)
         or getattr(shared.cmd_opts, 'only_reload_changed_checkpoint', False)
     )
-    if info is not None or not skip_enabled:
-        return reload_model_weights(sd_model=sd_model, info=info)
-    if model_data.sd_model is None or model_data._refiner_swapped:
-        return reload_model_weights(sd_model=sd_model, info=info)
-    if getattr(shared.opts, 'sd_model_checkpoint', None) != model_data._active_checkpoint_setting:
+    if not skip_enabled:
         return reload_model_weights(sd_model=sd_model, info=info)
     if load_settings_changed(model_data.sd_model) is not None:
         return reload_model_weights(sd_model=sd_model, info=info)

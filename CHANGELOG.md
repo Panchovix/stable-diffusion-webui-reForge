@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* In-memory merged models assigned to `shared.sd_model` are preserved across generation until the selected checkpoint changes or a refiner swaps (#270).
 * Added `reload_checkpoint_only_when_changed` setting and `--only-reload-changed-checkpoint` flag to skip redundant checkpoint reloads before generation (#385).
 * `IPAdapterPatcher` fixes the trailing comma on `target_blocks = None` and supports legacy CLIP vision `image_embeds` / `hidden_states` outputs without mutating preprocessor dicts (#386).
 * `IPAdapterPatcher` now accepts legacy `FaceIdPlusInput` and tensor FaceID inputs, and fixes the undefined variable in `InsightFaceModel.run_model` messages (#321).

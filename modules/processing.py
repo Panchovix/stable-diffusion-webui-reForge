@@ -895,7 +895,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         checkpoint = sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint'))
         if checkpoint is None:
             p.override_settings.pop('sd_model_checkpoint', None)
-            sd_models.reload_model_weights()
+            sd_models.reload_model_weights_if_changed()
 
         # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
         fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
@@ -1022,7 +1022,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if state.interrupted or state.stopping_generation:
                 break
 
-            sd_models.reload_model_weights()  # model can be changed for example by refiner
+            sd_models.reload_model_weights_if_changed()  # model can be changed for example by refiner
             # on the base patcher, before extra_networks clones it for the LoRA
             torch_compile.reconcile(p.sd_model, args_parser.args)
 
