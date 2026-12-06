@@ -101,8 +101,10 @@ def webui_worker():
         shared.demo = ui.create_ui()
         startup_timer.record("create ui")
 
-        if not cmd_opts.no_gradio_queue:
-            shared.demo.queue(default_concurrency_limit=64)
+        # Gradio 4 always sends events through its queue, without this call every event gets a concurrency limit of 1
+        if cmd_opts.no_gradio_queue:
+            print("--no-gradio-queue has no effect with Gradio 4, the queue is always on")
+        shared.demo.queue(default_concurrency_limit=64)
 
         gradio_auth_creds = list(initialize_util.get_gradio_auth_creds()) or None
 
