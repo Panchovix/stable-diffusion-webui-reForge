@@ -1,4 +1,5 @@
 import gradio as gr
+import torch
 
 import sys
 import traceback
@@ -7,6 +8,7 @@ from typing import Any
 from functools import partial
 
 from modules import script_callbacks, scripts
+from modules.infotext_utils import PasteField
 from modules_forge.comfy_recipes import freelunch
 
 
@@ -62,14 +64,29 @@ class FreeUForForge(scripts.Script):
             freeu_b2 = gr.Slider(label='B2', minimum=0, maximum=2, step=0.01, value=1.02)
             freeu_s1 = gr.Slider(label='S1', minimum=0, maximum=4, step=0.01, value=0.99)
             freeu_s2 = gr.Slider(label='S2', minimum=0, maximum=4, step=0.01, value=0.95)
+            with gr.Row():
+                freeu_start = gr.Slider(label='Start step', minimum=0.0, maximum=1.0, step=0.01, value=0.0)
+                freeu_end = gr.Slider(label='End step', minimum=0.0, maximum=1.0, step=0.01, value=1.0)
 
-        return freeu_enabled, freeu_b1, freeu_b2, freeu_s1, freeu_s2
+        self.infotext_fields = [
+            PasteField(freeu_enabled, lambda d: str(d.get("freeu_enabled", "False")) == "True"),
+            PasteField(freeu_b1, "freeu_b1"),
+            PasteField(freeu_b2, "freeu_b2"),
+            PasteField(freeu_s1, "freeu_s1"),
+            PasteField(freeu_s2, "freeu_s2"),
+            PasteField(freeu_start, lambda d: float(d.get("freeu_start", 0.0))),
+            PasteField(freeu_end, lambda d: float(d.get("freeu_end", 1.0))),
+        ]
+
+        return freeu_enabled, freeu_b1, freeu_b2, freeu_s1, freeu_s2, freeu_start, freeu_end
 
     def process_before_every_sampling(self, p, *script_args, **kwargs):
         # This will be called before every sampling.
         # If you use highres fix, this will be called twice.
 
-        freeu_enabled, freeu_b1, freeu_b2, freeu_s1, freeu_s2 = script_args
+        freeu_enabled, freeu_b1, freeu_b2, freeu_s1, freeu_s2 = script_args[:5]
+        freeu_start = float(script_args[5]) if len(script_args) > 5 else 0.0
+        freeu_end = float(script_args[6]) if len(script_args) > 6 else 1.0
 
         xyz = getattr(p, "_freeu_xyz", {})
         if "freeu_enabled" in xyz:
@@ -82,8 +99,12 @@ class FreeUForForge(scripts.Script):
             freeu_s1 = xyz["freeu_s1"]
         if "freeu_s2" in xyz:
             freeu_s2 = xyz["freeu_s2"]
+        if "freeu_start" in xyz:
+            freeu_start = float(xyz["freeu_start"])
+        if "freeu_end" in xyz:
+            freeu_end = float(xyz["freeu_end"])
 
-        if not freeu_enabled:
+        if not freeu_enabled or freeu_start >= freeu_end:
             return
 
         unet = p.sd_model.forge_objects.unet
@@ -91,17 +112,39 @@ class FreeUForForge(scripts.Script):
         # unet = set_freeu_v2_patch(unet, freeu_b1, freeu_b2, freeu_s1, freeu_s2)
         unet = freelunch.freeu_v2(unet, freeu_b1, freeu_b2, freeu_s1, freeu_s2)
 
+        if freeu_start > 0.0 or freeu_end < 1.0:
+            ms = unet.get_model_object("model_sampling")
+            sigma_start = float(ms.percent_to_sigma(freeu_start)) if freeu_start > 0.0 else float("inf")
+            sigma_end = float(ms.percent_to_sigma(freeu_end)) if freeu_end < 1.0 else 0.0
+            output_patches = unet.model_options["transformer_options"]["patches"]["output_block_patch"]
+            inner_patch = output_patches[-1]
+
+            def gated_output_block_patch(h, hsp, extra_options):
+                sigmas = extra_options.get("sigmas", None)
+                if sigmas is not None:
+                    sigma = float(sigmas[0].item()) if torch.is_tensor(sigmas) else float(sigmas[0])
+                    if sigma > sigma_start or sigma < sigma_end:
+                        return h, hsp
+                return inner_patch(h, hsp, extra_options)
+
+            output_patches[-1] = gated_output_block_patch
+
         p.sd_model.forge_objects.unet = unet
 
         # Below codes will add some logs to the texts below the image outputs on UI.
         # The extra_generation_params does not influence results.
-        p.extra_generation_params.update(dict(
+        params = dict(
             freeu_enabled=freeu_enabled,
             freeu_b1=freeu_b1,
             freeu_b2=freeu_b2,
             freeu_s1=freeu_s1,
             freeu_s2=freeu_s2,
-        ))
+        )
+        if freeu_start > 0.0:
+            params["freeu_start"] = freeu_start
+        if freeu_end < 1.0:
+            params["freeu_end"] = freeu_end
+        p.extra_generation_params.update(params)
 
         return
 
@@ -146,6 +189,16 @@ def make_axis_on_xyz_grid():
             "FreeU S2",
             float,
             partial(set_value, field="freeu_s2"),
+        ),
+        xyz_grid.AxisOption(
+            "FreeU Start Step",
+            float,
+            partial(set_value, field="freeu_start"),
+        ),
+        xyz_grid.AxisOption(
+            "FreeU End Step",
+            float,
+            partial(set_value, field="freeu_end"),
         ),
     ]
 
