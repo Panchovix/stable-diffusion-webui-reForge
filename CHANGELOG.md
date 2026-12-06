@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* ODE samplers now advance the step progress bar across schedule milestones instead of showing `0/1` and pass the denoised prediction to live previews (#409).
 * Added `OFTv2Adapter` (`.oft_R.weight` with optional `scaled_oft`) and legacy `OFTDiagAdapter` (`.oft_diag`), applied `.rescale` for 3D `.oft_blocks`, and fixed unconstrained (`alpha=None`) and 2D-rescaled Conv2d BOFT patching (#219).
 * Wired `qwen_edit` (`TextEncodeQwenImageEdit`), `qwen_edit_plus`, and `style_ref` recipes and edit variants on `QwenImage` for reference image editing (#430).
 * `launch_utils.prepare_environment` now defaults `OPENCLIP_PACKAGE` to `open-clip-torch==2.30.0` from PyPI instead of the legacy GitHub archive (#324).

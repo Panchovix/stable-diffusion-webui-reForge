@@ -158,75 +158,81 @@ ALL_SOLVERS.sort()
 
 
 class ODEFunction:
-    def __init__(self, model, t_min, t_max, n_steps, is_adaptive, extra_args=None, callback=None):
+    def __init__(self, model, sigmas, batch_size, is_adaptive, solver="solve", extra_args=None, callback=None, disable=None):
         self.model = model
+        self.sigmas = sigmas
+        self.total_steps = max(1, len(sigmas) - 1)
+        self.batch_size = max(1, batch_size)
         self.extra_args = {} if extra_args is None else extra_args
         self.callback = callback
-        self.t_min = t_min.item()
-        self.t_max = t_max.item()
-        self.n_steps = n_steps
         self.is_adaptive = is_adaptive
-        self.step = 0
-
-        if is_adaptive:
-            self.pbar = tqdm(
-                total=100,
-                desc="solve",
-                unit="%",
-                leave=False,
-                position=1
-            )
-        else:
-            self.pbar = tqdm(
-                total=n_steps,
-                desc="solve",
-                leave=False,
-                position=1
-            )
+        self.batch_idx = 0
+        self.item_step = 0
+        self.reported_global_step = -1
+        self.last_denoised = None
+        self.pbar = tqdm(
+            total=self.total_steps * self.batch_size,
+            desc=solver,
+            leave=False,
+            disable=disable,
+        )
 
     def __call__(self, t, y):
         if t <= 1e-5:
             return torch.zeros_like(y)
 
         denoised = self.model(y.unsqueeze(0), t.unsqueeze(0), **self.extra_args)
+        self.last_denoised = denoised
+        if not self.is_adaptive:
+            self._advance_to_t(t, y)
         return (y - denoised.squeeze(0)) / t
 
     def _callback(self, t0, y0, step):
         if self.callback is not None:
-            y0 = y0.unsqueeze(0)
-
+            y_batch = y0.unsqueeze(0)
             self.callback({
-                "x": y0,
+                "x": y_batch,
                 "i": step,
                 "sigma": t0,
                 "sigma_hat": t0,
-                "denoised": y0, # for a bad latent preview
+                "denoised": self.last_denoised if self.last_denoised is not None else y_batch,
             })
 
+    def _advance_to_t(self, t_val, y0):
+        t_float = float(t_val.item()) if torch.is_tensor(t_val) else float(t_val)
+        while self.item_step < self.total_steps and t_float <= float(self.sigmas[self.item_step]) + 1e-6:
+            self.pbar.update(1)
+            self.item_step += 1
+            completed = self.batch_idx * self.total_steps + self.item_step
+            target_global = min(self.total_steps - 1, (completed - 1) // self.batch_size)
+            while self.reported_global_step < target_global:
+                self.reported_global_step += 1
+                self._callback(t_val, y0, self.reported_global_step)
+
     def callback_step(self, t0, y0, dt):
-        if self.is_adaptive:
-            return
-
-        self._callback(t0, y0, self.step)
-
-        self.pbar.update(1)
-        self.step += 1
+        return
 
     def callback_accept_step(self, t0, y0, dt):
-        if not self.is_adaptive:
-            return
+        if self.is_adaptive:
+            self._advance_to_t(t0, y0)
 
-        progress = (self.t_max - t0.item()) / (self.t_max - self.t_min)
+    def start_item(self, batch_idx):
+        self.batch_idx = batch_idx
+        self.item_step = 0
+        self.last_denoised = None
 
-        self._callback(t0, y0, round((self.n_steps - 1) * progress))
+    def finish_item(self, t_final, y_final):
+        while self.item_step < self.total_steps:
+            self.pbar.update(1)
+            self.item_step += 1
+            completed = self.batch_idx * self.total_steps + self.item_step
+            target_global = min(self.total_steps - 1, (completed - 1) // self.batch_size)
+            while self.reported_global_step < target_global:
+                self.reported_global_step += 1
+                self._callback(t_final, y_final, self.reported_global_step)
 
-        new_step = round(100 * progress)
-        self.pbar.update(new_step - self.step)
-        self.step = new_step
-
-    def reset(self):
-        self.step = 0
-        self.pbar.reset()
+    def close(self):
+        self.pbar.close()
 
 
 class ODESampler:
@@ -240,7 +246,6 @@ class ODESampler:
     def __call__(self, model, x: torch.Tensor, sigmas: torch.Tensor, extra_args=None, callback=None, disable=None):
         t_max = sigmas.max()
         t_min = sigmas.min()
-        n_steps = len(sigmas)
 
         if self.solver in FIXED_SOLVERS:
             t = sigmas
@@ -249,34 +254,37 @@ class ODESampler:
             t = torch.stack([t_max, t_min])
             is_adaptive = True
 
-        ode = ODEFunction(model, t_min, t_max, n_steps, is_adaptive=is_adaptive, callback=callback, extra_args=extra_args)
+        ode = ODEFunction(
+            model,
+            sigmas,
+            batch_size=x.shape[0],
+            is_adaptive=is_adaptive,
+            solver=self.solver,
+            extra_args=extra_args,
+            callback=callback,
+            disable=disable,
+        )
 
         samples = torch.empty_like(x)
-        for i in trange(x.shape[0], desc=self.solver, disable=disable):
-            ode.reset()
-
-            samples[i] = torchdiffeq.odeint(
-                ode,
-                x[i],
-                t,
-                rtol=self.rtol,
-                atol=self.atol,
-                method=self.solver,
-                options={
-                    "min_step": 1e-5,
-                    "max_num_steps": self.max_steps,
-                    "dtype": torch.float32 if torch.backends.mps.is_available() else torch.float64
-                }
-            )[-1]
-
-        if callback is not None:
-            callback({
-                "x": samples,
-                "i": n_steps - 1,
-                "sigma": t_min,
-                "sigma_hat": t_min,
-                "denoised": samples, # only accurate if t_min = 0, for now
-            })
+        try:
+            for i in range(x.shape[0]):
+                ode.start_item(i)
+                samples[i] = torchdiffeq.odeint(
+                    ode,
+                    x[i],
+                    t,
+                    rtol=self.rtol,
+                    atol=self.atol,
+                    method=self.solver,
+                    options={
+                        "min_step": 1e-5,
+                        "max_num_steps": self.max_steps,
+                        "dtype": torch.float32 if torch.backends.mps.is_available() else torch.float64
+                    }
+                )[-1]
+                ode.finish_item(t_min, samples[i])
+        finally:
+            ode.close()
 
         return samples
 
