@@ -23,6 +23,9 @@ def prepare_data(params, mode='Alpha', compressed=True):
     return binary_signature + binary_param_len + binary_param
 
 def add_data(params, mode='Alpha', compressed=True):
+    if mode == 'Alpha' and params.image.mode == 'RGBA' and params.image.getchannel('A').getextrema() != (255, 255):
+        # a real alpha channel (transparent background) is kept, the info goes into the RGB bits instead
+        mode = 'RGB'
     binary_data = prepare_data(params.pnginfo['parameters'], mode, compressed)
     if mode == 'Alpha':
         params.image.putalpha(255)
@@ -39,7 +42,7 @@ def add_data(params, mode='Alpha', compressed=True):
             if mode == 'Alpha':
                 r, g, b, a = values
             else:
-                r, g, b = values
+                r, g, b = values[:3]
             if mode == 'Alpha':
                 a = (a & ~1) | int(binary_data[index])
                 index += 1
@@ -50,7 +53,7 @@ def add_data(params, mode='Alpha', compressed=True):
                 if index + 2 < len(binary_data):
                     b = (b & ~1) | int(binary_data[index + 2])
                 index += 3
-            pixels[x, y] = (r, g, b, a) if mode == 'Alpha' else (r, g, b)
+            pixels[x, y] = (r, g, b, a) if mode == 'Alpha' else (r, g, b, *values[3:])
         if end_write:
             break
 
