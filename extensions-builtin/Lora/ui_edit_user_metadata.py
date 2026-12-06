@@ -7,6 +7,17 @@ import re
 
 from modules import ui_extra_networks_user_metadata
 
+SD_VERSION_CHOICES = ['SD1', 'SD2', 'SDXL', 'Illustrious', 'Noob', 'PonyXL', 'Pony7', 'Unknown']
+SD_VERSION_CANONICAL = {v.lower(): v for v in SD_VERSION_CHOICES}
+
+
+def normalize_sd_version(raw):
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped:
+            return SD_VERSION_CANONICAL.get(stripped.lower(), stripped)
+    return None
+
 
 def is_non_comma_tagset(tags):
     average_tag_length = sum(len(x) for x in tags.keys()) / len(tags)
@@ -124,9 +135,12 @@ class LoraUserMetadataEditor(ui_extra_networks_user_metadata.UserMetadataEditor)
         tags = build_tags(metadata)
         gradio_tags = [(tag, str(count)) for tag, count in tags[0:24]]
 
+        saved_version = normalize_sd_version(user_metadata.get("sd version"))
+        sd_version_value = saved_version if saved_version is not None else item.get("sd_version", "Unknown")
+
         return [
             *values[0:5],
-            item.get("sd_version", "Unknown"),
+            sd_version_value,
             gr.update(value=gradio_tags, visible=True if tags else False),
             user_metadata.get('activation text', ''),
             float(user_metadata.get('preferred weight', 0.0)),
@@ -160,7 +174,7 @@ class LoraUserMetadataEditor(ui_extra_networks_user_metadata.UserMetadataEditor)
     def create_extra_default_items_in_left_column(self):
 
         # this would be a lot better as gr.Radio but I can't make it work
-        self.select_sd_version = gr.Dropdown(['SD1', 'SD2', 'SDXL', 'Illustrious', 'Noob', 'PonyXL', 'Unknown'], value='Unknown', label='Stable Diffusion version', interactive=True)
+        self.select_sd_version = gr.Dropdown(SD_VERSION_CHOICES, value='Unknown', label='Stable Diffusion version', interactive=True, allow_custom_value=True)
 
     def create_editor(self):
         self.create_default_editor_elems()

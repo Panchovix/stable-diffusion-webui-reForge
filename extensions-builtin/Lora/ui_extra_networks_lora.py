@@ -5,7 +5,7 @@ import networks
 
 from modules import shared, ui_extra_networks
 from modules.ui_extra_networks import quote_js
-from ui_edit_user_metadata import LoraUserMetadataEditor
+from ui_edit_user_metadata import LoraUserMetadataEditor, normalize_sd_version
 
 
 class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
@@ -56,10 +56,15 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         if negative_prompt:
             item["negative_prompt"] = quote_js('(' + negative_prompt + ':1)')
 
-        sd_version = item["user_metadata"].get("sd version")
-        if sd_version in network.SdVersion.__members__:
-            item["sd_version"] = sd_version
-            sd_version = network.SdVersion[sd_version]
+        canonical = normalize_sd_version(item["user_metadata"].get("sd version"))
+        if canonical is not None and canonical != "Unknown":
+            item["sd_version"] = canonical
+        if canonical in network.SdVersion.__members__:
+            sd_version = network.SdVersion[canonical]
+        elif canonical in ("Illustrious", "Noob", "PonyXL"):
+            sd_version = network.SdVersion.SDXL
+        elif canonical == "Pony7":
+            sd_version = network.SdVersion.Unknown
         else:
             sd_version = lora_on_disk.sd_version
 
