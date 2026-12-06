@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* `launch_utils.prepare_environment` now defaults `OPENCLIP_PACKAGE` to `open-clip-torch==2.30.0` from PyPI instead of the legacy GitHub archive (#324).
 * Added `/controlnet/render_openpose_json` endpoint to render OpenPose human and animal JSON payloads to base64 PNGs (#439).
 * Union ControlNet inpainting now zeros masked pixels to `0.0` (`[0, 1]` range) and selects the `repaint` (`[7]`) union type automatically when `Unknown` is selected (#257).
 * Added ComfyUI `perpneg` recipes (`perp_neg`, `perp_neg_patch`, `Guider_PerpNeg`, `perp_neg_guider`) and `AND_PERP` prompt syntax, where clause weights set the unsigned Perp-Neg scale and multiple clauses join under the largest scale (#327).

@@ -211,6 +211,17 @@ def reload_if_changed_checks():
         and preserved_calls == 0
         and after_switch_calls == 1
     )
+
+    import inspect
+    from modules import launch_utils
+
+    src = inspect.getsource(launch_utils.prepare_environment)
+    with open(os.path.join(ROOT, "requirements_versions.txt"), encoding="utf-8") as f:
+        reqs = [line.strip() for line in f if line.strip().startswith("open-clip-torch")]
+    checks["launch_utils.prepare_environment defaults OPENCLIP_PACKAGE to open-clip-torch==2.30.0 matching requirements_versions.txt"] = (
+        reqs == ["open-clip-torch==2.30.0"]
+        and "os.environ.get('OPENCLIP_PACKAGE', \"open-clip-torch==2.30.0\")" in src
+    )
     return checks
 
 
