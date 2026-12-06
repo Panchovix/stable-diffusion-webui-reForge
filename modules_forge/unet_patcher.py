@@ -24,10 +24,14 @@ class UnetPatcher(ModelPatcher):
         elif getattr(getattr(mp.model, 'diffusion_model', None), 'gguf_type', None):
             from modules_forge.gguf.patcher import GGUFUnetPatcher
             cls = GGUFUnetPatcher
-        return cls(mp.model, mp.load_device, mp.offload_device, mp.size, weight_inplace_update=mp.weight_inplace_update, fast_disk=mp.fast_disk)
+        patcher = cls(mp.model, mp.load_device, mp.offload_device, mp.size, weight_inplace_update=mp.weight_inplace_update, fast_disk=mp.fast_disk)
+        patcher.cached_patcher_init = mp.cached_patcher_init
+        return patcher
 
     def clone(self, *args, **kwargs):
         n = super().clone(*args, **kwargs)
+        if type(n) is ModelPatcher:
+            n.__class__ = UnetPatcher
         n.controlnet_linked_list = self.controlnet_linked_list
         n.extra_preserved_memory_during_sampling = self.extra_preserved_memory_during_sampling
         n.extra_model_patchers_during_sampling = self.extra_model_patchers_during_sampling.copy()
@@ -246,8 +250,79 @@ class UnetPatcher(ModelPatcher):
         return
 
 
+def cast_to_archived_model_dtypes(base_model):
+    from comfy.quant_ops import QuantizedTensor
+
+    diffusion_model = getattr(base_model, "diffusion_model", None)
+    if diffusion_model is None or getattr(diffusion_model, "gguf_type", None) is not None:
+        return
+    with torch.inference_mode(False):
+        for module in diffusion_model.modules():
+            if getattr(module, "gguf_type", None) is not None:
+                continue
+            for param_name, param in list(module.named_parameters(recurse=False)):
+                if (
+                    param is None
+                    or isinstance(param, QuantizedTensor)
+                    or getattr(param, "tensor_type", None) is not None
+                    or not param.is_floating_point()
+                ):
+                    continue
+                target_dtype = getattr(module, f"{param_name}_comfy_model_dtype", None)
+                if target_dtype is not None and param.dtype != target_dtype:
+                    setattr(module, param_name, torch.nn.Parameter(param.to(dtype=target_dtype), requires_grad=False))
+            for buf_name, buf in list(module.named_buffers(recurse=False)):
+                if (
+                    buf is None
+                    or isinstance(buf, QuantizedTensor)
+                    or getattr(buf, "tensor_type", None) is not None
+                    or not buf.is_floating_point()
+                ):
+                    continue
+                target_dtype = getattr(module, f"{buf_name}_comfy_model_dtype", None)
+                if target_dtype is not None and buf.dtype != target_dtype:
+                    module._buffers[buf_name] = buf.to(dtype=target_dtype)
+
+
 class DynamicUnetPatcher(UnetPatcher, ModelPatcherDynamic):
-    pass
+    def get_non_dynamic_delegate(self):
+        root = self
+        while getattr(root, "parent", None) is not None and root.parent.is_dynamic():
+            root = root.parent
+        first_create = root.non_dynamic_delegate_model is None and self.non_dynamic_delegate_model is None
+        override = self.non_dynamic_delegate_model or root.non_dynamic_delegate_model
+        model_patcher = self.clone(disable_dynamic=True, model_override=override)
+        delegate_override = model_patcher.get_clone_model_override()
+        self.non_dynamic_delegate_model = delegate_override
+        root.non_dynamic_delegate_model = delegate_override
+        if first_create:
+            with torch.inference_mode(False):
+                cast_to_archived_model_dtypes(delegate_override[0])
+        root_patcher = getattr(root, "_non_dynamic_root_patcher", None)
+        if root_patcher is None:
+            import comfy.model_management
+            cast_size = comfy.model_management.module_size(delegate_override[0])
+            root_patcher = UnetPatcher(
+                delegate_override[0],
+                root.load_device,
+                root.offload_device,
+                cast_size,
+                weight_inplace_update=root.weight_inplace_update,
+                fast_disk=root.fast_disk,
+            )
+            root_patcher.backup, root_patcher.backup_buffers, root_patcher.object_patches_backup, root_patcher.pinned = delegate_override[1]
+            root_patcher.cached_patcher_init = root.cached_patcher_init
+            root._non_dynamic_root_patcher = root_patcher
+        model_patcher.size = root_patcher.model_size()
+        model_patcher.parent = root_patcher
+        model_patcher.hook_backup = root_patcher.hook_backup
+        if first_create:
+            gib = model_patcher.model_size() / (1024 ** 3)
+            print(
+                f"Notice: LoRA hooks with dynamic VRAM loaded a classic copy of {type(delegate_override[0]).__name__} "
+                f"(~{gib:.2f} GiB in RAM while hooked generations run)"
+            )
+        return model_patcher
 
 
 def patch_counts(patcher):

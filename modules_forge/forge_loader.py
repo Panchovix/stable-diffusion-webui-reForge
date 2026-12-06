@@ -4,6 +4,7 @@ import functools
 import os
 import json
 import collections
+import comfy.utils
 from comfy import model_management
 
 from modules.sd_models_config import find_parameterization
@@ -11,7 +12,7 @@ from modules.shared import cmd_opts
 from modules import sd_hijack
 from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
 from modules_forge import _comfy, attention_kernel, families, family_ui, forge_clip, forge_memory, forge_model, role_loader, torch_compile
-from modules_forge.unet_patcher import UnetPatcher
+from modules_forge.unet_patcher import UnetPatcher, cast_to_archived_model_dtypes
 from comfy.model_base import model_sampling, ModelType
 from comfy.ops import get_disabled_quant_formats
 from comfy.quant_ops import QUANT_ALGOS
@@ -359,6 +360,34 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     return sd_model
 
 
+def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
+    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    sd = _comfy.convert_checkpoint(sd)
+    opts = dict(model_options)
+    with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]):
+        out = _comfy.load_state_dict_guess_config(
+            sd,
+            output_model=True,
+            output_vae=False,
+            output_clip=False,
+            output_clipvision=False,
+            embedding_directory=cmd_opts.embeddings_dir,
+            model_options=opts,
+            metadata=metadata,
+            disable_dynamic=disable_dynamic,
+        )
+        if out is None or out[0] is None:
+            raise RuntimeError(f"Could not reload checkpoint UNet from {filename}")
+        out[0].model.requires_grad_(False)
+        if disable_dynamic:
+            cast_to_archived_model_dtypes(out[0].model)
+            out[0].size = 0
+            out[0].model_size()
+        if v_prediction:
+            out[0].model.model_sampling = model_sampling(out[0].model.model_config, ModelType.V_PREDICTION)
+        return out[0]
+
+
 def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
     parts = dict(output_vae=True, output_clip=output_clip, output_clipvision=True, embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata)
     if not compile_at_load:
@@ -368,6 +397,13 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
     with torch.inference_mode(False):
         model = _comfy.load_state_dict_guess_config(dict(sd), output_model=True, output_vae=False, output_clip=False, output_clipvision=False,
                                                     embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata, disable_dynamic=True)
+        if model is not None and getattr(model[0], "model", None) is not None:
+            if hasattr(model[0].model, "requires_grad_"):
+                model[0].model.requires_grad_(False)
+            cast_to_archived_model_dtypes(model[0].model)
+            if hasattr(model[0], "model_size"):
+                model[0].size = 0
+                model[0].model_size()
     # a file that is not a checkpoint comes back as a diffusion model with an empty VAE
     if model is None or model[2] is not None:
         return model
@@ -452,6 +488,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
         model_management.load_models_gpu([unet], force_full_load=True)
     apply_attention_override(unet)
+    unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), False))
     forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
     family = families.describe(forge_objects.unet.model.model_config)
@@ -476,6 +513,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     sd_model.first_stage_model = forge_objects.vae.first_stage_model
     sd_model.model.diffusion_model = forge_objects.unet.model.diffusion_model
     sd_model.forge_objects = forge_objects
+    if not sizes and parameterization == 'v':
+        forge_objects.unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), True))
     sd_model.forge_objects_original = forge_objects.shallow_copy()
     sd_model.forge_objects_after_applying_lora = forge_objects.shallow_copy()
     

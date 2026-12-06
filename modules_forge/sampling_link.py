@@ -344,15 +344,24 @@ def restore_modified_alphas_cumprod(modified):
 
 def patch_unet(p):
     ztsnr = _generations.get(id(p))
-    if ztsnr is None or not ztsnr_solo_base(ztsnr[0](), p.sd_model):
-        return
-    unet = p.sd_model.forge_objects.unet.clone()
-    unet.add_object_patch('model_sampling', ztsnr[1])
-    p.sd_model.forge_objects.unet = unet
-    # tables created earlier read model_sampling through the patcher they captured: repoint it when it resolves to the pristine
-    model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
-    if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.get_model_object('model_sampling') is ztsnr[2]():
-        model_wrap.model_patcher = unet
+    if ztsnr is not None and ztsnr_solo_base(ztsnr[0](), p.sd_model):
+        unet = p.sd_model.forge_objects.unet.clone()
+        unet.add_object_patch('model_sampling', ztsnr[1])
+        p.sd_model.forge_objects.unet = unet
+        # tables created earlier read model_sampling through the patcher they captured: repoint it when it resolves to the pristine
+        model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
+        if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.get_model_object('model_sampling') is ztsnr[2]():
+            model_wrap.model_patcher = unet
+    hook_specs = getattr(p, '_lora_hook_specs', None)
+    if hook_specs:
+        from modules_forge import lora_hooks
+        p.sd_model.forge_objects.unet = lora_hooks.install_on_unet(p.sd_model.forge_objects.unet, hook_specs)
+        model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
+        if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.is_dynamic() and not p.sd_model.forge_objects.unet.is_dynamic():
+            model_wrap.model_patcher = p.sd_model.forge_objects.unet
+    elif not p.sd_model.forge_objects.unet.model_options.get("reforge_lora_hook_specs"):
+        from modules_forge import lora_hooks
+        lora_hooks.release_unused_dynamic_delegate(p.sd_model)
 
 
 @contextlib.contextmanager

@@ -110,6 +110,14 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
     return options
 
 
+def _reload_role_diffusion_model(filename, options, disable_dynamic=False):
+    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    with torch.inference_mode(False), torch.no_grad():
+        patcher = load_diffusion_model(sd, metadata, filename, dict(options), classic=disable_dynamic)
+        patcher.model.requires_grad_(False)
+    return patcher
+
+
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
     from modules_forge import forge_loader
     forge_loader.check_quant_formats(sd, metadata, filename)
@@ -124,6 +132,17 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
     if is_gguf:
         gguf_patcher.adopt(patcher, patcher.model.diffusion_model, reader.label(metadata or {}, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
+    if classic and not is_gguf:
+        from modules_forge.unet_patcher import cast_to_archived_model_dtypes
+        with torch.inference_mode(False):
+            if hasattr(patcher.model, "requires_grad_"):
+                patcher.model.requires_grad_(False)
+            cast_to_archived_model_dtypes(patcher.model)
+            if hasattr(patcher, "model_size"):
+                patcher.size = 0
+                patcher.model_size()
+    if filename:
+        patcher.cached_patcher_init = (_reload_role_diffusion_model, (filename, dict(options)))
     return patcher
 
 

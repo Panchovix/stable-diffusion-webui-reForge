@@ -1016,6 +1016,14 @@ def conditioned(p, family, positive, negative):
         given = {spec['duration']: getattr(p, 'native_duration', None)} if 'duration' in spec else {}
         positive, negative = call(name, function, positive, negative, **keywords(name, fixed, dict(given, **args)))
         p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    if getattr(p, '_lora_hook_specs', None):
+        from modules_forge import lora_hooks
+        positive, negative = lora_hooks.apply_hooks_to_comfy_conds(p, positive, negative)
+    else:
+        import comfy.sampler_helpers
+        if not any(comfy.sampler_helpers.cond_has_hooks(c) for c in (positive, negative) if c):
+            from modules_forge import lora_hooks
+            lora_hooks.release_unused_dynamic_delegate(p.sd_model)
     return positive, negative
 
 

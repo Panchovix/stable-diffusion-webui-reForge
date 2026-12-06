@@ -1,0 +1,310 @@
+from dataclasses import dataclass
+import functools
+import os
+import re
+from typing import Any, Optional
+import uuid
+
+import torch
+
+import comfy.hooks
+import comfy.model_patcher
+import comfy.sampler_helpers
+import comfy.samplers
+import comfy.utils
+
+
+@functools.lru_cache(maxsize=16)
+def _cached_load_lora_state_dict(filename: str, mtime: float):
+    return comfy.utils.load_torch_file(filename, safe_load=True)
+
+
+def load_lora_state_dict(filename: str):
+    mtime = os.path.getmtime(filename)
+    return _cached_load_lora_state_dict(filename, mtime)
+
+
+@dataclass
+class LoraHookSpec:
+    name: str
+    filename: str
+    hook_group: comfy.hooks.HookGroup
+    mask_spec: Any = None
+    mask_strength: float = 1.0
+    set_cond_area: str = "default"
+    apply_to_uncond: bool = True
+    subprompt_index: Optional[int] = None
+
+
+def parse_lora_schedule(schedule=None, start=None, end=None, base_weight=1.0, total_steps=None) -> list[tuple[float, float]]:
+    if schedule is not None and not (isinstance(schedule, str) and not schedule.strip()):
+        pairs = []
+        if isinstance(schedule, (list, tuple)):
+            for item in schedule:
+                pos, w = float(item[0]), float(item[1])
+                if pos > 1.0 and total_steps:
+                    pos = pos / max(1, int(total_steps))
+                pairs.append((max(0.0, min(1.0, pos)), w))
+        else:
+            tokens = [s.strip() for s in re.split(r"[,;]+", str(schedule)) if s.strip()]
+            if any("@" in tok for tok in tokens):
+                for tok in tokens:
+                    if "@" in tok:
+                        w_str, pos_str = tok.split("@", 1)
+                        w = float(w_str.strip())
+                        pos = float(pos_str.strip())
+                    else:
+                        w = float(tok)
+                        pos = 0.0
+                    if pos > 1.0 and total_steps:
+                        pos = pos / max(1, int(total_steps))
+                    pairs.append((max(0.0, min(1.0, pos)), w))
+            else:
+                count = len(tokens)
+                for idx, tok in enumerate(tokens):
+                    pairs.append((idx / max(1, count), float(tok)))
+        dedup = {}
+        for pos, w in sorted(pairs, key=lambda x: x[0]):
+            dedup[pos] = w
+        sorted_pairs = sorted(dedup.items(), key=lambda x: x[0])
+        if sorted_pairs and sorted_pairs[0][0] > 0.0:
+            sorted_pairs.insert(0, (0.0, 0.0))
+        return sorted_pairs
+
+    s = 0.0 if start is None else max(0.0, min(1.0, float(start)))
+    e = None if end is None else max(0.0, min(1.0, float(end)))
+    bw = float(base_weight)
+    if s == 0.0 and (e is None or e >= 1.0):
+        return []
+    if e is not None and e <= s:
+        return [(0.0, 0.0)]
+    keyframes = [(0.0, 0.0), (s, bw)] if s > 0.0 else [(0.0, bw)]
+    if e is not None and e < 1.0:
+        keyframes.append((e, 0.0))
+    return keyframes
+
+
+def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None) -> comfy.hooks.HookGroup:
+    lora_sd = load_lora_state_dict(filename)
+    hg = comfy.hooks.create_hook_lora(
+        lora_sd,
+        strength_model=float(strength_model),
+        strength_clip=float(strength_clip),
+    )
+    if keyframes:
+        kfg = comfy.hooks.HookKeyframeGroup()
+        for pct, w in sorted(keyframes, key=lambda pair: pair[0]):
+            kfg.add(
+                comfy.hooks.HookKeyframe(
+                    strength=float(w),
+                    start_percent=float(max(0.0, min(1.0, pct))),
+                    guarantee_steps=1,
+                )
+            )
+        hg.set_keyframes_on_hooks(kfg)
+    return hg
+
+
+def resolve_mask_tensor(mask_spec, height: int, width: int, device="cpu") -> Optional[torch.Tensor]:
+    if mask_spec is None:
+        return None
+    h = max(1, int(height))
+    w = max(1, int(width))
+    if isinstance(mask_spec, torch.Tensor):
+        t = mask_spec
+        if t.ndim == 2:
+            t = t.unsqueeze(0)
+        return comfy.sampler_helpers.prepare_mask(t, (1, 1, h, w), device).squeeze(1).float()
+
+    s = str(mask_spec).strip().lower()
+    mask = torch.zeros((1, h, w), dtype=torch.float32, device=device)
+    hw = max(1, w // 2)
+    hh = max(1, h // 2)
+    if s == "left":
+        mask[:, :, :hw] = 1.0
+        return mask
+    if s == "right":
+        mask[:, :, w // 2:] = 1.0
+        return mask
+    if s == "top":
+        mask[:, :hh, :] = 1.0
+        return mask
+    if s == "bottom":
+        mask[:, h // 2:, :] = 1.0
+        return mask
+    if s == "center":
+        y0, y1 = h // 4, max(h // 4 + 1, (3 * h) // 4)
+        x0, x1 = w // 4, max(w // 4 + 1, (3 * w) // 4)
+        mask[:, y0:y1, x0:x1] = 1.0
+        return mask
+    if s == "top_left":
+        mask[:, :hh, :hw] = 1.0
+        return mask
+    if s == "top_right":
+        mask[:, :hh, w // 2:] = 1.0
+        return mask
+    if s == "bottom_left":
+        mask[:, h // 2:, :hw] = 1.0
+        return mask
+    if s == "bottom_right":
+        mask[:, h // 2:, w // 2:] = 1.0
+        return mask
+
+    parts = [p.strip() for p in re.split(r"[,;]+", s) if p.strip()]
+    if len(parts) == 4:
+        x1, y1, x2, y2 = (float(v) for v in parts)
+        if max(abs(x1), abs(y1), abs(x2), abs(y2)) <= 1.0:
+            px1 = max(0, min(w, int(round(x1 * w))))
+            py1 = max(0, min(h, int(round(y1 * h))))
+            px2 = max(0, min(w, int(round(x2 * w))))
+            py2 = max(0, min(h, int(round(y2 * h))))
+        else:
+            px1 = max(0, min(w, int(round(x1 / 8.0))))
+            py1 = max(0, min(h, int(round(y1 / 8.0))))
+            px2 = max(0, min(w, int(round(x2 / 8.0))))
+            py2 = max(0, min(h, int(round(y2 / 8.0))))
+        if px2 > px1 and py2 > py1:
+            mask[:, py1:py2, px1:px2] = 1.0
+        return mask
+
+    raise ValueError(f"Unknown LoRA mask specification: {mask_spec!r}")
+
+
+def _filter_common_hooks(hg: Optional[comfy.hooks.HookGroup], registered: Optional[comfy.hooks.HookGroup]):
+    if hg is None:
+        return None
+    if registered is not None and not hg.is_subset_of(registered):
+        hg = hg.new_with_common_hooks(registered)
+    return hg if len(hg) > 0 else None
+
+
+def _apply_specs_to_cond_list(cond_list, specs: list[LoraHookSpec], x: torch.Tensor, registered, is_uncond: bool):
+    if not cond_list:
+        return cond_list
+    active = [s for s in specs if (not is_uncond or s.apply_to_uncond)]
+    if not active:
+        return cond_list
+
+    out = []
+    for idx, c in enumerate(cond_list):
+        item_unmasked = [
+            s for s in active
+            if s.mask_spec is None and (s.subprompt_index is None or is_uncond or s.subprompt_index == idx)
+        ]
+        item_masked = [
+            s for s in active
+            if s.mask_spec is not None and (s.subprompt_index is None or is_uncond or s.subprompt_index == idx)
+        ]
+        base_hooks = [c.get("hooks")] + [s.hook_group for s in item_unmasked]
+        base_hg = _filter_common_hooks(comfy.hooks.HookGroup.combine_all_hooks(base_hooks), registered)
+
+        if not item_masked:
+            c_out = c.copy()
+            if base_hg is not None:
+                c_out["hooks"] = base_hg
+            out.append(c_out)
+            continue
+
+        base_uuid = c.get("uuid") or uuid.uuid4()
+        for m_idx, spec in enumerate(item_masked):
+            combined = comfy.hooks.HookGroup.combine_all_hooks([base_hg, spec.hook_group])
+            m_hg = _filter_common_hooks(combined, registered)
+            c_clone = c.copy()
+            c_clone["model_conds"] = c["model_conds"].copy()
+            c_clone["uuid"] = uuid.uuid5(base_uuid, f"lora_hook:{idx}:{m_idx}")
+            if m_hg is not None:
+                c_clone["hooks"] = m_hg
+            c_clone["mask"] = resolve_mask_tensor(spec.mask_spec, x.shape[2], x.shape[3], device=x.device)
+            c_clone["mask_strength"] = float(spec.mask_strength)
+            c_clone["set_area_to_bounds"] = spec.set_cond_area != "default"
+            if c_clone["set_area_to_bounds"]:
+                comfy.samplers.resolve_areas_and_cond_masks_multidim([c_clone], x.shape[2:], x.device)
+            out.append(c_clone)
+
+        c_def = c.copy()
+        c_def["model_conds"] = c["model_conds"].copy()
+        c_def["uuid"] = uuid.uuid5(base_uuid, f"lora_hook:{idx}:default")
+        c_def["default"] = True
+        if base_hg is not None:
+            c_def["hooks"] = base_hg
+        out.append(c_def)
+    return out
+
+
+def _a1111_conditioning_modifier(model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed):
+    specs = model_options.get("reforge_lora_hook_specs") or []
+    if not specs:
+        return model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed
+    registered = model_options.get("registered_hooks")
+    cond_patched = _apply_specs_to_cond_list(cond_patched, specs, x, registered, is_uncond=False)
+    uncond_patched = _apply_specs_to_cond_list(uncond_patched, specs, x, registered, is_uncond=True)
+    return model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed
+
+
+def install_on_unet(unet, specs: list[LoraHookSpec]):
+    if not specs:
+        return unet
+    if unet.is_dynamic():
+        unet = unet.get_non_dynamic_delegate()
+    else:
+        unet = unet.clone()
+    unet.model_options = comfy.model_patcher.create_model_options_clone(unet.model_options)
+    unet.model_options["reforge_lora_hook_specs"] = list(specs)
+    modifiers = [
+        m for m in unet.model_options.get("conditioning_modifiers", [])
+        if m is not _a1111_conditioning_modifier
+    ]
+    modifiers.append(_a1111_conditioning_modifier)
+    unet.model_options["conditioning_modifiers"] = modifiers
+    return unet
+
+
+def release_unused_dynamic_delegate(sd_model):
+    root = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
+    if root is not None and root.is_dynamic() and getattr(root, "non_dynamic_delegate_model", None) is not None:
+        from modules_forge import forge_memory
+        forge_memory.unload_delegate_of(root)
+
+
+def attach_lora_hooks(p, specs: list[LoraHookSpec]):
+    p._lora_hook_specs = list(specs) if specs else []
+    sd_model = getattr(p, "sd_model", None)
+    if sd_model is not None and getattr(sd_model, "forge_objects", None) is not None and p._lora_hook_specs:
+        sd_model.forge_objects.unet = install_on_unet(sd_model.forge_objects.unet, p._lora_hook_specs)
+
+
+def _apply_hooks_to_native_cond(cond_list, specs: list[LoraHookSpec], height: int, width: int):
+    if not cond_list or not specs:
+        return cond_list
+    unmasked = [s for s in specs if s.mask_spec is None]
+    masked = [s for s in specs if s.mask_spec is not None]
+
+    base = cond_list
+    if unmasked:
+        hg = comfy.hooks.HookGroup.combine_all_hooks([s.hook_group for s in unmasked])
+        if hg is not None:
+            base = comfy.hooks.set_hooks_for_conditioning(base, hg)
+    if not masked:
+        return base
+
+    parts = []
+    for spec in masked:
+        mask = resolve_mask_tensor(spec.mask_spec, height, width)
+        c = comfy.hooks.set_hooks_for_conditioning(base, spec.hook_group)
+        c = comfy.hooks.set_mask_for_conditioning(c, mask, spec.set_cond_area, float(spec.mask_strength))
+        parts.append(c)
+    default_branch = [[t[0], {**t[1], "default": True}] for t in base]
+    parts.append(default_branch)
+    return comfy.hooks.combine_conditioning(parts)
+
+
+def apply_hooks_to_comfy_conds(p, positive, negative):
+    specs = getattr(p, "_lora_hook_specs", None) or []
+    if not specs:
+        return positive, negative
+    h = max(8, int(getattr(p, "height", 512) or 512) // 8)
+    w = max(8, int(getattr(p, "width", 512) or 512) // 8)
+    pos_out = _apply_hooks_to_native_cond(positive, specs, h, w)
+    neg_specs = [s for s in specs if s.apply_to_uncond]
+    neg_out = _apply_hooks_to_native_cond(negative, neg_specs, h, w) if neg_specs else negative
+    return pos_out, neg_out

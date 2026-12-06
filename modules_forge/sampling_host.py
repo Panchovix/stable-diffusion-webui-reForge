@@ -314,7 +314,13 @@ def sample_processing(p, mode):
 
 
 def a1111_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
-    return model.model, conds, []
+    for k in conds:
+        for c in conds[k]:
+            hooks = c.get("hooks")
+            if hooks is not None:
+                for hook in hooks.hooks:
+                    hook.initialize_timesteps(model.model)
+    return model.model, {}, []
 
 
 @functools.cache
@@ -332,6 +338,12 @@ def a1111_sampler_class():
             s = self.sampler
             model_wrap_cfg = s.model_wrap_cfg
             model_wrap_cfg.sample_sigmas = extra_args["model_options"]["transformer_options"]["sample_sigmas"]
+            forge_objs = getattr(getattr(getattr(s, "model_wrap", None), "inner_model", None), "forge_objects", None)
+            unet_opts = forge_objs.unet.model_options if forge_objs is not None and getattr(forge_objs, "unet", None) is not None else None
+            has_prev_reg = unet_opts is not None and "registered_hooks" in unet_opts
+            prev_reg = unet_opts.get("registered_hooks") if unet_opts is not None else None
+            if unet_opts is not None and "registered_hooks" in extra_args["model_options"]:
+                unet_opts["registered_hooks"] = extra_args["model_options"]["registered_hooks"]
             try:
                 self.result = s.func(model_wrap_cfg, noise, extra_args=s.sampler_extra_args, disable=disable_pbar, callback=s.callback_state, **self.kwargs)
             except RecursionError:
@@ -343,6 +355,12 @@ def a1111_sampler_class():
                 self.result = s.last_latent
             except InterruptedException:
                 self.result = s.last_latent
+            finally:
+                if unet_opts is not None:
+                    if has_prev_reg:
+                        unet_opts["registered_hooks"] = prev_reg
+                    else:
+                        unet_opts.pop("registered_hooks", None)
             return self.result
 
     return A1111Sampler
@@ -354,6 +372,9 @@ def a1111_guider(unet):
     import comfy.samplers
 
     guider = comfy.samplers.CFGGuider(unet)
+    hook_specs = unet.model_options.get("reforge_lora_hook_specs") or []
+    if hook_specs:
+        guider.set_conds([(None, {"hooks": s.hook_group}) for s in hook_specs], [])
     guider.model_options = comfy.model_patcher.create_model_options_clone(unet.model_options)
     comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING, "sampling_host",
                                                  a1111_prepare_sampling, guider.model_options, is_model_options=True)

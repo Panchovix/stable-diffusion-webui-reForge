@@ -42,6 +42,9 @@ def unload_models_of(sd_model):
             patcher = getattr(obj, "patcher", obj)
             if isinstance(patcher, ModelPatcher):
                 modules.add(id(patcher.model))
+                delegate = getattr(patcher, "non_dynamic_delegate_model", None)
+                if delegate is not None:
+                    modules.add(id(delegate[0]))
     keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) not in modules]
     if len(keep) == len(model_management.current_loaded_models):
         return
@@ -50,3 +53,19 @@ def unload_models_of(sd_model):
             model_management.free_memory(1e30, device, keep)
     finally:
         drop_unloaded_models()
+
+
+def unload_delegate_of(root):
+    delegate = getattr(root, "non_dynamic_delegate_model", None)
+    if delegate is None:
+        return
+    target_id = id(delegate[0])
+    keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) != target_id]
+    try:
+        if len(keep) != len(model_management.current_loaded_models):
+            for device in model_management.get_all_torch_devices():
+                model_management.free_memory(1e30, device, keep)
+    finally:
+        drop_unloaded_models()
+        root.non_dynamic_delegate_model = None
+        root._non_dynamic_root_patcher = None
