@@ -115,6 +115,80 @@ def startup_checks():
     return checks
 
 
+def reload_if_changed_checks():
+    from modules import cmd_args, sd_hijack, sd_models, shared
+
+    parsed_default, _ = cmd_args.parser.parse_known_args([])
+    parsed_flag, _ = cmd_args.parser.parse_known_args(["--only-reload-changed-checkpoint"])
+
+    reloads = []
+    base_model = types.SimpleNamespace(name="base", filename="/models/base.safetensors")
+    refiner_model = types.SimpleNamespace(name="refiner", filename="/models/refiner.safetensors")
+    dummy_db = types.SimpleNamespace(expected_shape=768, get_expected_shape=lambda: 768)
+
+    def fake_reload(sd_model=None, info=None, forced_reload=False):
+        reloads.append((sd_model, info))
+        return base_model
+
+    checks = {}
+    checks["--only-reload-changed-checkpoint CLI flag defaults to False and parses True"] = (
+        parsed_default.only_reload_changed_checkpoint is False
+        and parsed_flag.only_reload_changed_checkpoint is True
+        and "reload_checkpoint_only_when_changed" in shared.opts.data_labels
+    )
+
+    with mock.patch.object(sd_hijack.model_hijack, "embedding_db", dummy_db), \
+            mock.patch.object(sd_models, "reload_model_weights", fake_reload), \
+            mock.patch.object(sd_models, "load_settings_changed", lambda m: None), \
+            mock.patch.object(sd_models.model_data, "loaded_sd_models", [base_model]), \
+            mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "base.safetensors", "reload_checkpoint_only_when_changed": False}), \
+            mock.patch.object(shared.cmd_opts, "only_reload_changed_checkpoint", False):
+        sd_models.model_data.set_sd_model(base_model)
+        reloads.clear()
+        sd_models.reload_model_weights_if_changed()
+        off_calls = len(reloads)
+
+        with mock.patch.dict(shared.opts.data, {"reload_checkpoint_only_when_changed": True}):
+            reloads.clear()
+            ret_opt = sd_models.reload_model_weights_if_changed()
+            opt_calls = len(reloads)
+
+        with mock.patch.object(shared.cmd_opts, "only_reload_changed_checkpoint", True):
+            reloads.clear()
+            ret_flag = sd_models.reload_model_weights_if_changed()
+            flag_calls = len(reloads)
+
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "other.safetensors"}):
+                reloads.clear()
+                sd_models.reload_model_weights_if_changed()
+                ckpt_changed_calls = len(reloads)
+
+            with mock.patch.object(sd_models, "load_settings_changed", lambda m: "dtype changed"):
+                reloads.clear()
+                sd_models.reload_model_weights_if_changed()
+                settings_changed_calls = len(reloads)
+
+            with sd_models.SkipWritingToConfig():
+                sd_models.model_data.set_sd_model(refiner_model)
+            reloads.clear()
+            sd_models.reload_model_weights_if_changed()
+            refiner_calls = len(reloads)
+
+        sd_models.model_data.set_sd_model(None)
+
+    checks["reload_model_weights_if_changed skips reload only when enabled and checkpoint, settings and refiner state are unchanged"] = (
+        off_calls == 1
+        and opt_calls == 0
+        and ret_opt is base_model
+        and flag_calls == 0
+        and ret_flag is base_model
+        and ckpt_changed_calls == 1
+        and settings_changed_calls == 1
+        and refiner_calls == 1
+    )
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -124,7 +198,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**reload_checks(), **startup_checks()}
+        checks = {**reload_checks(), **startup_checks(), **reload_if_changed_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

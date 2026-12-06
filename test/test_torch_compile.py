@@ -926,7 +926,7 @@ def reconcile_checks():
     sage_back = with_sage(sage_model)
 
     batch_loop = inspect.getsource(processing.process_images_inner)
-    order = ["for n in range(p.n_iter)", "sd_models.reload_model_weights()", "torch_compile.reconcile(p.sd_model, args_parser.args)",
+    order = ["for n in range(p.n_iter)", "sd_models.reload_model_weights_if_changed()", "torch_compile.reconcile(p.sd_model, args_parser.args)",
              "extra_networks.activate(p, p.extra_network_data)", "p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()"]
 
     def before_lora(source, reload, activate):
