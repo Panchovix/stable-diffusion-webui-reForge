@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Union
 
 import numpy as np
 from fastapi import FastAPI, Body
@@ -135,4 +135,33 @@ def controlnet_api(_: gr.Blocks, app: FastAPI):
             res["poses"] = poses
 
         return res
+
+    @app.post("/controlnet/render_openpose_json")
+    async def render_openpose_json(
+        pose_data: Union[List[dict], dict] = Body(..., embed=False),
+    ):
+        from annotator.openpose import decode_json_as_poses, draw_poses
+        from annotator.openpose.animalpose import draw_animalposes
+
+        if isinstance(pose_data, dict):
+            pose_data = [pose_data]
+        if not pose_data:
+            raise HTTPException(status_code=422, detail="No pose data provided")
+
+        results = []
+        for i, pose_dict in enumerate(pose_data):
+            if not isinstance(pose_dict, dict):
+                raise HTTPException(status_code=422, detail=f"Invalid pose data at index {i}: expected object")
+            try:
+                poses, animals, height, width = decode_json_as_poses(pose_dict)
+                if poses:
+                    img = draw_poses(poses, height, width, draw_body=True, draw_hand=True, draw_face=True)
+                else:
+                    img = draw_animalposes(animals, height, width)
+            except (KeyError, TypeError, IndexError, AssertionError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid pose data at index {i}: {exc}") from exc
+            results.append(img)
+
+        results64 = [encode_to_base64(img) for img in results]
+        return {"images": results64, "info": "Success"}
 
