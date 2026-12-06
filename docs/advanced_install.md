@@ -9,6 +9,13 @@ What the launcher (`modules/launch_utils.py`) installs and how to change it. For
 - 3.15 is not supported yet: Gradio 4.40.0 needs pillow older than 11, and numpy stays at 1.26.4 (scipy for 3.15 needs numpy 2).
 - Windows 7 is not supported: Python 3.11 does not run on it.
 
+## Gradio and the venv
+
+- The UI runs on Gradio 4.40.0 with gradio_client 1.2.0, gradio_rangeslider 0.0.8, FastAPI 0.127.1, Starlette 0.50.0, pydantic 2.10.6 with pydantic-core 2.27.2, python-multipart 0.0.22 and tomlkit 0.12.0, pinned in `requirements_versions.txt`. httpx stays at 0.24.1.
+- On every start the launcher compares each pinned version of `requirements_versions.txt` with the installed one and runs `pip install -r requirements_versions.txt` when one differs. `--skip-install` skips that install.
+- For an install that ran on Gradio 3.41.2 (the main branch, or dev before the move to Gradio 4), use a new venv. Delete the `venv` folder of the install, or set `venv_dir` in `webui-user.sh` or `VENV_DIR` in `webui-user.bat` to a new folder, and run `webui-user` again. This version was checked on new venvs, updating a Gradio 3.41.2 venv in place was not tested.
+- At startup the version check prints a warning when the installed Gradio 4 is not 4.40.0 (`--skip-version-check` hides it), for example when an extension installs another Gradio. A Gradio 3.41.2 venv started with `--skip-install` does not get that far: startup stops with `ModuleNotFoundError: No module named 'gradio.component_meta'`.
+
 ## torch
 
 The launcher installs torch only when torch or torchvision are missing, or with `--reinstall-torch`. By default it runs:

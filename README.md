@@ -9,8 +9,8 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 # Branches
 
 * main: Main branch.
-* dev: Development branch. Changes land here first and then go to main.
-* dev-gradio4: Gradio 4 port. It will be merged step by step until it reaches main.
+* dev: Development branch. Changes land here first and then go to main. It runs on Gradio 4.40.0.
+* dev-gradio4: History of the Gradio 4 port, which dev now carries.
 
 # Installing reForge
 
@@ -24,6 +24,8 @@ cd stable-diffusion-webui-reForge
 git checkout main
 ```
 `git checkout main` is the stable branch, `git checkout dev` is this development branch. Then run `webui-user.bat` (Windows) or `webui-user.sh` (Linux: first uncomment and adjust the lines for your folders, paths and settings).
+
+dev runs on Gradio 4.40.0 and main on Gradio 3.41.2. When an install moves from main to dev, start it with a new venv: see [docs/advanced_install.md](docs/advanced_install.md).
 
 When you want to update:
 ```bash

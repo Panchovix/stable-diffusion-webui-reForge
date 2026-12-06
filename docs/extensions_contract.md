@@ -1,6 +1,6 @@
 # Extension contract
 
-What third-party extensions read to recognize reForge, which A1111 hooks each sampling route fires and with what types, and the file name that LoRA patches carry. `test/test_extensions_contract.py` fails if a detection string changes, `test/test_extension_hooks.py` covers the hooks and the LoRA patches on the CPU.
+What third-party extensions read to recognize reForge, which A1111 hooks each sampling route fires and with what types, the file name that LoRA patches carry, and what an extension needs to know about Gradio 4. `test/test_extensions_contract.py` fails if a detection string changes, `test/test_extension_hooks.py` covers the hooks and the LoRA patches on the CPU.
 
 ## Detection
 
@@ -43,9 +43,37 @@ What the CFG callbacks get on the native route:
 
 `networks.load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None)` in `extensions-builtin/Lora/networks.py` calls `comfy.sd.load_lora_for_models` without `lora_metadata` and puts `filename` on the new tuples of the UNet and of the CLIP patcher. `load_networks` passes the path of the LoRA file. An extension that wraps it with a 6th argument (LoRA Block Weight) gets the file name in the tuples and can tell the patches of several LoRAs apart.
 
+## Gradio 4
+
+The UI runs on Gradio 4.40.0 (gradio_client 1.2.0), so `importlib.metadata.version("gradio")` gives `4.40.0` and an extension that picks its code by the Gradio version takes its Gradio 4 branch: Forge Couple its Forge Neo code, with a ForgeCanvas for its mask, and Regional Prompter a `gr.ImageEditor` in its Mask tab.
+
+`modules/gradio_extensions.py` patches Gradio at startup so that most Gradio 3 code of an extension still builds:
+
+- The per-component `update` methods are gone in Gradio 4: `gr.Textbox.update(...)` and the like are `gr.update(...)`, the form to write. In 4.40 `gr.update()` and `gr.skip()` are the same value.
+- `source="upload"` becomes `sources=["upload"]`, and `_js=` becomes `js=` in events and in `.then()`. Write `sources` and `js`.
+- An argument a Gradio 4 component does not take is dropped with a `GradioDeprecationWarning` (`unexpected argument for <Component>: <name>`). The `tool`, `brush_color` and `brush_radius` of the Gradio 3 image editors go this way, so a `gr.Image` no longer draws.
+- `gr.Box` is `gr.Group`. `IOComponent` no longer exists, use `gr.components.Component`.
+- `tooltip=` and the `gradio-<block>` css classes that the webui JavaScript reads are kept, and the `before_component` and `after_component` callbacks still run for every component and block.
+- Textbox, TextArea, HTML and Markdown created without a value start at `""` as in Gradio 3, not at `None` (a subclass with its own `postprocess` keeps `None`), and a `gr.Number` without `precision` gives a float as in Gradio 3.
+- `InputAccordion` in `modules/ui_components.py` is a function that builds an `InputAccordionImpl`: check a component with `isinstance(x, InputAccordionImpl)`.
+
+Drawing: the webui draws with ForgeCanvas (`modules_forge/forge_canvas/canvas.py`, from Forge and Forge Neo), not with `gr.ImageEditor`. `ForgeCanvas(...)` gives `.block`, the canvas (a `gr.HTML`), and two hidden fields, `.background` (the image) and `.foreground` (a layer with the strokes, transparent elsewhere). Both are PNG data URLs that reach Python as RGBA PIL images, or as RGBA `uint8` arrays with `numpy=True`, so pass both as event inputs. A mask is the alpha of the foreground (inpaint takes the alpha above 128). ForgeCanvas has no events of its own: listen to the `change` of its fields. The Sketch, Inpaint and Inpaint sketch tabs of img2img and the ControlNet units use it.
+
+Events:
+
+- Every event of the page goes through the Gradio queue, `--no-gradio-queue` has no effect. The queue runs up to 64 jobs per event (`default_concurrency_limit=64`), and generation is still serialized by `modules.call_queue.queue_lock`.
+- A JavaScript function on an event with a Python function gets its inputs followed by the values of its outputs, and has to return one value per input. With more values the Gradio 4 client logs `Too many arguments provided for the endpoint`, and when a `gr.State` is among the inputs every value after it lands one place off. `create_submit_args(args, outputCount)` in `javascript/ui.js` drops the outputs.
+- A hidden component that takes values from JavaScript (a task id, a tab index) has to accept them: a `gr.Label` only takes label data and fails with an error 500. The webui uses a hidden `gr.Textbox`, where numbers arrive as text, and a hidden `gr.Checkbox` for the answer of a confirm dialog, which as text would always be true.
+- A component that is an input of an event is interactive in Gradio 4, so an output gallery needs `interactive=False`. Gallery items arrive as (image, caption) pairs, which `modules.infotext_utils.image_from_url_text` reads, and an empty gallery as `None`.
+- A dropdown whose choices change while the page is open needs `allow_custom_value=True` to keep a value that is not in its choices: Gradio 4 shows it blank otherwise.
+
+Files: `/file=` serves only Gradio's own temporary files, the images the webui saved and shows in the UI (`modules/ui_tempdir.py` registers the path they were saved at, also in the output folder), and the files under `allowed_paths`: the install folder, the data dir (the default of `--gradio-allowed-path`), the other `--gradio-allowed-path` entries and the ForgeCanvas folder. Gradio 3 also served its working directory. The `extensions` folder of the data dir and `extensions-builtin` are inside those.
+
+API: the API models are pydantic 2 (2.10.6), and so is a model an extension declares.
+
 ## Verified extensions
 
-These extensions were verified on the GPU on SD1.5 and SDXL through the API, each at a fixed commit: two passes of the same request give the same image (a = b) and the extension has the expected effect.
+These extensions were verified on the GPU on SD1.5 and SDXL through the API, each at a fixed commit, while the UI still ran on Gradio 3.41.2: two passes of the same request give the same image (a = b) and the extension has the expected effect.
 
 | Extension | Commit | Notes |
 |---|---|---|
