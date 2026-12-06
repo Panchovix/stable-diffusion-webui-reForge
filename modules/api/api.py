@@ -756,7 +756,9 @@ class Api:
         return {}
 
     def reloadapi(self):
-        sd_models.send_model_to_device(shared.sd_model)
+        sd_models.reload_model_weights()
+        if sd_models.model_data.sd_model is not None:
+            sd_models.send_model_to_device(sd_models.model_data.sd_model)
 
         return {}
 

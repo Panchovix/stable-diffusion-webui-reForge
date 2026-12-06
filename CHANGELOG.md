@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* `/sdapi/v1/reload-checkpoint` reloads the checkpoint weights and moves its active patchers to the device (#489).
 * `cleanup_models_gc` drops dead leaked entries from `current_loaded_models` after warning once, avoiding repeated `gc.collect()` runs on every generation (#458).
 * A LoRA whose keys match nothing in the loaded model is skipped with `LoRA <name> has no matching keys for <family>: skipped` and listed in `No effect on this family`. On a native family the console prints how many keys of each LoRA match. The LoRA cards show the family the LoRA was trained for, from `ss_base_model_version` or `modelspec.architecture` in its metadata, and the search finds it.
 * A LoRA named in the prompt that is not found is skipped with `Networks not found: <names>` in the console instead of failing the request.

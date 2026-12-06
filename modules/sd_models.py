@@ -24,6 +24,7 @@ from modules_forge import family_ui
 import modules_forge.ops as forge_ops
 from comfy import model_management as model_management
 import comfy.model_patcher
+from comfy.model_patcher import ModelPatcher
 import logging as log
 
 import comfy.utils
@@ -851,7 +852,21 @@ def model_target_device(m):
 
 
 def send_model_to_device(m):
-    pass
+    if m is None:
+        return
+    objects = getattr(m, "forge_objects", None)
+    if objects is None:
+        return
+    patchers = []
+    for attr in ("unet", "clip", "vae", "audio_vae"):
+        obj = getattr(objects, attr, None)
+        if obj is None:
+            continue
+        patcher = getattr(obj, "patcher", obj)
+        if isinstance(patcher, ModelPatcher):
+            patchers.append(patcher)
+    if patchers:
+        model_management.load_models_gpu(patchers)
 
 
 def send_model_to_trash(m):
