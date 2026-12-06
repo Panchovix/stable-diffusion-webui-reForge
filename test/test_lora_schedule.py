@@ -143,6 +143,161 @@ def parser_checks():
     return checks
 
 
+def toy_unet(weight=None):
+    import torch
+    import comfy.model_base
+    import comfy.supported_models
+    from modules_forge.unet_patcher import UnetPatcher
+
+    class ToyDiT(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Conv2d(4, 4, 1, bias=False)
+            with torch.no_grad():
+                self.proj.weight.copy_(torch.zeros(4, 4, 1, 1) if weight is None else weight)
+
+        def forward(self, x, t, context=None, **kwargs):
+            self.seen.append(float(self.proj.weight[0, 0, 0, 0]))
+            return self.proj(x) + context[:, 0, 0].reshape(-1, *[1] * (x.ndim - 1))
+
+    cpu = torch.device("cpu")
+    model = comfy.model_base.BaseModel(comfy.supported_models.SD15({"disable_unet_model_creation": True}), comfy.model_base.ModelType.EPS, device=cpu)
+    model.diffusion_model = ToyDiT()
+    model.diffusion_model.seen = []
+    return UnetPatcher(model, cpu, cpu)
+
+
+def save_lora(path, up, down):
+    import safetensors.torch
+    import torch
+
+    safetensors.torch.save_file({"lora_unet_proj.lora_down.weight": down, "lora_unet_proj.lora_up.weight": up, "lora_unet_proj.alpha": torch.tensor(float(down.shape[0]))}, path)
+
+
+def native_route(unet, specs, sampler="euler", steps=8):
+    import torch
+    import types
+    from modules_forge import lora_hooks, sampling_host, sampling_link
+
+    p = types.SimpleNamespace(_lora_hook_specs=specs, height=64, width=64)
+    pos, neg = lora_hooks.apply_hooks_to_comfy_conds(p, [[torch.full([1, 2, 4], 1.0), {}]], [[torch.full([1, 2, 4], -1.0), {}]])
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), "normal", steps, sampler=sampler)
+    return sampling_host.sample_native(unet, pos, neg, torch.zeros([1, 4, 8, 8]), seed=7, sampler=sampler, steps=steps, sigmas=sigmas, cfg=5.0, p=p)
+
+
+def a1111_route(unet, specs, sampler="euler", steps=8):
+    import types
+    import torch
+    from unittest import mock
+    from comfy.k_diffusion import sampling as k_sampling
+    from modules import prompt_parser, sd_models, sd_samplers_cfg_denoiser, sd_samplers_common
+    from modules_forge import forge_sampler, lora_hooks, sampling_host, sampling_link
+
+    unet = lora_hooks.install_on_unet(unet, specs)
+    wrap = types.SimpleNamespace(inner_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=unet)))
+
+    class Denoiser(sd_samplers_cfg_denoiser.CFGDenoiser):
+        @property
+        def inner_model(self):
+            return wrap
+
+    p = types.SimpleNamespace(is_hr_pass=False, seeds=[7], scripts=None, extra_generation_params={}, refiner_switch_at=None, refiner_checkpoint_info=None,
+                              rng=None, _lora_hook_specs=specs)
+    scheduled = prompt_parser.ScheduledPromptConditioning
+    cond = prompt_parser.MulticondLearnedConditioning((1,), [[prompt_parser.ComposableScheduledPromptConditioning([scheduled(steps, torch.full([2, 4], 1.0))])]])
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), "normal", steps, sampler=sampler)
+    x = torch.randn([1, 4, 8, 8], generator=torch.Generator().manual_seed(7)) * sigmas[0]
+    model = types.SimpleNamespace(cond_stage_key="crossattn", sd_checkpoint_info=None, model=types.SimpleNamespace())
+    with mock.patch.object(sd_models.model_data, "sd_model", model), mock.patch.object(sd_models.model_data, "was_loaded_at_least_once", True):
+        a1111 = sd_samplers_common.Sampler(getattr(k_sampling, "sample_" + sampler))
+        a1111.config, a1111.p, a1111.model_wrap = types.SimpleNamespace(total_steps=lambda n: n), p, wrap
+        a1111.model_wrap_cfg = Denoiser(a1111)
+        a1111.model_wrap_cfg.p = p
+        a1111.sampler_extra_args = {"cond": cond, "uncond": [[scheduled(steps, torch.full([2, 4], -1.0))]], "cond_scale": 5.0, "s_min_uncond": 0.0, "image_cond": None}
+        forge_sampler.sampling_prepare(unet, x)
+        try:
+            return a1111.launch_sampling(steps, lambda: sampling_host.sample_a1111(a1111, unet, x, sigmas, {"sigmas": sigmas}, seed=7))
+        finally:
+            forge_sampler.sampling_cleanup(unet)
+
+
+def mechanism_checks():
+    import types
+    import torch
+    import comfy.lora
+    from modules import script_callbacks
+    from modules_forge import lora_hooks
+
+    checks = {}
+    curve = lora_hooks.parse_weight("0@0,1@1")
+    group = lora_hooks.StepScheduleKeyframeGroup(curve)
+    reported = [group.prepare_current_keyframe(None, {})]
+    group.set_step(0, 8)
+    reported.append(group.prepare_current_keyframe(None, {}))
+    group.set_step(3, 8)
+    reported += [group.prepare_current_keyframe(None, {}), group.prepare_current_keyframe(None, {}), group.strength]
+    group.reset()
+    clone = group.clone()
+    checks["StepScheduleKeyframeGroup: strength is the weight of the step, one change reported per new weight, reset goes back to w(0), clone keeps the class and the curve"] = (
+        reported == [True, False, True, False, 0.5] and group.strength == 0.0 and group.prepare_current_keyframe(None, {})
+        and type(clone) is lora_hooks.StepScheduleKeyframeGroup and clone.curve is curve)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        identity, rnd = os.path.join(tmp, "identity.safetensors"), os.path.join(tmp, "random.safetensors")
+        save_lora(identity, torch.eye(4).view(4, 4, 1, 1), torch.eye(4).view(4, 4, 1, 1))
+        g = torch.Generator().manual_seed(0)
+        save_lora(rnd, torch.randn(4, 2, 1, 1, generator=g), torch.randn(2, 4, 1, 1, generator=g))
+        base_weight = torch.randn(4, 4, 1, 1, generator=torch.Generator().manual_seed(1))
+
+        def spec(path, text):
+            return lora_hooks.LoraHookSpec(name=os.path.basename(path), filename=path,
+                                           hook_group=lora_hooks.build_lora_hook_group(path, 1.0, 0.0, curve=lora_hooks.parse_weight(text)))
+
+        def static(route, strength):
+            unet = toy_unet(base_weight).clone()
+            unet.add_patches(comfy.lora.load_lora(lora_hooks.load_lora_state_dict(rnd), comfy.lora.model_lora_keys_unet(unet.model, {})), strength)
+            return route(unet, [])
+
+        steps_seen = []
+        script_callbacks.clear_callbacks()
+        try:
+            plain = native_route(toy_unet(base_weight), [])
+            script_callbacks.on_cfg_denoiser(lora_hooks.on_cfg_denoiser)
+            checks["native route: on_cfg_denoiser of the schedules registered without a LoRA schedule gives the latent without callbacks"] = torch.equal(plain, native_route(toy_unet(base_weight), []))
+            script_callbacks.on_cfg_denoiser(lambda params: steps_seen.append((params.sampling_step, params.denoiser.steps_done)))
+
+            for route_name, route in (("native", native_route), ("A1111", a1111_route)):
+                seen, restored = {}, True
+                for text in ("0@0,1@1", "[0@0,1@1]", "1@0,0@1", "0.5@0.3,1@1", "0~0,1~4"):
+                    for sampler in ("euler", "heun"):
+                        unet = toy_unet()
+                        steps_seen.clear()
+                        route(unet, [spec(identity, text)], sampler)
+                        seen[text, sampler] = (unet.model.diffusion_model.seen, list(steps_seen))
+                        restored = restored and not unet.model.diffusion_model.proj.weight.any()
+                # the patched weight is fp32
+                ws = {text: [torch.tensor(lora_hooks.parse_weight(text).weight(s, 8)).float().item() for s in range(8)] for text, _ in seen}
+                euler = [0, 1, 2, 3, 4, 5, 6, 7]
+                heun = [0] + [s for s in range(1, 8) for _ in (0, 1)]
+                checks[f"{route_name} route: the forward sees w(s, steps) with s the steps the sampler reported, every model evaluation of euler and of heun, whose second evaluation follows the report"] = all(
+                    got == [ws[text][s] for s in (euler if sampler == "euler" else heun)] for (text, sampler), (got, _) in seen.items())
+                checks[f"{route_name} route: steps_done of params.denoiser is the step being sampled, sampling_step lags one step behind it"] = (
+                    seen["0@0,1@1", "euler"][1] == [(0, 0)] + [(s - 1, s) for s in range(1, 8)]
+                    and seen["0@0,1@1", "heun"][1] == [(0, 0)] + [(s - 1, s) for s in range(1, 8) for _ in (0, 1)])
+                checks[f"{route_name} route: the weights of the model are back to the base after sampling"] = restored
+                hooked = {w: route(toy_unet(base_weight), [spec(rnd, f"{w}@0,{w}@1")]) for w in (1.0, 0.8)}
+                checks[f"{route_name} route: a constant curve through the hooks gives the latent of the same LoRA through add_patches, 1.0 and 0.8"] = all(
+                    torch.equal(hooked[w], static(route, w)) for w in hooked) and not torch.equal(hooked[1.0], hooked[0.8])
+                up, down, once = (route(toy_unet(base_weight), [spec(rnd, text)]) for text in ("0@0,1@1", "1@0,0@1", "0@0,1@1"))
+                checks[f"{route_name} route: a ramp up differs from the static LoRA and from the ramp down, and repeats"] = (
+                    not torch.equal(up, hooked[1.0]) and not torch.equal(up, down) and torch.equal(up, once))
+        finally:
+            script_callbacks.clear_callbacks()
+    return checks
+
+
 def main():
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
     if ROOT not in sys.path:
@@ -155,6 +310,7 @@ def main():
         shared_init.initialize()
         importlib.import_module("modules.processing")
         checks = parser_checks()
+        checks.update(mechanism_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

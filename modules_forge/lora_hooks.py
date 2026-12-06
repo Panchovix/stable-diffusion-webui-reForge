@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import functools
+import logging
 import os
 import re
 from typing import Any, Optional
@@ -13,6 +14,8 @@ import comfy.model_patcher
 import comfy.sampler_helpers
 import comfy.samplers
 import comfy.utils
+
+logger = logging.getLogger(__name__)
 
 
 @functools.lru_cache(maxsize=16)
@@ -197,14 +200,82 @@ def pass_weights(params, hr=False):
     return float(te), unet if isinstance(unet, StepCurve) else float(unet)
 
 
-def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None) -> comfy.hooks.HookGroup:
+class StepScheduleKeyframeGroup(comfy.hooks.HookKeyframeGroup):
+    """The keyframes of a LoRA hook whose strength follows a StepCurve.
+
+    on_cfg_denoiser sets the weight of the step before each model evaluation. comfy then asks prepare_current_keyframe
+    before it applies the hooks, which reports one change per new weight, so comfy patches the LoRA again with it. The
+    keyframes only describe the curve: they are not walked, and the sigmas and the model sampling play no part.
+    """
+
+    def __init__(self, curve: StepCurve, total_steps=None):
+        super().__init__()
+        self.curve = curve
+        self.total_steps = total_steps
+        absolute = not curve.neo and curve.ts[-1] > 1.0
+        for t, w in zip(curve.ts, curve.ws):
+            start = t / max(1, int(total_steps)) if absolute and total_steps else t
+            self.keyframes.append(comfy.hooks.HookKeyframe(strength=w, start_percent=max(0.0, min(1.0, start)), guarantee_steps=0))
+        self._set_first_as_current()
+        self._weight = curve.initial()
+        self._changed = True
+
+    @property
+    def strength(self):
+        return self._weight
+
+    def set_step(self, step, total):
+        weight = self.curve.weight(step, total)
+        if weight != self._weight:
+            self._weight = weight
+            self._changed = True
+        return weight
+
+    def reset(self):
+        super().reset()
+        self._weight = self.curve.initial()
+        self._changed = True
+
+    def initialize_timesteps(self, model):
+        pass
+
+    def prepare_current_keyframe(self, curr_t, transformer_options) -> bool:
+        changed, self._changed = self._changed, False
+        return changed
+
+    def clone(self):
+        c = StepScheduleKeyframeGroup(self.curve, self.total_steps)
+        c._weight = self._weight
+        return c
+
+
+def on_cfg_denoiser(params):
+    specs = getattr(getattr(params.denoiser, "p", None), "_lora_hook_specs", None)
+    if not specs:
+        return
+    # steps_done counts the steps the sampler reported, sampling_step lags one step behind it
+    step = getattr(params.denoiser, "steps_done", None)
+    step = params.sampling_step if step is None else step
+    for spec in specs:
+        for hook in spec.hook_group.hooks:
+            if isinstance(hook.hook_keyframe, StepScheduleKeyframeGroup):
+                weight = hook.hook_keyframe.set_step(step, params.total_sampling_steps)
+                logger.debug("LoRA %s: step %d of %d, weight %s", spec.name, step, params.total_sampling_steps, weight)
+
+
+def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None, curve=None, total_steps=None) -> comfy.hooks.HookGroup:
     lora_sd = load_lora_state_dict(filename)
     hg = comfy.hooks.create_hook_lora(
         lora_sd,
         strength_model=float(strength_model),
         strength_clip=float(strength_clip),
     )
-    if keyframes:
+    if curve is not None:
+        # one group for every hook: the clones of a hook share it, so a weight set once reaches them all
+        kfg = StepScheduleKeyframeGroup(curve, total_steps)
+        for hook in hg.hooks:
+            hook.hook_keyframe = kfg
+    elif keyframes:
         kfg = comfy.hooks.HookKeyframeGroup()
         for pct, w in sorted(keyframes, key=lambda pair: pair[0]):
             kfg.add(

@@ -91,7 +91,8 @@ class NativeDenoiser:
     (lists of comfy cond dicts), not A1111 tensors, image_cond is None, and inner_model is the comfy model of the guider.
     As on the A1111 route, step counts the model evaluations, steps is the number of steps of the sigmas, total_steps
     doubles it for the samplers with the second_order option, and sampling_step starts at 0 and then holds the index of
-    the last step the sampler reported, as shared.state.sampling_step.
+    the last step the sampler reported, as shared.state.sampling_step. steps_done counts the steps the sampler reported,
+    without the lag of sampling_step.
     """
 
     def __init__(self, p, steps, total_steps=None):
@@ -100,6 +101,7 @@ class NativeDenoiser:
         self.steps = steps
         self.total_steps = steps if total_steps is None else total_steps
         self.sampling_step = 0
+        self.steps_done = 0
         self.inner_model = None
 
     def predict_noise(self, executor, x, timestep, model_options={}, seed=None):
@@ -192,6 +194,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
         nonlocal last_x0
         last_x0 = x0
         denoiser.sampling_step = step
+        denoiser.steps_done = step + 1
         shared.state.sampling_step = step
         shared.state.sampling_steps = total_steps
         if preview is not None:

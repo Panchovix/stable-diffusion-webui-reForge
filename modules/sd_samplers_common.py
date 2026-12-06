@@ -317,6 +317,7 @@ class Sampler:
             raise InterruptedException
 
         state.sampling_step = step
+        self.model_wrap_cfg.steps_done = step + 1
         shared.total_tqdm.update()
 
     def launch_sampling(self, steps, func):
@@ -324,6 +325,7 @@ class Sampler:
         self.model_wrap_cfg.total_steps = self.config.total_steps(steps)
         state.sampling_steps = steps
         state.sampling_step = 0
+        self.model_wrap_cfg.steps_done = 0
 
         try:
             with scoped_torch_hijack(TorchHijack(self.p)):

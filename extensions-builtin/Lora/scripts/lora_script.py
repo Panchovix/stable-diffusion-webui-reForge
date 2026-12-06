@@ -10,6 +10,7 @@ import lora_patches
 import extra_networks_lora
 import ui_extra_networks_lora
 from modules import script_callbacks, ui_extra_networks, extra_networks, shared
+from modules_forge import lora_hooks
 
 
 def unload():
@@ -27,6 +28,7 @@ def before_ui():
 networks.originals = lora_patches.LoraPatches()
 
 script_callbacks.on_model_loaded(networks.assign_network_names_to_compvis_modules)
+script_callbacks.on_cfg_denoiser(lora_hooks.on_cfg_denoiser, name="lora_step_schedule")
 script_callbacks.on_script_unloaded(unload)
 script_callbacks.on_before_ui(before_ui)
 script_callbacks.on_infotext_pasted(networks.infotext_pasted)
