@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional, Union
 from dataclasses import dataclass
 
-from modules import shared, ui_extra_networks_user_metadata, errors, extra_networks, util
+from modules import shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
 from modules.images import read_info_from_image, save_image_with_geninfo
 import gradio as gr
 import json
@@ -132,10 +132,21 @@ def fetch_cover_images(page: str = "", item: str = "", index: int = 0):
         raise HTTPException(status_code=404, detail="File not found")
 
     metadata = page.metadata.get(item)
-    if metadata is None:
+    item_dict = page.items.get(item)
+    if metadata is None and item_dict is None:
         raise HTTPException(status_code=404, detail="File not found")
 
-    cover_images = json.loads(metadata.get('ssmd_cover_images', {}))
+    raw_covers = (metadata or {}).get('ssmd_cover_images')
+    if raw_covers is None and item_dict is not None:
+        filename = item_dict.get("filename")
+        if filename and filename.lower().endswith(".safetensors"):
+            disk_meta = sd_models.read_metadata_from_safetensors(filename)
+            raw_covers = disk_meta.get('ssmd_cover_images')
+
+    if not raw_covers:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    cover_images = json.loads(raw_covers)
     image = cover_images[index] if index < len(cover_images) else None
     if not image:
         raise HTTPException(status_code=404, detail="File not found")
@@ -160,7 +171,7 @@ def get_metadata(page: str = "", item: str = ""):
     if metadata is None:
         return JSONResponse({})
 
-    metadata = {i:metadata[i] for i in metadata if i != 'ssmd_cover_images'}  # those are cover images, and they are too big to display in UI as text
+    metadata = {i: metadata[i] for i in metadata if i not in ('ssmd_cover_images', '_has_ssmd_cover_images')}  # those are cover images, and they are too big to display in UI as text
 
     return JSONResponse({"metadata": json.dumps(metadata, indent=4, ensure_ascii=False)})
 
@@ -674,8 +685,18 @@ class ExtraNetworksPage:
         """
 
         file = f"{path}.safetensors"
-        if self.lister.exists(file) and 'ssmd_cover_images' in metadata and len(list(filter(None, json.loads(metadata['ssmd_cover_images'])))) > 0:
-            return f"./sd_extra_networks/cover-images?page={self.extra_networks_tabname}&item={name}"
+        if not self.lister.exists(file) or not metadata:
+            return None
+
+        has_embedded = bool(metadata.get('_has_ssmd_cover_images'))
+        if not has_embedded and 'ssmd_cover_images' in metadata:
+            try:
+                has_embedded = any(json.loads(metadata['ssmd_cover_images']))
+            except Exception:
+                has_embedded = False
+
+        if has_embedded:
+            return f"./sd_extra_networks/cover-images?page={self.extra_networks_tabname}&item={urllib.parse.quote(name)}"
 
         return None
 

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import os
 from collections import namedtuple
 import enum
@@ -32,7 +33,13 @@ class NetworkOnDisk:
 
         def read_metadata():
             metadata = sd_models.read_metadata_from_safetensors(filename)
-
+            raw_covers = metadata.pop('ssmd_cover_images', None)
+            if raw_covers:
+                try:
+                    if any(json.loads(raw_covers)):
+                        metadata['_has_ssmd_cover_images'] = True
+                except Exception:
+                    pass
             return metadata
 
         if self.is_safetensors:
@@ -42,9 +49,17 @@ class NetworkOnDisk:
                 errors.display(e, f"reading lora {filename}")
 
         if self.metadata:
+            raw_covers = self.metadata.get('ssmd_cover_images')
             m = {}
             for k, v in sorted(self.metadata.items(), key=lambda x: metadata_tags_order.get(x[0], 999)):
-                m[k] = v
+                if k != 'ssmd_cover_images':
+                    m[k] = v
+            if raw_covers:
+                try:
+                    if any(json.loads(raw_covers)):
+                        m['_has_ssmd_cover_images'] = True
+                except Exception:
+                    pass
 
             self.metadata = m
 

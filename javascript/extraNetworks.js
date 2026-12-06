@@ -168,6 +168,9 @@ function extraNetworksTabSelected(tabname, id, showPrompt, showNegativePrompt, t
 
 function applyExtraNetworkFilter(tabname_full) {
     var doFilter = function() {
+        gradioApp().querySelectorAll('#' + tabname_full + '_cards_html #' + tabname_full + '_controls').forEach(function(e) {
+            e.remove();
+        });
         var applyFunction = extraNetworksApplyFilter[tabname_full];
         if (applyFunction) {
             applyFunction(true);
