@@ -1,13 +1,12 @@
 import os        
 import json
 import gradio as gr
-import functools
 from copy import copy
 from typing import List, Optional, Union, Callable, Dict, Tuple, Literal
 from dataclasses import dataclass
 import numpy as np
 
-from lib_controlnet.utils import svg_preprocess, read_image, judge_image_type
+from lib_controlnet.utils import read_image, judge_image_type
 from lib_controlnet import (
     global_state,
     external_code,
@@ -18,17 +17,34 @@ from lib_controlnet.controlnet_ui.openpose_editor import OpenposeEditor
 from lib_controlnet.controlnet_ui.preset import ControlNetPresetUI
 from lib_controlnet.controlnet_ui.tool_button import ToolButton
 from lib_controlnet.controlnet_ui.photopea import Photopea
-from lib_controlnet.controlnet_ui.multi_inputs_gallery import MultiInputsGallery
+from lib_controlnet.controlnet_ui.multi_inputs_gallery import MultiInputsGallery, gallery_files
 from lib_controlnet.enums import InputMode, HiResFixOption
 from modules import shared, script_callbacks
 from modules.ui_components import FormRow
 from modules_forge.forge_util import HWC3
+from modules_forge.forge_canvas.canvas import ForgeCanvas
 from lib_controlnet.enums import (
     InputMode,
     HiResFixOption,
     PuLIDMode,
     ControlNetUnionControlType,
 )
+
+
+def canvas_image(background):
+    """The background of a ForgeCanvas in RGB, as gr.Image gave it."""
+    return None if background is None else np.ascontiguousarray(background[:, :, :3])
+
+
+def canvas_image_and_mask(background, foreground):
+    """The {image, mask} pair gr.Image(tool="sketch") gave in Gradio 3: the background in RGB and the alpha of the
+    strokes layer in three channels."""
+    image = canvas_image(background)
+    if image is None:
+        return None
+    if foreground is None:
+        return {"image": image, "mask": np.zeros_like(image)}
+    return {"image": image, "mask": np.ascontiguousarray(np.repeat(foreground[:, :, 3:4], 3, axis=2))}
 
 
 @dataclass
@@ -122,8 +138,6 @@ class A1111Context:
 class ControlNetUiGroup(object):
     refresh_symbol = "\U0001f504"  # 🔄
     switch_values_symbol = "\U000021C5"  # ⇅
-    camera_symbol = "\U0001F4F7"  # 📷
-    reverse_symbol = "\U000021C4"  # ⇄
     tossup_symbol = "\u2934"
     trigger_symbol = "\U0001F4A5"  # 💥
     open_symbol = "\U0001F4DD"  # 📝
@@ -133,8 +147,6 @@ class ControlNetUiGroup(object):
         "\u2934": "Send dimensions to stable diffusion",
         "💥": "Run preprocessor",
         "📝": "Open new canvas",
-        "📷": "Enable webcam",
-        "⇄": "Mirror webcam",
     }
 
     global_batch_input_dir = gr.Textbox(
@@ -175,8 +187,6 @@ class ControlNetUiGroup(object):
         self.is_img2img = is_img2img
         self.default_unit = default_unit
         self.photopea = photopea
-        self.webcam_enabled = False
-        self.webcam_mirrored = False
 
         # Note: All gradio elements declared in `render` will be defined as member variable.
         # Update counter to trigger a force update of ControlNetUnit.
@@ -204,8 +214,6 @@ class ControlNetUiGroup(object):
         self.canvas_create_button = None
         self.canvas_cancel_button = None
         self.open_new_canvas_button = None
-        self.webcam_enable = None
-        self.webcam_mirror = None
         self.send_dimen_button = None
         self.pixel_perfect = None
         self.preprocessor_preview = None
@@ -267,29 +275,29 @@ class ControlNetUiGroup(object):
                 with gr.Tab(label="Single Image") as self.upload_tab:
                     with gr.Row(elem_classes=["cnet-image-row"], equal_height=True):
                         with gr.Group(elem_classes=["cnet-input-image-group"]):
-                            self.image = gr.Image(
-                                source="upload",
-                                mirror_webcam=False,
-                                type="numpy",
+                            self.image = ForgeCanvas(
                                 elem_id=f"{elem_id_tabname}_{tabname}_input_image",
                                 elem_classes=["cnet-image"],
-                            )
-                            self.image.preprocess = functools.partial(
-                                svg_preprocess, preprocess=self.image.preprocess
+                                contrast_scribbles=shared.opts.img2img_inpaint_mask_high_contrast,
+                                scribble_color=shared.opts.img2img_inpaint_mask_brush_color,
+                                scribble_color_fixed=True,
+                                scribble_alpha=shared.opts.img2img_inpaint_mask_scribble_alpha,
+                                scribble_alpha_fixed=True,
+                                scribble_softness_fixed=True,
+                                numpy=True,
                             )
                             self.openpose_editor.render_upload()
 
                         with gr.Group(
                             visible=False, elem_classes=["cnet-generated-image-group"]
                         ) as self.generated_image_group:
-                            self.generated_image = gr.Image(
-                                value=None,
-                                label="Preprocessor Preview",
+                            self.generated_image = ForgeCanvas(
                                 elem_id=f"{elem_id_tabname}_{tabname}_generated_image",
                                 elem_classes=["cnet-image"],
-                                interactive=True,
-                                height=242,
-                            )  # Gradio's magic number. Only 242 works.
+                                no_upload=True,
+                                no_scribbles=True,
+                                numpy=True,
+                            )
 
                             with gr.Group(
                                 elem_classes=["cnet-generated-image-control-group"]
@@ -308,13 +316,14 @@ class ControlNetUiGroup(object):
                         with gr.Group(
                             visible=False, elem_classes=["cnet-mask-image-group"]
                         ) as self.mask_image_group:
-                            self.mask_image = gr.Image(
-                                value=None,
-                                label="Mask",
+                            self.mask_image = ForgeCanvas(
                                 elem_id=f"{elem_id_tabname}_{tabname}_mask_image",
                                 elem_classes=["cnet-mask-image"],
-                                interactive=True,
-                                type="numpy",
+                                scribble_color="#FFFFFF",
+                                scribble_color_fixed=True,
+                                scribble_alpha_fixed=True,
+                                scribble_softness_fixed=True,
+                                numpy=True,
                             )
 
                 with gr.Tab(label="Batch Folder") as self.batch_tab:
@@ -344,7 +353,7 @@ class ControlNetUiGroup(object):
                         self.multi_inputs_gallery = MultiInputsGallery()
 
             if self.photopea:
-                self.photopea.attach_photopea_output(self.generated_image)
+                self.photopea.attach_photopea_output(self.generated_image.background)
 
             with gr.Accordion(
                 label="Open New Canvas", visible=False
@@ -384,18 +393,6 @@ class ControlNetUiGroup(object):
                     value=ControlNetUiGroup.open_symbol,
                     elem_id=f"{elem_id_tabname}_{tabname}_controlnet_open_new_canvas_button",
                     tooltip=ControlNetUiGroup.tooltips[ControlNetUiGroup.open_symbol],
-                )
-                self.webcam_enable = ToolButton(
-                    value=ControlNetUiGroup.camera_symbol,
-                    elem_id=f"{elem_id_tabname}_{tabname}_controlnet_webcam_enable",
-                    tooltip=ControlNetUiGroup.tooltips[ControlNetUiGroup.camera_symbol],
-                )
-                self.webcam_mirror = ToolButton(
-                    value=ControlNetUiGroup.reverse_symbol,
-                    elem_id=f"{elem_id_tabname}_{tabname}_controlnet_webcam_mirror",
-                    tooltip=ControlNetUiGroup.tooltips[
-                        ControlNetUiGroup.reverse_symbol
-                    ],
                 )
                 self.send_dimen_button = ToolButton(
                     value=ControlNetUiGroup.tossup_symbol,
@@ -477,11 +474,13 @@ class ControlNetUiGroup(object):
                 elem_classes=["cnet-run-preprocessor"],
                 tooltip=ControlNetUiGroup.tooltips[ControlNetUiGroup.trigger_symbol],
             )
+            # the choices follow the family of the loaded checkpoint, the picked model can fall out of them
             self.model = gr.Dropdown(
                 global_state.get_family_controlnet_names(),
                 label=f"Model",
                 value=self.default_unit.model,
                 elem_id=f"{elem_id_tabname}_{tabname}_controlnet_model_dropdown",
+                allow_custom_value=True,
             )
             self.refresh_models = ToolButton(
                 value=ControlNetUiGroup.refresh_symbol,
@@ -650,14 +649,16 @@ class ControlNetUiGroup(object):
             self.batch_input_gallery.input_gallery,
             self.batch_mask_gallery.input_gallery,
             self.multi_inputs_gallery.input_gallery,
-            self.generated_image,
-            self.mask_image,
+            self.generated_image.background,
+            self.mask_image.background,
+            self.mask_image.foreground,
             self.hr_option,
             self.enabled,
             self.module,
             self.model,
             self.weight,
-            self.image,
+            self.image.background,
+            self.image.foreground,
             self.resize_mode,
             self.processor_res,
             self.threshold_a,
@@ -671,12 +672,21 @@ class ControlNetUiGroup(object):
             self.union_control_type,
         )
 
+        # the field of ControlNetUnit each input fills, in the order of unit_args: the strokes layer of a canvas follows
+        # its background
+        unit_keys = list(vars(ControlNetUnit()).keys())
+        for key in ("mask_image", "image"):
+            unit_keys.insert(unit_keys.index(key) + 1, f"{key}_layer")
+
         unit = gr.State(self.default_unit)
         def create_unit(*args):
-            return ControlNetUnit.from_dict({
-                k: v
-                for k, v in zip(vars(ControlNetUnit()).keys(), args)
-            })
+            values = dict(zip(unit_keys, args))
+            values["generated_image"] = canvas_image(values["generated_image"])
+            for key in ("mask_image", "image"):
+                values[key] = canvas_image_and_mask(values[key], values.pop(f"{key}_layer"))
+            for key in ("batch_input_gallery", "batch_mask_gallery", "multi_inputs_gallery"):
+                values[key] = gallery_files(values[key])
+            return ControlNetUnit.from_dict(values)
 
         for comp in unit_args + (self.dummy_gradio_update_trigger,):
             event_subscribers = []
@@ -722,39 +732,16 @@ class ControlNetUiGroup(object):
                 else:
                     return round(num + (8 - rem))
 
-            if image:
-                interm = np.asarray(image.get("image"))
-                return closesteight(interm.shape[1]), closesteight(interm.shape[0])
+            if image is not None:
+                return closesteight(image.shape[1]), closesteight(image.shape[0])
             else:
                 return gr.update(), gr.update()
 
         self.send_dimen_button.click(
             fn=send_dimensions,
-            inputs=[self.image],
+            inputs=[self.image.background],
             outputs=[self.width_slider, self.height_slider],
             show_progress=False,
-        )
-
-    def register_webcam_toggle(self):
-        def webcam_toggle():
-            self.webcam_enabled = not self.webcam_enabled
-            return {
-                "value": None,
-                "source": "webcam" if self.webcam_enabled else "upload",
-                "__type__": "update",
-            }
-
-        self.webcam_enable.click(
-            webcam_toggle, inputs=None, outputs=self.image, show_progress=False
-        )
-
-    def register_webcam_mirror_toggle(self):
-        def webcam_mirror_toggle():
-            self.webcam_mirrored = not self.webcam_mirrored
-            return {"mirror_webcam": self.webcam_mirrored, "__type__": "update"}
-
-        self.webcam_mirror.click(
-            webcam_mirror_toggle, inputs=None, outputs=self.image, show_progress=False
         )
 
     def register_refresh_all_models(self):
@@ -893,10 +880,12 @@ class ControlNetUiGroup(object):
         )
 
     def register_run_annotator(self):
-        def run_annotator(image, module, pres, pthr_a, pthr_b, t2i_w, t2i_h, pp, rm):
+        def run_annotator(background, foreground, module, pres, pthr_a, pthr_b, t2i_w, t2i_h, pp, rm):
+            image = canvas_image_and_mask(background, foreground)
             if image is None:
                 return (
-                    gr.update(value=None, visible=True),
+                    gr.update(visible=True),
+                    None,
                     gr.update(),
                     *self.openpose_editor.update(""),
                 )
@@ -956,8 +945,9 @@ class ControlNetUiGroup(object):
 
             result = external_code.visualize_inpaint_mask(result)
             return (
-                # Update to `generated_image`
-                gr.update(value=result, visible=True, interactive=False),
+                # `generated_image` canvas and its background
+                gr.update(visible=True),
+                result,
                 # preprocessor_preview
                 gr.update(value=True),
                 # openpose editor
@@ -967,7 +957,8 @@ class ControlNetUiGroup(object):
         self.trigger_preprocessor.click(
             fn=run_annotator,
             inputs=[
-                self.image,
+                self.image.background,
+                self.image.foreground,
                 self.module,
                 self.processor_res,
                 self.threshold_a,
@@ -978,7 +969,8 @@ class ControlNetUiGroup(object):
                 self.resize_mode,
             ],
             outputs=[
-                self.generated_image,
+                self.generated_image.block,
+                self.generated_image.background,
                 self.preprocessor_preview,
                 *self.openpose_editor.outputs(),
             ],
@@ -1003,7 +995,7 @@ class ControlNetUiGroup(object):
             fn=shift_preview,
             inputs=[self.preprocessor_preview],
             outputs=[
-                self.generated_image,
+                self.generated_image.background,
                 self.generated_image_group,
                 self.use_preview_as_input,
                 self.openpose_editor.download_link,
@@ -1034,7 +1026,7 @@ class ControlNetUiGroup(object):
         self.canvas_create_button.click(
             fn=fn_canvas,
             inputs=[self.canvas_height, self.canvas_width],
-            outputs=[self.image, self.create_canvas],
+            outputs=[self.image.background, self.create_canvas],
             show_progress=False,
         )
 
@@ -1050,7 +1042,7 @@ class ControlNetUiGroup(object):
             fn_same_checked,
             inputs=self.upload_independent_img_in_img2img,
             outputs=[
-                self.image,
+                self.image.background,
                 self.batch_image_dir,
                 self.preprocessor_preview,
                 self.image_upload_panel,
@@ -1105,7 +1097,7 @@ class ControlNetUiGroup(object):
             inputs=[self.mask_upload, self.height_slider, self.width_slider],
             outputs=[
                 self.mask_image_group,
-                self.mask_image,
+                self.mask_image.background,
                 self.batch_mask_dir,
                 self.batch_mask_gallery.group,
                 self.batch_mask_gallery.input_gallery,
@@ -1167,7 +1159,8 @@ class ControlNetUiGroup(object):
         for comp in (
             self.pixel_perfect,
             self.module,
-            self.image,
+            self.image.background,
+            self.image.foreground,
             self.processor_res,
             self.threshold_a,
             self.threshold_b,
@@ -1188,7 +1181,7 @@ class ControlNetUiGroup(object):
                 event_subscriber(
                     fn=clear_preview,
                     inputs=self.use_preview_as_input,
-                    outputs=[self.use_preview_as_input, self.generated_image],
+                    outputs=[self.use_preview_as_input, self.generated_image.background],
                     show_progress=False
                 )
 
@@ -1206,8 +1199,6 @@ class ControlNetUiGroup(object):
     def register_core_callbacks(self):
         """Register core callbacks that only involves gradio components defined
         within this ui group."""
-        self.register_webcam_toggle()
-        self.register_webcam_mirror_toggle()
         self.register_refresh_all_models()
         self.register_build_sliders()
         self.register_shift_preview()
@@ -1215,7 +1206,7 @@ class ControlNetUiGroup(object):
         self.register_clear_preview()
         self.register_multi_images_upload()
         self.openpose_editor.register_callbacks(
-            self.generated_image,
+            self.generated_image.background,
             self.use_preview_as_input,
             self.model,
         )

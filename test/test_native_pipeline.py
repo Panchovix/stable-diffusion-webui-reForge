@@ -1317,7 +1317,8 @@ def run_checks():
     import ast as pyast
     ui_source = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet", "lib_controlnet", "controlnet_ui", "controlnet_ui_group.py")).read())
     unit_args = next(n.value for n in pyast.walk(ui_source) if isinstance(n, pyast.Assign) and getattr(n.targets[0], "id", None) == "unit_args")
-    ui_inputs = [e.value.attr if e.attr == "input_gallery" else e.attr for e in unit_args.elts]
+    # a canvas gives its background at the place of its field and its strokes layer right after it
+    ui_inputs = [e.value.attr if e.attr in ("input_gallery", "background") else e.attr for e in unit_args.elts if e.attr != "foreground"]
     checks["CN5: the hidden Union Control Type textbox of the UI is an input of the unit, at the place of its field, so create_unit reads it into union_control_type"] = (
         ui_inputs == list(vars(external_code.ControlNetUnit()))[:len(ui_inputs)] and ui_inputs[-1] == "union_control_type")
 

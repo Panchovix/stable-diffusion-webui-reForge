@@ -66,7 +66,7 @@
 
             editButton.addEventListener('click', async () => {
                 const inputImageGroup = tab.querySelector('.cnet-input-image-group');
-                const inputImage = inputImageGroup.querySelector('.cnet-image img');
+                const inputImage = inputImageGroup.querySelector('.cnet-image img.forge-image');
                 const downloadLink = generatedImageGroup.querySelector('.cnet-download-pose a');
                 const modalId = editButton.id.replace('cnet-modal-open-', '');
                 const modalIframe = generatedImageGroup.querySelector('.cnet-modal iframe');
@@ -81,7 +81,7 @@
                 await navigateIframe(modalIframe, editorURL);
                 modalIframe.contentWindow.postMessage({
                     modalId,
-                    imageURL: inputImage ? inputImage.src : undefined,
+                    imageURL: inputImage && inputImage.getAttribute('src') ? inputImage.src : undefined,
                     poseURL: downloadLink.href,
                 }, '*');
                 // Focus the iframe so that the focus is no longer on the `Edit` button.

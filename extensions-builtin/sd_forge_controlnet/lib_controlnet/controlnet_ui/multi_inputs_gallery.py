@@ -2,6 +2,12 @@ import gradio as gr
 from typing import Optional
 
 
+def gallery_files(value):
+    """The gallery of Gradio 4, (path, caption) pairs, as the list of {"name": path} items of Gradio 3 that the unit
+    reads."""
+    return [{"name": item[0] if isinstance(item, (list, tuple)) else item} for item in value or []]
+
+
 class MultiInputsGallery:
     """A gallery object that accepts multiple input images."""
 
@@ -49,9 +55,8 @@ class MultiInputsGallery:
         )
 
         def upload_file(files, current_files):
-            return {file_d["name"] for file_d in current_files} | {
-                file.name for file in files
-            }
+            paths = [item["name"] for item in gallery_files(current_files)]
+            return paths + [file.name for file in files or [] if file.name not in paths]
 
         handle2 = self.upload_button.upload(
             upload_file,

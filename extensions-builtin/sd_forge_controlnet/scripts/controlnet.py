@@ -70,6 +70,24 @@ def cached_controlnet_loader(filename):
     return try_load_supported_control_model(filename)
 
 
+def dump_unit_input(p, image_list):
+    # --dump-controlnet: the image and the mask the preprocessor of each unit gets, as PNG, numbered by generation and
+    # by unit in the order the units run
+    folder = getattr(shared.cmd_opts, 'dump_controlnet', None)
+    if not folder:
+        return
+    os.makedirs(folder, exist_ok=True)
+    if getattr(p, 'controlnet_dump', None) is None:
+        p.controlnet_dump = [len({name[:5] for name in os.listdir(folder) if name.endswith('.png')}), 0]
+    index, unit = p.controlnet_dump
+    p.controlnet_dump[1] += 1
+    for j, (image, mask) in enumerate(image_list):
+        stem = f'{index:05}-{unit}' if len(image_list) == 1 else f'{index:05}-{unit}-{j}'
+        Image.fromarray(image).save(os.path.join(folder, f'{stem}-image.png'))
+        if mask is not None:
+            Image.fromarray(mask).save(os.path.join(folder, f'{stem}-mask.png'))
+
+
 def load_control_model(filename, unet):
     model = cached_controlnet_loader(filename)
     if isinstance(model, ControlNetPatcher) and model.diff_base_changed(unet):
@@ -291,6 +309,7 @@ class ControlNetForForgeOfficial(scripts.Script):
                 new_image_list.append((input_image, input_mask))
             image_list = new_image_list
 
+        dump_unit_input(p, image_list)
         return image_list, resize_mode
 
     @staticmethod

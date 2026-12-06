@@ -1,3 +1,6 @@
+import argparse
+
+
 def preload(parser):
     parser.add_argument(
         "--controlnet-loglevel",
@@ -11,3 +14,5 @@ def preload(parser):
         help="Enable memory tracing.",
         default=None,
     )
+    # folder for the image and the mask the preprocessor of each unit gets, as PNG
+    parser.add_argument("--dump-controlnet", type=str, default=None, help=argparse.SUPPRESS)

@@ -87,7 +87,7 @@ class OpenposeEditor(object):
             )
             logger.info("Preview as input is enabled.")
             return (
-                # Generated image.
+                # Background of the generated image canvas.
                 gr.update(
                     value=(
                         draw_poses(
@@ -101,7 +101,6 @@ class OpenposeEditor(object):
                         if poses
                         else draw_animalposes(animals, height, width)
                     ),
-                    visible=True,
                 ),
                 # Use preview as input.
                 gr.update(value=True),
