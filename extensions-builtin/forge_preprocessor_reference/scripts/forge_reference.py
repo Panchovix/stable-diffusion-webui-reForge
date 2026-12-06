@@ -79,11 +79,20 @@ class PreprocessorReference(Preprocessor):
                 return model, x, timestep, uncond, cond, cond_scale, model_options, seed
 
             self.is_recording_style = True
-
-            xt = latent_image.to(x) + torch.randn(x.size(), dtype=x.dtype, generator=gen_cpu).to(x) * sigma
-            sampling_function(model, xt, timestep, uncond, cond, 1, model_options, seed)
-
-            self.is_recording_style = False
+            try:
+                xt = latent_image.to(x) + torch.randn(x.size(), dtype=x.dtype, generator=gen_cpu).to(x) * sigma
+                record_options = {
+                    k: v for k, v in model_options.items()
+                    if k not in (
+                        "disable_cfg1_optimization",
+                        "sampler_cfg_function",
+                        "sampler_pre_cfg_function",
+                        "sampler_post_cfg_function",
+                    )
+                }
+                sampling_function(model, xt, timestep, None, cond, 1, record_options, seed)
+            finally:
+                self.is_recording_style = False
 
             return model, x, timestep, uncond, cond, cond_scale, model_options, seed
 
