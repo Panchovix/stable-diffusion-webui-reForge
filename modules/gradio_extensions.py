@@ -10,7 +10,20 @@ import gradio.events
 import gradio.networking
 import httpx
 
-from modules import patches, scripts, ui_tempdir
+from modules import patches
+
+
+def gradio_component_meta_create_or_modify_pyi(component_class, class_name, events):
+    if hasattr(component_class, "webui_do_not_create_gradio_pyi_thank_you"):
+        return
+
+    gradio_component_meta_create_or_modify_pyi_original(component_class, class_name, events)
+
+
+# this prevents creation of .pyi files in webui dir, so it goes before scripts imports ui_components
+gradio_component_meta_create_or_modify_pyi_original = patches.patch(__file__, gradio.component_meta, "create_or_modify_pyi", gradio_component_meta_create_or_modify_pyi)
+
+from modules import scripts, ui_tempdir  # noqa: E402
 
 
 class GradioDeprecationWarning(DeprecationWarning):
@@ -95,17 +108,6 @@ original_Blocks_get_config_file = patches.patch(__name__, obj=gradio.blocks.Bloc
 
 
 ui_tempdir.install_ui_tempdir_override()
-
-
-def gradio_component_meta_create_or_modify_pyi(component_class, class_name, events):
-    if hasattr(component_class, "webui_do_not_create_gradio_pyi_thank_you"):
-        return
-
-    gradio_component_meta_create_or_modify_pyi_original(component_class, class_name, events)
-
-
-# this prevents creation of .pyi files in webui dir
-gradio_component_meta_create_or_modify_pyi_original = patches.patch(__file__, gradio.component_meta, "create_or_modify_pyi", gradio_component_meta_create_or_modify_pyi)
 
 # this function is broken and does not seem to do anything useful
 gradio.component_meta.updateable = lambda x: x
