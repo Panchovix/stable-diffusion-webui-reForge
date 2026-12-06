@@ -1,6 +1,7 @@
-# Recipes from ComfyUI comfy_extras/nodes_qwen.py at 026ed501 (TextEncodeQwenImageEditPlus, lines 54-108). Each recipe
-# is the node method named above it without the node layer: it encodes the prompt with up to three images and returns
-# the conditioning. tools/comfy_contract.json keeps the hash of every upstream body.
+# Recipes from ComfyUI comfy_extras/nodes_qwen.py at 026ed501 (TextEncodeQwenImageEdit, lines 29-51;
+# TextEncodeQwenImageEditPlus, lines 54-108). Each recipe is the node method named above it without the node layer: it
+# encodes the prompt with one or up to three images and returns the conditioning. tools/comfy_contract.json keeps the
+# hash of every upstream body.
 import math
 
 import comfy.utils
@@ -41,4 +42,30 @@ def text_encode_qwen_image_edit_plus(clip, prompt, vae=None, image1=None, image2
     conditioning = clip.encode_from_tokens_scheduled(tokens)
     if len(ref_latents) > 0:
         conditioning = node_helpers.conditioning_set_values(conditioning, {"reference_latents": ref_latents}, append=True)
+    return conditioning
+
+
+# TextEncodeQwenImageEdit.execute
+def text_encode_qwen_image_edit(clip, prompt, vae=None, image=None):
+    ref_latent = None
+    if image is None:
+        images = []
+    else:
+        samples = image.movedim(-1, 1)
+        total = int(1024 * 1024)
+
+        scale_by = math.sqrt(total / (samples.shape[3] * samples.shape[2]))
+        width = round(samples.shape[3] * scale_by)
+        height = round(samples.shape[2] * scale_by)
+
+        s = comfy.utils.common_upscale(samples, width, height, "area", "disabled")
+        image = s.movedim(1, -1)
+        images = [image[:, :, :, :3]]
+        if vae is not None:
+            ref_latent = vae.encode(image[:, :, :, :3])
+
+    tokens = clip.tokenize(prompt, images=images)
+    conditioning = clip.encode_from_tokens_scheduled(tokens)
+    if ref_latent is not None:
+        conditioning = node_helpers.conditioning_set_values(conditioning, {"reference_latents": [ref_latent]}, append=True)
     return conditioning

@@ -605,8 +605,16 @@ def references(p, family):
     def encoder(clip, route, text):
         if encode:
             name, function, args = encode[0]
-            # an images dictionary, or image1, image2... like TextEncodeQwenImageEditPlus
-            given = {'images': {f'image_{i:03d}': x for i, x in enumerate(pixels)}} if 'images' in inspect.signature(function).parameters else {f'image{i + 1}': x for i, x in enumerate(pixels)}
+            params = inspect.signature(function).parameters
+            # an images dictionary, a single image like TextEncodeQwenImageEdit, or image1, image2... like TextEncodeQwenImageEditPlus
+            if 'images' in params:
+                given = {'images': {f'image_{i:03d}': x for i, x in enumerate(pixels)}}
+            elif 'image' in params and 'image1' not in params:
+                if len(pixels) > 1:
+                    notice(p, f'{label(family)} takes one of the reference images with its {name} recipe: {len(pixels) - 1} left out')
+                given = {'image': pixels[0]}
+            else:
+                given = {f'image{i + 1}': x for i, x in enumerate(pixels)}
             out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, dict(given, vae=vae), args))
         else:
             out = prompt_route.encode(clip, route, text)

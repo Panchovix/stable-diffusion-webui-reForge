@@ -101,6 +101,7 @@ RECIPES = {
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
     'qwen_edit_plus': {'function': 'qwen.text_encode_qwen_image_edit_plus', 'applies_to': 'encode'},
+    'qwen_edit': {'function': 'qwen.text_encode_qwen_image_edit', 'applies_to': 'encode'},
     'style_ref': {
         'function': 'flux.flux_kontext_multi_reference_latent_method', 'applies_to': 'cond', 'value': 'reference_latents_method',
         'choices': {'reference_latents_method': ('offset', 'index', 'uxo/uno', 'index_timestep_zero', 'index_timestep_zero_isolated', 'index_timestep_zero_text_start')},
@@ -369,7 +370,16 @@ HINTS = {
     'LongCatImage': {'label': 'LongCat-Image', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'ae'}, 'smoke_verified': True},
     'Lumina2': {'label': 'Lumina Image 2.0', 'te_expected': ('lumina2.te', 'newbie.te'), 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'Omnigen2': {'label': 'OmniGen2', 'roles': {'text_encoder': 'qwen_2.5_vl_fp16', 'vae': 'ae'}, 'smoke_verified': True},
-    'QwenImage': {'label': 'Qwen-Image', 'kind': 'image', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'qwen_image_vae'}, 'smoke_verified': True},
+    'QwenImage': {
+        'label': 'Qwen-Image', 'kind': 'image', 'roles': {'text_encoder': 'qwen_2.5_vl_7b_fp8_scaled', 'vae': 'qwen_image_vae'},
+        'recipes': ('qwen_edit_plus', 'qwen_edit', 'style_ref'),
+        'defaults': {'recipes': {'qwen_edit_plus': {}}},
+        'variants': {
+            'edit_2509': {'match': '2509', 'defaults': {'recipes': {'qwen_edit_plus': {}}}},
+            'edit': {'match': 'edit', 'defaults': {'recipes': {'qwen_edit': {}, 'qwen_edit_plus': None}}},
+        },
+        'smoke_verified': True,
+    },
     'QwenImage21': {'label': 'Qwen-Image 2.1', 'recipes': ('qwen21_fun',), 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'qwen_image_2.1_vae_bf16'}, 'smoke_verified': True},
     'JoyImage': {'label': 'JoyImage Edit', 'kind': 'image', 'roles': {'text_encoder': 'qwen3vl_8b_joyimage_edit_int8_convrot', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'Boogu': {'label': 'Boogu Image Edit', 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'ae'}, 'smoke_verified': True},

@@ -1018,6 +1018,13 @@
    "source": "comfy_extras/nodes_post_processing.py",
    "symbol": "scale_longer_dimension"
   },
+  "qwen.text_encode_qwen_image_edit": {
+   "body_hash": "2fc3076559fb3d855067d02189ab1ce6e6faa6e79d95606f50d06c0c03c1c853",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_qwen.py",
+   "symbol": "TextEncodeQwenImageEdit.execute"
+  },
   "qwen.text_encode_qwen_image_edit_plus": {
    "body_hash": "20a118afe35699d71ab95939c4f0159950e91f0e4e810c7ec9385de8abe81955",
    "commit": "026ed501",
