@@ -449,6 +449,54 @@ def run_native_sampler_checks():
     return checks
 
 
+def run_processing_hook_checks():
+    import types
+    import torch
+    import comfy.model_sampling
+    from modules_forge import lora_hooks, sampling_host, sampling_link
+
+    sys.path.insert(0, os.path.join(ROOT, "test"))
+    import test_lora_hooks as toy
+
+    class ModelSampling(comfy.model_sampling.ModelSamplingDiscrete, comfy.model_sampling.EPS):
+        pass
+
+    def objects():
+        base, unet = toy.make_toy_base_model()
+        base.model_sampling = ModelSampling(types.SimpleNamespace(sampling_settings={}))
+        clip = types.SimpleNamespace(tokenize=lambda text: text, encode_from_tokens_scheduled=lambda text: [[torch.full([1, 2, 4], 1.0 if text else -1.0), {}]])
+        made = types.SimpleNamespace(unet=unet, clip=clip, vae=types.SimpleNamespace(decode=lambda samples: samples.movedim(1, -1)))
+        made.shallow_copy = lambda: types.SimpleNamespace(**vars(made))
+        return made
+
+    def processing(specs):
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=None, forge_objects_after_applying_lora=objects()), enable_hr=False, init_latent=None,
+                                  batch_size=1, height=32, width=32, prompts=["a"], negative_prompts=[""], sampler_name="Euler", scheduler="Automatic", steps=4,
+                                  refiner_checkpoint_info=None, cfg_scale=5.0, seed=1, seeds=[1], extra_generation_params={}, _lora_hook_specs=specs)
+        return torch.stack(list(sampling_host.sample_processing(p, "nativo")))
+
+    def native(specs):
+        unet = objects().unet
+        p = types.SimpleNamespace(_lora_hook_specs=specs, height=32, width=32)
+        pos, neg = lora_hooks.apply_hooks_to_comfy_conds(p, [[torch.full([1, 2, 4], 1.0), {}]], [[torch.full([1, 2, 4], -1.0), {}]])
+        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), "normal", 4, sampler="euler")
+        return sampling_host.sample_native(unet, pos, neg, torch.zeros([1, 4, 4, 4]), seed=1, sampler="euler", steps=4, sigmas=sigmas, cfg=5.0, p=p)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "identity.safetensors")
+        toy.save_identity_lora(path)
+
+        def spec(**kwargs):
+            return lora_hooks.LoraHookSpec(name="identity", filename=path, hook_group=lora_hooks.build_lora_hook_group(path, 1.0, 0.0), **kwargs)
+
+        plain, hooked, masked = processing([]), processing([spec()]), processing([spec(mask_spec="left")])
+        return {
+            "sampling_host_mode nativo: a LoRA hook acts, as the native families hang it on the conds": not torch.equal(plain, hooked) and not torch.equal(hooked, masked),
+            "sampling_host_mode nativo: same latent as sample_native with apply_hooks_to_comfy_conds, with and without mask=": (
+                torch.equal(hooked, native([spec()])) and torch.equal(masked, native([spec(mask_spec="left")])) and torch.equal(plain, native([]))),
+        }
+
+
 def main():
     sys.path.insert(0, ROOT)
     importlib.import_module("modules_forge.sampling_host")
@@ -464,6 +512,7 @@ def main():
         checks.update(run_guider_checks())
         checks.update(run_sde_noise_checks())
         checks.update(run_native_sampler_checks())
+        checks.update(run_processing_hook_checks())
         checks.update(run_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)

@@ -249,13 +249,14 @@ def sample_processing(p, mode):
     import comfy.samplers
     from modules import extra_networks, prompt_parser, sd_models, sd_samplers, sd_samplers_kdiffusion, sd_schedulers
     from modules.processing import DecodedSamples
-    from modules_forge import sampling_link
+    from modules_forge import lora_hooks, sampling_link
 
     init_latent = getattr(p, "init_latent", None)
     if getattr(p, "enable_hr", False) or mode not in ("nativo", "nativo-ab") or mode == "nativo-ab" and init_latent is not None:
         raise NotImplementedError(f"sampling host mode {mode!r} does not cover this generation")
     p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
-    sampling_link.patch_unet(p)
+    # the LoRA hooks go on the conds, as on the native families, so the guider registers them
+    sampling_link.patch_unet(p, hooks=False)
     unet = p.sd_model.forge_objects.unet
     if init_latent is None:
         latent, denoise, mask = torch.zeros([p.batch_size, 4, p.height // 8, p.width // 8]), 1.0, None
@@ -265,10 +266,10 @@ def sample_processing(p, mode):
     def conds(clip):
         if mode == "nativo-ab":
             uc = prompt_parser.reconstruct_multicond_batch(p.uc, 0)[1] if isinstance(p.uc, prompt_parser.MulticondLearnedConditioning) or hasattr(p.uc, "batch") else prompt_parser.reconstruct_cond_batch(p.uc, 0)
-            return [[prompt_parser.reconstruct_multicond_batch(p.c, 0)[1], {}]], [[uc, {}]]
+            return lora_hooks.apply_hooks_to_comfy_conds(p, [[prompt_parser.reconstruct_multicond_batch(p.c, 0)[1], {}]], [[uc, {}]])
         if len(set(p.prompts)) > 1 or len(set(p.negative_prompts)) > 1:
             raise NotImplementedError("native sampling takes one prompt and one negative prompt per batch")
-        return [clip.encode_from_tokens_scheduled(clip.tokenize(text)) for text in (p.prompts[0], p.negative_prompts[0])]
+        return lora_hooks.apply_hooks_to_comfy_conds(p, *(clip.encode_from_tokens_scheduled(clip.tokenize(text)) for text in (p.prompts[0], p.negative_prompts[0])))
 
     if mode == "nativo":
         sampler = next((funcname.removeprefix("sample_") + ("_" + options["solver_type"] if "solver_type" in options else "")

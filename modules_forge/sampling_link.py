@@ -342,7 +342,7 @@ def restore_modified_alphas_cumprod(modified):
             sd_model.forge_objects.unet = unet
 
 
-def patch_unet(p, is_refiner=False):
+def patch_unet(p, is_refiner=False, hooks=True):
     ztsnr = _generations.get(id(p))
     if ztsnr is not None and ztsnr_solo_base(ztsnr[0](), p.sd_model):
         unet = p.sd_model.forge_objects.unet.clone()
@@ -353,13 +353,13 @@ def patch_unet(p, is_refiner=False):
         if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.get_model_object('model_sampling') is ztsnr[2]():
             model_wrap.model_patcher = unet
     hook_specs = getattr(p, '_lora_hook_specs', None)
-    if hook_specs:
+    if hook_specs and hooks:
         from modules_forge import lora_hooks
         p.sd_model.forge_objects.unet = lora_hooks.install_on_unet(p.sd_model.forge_objects.unet, hook_specs)
         model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
         if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.is_dynamic() and not p.sd_model.forge_objects.unet.is_dynamic():
             model_wrap.model_patcher = p.sd_model.forge_objects.unet
-    elif not p.sd_model.forge_objects.unet.model_options.get("reforge_lora_hook_specs"):
+    elif not hook_specs and not p.sd_model.forge_objects.unet.model_options.get("reforge_lora_hook_specs"):
         from modules_forge import lora_hooks
         lora_hooks.release_unused_dynamic_delegate(p.sd_model)
     from modules_forge import easycache_option
