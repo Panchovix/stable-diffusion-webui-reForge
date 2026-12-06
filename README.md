@@ -2,7 +2,7 @@
 
 Stable Diffusion WebUI Forge/reForge is a platform on top of [Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui) (based on [Gradio](https://www.gradio.app/)) to make development easier, optimize resource management, speed up inference, and study experimental features.
 
-The `dev` branch already runs on the ComfyUI backend: `comfy/` is a verbatim copy of ComfyUI at a pinned commit, with the WebUI samplers, prompt syntax, extensions and API kept on top, and the same images as before for SD1, SD2 and SDXL. On top of that it generates natively with new model families, MOSS-Image, Anima, MiniMax H3, LTX 2.5 (video with audio), Krea2 and Flux2 (Klein 4B, with bf16 and GGUF weights) so far, plus the Wan control variants from the API (Fun Control, Fun Camera, S2V, HuMo, Animate, SCAIL) and the audio families Stable Audio Open and 3, ACE-Step 1.0 and 1.5, MiniMax Music 3 and YuE2 (text to audio and music from a prompt and lyrics, as a flac with a waveform image), loaded by role from `models/diffusion_models`, `models/text_encoders` and `models/VAE`, with dynamic VRAM by default (comfy_aimdo), torch.compile and the attention kernel (pytorch, xformers, flash, sage or sage3) chosen per model from Settings, applied at the next generation, and ControlNet on the native families through the ControlNet extension (Anima LLLite, MiniMax H3 Fun, Qwen-Image InstantX, Flux InstantX and AliMama inpaint, Z-Image Fun). It is under active development and needs Python 3.12 or 3.11 and a recent torch: to try it, `git checkout dev` and read its README and CHANGELOG.
+The `dev` branch already runs on the ComfyUI backend: `comfy/` is a verbatim copy of ComfyUI at a pinned commit, with the WebUI samplers, prompt syntax, extensions and API kept on top, and the same images as before for SD1, SD2 and SDXL. On top of that it generates natively with new model families, MOSS-Image, Anima, MiniMax H3, LTX 2.5 (video with audio), Krea2 and Flux2 (Klein 4B, with bf16 and GGUF weights) so far, plus the Wan control variants from the API (Fun Control, Fun Camera, S2V, HuMo, Animate, SCAIL) and the audio families Stable Audio Open and 3, ACE-Step 1.0 and 1.5, MiniMax Music 3 and YuE2 (text to audio and music from a prompt and lyrics, as a flac with a waveform image), loaded by role from `models/diffusion_models`, `models/text_encoders` and `models/VAE`, with dynamic VRAM by default (comfy_aimdo), torch.compile and the attention kernel (pytorch, xformers, flash, sage or sage3) chosen per model from Settings, applied at the next generation, and ControlNet on the native families through the ControlNet extension (Anima LLLite, MiniMax H3 Fun, Qwen-Image InstantX, Flux InstantX and AliMama inpaint, Z-Image Fun). It runs on Gradio 4.40.0, with a compatibility layer that keeps the Gradio 3 code of the WebUI and of extensions working. The main branch stays on Gradio 3.41.2, so an install that moves from main to dev needs a new venv. It is under active development and needs Python 3.12 or 3.11 and a recent torch: to try it, `git checkout dev` and read its README and CHANGELOG.
 
 The name "Forge" is inspired from "Minecraft Forge". This project is aimed at becoming SD WebUI's Forge.
 
@@ -11,8 +11,8 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 # Branches
 
 * main: Main branch.
-* dev: Development branch. Changes land here first and then go to main.
-* dev-gradio4: Gradio 4 port. It will be merged step by step until it reaches main.
+* dev: Development branch. Changes land here first and then go to main. It runs on Gradio 4.40.0.
+* dev-gradio4: History of the Gradio 4 port, which dev now carries.
 
 # Installing Forge/reForge
 
