@@ -60,6 +60,61 @@ def reload_checks():
     return checks
 
 
+def startup_checks():
+    from modules import (
+        extensions,
+        extra_networks,
+        initialize,
+        initialize_util,
+        localization,
+        modelloader,
+        scripts,
+        sd_models,
+        sd_samplers,
+        sd_unet,
+        sd_vae,
+        shared,
+        shared_items,
+        textual_inversion,
+        ui_extra_networks,
+    )
+    from modules_forge import main_thread
+
+    checks = {}
+    queued = []
+    noop = lambda *a, **kw: None
+    with mock.patch.object(sd_samplers, "set_samplers", noop), \
+            mock.patch.object(extensions, "list_extensions", noop), \
+            mock.patch.object(initialize_util, "restore_config_state_file", noop), \
+            mock.patch.object(sd_models, "list_models", noop), \
+            mock.patch.object(localization, "list_localizations", noop), \
+            mock.patch.object(scripts, "load_scripts", noop), \
+            mock.patch.object(modelloader, "load_upscalers", noop), \
+            mock.patch.object(sd_vae, "refresh_vae_list", noop), \
+            mock.patch.object(textual_inversion.textual_inversion, "list_textual_inversion_templates", noop), \
+            mock.patch.object(sd_unet, "list_unets", noop), \
+            mock.patch.object(shared_items, "reload_hypernetworks", noop), \
+            mock.patch.object(ui_extra_networks, "initialize", noop), \
+            mock.patch.object(ui_extra_networks, "register_default_pages", noop), \
+            mock.patch.object(extra_networks, "initialize", noop), \
+            mock.patch.object(extra_networks, "register_default_extra_networks", noop), \
+            mock.patch.object(main_thread, "run_detached", lambda fn, *a, **kw: queued.append(fn)):
+        with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", True), \
+                mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
+            initialize.initialize_rest(reload_script_modules=False)
+        skipped = list(queued)
+        queued.clear()
+        with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", False), \
+                mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
+            initialize.initialize_rest(reload_script_modules=False)
+        enqueued = list(queued)
+
+    checks["initialize_rest skips main_thread.run_detached(get_sd_model) when skip_load_model_at_start is True and enqueues it when False"] = (
+        skipped == [] and enqueued == [sd_models.model_data.get_sd_model]
+    )
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -69,7 +124,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = reload_checks()
+        checks = {**reload_checks(), **startup_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")
