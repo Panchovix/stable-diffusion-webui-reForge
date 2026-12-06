@@ -936,7 +936,7 @@ class Api:
                     "remote": ext.remote,
                     "branch": ext.branch,
                     "commit_hash":ext.commit_hash,
-                    "commit_date":ext.commit_date,
+                    "commit_date":str(ext.commit_date),
                     "version":ext.version,
                     "enabled":ext.enabled
                 })
