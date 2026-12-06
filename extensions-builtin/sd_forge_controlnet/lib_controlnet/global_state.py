@@ -140,7 +140,7 @@ def get_filtered_controlnet_names(tag):
     return [
         x for x in controlnet_names
         if x == 'None' or (
-            any(f.lower() in x.lower() for f in model_filename_filters) and
+            (any(f.lower() in x.lower() for f in model_filename_filters) or 'union' in x.lower()) and
             fits_loaded_family(x)
         )
     ]
@@ -209,8 +209,10 @@ def select_control_type(
     if len(filtered_model_list) == 1:
         default_model = "None"
     else:
-        default_model = filtered_model_list[1]
-        for x in filtered_model_list:
+        non_union = [x for x in filtered_model_list[1:] if "union" not in x.lower()]
+        candidates = non_union or filtered_model_list[1:]
+        default_model = candidates[0]
+        for x in candidates:
             if "11" in x.split("[")[0]:
                 default_model = x
                 break

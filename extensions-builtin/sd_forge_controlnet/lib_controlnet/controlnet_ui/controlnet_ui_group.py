@@ -828,7 +828,7 @@ class ControlNetUiGroup(object):
             build_sliders, inputs=inputs, outputs=outputs, show_progress=False
         )
 
-        def filter_selected(k: str):
+        def filter_selected(k: str, current_model: str = "None"):
             logger.debug(f"Prevent update {self.prevent_next_n_module_update}")
             logger.debug(f"Switch to control type {k}")
 
@@ -841,7 +841,17 @@ class ControlNetUiGroup(object):
                 if len(filtered_preprocessor_list) > 1:
                     default_preprocessor = filtered_preprocessor_list[1]
                 if len(filtered_controlnet_names) > 1:
-                    default_controlnet_name = filtered_controlnet_names[1]
+                    non_union = [x for x in filtered_controlnet_names[1:] if 'union' not in x.lower()]
+                    default_controlnet_name = (non_union or filtered_controlnet_names[1:])[0]
+
+            chosen_model = (
+                current_model
+                if k != 'All'
+                and current_model
+                and 'union' in current_model.lower()
+                and current_model in filtered_controlnet_names
+                else default_controlnet_name
+            )
 
             if self.prevent_next_n_module_update > 0:
                 self.prevent_next_n_module_update -= 1
@@ -855,13 +865,13 @@ class ControlNetUiGroup(object):
                         value=default_preprocessor, choices=filtered_preprocessor_list
                     ),
                     gr.update(
-                        value=default_controlnet_name, choices=filtered_controlnet_names
+                        value=chosen_model, choices=filtered_controlnet_names
                     ),
                 ]
 
         self.type_filter.change(
             fn=filter_selected,
-            inputs=[self.type_filter],
+            inputs=[self.type_filter, self.model],
             outputs=[self.module, self.model],
             show_progress=False,
         )
@@ -1205,6 +1215,7 @@ class ControlNetUiGroup(object):
         self.register_create_canvas()
         self.register_clear_preview()
         self.register_multi_images_upload()
+        self.register_union_control_type()
         self.openpose_editor.register_callbacks(
             self.generated_image.background,
             self.use_preview_as_input,

@@ -1130,7 +1130,9 @@ def run_checks():
         and lists["QwenImage"][0] == ["None", "union_e [5]"]
         and all(lists[k][2] == lists[k][0] for k in ("SDXL", "SD15", "QwenImage")))
     checks["CN2: the control type filter keeps its names on SD and checks the class in place of the SD version of the name, a native family lists its files under every type"] = (
-        lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]"] and lists["QwenImage"][1] == ["None", "union_e [5]"])
+        lists["SDXL"][1] == ["None", "canny_a [1]", "canny_d [4]", "canny_xl_f [6]", "union_g [7]"]
+        and lists["SD15"][1] == ["None", "canny_b [2]", "ip-adapter_canny_sd15 [3]", "canny_d [4]"]
+        and lists["QwenImage"][1] == ["None", "union_e [5]"])
     checks["CN2: the All type of the filter, also when the UI goes back to it, lists what /controlnet/control_types lists for All"] = all(lists[k][3] == lists[k][2] == lists[k][0] for k in lists) and len(lists) == 4
     checks["CN2: once a checkpoint loads, the settings JSON change gives each unit the model list of its control type and shows the control mode only on SD"] = (
         hooked == [([ui_unit.type_filter._id, ui_unit.module._id], [ui_unit.model._id, ui_unit.control_mode._id])]
