@@ -49,6 +49,19 @@ os.makedirs(gradio_tempfile_path, exist_ok=True)
 
 global_state.update_controlnet_filenames()
 
+
+def _slice_control_tensor(tensor, p):
+    if not isinstance(tensor, torch.Tensor):
+        return tensor
+    if tensor.shape[0] == 0:
+        return tensor
+    start = p.iteration * p.batch_size
+    end = start + p.batch_size
+    if end <= tensor.shape[0]:
+        return tensor[start:end]
+    indices = [(start + j) % tensor.shape[0] for j in range(p.batch_size)]
+    return tensor[indices]
+
 # the union type of a unit as the name SetUnionControlNetType takes
 UNION_TYPE_NAMES = {
     ControlNetUnionControlType.OPENPOSE: "openpose",
@@ -531,13 +544,13 @@ class ControlNetForForgeOfficial(scripts.Script):
             return
 
         if is_hr_pass:
-            cond = torch.split(params.control_cond_for_hr_fix, p.batch_size)[p.iteration] if isinstance(params.control_cond_for_hr_fix, torch.Tensor) else params.control_cond_for_hr_fix
+            cond = _slice_control_tensor(params.control_cond_for_hr_fix, p)
             # The mask has a row for every image of the job (batch_size * n_iter), as cond has:
             # this iteration gets its own rows.
-            mask = torch.split(params.control_mask_for_hr_fix, p.batch_size)[p.iteration] if isinstance(params.control_mask_for_hr_fix, torch.Tensor) else params.control_mask_for_hr_fix
+            mask = _slice_control_tensor(params.control_mask_for_hr_fix, p)
         else:
-            cond = torch.split(params.control_cond, p.batch_size)[p.iteration] if isinstance(params.control_cond, torch.Tensor) else params.control_cond
-            mask = torch.split(params.control_mask, p.batch_size)[p.iteration] if isinstance(params.control_mask, torch.Tensor) else params.control_mask
+            cond = _slice_control_tensor(params.control_cond, p)
+            mask = _slice_control_tensor(params.control_mask, p)
 
         kwargs.update(dict(
             unit=unit,
@@ -671,8 +684,8 @@ class ControlNetForForgeOfficial(scripts.Script):
         concat_mask = getattr(params.model.model_patcher, 'concat_mask', False)
         images, masks = [], []
         for cond, mask in ((params.control_cond, params.control_mask), (params.control_cond_for_hr_fix, params.control_mask_for_hr_fix)):
-            cond = torch.split(cond, p.batch_size)[p.iteration] if isinstance(cond, torch.Tensor) else cond
-            mask = torch.split(mask, p.batch_size)[p.iteration] if isinstance(mask, torch.Tensor) else mask
+            cond = _slice_control_tensor(cond, p)
+            mask = _slice_control_tensor(mask, p)
             unet, reason, before = p.sd_model.forge_objects.unet, None, (cond, mask)
             try:
                 cond, mask = params.preprocessor.process_before_every_sampling(p, cond, mask, *args, **dict(kwargs, unit=unit, params=params, cond_original=cond.clone() if isinstance(cond, torch.Tensor) else cond, mask_original=mask.clone() if isinstance(mask, torch.Tensor) else mask))

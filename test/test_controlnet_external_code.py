@@ -105,6 +105,35 @@ def external_code_checks():
         and np.array_equal(from_dict_unit.image["mask"], from_obj_unit.image["mask"])
     )
 
+    import importlib.util
+    import torch
+
+    legacy_root = os.path.join(ROOT, "extensions-builtin", "forge_legacy_preprocessors")
+    if legacy_root not in sys.path:
+        sys.path.insert(0, legacy_root)
+    cn_path = os.path.join(CN_ROOT, "scripts", "controlnet.py")
+    spec = importlib.util.spec_from_file_location("cn_script_mod", cn_path)
+    cn_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cn_mod)
+
+    control_cond = torch.arange(2 * 3 * 4 * 4, dtype=torch.float32).reshape(2, 3, 4, 4)
+    p_iter = types.SimpleNamespace(batch_size=2, iteration=0)
+    sliced = []
+    for it in range(3):
+        p_iter.iteration = it
+        sliced.append(cn_mod._slice_control_tensor(control_cond, p_iter))
+
+    control_cond_3 = torch.arange(3 * 3 * 4 * 4, dtype=torch.float32).reshape(3, 3, 4, 4)
+    p_iter_b2 = types.SimpleNamespace(batch_size=2, iteration=1)
+    sliced_wrap = cn_mod._slice_control_tensor(control_cond_3, p_iter_b2)
+
+    checks["_slice_control_tensor cycles control tensors across expanded n_iter iterations without IndexError"] = (
+        len(sliced) == 3
+        and all(torch.equal(s, control_cond) for s in sliced)
+        and torch.equal(sliced_wrap, torch.stack([control_cond_3[2], control_cond_3[0]]))
+        and cn_mod._slice_control_tensor(None, p_iter) is None
+    )
+
     return checks
 
 
