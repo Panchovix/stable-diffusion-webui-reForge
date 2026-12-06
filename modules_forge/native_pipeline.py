@@ -36,8 +36,8 @@ def stop_audio(family, txt2img=False):
 
 
 def sampler_name(sampler):
-    import comfy.samplers
     from modules import sd_samplers, sd_samplers_kdiffusion
+    from modules_forge import sampling_host
 
     name = next((funcname.removeprefix("sample_") + ("_" + options["solver_type"] if "solver_type" in options else "")
                  for title, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
@@ -46,7 +46,7 @@ def sampler_name(sampler):
         return name
     config = sd_samplers.all_samplers_map.get(sampler)
     names = [sampler, *(config.aliases if config is not None else []), sampler.lower().replace(' ', '_')]
-    return next((x for x in names if x in comfy.samplers.SAMPLER_NAMES), sampler)
+    return next((x for x in names if x in sampling_host.native_sampler_names()), sampler)
 
 
 def scheduler_name(scheduler):
@@ -57,11 +57,11 @@ def scheduler_name(scheduler):
 
 
 def samplers():
-    import comfy.samplers
     from modules import sd_samplers, sd_samplers_timesteps
+    from modules_forge import sampling_host
 
     timesteps = {x.name for x in sd_samplers_timesteps.samplers_data_timesteps}
-    return [x.name for x in sd_samplers.all_samplers if x.name not in timesteps and sampler_name(x.name) in comfy.samplers.SAMPLER_NAMES]
+    return [x.name for x in sd_samplers.all_samplers if x.name not in timesteps and sampler_name(x.name) in sampling_host.native_sampler_names()]
 
 
 def schedulers():

@@ -627,8 +627,8 @@ def run_checks():
     from modules_forge.comfy_recipes import model_advanced
 
     offered, offered_schedulers = native_pipeline.samplers(), native_pipeline.schedulers()
-    checks["samplers offered to native families: every one reaches a ComfyUI sampler, the A1111 timestep samplers do not appear, LCM does as ComfyUI's lcm"] = (
-        all(native_pipeline.sampler_name(x) in comfy.samplers.SAMPLER_NAMES for x in offered)
+    checks["samplers offered to native families: every one reaches a ComfyUI sampler or a reForge one ComfyUI does not have, the A1111 timestep samplers do not appear, LCM does as ComfyUI's lcm"] = (
+        all(native_pipeline.sampler_name(x) in comfy.samplers.SAMPLER_NAMES or native_pipeline.sampler_name(x) in sampling_host.NATIVE_EXTRA_SAMPLERS for x in offered)
         and not {"DDIM", "PLMS", "UniPC", "Restart", "Euler Dy"} & set(offered) and {"Euler", "Euler a", "ER SDE", "DPM++ 2M", "Heun", "RES Multistep", "LCM"} <= set(offered)
         and native_pipeline.sampler_name("LCM") == "lcm")
     checks["schedulers offered to native families: the ones calculate_sigmas knows, Automatic as normal"] = offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta"]

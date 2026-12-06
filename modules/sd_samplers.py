@@ -112,6 +112,7 @@ def get_sampler_and_scheduler(sampler_name, scheduler_name, *, convert_automatic
     found_scheduler = sd_schedulers.schedulers_map.get(scheduler_name, sd_schedulers.schedulers[0])
 
     name = sampler_name or default_sampler.name
+    name = samplers_map.get(name.lower(), name)
 
     # Check if it's a forge_alter sampler
     is_forge_alter = any(sampler.name.lower() == name.lower() for sampler in forge_alter_samplers.samplers_data_alter)
@@ -127,6 +128,7 @@ def get_sampler_and_scheduler(sampler_name, scheduler_name, *, convert_automatic
                     name = name[0:-(len(name_option) + 1)]
                     break
 
+        name = samplers_map.get(name.lower(), name)
         sampler = all_samplers_map.get(name, default_sampler)
 
         # revert back to Automatic if it's the default scheduler for the selected sampler

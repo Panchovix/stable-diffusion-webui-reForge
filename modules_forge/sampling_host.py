@@ -60,6 +60,26 @@ def second_order(sampler):
                if isinstance(funcname, str) and funcname.removeprefix("sample_") == sampler)
 
 
+# reForge samplers that ComfyUI does not have, by their name on the native route
+NATIVE_EXTRA_SAMPLERS = {"euler_a2": "sample_euler_a2", "dpmpp_sde_cfg_pp": "sample_dpmpp_sde_cfg_pp"}
+
+
+def native_sampler_names():
+    import comfy.samplers
+
+    return [*comfy.samplers.SAMPLER_NAMES, *NATIVE_EXTRA_SAMPLERS]
+
+
+def native_sampler_object(name):
+    import comfy.samplers
+    from modules_forge import sampler_options, samplers_extra
+
+    if name in NATIVE_EXTRA_SAMPLERS:
+        func = getattr(samplers_extra, NATIVE_EXTRA_SAMPLERS[name])
+        return comfy.samplers.KSAMPLER(func, extra_options=sampler_options.sampler_kwargs(func))
+    return comfy.samplers.sampler_object(name)
+
+
 class NativeDenoiser:
     """The A1111 CFG callbacks and conditioning_modifiers on the native route, as a PREDICT_NOISE wrapper of the guider.
 
@@ -142,9 +162,9 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
         raise TypeError(f"native sampling needs an integer seed, got {seed!r}")
     sampler_name = None
     if isinstance(sampler, str):
-        if sampler not in comfy.samplers.SAMPLER_NAMES:
+        if sampler not in native_sampler_names():
             raise ValueError(f"unknown sampler for native sampling: {sampler!r}")
-        sampler_name, sampler = sampler, comfy.samplers.sampler_object(sampler)
+        sampler_name, sampler = sampler, native_sampler_object(sampler)
 
     # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
     latent = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if downscale_ratio_temporal is None else {'downscale_ratio_temporal': downscale_ratio_temporal}))

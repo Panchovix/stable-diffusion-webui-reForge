@@ -380,6 +380,75 @@ def run_sde_noise_checks():
     return checks
 
 
+def run_native_sampler_checks():
+    import torch
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.samplers
+    import comfy.supported_models
+    from modules import sd_samplers
+    from modules_forge import native_pipeline, sampler_options, sampling_host
+
+    # the samplers of sd_forge_neo_extra_samplers: reForge label, ComfyUI or reForge name on the native route, Forge Neo label
+    extra = {
+        "Gradient Estimation": ("gradient_estimation", "Gradient Estimation"),
+        "Gradient Estimation CFG++": ("gradient_estimation_cfg_pp", "Gradient Estimation CFG++"),
+        "SEEDS 2 DP": ("seeds_2", "SEEDS 2"),
+        "SEEDS 3 DP": ("seeds_3", "SEEDS 3"),
+        "SA-Solver": ("sa_solver", "SA Solver"),
+        "SA-Solver-Pece": ("sa_solver_pece", "SA Solver PECE"),
+        "DPM++ SDE CFG++": ("dpmpp_sde_cfg_pp", "DPM++ SDE CFG++"),
+        "EXP Heun 2 x0": ("exp_heun_2_x0", "EXP Heun 2 x0"),
+        "EXP Heun 2 x0 SDE": ("exp_heun_2_x0_sde", "EXP Heun 2 x0 SDE"),
+        "RES Multistep CFG++": ("res_multistep_cfg_pp", "Res Multistep CFG++"),
+        "RES Multistep Ancestral": ("res_multistep_ancestral", "Res Multistep A"),
+        "RES Multistep Ancestral CFG++": ("res_multistep_ancestral_cfg_pp", "Res Multistep A CFG++"),
+        "Euler A2": ("euler_a2", "Euler A2"),
+    }
+    offered = native_pipeline.samplers()
+    objects = {label: sampling_host.native_sampler_object(name) for label, (name, neo) in extra.items()}
+    checks = {
+        "the 13 extra samplers are offered to the native families": all(label in offered for label in extra),
+        "each one reaches a ComfyUI sampler, or a reForge one where ComfyUI has none": all(
+            native_pipeline.sampler_name(label) == name and (name in comfy.samplers.KSAMPLER_NAMES or name in sampling_host.NATIVE_EXTRA_SAMPLERS)
+            for label, (name, neo) in extra.items()),
+        "each one builds a KSAMPLER whose function exists": all(isinstance(x, comfy.samplers.KSAMPLER) and callable(x.sampler_function) for x in objects.values()),
+        "Euler A2 and DPM++ SDE CFG++ take their settings on the native route": (
+            objects["Euler A2"].extra_options == sampler_options.sampler_kwargs(objects["Euler A2"].sampler_function) != {}
+            and objects["DPM++ SDE CFG++"].extra_options == sampler_options.sampler_kwargs(objects["DPM++ SDE CFG++"].sampler_function) != {}),
+        "the ComfyUI and Forge Neo names give the reForge label to the API and the infotext": all(
+            sd_samplers.get_sampler_and_scheduler(x, None)[0] == label for label, (name, neo) in extra.items() for x in (label, name, neo)),
+        "the labels of the other samplers keep their sampler": all(sd_samplers.get_sampler_and_scheduler(x.name, None)[0] == x.name for x in sd_samplers.all_samplers),
+        "an alias with a schedule type, in the name or apart, gives the reForge label and the schedule type": (
+            sd_samplers.get_sampler_and_scheduler("SEEDS 2 Karras", None) == ("SEEDS 2 DP", "Karras")
+            and sd_samplers.get_sampler_and_scheduler("seeds_2", "Karras") == ("SEEDS 2 DP", "Karras")
+            and sd_samplers.get_sampler_and_scheduler("Euler a", "Automatic") == ("Euler a", "Automatic")
+            and sd_samplers.get_sampler_and_scheduler("k_euler", "Automatic") == ("Euler", "Automatic")),
+    }
+
+    class ToyDiT(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+
+        def forward(self, x, t, context=None, **kwargs):
+            return x * self.scale
+
+    def toy_unet():
+        model = comfy.model_base.BaseModel(comfy.supported_models.SD15({"disable_unet_model_creation": True}), comfy.model_base.ModelType.EPS, device=torch.device("cpu"))
+        model.diffusion_model = ToyDiT()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    pos, neg = ([[torch.full([1, 2, 4], v), {}]] for v in (1.0, -1.0))
+    sigmas = torch.tensor([0.9, 0.5, 0.0])
+    finite = {name: torch.isfinite(sampling_host.sample_native(toy_unet(), pos, neg, torch.zeros([1, 4, 8, 8]), seed=12345, sampler=name, steps=2, sigmas=sigmas, cfg=5.0)).all().item()
+              for name in sampling_host.NATIVE_EXTRA_SAMPLERS}
+    checks["euler_a2 and dpmpp_sde_cfg_pp sample on the native route"] = all(finite.values())
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     importlib.import_module("modules_forge.sampling_host")
@@ -394,6 +463,7 @@ def main():
         checks = {"importing sampling_host does not load comfy.samplers": lazy}
         checks.update(run_guider_checks())
         checks.update(run_sde_noise_checks())
+        checks.update(run_native_sampler_checks())
         checks.update(run_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
