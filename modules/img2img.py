@@ -16,6 +16,13 @@ from modules.ui import plaintext_to_html
 import modules.scripts
 from modules_forge import main_thread
 
+def scale_dimension(dim, scale_by, round_to_16=False):
+    raw = float(dim) * scale_by
+    if not round_to_16:
+        return int(raw)
+    return max(16, int(round(raw / 16.0)) * 16) if raw > 0 else 0
+
+
 def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, scale_by=1.0, use_png_info=False, png_info_props=None, png_info_dir=None):
     output_dir = output_dir.strip()
     processing.fix_seed(p)
@@ -65,8 +72,9 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
         img = ImageOps.exif_transpose(img)
 
         if to_scale:
-            p.width = int(img.width * scale_by)
-            p.height = int(img.height * scale_by)
+            round_16 = p.override_settings.get("img2img_scale_round_to_16", getattr(opts, "img2img_scale_round_to_16", False))
+            p.width = scale_dimension(img.width, scale_by, round_16)
+            p.height = scale_dimension(img.height, scale_by, round_16)
 
         p.init_images = [img] * p.batch_size
 
@@ -200,8 +208,9 @@ def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, 
     if selected_scale_tab == 1 and not is_batch:
         assert image, "Can't scale by because no image is selected"
 
-        width = int(image.width * scale_by)
-        height = int(image.height * scale_by)
+        round_16 = override_settings.get("img2img_scale_round_to_16", getattr(opts, "img2img_scale_round_to_16", False))
+        width = scale_dimension(image.width, scale_by, round_16)
+        height = scale_dimension(image.height, scale_by, round_16)
 
     assert 0. <= denoising_strength <= 1., 'can only work with strength in [0.0, 1.0]'
 

@@ -104,8 +104,10 @@ def resize_from_to_html(width, height, scale_by):
     if scale_by is None:
         scale_by = 1.0
 
-    target_width = int(float(width) * scale_by)
-    target_height = int(float(height) * scale_by)
+    from modules.img2img import scale_dimension
+    round_16 = getattr(shared.opts, "img2img_scale_round_to_16", False)
+    target_width = scale_dimension(width, scale_by, round_16)
+    target_height = scale_dimension(height, scale_by, round_16)
 
     if not target_width or not target_height:
         return "no image selected"
