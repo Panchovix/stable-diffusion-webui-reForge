@@ -284,6 +284,7 @@ class StableDiffusionProcessing:
 
         self.cached_uc = StableDiffusionProcessing.cached_uc
         self.cached_c = StableDiffusionProcessing.cached_c
+        self.cached_perp_uc = [None, None]
 
         self.dynamic_clip_skip_schedule = None
         self.dynamic_clip_skip_sets = None
@@ -545,12 +546,26 @@ class StableDiffusionProcessing:
         cache[0] = cached_params
         return cache[1]
 
+    def _prepare_perp_neg(self, prompts, width, height, steps, caches, extra_network_data, total_steps=None, is_hr=False):
+        cleaned_prompts, perp_clauses, has_perp = prompt_parser.extract_perp_neg_clauses(prompts)
+        if not has_perp:
+            return prompts, None, 0.0
+        cleaned = prompt_parser.SdConditioning(cleaned_prompts, copy_from=prompts)
+        perp_texts = [", ".join(text for text, _ in clauses) if clauses else "" for clauses in perp_clauses]
+        perp_conds = prompt_parser.SdConditioning(perp_texts, width=width, height=height, is_negative_prompt=True)
+        perp_uc = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, perp_conds, steps, caches, extra_network_data, total_steps)
+        neg_scale = max((scale for clauses in perp_clauses for _, scale in clauses), default=0.0)
+        if not is_hr or "Perp-Neg scale" not in self.extra_generation_params:
+            self.extra_generation_params["Perp-Neg scale"] = neg_scale
+        return cleaned, perp_uc, neg_scale
+
     def setup_conds(self):
         prompts = prompt_parser.SdConditioning(self.prompts, width=self.width, height=self.height)
         negative_prompts = prompt_parser.SdConditioning(self.negative_prompts, width=self.width, height=self.height, is_negative_prompt=True)
 
         sampler_config = sd_samplers.find_sampler_config(self.sampler_name)
         total_steps = sampler_config.total_steps(self.steps) if sampler_config else self.steps
+        prompts, self.perp_uc, self.perp_neg_scale = self._prepare_perp_neg(prompts, self.width, self.height, total_steps, [self.cached_perp_uc], self.extra_network_data)
         self.step_multiplier = total_steps // self.steps
         self.firstpass_steps = total_steps
 
@@ -1373,6 +1388,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         self.cached_hr_uc = StableDiffusionProcessingTxt2Img.cached_hr_uc
         self.cached_hr_c = StableDiffusionProcessingTxt2Img.cached_hr_c
+        self.cached_hr_perp_uc = [None, None]
+        self.hr_perp_uc = None
+        self.hr_perp_neg_scale = 0.0
 
     def calculate_target_resolution(self):
         if opts.use_old_hires_fix_width_height and self.applied_old_hires_behavior_to != (self.width, self.height):
@@ -1654,6 +1672,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         super().close()
         self.hr_c = None
         self.hr_uc = None
+        self.hr_perp_uc = None
+        self.hr_perp_neg_scale = 0.0
         if not opts.persistent_cond_cache:
             StableDiffusionProcessingTxt2Img.cached_hr_uc = [None, None]
             StableDiffusionProcessingTxt2Img.cached_hr_c = [None, None]
@@ -1693,6 +1713,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         sampler_config = sd_samplers.find_sampler_config(self.hr_sampler_name or self.sampler_name)
         steps = self.hr_second_pass_steps or self.steps
         total_steps = sampler_config.total_steps(steps) if sampler_config else steps
+        hr_prompts, self.hr_perp_uc, self.hr_perp_neg_scale = self._prepare_perp_neg(hr_prompts, self.hr_upscale_to_x, self.hr_upscale_to_y, self.firstpass_steps, [self.cached_hr_perp_uc, self.cached_perp_uc], self.hr_extra_network_data, total_steps, is_hr=True)
 
         if self.enable_hr:
             if self.hr_cfg < 0 or (self.hr_cfg == 0 and self.cfg_scale == 0):
@@ -1723,6 +1744,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         self.hr_uc = None
         self.hr_c = None
+        self.hr_perp_uc = None
+        self.hr_perp_neg_scale = 0.0
 
         if self.enable_hr and self.hr_checkpoint_info is None:
             if shared.opts.hires_fix_use_firstpass_conds:

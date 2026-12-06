@@ -9,7 +9,9 @@ from modules.script_callbacks import CFGDenoisedParams, cfg_denoised_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
 from modules_forge import forge_sampler
 from comfy.conds import CONDRegular
+import comfy.samplers
 from comfy.samplers import sampling_function
+from modules_forge.comfy_recipes import perpneg
 from comfy.patcher_extension import merge_nested_dicts
 
 
@@ -253,9 +255,41 @@ class CFGDenoiser(torch.nn.Module):
                 for i in range(len(cond_patched)):
                     cond_patched[i]['model_conds']['c_concat'] = CONDRegular(image_cond_in)
 
+        if getattr(self.p, 'is_hr_pass', False):
+            perp_uc = getattr(self.p, 'hr_perp_uc', None)
+            perp_scale = getattr(self.p, 'hr_perp_neg_scale', 0.0) or 0.0
+        else:
+            perp_uc = getattr(self.p, 'perp_uc', None)
+            perp_scale = getattr(self.p, 'perp_neg_scale', 0.0) or 0.0
+        perp_extra = []
+        if not skip_uncond and perp_scale > 0:
+            if perp_uc is not None:
+                perp_comp, perp_cond = prompt_parser.reconstruct_multicond_batch(perp_uc, self.step)
+                perp_extra = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(perp_cond, perp_comp)
+                for i, c in enumerate(perp_extra):
+                    c['uuid'] = self.cond_uuids.setdefault(('perp', i), uuid.uuid4())
+            elif getattr(shared.sd_model, 'cond_stage_model_empty_prompt', None) is not None:
+                perp_extra = forge_sampler.cond_from_a1111_to_patched_ldm(shared.sd_model.cond_stage_model_empty_prompt)
+                for i, c in enumerate(perp_extra):
+                    c['uuid'] = self.cond_uuids.setdefault(('perp_empty', i), uuid.uuid4())
+            if isinstance(image_cond_in, torch.Tensor) and image_cond_in.shape[0] == x.shape[0] and image_cond_in.shape[2] == x.shape[2] and image_cond_in.shape[3] == x.shape[3]:
+                for c in perp_extra:
+                    c['model_conds']['c_concat'] = CONDRegular(image_cond_in)
+
         if control is not None:
-            for h in cond_patched + uncond_patched:
+            for h in cond_patched + uncond_patched + perp_extra:
                 h['control'] = control
+
+        if perp_extra:
+            model_options['disable_cfg1_optimization'] = True
+            use_perp_branch = perp_uc is not None
+            def _perp_cfg(args):
+                perp_opts = {k: v for k, v in args['model_options'].items() if k != 'sampler_cfg_function'}
+                (extra_pred,) = comfy.samplers.calc_cond_batch(args['model'], [perp_extra], args['input'], args['sigma'], perp_opts)
+                if use_perp_branch:
+                    return args['input'] - perpneg.perp_neg(args['input'], args['cond_denoised'], extra_pred, args['uncond_denoised'], perp_scale, args['cond_scale'])
+                return args['input'] - perpneg.perp_neg(args['input'], args['cond_denoised'], args['uncond_denoised'], extra_pred, perp_scale, args['cond_scale'])
+            model_options['sampler_cfg_function'] = _perp_cfg
 
         for modifier in model_options.get('conditioning_modifiers', []):
             model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed = modifier(model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed)

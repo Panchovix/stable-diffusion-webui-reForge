@@ -206,7 +206,34 @@ def get_learned_conditioning(model, prompts: SdConditioning | list[str], steps, 
 
 
 re_AND = re.compile(r"\bAND\b")
+re_AND_PERP = re.compile(r"\bAND_PERP\b")
 re_weight = re.compile(r"^((?:\s|.)*?)(?:\s*:\s*([-+]?(?:\d+\.?|\d*\.\d+)))?\s*$")
+
+
+def extract_perp_neg_clauses(prompts):
+    """Split `AND_PERP <text>[:<weight>]` clauses out of prompts without altering normal prompts."""
+    cleaned = []
+    perp_clauses = []
+    has_perp = False
+    for prompt in prompts:
+        if not re_AND_PERP.search(prompt):
+            cleaned.append(prompt)
+            perp_clauses.append([])
+            continue
+        has_perp = True
+        parts = re_AND_PERP.split(prompt)
+        main_part = parts[0].strip()
+        clauses = []
+        for raw_clause in parts[1:]:
+            match = re_weight.search(raw_clause)
+            text, weight = match.groups() if match is not None else (raw_clause, None)
+            text = text.strip()
+            neg_scale = abs(float(weight)) if weight is not None else 1.0
+            if text:
+                clauses.append((text, neg_scale))
+        cleaned.append(main_part)
+        perp_clauses.append(clauses)
+    return cleaned, perp_clauses, has_perp
 
 
 def get_multicond_prompt_list(prompts: SdConditioning | list[str], *, is_negative: bool = False):

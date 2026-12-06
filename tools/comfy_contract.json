@@ -927,6 +927,34 @@
    "source": "comfy_extras/nodes_moss_image.py",
    "symbol": "TextEncodeMOSSImageEdit.execute"
   },
+  "perpneg.Guider_PerpNeg": {
+   "body_hash": "1619bf3e7fec9febe055641efb4d2db6d4ee1d8112a4d0561718a4d541746579",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "Guider_PerpNeg"
+  },
+  "perpneg.perp_neg": {
+   "body_hash": "0b0be89fdbc173fc9ffc7555dd24b221b236b75f57d65fbb4158c8293e3e6e82",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "perp_neg"
+  },
+  "perpneg.perp_neg_guider": {
+   "body_hash": "7c9f45dc860d17ae5785526c4209041039d2fb9043e89e586351f141d1f99f55",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "PerpNegGuider.execute"
+  },
+  "perpneg.perp_neg_patch": {
+   "body_hash": "448b6e0f3591facd21ee35dab3f9fb0250464f9399f2bb6e06e98deb7061558b",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "PerpNeg.execute"
+  },
   "photomaker.FuseModule": {
    "body_hash": "84d4fe1aaeec999ae6cb9e205cc19f04be2f87eb332a85489ec0a229d5a76812",
    "commit": "026ed501",
