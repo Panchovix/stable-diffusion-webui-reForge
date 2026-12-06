@@ -665,7 +665,7 @@ class IPAdapterApply:
     CATEGORY = "ipadapter"
 
     def apply_ipadapter(self, ipadapter, model_filename, model, weight, clip_vision=None, image=None, weight_type="original",
-                        noise=None, embeds=None, attn_mask=None, start_at=0.0, end_at=1.0, unfold_batch=False,
+                        noise=None, embeds=None, face_embeds=None, attn_mask=None, start_at=0.0, end_at=1.0, unfold_batch=False,
                         insightface=None, faceid_v2=False, weight_v2=False, instant_id=False,
                         target_blocks=None):
                     
@@ -696,7 +696,7 @@ class IPAdapterApply:
         self.is_plus = (self.is_full or "latents" in ipadapter["image_proj"] or "perceiver_resampler.proj_in.weight" in ipadapter["image_proj"])
         self.is_instant_id = instant_id
 
-        if self.is_faceid and not insightface:
+        if self.is_faceid and not insightface and embeds is None and face_embeds is None:
             raise Exception('InsightFace must be provided for FaceID models.')
 
         output_cross_attention_dim = ipadapter["ip_adapter"]["1.to_k_ip.weight"].shape[1]
@@ -707,10 +707,16 @@ class IPAdapterApply:
         if self.is_instant_id:
             cross_attention_dim = output_cross_attention_dim
 
+        if face_embeds is not None:
+            face_embed = face_embeds[0].cpu()
+            face_embed_zeroed = face_embeds[1].cpu()
+
         if embeds is not None:
             embeds = torch.unbind(embeds)
             clip_embed = embeds[0].cpu()
             clip_embed_zeroed = embeds[1].cpu()
+        elif face_embeds is not None and self.is_instant_id:
+            clip_embed = face_embed
         else:
             if self.is_instant_id:
                 insightface.det_model.input_size = (640, 640)  # reset the detection size

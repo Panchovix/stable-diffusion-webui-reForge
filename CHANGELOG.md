@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* `IPAdapterPatcher` now accepts legacy `FaceIdPlusInput` and tensor FaceID inputs, and fixes the undefined variable in `InsightFaceModel.run_model` messages (#321).
 * ControlNet now slices batch tensors cyclically when downstream scripts increase `n_iter` after preprocessing (#392).
 * ControlNet `external_code` now exposes `find_cn_script`, `get_all_units_from`, `get_single_unit_from`, `get_all_units_in_processing` and `update_cn_script_in_processing` with numpy/PIL/base64 image normalization (#106).
 * Infotext with Save comments enabled now preserves applied styles, multi-batch prompts and downstream script prompt edits without mutating batch prompt lists (#474).
