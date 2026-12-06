@@ -1,14 +1,15 @@
+import copy
+import logging
 import os
 import torch
-import copy
 
 from modules_forge.shared import add_supported_control_model
 from modules_forge.supported_controlnet import ControlModelPatcher
 from modules_forge.forge_sampler import sampling_prepare
 from comfy.utils import load_torch_file
-from comfy import model_patcher
 from comfy.model_management import cast_to_device, current_loaded_models
 from comfy.lora import model_lora_keys_unet
+from comfy.weight_adapter import WeightAdapterBase
 
 
 def is_model_loaded(model):
@@ -25,29 +26,52 @@ class InpaintHead(torch.nn.Module):
         return torch.nn.functional.conv2d(input=x, weight=self.head)
 
 
+class FooocusPatchAdapter(WeightAdapterBase):
+    name = "fooocus"
+
+    def __init__(self, loaded_keys, weights):
+        self.loaded_keys = loaded_keys
+        self.weights = weights
+
+    def calculate_weight(
+        self,
+        weight,
+        key,
+        strength,
+        strength_model,
+        offset,
+        function,
+        intermediate_dtype=torch.float32,
+        original_weight=None,
+    ):
+        v = self.weights
+        w1 = cast_to_device(v[0], weight.device, intermediate_dtype)
+        if w1.shape != weight.shape:
+            logging.warning("[Fooocus Patch Loader] weight not merged (%s != %s)", w1.shape, weight.shape)
+            return weight
+        w_min = cast_to_device(v[1], weight.device, intermediate_dtype)
+        w_max = cast_to_device(v[2], weight.device, intermediate_dtype)
+        diff = (w1 / 255.0) * (w_max - w_min) + w_min
+        return weight + function(strength * cast_to_device(diff, weight.device, weight.dtype))
+
+
 def load_fooocus_patch(lora: dict, to_load: dict):
     patch_dict = {}
     loaded_keys = set()
     for key in to_load.values():
-        if value := lora.get(key, None):
-            patch_dict[key] = ("fooocus", value)
+        value = lora.get(key, None)
+        if value is not None:
+            if isinstance(value, (tuple, list)) and len(value) == 3:
+                patch_dict[key] = FooocusPatchAdapter({key}, tuple(value))
+            elif isinstance(value, torch.Tensor):
+                patch_dict[key] = ("diff", (value,))
+            else:
+                continue
             loaded_keys.add(key)
 
     not_loaded = sum(1 for x in lora if x not in loaded_keys)
     print(f"[Fooocus Patch Loader] {len(loaded_keys)} keys loaded, {not_loaded} remaining keys not found in model.")
     return patch_dict
-
-
-def calculate_weight_fooocus(weight, alpha, v):
-    w1 = cast_to_device(v[0], weight.device, torch.float32)
-    if w1.shape == weight.shape:
-        w_min = cast_to_device(v[1], weight.device, torch.float32)
-        w_max = cast_to_device(v[2], weight.device, torch.float32)
-        w1 = (w1 / 255.0) * (w_max - w_min) + w_min
-        weight += alpha * cast_to_device(w1, weight.device, weight.dtype)
-    else:
-        print(f"[Fooocus Patch Loader] weight not merged ({w1.shape} != {weight.shape})")
-    return weight
 
 
 class FooocusInpaintPatcher(ControlModelPatcher):
