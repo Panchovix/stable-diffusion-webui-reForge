@@ -5,6 +5,7 @@ import os
 import re
 
 import lora_patches
+import oft_adapters
 import functools
 import network
 
@@ -40,10 +41,12 @@ class BundledTIHash(str):
 
 def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None):
     # comfy takes no file name: the new patch tuples get it as their 6th element, which comfy does not read
+    oft_adapters.install_oft_adapters()
     patchers = (model, getattr(clip, 'patcher', None))
     before = [unet_patcher.patch_counts(patcher) if patcher is not None else {} for patcher in patchers]
     model, clip = comfy.sd.load_lora_for_models(model, clip, lora, strength_model, strength_clip)
     for patcher, counts in zip((model, getattr(clip, 'patcher', None)), before):
+        oft_adapters.sanitize_oft_boft_patches(patcher)
         unet_patcher.tag_patches(patcher, counts, filename)
     return model, clip
 
