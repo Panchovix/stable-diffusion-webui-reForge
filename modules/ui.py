@@ -589,6 +589,8 @@ def create_ui():
                                 img2img_batch_input_dir = gr.Textbox(label="Input directory", **shared.hide_dirs, elem_id="img2img_batch_input_dir")
                                 img2img_batch_output_dir = gr.Textbox(label="Output directory", **shared.hide_dirs, elem_id="img2img_batch_output_dir")
                                 img2img_batch_inpaint_mask_dir = gr.Textbox(label="Inpaint batch mask directory (required for inpaint batch processing only)", **shared.hide_dirs, elem_id="img2img_batch_inpaint_mask_dir")
+                                from modules.shared_options import IMG2IMG_BATCH_ORDER_CHOICES
+                                img2img_batch_process_order = gr.Dropdown(label="Process order", choices=IMG2IMG_BATCH_ORDER_CHOICES, value=lambda: shared.opts.img2img_batch_process_order, elem_id="img2img_batch_process_order", **shared.hide_dirs)
                                 with gr.Accordion("PNG info", open=False):
                                     img2img_batch_use_png_info = gr.Checkbox(label="Append png info to prompts", **shared.hide_dirs, elem_id="img2img_batch_use_png_info")
                                     img2img_batch_png_info_dir = gr.Textbox(label="PNG info directory", **shared.hide_dirs, placeholder="Leave empty to use input directory", elem_id="img2img_batch_png_info_dir")
@@ -785,6 +787,7 @@ def create_ui():
                     img2img_batch_use_png_info,
                     img2img_batch_png_info_props,
                     img2img_batch_png_info_dir,
+                    img2img_batch_process_order,
                 ] + custom_inputs,
                 outputs=[
                     output_panel.gallery,

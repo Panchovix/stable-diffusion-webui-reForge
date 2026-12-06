@@ -217,6 +217,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * `/sdapi/v1/extensions` lists the extensions installed with git again: GitPython gives their commit date as an int, which pydantic 2 refused for the `commit_date` string of the response, so the route answered 500. `commit_date` is still a string with the commit timestamp, as on Gradio 3.
 
 ### UI:
+* Added a `Process order` selector to the img2img `Batch` tab and `img2img_batch_process_order` setting supporting natural name, modified time and creation time ordering (#300).
 * Added `img2img_scale_round_to_16` setting to round `Resize by` target dimensions and their UI preview to multiples of 16 pixels (#179).
 * Hiding the `Settings` or `Checkpoint Merger` tab through `hidden_tabs` no longer leaves unrendered components in `demo.load()` or breaks tab switching and galleries (#301).
 * Send to img2img now copies image dimensions reliably and expands slider bounds for images larger than 2048 px, and Send to buttons chain tab switching after gallery extraction (#208).
