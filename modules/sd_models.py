@@ -797,7 +797,8 @@ class SdModelData:
         self._in_memory_custom_model = False
 
     def get_sd_model(self):
-        if self.was_loaded_at_least_once:
+        # --skip-load-model-at-start: reading shared.sd_model (startup, UI, extensions) does not load one, a generation does
+        if self.was_loaded_at_least_once or shared.cmd_opts.skip_load_model_at_start:
             return self.sd_model
 
         if self.sd_model is None:

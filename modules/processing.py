@@ -940,7 +940,9 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         checkpoint = sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint'))
         if checkpoint is None:
             p.override_settings.pop('sd_model_checkpoint', None)
-            sd_models.reload_model_weights_if_changed()
+            # with --skip-load-model-at-start the first load waits for process_images_inner, a script that replaces it may not need a model
+            if sd_models.model_data.sd_model is not None or not cmd_opts.skip_load_model_at_start or p.override_settings:
+                sd_models.reload_model_weights_if_changed()
 
         # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
         fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
@@ -1013,6 +1015,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         p.refiner_checkpoint_info = sd_models.get_closet_checkpoint_match(p.refiner_checkpoint)
         if p.refiner_checkpoint_info is None:
             raise Exception(f'Could not find checkpoint with name {p.refiner_checkpoint}')
+
+    if sd_models.model_data.sd_model is None:
+        sd_models.reload_model_weights()
 
     if hasattr(shared.sd_model, 'fix_dimensions'):
         p.width, p.height = shared.sd_model.fix_dimensions(p.width, p.height)
