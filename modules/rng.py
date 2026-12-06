@@ -73,7 +73,6 @@ def manual_seed(seed):
     if shared.opts.randn_source == "NV":
         global nv_rng
         nv_rng = rng_philox.Generator(seed)
-        return
 
     torch.manual_seed(seed)
 
