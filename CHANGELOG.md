@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* Union ControlNet inpainting now zeros masked pixels to `0.0` (`[0, 1]` range) and selects the `repaint` (`[7]`) union type automatically when `Unknown` is selected (#257).
 * Added ComfyUI `perpneg` recipes (`perp_neg`, `perp_neg_patch`, `Guider_PerpNeg`, `perp_neg_guider`) and `AND_PERP` prompt syntax, where clause weights set the unsigned Perp-Neg scale and multiple clauses join under the largest scale (#327).
 * SDXL now supports loading separate `clip_l` and `clip_g` text encoders from folder pairs or `TE: A + TE: B` combinations, including selective extraction from checkpoints, writing `Text encoder` to infotext when not `Automatic`, and infotext restoration (#455).
 * Negative prompts now support `AND` prompt composition with weighted subprompts across base, hires, A1111 and native-AB paths (#161).

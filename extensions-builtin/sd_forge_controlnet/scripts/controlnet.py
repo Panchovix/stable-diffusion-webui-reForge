@@ -567,7 +567,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         params.model.advanced_frame_weighting = None
         params.model.advanced_sigma_weighting = None
         params.model.target_blocks = unit.ipa_block_weight
-        params.model.control_type = self.union_control_type(unit, params.model)
+        params.model.control_type = self.union_control_type(unit, params.model, params.preprocessor)
 
         soft_weighting = {
             'input': [0.09941396206337118, 0.12050177219802567, 0.14606275417942507, 0.17704576264172736,
@@ -621,12 +621,16 @@ class ControlNetForForgeOfficial(scripts.Script):
         return
 
     @staticmethod
-    def union_control_type(unit: ControlNetUnit, model) -> Optional[List[int]]:
+    def union_control_type(unit: ControlNetUnit, model, preprocessor=None) -> Optional[List[int]]:
         # the control_type of SetUnionControlNetType, [] for automatic; None leaves a ControlNet that is not union as it is
         if not (isinstance(model, ControlNetPatcher) and model.is_union()):
             return None
         union_type = external_code.union_control_type_from_value(unit.union_control_type)
-        return [] if union_type == ControlNetUnionControlType.UNKNOWN else [UNION_CONTROLNET_TYPES[UNION_TYPE_NAMES[union_type]]]
+        if union_type == ControlNetUnionControlType.UNKNOWN:
+            if preprocessor is not None and 'Inpaint' in getattr(preprocessor, 'tags', ()):
+                return [UNION_CONTROLNET_TYPES['repaint']]
+            return []
+        return [UNION_CONTROLNET_TYPES[UNION_TYPE_NAMES[union_type]]]
 
     def drop_unused_union_types(self, p, units: List[ControlNetUnit]) -> None:
         # The Control Type filter of the UI sets a union type on every unit. Where no union ControlNet takes it, the
@@ -635,7 +639,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         for i, unit in enumerate(units):
             union_type = external_code.union_control_type_from_value(unit.union_control_type)
             params = self.current_params[i]
-            if union_type == ControlNetUnionControlType.UNKNOWN or (params is not None and self.union_control_type(unit, params.model) is not None):
+            if union_type == ControlNetUnionControlType.UNKNOWN or (params is not None and self.union_control_type(unit, params.model, params.preprocessor) is not None):
                 continue
             if params is not None:
                 where = f'on {native_pipeline.label(p.sd_model.family)}' if native else 'is not a union ControlNet'
@@ -710,7 +714,7 @@ class ControlNetForForgeOfficial(scripts.Script):
             native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the control has one strength for every block, the control mode and advanced weighting do not apply')
         p.native_controlnets.append(dict(control=params.model.model_patcher, patch=getattr(params.model, 'recipe', None), image=images[0], image_hr=images[1], strength=float(unit.weight),
                                          start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled,
-                                         mask=masks[0], mask_hr=masks[1], control_type=self.union_control_type(unit, params.model)))
+                                         mask=masks[0], mask_hr=masks[1], control_type=self.union_control_type(unit, params.model, params.preprocessor)))
         logger.info(f"ControlNet Method {params.preprocessor.name} hung on the native conds.")
         return True
 
