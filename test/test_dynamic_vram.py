@@ -696,6 +696,25 @@ def unload_checks():
     forge_memory.drop_unloaded_models()
     checks["drop_unloaded_models takes out of current_loaded_models, in place, the entries without real model or with patcher and real model both gone, and keeps the leaks cleanup_models_gc reports"] = (
         loaded == [alive, leaked] and comfy.model_management.current_loaded_models is loaded)
+
+    class LeakedTarget:
+        pass
+
+    target = LeakedTarget()
+    alive_gc = Entry(object(), lambda: None)
+    alive_gc.is_dead = lambda: False
+    dead_gc = Entry(None, lambda: target)
+    dead_gc.is_dead = lambda: True
+    dead_gc.model_finalizer = mock.Mock()
+    loaded[:] = [alive_gc, dead_gc]
+    with warnings_logged() as records:
+        comfy.model_management.cleanup_models_gc()
+        first_warnings = [r.getMessage() for r in records if r.levelno == logging.WARNING and "LeakedTarget" in r.getMessage()]
+        records.clear()
+        comfy.model_management.cleanup_models_gc()
+        second_warnings = [r.getMessage() for r in records if r.levelno == logging.WARNING and "LeakedTarget" in r.getMessage()]
+    checks["cleanup_models_gc warns once for a dead leaked model, detaches its finalizer, removes it from current_loaded_models and does not warn again"] = (
+        len(first_warnings) == 1 and second_warnings == [] and dead_gc.model_finalizer.detach.called and loaded == [alive_gc])
     loaded.clear()
     return checks
 

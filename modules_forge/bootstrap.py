@@ -288,6 +288,8 @@ def initialize():
     ldm_patched_alias.install()
 
     import comfy.model_management as model_management
+    from modules_forge import forge_memory
+    forge_memory.install_cleanup_models_gc(model_management)
     enable_mslk_xformers(args, model_management)
     dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))
     import comfy.ldm.modules.attention as attention

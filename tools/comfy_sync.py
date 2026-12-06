@@ -124,6 +124,7 @@ HOT_PATCHES = [
     "comfy.supported_models.models",
     "comfy.ldm.modules.attention.register_attention_function",
     "comfy.ldm.modules.attention.flash_attn_wrapper",
+    "comfy.model_management.cleanup_models_gc",
 ]
 RUNTIME_IMPORTS = ["comfy.sd", "comfy.samplers", "comfy.controlnet", "comfy.lora"]
 SD_BASES = ["SD15", "SD20", "SDXL", "SDXLRefiner"]

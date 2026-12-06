@@ -17,6 +17,23 @@ def drop_unloaded_models():
     model_management.current_loaded_models[:] = [m for m in model_management.current_loaded_models if not (m.real_model is None or (m.model is None and m.real_model() is None))]
 
 
+def install_cleanup_models_gc(mm=model_management):
+    orig = getattr(mm, "_orig_cleanup_models_gc", mm.cleanup_models_gc)
+    mm._orig_cleanup_models_gc = orig
+
+    def cleanup_models_gc():
+        orig()
+        for i in range(len(mm.current_loaded_models) - 1, -1, -1):
+            cur = mm.current_loaded_models[i]
+            if cur.is_dead():
+                finalizer = getattr(cur, "model_finalizer", None)
+                if finalizer is not None:
+                    finalizer.detach()
+                mm.current_loaded_models.pop(i)
+
+    mm.cleanup_models_gc = cleanup_models_gc
+
+
 def unload_models_of(sd_model):
     # restore the backups while the modules are whole, before the teardown
     modules = set()
