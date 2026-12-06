@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* Infotext with Save comments enabled now preserves applied styles, multi-batch prompts and downstream script prompt edits without mutating batch prompt lists (#474).
 * Random Resolution now preserves custom resolution text, accepts semicolon/newline and `x` separators, widens default bounds to `[512, 1536]`, warns instead of silently falling back when bounds filter all entries, and handles models without `.is_sdxl` (#313).
 * Kohya HRFix Integrated now registers `infotext_fields` so pasting infotext restores all eight settings (#488).
 * Switching to a refiner checkpoint now runs `process_before_every_sampling`, re-applies token merging and schedule patches, and updates `sampler.unet` even when both models are cached, so scripts acting in `process_before_every_sampling` such as Advanced Model Sampling, ControlNet, and IP-Adapter now also apply to the refiner and change outputs relative to previous versions when combined with a refiner (#335).

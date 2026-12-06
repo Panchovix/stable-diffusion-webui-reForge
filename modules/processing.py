@@ -1126,12 +1126,34 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 p.scripts.postprocess_batch_list(p, batch_params, batch_number=n)
                 x_samples_ddim = batch_params.images
 
+            def _restore_commented_prompts(batch_prompts, all_prompts_fallback, unstripped, snapshot, batch_offset):
+                restored = list(batch_prompts)
+                for j in range(len(restored)):
+                    global_idx = batch_offset + j
+                    if unstripped is not None and snapshot is not None:
+                        if global_idx < len(unstripped) and global_idx < len(snapshot) and restored[j] == snapshot[global_idx]:
+                            restored[j] = unstripped[global_idx]
+                    elif all_prompts_fallback is not None and global_idx < len(all_prompts_fallback):
+                        restored[j] = all_prompts_fallback[global_idx]
+                return restored
+
             def infotext(index=0, use_main_prompt=False):
                 if shared.opts.enable_prompt_comments_def:
-                    commented_prompts = p.prompts
-                    commented_prompts[index] = p.prompt
-                    commented_negative_prompts = p.negative_prompts
-                    commented_negative_prompts[index] = p.negative_prompt
+                    batch_offset = n * p.batch_size
+                    commented_prompts = _restore_commented_prompts(
+                        p.prompts,
+                        getattr(p, 'all_prompts', None),
+                        getattr(p, 'unstripped_all_prompts', None),
+                        getattr(p, 'stripped_all_prompts_snapshot', None),
+                        batch_offset,
+                    )
+                    commented_negative_prompts = _restore_commented_prompts(
+                        p.negative_prompts,
+                        getattr(p, 'all_negative_prompts', None),
+                        getattr(p, 'unstripped_all_negative_prompts', None),
+                        getattr(p, 'stripped_all_negative_prompts_snapshot', None),
+                        batch_offset,
+                    )
                     return create_infotext(p, commented_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=commented_negative_prompts)
                 else:
                     clean_prompts = [comments_parser.strip_comments(prompt) for prompt in p.prompts]
