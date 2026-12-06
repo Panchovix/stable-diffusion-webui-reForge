@@ -156,7 +156,7 @@ def repair(grclass):
             setattr(self, str(event), fun)
 
     grclass.__init__ = __repaired_init__
-    grclass.update = gr.update
+    grclass.update = staticmethod(gr.update)
 
 
 for component in set(gr.components.__all__ + gr.layouts.__all__):

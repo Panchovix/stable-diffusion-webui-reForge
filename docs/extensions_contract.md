@@ -49,7 +49,7 @@ The UI runs on Gradio 4.40.0 (gradio_client 1.2.0), so `importlib.metadata.versi
 
 `modules/gradio_extensions.py` patches Gradio at startup so that most Gradio 3 code of an extension still builds:
 
-- The per-component `update` methods are gone in Gradio 4: `gr.Textbox.update(...)` and the like are `gr.update(...)`, the form to write. In 4.40 `gr.update()` and `gr.skip()` are the same value.
+- The per-component `update` methods are gone in Gradio 4: `gr.Textbox.update(...)` and the like are `gr.update(...)`, the form to write. In 4.40 `gr.update()` and `gr.skip()` are the same value. Called on the class or on an instance (`self.textbox.update(value=...)`), as Gradio 3 code does, they give the same update: the instance is not passed as the `elem_id`.
 - `source="upload"` becomes `sources=["upload"]`, and `_js=` becomes `js=` in events and in `.then()`. Write `sources` and `js`.
 - An argument a Gradio 4 component does not take is dropped with a `GradioDeprecationWarning` (`unexpected argument for <Component>: <name>`). The `tool`, `brush_color` and `brush_radius` of the Gradio 3 image editors go this way, so a `gr.Image` no longer draws.
 - `gr.Box` is `gr.Group`. `IOComponent` no longer exists, use `gr.components.Component`.
@@ -71,6 +71,10 @@ Files: `/file=` serves only Gradio's own temporary files, the images the webui s
 
 API: the API models are pydantic 2 (2.10.6), and so is a model an extension declares.
 
+Old names: `modules.generation_parameters_copypaste` is still an alias of `modules.infotext_utils`, so an extension that imports the old name keeps loading. Forge Neo removed that alias.
+
+Install: an extension copied into `extensions/` runs its `install.py` on the next start, which installs its requirements with pip. Start with `--skip-install` to review them first. That flag skips every pip install of the start, and the extension then loads without its requirements, so a missing package shows up as an error when its scripts load.
+
 ## Verified extensions
 
 These extensions were verified on the GPU on SD1.5 and SDXL through the API, each at a fixed commit, while the UI still ran on Gradio 3.41.2: two passes of the same request give the same image (a = b) and the extension has the expected effect.
@@ -89,3 +93,18 @@ With the neutral settings of each extension the image is identical to the one wi
 IC-Light (`sd-forge-ic-light` `18e51f2`) does not load: it imports `rembg`, which the venv does not ship, and its `patch_weight.py` replaces `comfy.lora.calculate_weight` with a wrapper that takes no keyword arguments while ComfyUI calls it with `intermediate_dtype=`, so it would break every LoRA of the session even with `rembg` installed.
 
 Regional Prompter keeps state after its generation that NegPiP reads (`rpscript.hooked`), so a NegPiP generation on SD1.5 right after a Regional Prompter one can differ from the same request on a fresh server. This is an interaction between the two extensions, not of reForge: they behave the same on A1111 and Forge Neo.
+
+## Extensions checked on reForge
+
+These extensions were checked on the CPU with the UI on Gradio 4.40.0, each at a fixed commit, on SD1.5 through the API: the extension loads without errors, its accordion is in the UI and its scripts in `/sdapi/v1/scripts`, and a generation with its default arguments gives the same image as on Gradio 3.41.2.
+
+| Extension | Commit | Checked | Notes |
+|---|---|---|---|
+| Forge Couple (`sd-forge-couple`) | `c7884e8` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | takes its Forge Neo code, and its mask is a ForgeCanvas. A drawn mask was not checked |
+| Regional Prompter (`sd-webui-regional-prompter`) | `9d6c1f4` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | its Mask tab uses a `gr.ImageEditor`, which needs WebGL in the browser: without WebGL the whole page stops responding. Its `Disable ImageEditor` setting (`regprp_regional_prompter_disable_iamgeeditor`) uses a `gr.Image` instead |
+| LoRA Block Weight (`sd-webui-lora-block-weight`) | `d9a20b0` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | |
+| NegPiP (`sd-webui-negpip`) | `97140e4` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | its checkbox starts at `false`, where Gradio 3 gave `null` |
+| steer-cfg attention guidance (`sd-steer-cfg-attention-guidance`) | `de87a39` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | |
+| Detail Daemon (`sd-webui-detail-daemon`) | `1947999` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | its plots are WebP on Gradio 4 |
+| IC-Light (`sd-forge-ic-light`) | `18e51f2` | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | needs `rembg`, which the webui does not install, and the IC-Light models. Without the models it loads and leaves the image unchanged. Its LoRA wrapper is described above |
+| Sigmas Merge (`reForge-Sigmas_merge`) | no git repository | Loads and generates through the API on Gradio 4 (CPU, 2026-12-06) | |

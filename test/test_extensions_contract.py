@@ -9,17 +9,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def run_checks():
-    # the comparisons third-party extensions make to tell reForge apart, see docs/extensions_contract.md
+    # the comparisons third-party extensions make to tell reForge apart and the Gradio 3 calls they keep, see docs/extensions_contract.md
+    import gradio as gr
+
     from modules import launch_utils, ui
 
     tag = launch_utils.git_tag()
     forge_version = importlib.import_module("modules_forge.forge_version")
+    textbox = gr.Textbox(elem_id="t")
+    update = {"__type__": "update", "value": "x"}
     return {
         "git_tag()[0:2] == 'f1' (LoRA Block Weight, Regional Prompter, SuperMerger)": tag[0:2] == "f1" and tag[0:2] != "f2" and not tag.startswith("neo"),
         "'reForge' in versions_html() (NegPiP)": "reForge" in ui.versions_html(),
         "'1.10.1' in modules_forge.forge_version.version (IC-Light)": "1.10.1" in forge_version.version,
         "modules_forge.forge_version imports (Detail Daemon, IC-Light)": forge_version.__name__ == "modules_forge.forge_version",
         "no top-level backend package, the Forge probe of IC-Light fails (NegPiP stops at the ldm shim before its own)": importlib.util.find_spec("backend") is None,
+        "gr.Textbox.update(value=...) on the class returns a plain update (Gradio 3 extensions)": gr.Textbox.update(value="x") == update,
+        "gr.Textbox(...).update(value=...) on an instance returns the same update and keeps its elem_id": textbox.update(value="x") == update and textbox.elem_id == "t",
     }
 
 
