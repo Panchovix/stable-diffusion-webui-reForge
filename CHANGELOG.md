@@ -217,6 +217,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * `/sdapi/v1/extensions` lists the extensions installed with git again: GitPython gives their commit date as an int, which pydantic 2 refused for the `commit_date` string of the response, so the route answered 500. `commit_date` is still a string with the commit timestamp, as on Gradio 3.
 
 ### UI:
+* Moving prompt elements with `Alt+Left/Right` now respects configured delimiters, line breaks, `BREAK`/`AND` boundaries and balanced brackets without splitting nested groups (#337).
 * Added `Always show all embeddings on the Textual Inversion page` (`textual_inversion_show_all`) setting to list skipped embeddings from other model versions (#230).
 * LoRA Edit Metadata now displays the saved `Stable Diffusion version` from user metadata instead of overwriting it with the autodetected base version, matches casing such as `ponyXL`, and adds `Pony7` (#424).
 * FreeU Integrated now includes `Start step` and `End step` sliders, X/Y/Z plot axes and infotext restoration (#362).
