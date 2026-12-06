@@ -154,16 +154,18 @@ def connect_paste_params_buttons():
         destination_width_component = next(iter([field for field, name in fields if name == "Size-1"] if fields else []), None)
         destination_height_component = next(iter([field for field, name in fields if name == "Size-2"] if fields else []), None)
 
+        last_event = None
         if binding.source_image_component and destination_image_component:
-            need_send_dimensions = destination_width_component and binding.tabname != 'inpaint'
-            if isinstance(binding.source_image_component, gr.Gallery):
-                func = send_image_and_dimensions if need_send_dimensions else image_from_url_text
-                jsfunc = "extract_image_from_gallery"
+            need_send_dimensions = bool(destination_width_component and destination_height_component and binding.tabname != 'inpaint')
+            if need_send_dimensions:
+                def send_image_func(x, w_comp=destination_width_component, h_comp=destination_height_component):
+                    return send_image_and_dimensions(x, w_comp=w_comp, h_comp=h_comp)
+                func = send_image_func
             else:
-                func = send_image_and_dimensions if need_send_dimensions else lambda x: x
-                jsfunc = None
+                func = image_from_url_text if isinstance(binding.source_image_component, gr.Gallery) else (lambda x: x)
+            jsfunc = "extract_image_from_gallery" if isinstance(binding.source_image_component, gr.Gallery) else None
 
-            binding.paste_button.click(
+            last_event = binding.paste_button.click(
                 fn=func,
                 _js=jsfunc,
                 inputs=[binding.source_image_component],
@@ -172,27 +174,43 @@ def connect_paste_params_buttons():
             )
 
         if binding.source_text_component is not None and fields is not None:
-            connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname)
+            last_event = connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname)
 
         if binding.source_tabname is not None and fields is not None:
             paste_field_names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
-            binding.paste_button.click(
+            last_event = binding.paste_button.click(
                 fn=lambda *x: x,
                 inputs=[field for field, name in paste_fields[binding.source_tabname]["fields"] if name in paste_field_names],
                 outputs=[field for field, name in fields if name in paste_field_names],
                 show_progress=False,
             )
 
-        binding.paste_button.click(
-            fn=None,
-            _js=f"switch_to_{binding.tabname}",
-            inputs=None,
-            outputs=None,
-            show_progress=False,
-        )
+        if last_event is not None:
+            last_event.then(
+                fn=None,
+                _js=f"switch_to_{binding.tabname}",
+                inputs=None,
+                outputs=None,
+                show_progress=False,
+            )
+        else:
+            binding.paste_button.click(
+                fn=None,
+                _js=f"switch_to_{binding.tabname}",
+                inputs=None,
+                outputs=None,
+                show_progress=False,
+            )
 
 
-def send_image_and_dimensions(x):
+def _dimension_output(val, comp):
+    max_val = getattr(comp, "maximum", None) if comp is not None else None
+    if max_val is not None and val > max_val:
+        return gr.update(value=val, maximum=val)
+    return val
+
+
+def send_image_and_dimensions(x, w_comp=None, h_comp=None):
     if isinstance(x, Image.Image):
         img = x
         if img.mode == 'RGBA':
@@ -203,8 +221,8 @@ def send_image_and_dimensions(x):
             img = img.convert('RGB')
 
     if shared.opts.send_size and isinstance(img, Image.Image):
-        w = img.width
-        h = img.height
+        w = _dimension_output(img.width, w_comp)
+        h = _dimension_output(img.height, h_comp)
     else:
         w = gr.skip()
         h = gr.skip()
@@ -568,7 +586,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
         outputs=[x[0] for x in paste_fields],
         show_progress=False,
     )
-    button.click(
+    return button.click(
         fn=None,
         _js=f"recalculate_prompts_{tabname}",
         inputs=[],
