@@ -5,6 +5,7 @@ import re
 from typing import Any, Optional
 import uuid
 
+import numpy as np
 import torch
 
 import comfy.hooks
@@ -82,6 +83,118 @@ def parse_lora_schedule(schedule=None, start=None, end=None, base_weight=1.0, to
     if e is not None and e < 1.0:
         keyframes.append((e, 0.0))
     return keyframes
+
+
+_STEP_KEYS = ("te", "unet", "hr", "hrte", "hrunet")
+
+
+def _number(x):
+    text = repr(float(x))
+    return text[:-2] if text.endswith(".0") else text
+
+
+@dataclass(frozen=True)
+class StepCurve:
+    """A LoRA weight that follows the sampling step: points (t, w) sorted by t, linear in between, constant outside.
+
+    loractl syntax: t is a fraction of the steps with x = step / (steps - 2), as loractl, or an absolute step when the
+    last t is above 1. Forge Neo syntax (in brackets): x = step / steps.
+    """
+
+    ts: tuple
+    ws: tuple
+    neo: bool = False
+
+    def position(self, step, total):
+        if self.neo:
+            return step / total if total > 0 else 0.0
+        if self.ts[-1] > 1.0:
+            return float(step)
+        if total <= 0:
+            return 1.0
+        return step / max(1, total - 2)
+
+    def weight(self, step, total):
+        return float(np.interp(self.position(step, total), self.ts, self.ws))
+
+    def initial(self):
+        return float(np.interp(0.0, self.ts, self.ws))
+
+    def is_constant(self):
+        return min(self.ws) == max(self.ws)
+
+    def __str__(self):
+        body = ",".join(f"{_number(w)}@{_number(t)}" for t, w in zip(self.ts, self.ws))
+        return f"[{body}]" if self.neo else body
+
+
+def is_step_weight(value) -> bool:
+    return value is not None and any(ch in str(value) for ch in "@~[")
+
+
+def parse_weight(value):
+    """A number, or a StepCurve for w@t,... (',' or ';' between points, '@' or '~' in them) and [w@t,...] of Forge Neo.
+
+    A point without @t takes t = 1, as in loractl.
+    """
+    text = str(value).strip()
+    neo = text.startswith("[") and text.endswith("]")
+    tokens = [x.strip() for x in re.split(r"[,;]", text[1:-1] if neo else text) if x.strip()]
+    if not tokens:
+        raise ValueError(f"empty LoRA weight {value!r}")
+    if not neo and len(tokens) == 1 and not re.search(r"[@~]", tokens[0]):
+        return float(tokens[0])
+    points = []
+    for token in tokens:
+        parts = [x.strip() for x in re.split(r"[@~]", token)]
+        if len(parts) > 2:
+            raise ValueError(f"LoRA weight point {token!r} of {value!r} has more than one @")
+        points.append((float(parts[1]) if len(parts) == 2 else 1.0, float(parts[0])))
+    points.sort(key=lambda point: point[0])
+    return StepCurve(tuple(t for t, _ in points), tuple(w for _, w in points), neo)
+
+
+def resolve_weights(params) -> dict:
+    """The te, unet, hrte and hrunet weights of a <lora:...> tag with the cascade of loractl: te from the first value or
+    te=, unet from the second value or unet= and otherwise te, hr= for both hires weights, which otherwise take te and unet."""
+    positional, named = params.positional, params.named
+    weights = {"te": 1.0, "unet": None, "hrte": None, "hrunet": None}
+    if len(positional) > 1:
+        weights["te"] = parse_weight(positional[1])
+    if len(positional) > 2:
+        weights["unet"] = parse_weight(positional[2])
+    for key in ("te", "unet"):
+        if named.get(key):
+            weights[key] = parse_weight(named[key])
+    if named.get("hr"):
+        weights["hrte"] = weights["hrunet"] = parse_weight(named["hr"])
+    for key in ("hrte", "hrunet"):
+        if named.get(key):
+            weights[key] = parse_weight(named[key])
+    if weights["unet"] is None:
+        weights["unet"] = weights["te"]
+    if weights["hrunet"] is None:
+        weights["hrunet"] = weights["unet"]
+    if weights["hrte"] is None:
+        weights["hrte"] = weights["te"]
+    return weights
+
+
+def has_step_weights(params) -> bool:
+    return any(k in params.named for k in ("hr", "hrte", "hrunet")) or any(
+        is_step_weight(v) for v in (*params.positional[1:3], *(params.named.get(k) for k in _STEP_KEYS)))
+
+
+def pass_weights(params, hr=False):
+    """(te, unet) of the first pass or of hires fix. The text encoder encodes once, so a curve gives it its weight at
+    step 0. A constant curve becomes its number."""
+    weights = resolve_weights(params)
+    te, unet = (weights["hrte"], weights["hrunet"]) if hr else (weights["te"], weights["unet"])
+    if isinstance(te, StepCurve):
+        te = te.initial()
+    if isinstance(unet, StepCurve) and unet.is_constant():
+        unet = unet.ws[0]
+    return float(te), unet if isinstance(unet, StepCurve) else float(unet)
 
 
 def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None) -> comfy.hooks.HookGroup:
