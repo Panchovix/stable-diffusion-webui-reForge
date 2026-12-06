@@ -230,9 +230,26 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
         extra_networks.activate(cfg_denoiser.p, cfg_denoiser.p.extra_network_data)
 
     cfg_denoiser.p.setup_conds()
+    p = cfg_denoiser.p
+    sd_model = sd_models.model_data.get_sd_model()
+    sd_model.forge_objects = sd_model.forge_objects_after_applying_lora.shallow_copy()
+    from modules import processing
+    from modules_forge import sampling_link
+    processing.apply_token_merging(sd_model, p.get_token_merging_ratio(for_hr=getattr(p, "is_hr_pass", False)))
+    sampling_link.patch_unet(p)
+    if p.scripts is not None:
+        c, uc = p.get_conds()
+        p.scripts.process_before_every_sampling(
+            p=p,
+            x=x,
+            noise=x,
+            c=c,
+            uc=uc,
+        )
+        p.modified_noise = None
     cfg_denoiser.update_inner_model()
 
-    sampling_prepare(sd_models.model_data.get_sd_model().forge_objects.unet, x=x)
+    sampling_prepare(sd_model.forge_objects.unet, x=x)
     return True
 
 

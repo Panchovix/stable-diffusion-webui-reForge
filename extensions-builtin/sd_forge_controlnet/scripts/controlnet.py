@@ -106,6 +106,7 @@ class ControlNetCachedParameters:
         self.control_mask = None
         self.control_mask_for_hr_fix = None
         self.advanced_weighting = None
+        self.unet_model_class = None
 
 
 class ControlNetForForgeOfficial(scripts.Script):
@@ -486,6 +487,8 @@ class ControlNetForForgeOfficial(scripts.Script):
             assert params.model is not None, logger.error(f"Recognizing Control Model failed: {model_filename}")
 
         params.preprocessor = preprocessor
+        unet_inner = getattr(getattr(getattr(getattr(p, 'sd_model', None), 'forge_objects', None), 'unet', None), 'model', None)
+        params.unet_model_class = type(unet_inner) if unet_inner is not None else None
 
         params.preprocessor.process_after_running_preprocessors(process=p, params=params, **kwargs)
         params.model.process_after_running_preprocessors(process=p, params=params, **kwargs)
@@ -499,6 +502,13 @@ class ControlNetForForgeOfficial(scripts.Script):
                                            unit: ControlNetUnit,
                                            params: ControlNetCachedParameters,
                                            *args, **kwargs):
+
+        unet_inner = getattr(getattr(getattr(getattr(p, 'sd_model', None), 'forge_objects', None), 'unet', None), 'model', None)
+        current_unet_class = type(unet_inner) if unet_inner is not None else None
+        if params.unet_model_class is not None and current_unet_class is not None and current_unet_class is not params.unet_model_class:
+            target = getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'short_title', current_unet_class.__name__)
+            native_pipeline.notice(p, f'ControlNet {unit.model}: loaded for {params.unet_model_class.__name__}, skipped on {target}')
+            return
 
         is_hr_pass = getattr(p, 'is_hr_pass', False)
 

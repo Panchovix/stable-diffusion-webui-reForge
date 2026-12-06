@@ -426,6 +426,206 @@ def networks_checks():
     return checks
 
 
+def refiner_checks():
+    import torch
+    from modules import processing, sd_models, sd_samplers_cfg_denoiser, sd_samplers_common, shared
+    from modules_forge import torch_compile
+    from modules_forge.forge_loader import ForgeSD
+    from modules_forge.unet_patcher import UnetPatcher
+
+    cpu = torch.device("cpu")
+
+    def make_model(name):
+        base = toy_model_factory()()
+        unet = UnetPatcher(base, cpu, cpu)
+        objects = ForgeSD(unet, None, None, None)
+        info = types.SimpleNamespace(short_title=name)
+        return types.SimpleNamespace(
+            sd_checkpoint_info=info,
+            forge_objects=objects,
+            forge_objects_after_applying_lora=objects.shallow_copy(),
+            forge_objects_original=objects.shallow_copy(),
+            is_sdxl=False,
+        )
+
+    base_model = make_model("base")
+    refiner_model = make_model("refiner")
+    x = torch.randn((1, 4, 4, 4), generator=torch.Generator().manual_seed(9))
+    x_before = x.clone()
+    seen = {}
+
+    class MockScripts:
+        def process_before_every_sampling(self, p, x, noise, c, uc):
+            seen["hook_args"] = (p, x, noise, c, uc)
+            patched = p.sd_model.forge_objects.unet.clone()
+            patched.test_marker = "patched_on_refiner"
+            p.sd_model.forge_objects.unet = patched
+            seen["patched_unet"] = patched
+            p.modified_noise = torch.ones_like(x)
+
+    sampler = types.SimpleNamespace(
+        sampler_extra_args={},
+        last_latent=None,
+        model_wrap=types.SimpleNamespace(inner_model=base_model),
+        model=base_model,
+        unet=base_model.forge_objects.unet,
+    )
+
+    class Denoiser(sd_samplers_cfg_denoiser.CFGDenoiser):
+        @property
+        def inner_model(self):
+            return types.SimpleNamespace(inner_model=sd_models.model_data.get_sd_model())
+
+    denoiser = Denoiser(sampler)
+    denoiser.step = 2
+    denoiser.total_steps = 4
+
+    c_val, uc_val = [["cond"]], [["uncond"]]
+    p = types.SimpleNamespace(
+        sd_model=base_model,
+        refiner_switch_at=0.5,
+        refiner_checkpoint_info=refiner_model.sd_checkpoint_info,
+        enable_hr=False,
+        is_hr_pass=False,
+        disable_extra_networks=True,
+        extra_network_data={},
+        extra_generation_params={},
+        scripts=MockScripts(),
+        modified_noise=None,
+        get_token_merging_ratio=lambda for_hr=False: 0.0,
+        setup_conds=lambda: seen.setdefault("setup_conds", True),
+        get_conds=lambda: (c_val, uc_val),
+    )
+    denoiser.p = p
+
+    def fake_reload(info=None, **kwargs):
+        sd_models.model_data.sd_model = refiner_model
+        p.sd_model = refiner_model
+
+    prepared = []
+
+    with mock.patch.object(sd_models.model_data, "sd_model", base_model), \
+            mock.patch.object(sd_models.model_data, "loaded_sd_models", [base_model, refiner_model]), \
+            mock.patch.object(sd_models, "reload_model_weights", fake_reload), \
+            mock.patch.object(sd_samplers_common, "sampling_cleanup", lambda unet: seen.setdefault("cleaned", unet)), \
+            mock.patch.object(sd_samplers_common, "sampling_prepare", lambda unet, x=None: prepared.append((unet, x))), \
+            mock.patch.object(torch_compile, "reconcile", lambda *a, **kw: None), \
+            mock.patch.object(processing, "apply_token_merging", lambda m, ratio: seen.setdefault("tome", (m, ratio))), \
+            mock.patch.dict(shared.opts.data, {"refiner_switch_by_sample_steps": True}):
+        switched = sd_samplers_common.apply_refiner(denoiser, x)
+
+    patched_unet = seen.get("patched_unet")
+
+    import importlib.util
+    cn_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet")
+    ipa_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_ipadapter")
+    legacy_root = os.path.join(ROOT, "extensions-builtin", "forge_legacy_preprocessors")
+    for ext_dir in (cn_root, ipa_root, legacy_root):
+        if ext_dir not in sys.path:
+            sys.path.insert(0, ext_dir)
+
+    cn_spec = importlib.util.spec_from_file_location("cn_script_refiner_test", os.path.join(cn_root, "scripts", "controlnet.py"))
+    cn_mod = importlib.util.module_from_spec(cn_spec)
+    cn_spec.loader.exec_module(cn_mod)
+
+    ipa_spec = importlib.util.spec_from_file_location("ipa_script_refiner_test", os.path.join(ipa_root, "scripts", "forge_ipadapter.py"))
+    ipa_mod = importlib.util.module_from_spec(ipa_spec)
+    ipa_spec.loader.exec_module(ipa_mod)
+
+    class DummySDXLBase(type(toy_model_factory()())):
+        pass
+
+    class DummySDXLRefiner(type(toy_model_factory()())):
+        pass
+
+    def make_typed_model(name, cls):
+        base = cls.__new__(cls)
+        base.__dict__.update(toy_model_factory()().__dict__)
+        unet = UnetPatcher(base, cpu, cpu)
+        objects = ForgeSD(unet, None, None, None)
+        return types.SimpleNamespace(
+            sd_checkpoint_info=types.SimpleNamespace(short_title=name),
+            forge_objects=objects,
+            forge_objects_after_applying_lora=objects.shallow_copy(),
+            forge_objects_original=objects.shallow_copy(),
+            is_sdxl=True,
+        )
+
+    sdxl_base = make_typed_model("sdxl_base", DummySDXLBase)
+    sdxl_base_same = make_typed_model("sdxl_base_same", DummySDXLBase)
+    sdxl_refiner = make_typed_model("sdxl_refiner", DummySDXLRefiner)
+
+    cn_script = cn_mod.ControlNetForForgeOfficial()
+    cn_calls = []
+
+    class DummyPrep:
+        name = "dummy_prep"
+        use_soft_projection_in_hr_fix = False
+
+        def process_before_every_sampling(self, proc, cond, mask, *a, **kw):
+            return cond, mask
+
+    class DummyCNModel:
+        def process_before_every_sampling(self, proc, cond, mask, *a, **kw):
+            cn_calls.append(proc.sd_model.sd_checkpoint_info.short_title)
+
+    cn_params = cn_mod.ControlNetCachedParameters()
+    cn_params.preprocessor = DummyPrep()
+    cn_params.model = DummyCNModel()
+    cn_params.unet_model_class = DummySDXLBase
+    cn_params.control_cond = torch.zeros((1, 3, 4, 4))
+    cn_params.control_mask = None
+    cn_unit = cn_mod.ControlNetUnit(enabled=True, model="cn_model")
+
+    p_cn_same = types.SimpleNamespace(sd_model=sdxl_base_same, is_hr_pass=False, batch_size=1, iteration=0)
+    cn_script.process_unit_before_every_sampling(p_cn_same, cn_unit, cn_params)
+
+    p_cn_diff = types.SimpleNamespace(sd_model=sdxl_refiner, is_hr_pass=False, batch_size=1, iteration=0)
+    cn_script.process_unit_before_every_sampling(p_cn_diff, cn_unit, cn_params)
+
+    ipa_patcher = ipa_mod.IPAdapterPatcher({"image_proj": {}, "ip_adapter": {"k": torch.zeros(1)}}, "ip-adapter.safetensors")
+    ipa_patcher.strength = 0.8
+    ipa_patcher.start_percent = 0.0
+    ipa_patcher.end_percent = 1.0
+    ipa_patcher.positive_advanced_weighting = None
+    ipa_patcher.process_after_running_preprocessors(types.SimpleNamespace(sd_model=sdxl_base), None)
+
+    ipa_calls = []
+    def fake_ipadapter_apply(**kw):
+        ipa_calls.append(kw["model"])
+        return (kw["model"],)
+
+    p_ipa_same = types.SimpleNamespace(sd_model=sdxl_base_same)
+    p_ipa_diff = types.SimpleNamespace(sd_model=sdxl_refiner)
+    with mock.patch.object(ipa_mod, "opIPAdapterApply", side_effect=fake_ipadapter_apply):
+        ipa_patcher.process_before_every_sampling(p_ipa_same, {"embeds": torch.zeros(1)}, None)
+        ipa_patcher.process_before_every_sampling(p_ipa_diff, {"embeds": torch.zeros(1)}, None)
+
+    return {
+        "apply_refiner runs process_before_every_sampling, updates sampler.unet and sampling_prepare even with both models cached, and clears modified_noise without overwriting x": (
+            switched is True
+            and patched_unet is not None
+            and prepared == [(patched_unet, x)]
+            and sampler.unet is patched_unet
+            and sampler.model is refiner_model
+            and sampler.model_wrap.inner_model is refiner_model
+            and p.modified_noise is None
+            and torch.equal(x, x_before)
+            and seen.get("hook_args") == (p, x, x, c_val, uc_val)
+            and seen.get("setup_conds") is True
+            and seen.get("tome") == (refiner_model, 0.0)
+        ),
+        "ControlNet and IP-Adapter run on matching refiner UNet class and skip with notice on mismatched UNet class": (
+            cn_calls == ["sdxl_base_same"]
+            and not hasattr(p_cn_same, "native_notices")
+            and getattr(p_cn_diff, "native_notices", set()) == {"ControlNet cn_model: loaded for DummySDXLBase, skipped on sdxl_refiner"}
+            and len(ipa_calls) == 1
+            and not hasattr(p_ipa_same, "native_notices")
+            and getattr(p_ipa_diff, "native_notices", set()) == {"IP-Adapter ip-adapter.safetensors: loaded for DummySDXLBase, skipped on sdxl_refiner"}
+        ),
+    }
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -440,6 +640,7 @@ def main():
         checks.update(a1111_checks())
         checks.update(patch_checks())
         checks.update(networks_checks())
+        checks.update(refiner_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

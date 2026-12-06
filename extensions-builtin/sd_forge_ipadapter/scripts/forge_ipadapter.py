@@ -140,10 +140,22 @@ class IPAdapterPatcher(ControlModelPatcher):
         self.faceid_v2 = False
         self.weight_v2 = False
         self.target_blocks= None,
+        self.unet_model_class = None
         return
+
+    def process_after_running_preprocessors(self, process, params, *args, **kwargs):
+        unet_inner = getattr(getattr(getattr(getattr(process, 'sd_model', None), 'forge_objects', None), 'unet', None), 'model', None)
+        self.unet_model_class = type(unet_inner) if unet_inner is not None else None
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         unet = process.sd_model.forge_objects.unet
+        unet_inner = getattr(unet, "model", None)
+        current_unet_class = type(unet_inner) if unet_inner is not None else None
+        if self.unet_model_class is not None and current_unet_class is not None and current_unet_class is not self.unet_model_class:
+            target = getattr(getattr(process.sd_model, "sd_checkpoint_info", None), "short_title", current_unet_class.__name__)
+            from modules_forge import native_pipeline
+            native_pipeline.notice(process, f"IP-Adapter {self.model_filename}: loaded for {self.unet_model_class.__name__}, skipped on {target}")
+            return
         if self.positive_advanced_weighting is None:
             weight = self.strength
             cond["weight_type"] = "original"

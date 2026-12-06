@@ -2,7 +2,7 @@ from modules.shared import opts
 import torch
 import uuid
 import gc
-from modules import prompt_parser, sd_samplers_common, sd_models
+from modules import prompt_parser, sd_samplers_common
 import modules.shared as shared
 from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
 from modules.script_callbacks import CFGDenoisedParams, cfg_denoised_callback
@@ -82,11 +82,11 @@ class CFGDenoiser(torch.nn.Module):
         c, uc = self.p.get_conds()
         self.sampler.sampler_extra_args['cond'] = c
         self.sampler.sampler_extra_args['uncond'] = uc
-        if getattr(self.sampler.model_wrap, 'inner_model', None) not in sd_models.model_data.loaded_sd_models:
+        if getattr(self.sampler.model_wrap, 'inner_model', None) is not shared.sd_model:
             self.sampler.model_wrap = self.inner_model
-            if hasattr(self.sampler, 'unet'):
-                self.sampler.model, self.sampler.unet = shared.sd_model, shared.sd_model.forge_objects.unet
             gc.collect()
+        if hasattr(self.sampler, 'unet'):
+            self.sampler.model, self.sampler.unet = shared.sd_model, shared.sd_model.forge_objects.unet
 
     def pad_cond_uncond(self, cond, uncond):
         empty = shared.sd_model.cond_stage_model_empty_prompt
@@ -139,14 +139,6 @@ class CFGDenoiser(torch.nn.Module):
         if sd_samplers_common.apply_refiner(self, x):
             cond = self.sampler.sampler_extra_args['cond']
             uncond = self.sampler.sampler_extra_args['uncond']
-            # if self.p.scripts is not None:
-            #     self.p.scripts.process_before_every_sampling(
-            #         p=self.p,
-            #         x=self.init_latent,
-            #         noise=x,
-            #         c=cond,
-            #         uc=uncond,
-            #     )
 
         if getattr(shared.opts, "dynamic_clip_skip_enabled", False):
             schedule = getattr(self.p, "dynamic_clip_skip_schedule", None)

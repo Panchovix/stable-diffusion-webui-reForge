@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* Switching to a refiner checkpoint now runs `process_before_every_sampling`, re-applies token merging and schedule patches, and updates `sampler.unet` even when both models are cached, so scripts acting in `process_before_every_sampling` such as Advanced Model Sampling, ControlNet, and IP-Adapter now also apply to the refiner and change outputs relative to previous versions when combined with a refiner (#335).
 * `manual_seed` now also seeds the global `torch` RNG when `randn_source` is `NV`, keeping samplers such as `BatchedBrownianTree` deterministic (#350).
 * Reference ControlNet preprocessors record only the conditional pass and skip CFG sampler hooks when `disable_cfg1_optimization` is set, such as under CFG++ (#120).
 * Fooocus inpaint weight patches now go through a `WeightAdapterBase` adapter so ComfyUI `calculate_weight` and Dynamic VRAM prefetching apply them (#293).
