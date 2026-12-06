@@ -1,3 +1,4 @@
+import os
 import re
 
 import gradio as gr
@@ -9,7 +10,7 @@ import lora  # noqa:F401
 import lora_patches
 import extra_networks_lora
 import ui_extra_networks_lora
-from modules import script_callbacks, ui_extra_networks, extra_networks, shared
+from modules import extensions, script_callbacks, ui_extra_networks, extra_networks, shared
 from modules_forge import lora_hooks
 
 
@@ -23,9 +24,17 @@ def before_ui():
     networks.extra_network_lora = extra_networks_lora.ExtraNetworkLora()
     extra_networks.register_extra_network(networks.extra_network_lora)
     extra_networks.register_extra_network_alias(networks.extra_network_lora, "lyco")
+    extra_networks.register_extra_network_alias(networks.extra_network_lora, "loractl")
+
+
+def warn_external_loractl():
+    for ext in extensions.active():
+        if not ext.is_builtin and os.path.isfile(os.path.join(ext.path, "loractl", "lib", "lora_ctl_network.py")):
+            print(f"LoRA: the {ext.name} extension rewrites the weights of every <lora:...> tag before the built-in step schedules read them while its Dynamic Lora Weights are enabled: disable the extension to use the built-in schedules")
 
 
 networks.originals = lora_patches.LoraPatches()
+warn_external_loractl()
 
 script_callbacks.on_model_loaded(networks.assign_network_names_to_compvis_modules)
 script_callbacks.on_cfg_denoiser(lora_hooks.on_cfg_denoiser, name="lora_step_schedule")

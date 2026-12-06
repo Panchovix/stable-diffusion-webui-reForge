@@ -187,6 +187,21 @@ def native_route(unet, specs, sampler="euler", steps=8):
     return sampling_host.sample_native(unet, pos, neg, torch.zeros([1, 4, 8, 8]), seed=7, sampler=sampler, steps=steps, sigmas=sigmas, cfg=5.0, p=p)
 
 
+def processing_route(unet, specs, sampler="euler", steps=8):
+    import types
+    import torch
+    from modules_forge import sampling_host
+
+    clip = types.SimpleNamespace(tokenize=lambda text: text, encode_from_tokens_scheduled=lambda text: [[torch.full([1, 2, 4], 1.0 if text else -1.0), {}]])
+    objects = types.SimpleNamespace(unet=unet, clip=clip, vae=types.SimpleNamespace(decode=lambda samples: samples.movedim(1, -1)))
+    objects.shallow_copy = lambda: types.SimpleNamespace(**vars(objects))
+    p = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=None, forge_objects_after_applying_lora=objects), enable_hr=False, init_latent=None,
+                              batch_size=1, height=64, width=64, prompts=["a"], negative_prompts=[""], sampler_name={"euler": "Euler", "heun": "Heun"}[sampler],
+                              scheduler="Automatic", steps=steps, refiner_checkpoint_info=None, cfg_scale=5.0, seed=7, seeds=[7], extra_generation_params={},
+                              _lora_hook_specs=specs)
+    return torch.stack(list(sampling_host.sample_processing(p, "nativo")))
+
+
 def a1111_route(unet, specs, sampler="euler", steps=8):
     import types
     import torch
@@ -268,7 +283,7 @@ def mechanism_checks():
             checks["native route: on_cfg_denoiser of the schedules registered without a LoRA schedule gives the latent without callbacks"] = torch.equal(plain, native_route(toy_unet(base_weight), []))
             script_callbacks.on_cfg_denoiser(lambda params: steps_seen.append((params.sampling_step, params.denoiser.steps_done)))
 
-            for route_name, route in (("native", native_route), ("A1111", a1111_route)):
+            for route_name, route in (("native", native_route), ("A1111", a1111_route), ("sampling_host_mode nativo", processing_route)):
                 seen, restored = {}, True
                 for text in ("0@0,1@1", "[0@0,1@1]", "1@0,0@1", "0.5@0.3,1@1", "0~0,1~4"):
                     for sampler in ("euler", "heun"):
@@ -293,8 +308,102 @@ def mechanism_checks():
                 up, down, once = (route(toy_unet(base_weight), [spec(rnd, text)]) for text in ("0@0,1@1", "1@0,0@1", "0@0,1@1"))
                 checks[f"{route_name} route: a ramp up differs from the static LoRA and from the ramp down, and repeats"] = (
                     not torch.equal(up, hooked[1.0]) and not torch.equal(up, down) and torch.equal(up, once))
+            checks["sampling_host_mode nativo: the latent of the native route with a curve"] = torch.equal(
+                processing_route(toy_unet(base_weight), [spec(rnd, "0@0,1@1")]), native_route(toy_unet(base_weight), [spec(rnd, "0@0,1@1")]))
         finally:
             script_callbacks.clear_callbacks()
+    return checks
+
+
+def activate_checks():
+    import types
+    import torch
+    from unittest import mock
+    from modules import extra_networks, infotext_utils, sd_models, shared
+    from modules_forge import lora_hooks
+
+    lora_ext = os.path.join(ROOT, "extensions-builtin", "Lora")
+    if lora_ext not in sys.path:
+        sys.path.insert(0, lora_ext)
+    import extra_networks_lora
+    import network
+    import networks
+
+    checks = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "x.safetensors")
+        save_lora(path, torch.eye(4).view(4, 4, 1, 1), torch.eye(4).view(4, 4, 1, 1))
+        on_disk = network.NetworkOnDisk("x", path)
+        on_disk.read_hash()
+        available = {"x": on_disk}
+        sd_model = types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=toy_unet(), clip=None), lora_matched_keys={})
+        ext = extra_networks_lora.ExtraNetworkLora()
+
+        def activate(text, p=None, hr=False):
+            if p is None:
+                p = types.SimpleNamespace(all_prompts=[f"a cat {text}"], steps=8, hr_second_pass_steps=4, sd_model=sd_model, extra_generation_params={}, comments={})
+                p.comment = lambda message: p.comments.__setitem__(message, 1)
+            p.is_hr_pass, p.loaded = hr, []
+            with mock.patch.dict(networks.available_networks, available, clear=True), \
+                    mock.patch.dict(networks.available_network_aliases, available, clear=True), \
+                    mock.patch.object(networks, "load_networks", lambda *args: p.loaded.append(tuple(list(x) for x in args))), \
+                    mock.patch.object(sd_models.model_data, "sd_model", sd_model), \
+                    mock.patch.dict(shared.opts.data, {"sd_lora": "None", "lora_add_hashes_to_infotext": True}):
+                ext.activate(p, extra_networks.parse_prompts(p.all_prompts)[1]["lora"])
+            return p
+
+        def summary(p):
+            specs = [(str(s.hook_group.hooks[0].hook_keyframe.curve) if isinstance(s.hook_group.hooks[0].hook_keyframe, lora_hooks.StepScheduleKeyframeGroup)
+                      else [(k.start_percent, k.strength) for k in s.hook_group.hooks[0].hook_keyframe.keyframes], s.hook_group.hooks[0]._strength_model, s.mask_spec)
+                     for s in p._lora_hook_specs]
+            return p.loaded[0], specs, p.extra_generation_params.get("Lora schedule")
+
+        x = ["x"]
+        unchanged = {
+            "<lora:x:0.8>": ((x, [0.8], [0.8], [None]), [], None),
+            "<lora:x:0.8:0.5>": ((x, [0.8], [0.5], [None]), [], None),
+            "<lora:x:0.8:te=0.5:dyn=4>": ((x, [0.5], [0.5], [4]), [], None),
+            "<lora:x:1:start=0.5>": ((x, [1.0], [0.0], [None]), [([(0.0, 0.0), (0.5, 1.0)], 1.0, None)], None),
+            "<lora:x:0.8:schedule=0@0,1@0.5>": ((x, [0.8], [0.0], [None]), [([(0.0, 0.0), (0.5, 1.0)], 0.8, None)], None),
+            "<lora:x:0.8:start=0.25:end=0.75:mask=left>": (([], [], [], []), [([(0.0, 0.0), (0.25, 1.0), (0.75, 0.0)], 0.8, "left")], None),
+        }
+        checks["static tags and the schedule=, start=, end= and mask= tags of #199 load as before, without a step schedule"] = all(
+            summary(activate(text)) == expected for text, expected in unchanged.items())
+        scheduled = {
+            "<lora:x:0@0,1@1>": (([], [], [], []), [("0@0,1@1", 1.0, None)], "x=0@0,1@1"),
+            "<lora:x:[0@0, 1@1]>": (([], [], [], []), [("[0@0,1@1]", 1.0, None)], "x=[0@0,1@1]"),
+            "<lora:x:0.8:0@0,1@1>": ((x, [0.8], [0.0], [None]), [("0@0,1@1", 1.0, None)], "x=0@0,1@1"),
+            "<lora:x:1:unet=0~0,1~4>": ((x, [1.0], [0.0], [None]), [("0@0,1@4", 1.0, None)], "x=0@0,1@4"),
+            "<lora:x:0.5@0,1@1:te=1>": ((x, [1.0], [1.0], [None]), [], None),
+            "<lora:x:0@0,1@1:mask=left>": (([], [], [], []), [("0@0,1@1", 1.0, "left")], "x=0@0,1@1"),
+            "<lora:x:1@0,1@1>": ((x, [1.0], [1.0], [None]), [], None),
+            "<lora:x:[0.8@0,0.8@1]>": ((x, [0.8], [0.8], [None]), [], None),
+            "<lora:x:1@0,1@1:start=0.5>": ((x, [1.0], [0.0], [None]), [([(0.0, 0.0), (0.5, 1.0)], 1.0, None)], None),
+        }
+        checks["curves: a hook with the curve of the diffusion model, the text encoder static at w(0) or te, a constant curve loads as its number"] = all(
+            summary(activate(text)) == expected for text, expected in scheduled.items())
+        replaced = activate("<lora:x:0@0,1@1:start=0.5>")
+        checks["a curve with start= says that it replaces it"] = summary(replaced)[1] == [("0@0,1@1", 1.0, None)] and replaced.comments == {"LoRA x: its step weights replace schedule=, start= and end=": 1}
+
+        hires = {}
+        for text in ("<lora:x:0.8:hr=0.5>", "<lora:x:1:hr=0@0,1@1>", "<lora:x:0@0,1@1>", "<lora:x:0@0,1@1:hr=1@0,0@1>"):
+            first = activate(text)
+            hires[text] = (summary(first), summary(activate(text, first, hr=True)))
+        checks["hires fix: the second activate takes hr= for both weights, so its text encoder is w(0) of the hr curve, and Lora schedule adds the hires curve when it differs"] = hires == {
+            "<lora:x:0.8:hr=0.5>": (((x, [0.8], [0.8], [None]), [], None), ((x, [0.5], [0.5], [None]), [], None)),
+            "<lora:x:1:hr=0@0,1@1>": (((x, [1.0], [1.0], [None]), [], None), (([], [], [], []), [("0@0,1@1", 1.0, None)], "x hr=0@0,1@1")),
+            "<lora:x:0@0,1@1>": ((([], [], [], []), [("0@0,1@1", 1.0, None)], "x=0@0,1@1"), (([], [], [], []), [("0@0,1@1", 1.0, None)], "x=0@0,1@1")),
+            "<lora:x:0@0,1@1:hr=1@0,0@1>": ((([], [], [], []), [("0@0,1@1", 1.0, None)], "x=0@0,1@1"), ((x, [1.0], [0.0], [None]), [("1@0,0@1", 1.0, None)], "x=0@0,1@1; x hr=1@0,0@1")),
+        }
+
+        neo = activate("<lora:x:[0@0,1@1]>")
+        fields = {"Steps": 8, "Lora hashes": neo.extra_generation_params["Lora hashes"], "Lora schedule": "x=0@0,1@1; x hr=[1@0,0@1]", "Version": "f1"}
+        text = "a cat <lora:x:[0@0,1@1]>\nSteps: 8, Lora hashes: {}, Lora schedule: {}, Version: f1".format(*(infotext_utils.quote(fields[k]) for k in ("Lora hashes", "Lora schedule")))
+        pasted = infotext_utils.parse_generation_parameters(text)
+        without = infotext_utils.parse_generation_parameters(text.replace(f", Lora schedule: {infotext_utils.quote(fields['Lora schedule'])}", ""))
+        checks["infotext: a Forge Neo tag lists its hash, Lora schedule pastes back as written and leaves the other fields as without it"] = (
+            neo.extra_generation_params["Lora hashes"] == f"x: {on_disk.shorthash}" and pasted["Lora schedule"] == fields["Lora schedule"]
+            and pasted["Prompt"] == "a cat <lora:x:[0@0,1@1]>" and {k: v for k, v in pasted.items() if k != "Lora schedule"} == without)
     return checks
 
 
@@ -311,6 +420,7 @@ def main():
         importlib.import_module("modules.processing")
         checks = parser_checks()
         checks.update(mechanism_checks())
+        checks.update(activate_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

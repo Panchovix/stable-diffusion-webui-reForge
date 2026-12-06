@@ -46,6 +46,8 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
     remove_symbols = str.maketrans('', '', ":,")
 
     def activate(self, p, params_list):
+        from modules_forge import lora_hooks
+
         additional = shared.opts.sd_lora
 
         self.errors.clear()
@@ -62,20 +64,31 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
         hook_specs = []
         hooked_hashes = []
         hooked_te_filenames = set()
+        schedules = {}
+        is_hr_pass = getattr(p, "is_hr_pass", False)
         for params in params_list:
             assert params.items
             name = params.positional[0]
-            is_at_sched = len(params.positional) > 1 and "@" in str(params.positional[1])
-            is_hooked = is_at_sched or any(k in params.named for k in _HOOK_KEYS)
+            # loractl and Forge Neo weights: a curve of the diffusion model goes through a hook, numbers stay static
+            is_step = lora_hooks.has_step_weights(params)
+            curve = None
+            if is_step:
+                step_te, step_unet = lora_hooks.pass_weights(params, is_hr_pass)
+                if isinstance(step_unet, lora_hooks.StepCurve):
+                    curve, step_unet = step_unet, 1.0
+            is_hooked = curve is not None or any(k in params.named for k in _HOOK_KEYS)
 
             if not is_hooked:
                 names.append(name)
 
-                te_multiplier = float(params.positional[1]) if len(params.positional) > 1 else 1.0
-                te_multiplier = float(params.named.get("te", te_multiplier))
+                if is_step:
+                    te_multiplier, unet_multiplier = step_te, step_unet
+                else:
+                    te_multiplier = float(params.positional[1]) if len(params.positional) > 1 else 1.0
+                    te_multiplier = float(params.named.get("te", te_multiplier))
 
-                unet_multiplier = float(params.positional[2]) if len(params.positional) > 2 else te_multiplier
-                unet_multiplier = float(params.named.get("unet", unet_multiplier))
+                    unet_multiplier = float(params.positional[2]) if len(params.positional) > 2 else te_multiplier
+                    unet_multiplier = float(params.named.get("unet", unet_multiplier))
 
                 dyn_dim = int(params.positional[3]) if len(params.positional) > 3 else None
                 dyn_dim = int(params.named["dyn"]) if "dyn" in params.named else dyn_dim
@@ -85,8 +98,6 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                 dyn_dims.append(dyn_dim)
                 continue
 
-            from modules_forge import lora_hooks
-
             net_on_disk = _resolve_network_on_disk(name)
             if net_on_disk is None:
                 print(f"Networks not found: {name}")
@@ -94,20 +105,32 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
             if not getattr(net_on_disk, "shorthash", None) and callable(getattr(net_on_disk, "read_hash", None)):
                 net_on_disk.read_hash()
 
-            base_te = 1.0 if is_at_sched else (float(params.positional[1]) if len(params.positional) > 1 else 1.0)
-            te_multiplier = float(params.named.get("te", base_te))
-            unet_multiplier = float(params.named.get("unet", float(params.positional[2]) if len(params.positional) > 2 else te_multiplier))
+            if is_step:
+                te_multiplier, unet_multiplier = step_te, step_unet
+            else:
+                base_te = float(params.positional[1]) if len(params.positional) > 1 else 1.0
+                te_multiplier = float(params.named.get("te", base_te))
+                unet_multiplier = float(params.named.get("unet", float(params.positional[2]) if len(params.positional) > 2 else te_multiplier))
             dyn_dim = int(params.positional[3]) if len(params.positional) > 3 else None
             dyn_dim = int(params.named["dyn"]) if "dyn" in params.named else dyn_dim
-            sched_str = str(params.positional[1]) if is_at_sched else params.named.get("schedule")
-            sched_steps = (getattr(p, "hr_second_pass_steps", 0) or getattr(p, "steps", None)) if getattr(p, "is_hr_pass", False) else getattr(p, "steps", None)
-            keyframes = lora_hooks.parse_lora_schedule(
-                schedule=sched_str,
-                start=params.named.get("start"),
-                end=params.named.get("end"),
-                base_weight=1.0,
-                total_steps=sched_steps,
-            )
+            sched_steps = (getattr(p, "hr_second_pass_steps", 0) or getattr(p, "steps", None)) if is_hr_pass else getattr(p, "steps", None)
+            keyframes = None
+            if curve is None:
+                keyframes = lora_hooks.parse_lora_schedule(
+                    schedule=params.named.get("schedule"),
+                    start=params.named.get("start"),
+                    end=params.named.get("end"),
+                    base_weight=1.0,
+                    total_steps=sched_steps,
+                )
+            else:
+                schedules[name.translate(self.remove_symbols)] = str(curve)
+                if any(k in params.named for k in ("schedule", "start", "end")):
+                    from modules_forge import native_pipeline
+                    msg = f"LoRA {name}: its step weights replace schedule=, start= and end="
+                    native_pipeline.notice(p, msg)
+                    if hasattr(p, "comment"):
+                        p.comment(msg)
             mask_spec = params.named.get("mask")
             mask_strength = float(params.named.get("mask_strength", 1.0))
             set_cond_area = params.named.get("area", "default")
@@ -133,6 +156,8 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                 strength_model=unet_multiplier,
                 strength_clip=0.0,
                 keyframes=keyframes,
+                curve=curve,
+                total_steps=sched_steps,
             )
             hook_specs.append(
                 lora_hooks.LoraHookSpec(
@@ -150,7 +175,6 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
 
         networks.load_networks(names, te_multipliers, unet_multipliers, dyn_dims)
         if hook_specs:
-            from modules_forge import lora_hooks
             lora_hooks.attach_lora_hooks(p, hook_specs)
 
         matched = getattr(shared.sd_model, "lora_matched_keys", {})
@@ -177,6 +201,18 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
 
             if p.lora_hashes:
                 p.extra_generation_params["Lora hashes"] = ', '.join(f'{k}: {v}' for k, v in p.lora_hashes.items())
+
+        if not is_hr_pass or not hasattr(p, "lora_schedules"):
+            p.lora_schedules = {}
+        for key, text in schedules.items():
+            if not is_hr_pass:
+                p.lora_schedules[key] = text
+            elif p.lora_schedules.get(key) != text:
+                p.lora_schedules[f"{key} hr"] = text
+        if p.lora_schedules:
+            p.extra_generation_params["Lora schedule"] = "; ".join(f"{k}={v}" for k, v in p.lora_schedules.items())
+        else:
+            p.extra_generation_params.pop("Lora schedule", None)
 
     def deactivate(self, p):
         if self.errors:
