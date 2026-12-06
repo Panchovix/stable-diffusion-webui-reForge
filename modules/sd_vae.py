@@ -74,6 +74,33 @@ def restore_base_vae(model):
         _load_vae_dict(model, base_vae)
         loaded_vae_file = None
     delete_base_vae()
+    apply_vae_reflective_padding(getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None))
+
+
+def apply_vae_reflective_padding(vae_or_module, enabled=None):
+    import torch
+
+    if vae_or_module is None:
+        return
+    first_stage = getattr(vae_or_module, "first_stage_model", vae_or_module)
+    if first_stage is None or not hasattr(first_stage, "modules"):
+        return
+    if enabled is None:
+        enabled = getattr(shared.opts, "reflective_padding_vae_sd", "Disabled") == "Enabled"
+    else:
+        enabled = bool(enabled)
+    if getattr(first_stage, "_reflective_padding_enabled", False) == enabled:
+        return
+    for module in first_stage.modules():
+        if isinstance(module, torch.nn.Conv2d):
+            if isinstance(module.padding, str):
+                continue
+            pad_h, pad_w = module.padding if isinstance(module.padding, tuple) else (module.padding, module.padding)
+            if pad_h > 0 or pad_w > 0:
+                if not hasattr(module, "_orig_padding_mode"):
+                    module._orig_padding_mode = module.padding_mode
+                module.padding_mode = "reflect" if enabled else module._orig_padding_mode
+    first_stage._reflective_padding_enabled = enabled
 
 
 def get_filename(filepath):
@@ -260,6 +287,7 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     loaded_vae_file = vae_file
     model.base_vae = base_vae
     model.loaded_vae_file = loaded_vae_file
+    apply_vae_reflective_padding(getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None))
 
 
 # don't call this from outside
@@ -267,6 +295,7 @@ def _load_vae_dict(model, vae_dict_1):
     if not isinstance(vae_dict_1, dict):
         model.forge_objects.vae = model.forge_objects_original.vae = model.forge_objects_after_applying_lora.vae = vae_dict_1
         model.first_stage_model = vae_dict_1.first_stage_model
+        apply_vae_reflective_padding(vae_dict_1)
         return
     # Prefer loading into the Forge VAE wrapper if available, because decode/encode in Forge uses it directly.
     forge_vae = getattr(getattr(model, "forge_objects", None), "vae", None)
@@ -298,6 +327,8 @@ def _load_vae_dict(model, vae_dict_1):
         # (e.g. flux2/BN VAEs) and make sure Forge references are updated too.
         print(f"VAE load: state_dict mismatch, rebuilding VAE wrapper ({type(e).__name__}: {e})")
         _rebuild_vae(model, forge_vae, vae_dict_1)
+        return
+    apply_vae_reflective_padding(forge_vae if forge_vae is not None else target_first_stage)
 
 
 def _rebuild_vae(model, forge_vae, vae_dict_1):
@@ -316,6 +347,7 @@ def _rebuild_vae(model, forge_vae, vae_dict_1):
             model.forge_objects_after_applying_lora.vae = rebuilt
 
     model.first_stage_model = rebuilt.first_stage_model
+    apply_vae_reflective_padding(rebuilt)
     print("VAE load: rebuilt VAE wrapper is now active.")
 
 

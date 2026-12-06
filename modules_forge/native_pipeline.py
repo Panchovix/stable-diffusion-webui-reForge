@@ -249,8 +249,11 @@ def audio_latent(p, family, variant):
 
 def encode(vae, pixels):
     import torch
+    from modules import sd_vae
     from modules_forge import dynamic_vram
 
+    if getattr(vae, 'first_stage_model', None) is not None:
+        sd_vae.apply_vae_reflective_padding(vae)
     pixels = pixels.movedim(1, -1).to(device='cpu', dtype=torch.float32).contiguous()
     try:
         return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
@@ -325,8 +328,11 @@ def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, tempo
 
 
 def decode(vae, samples, tiled=None):
+    from modules import sd_vae
     from modules_forge import dynamic_vram
 
+    if getattr(vae, 'first_stage_model', None) is not None:
+        sd_vae.apply_vae_reflective_padding(vae)
     latent = samples.unbind()[0] if samples.is_nested else samples
     try:
         return decode_tiled(vae, latent, **tiled) if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
@@ -591,6 +597,9 @@ def references(p, family):
         return None
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
     vae = p.sd_model.forge_objects.vae
+    if takes_latent and getattr(vae, 'first_stage_model', None) is not None:
+        from modules import sd_vae
+        sd_vae.apply_vae_reflective_padding(vae)
     latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []
 
     def encoder(clip, route, text):

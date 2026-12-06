@@ -180,6 +180,7 @@ Batches of a native family follow ComfyUI's seeds, not A1111's: the whole batch 
 * Known issue: with Flux.1 or Flux2 loaded, setting the text encoder role back to Automatic fails with `needs a text encoder` because those families have no default text encoder file. Choose a text encoder file or load another checkpoint first.
 
 ### Fixes and API:
+* `reflective_padding_vae_sd` now sets `reflect` padding on padded `Conv2d` layers when loading, switching or running a VAE, and restores the original mode when disabled (#422).
 * `--skip-load-model-at-start` is honored during startup initialization instead of enqueueing an immediate checkpoint load (#181).
 * `/sdapi/v1/reload-checkpoint` reloads the checkpoint weights and moves its active patchers to the device (#489).
 * `cleanup_models_gc` drops dead leaked entries from `current_loaded_models` after warning once, avoiding repeated `gc.collect()` runs on every generation (#458).

@@ -520,6 +520,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
 
     @torch.inference_mode()
     def patched_decode_first_stage(x):
+        from modules import sd_vae
+        sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
         sample = sd_model.forge_objects.unet.model.model_config.latent_format.process_out(x)
         if forge_memory.VAE_ALWAYS_TILED:
             sample = sd_model.forge_objects.vae.decode_tiled(sample, tile_x=forge_memory.VAE_DECODE_TILE_SIZE_X, tile_y=forge_memory.VAE_DECODE_TILE_SIZE_Y)
@@ -530,6 +532,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
 
     @torch.inference_mode()
     def patched_encode_first_stage(x):
+        from modules import sd_vae
+        sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
         pixels = x.movedim(1, -1) * 0.5 + 0.5
         if forge_memory.VAE_ALWAYS_TILED:
             sample = sd_model.forge_objects.vae.encode_tiled(pixels, tile_x=forge_memory.VAE_ENCODE_TILE_SIZE_X, tile_y=forge_memory.VAE_ENCODE_TILE_SIZE_Y)
@@ -537,6 +541,9 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
             sample = sd_model.forge_objects.vae.encode(pixels)
         sample = sd_model.forge_objects.unet.model.model_config.latent_format.process_in(sample)
         return sample.to(x)
+
+    from modules import sd_vae
+    sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
 
     sd_model.ema_scope = lambda *args, **kwargs: contextlib.nullcontext()
     sd_model.get_first_stage_encoding = lambda x: x

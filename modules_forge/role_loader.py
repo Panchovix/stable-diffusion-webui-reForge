@@ -264,6 +264,8 @@ def load_vae(path, family=None):
         channels, dimensions = latent_stream(family)
         if (vae.latent_channels, vae.latent_dim) != (channels, dimensions):
             raise RuntimeError(f'The VAE {os.path.basename(path)} makes latents with {vae.latent_channels} channels in {vae.latent_dim} dimensions, but {family.label or family.name} uses {channels} channels in {dimensions} dimensions')
+    from modules import sd_vae
+    sd_vae.apply_vae_reflective_padding(vae)
     return vae
 
 
