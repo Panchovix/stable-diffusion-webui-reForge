@@ -41,7 +41,7 @@ def ipadapter_legacy_checks():
 
     ipa_mod = load_ipadapter_module()
     legacy_mod = load_legacy_preprocessor_module()
-    from lib_ipadapter.IPAdapterPlus import MLPProjModelFaceId, ProjModelFaceIdPlus
+    from lib_ipadapter.IPAdapterPlus import ImageProjModel, MLPProjModelFaceId, ProjModelFaceIdPlus, Resampler
     checks = {}
     cpu = torch.device("cpu")
 
@@ -106,6 +106,42 @@ def ipadapter_legacy_checks():
         err_msg = str(e)
     checks["InsightFaceModel.run_model raises clean Exception without NameError when no face is found"] = (
         err_msg == "Insightface: No face found in image."
+    )
+
+    # 4) Default target_blocks is None (not (None,)) and legacy CLIP vision dict inputs work for standard & Plus SD1.5/SDXL
+    std_sd15 = {
+        "image_proj": ImageProjModel(cross_attention_dim=768, clip_embeddings_dim=1024, clip_extra_context_tokens=4).state_dict(),
+        "ip_adapter": {"1.to_k_ip.weight": torch.zeros((768, 768), dtype=torch.float32)},
+    }
+    patcher_std = ipa_mod.IPAdapterPatcher(std_sd15, "ip-adapter_sd15.safetensors")
+    legacy_clip_std = {
+        "image_embeds": torch.randn((1, 1024), dtype=torch.float32),
+        "hidden_states": [torch.zeros((1, 257, 1280)), torch.randn((1, 257, 1280)), torch.zeros((1, 257, 1280))],
+    }
+    proc_std = make_process()
+    patcher_std.process_before_every_sampling(proc_std, legacy_clip_std, None)
+    attn2_std = proc_std.sd_model.forge_objects.unet.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
+
+    plus_sdxl = {
+        "image_proj": Resampler(dim=1280, depth=4, dim_head=64, heads=20, num_queries=16, embedding_dim=1280, output_dim=2048, ff_mult=4).state_dict(),
+        "ip_adapter": {"1.to_k_ip.weight": torch.zeros((2048, 2048), dtype=torch.float32)},
+    }
+    patcher_plus_sdxl = ipa_mod.IPAdapterPatcher(plus_sdxl, "ip-adapter-plus_sdxl_vit-h.safetensors")
+    legacy_clip_plus = {
+        "image_embeds": torch.randn((1, 1280), dtype=torch.float32),
+        "hidden_states": [torch.zeros((1, 257, 1280)), torch.randn((1, 257, 1280)), torch.zeros((1, 257, 1280))],
+    }
+    proc_plus_sdxl = make_process()
+    patcher_plus_sdxl.process_before_every_sampling(proc_plus_sdxl, legacy_clip_plus, None)
+    attn2_plus_sdxl = proc_plus_sdxl.sd_model.forge_objects.unet.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
+
+    checks["IPAdapterPatcher sets target_blocks=None and supports legacy CLIP vision dicts for standard SD1.5 and Plus SDXL"] = (
+        patcher_std.target_blocks is None
+        and patcher_plus_sdxl.target_blocks is None
+        and len(attn2_std) > 0
+        and len(attn2_plus_sdxl) > 0
+        and "weight_type" not in legacy_clip_std
+        and "weight_type" not in legacy_clip_plus
     )
 
     return checks
