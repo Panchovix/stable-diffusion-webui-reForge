@@ -1,3 +1,4 @@
+import fnmatch
 import os
 import re
 import sys
@@ -12,6 +13,21 @@ from modules import shared, paths, script_callbacks, extensions, script_loading,
 topological_sort = util.topological_sort
 
 AlwaysVisible = object()
+
+MEDIA_TABS = ('video', 'audio')
+"""Top-level tabs of the video and audio families. Each has a runner of its own, scripts_video and scripts_audio, that
+takes only the scripts that show in it; there a script is shown as in txt2img, with show(False)."""
+
+MEDIA_SCRIPTS = {
+    'sampler': MEDIA_TABS,
+    'seed': MEDIA_TABS,
+    'family': MEDIA_TABS,
+    'comments': MEDIA_TABS,
+    'controlnet': ('video',),
+    'dynamic prompts v*': MEDIA_TABS,
+}
+"""The media tabs of the built-in scripts and of the extensions that act on the video or audio families, by lowercase
+title (fnmatch patterns), for the scripts that do not set Script.media_tabs."""
 
 class MaskBlendArgs:
     def __init__(self, current_latent, nmask, init_latent, mask, blended_latent, denoiser=None, sigma=None):
@@ -98,6 +114,10 @@ class Script:
 
     sorting_priority = 0
     """Larger number will appear downwards in the UI."""
+
+    media_tabs = None
+    """The media tabs ('video', 'audio') the script shows in. None leaves it to MEDIA_SCRIPTS: a script in neither shows
+    only in txt2img and img2img."""
 
     def title(self):
         """this function should return the title of the script. This is what will be displayed in the dropdown menu."""
@@ -346,8 +366,9 @@ class Script:
     def elem_id(self, item_id):
         """helper function to generate id for a HTML element, constructs final id out of script name, tab and user-supplied item_id"""
 
-        need_tabname = self.show(True) == self.show(False)
-        tabkind = 'img2img' if self.is_img2img else 'txt2img'
+        media = self.tabname in MEDIA_TABS
+        need_tabname = media or self.show(True) == self.show(False)
+        tabkind = self.tabname if media else 'img2img' if self.is_img2img else 'txt2img'
         tabname = f"{tabkind}_" if need_tabname else ""
         title = re.sub(r'[^a-z_0-9]', '', re.sub(r'\s', '_', self.title().lower()))
 
@@ -366,8 +387,9 @@ class ScriptBuiltinUI(Script):
     def elem_id(self, item_id):
         """helper function to generate id for a HTML element, constructs final id out of tab and user-supplied item_id"""
 
-        need_tabname = self.show(True) == self.show(False)
-        tabname = ('img2img' if self.is_img2img else 'txt2img') + "_" if need_tabname else ""
+        media = self.tabname in MEDIA_TABS
+        need_tabname = media or self.show(True) == self.show(False)
+        tabname = (self.tabname if media else 'img2img' if self.is_img2img else 'txt2img') + "_" if need_tabname else ""
 
         return f'{tabname}{item_id}'
 
@@ -541,10 +563,12 @@ def load_scripts():
             current_basedir = paths.script_path
             timer.startup_timer.record(scriptfile.filename)
 
-    global scripts_txt2img, scripts_img2img, scripts_postproc
+    global scripts_txt2img, scripts_img2img, scripts_video, scripts_audio, scripts_postproc
 
     scripts_txt2img = ScriptRunner()
     scripts_img2img = ScriptRunner()
+    scripts_video = ScriptRunner()
+    scripts_audio = ScriptRunner()
     scripts_postproc = scripts_postprocessing.ScriptPostprocessingRunner()
 
 
@@ -555,6 +579,16 @@ def wrap_call(func, filename, funcname, *args, default=None, **kwargs):
         errors.report(f"Error calling: {filename}/{funcname}", exc_info=True)
 
     return default
+
+
+def shows_in_tab(script, tabname):
+    if tabname not in MEDIA_TABS:
+        return True
+    tabs = script.media_tabs
+    if tabs is None:
+        title = (wrap_call(script.title, script.filename, "title") or "").lower()
+        tabs = next((found for pattern, found in MEDIA_SCRIPTS.items() if fnmatch.fnmatchcase(title, pattern)), ())
+    return tabname in tabs
 
 
 class ScriptRunner:
@@ -593,7 +627,9 @@ class ScriptRunner:
         self.on_after_component_elem_id = {}
         """dict of callbacks to be called after an element is created; key=elem_id, value=list of callbacks"""
 
-    def initialize_scripts(self, is_img2img):
+    def initialize_scripts(self, is_img2img, tabname=None):
+        """tabname is one of MEDIA_TABS for the runner of a media tab, which takes is_img2img False."""
+
         from modules import scripts_auto_postprocessing
 
         self.scripts.clear()
@@ -612,7 +648,10 @@ class ScriptRunner:
             script.filename = script_data.path
             script.is_txt2img = not is_img2img
             script.is_img2img = is_img2img
-            script.tabname = "img2img" if is_img2img else "txt2img"
+            script.tabname = tabname or ("img2img" if is_img2img else "txt2img")
+
+            if not shows_in_tab(script, script.tabname):
+                continue
 
             visibility = script.show(script.is_img2img)
 
@@ -1065,6 +1104,8 @@ class ScriptRunner:
 
 scripts_txt2img: ScriptRunner = None
 scripts_img2img: ScriptRunner = None
+scripts_video: ScriptRunner = None
+scripts_audio: ScriptRunner = None
 scripts_postproc: scripts_postprocessing.ScriptPostprocessingRunner = None
 scripts_current: ScriptRunner = None
 
@@ -1073,6 +1114,8 @@ def reload_script_body_only():
     cache = {}
     scripts_txt2img.reload_sources(cache)
     scripts_img2img.reload_sources(cache)
+    scripts_video.reload_sources(cache)
+    scripts_audio.reload_sources(cache)
 
 
 reload_scripts = load_scripts  # compatibility alias

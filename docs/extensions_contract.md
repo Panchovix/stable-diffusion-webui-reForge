@@ -98,6 +98,24 @@ A schedule can stand in any weight of the tag, with the cascade of loractl: the 
 - LoRA Block Weight does not see the diffusion model part of a LoRA with a schedule, as with any hooked LoRA.
 - The loractl extension (`sd-webui-loractl` and `sd_webui_loractl_reforge_y`), while its Dynamic Lora Weights are enabled, replaces the lora extra network and rewrites every tag to weight 1 before the built-in schedules read it, and reloads the LoRA at each step itself. Enabling it once also registers its own network as the `loractl` alias and leaves it there until a restart, also after it is turned off, so `<loractl:...>` tags stop reaching the built-in and their LoRA is dropped (`<lora:...>` keeps working). The console says so at startup when it is enabled. Disable the extension in Extensions when using the built-in schedules.
 
+## Video and Audio tabs
+
+The Video and Audio tabs (ids `video` and `audio`, `modules.scripts.MEDIA_TABS`) have runners of their own, `modules.scripts.scripts_video` and `scripts_audio`, built as txt2img: the scripts there get `is_img2img` `False`, `is_txt2img` `True` and `tabname` `video` or `audio`, and `show(False)` decides between always visible and the Script dropdown. A script shows in a media tab only when it is marked for it, so the UIs written for txt2img and img2img stay out of these tabs:
+
+- `media_tabs = ('video',)`, `('audio',)` or `('video', 'audio')` on the `Script` class marks it.
+- Without it, `modules.scripts.MEDIA_SCRIPTS` decides by the lowercase title (fnmatch patterns), for the built-in scripts and the extensions known to act on the video or audio families.
+
+| Script | Video | Audio | Why |
+|---|---|---|---|
+| Sampler, Seed, Family (built in) | yes | yes | the controls of the tab |
+| Comments (built in) | yes | yes | it strips the comments of the prompts, whatever the family |
+| ControlNet (built in) | yes | no | the model patches of the video families (MiniMax H3 Fun); no audio family takes a ControlNet |
+| Dynamic Prompts (`sd-dynamic-prompts`) | yes | yes | it only rewrites the prompts |
+
+Left out until they are checked on a video or audio family: the scripts that the native families gate by capability (`modules_forge/feature_gate.py`: FreeU, SAG, HyperTile, Kohya HRFix and MultiDiffusion need UNet blocks or 4D latents, which no video or audio family has, Latent Modifier, Dynamic Thresholding and APG need discrete timesteps), Advanced Model Sampling, RescaleCFG, Mahiro CFG, Never OOM, NegPiP (no effect on the native families), LoRA Block Weight, the image region and detailer extensions (Regional Prompter, Forge Couple, ADetailer), the Refiner, and the selectable scripts (X/Y/Z plot, Prompts from file and the rest), which build image grids or loops.
+
+Element ids in a media tab take the tab as prefix also for the scripts whose `show` differs between txt2img and img2img: `script_video_<title>_<item>` from `Script.elem_id` and `video_<item>` from `ScriptBuiltinUI.elem_id`. ControlNet takes `<tab>_generate`, `<tab>_width` and `<tab>_height` of a media tab, and registers the callbacks of its units in that tab once the tab has them: there is no hires fix option, and the Audio tab has no size.
+
 ## Gradio 4
 
 The UI runs on Gradio 4.40.0 (gradio_client 1.2.0), so `importlib.metadata.version("gradio")` gives `4.40.0` and an extension that picks its code by the Gradio version takes its Gradio 4 branch: Forge Couple its Forge Neo code, with a ForgeCanvas for its mask, and Regional Prompter a `gr.ImageEditor` in its Mask tab.

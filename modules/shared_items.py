@@ -136,7 +136,8 @@ def ui_reorder_categories():
     yield from ui_reorder_categories_builtin_items
 
     sections = {}
-    for script in scripts.scripts_txt2img.scripts + scripts.scripts_img2img.scripts:
+    runners = [x for x in (scripts.scripts_txt2img, scripts.scripts_img2img, scripts.scripts_video, scripts.scripts_audio) if x is not None]
+    for script in [script for runner in runners for script in runner.scripts]:
         if isinstance(script.section, str) and script.section not in ui_reorder_categories_builtin_items:
             sections[script.section] = 1
 
@@ -161,16 +162,20 @@ def callbacks_order_settings():
     for method_name in scripts.scripts_txt2img.callback_names:
         callback_options["script_" + method_name] = scripts.scripts_txt2img.create_ordered_callbacks_list(method_name, enable_user_sort=False)
 
-    for method_name in scripts.scripts_img2img.callback_names:
-        callbacks = callback_options.get("script_" + method_name, [])
+    for runner in (scripts.scripts_img2img, scripts.scripts_video, scripts.scripts_audio):
+        if runner is None:
+            continue
 
-        for addition in scripts.scripts_img2img.create_ordered_callbacks_list(method_name, enable_user_sort=False):
-            if any(x.name == addition.name for x in callbacks):
-                continue
+        for method_name in runner.callback_names:
+            callbacks = callback_options.get("script_" + method_name, [])
 
-            callbacks.append(addition)
+            for addition in runner.create_ordered_callbacks_list(method_name, enable_user_sort=False):
+                if any(x.name == addition.name for x in callbacks):
+                    continue
 
-        callback_options["script_" + method_name] = callbacks
+                callbacks.append(addition)
+
+            callback_options["script_" + method_name] = callbacks
 
     for category, callbacks in callback_options.items():
         if not callbacks:
