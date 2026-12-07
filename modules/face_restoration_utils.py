@@ -45,15 +45,16 @@ def create_face_helper(device) -> FaceRestoreHelper:
     from facexlib.utils.face_restoration_helper import FaceRestoreHelper
     if hasattr(retinaface, 'device'):
         retinaface.device = device
-    return FaceRestoreHelper(
-        upscale_factor=1,
-        face_size=512,
-        crop_ratio=(1, 1),
-        det_model='retinaface_resnet50',
-        save_ext='png',
-        use_parse=True,
-        device=device,
-    )
+    with torch.inference_mode(False), torch.no_grad():
+        return FaceRestoreHelper(
+            upscale_factor=1,
+            face_size=512,
+            crop_ratio=(1, 1),
+            det_model='retinaface_resnet50',
+            save_ext='png',
+            use_parse=True,
+            device=device,
+        )
 
 
 def restore_with_face_helper(
@@ -80,7 +81,7 @@ def restore_with_face_helper(
         for cropped_face in face_helper.cropped_faces:
             cropped_face_t = bgr_image_to_rgb_tensor(cropped_face / 255.0)
             normalize(cropped_face_t, (0.5, 0.5, 0.5), (0.5, 0.5, 0.5), inplace=True)
-            cropped_face_t = cropped_face_t.unsqueeze(0).to(devices.device_codeformer)
+            cropped_face_t = cropped_face_t.unsqueeze(0).to(getattr(face_helper, "device", devices.device_codeformer))
 
             try:
                 with torch.no_grad():
@@ -127,13 +128,15 @@ class CommonFaceRestoration(face_restoration.FaceRestoration):
         return create_face_helper(self.get_device())
 
     def send_model_to(self, device):
-        if self.net:
-            logger.debug("Sending %s to %s", self.net, device)
-            self.net.to(device)
-        if self.face_helper:
-            logger.debug("Sending face helper to %s", device)
-            self.face_helper.face_det.to(device)
-            self.face_helper.face_parse.to(device)
+        face_helper = self.__dict__.get("face_helper")
+        with torch.inference_mode(False), torch.no_grad():
+            if self.net is not None:
+                logger.debug("Sending %s to %s", self.net, device)
+                self.net.to(device)
+            if face_helper is not None:
+                logger.debug("Sending face helper to %s", device)
+                face_helper.face_det.to(device)
+                face_helper.face_parse.to(device)
 
     def get_device(self):
         raise NotImplementedError("get_device must be implemented by subclasses")
@@ -148,7 +151,8 @@ class CommonFaceRestoration(face_restoration.FaceRestoration):
     ) -> np.ndarray:
         try:
             if self.net is None:
-                self.net = self.load_net()
+                with torch.inference_mode(False), torch.no_grad():
+                    self.net = self.load_net()
         except Exception:
             logger.warning("Unable to load face-restoration model", exc_info=True)
             return np_image
@@ -160,6 +164,18 @@ class CommonFaceRestoration(face_restoration.FaceRestoration):
         finally:
             if shared.opts.face_restoration_unload:
                 self.send_model_to(devices.cpu)
+                devices.torch_gc()
+
+
+def offload_face_restorers() -> None:
+    """Move any loaded face restoration models and face helpers back to CPU."""
+    for restorer in getattr(shared, "face_restorers", ()):
+        send_fn = getattr(restorer, "send_model_to", None)
+        if callable(send_fn):
+            try:
+                send_fn(devices.cpu)
+            except Exception:
+                logger.debug("Failed offloading face restorer %s", restorer, exc_info=True)
 
 
 def patch_facexlib(dirname: str) -> None:

@@ -11,7 +11,9 @@ from comfy import model_management
 
 def prepare_free_memory(aggressive=False):
     if aggressive:
+        from modules import face_restoration_utils
         model_management.unload_all_models()
+        face_restoration_utils.offload_face_restorers()
         print('Cleanup all memory.')
         return
 

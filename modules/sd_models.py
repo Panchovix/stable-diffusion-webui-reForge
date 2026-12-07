@@ -1227,6 +1227,8 @@ def unload_model_weights(model=None):
         model_management.unload_all_models()
     finally:
         forge_memory.drop_unloaded_models()
+        from modules import face_restoration_utils
+        face_restoration_utils.offload_face_restorers()
     
     model_management.soft_empty_cache(force=True)
     gc.collect()

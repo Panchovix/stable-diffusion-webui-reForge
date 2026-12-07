@@ -635,6 +635,103 @@ def core_memory_checks():
         and not desc._inner.weight.is_inference()
     )
 
+    from modules import face_restoration_utils
+
+    class _DummyRestorer(face_restoration_utils.CommonFaceRestoration):
+        def __init__(self, tmp_dir):
+            super().__init__(tmp_dir)
+            self.moves = []
+
+        def get_device(self):
+            return "sim_gpu"
+
+        def load_net(self):
+            class _Net(torch.nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.conv = torch.nn.Conv2d(3, 3, 1)
+
+                def to(self, target):
+                    if target == "sim_gpu":
+                        return super().to(dtype=torch.float64)
+                    return super().to(dtype=torch.float32)
+
+            return _Net()
+
+    with tempfile.TemporaryDirectory() as face_dir:
+        unused_restorer = _DummyRestorer(face_dir)
+        unused_restorer.send_model_to(devices.cpu)
+        unused_not_loaded = "face_helper" not in unused_restorer.__dict__
+
+        active_restorer = _DummyRestorer(face_dir)
+        det_moves = []
+        parse_moves = []
+
+        class _Part(torch.nn.Module):
+            def __init__(self, log):
+                super().__init__()
+                self.w = torch.nn.Conv2d(3, 3, 1)
+                self._log = log
+
+            def to(self, target):
+                self._log.append(target)
+                return super().to(dtype=(torch.float64 if target == "sim_gpu" else torch.float32))
+
+        fake_helper = types.SimpleNamespace(
+            device=devices.cpu,
+            face_det=_Part(det_moves),
+            face_parse=_Part(parse_moves),
+        )
+        orig_create_helper = face_restoration_utils.create_face_helper
+        with torch.inference_mode(), \
+                mock.patch.object(face_restoration_utils, "prepare_free_memory"), \
+                mock.patch.object(face_restoration_utils, "create_face_helper", return_value=fake_helper), \
+                mock.patch.object(face_restoration_utils, "restore_with_face_helper", return_value="ok_face"), \
+                mock.patch.object(devices, "torch_gc") as mock_gc:
+            res_face = active_restorer.restore_with_helper(None, lambda x: x)
+            first_det_moves = list(det_moves)
+            det_moves.clear()
+            parse_moves.clear()
+            res_face2 = active_restorer.restore_with_helper(None, lambda x: x)
+
+        loaded_ok = (
+            res_face == "ok_face"
+            and res_face2 == "ok_face"
+            and active_restorer.net is not None
+            and not active_restorer.net.conv.weight.is_inference()
+            and not fake_helper.face_det.w.weight.is_inference()
+        )
+        offloaded_ok = (
+            first_det_moves == [devices.cpu]
+            and det_moves == ["sim_gpu", devices.cpu]
+            and parse_moves == ["sim_gpu", devices.cpu]
+            and mock_gc.call_count >= 2
+        )
+
+        # Verify unload_model_weights triggers offload_face_restorers
+        with mock.patch.object(shared, "face_restorers", [unused_restorer, active_restorer]), \
+                mock.patch.object(sd_models.model_data, "sd_model", types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(title="ckpt_x"))), \
+                mock.patch("modules.sd_models.model_management.unload_all_models"), \
+                mock.patch("modules.sd_models.forge_memory.drop_unloaded_models"), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache"):
+            det_moves.clear()
+            parse_moves.clear()
+            sd_models.unload_model_weights()
+        unload_hook_ok = (
+            "face_helper" not in unused_restorer.__dict__
+            and det_moves == [devices.cpu]
+            and parse_moves == [devices.cpu]
+        )
+        _ = orig_create_helper
+
+    checks["face restorers default face_restoration_unload=True and offload cleanly without lazy loading"] = (
+        shared.opts.get_default("face_restoration_unload") is True
+        and unused_not_loaded
+        and loaded_ok
+        and offloaded_ok
+        and unload_hook_ok
+    )
+
     return checks
 
 
