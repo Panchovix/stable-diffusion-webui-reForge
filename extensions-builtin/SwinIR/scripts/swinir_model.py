@@ -50,7 +50,8 @@ class UpscalerSwinIR(Upscaler):
             self._cached_model = model
             self._cached_model_config = current_config
 
-        model.to(self._get_device())
+        with torch.inference_mode(False), torch.no_grad():
+            model.to(self._get_device())
         try:
             img = upscaler_utils.upscale_2(
                 img,
@@ -61,7 +62,8 @@ class UpscalerSwinIR(Upscaler):
                 desc="SwinIR",
             )
         finally:
-            model.to(devices.cpu)
+            with torch.inference_mode(False), torch.no_grad():
+                model.to(devices.cpu)
             devices.torch_gc()
         return img
 

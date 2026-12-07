@@ -218,6 +218,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * With dynamic VRAM, text encoders with LoRA patches round cold casts to the VBAR dtype so outputs no longer depend on prior generations.
 * Unloading specific checkpoints now runs full teardown, cached checkpoints keep external VAE state without asserting, and checkpoints without an embedded VAE accept external VAEs cleanly.
 * Spandrel upscalers stay cached on CPU (`maxsize=2`), read `prefer_fp16_upscalers` dynamically, and offload back to CPU immediately after upscaling.
+* Cached upscalers load and offload outside `torch.inference_mode` so reusing a Hires fix upscaler in Extras no longer hits version-counter errors.
 * Hypernetwork activation now skips loading unused weights into VRAM and logs a one-time notice instead.
 * Fixed conditioning cache reset length, Karras/Polyexponential scheduler imports, SMEA RNG hijack, refiner compile/hook lifecycle, and meta/offloaded embedding init.
 * Fixed Gradio 4 Send to tab switching, Copy image sequencing, Extra Options loading, hidden txt2media/img2img tab wiring, and txt2img upscale default selection.

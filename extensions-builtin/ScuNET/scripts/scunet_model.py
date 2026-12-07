@@ -2,6 +2,7 @@ import os
 import sys
 
 import PIL.Image
+import torch
 
 import modules.upscaler
 from modules import devices, errors, modelloader, script_callbacks, shared, upscaler_utils
@@ -54,7 +55,8 @@ class UpscalerScuNET(modules.upscaler.Upscaler):
                 desc='ScuNET',
             )
         finally:
-            model.to(devices.cpu)
+            with torch.inference_mode(False), torch.no_grad():
+                model.to(devices.cpu)
             devices.torch_gc()
         return img
 

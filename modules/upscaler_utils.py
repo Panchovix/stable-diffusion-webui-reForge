@@ -55,7 +55,8 @@ def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
                 if param.dtype != torch.bfloat16 or not hasattr(model, "float"):
                     raise
                 logger.warning("Upscaler model does not run in bfloat16, using float32: %s", error)
-                model.float()
+                with torch.inference_mode(False), torch.no_grad():
+                    model.float()
                 return torch_bgr_to_pil_image(model(tensor.float()))
 
 
@@ -69,7 +70,8 @@ def upscale_with_offload(
     desc="tiled upscale",
 ) -> Image.Image:
     """Move a Spandrel upscaler to device for inference, then offload back to CPU."""
-    model.to(device)
+    with torch.inference_mode(False), torch.no_grad():
+        model.to(device)
     try:
         return upscale_with_model(
             model=model,
@@ -79,7 +81,8 @@ def upscale_with_offload(
             desc=desc,
         )
     finally:
-        model.to(devices.cpu)
+        with torch.inference_mode(False), torch.no_grad():
+            model.to(devices.cpu)
         devices.torch_gc()
 
 

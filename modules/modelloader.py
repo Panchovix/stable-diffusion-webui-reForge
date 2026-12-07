@@ -152,21 +152,22 @@ def _init_spandrel_extra_archs() -> None:
 def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *, expected_architecture: str | None = None) -> spandrel.ImageModelDescriptor:
     _init_spandrel_extra_archs()
 
-    sd = load_torch_file(path, safe_load=True, device=device)
-    model_descriptor = spandrel.ModelLoader(device=device).load_from_state_dict(sd)
+    with torch.inference_mode(False), torch.no_grad():
+        sd = load_torch_file(path, safe_load=True, device=device)
+        model_descriptor = spandrel.ModelLoader(device=device).load_from_state_dict(sd)
 
-    arch = model_descriptor.architecture
-    if expected_architecture and arch.name != expected_architecture:
-        logger.warning(f"Model {path!r} is not a {expected_architecture!r} model (got {arch.name!r})")
-    logger.info(f'Loaded {arch.name} Model: "{os.path.basename(path)}"')
+        arch = model_descriptor.architecture
+        if expected_architecture and arch.name != expected_architecture:
+            logger.warning(f"Model {path!r} is not a {expected_architecture!r} model (got {arch.name!r})")
+        logger.info(f'Loaded {arch.name} Model: "{os.path.basename(path)}"')
 
-    if prefer_half:
-        if model_descriptor.supports_half:
-            model_descriptor.half()
-        elif model_descriptor.supports_bfloat16:
-            model_descriptor.bfloat16()
-        else:
-            logger.warning(f"Model {path} does not support half precision...")
+        if prefer_half:
+            if model_descriptor.supports_half:
+                model_descriptor.half()
+            elif model_descriptor.supports_bfloat16:
+                model_descriptor.bfloat16()
+            else:
+                logger.warning(f"Model {path} does not support half precision...")
 
-    model_descriptor.eval()
-    return model_descriptor
+        model_descriptor.eval()
+        return model_descriptor

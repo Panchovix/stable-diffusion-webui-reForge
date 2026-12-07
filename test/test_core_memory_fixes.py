@@ -584,6 +584,57 @@ def core_memory_checks():
         prepared_ok and cleanup_ok and refiner_ok
     )
 
+    from PIL import Image
+    from modules import modelloader, upscaler_utils
+
+    class _MockConvUpscaler(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 3, 3, padding=1)
+
+        def forward(self, x):
+            return self.conv(x)
+
+        def to(self, target):
+            # Flip dtype to force new tensor allocation like CPU <-> CUDA transfers.
+            if target == "sim_gpu":
+                return super().to(dtype=torch.float64)
+            return super().to(dtype=torch.float32)
+
+    img_tiny = Image.new("RGB", (8, 8), (64, 128, 192))
+    upscaler_net = _MockConvUpscaler()
+    with torch.inference_mode():
+        upscaler_utils.upscale_with_offload(upscaler_net, img_tiny, device="sim_gpu", tile_size=0)
+    was_normal_after_hires = not upscaler_net.conv.weight.is_inference()
+    upscaler_utils.upscale_with_offload(upscaler_net, img_tiny, device="sim_gpu", tile_size=0)
+
+    loaded_in_inf = [None]
+    fake_desc = types.SimpleNamespace(
+        architecture=types.SimpleNamespace(name="MockArch"),
+        supports_half=True,
+        supports_bfloat16=False,
+        eval=lambda: None,
+        half=lambda: loaded_in_inf.__setitem__(0, loaded_in_inf[0].to(torch.float16) if hasattr(loaded_in_inf[0], "to") else None),
+    )
+    conv_load = torch.nn.Conv2d(3, 3, 1)
+    loaded_in_inf[0] = conv_load
+    with torch.inference_mode():
+        with mock.patch.object(modelloader, "_init_spandrel_extra_archs"), \
+                mock.patch.object(modelloader, "load_torch_file", side_effect=lambda *a, **k: {"w": torch.ones(2)}), \
+                mock.patch("spandrel.ModelLoader") as mock_loader:
+            def _load_sd(_sd):
+                t = torch.nn.Conv2d(3, 3, 1)
+                fake_desc.half = lambda: t.to(torch.float16)
+                fake_desc._inner = t
+                return fake_desc
+
+            mock_loader.return_value.load_from_state_dict.side_effect = _load_sd
+            desc = modelloader.load_spandrel_model("mock.pth", device=devices.cpu, prefer_half=True)
+    checks["upscaler load and offload stay outside inference_mode across Hires to Extras reuse"] = (
+        was_normal_after_hires
+        and not desc._inner.weight.is_inference()
+    )
+
     return checks
 
 
