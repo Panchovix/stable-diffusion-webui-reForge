@@ -217,6 +217,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * With dynamic VRAM, reused classic UNet delegates for hooked LoRAs restore any leftover hook weights and release cleanly on unload.
 * With dynamic VRAM, text encoders with LoRA patches round cold casts to the VBAR dtype so outputs no longer depend on prior generations.
 * Unloading specific checkpoints now runs full teardown, cached checkpoints keep external VAE state without asserting, and checkpoints without an embedded VAE accept external VAEs cleanly.
+* Spandrel upscalers stay cached on CPU (`maxsize=2`), read `prefer_fp16_upscalers` dynamically, and offload back to CPU immediately after upscaling.
 * ODE samplers now advance the step progress bar and show live previews (#409).
 * Added OFTv2 and legacy OFT diag LoRA support and fixed BOFT Conv2d patching (#219).
 * Qwen-Image gets the `qwen_edit`, `qwen_edit_plus` and `style_ref` recipes for reference image editing (#430).

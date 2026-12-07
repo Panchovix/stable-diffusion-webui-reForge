@@ -3,12 +3,9 @@ from functools import lru_cache
 from modules import modelloader, devices, errors
 from modules.shared import cmd_opts, opts
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_model
+from modules.upscaler_utils import upscale_with_offload
 from modules_forge.forge_util import prepare_free_memory
 
-PREFER_HALF = opts.prefer_fp16_upscalers
-if PREFER_HALF:
-    print("[Upscalers] Prefer Half-Precision:", PREFER_HALF)
 class UpscalerRealESRGAN(Upscaler):
     def __init__(self, path):
         self.name = "RealESRGAN"
@@ -35,13 +32,14 @@ class UpscalerRealESRGAN(Upscaler):
             return img
         try:
             local_path = self.load_model(path)
-            model_descriptor = self._load_spandrel(local_path)
+            model_descriptor = self._load_spandrel(local_path, bool(opts.prefer_fp16_upscalers))
         except Exception:
             errors.report(f"Unable to load RealESRGAN model {path}", exc_info=True)
             return img
-        return upscale_with_model(
+        return upscale_with_offload(
             model_descriptor,
             img,
+            device=devices.device_esrgan,
             tile_size=opts.ESRGAN_tile,
             tile_overlap=opts.ESRGAN_tile_overlap,
         )
@@ -60,15 +58,13 @@ class UpscalerRealESRGAN(Upscaler):
                 return scaler.local_data_path
         raise ValueError(f"Unable to find model info: {path}")
 
-    @lru_cache(maxsize=4)
-    def _load_spandrel(self, local_path: str):
-        model = modelloader.load_spandrel_model(
+    @lru_cache(maxsize=2)
+    def _load_spandrel(self, local_path: str, prefer_half: bool):
+        return modelloader.load_spandrel_model(
             local_path,
             device=devices.cpu,
-            prefer_half=opts.prefer_fp16_upscalers,
+            prefer_half=prefer_half,
         )
-        model.to(devices.device_esrgan)
-        return model
 
 
 def get_realesrgan_models(scaler: UpscalerRealESRGAN):

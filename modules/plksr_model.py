@@ -4,12 +4,8 @@ from functools import lru_cache
 from modules import modelloader, devices, errors
 from modules.shared import opts, cmd_opts, models_path
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_model
+from modules.upscaler_utils import upscale_with_offload
 from modules_forge.forge_util import prepare_free_memory
-
-PREFER_HALF = opts.prefer_fp16_upscalers
-if PREFER_HALF:
-    print("[Upscalers] Prefer Half-Precision:", PREFER_HALF)
 
 
 class UpscalerPLKSR(Upscaler):
@@ -43,16 +39,19 @@ class UpscalerPLKSR(Upscaler):
         except Exception:
             errors.report(f"Unable to load PLKSR model {selected_model}", exc_info=True)
             return img
-        model.to(devices.device_esrgan)
-        return upscale_with_model(
+        return upscale_with_offload(
             model=model,
             img=img,
+            device=devices.device_esrgan,
             tile_size=opts.PLKSR_tile,
             tile_overlap=opts.PLKSR_tile_overlap,
         )
 
-    @lru_cache(maxsize=4)
     def load_model(self, path: str):
+        return self._load_model_cached(path, bool(opts.prefer_fp16_upscalers))
+
+    @lru_cache(maxsize=2)
+    def _load_model_cached(self, path: str, prefer_half: bool):
         if not path.startswith("http"):
             filename = path
         else:
@@ -62,7 +61,5 @@ class UpscalerPLKSR(Upscaler):
                 file_name=path.rsplit("/", 1)[-1],
             )
 
-        model = modelloader.load_spandrel_model(filename, device=devices.cpu, prefer_half=PREFER_HALF)
-        model.to(devices.device_esrgan)
-        return model
+        return modelloader.load_spandrel_model(filename, device=devices.cpu, prefer_half=prefer_half)
     

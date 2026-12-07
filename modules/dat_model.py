@@ -4,12 +4,8 @@ from functools import lru_cache
 from modules import modelloader, devices, errors
 from modules.shared import cmd_opts, opts, hf_endpoint
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_model
+from modules.upscaler_utils import upscale_with_offload
 from modules_forge.forge_util import prepare_free_memory
-
-PREFER_HALF = opts.prefer_fp16_upscalers
-if PREFER_HALF:
-    print("[Upscalers] Prefer Half-Precision:", PREFER_HALF)
 
 
 class UpscalerDAT(Upscaler):
@@ -44,16 +40,19 @@ class UpscalerDAT(Upscaler):
         except Exception:
             errors.report(f"Unable to load DAT model {path}", exc_info=True)
             return img
-        model.to(devices.device_esrgan)
-        return upscale_with_model(
+        return upscale_with_offload(
             model=model,
             img=img,
+            device=devices.device_esrgan,
             tile_size=opts.DAT_tile,
             tile_overlap=opts.DAT_tile_overlap,
         )
 
-    @lru_cache(maxsize=4)
     def load_model(self, path: str):
+        return self._load_model_cached(path, bool(opts.prefer_fp16_upscalers))
+
+    @lru_cache(maxsize=2)
+    def _load_model_cached(self, path: str, prefer_half: bool):
         # Resolve UpscalerData entry (needed for bundled DAT models with sha256)
         local_path = path
         for scaler in self.scalers:
@@ -87,9 +86,7 @@ class UpscalerDAT(Upscaler):
             if not os.path.isfile(local_path):
                 raise FileNotFoundError(f"Model file {local_path} not found")
 
-        model = modelloader.load_spandrel_model(local_path, device=devices.cpu, prefer_half=PREFER_HALF)
-        model.to(devices.device_esrgan)
-        return model
+        return modelloader.load_spandrel_model(local_path, device=devices.cpu, prefer_half=prefer_half)
 
 
 def get_dat_models(scaler):

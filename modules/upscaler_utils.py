@@ -59,6 +59,30 @@ def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
                 return torch_bgr_to_pil_image(model(tensor.float()))
 
 
+def upscale_with_offload(
+    model: Callable[[torch.Tensor], torch.Tensor],
+    img: Image.Image,
+    *,
+    device,
+    tile_size: int,
+    tile_overlap: int = 0,
+    desc="tiled upscale",
+) -> Image.Image:
+    """Move a Spandrel upscaler to device for inference, then offload back to CPU."""
+    model.to(device)
+    try:
+        return upscale_with_model(
+            model=model,
+            img=img,
+            tile_size=tile_size,
+            tile_overlap=tile_overlap,
+            desc=desc,
+        )
+    finally:
+        model.to(devices.cpu)
+        devices.torch_gc()
+
+
 def upscale_with_model(
     model: Callable[[torch.Tensor], torch.Tensor],
     img: Image.Image,

@@ -7,10 +7,8 @@ import spandrel
 from modules import modelloader, devices, errors, shared
 from modules.shared import opts
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_model
+from modules.upscaler_utils import upscale_with_offload
 from modules_forge.forge_util import prepare_free_memory
-
-PREFER_HALF = opts.prefer_fp16_upscalers
 
 
 class UpscalerSpandrel(Upscaler):
@@ -39,18 +37,20 @@ class UpscalerSpandrel(Upscaler):
         except Exception:
             errors.report(f"Unable to load upscale model {selected_model}", exc_info=True)
             return img
-        model.to(devices.device_esrgan)
-        return upscale_with_model(
+        return upscale_with_offload(
             model=model,
             img=img,
+            device=devices.device_esrgan,
             tile_size=opts.SPANDREL_tile,
             tile_overlap=opts.SPANDREL_tile_overlap,
         )
 
-    @lru_cache(maxsize=4)
     def load_model(self, path: str):
-        model = modelloader.load_spandrel_model(path, device=devices.cpu, prefer_half=PREFER_HALF)
+        return self._load_model_cached(path, bool(opts.prefer_fp16_upscalers))
+
+    @lru_cache(maxsize=2)
+    def _load_model_cached(self, path: str, prefer_half: bool):
+        model = modelloader.load_spandrel_model(path, device=devices.cpu, prefer_half=prefer_half)
         if not isinstance(model, spandrel.ImageModelDescriptor):
             raise ValueError(f"{os.path.basename(path)} is a {model.architecture.name} model, which is not an upscaler ({type(model).__name__})")
-        model.to(devices.device_esrgan)
         return model
