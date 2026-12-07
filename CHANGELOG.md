@@ -325,6 +325,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Paste, Send to and the generation info follow the tabs by id, so they keep working with hidden, reordered or renamed tabs.
 * The Video and Audio tabs decide by script class before making an instance: a script not marked for them gets none, and Dynamic Prompts shows there as a copy of its txt2img instance, so its callbacks, prompt file and wildcards stay as with txt2img and img2img alone.
 * The Video and Audio tabs fill their Extra Networks cards when one of their pages is first opened, so a page load carries only the cards of txt2media and img2img.
+* The ControlNet units of the Video tab refresh their model list and Control Mode when the checkpoint changes, as in txt2media.
 * A Video or Audio tab hidden in Settings is not built, so txt2media and img2img keep refreshing their family controls and the page carries nothing of it.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile

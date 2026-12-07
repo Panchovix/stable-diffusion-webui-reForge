@@ -116,7 +116,7 @@ The Video and Audio tabs (ids `video` and `audio`, `modules.scripts.MEDIA_TABS`)
 
 Left out until they are checked on a video or audio family: the scripts that the native families gate by capability (`modules_forge/feature_gate.py`: FreeU, SAG, HyperTile, Kohya HRFix and MultiDiffusion need UNet blocks or 4D latents, which no video or audio family has, Latent Modifier, Dynamic Thresholding and APG need discrete timesteps), Advanced Model Sampling, RescaleCFG, Mahiro CFG, Never OOM, NegPiP (no effect on the native families), LoRA Block Weight, the image region and detailer extensions (Regional Prompter, Forge Couple, ADetailer), the Refiner, and the selectable scripts (X/Y/Z plot, Prompts from file and the rest), which build image grids or loops.
 
-Element ids in a media tab take the tab as prefix also for the scripts whose `show` differs between txt2img and img2img: `script_video_<title>_<item>` from `Script.elem_id` and `video_<item>` from `ScriptBuiltinUI.elem_id`. ControlNet takes `<tab>_generate`, `<tab>_width` and `<tab>_height` of a media tab, and registers the callbacks of its units in that tab once the tab has them: there is no hires fix option, and the Audio tab has no size.
+Element ids in a media tab take the tab as prefix also for the scripts whose `show` differs between txt2img and img2img: `script_video_<title>_<item>` from `Script.elem_id` and `video_<item>` from `ScriptBuiltinUI.elem_id`. ControlNet takes `<tab>_generate`, `<tab>_width` and `<tab>_height` of a media tab, and registers the callbacks of its units in that tab once the tab has them, with the refresh of their model list when the checkpoint changes (`settings_json`, made before the media tabs): there is no hires fix option.
 
 ## Gradio 4
 

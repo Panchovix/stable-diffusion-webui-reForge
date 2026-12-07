@@ -170,6 +170,7 @@ class ControlNetUiGroup(object):
     a1111_context = A1111Context()
     # All ControlNetUiGroup instances created.
     all_ui_groups: List["ControlNetUiGroup"] = []
+    settings_json: Optional[gr.components.Component] = None
 
     @property
     def media(self) -> bool:
@@ -1315,6 +1316,7 @@ class ControlNetUiGroup(object):
     def reset():
         ControlNetUiGroup.a1111_context = A1111Context()
         ControlNetUiGroup.all_ui_groups = []
+        ControlNetUiGroup.settings_json = None
 
     @staticmethod
     def try_register_all_callbacks():
@@ -1353,6 +1355,9 @@ class ControlNetUiGroup(object):
             ):
                 for ui_group in groups:
                     ui_group.register_callbacks()
+                    # settings_json is made before the media tabs; with Settings hidden, the one made after them registers every unit
+                    if ControlNetUiGroup.settings_json is not None and "Settings" not in shared.opts.hidden_tabs:
+                        ui_group.register_model_changed(ControlNetUiGroup.settings_json)
                 ControlNetUiGroup.register_input_mode_sync(groups)
                 logger.info(f"ControlNet UI callback registered for the {tabname} tab.")
 
@@ -1366,5 +1371,6 @@ class ControlNetUiGroup(object):
         ControlNetUiGroup.a1111_context.set_component(component)
         ControlNetUiGroup.try_register_all_callbacks()
         if getattr(component, "elem_id", None) == "settings_json":
+            ControlNetUiGroup.settings_json = component
             for ui_group in ControlNetUiGroup.all_ui_groups:
                 ui_group.register_model_changed(component)
