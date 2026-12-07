@@ -1,0 +1,458 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+import gradio as gr
+from PIL import Image
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+NODE_JS_HARNESS = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+function runScriptJsChecks(scriptPath) {
+    const code = fs.readFileSync(scriptPath, "utf8");
+    const listeners = {};
+    let uiLoadedCount = 0;
+    const footerEl = { id: "footer" };
+    let hasFooter = true;
+    const appEl = {
+        querySelector: (sel) => {
+            if (sel === "#txt2img_prompt") return null;
+            if (sel === "#footer") return hasFooter ? footerEl : null;
+            return null;
+        },
+    };
+    let currentTabContent = null;
+    class DummyMutationObserver {
+        constructor(cb) { this.cb = cb; }
+        observe() {}
+        disconnect() {}
+    }
+    const ctx = {
+        document: {
+            addEventListener: (ev, fn) => { listeners[ev] = fn; },
+            getElementsByTagName: (tag) => (tag === "gradio-app" ? [appEl] : []),
+            getElementById: () => null,
+            querySelector: () => null,
+            activeElement: null,
+        },
+        window: {},
+        MutationObserver: DummyMutationObserver,
+        setTimeout,
+        clearTimeout,
+    };
+    appEl.querySelector = (sel) => {
+        if (sel === "#txt2img_prompt") return null;
+        if (sel === "#footer") return hasFooter ? footerEl : null;
+        if (sel.includes(".tabitem")) return currentTabContent;
+        return null;
+    };
+    vm.runInNewContext(code, ctx);
+    ctx.onUiLoaded(() => { uiLoadedCount++; });
+    // Trigger DOMContentLoaded and run observer callback with #txt2img_prompt absent, #footer present
+    let observedCb = null;
+    ctx.MutationObserver = class {
+        constructor(cb) { observedCb = cb; }
+        observe() {}
+        disconnect() {}
+    };
+    listeners["DOMContentLoaded"]();
+    assert.strictEqual(typeof observedCb, "function");
+    observedCb([]);
+    assert.strictEqual(uiLoadedCount, 1, "onUiLoaded must fire when #footer exists even if #txt2img_prompt is hidden");
+
+    // Trigger keydown when get_uiCurrentTabContent() is null and when buttons are absent
+    for (const tabObj of [null, { querySelector: () => null }]) {
+        currentTabContent = tabObj;
+        for (const ev of [
+            { key: "Enter", keyCode: 13, ctrlKey: true, preventDefault() {} },
+            { key: "Enter", keyCode: 13, altKey: true, preventDefault() {} },
+            { key: "Escape", keyCode: 27, preventDefault() {} },
+        ]) {
+            listeners["keydown"](ev);
+        }
+    }
+}
+
+function runUiJsChecks(uiJsPath) {
+    const code = fs.readFileSync(uiJsPath, "utf8");
+    const clicked = [];
+    const subButtons = [0, 1, 2, 3].map((idx) => ({
+        click: () => clicked.push("mode_" + idx),
+    }));
+    const elements = {
+        tab_txt2img: null,
+        "tab_txt2img-button": { click: () => clicked.push("tab_txt2img") },
+        "tab_img2img-button": { click: () => clicked.push("tab_img2img") },
+        "tab_extras-button": { click: () => clicked.push("tab_extras") },
+        mode_img2img: { querySelectorAll: (sel) => (sel === "button" ? subButtons : []) },
+    };
+    const appEl = {
+        getElementById: (id) => elements[id] || null,
+        querySelector: () => null,
+    };
+    const ctx = {
+        window: {},
+        gradioApp: () => appEl,
+        onUiLoaded: () => {},
+        onUiUpdate: () => {},
+        onAfterUiUpdate: () => {},
+        onUiTabChange: () => {},
+        onOptionsChanged: () => {},
+        opts: {},
+        localGet: () => null,
+        localSet: () => {},
+        localRemove: () => {},
+        showSubmitButtons: () => {},
+        requestProgress: () => {},
+        create_submit_args: (a) => Array.from(a),
+        randomId: () => "id",
+        updateInput: () => {},
+    };
+    vm.runInNewContext(code, ctx);
+    assert.strictEqual(typeof ctx.switch_to_svd, "undefined", "switch_to_svd must be removed");
+    ctx.switch_to_txt2img();
+    ctx.switch_to_img2img();
+    ctx.switch_to_inpaint();
+    ctx.switch_to_extras();
+    assert.deepStrictEqual(
+        clicked,
+        ["tab_txt2img", "tab_img2img", "mode_0", "tab_img2img", "mode_2", "tab_extras"],
+        "tab switches must target #tab_<ifid>-button and mode_img2img subtabs"
+    );
+    // setupResolutionPasting must not throw when inputs are absent
+    ctx.setupResolutionPasting("txt2img");
+    ctx.setupResolutionPasting("img2img");
+}
+
+function runAspectRatioChecks(arPath) {
+    const code = fs.readFileSync(arPath, "utf8");
+    let afterUiUpdateCb = null;
+    const widthListeners = {};
+    const heightListeners = {};
+    const makeInput = (containerId, val, listenerStore) => ({
+        value: val,
+        classList: {
+            set: new Set(),
+            contains(c) { return this.set.has(c); },
+            add(c) { this.set.add(c); },
+        },
+        parentElement: { id: "head_wrap" },
+        closest(sel) {
+            if (sel === "#" + containerId) return { id: containerId };
+            return null;
+        },
+        addEventListener(ev, fn) { listenerStore[ev] = fn; },
+    });
+    const wInput = makeInput("img2img_width", "768", widthListeners);
+    const hInput = makeInput("img2img_height", "512", heightListeners);
+    const arPreviewRect = { id: "imageARPreview", style: { display: "none" } };
+    const dummyImg = {
+        naturalWidth: 1024,
+        naturalHeight: 1024,
+        clientWidth: 256,
+        clientHeight: 256,
+        getBoundingClientRect: () => ({ top: 10, left: 20 }),
+    };
+    const appEl = {
+        querySelector: (sel) => {
+            if (sel === "#imageARPreview") return arPreviewRect;
+            if (sel === "#tab_img2img") return { style: { display: "block" } };
+            if (sel === "#img2img_image div[data-testid=image] img") return dummyImg;
+            return null;
+        },
+        querySelectorAll: (sel) => (sel === "input" ? [wInput, hInput] : []),
+        appendChild: () => {},
+    };
+    const ctx = {
+        gradioApp: () => appEl,
+        get_tab_index: () => 0,
+        onAfterUiUpdate: (fn) => { afterUiUpdateCb = fn; },
+        window: { scrollX: 0, scrollY: 0 },
+        document: { createElement: () => arPreviewRect },
+        setTimeout,
+        clearTimeout,
+    };
+    vm.runInNewContext(code, ctx);
+    assert.strictEqual(typeof afterUiUpdateCb, "function");
+    afterUiUpdateCb();
+    assert.ok(wInput.classList.contains("scrollwatch"), "nested number input under #img2img_width must bind scrollwatch");
+    assert.ok(hInput.classList.contains("scrollwatch"), "nested number input under #img2img_height must bind scrollwatch");
+    assert.strictEqual(typeof widthListeners["input"], "function");
+    wInput.value = "1024";
+    widthListeners["input"]({ target: wInput });
+    assert.strictEqual(arPreviewRect.style.display, "block");
+    assert.strictEqual(arPreviewRect.style.width, "256px");
+    assert.strictEqual(arPreviewRect.style.height, "128px");
+}
+
+function runMobileJsChecks(mobilePath) {
+    const code = fs.readFileSync(mobilePath, "utf8");
+    const appEl = {
+        querySelector: () => null,
+        getElementById: (id) => (id === "txt2img_results" ? { offsetParent: {}, offsetLeft: 0, classList: { toggle() {} } } : null),
+    };
+    const ctx = {
+        window: { addEventListener: () => {} },
+        gradioApp: () => appEl,
+        onUiLoaded: () => {},
+    };
+    vm.runInNewContext(code, ctx);
+    ctx.reportWindowSize();
+}
+
+const [scriptJs, uiJs, arJs, mobileJs] = process.argv.slice(1);
+runScriptJsChecks(scriptJs);
+runUiJsChecks(uiJs);
+runAspectRatioChecks(arJs);
+runMobileJsChecks(mobileJs);
+console.log("NODE_OK");
+"""
+
+
+def ui_gradio4_checks():
+    from modules import (
+        infotext_utils,
+        scripts,
+        shared,
+        txt2img,
+        ui_extra_networks_checkpoints_user_metadata,
+        ui_loadsave,
+        ui_settings,
+    )
+    from modules_forge import family_controls
+
+    checks = {}
+
+    # 1. connect_paste + connect_paste_params_buttons switch_to_* chained after backend dependency
+    infotext_utils.reset()
+    with gr.Blocks() as demo_send:
+        src_gal = gr.Gallery()
+        src_info = gr.Textbox()
+        btn_img = gr.Button("Send to img2img")
+        btn_inp = gr.Button("Send to inpaint")
+        dst_img = gr.Image()
+        dst_inp = gr.Image()
+        w_comp = gr.Slider(minimum=64, maximum=2048, step=8, value=512)
+        h_comp = gr.Slider(minimum=64, maximum=2048, step=8, value=512)
+        infotext_utils.add_paste_fields("img2img", dst_img, [(w_comp, "Size-1"), (h_comp, "Size-2")])
+        infotext_utils.add_paste_fields("inpaint", dst_inp, [(w_comp, "Size-1"), (h_comp, "Size-2")])
+        infotext_utils.register_paste_params_button(
+            infotext_utils.ParamBinding(paste_button=btn_img, tabname="img2img", source_text_component=src_info, source_image_component=src_gal)
+        )
+        infotext_utils.register_paste_params_button(
+            infotext_utils.ParamBinding(paste_button=btn_inp, tabname="inpaint", source_text_component=src_info, source_image_component=src_gal)
+        )
+        infotext_utils.connect_paste_params_buttons()
+    cfg_send = demo_send.get_config_file()
+    deps_by_id = {d["id"]: d for d in cfg_send["dependencies"]}
+    then_img = [d for d in cfg_send["dependencies"] if "switch_to_img2img" in (d.get("js") or "")]
+    then_inp = [d for d in cfg_send["dependencies"] if "switch_to_inpaint" in (d.get("js") or "")]
+    checks["Send to img2img and Send to inpaint chain switch_to_* after backend paste dependency"] = (
+        len(then_img) == 1
+        and then_img[0].get("trigger_after") in deps_by_id
+        and deps_by_id[then_img[0]["trigger_after"]].get("backend_fn") is True
+        and len(then_inp) == 1
+        and then_inp[0].get("trigger_after") in deps_by_id
+        and deps_by_id[then_inp[0]["trigger_after"]].get("backend_fn") is True
+    )
+    infotext_utils.reset()
+
+    # 2. hidden_tabs for txt2media / img2img: family_controls._prune_unrendered + connect_paste_params_buttons
+    family_controls.reset()
+    infotext_utils.reset()
+    with gr.Blocks() as hidden_tab:
+        h_w = gr.Slider(value=512)
+        h_h = gr.Slider(value=512)
+        h_sampler = gr.Dropdown(choices=["Euler"], value="Euler")
+        h_sched = gr.Dropdown(choices=["Automatic"], value="Automatic")
+        h_seed_extra = gr.Checkbox(value=False)
+        h_img = gr.Image()
+        h_btn_to_hidden = gr.Button("To hidden")
+        h_controls = types.SimpleNamespace(
+            accordion=gr.Accordion(),
+            references=gr.Accordion(),
+            enhancer=gr.Accordion(),
+            variant=gr.Dropdown(),
+            defaults=gr.Button(),
+            shift=gr.Slider(),
+            mu_by_resolution=gr.Checkbox(),
+            video=gr.Accordion(),
+            frames=gr.Number(),
+            fps=gr.Number(),
+            duration=gr.HTML(),
+            audio=gr.Accordion(),
+        )
+        family_controls.tabs["txt2img"] = types.SimpleNamespace(
+            controls=h_controls, width=h_w, height=h_h, sampler=h_sampler, scheduler=h_sched,
+            hr_sampler=None, hr_scheduler=None, seed_extra=h_seed_extra,
+        )
+        family_controls.watched.extend([h_sampler, h_sched])
+        infotext_utils.add_paste_fields("txt2img", h_img, [(h_w, "Size-1"), (h_h, "Size-2")])
+
+    with gr.Blocks() as demo_hidden:
+        settings_textbox = gr.Textbox(value="{}")
+        family_controls.memo.state = gr.State(None)
+        visible_img = gr.Image()
+        visible_w = gr.Slider(value=512)
+        visible_btn = gr.Button("Send to hidden txt2img")
+        visible_from_hidden_btn = gr.Button("From hidden to img2img")
+        infotext_utils.add_paste_fields("img2img", visible_img, [(visible_w, "Prompt")])
+        infotext_utils.register_paste_params_button(
+            infotext_utils.ParamBinding(paste_button=visible_btn, tabname="txt2img", source_tabname="img2img")
+        )
+        infotext_utils.register_paste_params_button(
+            infotext_utils.ParamBinding(paste_button=visible_from_hidden_btn, tabname="img2img", source_tabname="txt2img")
+        )
+        settings_textbox.change(
+            fn=lambda *a: {},
+            inputs=family_controls.inputs(),
+            outputs=family_controls.outputs(),
+        )
+        infotext_utils.connect_paste_params_buttons()
+    cfg_hidden = demo_hidden.get_config_file()
+    comp_ids_hidden = {c["id"] for c in cfg_hidden["components"]}
+    missing_hidden = [
+        cid for d in cfg_hidden["dependencies"]
+        for cid in d.get("inputs", []) + d.get("outputs", [])
+        if cid not in comp_ids_hidden
+    ]
+    checks["hidden txt2media/img2img prunes family_controls and skips unrendered paste bindings cleanly"] = (
+        missing_hidden == []
+        and "txt2img" not in family_controls.tabs
+        and family_controls.watched == []
+    )
+    family_controls.reset()
+    infotext_utils.reset()
+
+    # 3. ExtraOptionsSection.ui attaches .load() to root parent Blocks
+    eos_path = os.path.join(ROOT, "extensions-builtin", "extra-options-section", "scripts", "extra_options_section.py")
+    spec_eos = importlib.util.spec_from_file_location("test_extra_options_section_mod", eos_path)
+    eos_mod = importlib.util.module_from_spec(spec_eos)
+    spec_eos.loader.exec_module(eos_mod)
+    eos_sec = eos_mod.ExtraOptionsSection()
+    with gr.Blocks() as tab_eos:
+        with mock.patch.dict(shared.opts.data, {"extra_options_txt2img": ["sd_model_checkpoint"], "extra_options_cols": 1, "extra_options_accordion": False}), \
+                mock.patch("modules.ui_settings.create_setting_component", side_effect=lambda k: gr.Textbox(label=k)):
+            comps = eos_sec.ui(False)
+    with gr.Blocks() as demo_eos:
+        tab_eos.render()
+    cfg_eos = demo_eos.get_config_file()
+    load_deps = [d for d in cfg_eos["dependencies"] if any(t[1] == "load" for t in d.get("targets", []))]
+    checks["ExtraOptionsSection registers .load() onto parent Blocks visible in demo.get_config_file()"] = (
+        len(comps) == 1 and len(load_deps) == 1 and comps[0]._id in load_deps[0]["outputs"]
+    )
+
+    # 4. txt2img_upscale_function falls back to index_of_first_image when gallery_index == -1
+    img_grid = Image.new("RGB", (32, 32), (1, 1, 1))
+    img_gen = Image.new("RGB", (64, 64), (2, 2, 2))
+    geninfo = json.dumps({
+        "index_of_first_image": 1,
+        "infotexts": ["grid", "a cat\nSteps: 20, Size: 64x64, Seed: 123"],
+    })
+    recorded_firstpass = []
+
+    def fake_create(id_task, req, *args, force_enable_hr=False):
+        p = types.SimpleNamespace(
+            width=64, height=64, hr_scale=1.25, hr_resize_x=0, hr_resize_y=0,
+            hr_upscale_to_x=0, hr_upscale_to_y=0, override_settings={},
+            extra_generation_params={}, script_args=[],
+        )
+        p.calculate_target_resolution = lambda: setattr(p, "hr_upscale_to_x", 80) or setattr(p, "hr_upscale_to_y", 80)
+        p.close = lambda: None
+        return p
+
+    def fake_proc_img(p):
+        recorded_firstpass.append(p.firstpass_image.size)
+        out = Image.new("RGB", (80, 80), (3, 3, 3))
+        return types.SimpleNamespace(images=[out], infotexts=["upscaled"], info="ok", comments="")
+
+    dummy_args = ["a cat", "", [], 1, 1, 7.0, 64, 64, False, 0.5, 1.25, "Latent", 0, 0, 0, "Use same checkpoint", "Use same sampler", "Use same scheduler", "", "", 0.0]
+    with mock.patch.object(txt2img, "txt2img_create_processing", side_effect=fake_create), \
+            mock.patch.object(txt2img.modules.processing, "process_images", side_effect=fake_proc_img), \
+            mock.patch.object(txt2img.modules.scripts, "scripts_txt2img", types.SimpleNamespace(run=lambda *a, **kw: None)), \
+            mock.patch.dict(shared.opts.data, {"hires_button_gallery_inset": True}):
+        out_gal, _, _, _ = txt2img.txt2img_upscale_function(
+            "t1", types.SimpleNamespace(username="test"), [(img_grid, None), (img_gen, None)], -1, geninfo, *dummy_args
+        )
+        out_gal_zero, _, _, _ = txt2img.txt2img_upscale_function(
+            "t2", types.SimpleNamespace(username="test"), [(img_gen, None)], -1, json.dumps({"index_of_first_image": 0, "infotexts": ["a cat"]}), *dummy_args
+        )
+    checks["txt2img_upscale_function falls back cleanly when gallery_index == -1"] = (
+        recorded_firstpass == [(64, 64), (64, 64)] and len(out_gal) == 3 and len(out_gal_zero) == 2
+    )
+
+    # 5. CheckpointUserMetadataEditor unique elem_ids and no checpoint typo
+    fake_page = types.SimpleNamespace(name="Checkpoints", extra_networks_tabname="checkpoints", items={})
+    with gr.Blocks():
+        ed_t2i = ui_extra_networks_checkpoints_user_metadata.CheckpointUserMetadataEditor(None, "txt2img", fake_page)
+        ed_t2i.create_ui()
+        ed_i2i = ui_extra_networks_checkpoints_user_metadata.CheckpointUserMetadataEditor(None, "img2img", fake_page)
+        ed_i2i.create_ui()
+    checks["CheckpointUserMetadataEditor uses unique tab-scoped elem_id without checpoint typo"] = (
+        ed_t2i.select_vae.elem_id == "txt2img_checkpoints_edit_user_metadata_preferred_vae"
+        and ed_i2i.select_vae.elem_id == "img2img_checkpoints_edit_user_metadata_preferred_vae"
+    )
+
+    # 6. Source checks on ui.py, ui_extra_networks.py, style.css
+    ui_src = open(os.path.join(ROOT, "modules", "ui.py"), encoding="utf-8").read()
+    en_src = open(os.path.join(ROOT, "modules", "ui_extra_networks.py"), encoding="utf-8").read()
+    css_src = open(os.path.join(ROOT, "style.css"), encoding="utf-8").read()
+    checks["Copy image uses .then(), ui_extra_networks drops lambda: None roundtrips, style.css deduplicated"] = (
+        "copy_event.then(" in ui_src
+        and ui_src.count('elem_id="img2img_column_size"') == 1
+        and ".then(fn=lambda: None" not in en_src
+        and css_src.count("#txt2img_generate, #img2img_generate {") == 1
+        and "overflow: overlay" not in css_src
+    )
+
+    # 7. Node --check & VM execution on JS files
+    js_paths = [
+        os.path.join(ROOT, "script.js"),
+        os.path.join(ROOT, "javascript", "ui.js"),
+        os.path.join(ROOT, "javascript", "aspectRatioOverlay.js"),
+        os.path.join(ROOT, "extensions-builtin", "mobile", "javascript", "mobile.js"),
+    ]
+    for p in js_paths:
+        res_chk = subprocess.run(["node", "--check", p], capture_output=True, text=True)
+        assert res_chk.returncode == 0, f"node --check failed for {p}: {res_chk.stderr}"
+    node_res = subprocess.run(["node", "-e", NODE_JS_HARNESS, *js_paths], capture_output=True, text=True)
+    checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"] = (
+        node_res.returncode == 0 and node_res.stdout.strip().splitlines()[-1:] == ["NODE_OK"]
+    )
+    if not checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"]:
+        print("NODE STDERR:", node_res.stdout, node_res.stderr)
+
+    return checks
+
+
+def main():
+    sys.path.insert(0, ROOT)
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-prepare-environment", "--data-dir", data, "--no-download-sd-model"]
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+        checks = ui_gradio4_checks()
+    for name, ok in checks.items():
+        print("ok  " if ok else "FAIL", name)
+    print("OK" if all(checks.values()) else "FAIL")
+    return 0 if all(checks.values()) else 1
+
+
+def test_ui_gradio4_fixes():
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ["OK"], result.stdout + result.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())
