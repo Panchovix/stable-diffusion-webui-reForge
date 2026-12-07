@@ -124,6 +124,27 @@ def run_checks():
         real_missing == [] and real_has_json
     )
 
+    from modules_forge import family_controls
+    for hidden in (["Video", "Audio"], ["Audio"]):
+        # a new build of the UI takes new scripts, as Reload UI
+        scripts.load_scripts()
+        with mock.patch.dict(shared.opts.data, {"hidden_tabs": hidden}):
+            media_demo = ui.create_ui()
+        media_cfg = media_demo.get_config_file()
+        media_ids = {c["id"] for c in media_cfg["components"]}
+        media_missing = [
+            cid for dep in media_cfg["dependencies"]
+            for cid in dep.get("inputs", []) + dep.get("outputs", [])
+            if cid not in media_ids
+        ]
+        elems = {c.get("props", {}).get("elem_id") for c in media_cfg["components"]}
+        refresh = [x for x in family_controls.inputs() + family_controls.outputs() if x._id not in media_demo.blocks]
+        shown = [tab for tab in ("video", "audio") if f"tab_{tab}" in elems]
+        checks[f"real ui.create_ui() with hidden {' and '.join(hidden)} compiles with missing == [], the family refresh has only rendered components"] = (
+            media_missing == [] and refresh == [] and shown == [x.lower() for x in ("Video", "Audio") if x not in hidden]
+            and shared.tab_names[2:4] == ["Video", "Audio"]
+        )
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

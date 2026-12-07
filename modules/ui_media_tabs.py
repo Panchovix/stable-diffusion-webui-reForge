@@ -36,7 +36,9 @@ def restore_progress(id_task):
 
 
 def create_ui():
-    return [create_tab(tabname) for tabname in scripts.MEDIA_TABS]
+    # a hidden tab is not built, so none of its components, events or scripts reach the UI
+    tabs.clear()
+    return [None if LABELS[tabname] in shared.opts.hidden_tabs else create_tab(tabname) for tabname in scripts.MEDIA_TABS]
 
 
 def create_tab(tabname):
