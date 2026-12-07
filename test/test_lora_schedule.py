@@ -375,6 +375,11 @@ def activate_checks():
             "<lora:x:1:start=0.5>": ((x, [1.0], [0.0], [None]), [([(0.0, 0.0), (0.5, 1.0)], 1.0, None)], None),
             "<lora:x:0.8:schedule=0@0,1@0.5>": ((x, [0.8], [0.0], [None]), [([(0.0, 0.0), (0.5, 1.0)], 0.8, None)], None),
             "<lora:x:0.8:start=0.25:end=0.75:mask=left>": (([], [], [], []), [([(0.0, 0.0), (0.25, 1.0), (0.75, 0.0)], 0.8, "left")], None),
+            # the #199 cases of the GPU checks
+            "<lora:x:0.8:start=0.5>": ((x, [0.8], [0.0], [None]), [([(0.0, 0.0), (0.5, 1.0)], 0.8, None)], None),
+            "<lora:x:0.8:end=0.5>": ((x, [0.8], [0.0], [None]), [([(0.0, 1.0), (0.5, 0.0)], 0.8, None)], None),
+            "<lora:x:1:schedule=0.8@0.0,0.0@0.5>": ((x, [1.0], [0.0], [None]), [([(0.0, 0.8), (0.5, 0.0)], 1.0, None)], None),
+            "<lora:x:0.8:mask=left:uncond=true>": (([], [], [], []), [([], 0.8, "left")], None),
         }
         checks["static tags and the schedule=, start=, end= and mask= tags of #199 load as before, without a step schedule"] = all(
             summary(activate(text)) == expected for text, expected in unchanged.items())
