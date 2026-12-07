@@ -6,7 +6,7 @@ from modules.paths_internal import models_path, script_path, data_path, sd_confi
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
 from modules_forge import samplers_extra as k_diffusion_sampling
-from modules_forge import family_controls
+from modules_forge import family_controls, user_presets
 
 options_templates = {}
 hide_dirs = shared.hide_dirs
@@ -386,6 +386,16 @@ options_templates.update(options_section(('ui_forgecanvas', "Forge Canvas", "ui"
     "forge_canvas_consistent_brush": OptionInfo(False, "Fixed Brush Size").info("disabled: the brush size is <b>pixel-space</b> and stays small when zoomed out. enabled: the brush size is <b>canvas-space</b> and stays big when zoomed in").needs_reload_ui(),
     "forge_canvas_plain": OptionInfo(False, "Plain Background").info("disabled: checkerboard pattern. enabled: solid color").needs_reload_ui(),
     "forge_canvas_plain_color": OptionInfo("#808080", "Solid Color for Plain Background", ui_components.FormColorPicker, {}).needs_reload_ui(),
+}))
+
+options_templates.update(options_section(('presets', "Presets", "ui"), {
+    "reForge_preset": OptionInfo(
+        user_presets.NONE_CHOICE,
+        "Active preset",
+        gr.Dropdown,
+        lambda: {"choices": user_presets.list_preset_choices(), "allow_custom_value": True},
+        refresh=user_presets.list_preset_choices,
+    ).info("user-defined model and sampling preset from presets.json; None leaves settings unchanged"),
 }))
 
 options_templates.update(options_section(('ui', "User interface", "ui"), {

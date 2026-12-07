@@ -1,0 +1,932 @@
+import copy
+import html
+import json
+import os
+import sys
+import tempfile
+import types
+
+import gradio as gr
+
+SCHEMA_VERSION = 1
+NONE_CHOICE = "None"
+
+MODEL_STR_FIELDS = ("checkpoint", "sd_text_encoder", "sd_vae")
+SAMPLING_STR_FIELDS = ("sampler_name", "scheduler", "hr_upscaler", "hr_sampler_name", "hr_scheduler")
+PROMPT_PREFIX_FIELDS = ("prompt_prefix", "negative_prompt_prefix")
+POSITIVE_INT_FIELDS = ("steps", "width", "height", "batch_size")
+NONNEG_INT_FIELDS = ("hr_second_pass_steps", "hr_resize_x", "hr_resize_y")
+NONNEG_FLOAT_FIELDS = ("cfg_scale", "denoising_strength", "shift", "hr_scale", "hr_cfg")
+BOOL_FIELDS = ("enable_hr",)
+
+HIRES_FIELDS = (
+    "enable_hr",
+    "hr_upscaler",
+    "hr_second_pass_steps",
+    "hr_scale",
+    "hr_resize_x",
+    "hr_resize_y",
+    "hr_cfg",
+    "hr_sampler_name",
+    "hr_scheduler",
+)
+
+SHARED_TAB_FIELDS = (
+    "sampler_name",
+    "scheduler",
+    "steps",
+    "cfg_scale",
+    "width",
+    "height",
+    "batch_size",
+    "denoising_strength",
+    "shift",
+)
+
+ALL_TAB_FIELDS = (*SHARED_TAB_FIELDS, *HIRES_FIELDS, "prompt", "negative_prompt")
+
+ALIAS_MAP = {
+    "sd_model_checkpoint": "checkpoint",
+    "vae": "sd_vae",
+}
+
+tabs = {}
+quickbar = None
+editor = None
+
+
+def reset():
+    """Clear bound UI references between UI rebuilds or tests."""
+    tabs.clear()
+    global quickbar, editor
+    quickbar = None
+    editor = None
+
+
+def presets_path(data_dir=None):
+    """Return path to presets.json under the active --data-dir / data_path."""
+    if data_dir is not None:
+        return os.path.join(data_dir, "presets.json")
+    from modules import paths_internal, shared
+
+    cmd_dir = getattr(getattr(shared, "cmd_opts", None), "data_dir", None)
+    shared_dir = getattr(shared, "data_path", None)
+    pi_dir = getattr(paths_internal, "data_path", None)
+    if shared_dir != pi_dir:
+        base = shared_dir if shared_dir != cmd_dir else pi_dir
+    else:
+        base = shared_dir or pi_dir or cmd_dir or "."
+    return os.path.join(base, "presets.json")
+
+
+def _parse_int(value, minimum=0):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        try:
+            num = float(value)
+        except ValueError:
+            return None
+        if not num.is_integer():
+            return None
+        parsed = int(num)
+    elif isinstance(value, (int, float)):
+        parsed = int(value)
+    else:
+        return None
+    return parsed if parsed >= minimum else None
+
+
+def _parse_float(value, minimum=0.0):
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= minimum else None
+
+
+def _parse_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on", "enabled"):
+            return True
+        if low in ("false", "0", "no", "off", "disabled"):
+            return False
+    return None
+
+
+def _clean_text_encoders(value):
+    if isinstance(value, (list, tuple)):
+        items = [str(item).strip() for item in value if item is not None and str(item).strip()]
+        return items or None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return None
+
+
+def normalize_preset(payload):
+    """Normalize a preset dict, retaining only explicitly set non-empty fields."""
+    if not isinstance(payload, dict):
+        return {}
+
+    mapped = {}
+    for raw_key, raw_val in payload.items():
+        key = ALIAS_MAP.get(raw_key, raw_key)
+        if key not in mapped or raw_key == key:
+            mapped[key] = raw_val
+
+    out = {}
+
+    for key in (*MODEL_STR_FIELDS, *SAMPLING_STR_FIELDS):
+        val = mapped.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+
+    if "text_encoders" in mapped:
+        te_val = _clean_text_encoders(mapped.get("text_encoders"))
+        if isinstance(te_val, list):
+            out["text_encoders"] = te_val
+        elif isinstance(te_val, str) and "sd_text_encoder" not in out:
+            out["sd_text_encoder"] = te_val
+
+    if "sd_text_encoder" in out and "text_encoders" in out:
+        # keep explicit sd_text_encoder if both are identical; preserve list when provided
+        if isinstance(out["text_encoders"], list) and len(out["text_encoders"]) == 1 and out["text_encoders"][0] == out["sd_text_encoder"]:
+            del out["text_encoders"]
+
+    for key in PROMPT_PREFIX_FIELDS:
+        val = mapped.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val
+
+    for key in POSITIVE_INT_FIELDS:
+        parsed = _parse_int(mapped.get(key), minimum=1)
+        if parsed is not None:
+            out[key] = parsed
+
+    for key in NONNEG_INT_FIELDS:
+        parsed = _parse_int(mapped.get(key), minimum=0)
+        if parsed is not None:
+            out[key] = parsed
+
+    for key in NONNEG_FLOAT_FIELDS:
+        parsed = _parse_float(mapped.get(key), minimum=0.0)
+        if parsed is not None:
+            out[key] = parsed
+
+    for key in BOOL_FIELDS:
+        parsed = _parse_bool(mapped.get(key))
+        if parsed is not None:
+            out[key] = parsed
+
+    return out
+
+
+def _validate_name(name):
+    if not isinstance(name, str):
+        raise ValueError("Preset name must be a string.")
+    clean = name.strip()
+    if not clean or clean == NONE_CHOICE:
+        raise ValueError(f"Preset name cannot be empty or {NONE_CHOICE!r}.")
+    return clean
+
+
+def load_presets(data_dir=None):
+    """Load user-defined presets from presets.json, recovering safely on corrupt/empty files."""
+    path = presets_path(data_dir=data_dir)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+        if not text.strip():
+            return {}
+        raw = json.loads(text)
+    except Exception as exc:
+        print(f"Warning: could not load presets from {path}: {exc}", file=sys.stderr)
+        return {}
+
+    if not isinstance(raw, dict):
+        print(f"Warning: ignoring invalid presets root type in {path}", file=sys.stderr)
+        return {}
+
+    entries = raw["presets"] if isinstance(raw.get("presets"), dict) and set(raw.keys()) <= {"version", "presets"} else raw
+    result = {}
+    for raw_name, raw_entry in entries.items():
+        if not isinstance(raw_name, str) or not isinstance(raw_entry, dict):
+            continue
+        clean_name = raw_name.strip()
+        if not clean_name or clean_name == NONE_CHOICE:
+            continue
+        result[clean_name] = normalize_preset(raw_entry)
+    return result
+
+
+def save_presets(data, data_dir=None):
+    """Atomically write presets dict to presets.json."""
+    if not isinstance(data, dict):
+        raise ValueError("Presets data must be a dictionary.")
+
+    cleaned = {}
+    for raw_name, raw_entry in data.items():
+        if not isinstance(raw_name, str) or not isinstance(raw_entry, dict):
+            continue
+        clean_name = raw_name.strip()
+        if not clean_name or clean_name == NONE_CHOICE:
+            continue
+        cleaned[clean_name] = normalize_preset(raw_entry)
+
+    path = presets_path(data_dir=data_dir)
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    payload = {"version": SCHEMA_VERSION, "presets": cleaned}
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".presets-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    return path
+
+
+def list_preset_choices(data_dir=None):
+    """Return dropdown choices starting with 'None' followed by sorted user preset names."""
+    presets = load_presets(data_dir=data_dir)
+    return [NONE_CHOICE] + sorted(presets.keys(), key=str.casefold)
+
+
+def get_preset(name, data_dir=None):
+    """Return a copy of the named preset dict, or None if missing or 'None'."""
+    if not isinstance(name, str):
+        return None
+    clean = name.strip()
+    if not clean or clean == NONE_CHOICE:
+        return None
+    entry = load_presets(data_dir=data_dir).get(clean)
+    return copy.deepcopy(entry) if entry is not None else None
+
+
+def upsert_preset(name, payload, data_dir=None):
+    """Create or replace a named preset in presets.json and return the normalized dict."""
+    clean = _validate_name(name)
+    if not isinstance(payload, dict):
+        raise ValueError("Preset payload must be a dictionary.")
+    presets = load_presets(data_dir=data_dir)
+    normalized = normalize_preset(payload)
+    presets[clean] = normalized
+    save_presets(presets, data_dir=data_dir)
+    return copy.deepcopy(normalized)
+
+
+def rename_preset(old_name, new_name, data_dir=None):
+    """Rename an existing preset cleanly without losing its settings."""
+    src = _validate_name(old_name)
+    dst = _validate_name(new_name)
+    presets = load_presets(data_dir=data_dir)
+    if src not in presets:
+        raise KeyError(f"Preset {src!r} does not exist.")
+    if src != dst and dst in presets:
+        raise ValueError(f"Preset {dst!r} already exists.")
+    entry = presets.pop(src)
+    presets[dst] = entry
+    save_presets(presets, data_dir=data_dir)
+
+    if data_dir is None:
+        from modules import shared
+
+        if getattr(shared.opts, "reForge_preset", NONE_CHOICE) == src and "reForge_preset" in shared.opts.data_labels:
+            shared.opts.set("reForge_preset", dst, run_callbacks=False)
+    return copy.deepcopy(entry)
+
+
+def delete_preset(name, data_dir=None):
+    """Delete a named preset from presets.json; return True if removed."""
+    if not isinstance(name, str):
+        return False
+    clean = name.strip()
+    if not clean or clean == NONE_CHOICE:
+        return False
+    presets = load_presets(data_dir=data_dir)
+    if clean not in presets:
+        return False
+    del presets[clean]
+    save_presets(presets, data_dir=data_dir)
+
+    if data_dir is None:
+        from modules import shared
+
+        if getattr(shared.opts, "reForge_preset", NONE_CHOICE) == clean and "reForge_preset" in shared.opts.data_labels:
+            shared.opts.set("reForge_preset", NONE_CHOICE, run_callbacks=False)
+    return True
+
+
+def resolve_checkpoint(name):
+    """Resolve a checkpoint name or alias via sd_models when loaded, returning (value, ok)."""
+    if not name:
+        return None, False
+    from modules import sd_models
+
+    if sd_models.checkpoints_list:
+        info = sd_models.get_closet_checkpoint_match(name)
+        if info is None:
+            return None, False
+        return info.title, True
+    return name, True
+
+
+def resolve_text_encoder(preset):
+    """Resolve sd_text_encoder or text_encoders (string or list) into an option string."""
+    raw = preset.get("sd_text_encoder")
+    if raw is None:
+        raw = preset.get("text_encoders")
+    if raw is None:
+        return None
+
+    if isinstance(raw, list):
+        parts = [str(x).strip() for x in raw if x is not None and str(x).strip()]
+        if not parts:
+            return None
+        target = parts[0] if len(parts) == 1 else " + ".join(parts)
+    else:
+        target = str(raw).strip()
+
+    if not target:
+        return None
+    if target in ("Automatic", "None"):
+        return target
+
+    from modules import sd_text_encoder
+
+    opts_list = getattr(sd_text_encoder, "text_encoder_options", None) or []
+    for opt in opts_list:
+        info = getattr(opt, "te_info", None)
+        filename = getattr(info, "filename", None) if info is not None else None
+        if target in (opt.label, opt.model_name, f"TE: {opt.model_name}") or (filename and os.path.basename(filename) == target):
+            return opt.label
+
+    if opts_list and ("+" in target):
+        matched = sd_text_encoder.get_text_encoder_option(target)
+        if matched is not None:
+            return matched.label
+    return target
+
+
+def resolve_vae(name):
+    """Resolve a VAE setting string against sd_vae.vae_dict when populated."""
+    if not name:
+        return None
+    target = str(name).strip()
+    if not target or target in ("Automatic", "auto", "None"):
+        return target
+    from modules import sd_vae
+
+    vae_dict = getattr(sd_vae, "vae_dict", None) or {}
+    if target in vae_dict:
+        return target
+    for key, path in vae_dict.items():
+        if os.path.basename(str(path)) == target or os.path.basename(key) == target:
+            return key
+    return target
+
+
+def apply_prompt_prefix(current_text, prefix):
+    """Prepend prefix unless already present, preserving existing text."""
+    if not prefix:
+        return current_text or ""
+    existing = current_text or ""
+    if not existing:
+        return prefix
+    if existing.lstrip().startswith(prefix.strip()):
+        return existing
+    if prefix[-1].isspace() or existing[0].isspace() or prefix.endswith((",", "\n")):
+        return f"{prefix}{existing}"
+    return f"{prefix} {existing}"
+
+
+def capture_from_ui(
+    values=None,
+    *,
+    include_models=True,
+    include_hires=True,
+    include_shift=True,
+    checkpoint=None,
+    sd_text_encoder=None,
+    sd_vae=None,
+    **kwargs,
+):
+    """Build a clean preset dict from UI control values and active model options."""
+    merged = {}
+    if isinstance(values, dict):
+        merged.update(values)
+    merged.update(kwargs)
+
+    if include_models:
+        from modules import shared
+
+        if checkpoint is not None:
+            merged["checkpoint"] = checkpoint
+        elif not merged.get("checkpoint") and not merged.get("sd_model_checkpoint"):
+            active_ckpt = getattr(shared.opts, "sd_model_checkpoint", None)
+            if isinstance(active_ckpt, str) and active_ckpt.strip():
+                merged["checkpoint"] = active_ckpt.strip()
+
+        if sd_text_encoder is not None:
+            merged["sd_text_encoder"] = sd_text_encoder
+        elif not merged.get("sd_text_encoder") and not merged.get("text_encoders"):
+            active_te = getattr(shared.opts, "sd_text_encoder", None)
+            if isinstance(active_te, str) and active_te.strip():
+                merged["sd_text_encoder"] = active_te.strip()
+
+        if sd_vae is not None:
+            merged["sd_vae"] = sd_vae
+        elif not merged.get("sd_vae") and not merged.get("vae"):
+            active_vae = getattr(shared.opts, "sd_vae", None)
+            if isinstance(active_vae, str) and active_vae.strip():
+                merged["sd_vae"] = active_vae.strip()
+    else:
+        for model_key in ("checkpoint", "sd_model_checkpoint", "sd_text_encoder", "text_encoders", "sd_vae", "vae"):
+            merged.pop(model_key, None)
+
+    if not include_hires:
+        for key in HIRES_FIELDS:
+            merged.pop(key, None)
+    else:
+        hr_flag = _parse_bool(merged.get("enable_hr"))
+        if hr_flag is False:
+            for key in HIRES_FIELDS:
+                if key != "enable_hr":
+                    merged.pop(key, None)
+        elif hr_flag is True:
+            for zero_omit in ("hr_resize_x", "hr_resize_y", "hr_cfg"):
+                val = _parse_float(merged.get(zero_omit), minimum=0.0)
+                if val is not None and val == 0.0:
+                    merged.pop(zero_omit, None)
+
+    if not include_shift:
+        merged.pop("shift", None)
+    else:
+        shift_val = _parse_float(merged.get("shift"), minimum=0.0)
+        if shift_val is None or shift_val == 0.0:
+            merged.pop("shift", None)
+
+    return normalize_preset(merged)
+
+
+def _apply_model_opts(preset, name):
+    from modules import shared
+
+    warnings = []
+    opts_changed = {}
+    targets = {}
+
+    if "checkpoint" in preset:
+        resolved_ckpt, ok = resolve_checkpoint(preset["checkpoint"])
+        if ok and resolved_ckpt:
+            targets["sd_model_checkpoint"] = resolved_ckpt
+        else:
+            warnings.append(f"Preset {name!r}: checkpoint {preset['checkpoint']!r} not found.")
+
+    if "sd_text_encoder" in preset or "text_encoders" in preset:
+        resolved_te = resolve_text_encoder(preset)
+        if resolved_te:
+            targets["sd_text_encoder"] = resolved_te
+
+    if "sd_vae" in preset:
+        resolved_vae = resolve_vae(preset["sd_vae"])
+        if resolved_vae:
+            targets["sd_vae"] = resolved_vae
+
+    ckpt_target = targets.get("sd_model_checkpoint")
+    ckpt_changing = ckpt_target is not None and getattr(shared.opts, "sd_model_checkpoint", None) != ckpt_target
+
+    # Set TE and VAE without redundant reloads when checkpoint is also changing so checkpoint reload loads all once.
+    for key in ("sd_text_encoder", "sd_vae"):
+        if key not in targets or key not in shared.opts.data_labels:
+            continue
+        val = targets[key]
+        if shared.opts.set(key, val, run_callbacks=not ckpt_changing):
+            opts_changed[key] = val
+
+    if "sd_model_checkpoint" in targets and "sd_model_checkpoint" in shared.opts.data_labels:
+        if shared.opts.set("sd_model_checkpoint", targets["sd_model_checkpoint"], run_callbacks=True):
+            opts_changed["sd_model_checkpoint"] = targets["sd_model_checkpoint"]
+
+    if "reForge_preset" in shared.opts.data_labels:
+        shared.opts.set("reForge_preset", name, run_callbacks=False)
+
+    return opts_changed, warnings
+
+
+def _applicable_fields_for_tab(tabname):
+    if tabname == "txt2img":
+        return ALL_TAB_FIELDS
+    return (*SHARED_TAB_FIELDS, "prompt", "negative_prompt")
+
+
+def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_config=False, current_prompts=None):
+    """Apply a named user preset to shared.opts and compute tab UI control updates."""
+    from modules import shared
+
+    if not isinstance(name, str) or not name.strip() or name.strip() == NONE_CHOICE:
+        if apply_opts and "reForge_preset" in shared.opts.data_labels:
+            shared.opts.set("reForge_preset", NONE_CHOICE, run_callbacks=False)
+        return {
+            "applied": False,
+            "name": NONE_CHOICE,
+            "preset": None,
+            "opts_changed": {},
+            "updates": {},
+            "tab_updates": {},
+            "warnings": [],
+        }
+
+    clean_name = name.strip()
+    preset = get_preset(clean_name, data_dir=data_dir)
+    if preset is None:
+        return {
+            "applied": False,
+            "name": clean_name,
+            "preset": None,
+            "opts_changed": {},
+            "updates": {},
+            "tab_updates": {},
+            "warnings": [f"Preset {clean_name!r} not found."],
+        }
+
+    opts_changed = {}
+    warnings = []
+    if apply_opts:
+        opts_changed, warnings = _apply_model_opts(preset, clean_name)
+        if save_config and not getattr(shared.cmd_opts, "freeze_settings", False):
+            shared.opts.save(shared.config_filename)
+
+    updates = {}
+    for field in (*SHARED_TAB_FIELDS, *HIRES_FIELDS):
+        if field in preset:
+            updates[field] = preset[field]
+
+    target_tabs = [current_tab] if current_tab else (list(tabs.keys()) if tabs else ["txt2img", "img2img"])
+    tab_updates = {}
+    prompts_map = current_prompts or {}
+
+    for tabname in target_tabs:
+        tab_dict = {}
+        allowed = _applicable_fields_for_tab(tabname)
+        for field in allowed:
+            if field in ("prompt", "negative_prompt"):
+                prefix_key = "prompt_prefix" if field == "prompt" else "negative_prompt_prefix"
+                if prefix_key in preset:
+                    existing = prompts_map.get((tabname, field), prompts_map.get(field, ""))
+                    new_prompt = apply_prompt_prefix(existing, preset[prefix_key])
+                    tab_dict[field] = new_prompt
+                    if current_tab == tabname or field not in updates:
+                        updates[field] = new_prompt
+            elif field in updates:
+                tab_dict[field] = updates[field]
+        if tab_dict:
+            tab_updates[tabname] = tab_dict
+
+    return {
+        "applied": True,
+        "name": clean_name,
+        "preset": preset,
+        "opts_changed": opts_changed,
+        "updates": updates,
+        "tab_updates": tab_updates,
+        "warnings": warnings,
+    }
+
+
+def bind_tab(tabname, components):
+    """Register Gradio UI controls for txt2img or img2img."""
+    tabs[tabname] = {key: comp for key, comp in components.items() if comp is not None}
+
+
+def bind_script_tab(tabname, runner, **components):
+    """Register a tab's controls along with its Sampler and Family builtin script controls."""
+    sampler = runner.script("Sampler") if hasattr(runner, "script") else None
+    family_script = runner.script("Family") if hasattr(runner, "script") else None
+    family = getattr(family_script, "family", None) if family_script is not None else None
+    merged = dict(components)
+    if sampler is not None:
+        merged.setdefault("steps", getattr(sampler, "steps", None))
+        merged.setdefault("sampler_name", getattr(sampler, "sampler_name", None))
+        merged.setdefault("scheduler", getattr(sampler, "scheduler", None))
+    if family is not None:
+        merged.setdefault("shift", getattr(family, "shift", None))
+    bind_tab(tabname, merged)
+
+
+def register_editor(editor_handles):
+    """Register the Presets Manager tab handles for cross-tab wiring."""
+    global editor
+    editor = editor_handles
+
+
+def create_quick_bar():
+    """Create the compact top preset selector, apply, refresh, and quick-save bar."""
+    global quickbar
+    from modules import shared, ui_common, ui_components
+
+    choices = list_preset_choices()
+    current = getattr(shared.opts, "reForge_preset", NONE_CHOICE)
+    if current not in choices:
+        current = NONE_CHOICE
+
+    with ui_components.FormRow(elem_id="reforge_presets_bar", variant="compact") as row:
+        dropdown = gr.Dropdown(
+            label="Preset",
+            choices=choices,
+            value=current,
+            allow_custom_value=True,
+            elem_id="reforge_preset_select",
+            scale=3,
+        )
+        refresh_btn = ui_components.ToolButton(
+            value=ui_common.refresh_symbol,
+            elem_id="reforge_preset_refresh",
+            tooltip="Refresh presets list",
+        )
+        apply_btn = ui_components.ToolButton(
+            value="▶",
+            elem_id="reforge_preset_apply",
+            tooltip="Apply selected preset",
+        )
+        save_name = gr.Textbox(
+            label="Save as",
+            show_label=False,
+            placeholder="Preset name (blank = selected)",
+            max_lines=1,
+            elem_id="reforge_preset_save_name",
+            scale=2,
+        )
+        save_btn = ui_components.ToolButton(
+            value="💾",
+            elem_id="reforge_preset_save",
+            tooltip="Save current tab & model settings as preset",
+        )
+        status = gr.HTML(value="", elem_id="reforge_preset_status")
+        active_tab = gr.Textbox(value="txt2img", visible=False, elem_id="reforge_preset_active_tab")
+
+    for comp in (dropdown, refresh_btn, apply_btn, save_name, save_btn, active_tab):
+        comp.do_not_save_to_config = True
+
+    quickbar = types.SimpleNamespace(
+        row=row,
+        dropdown=dropdown,
+        refresh_btn=refresh_btn,
+        apply_btn=apply_btn,
+        save_name=save_name,
+        save_btn=save_btn,
+        status=status,
+        active_tab=active_tab,
+    )
+    return quickbar
+
+
+def _in_demo(demo, comp):
+    return comp is not None and getattr(comp, "_id", None) in demo.blocks
+
+
+def _prune_unrendered(demo):
+    global quickbar, editor
+    for tabname in list(tabs.keys()):
+        tabs[tabname] = {k: comp for k, comp in tabs[tabname].items() if _in_demo(demo, comp)}
+        if not tabs[tabname]:
+            del tabs[tabname]
+
+    if quickbar is not None and not _in_demo(demo, quickbar.dropdown):
+        quickbar = None
+
+    if editor is not None and not _in_demo(demo, getattr(editor, "select", None)):
+        editor = None
+
+
+def _format_status(text, is_error=False):
+    escaped = html.escape(text)
+    cls = "preset-status preset-status-error" if is_error else "preset-status"
+    return f'<span class="{cls}">{escaped}</span>'
+
+
+def _gradio_return(outputs_list, values):
+    return values[0] if len(outputs_list) == 1 else values
+
+
+def bind_demo(demo, settings):
+    """Wire quick preset bar, settings option, and Presets Manager tab onto rendered demo blocks."""
+    from modules import shared
+    from modules_forge import family_controls
+
+    _prune_unrendered(demo)
+
+    model_keys = [k for k in ("sd_model_checkpoint", "sd_text_encoder", "sd_vae") if _in_demo(demo, settings.component_dict.get(k))]
+    model_comps = [settings.component_dict[k] for k in model_keys]
+    text_settings_comp = settings.text_settings if _in_demo(demo, settings.text_settings) else None
+
+    tab_targets = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items()]
+    prompt_targets = [(tabname, field, comp) for tabname, field, comp in tab_targets if field in ("prompt", "negative_prompt")]
+
+    qs_preset = settings.component_dict.get("reForge_preset") if _in_demo(demo, settings.component_dict.get("reForge_preset")) else None
+    sync_dropdowns = []
+    if quickbar is not None and _in_demo(demo, quickbar.dropdown):
+        sync_dropdowns.append(quickbar.dropdown)
+    if editor is not None and _in_demo(demo, editor.select):
+        sync_dropdowns.append(editor.select)
+    if qs_preset is not None:
+        sync_dropdowns.append(qs_preset)
+
+    def refresh_dropdown_updates(selected=None):
+        choices = list_preset_choices()
+        out = []
+        for _comp in sync_dropdowns:
+            if selected is not None and selected in choices:
+                out.append(gr.update(choices=choices, value=selected))
+            else:
+                out.append(gr.update(choices=choices))
+        return out
+
+    def apply_models_step(preset_name):
+        if not preset_name or preset_name == NONE_CHOICE:
+            apply_preset(NONE_CHOICE, apply_opts=True)
+            out_models = [gr.update() for _ in model_keys]
+            extra = ([gr.update()] if text_settings_comp is not None else [])
+            return [*out_models, *extra]
+
+        res = apply_preset(preset_name, apply_opts=True, save_config=not getattr(shared.cmd_opts, "freeze_settings", False))
+        out_models = []
+        for k in model_keys:
+            if k in res["opts_changed"]:
+                out_models.append(gr.update(value=res["opts_changed"][k]))
+            else:
+                out_models.append(gr.update())
+
+        if text_settings_comp is not None:
+            out_models.append(shared.opts.dumpjson() if res["opts_changed"] else gr.update())
+        return out_models
+
+    def apply_controls_step(preset_name, *prompt_vals):
+        if not preset_name or preset_name == NONE_CHOICE:
+            updates = [gr.update() for _ in tab_targets]
+            status_msg = _format_status("Preset: None (unchanged)")
+            return [*updates, status_msg]
+
+        current_prompts = {(t, f): v for (t, f, _), v in zip(prompt_targets, prompt_vals, strict=True)}
+        res = apply_preset(preset_name, apply_opts=False, current_prompts=current_prompts)
+        if not res["applied"]:
+            updates = [gr.update() for _ in tab_targets]
+            return [*updates, _format_status(res["warnings"][0] if res["warnings"] else "Preset not found", is_error=True)]
+
+        updates = []
+        for tabname, field, _ in tab_targets:
+            tab_map = res["tab_updates"].get(tabname, {})
+            if field in tab_map:
+                updates.append(gr.update(value=tab_map[field]))
+            else:
+                updates.append(gr.update())
+
+        msg = f"Applied '{res['name']}'"
+        if res["warnings"]:
+            msg += f" ({'; '.join(res['warnings'])})"
+        return [*updates, _format_status(msg, is_error=bool(res["warnings"]))]
+
+    def wire_apply(trigger_event, name_input, status_outputs, sync_extra=()):
+        model_outputs = [*model_comps, *([text_settings_comp] if text_settings_comp is not None else [])]
+        step1_outputs = [*model_outputs, *sync_dropdowns]
+
+        def run_step1(preset_name):
+            vals = apply_models_step(preset_name)
+            syncs = refresh_dropdown_updates(preset_name if preset_name in list_preset_choices() else None)
+            return _gradio_return(step1_outputs, [*vals, *syncs])
+
+        dep = trigger_event(
+            fn=run_step1,
+            inputs=[name_input],
+            outputs=step1_outputs,
+            show_progress=False,
+        )
+
+        fc_in = family_controls.inputs()
+        fc_out = family_controls.outputs()
+        if fc_in and fc_out and all(_in_demo(demo, c) for c in fc_in + fc_out):
+            dep = dep.then(
+                fn=family_controls.refresh,
+                inputs=fc_in,
+                outputs=fc_out,
+                show_progress=False,
+            )
+
+        step3_outputs = [*[comp for _, _, comp in tab_targets], *status_outputs, *sync_extra]
+        if step3_outputs:
+            def run_step3(preset_name, *prompt_vals):
+                res = apply_controls_step(preset_name, *prompt_vals)
+                tab_part = res[:-1]
+                status_text = res[-1]
+                return _gradio_return(step3_outputs, [*tab_part, *[status_text for _ in status_outputs], *sync_extra])
+
+            dep = dep.then(
+                fn=run_step3,
+                inputs=[name_input, *[comp for _, _, comp in prompt_targets]],
+                outputs=step3_outputs,
+                show_progress=False,
+            )
+        return dep
+
+    status_targets = []
+    if quickbar is not None and _in_demo(demo, quickbar.status):
+        status_targets.append(quickbar.status)
+    if editor is not None and _in_demo(demo, editor.status):
+        status_targets.append(editor.status)
+
+    if quickbar is not None:
+        wire_apply(quickbar.dropdown.input, quickbar.dropdown, status_targets)
+        wire_apply(quickbar.apply_btn.click, quickbar.dropdown, status_targets)
+
+        quickbar.refresh_btn.click(
+            fn=lambda: [*refresh_dropdown_updates(), _format_status("Presets refreshed")],
+            inputs=[],
+            outputs=[*sync_dropdowns, *status_targets],
+            show_progress=False,
+        )
+
+        capture_fields = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items() if field not in ("prompt", "negative_prompt")]
+        save_inputs = [quickbar.save_name, quickbar.dropdown, quickbar.active_tab, *[comp for _, _, comp in capture_fields]]
+        save_outputs = [*sync_dropdowns, quickbar.save_name, *status_targets]
+
+        def quick_save(new_name, selected_name, active_tab, *field_values):
+            target = (new_name or "").strip()
+            if not target:
+                target = (selected_name or "").strip()
+            if not target or target == NONE_CHOICE:
+                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *[_format_status("Enter a preset name first.", is_error=True) for _ in status_targets]]
+
+            chosen_tab = active_tab if active_tab in tabs else ("txt2img" if "txt2img" in tabs else next(iter(tabs), None))
+            raw_vals = {}
+            for (tabname, field, _), val in zip(capture_fields, field_values, strict=True):
+                if tabname == chosen_tab:
+                    raw_vals[field] = val
+
+            preset_data = capture_from_ui(
+                raw_vals,
+                include_models=True,
+                include_hires=(chosen_tab == "txt2img"),
+                include_shift=True,
+            )
+            upsert_preset(target, preset_data)
+            if "reForge_preset" in shared.opts.data_labels:
+                shared.opts.set("reForge_preset", target, run_callbacks=False)
+
+            msg = _format_status(f"Saved '{target}'" + (f" ({chosen_tab})" if chosen_tab else ""))
+            return [*refresh_dropdown_updates(selected=target), "", *[msg for _ in status_targets]]
+
+        save_js = (
+            "function(){ "
+            f"var args = Array.from(arguments).slice(0, {len(save_inputs)}); "
+            "var tabEl = (typeof get_uiCurrentTabContent === 'function') ? get_uiCurrentTabContent() : null; "
+            "var tabId = (tabEl && tabEl.id) ? tabEl.id.replace(/^tab_/, '') : 'txt2img'; "
+            "if (tabId !== 'txt2img' && tabId !== 'img2img') tabId = 'txt2img'; "
+            "args[2] = tabId; "
+            "return args; "
+            "}"
+        )
+        quickbar.save_btn.click(
+            fn=quick_save,
+            _js=save_js,
+            inputs=save_inputs,
+            outputs=save_outputs,
+            show_progress=False,
+        )
+
+    if qs_preset is not None:
+        wire_apply(qs_preset.input, qs_preset, status_targets)
+
+    if editor is not None:
+        wire_apply(editor.apply_btn.click, editor.select, status_targets)
+        editor.bind_demo_events(demo, tabs, sync_dropdowns, refresh_dropdown_updates, status_targets)
+
+    if sync_dropdowns:
+        demo.load(
+            fn=lambda: _gradio_return(sync_dropdowns, refresh_dropdown_updates()),
+            inputs=[],
+            outputs=sync_dropdowns,
+            queue=False,
+            show_progress=False,
+        )

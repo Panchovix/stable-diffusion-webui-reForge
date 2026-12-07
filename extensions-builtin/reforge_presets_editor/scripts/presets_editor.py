@@ -1,0 +1,565 @@
+import json
+
+import gradio as gr
+
+from modules import (
+    script_callbacks,
+    sd_models,
+    sd_samplers,
+    sd_schedulers,
+    shared,
+    shared_items,
+    ui_common,
+    ui_components,
+)
+from modules_forge import user_presets
+
+EMPTY_FIELD_VALUES = [
+    "",           # checkpoint
+    "",           # text_encoder
+    "",           # vae
+    "",           # sampler_name
+    "",           # scheduler
+    "",           # steps
+    "",           # cfg_scale
+    "",           # width
+    "",           # height
+    "",           # batch_size
+    "",           # denoising_strength
+    "",           # shift
+    "Unchanged",  # enable_hr_mode
+    "",           # hr_upscaler
+    "",           # hr_second_pass_steps
+    "",           # hr_scale
+    "",           # hr_resize_x
+    "",           # hr_resize_y
+    "",           # hr_cfg
+    "",           # hr_sampler_name
+    "",           # hr_scheduler
+    "",           # prompt_prefix
+    "",           # negative_prompt_prefix
+]
+
+
+def _num_str(val):
+    return "" if val is None else str(val)
+
+
+def _format_te_field(preset):
+    if not preset:
+        return ""
+    if "sd_text_encoder" in preset:
+        return preset["sd_text_encoder"]
+    te_list = preset.get("text_encoders")
+    if isinstance(te_list, list):
+        return ", ".join(te_list)
+    return str(te_list or "")
+
+
+def _dict_to_form(preset):
+    """Map a preset dict (or None) into editor widget values plus formatted JSON preview."""
+    if not preset:
+        return [*EMPTY_FIELD_VALUES, "{}"]
+
+    hr_val = preset.get("enable_hr")
+    if hr_val is True:
+        hr_mode = "Enabled"
+    elif hr_val is False:
+        hr_mode = "Disabled"
+    else:
+        hr_mode = "Unchanged"
+
+    values = [
+        preset.get("checkpoint", ""),
+        _format_te_field(preset),
+        preset.get("sd_vae", ""),
+        preset.get("sampler_name", ""),
+        preset.get("scheduler", ""),
+        _num_str(preset.get("steps")),
+        _num_str(preset.get("cfg_scale")),
+        _num_str(preset.get("width")),
+        _num_str(preset.get("height")),
+        _num_str(preset.get("batch_size")),
+        _num_str(preset.get("denoising_strength")),
+        _num_str(preset.get("shift")),
+        hr_mode,
+        preset.get("hr_upscaler", ""),
+        _num_str(preset.get("hr_second_pass_steps")),
+        _num_str(preset.get("hr_scale")),
+        _num_str(preset.get("hr_resize_x")),
+        _num_str(preset.get("hr_resize_y")),
+        _num_str(preset.get("hr_cfg")),
+        preset.get("hr_sampler_name", ""),
+        preset.get("hr_scheduler", ""),
+        preset.get("prompt_prefix", ""),
+        preset.get("negative_prompt_prefix", ""),
+    ]
+    return [*values, json.dumps(preset, indent=2, ensure_ascii=False)]
+
+
+def _parse_optional_int(raw, label, minimum=0):
+    text = str(raw).strip() if raw is not None else ""
+    if not text:
+        return None
+    try:
+        num = float(text)
+    except ValueError as exc:
+        raise gr.Error(f"Invalid integer for {label}: {text!r}") from exc
+    if not num.is_integer():
+        raise gr.Error(f"Invalid integer for {label}: {text!r}")
+    val = int(num)
+    if val < minimum:
+        raise gr.Error(f"{label} must be >= {minimum}")
+    return val
+
+
+def _parse_optional_float(raw, label, minimum=0.0):
+    text = str(raw).strip() if raw is not None else ""
+    if not text:
+        return None
+    try:
+        val = float(text)
+    except ValueError as exc:
+        raise gr.Error(f"Invalid number for {label}: {text!r}") from exc
+    if val < minimum:
+        raise gr.Error(f"{label} must be >= {minimum}")
+    return val
+
+
+def _form_to_dict(*values):
+    (
+        checkpoint,
+        text_encoder,
+        vae,
+        sampler_name,
+        scheduler,
+        steps,
+        cfg_scale,
+        width,
+        height,
+        batch_size,
+        denoising_strength,
+        shift,
+        hr_mode,
+        hr_upscaler,
+        hr_second_pass_steps,
+        hr_scale,
+        hr_resize_x,
+        hr_resize_y,
+        hr_cfg,
+        hr_sampler_name,
+        hr_scheduler,
+        prompt_prefix,
+        negative_prompt_prefix,
+    ) = values
+
+    payload = {
+        "checkpoint": checkpoint,
+        "sd_vae": vae,
+        "sampler_name": sampler_name,
+        "scheduler": scheduler,
+        "steps": _parse_optional_int(steps, "Steps", minimum=1),
+        "cfg_scale": _parse_optional_float(cfg_scale, "CFG Scale", minimum=0.0),
+        "width": _parse_optional_int(width, "Width", minimum=1),
+        "height": _parse_optional_int(height, "Height", minimum=1),
+        "batch_size": _parse_optional_int(batch_size, "Batch size", minimum=1),
+        "denoising_strength": _parse_optional_float(denoising_strength, "Denoising strength", minimum=0.0),
+        "shift": _parse_optional_float(shift, "Shift", minimum=0.0),
+        "hr_upscaler": hr_upscaler,
+        "hr_second_pass_steps": _parse_optional_int(hr_second_pass_steps, "Hires steps", minimum=0),
+        "hr_scale": _parse_optional_float(hr_scale, "Upscale by", minimum=0.0),
+        "hr_resize_x": _parse_optional_int(hr_resize_x, "Resize width to", minimum=0),
+        "hr_resize_y": _parse_optional_int(hr_resize_y, "Resize height to", minimum=0),
+        "hr_cfg": _parse_optional_float(hr_cfg, "Hires CFG Scale", minimum=0.0),
+        "hr_sampler_name": hr_sampler_name,
+        "hr_scheduler": hr_scheduler,
+        "prompt_prefix": prompt_prefix,
+        "negative_prompt_prefix": negative_prompt_prefix,
+    }
+
+    te_text = str(text_encoder or "").strip()
+    if te_text:
+        if "," in te_text:
+            payload["text_encoders"] = [part.strip() for part in te_text.split(",") if part.strip()]
+        else:
+            payload["sd_text_encoder"] = te_text
+
+    if hr_mode == "Enabled":
+        payload["enable_hr"] = True
+    elif hr_mode == "Disabled":
+        payload["enable_hr"] = False
+
+    return user_presets.normalize_preset(payload)
+
+
+def _model_choices():
+    ckpts = [""] + sd_models.checkpoint_tiles(use_short=shared.opts.sd_checkpoint_dropdown_use_short)
+    tes = [""] + shared_items.sd_text_encoder_items()
+    vaes = [""] + shared_items.sd_vae_items()
+    return ckpts, tes, vaes
+
+
+class PresetsEditorUI:
+    """Gradio UI wrapper for managing user-defined presets in presets.json."""
+
+    def __init__(self):
+        self.select = None
+        self.refresh_btn = None
+        self.apply_btn = None
+        self.name_box = None
+        self.save_btn = None
+        self.new_btn = None
+        self.dup_btn = None
+        self.ren_btn = None
+        self.del_btn = None
+        self.capture_t2i_btn = None
+        self.capture_i2i_btn = None
+        self.capture_models_btn = None
+        self.clear_btn = None
+        self.status = None
+        self.json_preview = None
+        self.form_fields = []
+        self.checkpoint_comp = None
+        self.te_comp = None
+        self.vae_comp = None
+
+    def build(self):
+        ckpts, tes, vaes = _model_choices()
+        sampler_choices = [""] + [x.name for x in sd_samplers.visible_samplers()]
+        scheduler_choices = [""] + [x.label for x in sd_schedulers.schedulers]
+        upscaler_choices = ["", *shared.latent_upscale_modes, *[x.name for x in shared.sd_upscalers]]
+        hr_sampler_choices = ["", "Use same sampler", *sd_samplers.visible_sampler_names()]
+        hr_scheduler_choices = ["", "Use same scheduler", *[x.label for x in sd_schedulers.schedulers]]
+        preset_choices = user_presets.list_preset_choices()
+
+        with gr.Blocks(analytics_enabled=False) as interface:
+            with gr.Group(elem_id="reforge_presets_editor"):
+                gr.Markdown(
+                    "Create and manage custom presets stored in `presets.json` inside your data directory. "
+                    "Leave any field blank (`Unchanged`) to avoid overriding it when applying a preset."
+                )
+
+                with gr.Row(elem_id="reforge_presets_editor_header", variant="compact"):
+                    self.select = gr.Dropdown(
+                        label="Preset",
+                        choices=preset_choices,
+                        value=user_presets.NONE_CHOICE,
+                        allow_custom_value=True,
+                        elem_id="presets_editor_select",
+                        scale=3,
+                    )
+                    self.refresh_btn = ui_components.ToolButton(
+                        value=ui_common.refresh_symbol,
+                        elem_id="presets_editor_refresh",
+                        tooltip="Reload presets and model lists",
+                    )
+                    self.apply_btn = gr.Button("Apply to UI", variant="primary", elem_id="presets_editor_apply", scale=1)
+
+                with gr.Row(elem_id="reforge_presets_editor_actions", variant="compact"):
+                    self.name_box = gr.Textbox(
+                        label="Preset Name",
+                        placeholder="e.g. Anima, Illustrious, SDXL (blank uses selected)",
+                        max_lines=1,
+                        elem_id="presets_editor_name",
+                        scale=3,
+                    )
+                    self.save_btn = gr.Button("Save", variant="primary", elem_id="presets_editor_save", scale=1)
+                    self.new_btn = gr.Button("New", elem_id="presets_editor_new", scale=1)
+                    self.dup_btn = gr.Button("Duplicate", elem_id="presets_editor_duplicate", scale=1)
+                    self.ren_btn = gr.Button("Rename", elem_id="presets_editor_rename", scale=1)
+                    self.del_btn = gr.Button("Delete", variant="stop", elem_id="presets_editor_delete", scale=1)
+
+                with gr.Row(elem_id="reforge_presets_editor_capture", variant="compact"):
+                    self.capture_t2i_btn = gr.Button("Capture from txt2img", elem_id="presets_editor_capture_t2i")
+                    self.capture_i2i_btn = gr.Button("Capture from img2img", elem_id="presets_editor_capture_i2i")
+                    self.capture_models_btn = gr.Button("Capture current models", elem_id="presets_editor_capture_models")
+                    self.clear_btn = gr.Button("Clear fields", elem_id="presets_editor_clear")
+
+                self.status = gr.HTML("", elem_id="presets_editor_status")
+
+                with gr.Accordion("Model options", open=True):
+                    with gr.Row():
+                        self.checkpoint_comp = gr.Dropdown(
+                            label="Checkpoint",
+                            choices=ckpts,
+                            value="",
+                            allow_custom_value=True,
+                            elem_id="presets_editor_checkpoint",
+                        )
+                        self.te_comp = gr.Dropdown(
+                            label="Text Encoder (or comma-separated list)",
+                            choices=tes,
+                            value="",
+                            allow_custom_value=True,
+                            elem_id="presets_editor_te",
+                        )
+                        self.vae_comp = gr.Dropdown(
+                            label="VAE",
+                            choices=vaes,
+                            value="",
+                            allow_custom_value=True,
+                            elem_id="presets_editor_vae",
+                        )
+
+                with gr.Accordion("Sampling & dimensions", open=True):
+                    with gr.Row():
+                        sampler_name = gr.Dropdown(label="Sampler", choices=sampler_choices, value="", allow_custom_value=True, elem_id="presets_editor_sampler")
+                        scheduler = gr.Dropdown(label="Scheduler", choices=scheduler_choices, value="", allow_custom_value=True, elem_id="presets_editor_scheduler")
+                        steps = gr.Textbox(label="Steps", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_steps")
+                        cfg_scale = gr.Textbox(label="CFG Scale", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_cfg")
+                    with gr.Row():
+                        width = gr.Textbox(label="Width", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_width")
+                        height = gr.Textbox(label="Height", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_height")
+                        batch_size = gr.Textbox(label="Batch size", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_batch_size")
+                        denoising_strength = gr.Textbox(label="Denoising strength", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_denoising")
+                        shift = gr.Textbox(label="Shift (native family)", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_shift")
+
+                with gr.Accordion("Hires. fix", open=False):
+                    with gr.Row():
+                        hr_mode = gr.Radio(label="Hires. fix", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", elem_id="presets_editor_enable_hr")
+                        hr_upscaler = gr.Dropdown(label="Hires upscaler", choices=upscaler_choices, value="", allow_custom_value=True, elem_id="presets_editor_hr_upscaler")
+                        hr_second_pass_steps = gr.Textbox(label="Hires steps", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_steps")
+                        hr_scale = gr.Textbox(label="Upscale by", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_scale")
+                    with gr.Row():
+                        hr_resize_x = gr.Textbox(label="Resize width to", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_resize_x")
+                        hr_resize_y = gr.Textbox(label="Resize height to", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_resize_y")
+                        hr_cfg = gr.Textbox(label="Hires CFG Scale", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_cfg")
+                        hr_sampler_name = gr.Dropdown(label="Hires sampler", choices=hr_sampler_choices, value="", allow_custom_value=True, elem_id="presets_editor_hr_sampler")
+                        hr_scheduler = gr.Dropdown(label="Hires scheduler", choices=hr_scheduler_choices, value="", allow_custom_value=True, elem_id="presets_editor_hr_scheduler")
+
+                with gr.Accordion("Prompt prefixes", open=False):
+                    with gr.Row():
+                        prompt_prefix = gr.Textbox(label="Prompt prefix", placeholder="Optional text prepended to prompt on apply", lines=2, elem_id="presets_editor_prompt_prefix")
+                        negative_prompt_prefix = gr.Textbox(label="Negative prompt prefix", placeholder="Optional text prepended to negative prompt on apply", lines=2, elem_id="presets_editor_neg_prompt_prefix")
+
+                with gr.Accordion("Preset JSON", open=False):
+                    self.json_preview = gr.Textbox(label="Stored preset JSON", lines=8, interactive=False, elem_id="presets_editor_json")
+
+            self.form_fields = [
+                self.checkpoint_comp,
+                self.te_comp,
+                self.vae_comp,
+                sampler_name,
+                scheduler,
+                steps,
+                cfg_scale,
+                width,
+                height,
+                batch_size,
+                denoising_strength,
+                shift,
+                hr_mode,
+                hr_upscaler,
+                hr_second_pass_steps,
+                hr_scale,
+                hr_resize_x,
+                hr_resize_y,
+                hr_cfg,
+                hr_sampler_name,
+                hr_scheduler,
+                prompt_prefix,
+                negative_prompt_prefix,
+            ]
+
+            for comp in (
+                self.select,
+                self.refresh_btn,
+                self.apply_btn,
+                self.name_box,
+                self.save_btn,
+                self.new_btn,
+                self.dup_btn,
+                self.ren_btn,
+                self.del_btn,
+                self.capture_t2i_btn,
+                self.capture_i2i_btn,
+                self.capture_models_btn,
+                self.clear_btn,
+                self.json_preview,
+                *self.form_fields,
+            ):
+                comp.do_not_save_to_config = True
+
+            self.select.change(
+                fn=lambda name: _dict_to_form(user_presets.get_preset(name)),
+                inputs=[self.select],
+                outputs=[*self.form_fields, self.json_preview],
+                show_progress=False,
+            )
+
+            self.clear_btn.click(
+                fn=lambda: [*_dict_to_form(None), user_presets._format_status("Editor fields cleared")],
+                inputs=[],
+                outputs=[*self.form_fields, self.json_preview, self.status],
+                show_progress=False,
+            )
+
+            self.capture_models_btn.click(
+                fn=lambda: [
+                    getattr(shared.opts, "sd_model_checkpoint", "") or "",
+                    getattr(shared.opts, "sd_text_encoder", "") or "",
+                    getattr(shared.opts, "sd_vae", "") or "",
+                    user_presets._format_status("Captured current model options"),
+                ],
+                inputs=[],
+                outputs=[self.checkpoint_comp, self.te_comp, self.vae_comp, self.status],
+                show_progress=False,
+            )
+
+        return interface
+
+    def bind_demo_events(self, demo, tabs, sync_dropdowns, refresh_dropdown_updates, status_targets):
+        """Wire cross-tab actions once demo Blocks are assembled."""
+
+        def _refresh_all():
+            ckpts, tes, vaes = _model_choices()
+            return [
+                *refresh_dropdown_updates(),
+                gr.update(choices=ckpts),
+                gr.update(choices=tes),
+                gr.update(choices=vaes),
+                *[user_presets._format_status("Presets and model lists refreshed") for _ in status_targets],
+            ]
+
+        self.refresh_btn.click(
+            fn=_refresh_all,
+            inputs=[],
+            outputs=[*sync_dropdowns, self.checkpoint_comp, self.te_comp, self.vae_comp, *status_targets],
+            show_progress=False,
+        )
+
+        def _save(selected, target_name, *field_vals):
+            name = (target_name or "").strip() or (selected or "").strip()
+            if not name or name == user_presets.NONE_CHOICE:
+                raise gr.Error("Enter a preset name first.")
+            data = _form_to_dict(*field_vals)
+            saved = user_presets.upsert_preset(name, data)
+            msg = user_presets._format_status(f"Saved preset '{name}'")
+            return [*refresh_dropdown_updates(selected=name), "", *_dict_to_form(saved), *[msg for _ in status_targets]]
+
+        self.save_btn.click(
+            fn=_save,
+            inputs=[self.select, self.name_box, *self.form_fields],
+            outputs=[*sync_dropdowns, self.name_box, *self.form_fields, self.json_preview, *status_targets],
+            show_progress=False,
+        )
+
+        def _new(target_name, *field_vals):
+            name = (target_name or "").strip()
+            if not name or name == user_presets.NONE_CHOICE:
+                raise gr.Error("Enter a name for the new preset.")
+            if user_presets.get_preset(name) is not None:
+                raise gr.Error(f"Preset {name!r} already exists.")
+            data = _form_to_dict(*field_vals)
+            saved = user_presets.upsert_preset(name, data)
+            msg = user_presets._format_status(f"Created preset '{name}'")
+            return [*refresh_dropdown_updates(selected=name), "", *_dict_to_form(saved), *[msg for _ in status_targets]]
+
+        self.new_btn.click(
+            fn=_new,
+            inputs=[self.name_box, *self.form_fields],
+            outputs=[*sync_dropdowns, self.name_box, *self.form_fields, self.json_preview, *status_targets],
+            show_progress=False,
+        )
+
+        def _duplicate(selected, target_name):
+            src = (selected or "").strip()
+            dst = (target_name or "").strip()
+            if not src or src == user_presets.NONE_CHOICE:
+                raise gr.Error("Select an existing preset to duplicate.")
+            if not dst or dst == user_presets.NONE_CHOICE:
+                raise gr.Error("Enter a new name in Preset Name to duplicate into.")
+            existing = user_presets.get_preset(src)
+            if existing is None:
+                raise gr.Error(f"Preset {src!r} does not exist.")
+            if user_presets.get_preset(dst) is not None:
+                raise gr.Error(f"Preset {dst!r} already exists.")
+            saved = user_presets.upsert_preset(dst, existing)
+            msg = user_presets._format_status(f"Duplicated '{src}' to '{dst}'")
+            return [*refresh_dropdown_updates(selected=dst), "", *_dict_to_form(saved), *[msg for _ in status_targets]]
+
+        self.dup_btn.click(
+            fn=_duplicate,
+            inputs=[self.select, self.name_box],
+            outputs=[*sync_dropdowns, self.name_box, *self.form_fields, self.json_preview, *status_targets],
+            show_progress=False,
+        )
+
+        def _rename(selected, target_name):
+            src = (selected or "").strip()
+            dst = (target_name or "").strip()
+            if not src or src == user_presets.NONE_CHOICE:
+                raise gr.Error("Select an existing preset to rename.")
+            if not dst or dst == user_presets.NONE_CHOICE:
+                raise gr.Error("Enter a new name in Preset Name.")
+            try:
+                renamed = user_presets.rename_preset(src, dst)
+            except (KeyError, ValueError) as exc:
+                raise gr.Error(str(exc)) from exc
+            msg = user_presets._format_status(f"Renamed '{src}' to '{dst}'")
+            return [*refresh_dropdown_updates(selected=dst), "", *_dict_to_form(renamed), *[msg for _ in status_targets]]
+
+        self.ren_btn.click(
+            fn=_rename,
+            inputs=[self.select, self.name_box],
+            outputs=[*sync_dropdowns, self.name_box, *self.form_fields, self.json_preview, *status_targets],
+            show_progress=False,
+        )
+
+        def _delete(selected):
+            name = (selected or "").strip()
+            if not name or name == user_presets.NONE_CHOICE:
+                raise gr.Error("Select a preset to delete.")
+            if not user_presets.delete_preset(name):
+                raise gr.Error(f"Preset {name!r} does not exist.")
+            msg = user_presets._format_status(f"Deleted preset '{name}'")
+            return [*refresh_dropdown_updates(selected=user_presets.NONE_CHOICE), *_dict_to_form(None), *[msg for _ in status_targets]]
+
+        self.del_btn.click(
+            fn=_delete,
+            inputs=[self.select],
+            outputs=[*sync_dropdowns, *self.form_fields, self.json_preview, *status_targets],
+            show_progress=False,
+        )
+
+        for tabname, btn in (("txt2img", self.capture_t2i_btn), ("img2img", self.capture_i2i_btn)):
+            tab_map = tabs.get(tabname) or {}
+            capture_items = [(field, comp) for field, comp in tab_map.items() if field not in ("prompt", "negative_prompt")]
+            if capture_items:
+                def _capture(*vals, _tab=tabname, _items=capture_items):
+                    raw = {field: val for (field, _), val in zip(_items, vals, strict=True)}
+                    captured = user_presets.capture_from_ui(
+                        raw,
+                        include_models=True,
+                        include_hires=(_tab == "txt2img"),
+                        include_shift=True,
+                    )
+                    msg = user_presets._format_status(f"Captured settings from {_tab} (click Save/New to store)")
+                    return [*_dict_to_form(captured), *[msg for _ in status_targets]]
+
+                btn.click(
+                    fn=_capture,
+                    inputs=[comp for _, comp in capture_items],
+                    outputs=[*self.form_fields, self.json_preview, *status_targets],
+                    show_progress=False,
+                )
+            else:
+                btn.click(
+                    fn=lambda _tab=tabname: user_presets._gradio_return(
+                        status_targets,
+                        [user_presets._format_status(f"{_tab} tab is hidden", is_error=True) for _ in status_targets],
+                    ),
+                    inputs=[],
+                    outputs=status_targets,
+                    show_progress=False,
+                )
+
+
+def on_ui_tabs():
+    editor_ui = PresetsEditorUI()
+    interface = editor_ui.build()
+    user_presets.register_editor(editor_ui)
+    return [(interface, "Presets", "presets")]
+
+
+script_callbacks.on_ui_tabs(on_ui_tabs)

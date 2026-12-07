@@ -1707,3 +1707,18 @@ body.resizing .resize-handle {
 .media-file-preview audio {
     width: 100%;
 }
+
+#reforge_presets_bar {
+    align-items: flex-end;
+    gap: 0.5em;
+    margin-top: 0.25em;
+}
+
+#reforge_presets_bar > div.gradio-dropdown {
+    min-width: 14em !important;
+}
+
+#reforge_presets_bar > div.gradio-html {
+    align-self: center;
+    padding: 0 0.5em;
+}

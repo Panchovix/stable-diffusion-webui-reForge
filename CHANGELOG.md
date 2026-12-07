@@ -338,6 +338,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Fixed Audio tab pruning in `family_controls._prune_unrendered`, `/sdapi/v1/options` checkpoint option ordering in `Api.set_config`, and incompatible `sd_vae` setting fallback on NativeModel checkpoints.
 * Updated `README.md` and `docs/model_families.md` for the Video and Audio tabs, modes, and recipe accordions.
 * Added reForge v2.0.0 release metadata (`forge_version.release`, footer link, and sysinfo `Release`) while preserving `f1`/`1.10.1` extension compatibility.
+* Added user-defined model and sampling presets (`presets.json`) with quick-apply bar and a Presets manager tab.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

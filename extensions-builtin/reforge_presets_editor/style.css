@@ -1,0 +1,11 @@
+#reforge_presets_editor .preset-status,
+#reforge_presets_bar .preset-status {
+    font-size: 0.9em;
+    opacity: 0.85;
+}
+
+#reforge_presets_editor .preset-status-error,
+#reforge_presets_bar .preset-status-error {
+    color: var(--error-text-color, #ef4444);
+    opacity: 1;
+}

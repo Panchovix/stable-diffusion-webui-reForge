@@ -26,7 +26,7 @@ import modules.shared as shared
 from modules import prompt_parser
 from modules.sd_hijack import model_hijack
 from modules.infotext_utils import image_from_url_text, PasteField
-from modules_forge import family_controls, family_ui, forge_version
+from modules_forge import family_controls, family_ui, forge_version, user_presets
 from modules_forge.forge_canvas.canvas import ForgeCanvas, canvas_head
 
 create_setting_component = ui_settings.create_setting_component
@@ -271,6 +271,7 @@ def create_ui():
 
     parameters_copypaste.reset()
     family_controls.reset()
+    user_presets.reset()
 
     settings = ui_settings.UiSettings()
     settings.register_settings()
@@ -497,6 +498,15 @@ def create_ui():
 
             steps = scripts.scripts_txt2img.script('Sampler').steps
             family_controls.bind('txt2img', scripts.scripts_txt2img, width, height, cfg_scale, toprow.negative_prompt, hr_sampler_name, hr_scheduler, prompt=toprow.prompt)
+            user_presets.bind_script_tab(
+                'txt2img', scripts.scripts_txt2img,
+                prompt=toprow.prompt, negative_prompt=toprow.negative_prompt,
+                width=width, height=height, cfg_scale=cfg_scale, batch_size=batch_size,
+                denoising_strength=denoising_strength, enable_hr=enable_hr,
+                hr_upscaler=hr_upscaler, hr_second_pass_steps=hr_second_pass_steps,
+                hr_scale=hr_scale, hr_resize_x=hr_resize_x, hr_resize_y=hr_resize_y,
+                hr_cfg=hr_cfg, hr_sampler_name=hr_sampler_name, hr_scheduler=hr_scheduler,
+            )
 
             txt2img_preview_params = [
                 toprow.prompt,
@@ -853,6 +863,12 @@ def create_ui():
 
             steps = scripts.scripts_img2img.script('Sampler').steps
             family_controls.bind('img2img', scripts.scripts_img2img, width, height, cfg_scale, toprow.negative_prompt, prompt=toprow.prompt)
+            user_presets.bind_script_tab(
+                'img2img', scripts.scripts_img2img,
+                prompt=toprow.prompt, negative_prompt=toprow.negative_prompt,
+                width=width, height=height, cfg_scale=cfg_scale, batch_size=batch_size,
+                denoising_strength=denoising_strength,
+            )
 
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
@@ -956,6 +972,7 @@ def create_ui():
         if "Settings" in shared.opts.hidden_tabs:
             settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
         family_controls.model_parts(settings)
+        user_presets.create_quick_bar()
 
         with gr.Tabs(elem_id="tabs") as tabs:
             tab_order = {k: i for i, k in enumerate(opts.ui_tab_order)}
@@ -997,6 +1014,7 @@ def create_ui():
         settings.text_settings.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
         demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
         modules.ui_media_tabs.bind_settings(demo, settings)
+        user_presets.bind_demo(demo, settings)
 
         if "Checkpoint Merger" not in shared.opts.hidden_tabs:
             ckpt_comp = settings.component_dict.get('sd_model_checkpoint')
