@@ -10,9 +10,13 @@ class ScriptFamily(scripts.ScriptBuiltinUI):
         return "Family"
 
     def ui(self, is_img2img):
-        self.family = family_controls.create(self.elem_id)
+        media = self.tabname in scripts.MEDIA_TABS
+        self.family = family_controls.create(self.elem_id, family_controls.TAB_SECTIONS[self.tabname] if media else family_controls.SECTIONS, media_tab=media)
         self.infotext_fields = self.family.paste_fields
         return self.family.inputs
 
     def setup(self, p, *args):
-        family_controls.setup(p, *args)
+        if self.tabname in scripts.MEDIA_TABS:
+            family_controls.setup_values(p, family_controls.values(self.family, args))
+        else:
+            family_controls.setup(p, *args)

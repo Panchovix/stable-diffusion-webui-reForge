@@ -12,6 +12,12 @@ CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'com
 SIZE_STEP = 8
 VIDEO_KINDS = ('video', 'av')
 SECTIONS = ('family', 'references', 'enhancer', 'video', 'audio')
+# the controls of the Video and Audio tabs, which take the kinds of family each makes
+TAB_SECTIONS = {'video': ('family', 'video'), 'audio': ('family', 'audio', 'music')}
+TAB_KINDS = {'video': VIDEO_KINDS, 'audio': ('audio',)}
+# the musical arguments of ACE-Step 1.5 that the Audio tab sets, the ones of the language model stay in the API
+MUSIC_RECIPE = 'ace15_encode'
+MUSIC_ARGS = ('bpm', 'timesignature', 'language', 'keyscale', 'generate_audio_codes')
 # seconds of the default video length, rounded up to the frames rule
 VIDEO_SECONDS = 5
 tabs = {}
@@ -123,14 +129,33 @@ def pick(value, choices, preferred, extra=(), keep=False):
     return gr.update(choices=choices, value=preferred if preferred in choices else choices[0])
 
 
-def create(elem_id, sections=SECTIONS):
+def music_defaults():
+    import inspect
+    from modules_forge import native_pipeline
+    params = inspect.signature(native_pipeline.recipe(MUSIC_RECIPE)).parameters
+    return {key: params[key].default for key in MUSIC_ARGS}
+
+
+def pasted_music(key):
+    def read(params):
+        from modules_forge import native_pipeline
+        found = native_pipeline.pasted_recipes(params)
+        # an infotext of the recipe without the argument had its default
+        return found[MUSIC_RECIPE].get(key, music_defaults()[key]) if MUSIC_RECIPE in found else None
+    return read
+
+
+def create(elem_id, sections=SECTIONS, media_tab=False):
+    """media_tab: the Video and Audio tabs, whose files keep their bytes (gr.File) as the API takes them, with the ranges of the API"""
+
     from modules.infotext_utils import PasteField
     from modules.ui_components import FormRow
-    from modules_forge import family_ui
+    from modules_forge import family_hints, family_ui
 
     c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
-                              upscale_by=None, audio=None, audio_duration=None, lyrics=None)
+                              upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
+                              generate_audio_codes=None)
     if 'family' in sections:
         with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as c.accordion:
             with FormRow():
@@ -156,16 +181,28 @@ def create(elem_id, sections=SECTIONS):
                 c.fps = gr.Number(label='FPS', value=media.FPS, minimum=0.01, elem_id=elem_id('family_fps'))
                 c.duration = gr.HTML(value='', elem_id=elem_id('family_duration'))
             with FormRow():
-                c.first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
-                c.last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
+                if media_tab:
+                    c.first_frame = gr.File(label='First frame', type='binary', file_types=['image'], elem_id=elem_id('family_first_frame'))
+                    c.last_frame = gr.File(label='Last frame', type='binary', file_types=['image'], elem_id=elem_id('family_last_frame'))
+                else:
+                    c.first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
+                    c.last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
             with FormRow():
                 c.upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
-                c.upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
+                c.upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=8.0 if media_tab else 4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
     # audio_duration, since duration is the length text of the Video accordion
     if 'audio' in sections:
         with gr.Accordion('Audio', open=True, visible=False, elem_id=elem_id('family_audio')) as c.audio:
             c.audio_duration = gr.Number(label='Duration (seconds, 0 = family default)', value=0, minimum=0, elem_id=elem_id('family_audio_duration'))
             c.lyrics = gr.Textbox(label='Lyrics', lines=4, elem_id=elem_id('family_lyrics'))
+            if 'music' in sections:
+                defaults, choices = music_defaults(), family_hints.RECIPES[MUSIC_RECIPE]['choices']
+                with FormRow(visible=False, elem_id=elem_id('family_music')) as c.music:
+                    c.bpm = gr.Number(label='BPM', value=defaults['bpm'], precision=0, minimum=1, elem_id=elem_id('family_bpm'))
+                    c.timesignature = gr.Dropdown(label='Time signature', choices=list(choices['timesignature']), value=defaults['timesignature'], elem_id=elem_id('family_timesignature'))
+                    c.keyscale = gr.Dropdown(label='Key and scale', choices=list(choices['keyscale']), value=defaults['keyscale'], elem_id=elem_id('family_keyscale'))
+                    c.language = gr.Dropdown(label='Language', choices=list(choices['language']), value=defaults['language'], elem_id=elem_id('family_language'))
+                    c.generate_audio_codes = gr.Checkbox(label='Audio codes', value=defaults['generate_audio_codes'], elem_id=elem_id('family_generate_audio_codes'))
     fields = [
         (c.variant, 'Variant', 'variant'),
         (c.shift, lambda d: d.get('Shift', d.get('Mu')), 'shift'),
@@ -176,9 +213,21 @@ def create(elem_id, sections=SECTIONS):
         (c.audio_duration, 'Duration', 'duration'),
         (c.lyrics, 'Lyrics', 'lyrics'),
     ]
+    fields += [(getattr(c, key), pasted_music(key), None) for key in MUSIC_ARGS]
     c.paste_fields = [PasteField(component, target, api=api) for component, target, api in fields if component is not None]
-    c.inputs = [c.variant, c.shift, c.mu_by_resolution, c.frames, c.fps, c.first_frame, c.last_frame, c.upscaler, c.upscale_by, c.audio_duration, c.lyrics, *c.images]
+    named = [(name, getattr(c, name)) for name in ('variant', 'shift', 'mu_by_resolution', 'frames', 'fps', 'first_frame', 'last_frame', 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS)]
+    named += [('images', x) for x in c.images]
+    # inputs of the Family script, by the names setup_values takes
+    c.names = [name for name, x in named if x is not None]
+    c.inputs = [x for name, x in named if x is not None]
     return c
+
+
+def values(controls, args):
+    found = {name: x for name, x in zip(controls.names, args) if name != 'images'}
+    if 'images' in controls.names:
+        found['images'] = tuple(x for name, x in zip(controls.names, args) if name == 'images')
+    return found
 
 
 def frames_run(rule, frames):
@@ -208,26 +257,40 @@ def duration_text(frames, fps):
 
 
 def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, audio_duration, lyrics, *images):
+    setup_values(p, dict(variant=variant, shift=shift, mu_by_resolution=mu_by_resolution, frames=frames, fps=fps, first_frame=first_frame, last_frame=last_frame, upscaler=upscaler,
+                         upscale_by=upscale_by, audio_duration=audio_duration, lyrics=lyrics, images=images))
+
+
+def setup_values(p, values):
+    """The values the Family script has, by name: a tab without some of the controls leaves those fields of p as they are."""
+
     from modules_forge import family_ui
     model, family, sampling = loaded()
     if family is None:
         return
-    if family.kind in VIDEO_KINDS:
+    variant = values.get('variant')
+    if family.kind in VIDEO_KINDS and 'frames' in values:
+        frames, fps, upscaler = values['frames'], values['fps'], values['upscaler']
         p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
-        p.first_frame, p.last_frame = first_frame, last_frame
+        p.first_frame, p.last_frame = values['first_frame'], values['last_frame']
         if upscaler and upscaler != 'None':
-            p.video_upscaler, p.video_upscale_by = upscaler, float(upscale_by)
-    if family.kind == 'audio':
-        p.duration, p.lyrics = float(audio_duration) if audio_duration else None, lyrics or ''
+            p.video_upscaler, p.video_upscale_by = upscaler, float(values['upscale_by'])
+    if family.kind == 'audio' and 'audio_duration' in values:
+        p.duration, p.lyrics = float(values['audio_duration']) if values['audio_duration'] else None, values['lyrics'] or ''
+    if MUSIC_RECIPE in family.recipes and 'bpm' in values:
+        given = dict({key: values[key] for key in MUSIC_ARGS}, bpm=int(values['bpm']) if values['bpm'] is not None else None)
+        changed = {key: value for key, value in given.items() if value is not None and value != music_defaults()[key]}
+        if changed:
+            p.recipes = dict(p.recipes or {}, **{MUSIC_RECIPE: dict((p.recipes or {}).get(MUSIC_RECIPE) or {}, **changed)})
     chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
-    if family_ui.takes_references(family, chosen):
-        family_ui.set_reference_images(p, *images)
+    if 'images' in values and family_ui.takes_references(family, chosen):
+        family_ui.set_reference_images(p, *values['images'])
     if variant in (family.variants or {}):
         p.variant = variant
-    if shift_label(sampling) is not None and shift:
-        p.shift = shift
-    if mu_default(family, variant) is not None:
-        p.mu_by_resolution = bool(mu_by_resolution)
+    if shift_label(sampling) is not None and values.get('shift'):
+        p.shift = values['shift']
+    if 'mu_by_resolution' in values and mu_default(family, variant) is not None:
+        p.mu_by_resolution = bool(values['mu_by_resolution'])
 
 
 def apply_defaults(variant, negative):
@@ -257,11 +320,11 @@ def enhance(prompt, max_length, seed):
     return native_pipeline.rewrite(prompt, {text: family_ui.enhance_prompt(text, max_length=int(max_length), seed=int(seed))})
 
 
-def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None):
+def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
     sampler, seed = runner.script('Sampler'), runner.script('Seed')
     seed_extra = next(x for x in runner.inputs[seed.args_from:seed.args_to] if (x.elem_id or '').endswith('subseed_show'))
     bind_controls(tabname, runner.script('Family').family, width, height, sampler.sampler_name, sampler.scheduler, sampler.steps, cfg, negative,
-                  seed_extra=seed_extra, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, prompt=prompt)
+                  seed_extra=seed_extra, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, prompt=prompt, kinds=kinds)
 
 
 def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, cfg, negative, seed_extra=None, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
@@ -332,7 +395,7 @@ def outputs():
     for tab in tabs.values():
         c = tab.controls
         found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
-        found += [x for x in (c.video, c.frames, c.fps, c.duration, c.audio) if x is not None]
+        found += [x for x in (c.video, c.frames, c.fps, c.duration, c.audio, c.music) if x is not None]
     return found
 
 
@@ -386,6 +449,7 @@ def refresh(previous, *values):
         put(tab.width, size)
         put(tab.height, size)
         put(c.audio, gr.update(visible=audio))
+        put(c.music, gr.update(visible=audio and MUSIC_RECIPE in v.family.recipes))
         put(tab.seed_extra, gr.update(visible=True) if v.family is None else gr.update(visible=False, value=False))
         video = c.video is not None and v.family is not None and v.family.kind in VIDEO_KINDS
         put(c.video, gr.update(visible=video))
