@@ -1,5 +1,6 @@
 import html
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -277,6 +278,10 @@ def generation_checks(checks):
         tab, out = tab_p("video", dict(common))
         seen.pop("media")
         checks["outputs: the video of this generation goes to the player, with no audio player"] = out[1].get("value") == "/outputs/first.mp4" and out[1].get("visible") and not out[2].get("visible")
+        show = ui_media_tabs.selected_media("video")
+        picked = [show(out[3], index)[0].get("value") for index in (1, 0, -1)]
+        stale = show(json.dumps(dict(json.loads(out[3]), job_timestamp="0")), 1)[0]
+        checks["outputs: the player follows the item selected in the gallery of a batch, and stays for another generation"] = picked == ["/outputs/second.mp4", "/outputs/first.mp4", "/outputs/first.mp4"] and "value" not in stale
     finally:
         api.process_images, processing.process_images = originals
         sd_models.model_data.sd_model = None

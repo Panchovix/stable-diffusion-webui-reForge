@@ -1,4 +1,5 @@
 import html
+import json
 import types
 from contextlib import closing
 
@@ -15,6 +16,8 @@ from modules_forge import family_controls, family_ui, main_thread
 LABELS = {'video': 'Video', 'audio': 'Audio'}
 MAKES = {'image': 'images', 'video': 'video', 'av': 'video with audio', 'audio': 'audio'}
 tabs = {}
+# the job timestamp and the media files of the last generation of each tab, which the players show by gallery item
+latest = {}
 
 
 def batch_sliders(tabname):
@@ -26,6 +29,32 @@ def batch_sliders(tabname):
 
 def hidden():
     return gr.update(value=None, visible=False)
+
+
+def players(found, index=0):
+    """The video and audio players for the item at index of a generation, the first one for its grid; no change for an
+    image past its media, as the maps some scripts add."""
+
+    videos, audios = ([path for kind, path in found if (kind == 'audio') == audio] for audio in (False, True))
+    index = max(index, 0)
+    if found and index >= max(len(videos), len(audios)):
+        return gr.update(), gr.update()
+    video = videos[index] if index < len(videos) else None
+    audio = audios[index] if index < len(audios) else None
+    return gr.update(value=video, visible=video is not None), gr.update(value=audio, visible=audio is not None)
+
+
+def selected_media(tabname):
+    def show(generation_info, index):
+        try:
+            info = json.loads(generation_info)
+            stamp, found = latest.get(tabname, (None, []))
+            if info.get('job_timestamp') != stamp:
+                return gr.update(), gr.update()
+            return players(found, int(index) - int(info.get('index_of_first_image') or 0))
+        except Exception:
+            return gr.update(), gr.update()
+    return show
 
 
 def restore_progress(id_task):
@@ -108,6 +137,8 @@ def create_tab(tabname):
                         runner.setup_ui_for_section(category)
 
             output_panel = ui_common.create_output_panel(tabname, opts.outdir_txt2img_samples, toprow, send_to=False)
+            output_panel.generation_info_button.click(fn=selected_media(tabname), _js="function(x, y){ return [x, selected_gallery_index()] }", inputs=[output_panel.generation_info, output_panel.infotext],
+                                                      outputs=[output_panel.video, output_panel.audio], show_progress=False)
 
             named = [
                 ('prompt', toprow.prompt),
@@ -250,11 +281,10 @@ def generate_function(tabname, id_task: str, request: gr.Request, *args):
 
     # the files of this generation, not the last one of every tab as media.recall
     found = [(x.kind, x.path) for x in processed.media or [] if x.path is not None]
-    video = next((path for kind, path in found if kind != 'audio'), None)
-    audio = next((path for kind, path in found if kind == 'audio'), None)
+    latest[tabname] = (processed.job_timestamp, found)
 
-    return (processed.images + processed.extra_images, gr.update(value=video, visible=video is not None), gr.update(value=audio, visible=audio is not None),
-            generation_info_js, ui_common.plaintext_to_html(processed.info), ui_common.plaintext_to_html(processed.comments, classname="comments"))
+    return (processed.images + processed.extra_images, *players(found), generation_info_js, ui_common.plaintext_to_html(processed.info),
+            ui_common.plaintext_to_html(processed.comments, classname="comments"))
 
 
 def generate_video(id_task: str, request: gr.Request, *args):

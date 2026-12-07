@@ -329,6 +329,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * The Video and Audio tabs check the kind and set the family fields of the checkpoint they run with, also when an override (a pasted Model hash) changes it or no model is loaded yet (`--skip-load-model-at-start`).
 * The Video tab refuses a family or variant that takes reference images (MiniMax H3 ref2va, Wan S2V, HuMo, Animate, SCAIL, Wan 2.2 Fun Control), which it has no slots for, and points to txt2media.
 * A Variant of another family in a Video or Audio tab (pasted from an infotext) is refused with the message of the API instead of being dropped.
+* The player of the Video and Audio tabs shows the video or audio of the item selected in the gallery, so every item of a batch plays there.
 * A Video or Audio tab hidden in Settings is not built, so txt2media and img2img keep refreshing their family controls and the page carries nothing of it.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile

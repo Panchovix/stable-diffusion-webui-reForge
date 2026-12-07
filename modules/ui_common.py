@@ -181,6 +181,7 @@ class OutputPanel:
     video = None
     audio = None
     media_args = None
+    generation_info_button = None
 
 
 def create_output_panel(tabname, outdir, toprow=None, send_to=True):
@@ -250,7 +251,7 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                     res.generation_info = gr.Textbox(visible=False, elem_id=f'generation_info_{tabname}')
                     res.media_args = dict(fn=media_outputs, inputs=[res.generation_info], outputs=[res.video, res.audio], show_progress=False)
                     if tabname in ('txt2img', 'img2img', *modules.scripts.MEDIA_TABS):
-                        generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
+                        generation_info_button = res.generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
                         generation_info_button.click(
                             fn=update_generation_info,
                             _js="function(x, y, z){ return [x, y, selected_gallery_index()] }",
