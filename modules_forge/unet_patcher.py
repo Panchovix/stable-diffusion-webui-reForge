@@ -293,7 +293,8 @@ class DynamicUnetPatcher(UnetPatcher, ModelPatcherDynamic):
         override = self.non_dynamic_delegate_model or root.non_dynamic_delegate_model
         model_patcher = self.clone(disable_dynamic=True, model_override=override)
         delegate_override = model_patcher.get_clone_model_override()
-        self.non_dynamic_delegate_model = delegate_override
+        if self is not root:
+            self.non_dynamic_delegate_model = None
         root.non_dynamic_delegate_model = delegate_override
         if first_create:
             with torch.inference_mode(False):
@@ -313,6 +314,7 @@ class DynamicUnetPatcher(UnetPatcher, ModelPatcherDynamic):
             root_patcher.backup, root_patcher.backup_buffers, root_patcher.object_patches_backup, root_patcher.pinned = delegate_override[1]
             root_patcher.cached_patcher_init = root.cached_patcher_init
             root._non_dynamic_root_patcher = root_patcher
+        root_patcher.clean_hooks()
         model_patcher.size = root_patcher.model_size()
         model_patcher.parent = root_patcher
         model_patcher.hook_backup = root_patcher.hook_backup

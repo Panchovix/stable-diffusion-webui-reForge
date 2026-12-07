@@ -992,6 +992,74 @@ def run_checks():
             cast_ok and delegate_size_ok and compile_and_role_grad_ok
         )
 
+        # 15. DynamicUnetPatcher reused classic delegate starts from clean weights and unloads cleanly from child clone
+        root_dirty = make_fresh_dynamic_root()
+        orig_dirty_weight = root_dirty.model.diffusion_model.proj.weight.detach().clone()
+        with mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+            child_dirty = root_dirty.clone()
+        with contextlib.redirect_stdout(io.StringIO()):
+            d1 = child_dirty.get_non_dynamic_delegate()
+
+        target_dict_b = comfy.hooks.create_target_dict(comfy.hooks.EnumWeightTarget.Model)
+        hg_dirty = lora_hooks.build_lora_hook_group(lora_pos_path, strength_model=0.8, strength_clip=0.0)
+        d1.register_all_hook_patches(hg_dirty, target_dict_b, d1.model_options)
+        d1.apply_hooks(hg_dirty)
+        mutated_before_reuse = not torch.equal(d1.model.diffusion_model.proj.weight, orig_dirty_weight)
+        # Intentionally skip d1.cleanup() to simulate dirty/aborted prior state
+
+        d2 = child_dirty.get_non_dynamic_delegate()
+        restored_on_reuse = (
+            torch.equal(d2.model.diffusion_model.proj.weight, orig_dirty_weight)
+            and d2.hook_backup == {}
+            and d2.current_hooks is None
+        )
+
+        fresh_root_b = make_fresh_dynamic_root()
+        with mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+            fresh_child_b = fresh_root_b.clone()
+        with contextlib.redirect_stdout(io.StringIO()):
+            d_fresh = fresh_child_b.get_non_dynamic_delegate()
+
+        def run_end05_schedule_weights(delegate):
+            hg_end05 = lora_hooks.build_lora_hook_group(
+                lora_pos_path,
+                strength_model=1.0,
+                strength_clip=0.0,
+                keyframes=lora_hooks.parse_lora_schedule(end=0.5, base_weight=0.8),
+            )
+            sample_sigmas = torch.tensor([14.0, 5.0, 1.0, 0.0])
+            for h in hg_end05.hooks:
+                h.hook_keyframe.initialize_timesteps(delegate.model)
+            delegate.register_all_hook_patches(hg_end05, target_dict_b, delegate.model_options)
+            m_opts = {"transformer_options": {"sample_sigmas": sample_sigmas}}
+            delegate.prepare_hook_patches_current_keyframe(sample_sigmas[0:1], hg_end05, m_opts)
+            delegate.apply_hooks(hg_end05)
+            w_high = delegate.model.diffusion_model.proj.weight.detach().clone()
+            delegate.prepare_hook_patches_current_keyframe(sample_sigmas[2:3], hg_end05, m_opts)
+            delegate.apply_hooks(hg_end05)
+            w_low = delegate.model.diffusion_model.proj.weight.detach().clone()
+            return w_high, w_low
+
+        w_d2_high, w_d2_low = run_end05_schedule_weights(d2)
+        w_fresh_high, w_fresh_low = run_end05_schedule_weights(d_fresh)
+        schedule_matches_fresh = (
+            torch.equal(w_d2_high, w_fresh_high)
+            and torch.equal(w_d2_low, w_fresh_low)
+            and not torch.equal(w_d2_high, orig_dirty_weight)
+            and torch.equal(w_d2_low, orig_dirty_weight)
+        )
+
+        forge_memory.unload_delegate_of(root_dirty)
+        unloaded_cleanly = (
+            root_dirty.non_dynamic_delegate_model is None
+            and root_dirty._non_dynamic_root_patcher is None
+            and child_dirty.non_dynamic_delegate_model is None
+        )
+
+        checks["DynamicUnetPatcher reused classic delegate starts from clean weights and unloads cleanly from child clone"] = (
+            mutated_before_reuse and restored_on_reuse and schedule_matches_fresh and unloaded_cleanly
+        )
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

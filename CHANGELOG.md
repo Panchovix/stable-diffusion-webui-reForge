@@ -214,6 +214,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * `<lora:...>` takes `schedule=`, `start`, `end` and `mask` for per-step LoRA scheduling and spatial masking through ComfyUI hooks (#199).
 * `<lora:...>` takes loractl (`0@0,1@1`, `te=`, `unet=`, `hr=`, `hrte=`, `hrunet=`) and Forge Neo (`[0@0,1@1]`) step schedules, alias `<loractl:...>`.
 * LoRA step schedules are written as `Lora schedule` in infotext; hooked LoRAs now apply in `nativo` sampling modes.
+* With dynamic VRAM, reused classic UNet delegates for hooked LoRAs restore any leftover hook weights and release cleanly on unload.
 * ODE samplers now advance the step progress bar and show live previews (#409).
 * Added OFTv2 and legacy OFT diag LoRA support and fixed BOFT Conv2d patching (#219).
 * Qwen-Image gets the `qwen_edit`, `qwen_edit_plus` and `style_ref` recipes for reference image editing (#430).
