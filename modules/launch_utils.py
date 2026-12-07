@@ -38,7 +38,6 @@ os.environ.setdefault('GRADIO_TEMP_DIR', default_gradio_temp_dir)
 
 
 def check_python_version():
-    is_windows = platform.system() == "Windows"
     major = sys.version_info.major
     minor = sys.version_info.minor
     micro = sys.version_info.micro
@@ -54,8 +53,6 @@ please downgrade (or upgrade) to the latest version of 3.12 Python
 and delete current Python and "venv" folder in WebUI's directory.
 
 You can download 3.12 Python from here: https://www.python.org/downloads/
-
-{"Alternatively, use a binary release of WebUI: https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/tag/v1.0.0-pre" if is_windows else ""}
 
 Use --skip-python-version-check to suppress this warning.
 """)
@@ -214,7 +211,7 @@ def git_pull_recursive(dir):
 def version_check(commit):
     try:
         import requests
-        commits = requests.get('https://api.github.com/repos/AUTOMATIC1111/stable-diffusion-webui/branches/master').json()
+        commits = requests.get('https://api.github.com/repos/Panchovix/stable-diffusion-webui-reForge/branches/main').json()
         if commit != "<none>" and commits['commit']['sha'] != commit:
             print("--------------------------------------------------------")
             print("| You are not up to date with the most recent release. |")
@@ -470,7 +467,7 @@ def prepare_environment():
     if not os.path.isfile(requirements_file):
         requirements_file = os.path.join(script_path, requirements_file)
 
-    if sys.version_info >= (3, 14) and platform.system() != "Windows":
+    if sys.version_info >= (3, 13) and platform.system() != "Windows":
         os.environ.setdefault('CFLAGS', '-Wno-error=incompatible-pointer-types')
 
     if not requirements_met(requirements_file):

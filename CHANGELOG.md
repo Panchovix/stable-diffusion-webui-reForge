@@ -224,6 +224,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Fixed Gradio 4 aspect-ratio overlay number inputs, id-based tab switching, keyboard shortcut and mobile null-guards, and obsolete CSS rules.
 * Fixed soft-inpainting overlay mask list crash, ScuNET PSNR downloads, SwinIR compile cache and CPU offload, Fooocus inpaint batch/unpatch switching, and MultiDiffusion 1-channel T2IAdapter.
 * Fixed legacy preprocessor resolution sliders, recolor intensity mode, LoRA/ControlNet attribute guards, NeverOOM log typo, and CFG modifier collision warnings.
+* Fixed webui.sh/bat launcher scripts, macOS/ROCm/NPU torch defaults, launch_utils version check and Python 3.13 CFLAGS, torch/xformers version floors, and requirements.txt.
 * ODE samplers now advance the step progress bar and show live previews (#409).
 * Added OFTv2 and legacy OFT diag LoRA support and fixed BOFT Conv2d patching (#219).
 * Qwen-Image gets the `qwen_edit`, `qwen_edit_plus` and `style_ref` recipes for reference image editing (#430).

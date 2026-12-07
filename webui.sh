@@ -135,24 +135,8 @@ gpu_info=$(lspci 2>/dev/null | grep -E "VGA|Display")
 case "$gpu_info" in
     *"Navi 1"*)
         export HSA_OVERRIDE_GFX_VERSION=10.3.0
-        if [[ -z "${TORCH_COMMAND}" ]]
-        then
-            pyv="$(${python_cmd} -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]:02d}")')"
-            # Using an old nightly compiled against rocm 5.2 for Navi1, see https://github.com/pytorch/pytorch/issues/106728#issuecomment-1749511711
-            if [[ $pyv == "3.8" ]]
-            then
-                export TORCH_COMMAND="pip install https://download.pytorch.org/whl/torch/torch-2.4.0+rocm6.1-cp38-cp38-linux_x86_64.whl https://download.pytorch.org/whl/torchvision/torchvision-0.20.0+rocm6.1-cp38-cp38-linux_x86_64.whl"
-            elif [[ $pyv == "3.9" ]]
-            then
-                export TORCH_COMMAND="pip install https://download.pytorch.org/whl/torch/torch-2.8.0+rocm6.4-cp39-cp39-manylinux_2_28_x86_64.whl https://download.pytorch.org/whl/torchvision/torchvision-0.23.0+rocm6.4-cp39-cp39-manylinux_2_28_x86_64.whl"
-            elif [[ $pyv == "3.10" ]]
-            then
-                export TORCH_COMMAND="pip install https://download.pytorch.org/whl/torch/torch-2.9.0+rocm6.4-cp310-cp310-manylinux_2_28_x86_64.whl https://download.pytorch.org/whl/torchvision/torchvision-0.24.0+rocm6.4-cp310-cp310-manylinux_2_28_x86_64.whl"
-            else
-                printf "\e[1m\e[31mERROR: RX 5000 series GPUs python version must be between 3.8 and 3.10, aborting...\e[0m"
-                exit 1
-            fi
-        fi
+        [[ -z "${TORCH_COMMAND}" ]] && \
+            export TORCH_COMMAND="pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm6.4"
     ;;
     *"Navi 2"*) export HSA_OVERRIDE_GFX_VERSION=10.3.0
     ;;
@@ -171,10 +155,10 @@ if ! echo "$gpu_info" | grep -q "NVIDIA";
 then
     if echo "$gpu_info" | grep -q "AMD" && [[ -z "${TORCH_COMMAND}" ]]
     then
-	      export TORCH_COMMAND="pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm5.7"
+        export TORCH_COMMAND="pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm6.4"
     elif npu-smi info 2>/dev/null
     then
-        export TORCH_COMMAND="pip install torch==2.1.0 torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu; pip install torch_npu==2.1.0"
+        export TORCH_COMMAND="pip install torch torchvision torch_npu --extra-index-url https://download.pytorch.org/whl/cpu"
     fi
 fi
 
@@ -203,9 +187,9 @@ then
     cd "${clone_dir}"/ || { printf "\e[1m\e[31mERROR: Can't cd to %s/%s/, aborting...\e[0m" "${install_dir}" "${clone_dir}"; exit 1; }
 else
     printf "\n%s\n" "${delimiter}"
-    printf "Clone stable-diffusion-webui"
+    printf "Clone stable-diffusion-webui-reForge"
     printf "\n%s\n" "${delimiter}"
-    "${GIT}" clone https://github.com/AUTOMATIC1111/stable-diffusion-webui.git "${clone_dir}"
+    "${GIT}" clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git "${clone_dir}"
     cd "${clone_dir}"/ || { printf "\e[1m\e[31mERROR: Can't cd to %s/%s/, aborting...\e[0m" "${install_dir}" "${clone_dir}"; exit 1; }
 fi
 
@@ -288,7 +272,7 @@ prepare_tcmalloc() {
 KEEP_GOING=1
 export SD_WEBUI_RESTART=tmp/restart
 while [[ "$KEEP_GOING" -eq "1" ]]; do
-    if [[ ! -z "${ACCELERATE}" ]] && [ ${ACCELERATE}="True" ] && [ -x "$(command -v accelerate)" ]; then
+    if [[ "${ACCELERATE}" == "True" ]] && [ -x "$(command -v accelerate)" ]; then
         printf "\n%s\n" "${delimiter}"
         printf "Accelerating launch.py..."
         printf "\n%s\n" "${delimiter}"

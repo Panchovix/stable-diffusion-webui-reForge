@@ -61,7 +61,7 @@ call "%VENV_DIR%\Scripts\activate.bat"
 echo venv %PYTHON%
 
 :skip_venv
-if [%ACCELERATE%] == ["True"] goto :accelerate
+if /I "%ACCELERATE%" == "True" goto :accelerate
 goto :launch
 
 :accelerate
@@ -77,7 +77,7 @@ exit /b
 
 :accelerate_launch
 echo Accelerating
-%ACCELERATE% launch --num_cpu_threads_per_process=6 launch.py
+%ACCELERATE% launch --num_cpu_threads_per_process=6 launch.py %*
 if EXIST tmp/restart goto :skip_venv
 pause
 exit /b
@@ -95,7 +95,7 @@ type tmp\stdout.txt
 
 :show_stderr
 for /f %%i in ("tmp\stderr.txt") do set size=%%~zi
-if %size% equ 0 goto :show_stderr
+if %size% equ 0 goto :endofscript
 echo.
 echo stderr:
 type tmp\stderr.txt
