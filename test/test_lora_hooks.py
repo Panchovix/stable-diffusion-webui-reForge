@@ -1244,6 +1244,8 @@ def run_checks():
              mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
             g_comp_patcher = comfy.model_patcher.ModelPatcherDynamic(g_composite, torch.device("cpu"), torch.device("cpu"))
         g_comp_patcher.patches = dict(g_patches)
+        # applied twice, like install on a loaded clip followed by its ON_LOAD callback
+        forge_clip._apply_vbar_lora_rounding(g_comp_patcher)
         forge_clip._apply_vbar_lora_rounding(g_comp_patcher)
 
         w_cold_emu, _ = comfy.ops.resolve_cast_module_with_vbar(
@@ -1267,6 +1269,17 @@ def run_checks():
         w_warm_nc, _ = comfy.ops.resolve_cast_module_with_vbar(
             g_composite.needs_cast_mod, torch.float32, torch.device("cpu"), torch.float32, torch.float32, False
         )
+
+        # install rounds an already loaded dynamic clip right away, without waiting for the next ON_LOAD
+        imm_mod, imm_patches = make_vbar_linear(torch.float16, with_bias=False)
+        imm_holder = nn.Module()
+        imm_holder.linear = imm_mod
+        with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()), \
+             mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+            imm_patcher = comfy.model_patcher.ModelPatcherDynamic(imm_holder, torch.device("cpu"), torch.device("cpu"))
+        imm_patcher.patches = dict(imm_patches)
+        forge_clip.install_dynamic_vbar_rounding(types.SimpleNamespace(patcher=imm_patcher))
+        immediate_ok = isinstance(imm_mod.weight_lowvram_function, forge_clip._RoundedLowVramPatch)
 
         # weakref without reference cycles (checked without calling gc.collect())
         cyc_holder = nn.Module()
@@ -1298,6 +1311,8 @@ def run_checks():
             and type(g_composite.qt_mod.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
             and g_composite.qt_mod.weight_function == []
             and any(getattr(fn, "_is_vbar_sync_fn", False) for fn in g_composite.qt_emulated_mod.weight_function)
+            and len(g_composite.qt_emulated_mod.weight_function) == 1
+            and len(g_composite.qt_emulated_oom.weight_function) == 1
             and torch.equal(w_cold_emu, w_warm_emu)
             and torch.equal(w_oom_emu, w_warm_emu)
             and len(g_composite.qt_emulated_wrap.weight_function) == 2
@@ -1312,6 +1327,7 @@ def run_checks():
             and isinstance(g_composite.mixed_bf16_mod.weight_lowvram_function, forge_clip._RoundedLowVramPatch)
             and g_composite.mixed_bf16_mod.weight_function == []
             and no_ref_cycles_ok
+            and immediate_ok
         )
 
         # 4 registration points: ForgeSD (init + setter + None), CheckpointTextEncoder (_load_standalone_clip & _load_clip_from_checkpoint), move_clip_to_gpu, role_loader.load_text_encoders
