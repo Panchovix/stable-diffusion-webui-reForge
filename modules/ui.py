@@ -921,7 +921,7 @@ def create_ui():
     settings.create_ui(loadsave, dummy_component)
 
     interfaces = [
-        (txt2img_interface, "txt2img", "txt2img"),
+        (txt2img_interface, parameters_copypaste.tab_labels["txt2img"], "txt2img"),
         (img2img_interface, "img2img", "img2img"),
         (extras_interface, "Extras", "extras"),
         (pnginfo_interface, "PNG Info", "pnginfo"),
@@ -937,6 +937,13 @@ def create_ui():
     shared.tab_names = []
     for _interface, label, _ifid in interfaces:
         shared.tab_names.append(label)
+
+    # saved settings name tabs by their label, keep the ones saved before a rename
+    renamed = {ifid: label for _interface, label, ifid in interfaces if ifid in parameters_copypaste.tab_labels}
+    for key in ("ui_tab_order", "hidden_tabs"):
+        saved = opts.data.get(key) or []
+        if any(name in renamed for name in saved):
+            opts.data[key] = [renamed.get(name, name) for name in saved]
 
     with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion", head=canvas_head) as demo:
         settings.add_quicksettings()

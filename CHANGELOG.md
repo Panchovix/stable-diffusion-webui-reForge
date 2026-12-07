@@ -291,6 +291,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Family accordions and Model parts behave as on Gradio 3, and the video/audio outputs show only when a generation has video or audio.
 * Built-in extensions keep their API and their Gradio 3 behavior on Gradio 4.
 * The SVD and Z123 tabs (Stable Video Diffusion and Stable Zero123) are removed, as in Forge Neo, and stay in the main-pre-newbackend branch.
+* The txt2img tab is shown as txt2media, since it also makes video and audio, and its ids, the API and saved tab settings keep working.
 * New hidden `--dump-mask <dir>` and `--dump-controlnet <dir>` options save the img2img and ControlNet inputs and masks as PNG.
 * Added `tools/ui_inventory.py` to list and `--diff` the UI components of a running server or a saved `/config`.
 * UI and API generations share one queue as on Gradio 3, Interrupt and Skip only cut the running task, and Restore progress works.
