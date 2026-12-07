@@ -202,7 +202,7 @@ def create_tab(tabname):
         extra_tabs.__exit__()
 
     scripts.scripts_current = None
-    tab.toprow, tab.output_panel, tab.interface = toprow, output_panel, interface
+    tab.interface = interface
     tabs[tabname] = tab
     return interface
 

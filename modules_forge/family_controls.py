@@ -164,8 +164,10 @@ def pasted_music(key):
     def read(params):
         from modules_forge import native_pipeline
         found = native_pipeline.pasted_recipes(params)
+        if MUSIC_RECIPE not in found:
+            return None
         # an infotext of the recipe without the argument had its default
-        return found[MUSIC_RECIPE].get(key, music_defaults()[key]) if MUSIC_RECIPE in found else None
+        return found[MUSIC_RECIPE][key] if key in found[MUSIC_RECIPE] else music_defaults()[key]
     return read
 
 
@@ -307,7 +309,8 @@ def setup_values(p, values, checkpoint=None):
         p.duration, p.lyrics = float(values['audio_duration']) if values['audio_duration'] else None, values['lyrics'] or ''
     if MUSIC_RECIPE in family.recipes and 'bpm' in values:
         given = dict({key: values[key] for key in MUSIC_ARGS}, bpm=int(values['bpm']) if values['bpm'] is not None else None)
-        changed = {key: value for key, value in given.items() if value is not None and value != music_defaults()[key]}
+        defaults = music_defaults()
+        changed = {key: value for key, value in given.items() if value is not None and value != defaults[key]}
         if changed:
             p.recipes = dict(p.recipes or {}, **{MUSIC_RECIPE: dict((p.recipes or {}).get(MUSIC_RECIPE) or {}, **changed)})
     chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(info, 'filename', None))
