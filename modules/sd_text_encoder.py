@@ -281,15 +281,12 @@ class CheckpointTextEncoder(SdTextEncoder):
                     elif hasattr(self.clip_model.patcher, 'to'):
                         self.clip_model.patcher.to('cpu')
                 
-                # Move the model to CPU
+                # Move the weights to CPU, a weight on the meta device (never loaded, or held there by dynamic VRAM) has no data to move
                 if hasattr(self.clip_model, 'cond_stage_model'):
-                    if hasattr(self.clip_model.cond_stage_model, 'to'):
-                        self.clip_model.cond_stage_model.to('cpu')
-                    
-                    # Clear parameters to free memory
-                    for param in self.clip_model.cond_stage_model.parameters():
-                        if hasattr(param, 'data'):
-                            param.data = param.data.to('cpu')
+                    module = self.clip_model.cond_stage_model
+                    for tensor in list(module.parameters()) + list(module.buffers()):
+                        if not tensor.is_meta:
+                            tensor.data = tensor.data.to('cpu')
                 
                 # Force cleanup
                 import gc

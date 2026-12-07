@@ -53,6 +53,12 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                     print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
                     return forge_objects
                 matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option)
+                if matching_te and family is not None:
+                    try:
+                        matching_te = role_loader.text_encoder_option(family, checkpoint_info, fallback=False)
+                    except RuntimeError as e:
+                        print(f"Notice: {e}. Using the checkpoint text encoder instead, the setting keeps its value")
+                        return forge_objects
                 if matching_te:
                     # Check if the selected TE is the same as the checkpoint
                     if checkpoint_info and not getattr(matching_te.te_info, 'filenames', None) and matching_te.te_info.model_name == checkpoint_info.model_name:
@@ -73,7 +79,10 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
             
         # Find the text encoder to use if not already selected
         if selected_option is None:
-            if text_encoder_option == 'Automatic' and checkpoint_info:
+            if family is not None:
+                # the text encoder of the family, as a load by role picks it, never the first file of the list
+                selected_option = role_loader.text_encoder_option(family, checkpoint_info)
+            elif text_encoder_option == 'Automatic' and checkpoint_info:
                 model_name = checkpoint_info.model_name
                 matching_options = [x for x in sd_text_encoder.text_encoder_options if x.model_name == model_name]
                 if not matching_options:
@@ -493,7 +502,12 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     
     family = families.describe(forge_objects.unet.model.model_config)
     if family.sampling_mode == 'native':
-        return native_model(timer, checkpoint_info, maybe_override_text_encoder(forge_objects, checkpoint_info, family), selected_dtype, load_device)
+        forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info, family)
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device)
+        # the text encoder loaded above is the one the model encodes with, apply_text_encoder must not unload it
+        if hasattr(forge_objects, '_separate_te_loaded'):
+            sd_model._separate_te_loaded = True
+        return sd_model
     texts, sizes = family.texts, family.sizes
     if parameterization is None:
         parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'

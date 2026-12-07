@@ -235,10 +235,11 @@ def text_encoder_option(family, checkpoint_info, fallback=True):
     options = sd_text_encoder.text_encoder_options
     selected = getattr(shared.opts, 'sd_text_encoder', None) or 'Automatic'
     roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
-    preferred = (family.roles or {}).get('text_encoder')
+    preferred = (getattr(family, 'roles', None) or {}).get('text_encoder')
     automatic = next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
     if selected not in ('Automatic', 'None'):
-        option = next((x for x in options if x.label == selected), None)
+        # an SDXL pair (TE: A + TE: B) is not in the list, it resolves as the SDXL load resolves it
+        option = next((x for x in options if x.label == selected), None) or sd_text_encoder.get_text_encoder_option(selected)
         if option is None:
             raise RuntimeError(f"Text encoder '{selected}' not found: put {selected.removeprefix('TE: ')}.safetensors in models/text_encoders or choose another one in the Text Encoder setting")
         reference = te_model(automatic) if automatic is not None else None

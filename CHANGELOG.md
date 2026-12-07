@@ -252,6 +252,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * `--skip-load-model-at-start` works with the UI: the first generation loads the checkpoint.
 * torch.compile: extensions can request eager mode through `transformer_options["eager_reason"]`, recorded in infotext.
 * Hires fix on native families sets `p.is_hr_pass` during the hires pass so extensions can tell the passes apart.
+* A native checkpoint without a text encoder inside, such as Stable Audio Open, loads its family's (`t5-base`) on Automatic instead of the first file listed, and an explicit one that does not fit gives a notice.
 
 ### UI:
 * LoRA scanning no longer keeps embedded `ssmd_cover_images` in memory or `cache.json`, and Extra Networks refresh keeps sort/filter (#135).
