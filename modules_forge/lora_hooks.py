@@ -249,6 +249,11 @@ class StepScheduleKeyframeGroup(comfy.hooks.HookKeyframeGroup):
         return c
 
 
+def has_step_schedules(p) -> bool:
+    return any(isinstance(hook.hook_keyframe, StepScheduleKeyframeGroup)
+               for spec in getattr(p, "_lora_hook_specs", None) or () for hook in spec.hook_group.hooks)
+
+
 def on_cfg_denoiser(params):
     specs = getattr(getattr(params.denoiser, "p", None), "_lora_hook_specs", None)
     if not specs:

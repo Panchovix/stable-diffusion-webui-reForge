@@ -240,6 +240,7 @@ def a1111_route(unet, specs, sampler="euler", steps=8):
 
 def mechanism_checks():
     import types
+    from unittest import mock
     import torch
     import comfy.lora
     from modules import script_callbacks
@@ -281,6 +282,14 @@ def mechanism_checks():
             plain = native_route(toy_unet(base_weight), [])
             script_callbacks.on_cfg_denoiser(lora_hooks.on_cfg_denoiser)
             checks["native route: on_cfg_denoiser of the schedules registered without a LoRA schedule gives the latent without callbacks"] = torch.equal(plain, native_route(toy_unet(base_weight), []))
+            keyframed = lora_hooks.LoraHookSpec(name="keyframed", filename=rnd, hook_group=lora_hooks.build_lora_hook_group(rnd, 1.0, 0.0, keyframes=[(0.0, 1.0), (0.5, 0.5)]))
+            fired = []
+            with mock.patch.object(script_callbacks, "cfg_denoiser_callback", side_effect=lambda params: fired.append(params.denoiser.steps_done)):
+                for specs in ([], [keyframed], [spec(rnd, "0@0,1@1")]):
+                    fired.append(None)
+                    native_route(toy_unet(base_weight), specs)
+            checks["native route: with only on_cfg_denoiser of the schedules registered the wrapper keeps the path without callbacks unless a LoRA has a step schedule"] = (
+                fired == [None, None, None, 0, 1, 2, 3, 4, 5, 6, 7])
             script_callbacks.on_cfg_denoiser(lambda params: steps_seen.append((params.sampling_step, params.denoiser.steps_done)))
 
             for route_name, route in (("native", native_route), ("A1111", a1111_route), ("sampling_host_mode nativo", processing_route)):

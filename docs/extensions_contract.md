@@ -26,7 +26,7 @@ SD1, SD2 and SDXL sample on the A1111 route, `CFGDenoiser.forward` in `modules/s
 | `on_cfg_after_cfg` | last, after the inpaint mask blend, its `x` replaces the denoised | last, its `x` replaces the denoised. The inpaint mask blend runs after it, in comfy's `KSamplerX0Inpaint`, so it sees the unblended denoised |
 | `process_before_every_step`, `on_mask_blend` | yes | no |
 
-With no callback registered and no conditioning_modifiers the native wrapper only calls `predict_noise`: the latent is the one without the wrapper.
+With no callback registered and no conditioning_modifiers the native wrapper only calls `predict_noise`: the latent is the one without the wrapper. The `on_cfg_denoiser` of the LoRA step schedules (`lora_hooks.on_cfg_denoiser`, registered by the built-in Lora extension) counts only when the generation has a LoRA with a step schedule.
 
 What the CFG callbacks get on the native route:
 

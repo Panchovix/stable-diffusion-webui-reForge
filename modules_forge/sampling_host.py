@@ -85,7 +85,8 @@ class NativeDenoiser:
 
     It runs in the order of CFGDenoiser.forward: on_cfg_denoiser, the conditioning_modifiers of model_options, the
     predict_noise of the guider, on_cfg_denoised and on_cfg_after_cfg, whose x is returned. With none registered it only
-    calls the executor. The callbacks get this object as params.denoiser.
+    calls the executor. The step schedule callback of the LoRA hooks counts only when the generation has a LoRA with one.
+    The callbacks get this object as params.denoiser.
 
     Differences with the A1111 route: text_cond and text_uncond are shallow copies of the processed conds of the guider
     (lists of comfy cond dicts), not A1111 tensors, image_cond is None, and inner_model is the comfy model of the guider.
@@ -104,12 +105,22 @@ class NativeDenoiser:
         self.steps_done = 0
         self.inner_model = None
 
+    def has_callbacks(self):
+        from modules import script_callbacks
+        from modules_forge import lora_hooks
+
+        for name in ("cfg_denoiser", "cfg_denoised", "cfg_after_cfg"):
+            for c in script_callbacks.callback_map["callbacks_" + name]:
+                if c.callback is not lora_hooks.on_cfg_denoiser or lora_hooks.has_step_schedules(self.p):
+                    return True
+        return False
+
     def predict_noise(self, executor, x, timestep, model_options={}, seed=None):
         from modules import script_callbacks
         from modules.script_callbacks import AfterCFGCallbackParams, CFGDenoisedParams, CFGDenoiserParams
 
         modifiers = model_options.get("conditioning_modifiers", [])
-        if not modifiers and not any(script_callbacks.callback_map["callbacks_" + name] for name in ("cfg_denoiser", "cfg_denoised", "cfg_after_cfg")):
+        if not modifiers and not self.has_callbacks():
             self.step += 1
             return executor(x, timestep, model_options, seed)
 
