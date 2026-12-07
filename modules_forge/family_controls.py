@@ -293,15 +293,24 @@ def model_parts(settings):
     memo.state = gr.State(None)
 
 
+def _prune_unrendered():
+    root = gr.context.Context.root_block
+    if root is None:
+        return
+    for key in [k for k, comp in clip_options.items() if getattr(comp, '_id', None) not in root.blocks]:
+        del clip_options[key]
+    for name in [n for n, tab in tabs.items() if getattr(tab.width, '_id', None) not in root.blocks]:
+        del tabs[name]
+    watched[:] = [comp for comp in watched if getattr(comp, '_id', None) in root.blocks]
+
+
 def inputs():
+    _prune_unrendered()
     return [memo.state, *watched]
 
 
 def outputs():
-    root = gr.context.Context.root_block
-    if root is not None:
-        for key in [k for k, comp in clip_options.items() if getattr(comp, '_id', None) not in root.blocks]:
-            del clip_options[key]
+    _prune_unrendered()
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]

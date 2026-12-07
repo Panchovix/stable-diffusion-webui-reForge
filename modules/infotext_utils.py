@@ -147,46 +147,64 @@ def register_paste_params_button(binding: ParamBinding):
 
 
 def connect_paste_params_buttons():
+    root = gr.context.Context.root_block
+    root_blocks = root.blocks if root is not None else None
+    rendered = lambda comp: comp is not None and (root_blocks is None or getattr(comp, "_id", None) in root_blocks)
     for binding in registered_param_bindings:
         if binding.tabname not in paste_fields:
             continue
+        if not rendered(binding.paste_button):
+            continue
         destination_image_component = paste_fields[binding.tabname]["init_img"]
+        destination_image_component = destination_image_component if rendered(destination_image_component) else None
         fields = paste_fields[binding.tabname]["fields"]
+        if fields is not None:
+            fields = [f for f in fields if rendered(f[0])] or None
         override_settings_component = binding.override_settings_component or paste_fields[binding.tabname]["override_settings_component"]
+        override_settings_component = override_settings_component if rendered(override_settings_component) else None
+        if root_blocks is not None and destination_image_component is None and fields is None:
+            continue
 
         destination_width_component = next(iter([field for field, name in fields if name == "Size-1"] if fields else []), None)
         destination_height_component = next(iter([field for field, name in fields if name == "Size-2"] if fields else []), None)
 
+        src_img = binding.source_image_component if rendered(binding.source_image_component) else None
+        src_txt = binding.source_text_component if rendered(binding.source_text_component) else None
+
         last_event = None
-        if binding.source_image_component and destination_image_component:
+        if src_img and destination_image_component:
             need_send_dimensions = bool(destination_width_component and destination_height_component and binding.tabname != 'inpaint')
             if need_send_dimensions:
                 def send_image_func(x, w_comp=destination_width_component, h_comp=destination_height_component):
                     return send_image_and_dimensions(x, w_comp=w_comp, h_comp=h_comp)
                 func = send_image_func
             else:
-                func = image_from_url_text if isinstance(binding.source_image_component, gr.Gallery) else (lambda x: x)
-            jsfunc = "extract_image_from_gallery" if isinstance(binding.source_image_component, gr.Gallery) else None
+                func = image_from_url_text if isinstance(src_img, gr.Gallery) else (lambda x: x)
+            jsfunc = "extract_image_from_gallery" if isinstance(src_img, gr.Gallery) else None
 
             last_event = binding.paste_button.click(
                 fn=func,
                 _js=jsfunc,
-                inputs=[binding.source_image_component],
+                inputs=[src_img],
                 outputs=[destination_image_component, destination_width_component, destination_height_component] if need_send_dimensions else [destination_image_component],
                 show_progress=False,
             )
 
-        if binding.source_text_component is not None and fields is not None:
-            last_event = connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname)
+        if src_txt is not None and fields is not None:
+            last_event = connect_paste(binding.paste_button, fields, src_txt, override_settings_component, binding.tabname)
 
         if binding.source_tabname is not None and fields is not None:
             paste_field_names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
-            last_event = binding.paste_button.click(
-                fn=lambda *x: x,
-                inputs=[field for field, name in paste_fields[binding.source_tabname]["fields"] if name in paste_field_names],
-                outputs=[field for field, name in fields if name in paste_field_names],
-                show_progress=False,
-            )
+            src_list = [(field, name) for field, name in paste_fields[binding.source_tabname]["fields"] if name in paste_field_names and rendered(field)]
+            dst_map = {name: field for field, name in fields if name in paste_field_names and rendered(field)}
+            paired = [(field, dst_map[name]) for field, name in src_list if name in dst_map]
+            if paired:
+                last_event = binding.paste_button.click(
+                    fn=lambda *x: x,
+                    inputs=[src_f for src_f, _ in paired],
+                    outputs=[dst_f for _, dst_f in paired],
+                    show_progress=False,
+                )
 
         if last_event is not None:
             last_event.then(
@@ -583,17 +601,19 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
 
         paste_fields = paste_fields + [(override_settings_component, paste_settings)]
 
-    button.click(
+    event = button.click(
         fn=paste_func,
         inputs=[input_comp],
         outputs=[x[0] for x in paste_fields],
         show_progress=False,
     )
-    return button.click(
+    button.click(
         fn=None,
         _js=f"recalculate_prompts_{tabname}",
         inputs=[],
         outputs=[],
         show_progress=False,
     )
+    # return the backend event, since Gradio 4 runs no .then() after fn=None
+    return event
 

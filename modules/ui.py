@@ -621,11 +621,11 @@ def create_ui():
                                 inputs = [elem.background, elem.foreground]
 
                             if isinstance(destination, ForgeCanvas):
-                                button.click(fn=copy_image_to_canvas, inputs=inputs, outputs=[destination.background, destination.foreground])
+                                copy_event = button.click(fn=copy_image_to_canvas, inputs=inputs, outputs=[destination.background, destination.foreground])
                             else:
-                                button.click(fn=copy_image, inputs=inputs, outputs=[destination])
-                            button.click(
-                                fn=lambda: None,
+                                copy_event = button.click(fn=copy_image, inputs=inputs, outputs=[destination])
+                            copy_event.then(
+                                fn=None,
                                 _js=f"switch_to_{name.replace(' ', '_')}",
                                 inputs=[],
                                 outputs=[],
@@ -642,7 +642,7 @@ def create_ui():
                                 with gr.Tabs(elem_id="img2img_tabs_resize"):
                                     with gr.Tab(label="Resize to", id="to", elem_id="img2img_tab_resize_to") as tab_scale_to:
                                         with FormRow():
-                                            with gr.Column(elem_id="img2img_column_size", scale=4):
+                                            with gr.Column(elem_id="img2img_column_size_inner", scale=4):
                                                 width = gr.Slider(minimum=64, maximum=2048, step=8, label="Width", value=512, elem_id="img2img_width")
                                                 height = gr.Slider(minimum=64, maximum=2048, step=8, label="Height", value=512, elem_id="img2img_height")
                                             with gr.Column(elem_id="img2img_dimensions_row", scale=1, elem_classes="dimensions-tools"):
@@ -951,8 +951,6 @@ def create_ui():
             settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
         family_controls.model_parts(settings)
 
-        parameters_copypaste.connect_paste_params_buttons()
-
         with gr.Tabs(elem_id="tabs") as tabs:
             tab_order = {k: i for i, k in enumerate(opts.ui_tab_order)}
             sorted_interfaces = sorted(interfaces, key=lambda x: tab_order.get(x[1], 9999))
@@ -965,6 +963,8 @@ def create_ui():
 
                 if ifid not in ["extensions", "settings"]:
                     loadsave.add_block(interface, ifid)
+
+            parameters_copypaste.connect_paste_params_buttons()
 
             loadsave.add_component(f"webui/Tabs@{tabs.elem_id}", tabs)
 
@@ -981,8 +981,9 @@ def create_ui():
         settings.add_functionality(demo)
 
         update_image_cfg_scale_visibility = lambda: gr.update(visible=shared.sd_model and shared.sd_model.cond_stage_key == "edit")
-        settings.text_settings.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
-        demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
+        if getattr(image_cfg_scale, '_id', None) in demo.blocks:
+            settings.text_settings.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
+            demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:

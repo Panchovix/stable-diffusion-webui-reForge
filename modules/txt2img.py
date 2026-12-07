@@ -84,10 +84,13 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     if isinstance(gallery_index, str):
         gallery_index = int(gallery_index)
     assert len(gallery) > 0, 'No image to upscale'
-    assert 0 <= gallery_index < len(gallery), f'Bad image index: {gallery_index}'
 
     geninfo = json.loads(generation_info)
     first_image_index = geninfo.get("index_of_first_image", 0)
+    if gallery_index < 0:
+        gallery_index = first_image_index if 0 <= first_image_index < len(gallery) else 0
+    assert 0 <= gallery_index < len(gallery), f'Bad image index: {gallery_index}'
+
     infotexts = geninfo.get("infotexts") or []
     if len(gallery) > 1 and (gallery_index < first_image_index or gallery_index >= len(infotexts)):
         return gallery, generation_info, plaintext_to_html("Unable to upscale grid or control images."), ""
