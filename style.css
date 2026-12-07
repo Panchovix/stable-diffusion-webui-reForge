@@ -398,7 +398,7 @@ div#extras_scale_to_tab div.form{
     z-index: 5;
 }
 
-.image-buttons > .form{
+.image-buttons, .image-buttons > .form{
     justify-content: center;
 }
 
@@ -1098,7 +1098,7 @@ footer {
     height:100%;
 }
 
-div.block.gradio-box.edit-user-metadata {
+div.gradio-group.edit-user-metadata {
     width: 56em;
     background: var(--body-background-fill);
     padding: 2em !important;
@@ -1117,10 +1117,24 @@ div.block.gradio-box.edit-user-metadata {
     text-align: left;
 }
 
+.edit-user-metadata table.file-metadata, .edit-user-metadata .file-metadata tr{
+    border: none;
+}
+
 .edit-user-metadata .file-metadata th, .edit-user-metadata .file-metadata td{
     padding: 0.3em 1em;
     overflow-wrap: anywhere;
     word-break: break-word;
+    border: none;
+    border-bottom: 1px solid #e1e1e1;
+}
+
+.edit-user-metadata .file-metadata th:first-child, .edit-user-metadata .file-metadata td:first-child{
+    padding-left: 0;
+}
+
+.edit-user-metadata .file-metadata th:last-child, .edit-user-metadata .file-metadata td:last-child{
+    padding-right: 0;
 }
 
 .edit-user-metadata .wrap.translucent{
@@ -1134,13 +1148,13 @@ div.block.gradio-box.edit-user-metadata {
     margin-top: 1.5em;
 }
 
-div.block.gradio-box.popup-dialog, .popup-dialog {
+div.gradio-group.popup-dialog, .popup-dialog {
     width: 56em;
     background: var(--body-background-fill);
     padding: 2em !important;
 }
 
-div.block.gradio-box.popup-dialog > div:last-child, .popup-dialog > div:last-child{
+div.gradio-group.popup-dialog > div:last-child, .popup-dialog > div:last-child{
     margin-top: 1em;
 }
 

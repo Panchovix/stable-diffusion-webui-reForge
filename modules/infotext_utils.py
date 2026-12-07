@@ -16,8 +16,8 @@ sys.modules['modules.generation_parameters_copypaste'] = sys.modules[__name__]  
 re_param_code = r'\s*(\w[\w \-/]+):\s*("(?:\\.|[^\\"])+"|[^,]*)(?:,|$)'
 re_param = re.compile(re_param_code)
 re_imagesize = re.compile(r"^(\d+)x(\d+)$")
-re_hypernet_hash = re.compile("\(([0-9a-f]+)\)$")
-type_of_gr_update = type(gr.update())
+re_hypernet_hash = re.compile(r"\(([0-9a-f]+)\)$")
+type_of_gr_update = type(gr.skip())
 
 
 class ParamBinding:
@@ -91,6 +91,13 @@ def image_from_url_text(filedata):
 
         filedata = filedata[0]
 
+    # Gradio 4 gallery item: (image, caption)
+    if isinstance(filedata, tuple) and len(filedata) == 2:
+        filedata = filedata[0]
+
+    if isinstance(filedata, Image.Image):
+        return filedata
+
     if filedata.startswith("data:image/png;base64,"):
         filedata = filedata[len("data:image/png;base64,"):]
 
@@ -147,45 +154,63 @@ def connect_paste_params_buttons():
         destination_width_component = next(iter([field for field, name in fields if name == "Size-1"] if fields else []), None)
         destination_height_component = next(iter([field for field, name in fields if name == "Size-2"] if fields else []), None)
 
+        last_event = None
         if binding.source_image_component and destination_image_component:
-            need_send_dementions = destination_width_component and binding.tabname != 'inpaint'
-            if isinstance(binding.source_image_component, gr.Gallery):
-                func = send_image_and_dimensions if need_send_dementions else image_from_url_text
-                jsfunc = "extract_image_from_gallery"
+            need_send_dimensions = bool(destination_width_component and destination_height_component and binding.tabname != 'inpaint')
+            if need_send_dimensions:
+                def send_image_func(x, w_comp=destination_width_component, h_comp=destination_height_component):
+                    return send_image_and_dimensions(x, w_comp=w_comp, h_comp=h_comp)
+                func = send_image_func
             else:
-                func = send_image_and_dimensions if need_send_dementions else lambda x: x
-                jsfunc = None
+                func = image_from_url_text if isinstance(binding.source_image_component, gr.Gallery) else (lambda x: x)
+            jsfunc = "extract_image_from_gallery" if isinstance(binding.source_image_component, gr.Gallery) else None
 
-            binding.paste_button.click(
+            last_event = binding.paste_button.click(
                 fn=func,
                 _js=jsfunc,
                 inputs=[binding.source_image_component],
-                outputs=[destination_image_component, destination_width_component, destination_height_component] if need_send_dementions else [destination_image_component],
+                outputs=[destination_image_component, destination_width_component, destination_height_component] if need_send_dimensions else [destination_image_component],
                 show_progress=False,
             )
 
         if binding.source_text_component is not None and fields is not None:
-            connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname)
+            last_event = connect_paste(binding.paste_button, fields, binding.source_text_component, override_settings_component, binding.tabname)
 
         if binding.source_tabname is not None and fields is not None:
             paste_field_names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
-            binding.paste_button.click(
+            last_event = binding.paste_button.click(
                 fn=lambda *x: x,
                 inputs=[field for field, name in paste_fields[binding.source_tabname]["fields"] if name in paste_field_names],
                 outputs=[field for field, name in fields if name in paste_field_names],
                 show_progress=False,
             )
 
-        binding.paste_button.click(
-            fn=None,
-            _js=f"switch_to_{binding.tabname}",
-            inputs=None,
-            outputs=None,
-            show_progress=False,
-        )
+        if last_event is not None:
+            last_event.then(
+                fn=None,
+                _js=f"switch_to_{binding.tabname}",
+                inputs=None,
+                outputs=None,
+                show_progress=False,
+            )
+        else:
+            binding.paste_button.click(
+                fn=None,
+                _js=f"switch_to_{binding.tabname}",
+                inputs=None,
+                outputs=None,
+                show_progress=False,
+            )
 
 
-def send_image_and_dimensions(x):
+def _dimension_output(val, comp):
+    max_val = getattr(comp, "maximum", None) if comp is not None else None
+    if max_val is not None and val > max_val:
+        return gr.update(value=val, maximum=val)
+    return val
+
+
+def send_image_and_dimensions(x, w_comp=None, h_comp=None):
     if isinstance(x, Image.Image):
         img = x
         if img.mode == 'RGBA':
@@ -196,11 +221,11 @@ def send_image_and_dimensions(x):
             img = img.convert('RGB')
 
     if shared.opts.send_size and isinstance(img, Image.Image):
-        w = img.width
-        h = img.height
+        w = _dimension_output(img.width, w_comp)
+        h = _dimension_output(img.height, h_comp)
     else:
-        w = gr.update()
-        h = gr.update()
+        w = gr.skip()
+        h = gr.skip()
 
     return img, w, h
 
@@ -369,11 +394,29 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
     if "VAE Decoder" not in res:
         res["VAE Decoder"] = "Full"
 
-    if "FP8 weight" not in res:
-        res["FP8 weight"] = "Disable"
+    res.pop("FP8 weight", None)
+    res.pop("Cache FP16 weight for LoRA", None)
 
-    if "Cache FP16 weight for LoRA" not in res and res["FP8 weight"] != "Disable":
-        res["Cache FP16 weight for LoRA"] = False
+    if "Family" in res:
+        from modules import sd_models
+        checkpoint = next((x for x in (f'{res.get("Model")} [{res["Family"]}]', res.get("Model")) if x in sd_models.checkpoint_aliases), None)
+        if checkpoint is not None:
+            res["Model hash"] = checkpoint
+
+    if "Text encoder" in res:
+        from modules import sd_text_encoder
+        te_value = res["Text encoder"]
+        encoder = next((x for x in sd_text_encoder.text_encoder_options if getattr(getattr(x, "te_info", None), "filename", None) and sd_text_encoder.infotext_name(x.te_info) == te_value), None)
+        if encoder is not None:
+            res["Text encoder"] = encoder.label
+        elif "+" in te_value:
+            raw_parts = te_value.split("+")
+            for idx in range(1, len(raw_parts)):
+                left = sd_text_encoder._resolve_single_te_option("+".join(raw_parts[:idx]))
+                right = sd_text_encoder._resolve_single_te_option("+".join(raw_parts[idx:]))
+                if left is not None and right is not None:
+                    res["Text encoder"] = f"{left.label} + {right.label}"
+                    break
 
     prompt_attention = prompt_parser.parse_prompt_attention(prompt)
     prompt_attention += prompt_parser.parse_prompt_attention(negative_prompt)
@@ -393,7 +436,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
 
 
 infotext_to_setting_name_mapping = [
-
+    ('Text encoder', 'sd_text_encoder'),
 ]
 """Mapping of infotext labels to setting names. Only left for backwards compatibility - use OptionInfo(..., infotext='...') instead.
 Example content:
@@ -420,7 +463,8 @@ def create_override_settings_dict(text_pairs):
     res = {}
 
     params = {}
-    for pair in text_pairs:
+    # Gradio 4 sends None for the empty hidden multiselect, Gradio 3 sent []
+    for pair in text_pairs or []:
         k, v = pair.split(":", maxsplit=1)
 
         params[k] = v.strip()
@@ -504,7 +548,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
                 v = params.get(key, None)
 
             if v is None:
-                res.append(gr.update())
+                res.append(gr.skip())
             elif isinstance(v, type_of_gr_update):
                 res.append(v)
             else:
@@ -520,7 +564,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
 
                     res.append(gr.update(value=val))
                 except Exception:
-                    res.append(gr.update())
+                    res.append(gr.skip())
 
         return res
 
@@ -532,7 +576,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
 
             vals_pairs = [f"{infotext_text}: {value}" for infotext_text, setting_name, value in vals]
 
-            return gr.Dropdown.update(value=vals_pairs, choices=vals_pairs, visible=bool(vals_pairs))
+            return gr.update(value=vals_pairs, choices=vals_pairs, visible=bool(vals_pairs))
 
         paste_fields = paste_fields + [(override_settings_component, paste_settings)]
 
@@ -542,7 +586,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
         outputs=[x[0] for x in paste_fields],
         show_progress=False,
     )
-    button.click(
+    return button.click(
         fn=None,
         _js=f"recalculate_prompts_{tabname}",
         inputs=[],

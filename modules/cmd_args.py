@@ -3,11 +3,13 @@ import json
 import os
 from modules.paths_internal import normalized_filepath, models_path, script_path, data_path, extensions_dir, extensions_builtin_dir, sd_default_config, sd_model_file  # noqa: F401
 from pathlib import Path
-from ldm_patched.modules import args_parser
+from modules_forge import args_parser
 
 parser = args_parser.parser
 
 parser.add_argument("-f", action='store_true', help=argparse.SUPPRESS)  # allows running as root; implemented outside of webui
+parser.add_argument("--dump-native-audio", type=str, default=None, help=argparse.SUPPRESS)  # folder for the float waveform of each audio sample of a native family, as safetensors
+parser.add_argument("--dump-mask", type=str, default=None, help=argparse.SUPPRESS)  # folder for the initial image and the mask that img2img processing gets, as PNG
 parser.add_argument("--update-all-extensions", action='store_true', help="launch.py argument: download updates for all extensions when starting the program")
 parser.add_argument("--skip-python-version-check", action='store_true', help="launch.py argument: do not check python version")
 parser.add_argument("--skip-torch-cuda-test", action='store_true', help="launch.py argument: do not check if CUDA is able to work properly")
@@ -27,6 +29,9 @@ parser.add_argument("--config", type=normalized_filepath, default=sd_default_con
 parser.add_argument("--ckpt", type=normalized_filepath, default=sd_model_file, help="path to checkpoint of stable diffusion model; if specified, this checkpoint will be added to the list of checkpoints and loaded",)
 parser.add_argument("--ckpt-dir", type=normalized_filepath, default=None, help="Path to directory with stable diffusion checkpoints")
 parser.add_argument("--vae-dir", type=normalized_filepath, default=None, help="Path to directory with VAE files")
+parser.add_argument("--diffusion-models-dir", type=normalized_filepath, nargs="+", action="extend", default=None, help="Paths to directories with diffusion models, for the model index")
+parser.add_argument("--text-encoders-dir", type=normalized_filepath, nargs="+", action="extend", default=None, help="Paths to directories with text encoders, for the model index")
+parser.add_argument("--model-patches-dir", type=normalized_filepath, nargs="+", action="extend", default=None, help="Paths to directories with model patches, for the model index and the ControlNet units")
 parser.add_argument("--gfpgan-dir", type=normalized_filepath, help="GFPGAN directory", default=('./src/gfpgan' if os.path.exists('./src/gfpgan') else './GFPGAN'))
 parser.add_argument("--gfpgan-model", type=normalized_filepath, help="GFPGAN model file name", default=None)
 parser.add_argument("--no-half", action='store_true', help="do not switch the model to 16-bit floats")
@@ -57,6 +62,7 @@ parser.add_argument("--esrgan-models-path", type=normalized_filepath, help="Path
 parser.add_argument("--bsrgan-models-path", type=normalized_filepath, help="Path to directory with BSRGAN model file(s).", default=os.path.join(models_path, 'BSRGAN'))
 parser.add_argument("--realesrgan-models-path", type=normalized_filepath, help="Path to directory with RealESRGAN model file(s).", default=os.path.join(models_path, 'RealESRGAN'))
 parser.add_argument("--dat-models-path", type=normalized_filepath, help="Path to directory with DAT model file(s).", default=os.path.join(models_path, 'DAT'))
+parser.add_argument("--upscale-models-path", type=normalized_filepath, help="Path to directory with upscale model file(s) of any architecture spandrel supports.", default=os.path.join(models_path, 'upscale_models'))
 parser.add_argument("--clip-models-path", type=normalized_filepath, help="Path to directory with CLIP model file(s).", default=None)
 parser.add_argument("--xformers", action='store_true', help="enable xformers for cross attention layers")
 parser.add_argument("--force-enable-xformers", action='store_true', help="enable xformers for cross attention layers regardless of whether the checking code thinks you can run it; do not make bug reports if this fails to work")
@@ -124,7 +130,8 @@ parser.add_argument('--api-server-stop', action='store_true', help='enable serve
 parser.add_argument('--timeout-keep-alive', type=int, default=30, help='set timeout_keep_alive for uvicorn')
 parser.add_argument("--disable-all-extensions", action='store_true', help="prevent all extensions from running regardless of any other settings", default=False)
 parser.add_argument("--disable-extra-extensions", action='store_true', help="prevent all extensions except built-in from running regardless of any other settings", default=False)
-parser.add_argument("--skip-load-model-at-start", action='store_true', help="if load a model at web start, only take effect when --nowebui")
+parser.add_argument("--skip-load-model-at-start", action='store_true', help="do not load a checkpoint at startup, the first generation loads it")
+parser.add_argument("--only-reload-changed-checkpoint", action='store_true', help="only reload checkpoint weights on generate when the selected checkpoint or its load settings changed")
 parser.add_argument("--unix-filenames-sanitization", action='store_true', help="allow any symbols except '/' in filenames. May conflict with your browser and file system")
 parser.add_argument("--filenames-max-length", type=int, default=128, help='maximal length of filenames of saved images. If you override it, it can conflict with your file system')
 parser.add_argument("--no-prompt-history", action='store_true', help="disable read prompt from last generation feature; settings this argument will not create '--data_path/params.txt' file")

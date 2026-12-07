@@ -2,8 +2,6 @@ import math
 import torch
 import os
 
-import ldm_patched.modules
-
 
 def extra_options_to_module_prefix(extra_options):
     # extra_options = {'transformer_index': 2, 'block_index': 8, 'original_shape': [2, 4, 128, 128], 'block': ('input', 7), 'n_heads': 20, 'dim_head': 64}

@@ -26,9 +26,9 @@ from lib_controlnet.controlnet_ui.photopea import Photopea
 from lib_controlnet.logging import logger
 from modules.processing import StableDiffusionProcessingImg2Img, StableDiffusionProcessingTxt2Img, \
     StableDiffusionProcessing
-from lib_controlnet.infotext import Infotext
+from lib_controlnet.infotext import Infotext, field_to_displaytext
 from modules_forge.forge_util import HWC3, numpy_to_pytorch
-from lib_controlnet.enums import HiResFixOption
+from lib_controlnet.enums import HiResFixOption, ControlNetUnionControlType
 from lib_controlnet.api import controlnet_api
 
 import numpy as np
@@ -36,7 +36,10 @@ import functools
 
 from PIL import Image
 from modules_forge.shared import try_load_supported_control_model
-from modules_forge.supported_controlnet import ControlModelPatcher
+from modules_forge import model_index, native_pipeline
+from modules_forge.supported_controlnet import ControlModelPatcher, ControlNetPatcher, ModelPatchPatcher
+from modules_forge.comfy_recipes import model_patch
+from comfy.cldm.control_types import UNION_CONTROLNET_TYPES
 
 # Gradio 3.32 bug fix
 import tempfile
@@ -47,9 +50,64 @@ os.makedirs(gradio_tempfile_path, exist_ok=True)
 global_state.update_controlnet_filenames()
 
 
+def _slice_control_tensor(tensor, p):
+    if not isinstance(tensor, torch.Tensor):
+        return tensor
+    if tensor.shape[0] == 0:
+        return tensor
+    start = p.iteration * p.batch_size
+    end = start + p.batch_size
+    if end <= tensor.shape[0]:
+        return tensor[start:end]
+    indices = [(start + j) % tensor.shape[0] for j in range(p.batch_size)]
+    return tensor[indices]
+
+# the union type of a unit as the name SetUnionControlNetType takes
+UNION_TYPE_NAMES = {
+    ControlNetUnionControlType.OPENPOSE: "openpose",
+    ControlNetUnionControlType.DEPTH: "depth",
+    ControlNetUnionControlType.SOFT_EDGE: "hed/pidi/scribble/ted",
+    ControlNetUnionControlType.HARD_EDGE: "canny/lineart/anime_lineart/mlsd",
+    ControlNetUnionControlType.NORMAL_MAP: "normal",
+    ControlNetUnionControlType.SEGMENTATION: "segment",
+    ControlNetUnionControlType.TILE: "tile",
+    ControlNetUnionControlType.INPAINT: "repaint",
+}
+
+
 @functools.lru_cache(maxsize=shared.opts.data.get("control_net_model_cache_size", 5))
 def cached_controlnet_loader(filename):
+    patch = (model_index.control_file(filename) or {}).get('patch')
+    if patch is not None:
+        return ModelPatchPatcher(model_patch.load_model_patch(filename), patch)
     return try_load_supported_control_model(filename)
+
+
+def dump_unit_input(p, image_list):
+    # --dump-controlnet: the image and the mask the preprocessor of each unit gets, as PNG, numbered by generation and
+    # by unit in the order the units run
+    folder = getattr(shared.cmd_opts, 'dump_controlnet', None)
+    if not folder:
+        return
+    os.makedirs(folder, exist_ok=True)
+    if getattr(p, 'controlnet_dump', None) is None:
+        p.controlnet_dump = [len({name[:5] for name in os.listdir(folder) if name.endswith('.png')}), 0]
+    index, unit = p.controlnet_dump
+    p.controlnet_dump[1] += 1
+    for j, (image, mask) in enumerate(image_list):
+        stem = f'{index:05}-{unit}' if len(image_list) == 1 else f'{index:05}-{unit}-{j}'
+        Image.fromarray(image).save(os.path.join(folder, f'{stem}-image.png'))
+        if mask is not None:
+            Image.fromarray(mask).save(os.path.join(folder, f'{stem}-mask.png'))
+
+
+def load_control_model(filename, unet):
+    model = cached_controlnet_loader(filename)
+    if isinstance(model, ControlNetPatcher) and model.diff_base_changed(unet):
+        # the cache keys by file name, and a Diff ControlNet holds the weights of the checkpoint it loaded with
+        cached_controlnet_loader.cache_clear()
+        model = cached_controlnet_loader(filename)
+    return model
 
 
 class ControlNetCachedParameters:
@@ -61,6 +119,7 @@ class ControlNetCachedParameters:
         self.control_mask = None
         self.control_mask_for_hr_fix = None
         self.advanced_weighting = None
+        self.unet_model_class = None
 
 
 class ControlNetForForgeOfficial(scripts.Script):
@@ -264,13 +323,17 @@ class ControlNetForForgeOfficial(scripts.Script):
                 new_image_list.append((input_image, input_mask))
             image_list = new_image_list
 
+        dump_unit_input(p, image_list)
         return image_list, resize_mode
 
     @staticmethod
     def get_target_dimensions(p: StableDiffusionProcessing) -> Tuple[int, int, int, int]:
         """Returns (h, w, hr_h, hr_w)."""
-        h = align_dim_latent(p.height)
-        w = align_dim_latent(p.width)
+        # a native family samples at the sides rounded up to its multiple
+        multiple = (p.sd_model.family.size_multiple or 1) if native_pipeline.applies(p.sd_model) else None
+        align = align_dim_latent if multiple is None else lambda side: -(-side // multiple) * multiple
+        h = align(p.height)
+        w = align(p.width)
 
         high_res_fix = (
                 isinstance(p, StableDiffusionProcessingTxt2Img)
@@ -282,8 +345,8 @@ class ControlNetForForgeOfficial(scripts.Script):
                 hr_x = int(p.width * p.hr_scale)
             else:
                 hr_y, hr_x = p.hr_resize_y, p.hr_resize_x
-            hr_y = align_dim_latent(hr_y)
-            hr_x = align_dim_latent(hr_x)
+            hr_y = align(hr_y)
+            hr_x = align(hr_x)
         else:
             hr_y = h
             hr_x = w
@@ -433,10 +496,12 @@ class ControlNetForForgeOfficial(scripts.Script):
         else:
             assert unit.model != 'None', 'You have not selected any control model!'
             model_filename = global_state.get_controlnet_filename(unit.model)
-            params.model = cached_controlnet_loader(model_filename)
+            params.model = load_control_model(model_filename, p.sd_model.forge_objects.unet)
             assert params.model is not None, logger.error(f"Recognizing Control Model failed: {model_filename}")
 
         params.preprocessor = preprocessor
+        unet_inner = getattr(getattr(getattr(getattr(p, 'sd_model', None), 'forge_objects', None), 'unet', None), 'model', None)
+        params.unet_model_class = type(unet_inner) if unet_inner is not None else None
 
         params.preprocessor.process_after_running_preprocessors(process=p, params=params, **kwargs)
         params.model.process_after_running_preprocessors(process=p, params=params, **kwargs)
@@ -450,6 +515,13 @@ class ControlNetForForgeOfficial(scripts.Script):
                                            unit: ControlNetUnit,
                                            params: ControlNetCachedParameters,
                                            *args, **kwargs):
+
+        unet_inner = getattr(getattr(getattr(getattr(p, 'sd_model', None), 'forge_objects', None), 'unet', None), 'model', None)
+        current_unet_class = type(unet_inner) if unet_inner is not None else None
+        if params.unet_model_class is not None and current_unet_class is not None and current_unet_class is not params.unet_model_class:
+            target = getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'short_title', current_unet_class.__name__)
+            native_pipeline.notice(p, f'ControlNet {unit.model}: loaded for {params.unet_model_class.__name__}, skipped on {target}')
+            return
 
         is_hr_pass = getattr(p, 'is_hr_pass', False)
 
@@ -472,13 +544,13 @@ class ControlNetForForgeOfficial(scripts.Script):
             return
 
         if is_hr_pass:
-            cond = torch.split(params.control_cond_for_hr_fix, p.batch_size)[p.iteration] if isinstance(params.control_cond_for_hr_fix, torch.Tensor) else params.control_cond_for_hr_fix
+            cond = _slice_control_tensor(params.control_cond_for_hr_fix, p)
             # The mask has a row for every image of the job (batch_size * n_iter), as cond has:
             # this iteration gets its own rows.
-            mask = torch.split(params.control_mask_for_hr_fix, p.batch_size)[p.iteration] if isinstance(params.control_mask_for_hr_fix, torch.Tensor) else params.control_mask_for_hr_fix
+            mask = _slice_control_tensor(params.control_mask_for_hr_fix, p)
         else:
-            cond = torch.split(params.control_cond, p.batch_size)[p.iteration] if isinstance(params.control_cond, torch.Tensor) else params.control_cond
-            mask = torch.split(params.control_mask, p.batch_size)[p.iteration] if isinstance(params.control_mask, torch.Tensor) else params.control_mask
+            cond = _slice_control_tensor(params.control_cond, p)
+            mask = _slice_control_tensor(params.control_mask, p)
 
         kwargs.update(dict(
             unit=unit,
@@ -495,6 +567,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         params.model.advanced_frame_weighting = None
         params.model.advanced_sigma_weighting = None
         params.model.target_blocks = unit.ipa_block_weight
+        params.model.control_type = self.union_control_type(unit, params.model, params.preprocessor)
 
         soft_weighting = {
             'input': [0.09941396206337118, 0.12050177219802567, 0.14606275417942507, 0.17704576264172736,
@@ -548,6 +621,104 @@ class ControlNetForForgeOfficial(scripts.Script):
         return
 
     @staticmethod
+    def union_control_type(unit: ControlNetUnit, model, preprocessor=None) -> Optional[List[int]]:
+        # the control_type of SetUnionControlNetType, [] for automatic; None leaves a ControlNet that is not union as it is
+        if not (isinstance(model, ControlNetPatcher) and model.is_union()):
+            return None
+        union_type = external_code.union_control_type_from_value(unit.union_control_type)
+        if union_type == ControlNetUnionControlType.UNKNOWN:
+            if preprocessor is not None and 'Inpaint' in getattr(preprocessor, 'tags', ()):
+                return [UNION_CONTROLNET_TYPES['repaint']]
+            return []
+        return [UNION_CONTROLNET_TYPES[UNION_TYPE_NAMES[union_type]]]
+
+    def drop_unused_union_types(self, p, units: List[ControlNetUnit]) -> None:
+        # The Control Type filter of the UI sets a union type on every unit. Where no union ControlNet takes it, the
+        # console says so and the infotext of the unit stays as it is without the type.
+        native = native_pipeline.applies(p.sd_model)
+        for i, unit in enumerate(units):
+            union_type = external_code.union_control_type_from_value(unit.union_control_type)
+            params = self.current_params[i]
+            if union_type == ControlNetUnionControlType.UNKNOWN or (params is not None and self.union_control_type(unit, params.model, params.preprocessor) is not None):
+                continue
+            if params is not None:
+                where = f'on {native_pipeline.label(p.sd_model.family)}' if native else 'is not a union ControlNet'
+                logger.info(f'ControlNet {unit.model} {where}: the union control type {union_type.value} does not apply')
+            key = Infotext.unit_prefix(i)
+            p.extra_generation_params[key] = p.extra_generation_params[key].replace(f', {field_to_displaytext("union_control_type")}: {unit.union_control_type}', '')
+
+    @staticmethod
+    def native_problem(p, unit: ControlNetUnit, preprocessor) -> Optional[str]:
+        label = native_pipeline.label(p.sd_model.family)
+        if preprocessor is not None and preprocessor.do_not_need_model:
+            return f'the {preprocessor.name} preprocessor patches the UNet'
+        if unit.model == 'None':
+            return 'no control model is selected'
+        filename = global_state.get_controlnet_filename(unit.model)
+        found = model_index.control_file(filename) or {}
+        if found.get('patch') is not None:
+            return None if found['patch'] in p.sd_model.family.recipes else f'{os.path.basename(filename)} is a model patch {label} has no recipe for'
+        if found.get('control') is None or not model_index.same_model(found.get('family'), p.sd_model.family.cls):
+            return f'{os.path.basename(filename)} is not a ControlNet the pinned loader takes for {label}'
+        return None
+
+    @staticmethod
+    def patch_problem(unit: ControlNetUnit, preprocessor) -> Optional[str]:
+        # a model patch has its recipe only on a native family: on SD the unit is skipped before the file loads
+        filename = global_state.controlnet_filename_dict.get(unit.model)
+        if unit.model == 'None' or filename is None or preprocessor is None or preprocessor.do_not_need_model:
+            return None
+        if (model_index.control_file(filename) or {}).get('patch') is not None:
+            return f'{os.path.basename(filename)} is a model patch, it applies only on a native family'
+        return None
+
+    @staticmethod
+    def native_skip(p, unit: ControlNetUnit, reason: str, label: Optional[str] = None) -> None:
+        native_pipeline.notice(p, f'ControlNet {unit.model if unit.model != "None" else unit.module} has no effect on {label or native_pipeline.label(p.sd_model.family)}: {reason}. Skipped')
+        skipped = p.extra_generation_params.get('No effect on this family')
+        if 'ControlNet' not in (skipped or '').split(', '):
+            p.extra_generation_params['No effect on this family'] = 'ControlNet' if not skipped else f'{skipped}, ControlNet'
+
+    @torch.no_grad()
+    def native_unit(self, p, unit: ControlNetUnit, params: ControlNetCachedParameters, *args, **kwargs):
+        # the native pipeline hangs the control on its conds in each pass, from what is kept on p here
+        has_high_res_fix = isinstance(p, StableDiffusionProcessingTxt2Img) and getattr(p, 'enable_hr', False)
+        hr_option = unit.hr_option if has_high_res_fix else HiResFixOption.BOTH
+        # an inpaint ControlNet (Qwen InstantX inpaint, Flux AliMama) takes the unit mask as ControlNetInpaintingAliMamaApply
+        concat_mask = getattr(params.model.model_patcher, 'concat_mask', False)
+        images, masks = [], []
+        for cond, mask in ((params.control_cond, params.control_mask), (params.control_cond_for_hr_fix, params.control_mask_for_hr_fix)):
+            cond = _slice_control_tensor(cond, p)
+            mask = _slice_control_tensor(mask, p)
+            unet, reason, before = p.sd_model.forge_objects.unet, None, (cond, mask)
+            try:
+                cond, mask = params.preprocessor.process_before_every_sampling(p, cond, mask, *args, **dict(kwargs, unit=unit, params=params, cond_original=cond.clone() if isinstance(cond, torch.Tensor) else cond, mask_original=mask.clone() if isinstance(mask, torch.Tensor) else mask))
+            except Exception as e:
+                reason = f'the {params.preprocessor.name} preprocessor fails on it ({type(e).__name__}: {e})'
+            if p.sd_model.forge_objects.unet is not unet:
+                reason = f'the {params.preprocessor.name} preprocessor patches the UNet'
+            if reason is not None:
+                p.sd_model.forge_objects.unet = unet
+                self.native_skip(p, unit, reason)
+                return False
+            if concat_mask and 'Inpaint' in getattr(params.preprocessor, 'tags', ()):
+                # the inpaint recipe blanks the image and concats the mask itself, an Inpaint preprocessor fills the mask with -1 and drops it
+                cond, mask = before
+            images.append(cond)
+            # the MASK of ComfyUI, B H W
+            masks.append(mask[:, 0] if isinstance(mask, torch.Tensor) and concat_mask else None)
+            if mask is not None and not concat_mask:
+                why = 'the recipe of the model patch passes no mask' if getattr(params.model, 'recipe', None) is not None else 'the control has no mask'
+                native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the unit mask does not apply, {why}')
+        if unit.control_mode not in (external_code.ControlMode.BALANCED, external_code.ControlMode.BALANCED.value) or unit.advanced_weighting is not None:
+            native_pipeline.notice(p, f'ControlNet {unit.model} on {native_pipeline.label(p.sd_model.family)}: the control has one strength for every block, the control mode and advanced weighting do not apply')
+        p.native_controlnets.append(dict(control=params.model.model_patcher, patch=getattr(params.model, 'recipe', None), image=images[0], image_hr=images[1], strength=float(unit.weight),
+                                         start=float(unit.guidance_start), end=float(unit.guidance_end), first=hr_option.low_res_enabled, hires=hr_option.high_res_enabled,
+                                         mask=masks[0], mask_hr=masks[1], control_type=self.union_control_type(unit, params.model, params.preprocessor)))
+        logger.info(f"ControlNet Method {params.preprocessor.name} hung on the native conds.")
+        return True
+
+    @staticmethod
     def bound_check_params(unit: ControlNetUnit) -> None:
         """
         Checks and corrects negative parameters in ControlNetUnit 'unit'.
@@ -588,20 +759,41 @@ class ControlNetForForgeOfficial(scripts.Script):
         Infotext.write_infotext(enabled_units, p)
         for i, unit in enumerate(enabled_units):
             self.bound_check_params(unit)
+            preprocessor = global_state.get_preprocessor(unit.module)
+            if native_pipeline.applies(p.sd_model):
+                reason, label = self.native_problem(p, unit, preprocessor), None
+            else:
+                reason, label = self.patch_problem(unit, preprocessor), global_state.loaded_model_class() or 'this model'
+            if reason is not None:
+                self.native_skip(p, unit, reason, label)
+                self.current_params[i] = None
+                continue
             params = ControlNetCachedParameters()
             self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
             self.current_params[i] = params
+        self.drop_unused_union_types(p, enabled_units)
         return
 
     @torch.no_grad()
     def process_before_every_sampling(self, p, *args, **kwargs):
+        native = native_pipeline.applies(p.sd_model)
+        if native:
+            p.native_controlnets = []
         for i, unit in enumerate(self.get_enabled_units(args)):
+            if self.current_params[i] is None:
+                continue
+            if native:
+                if not self.native_unit(p, unit, self.current_params[i], *args, **kwargs):
+                    self.current_params[i] = None
+                continue
             self.process_unit_before_every_sampling(p, unit, self.current_params[i], *args, **kwargs)
         return
 
     @torch.no_grad()
     def postprocess_batch_list(self, p, pp, *args, **kwargs):
         for i, unit in enumerate(self.get_enabled_units(args)):
+            if self.current_params[i] is None:
+                continue
             self.process_unit_after_every_sampling(p, unit, self.current_params[i], pp, *args, **kwargs)
         return
 

@@ -10,26 +10,25 @@ import re
 import safetensors.torch
 from omegaconf import OmegaConf, ListConfig
 from urllib import request
-import ldm.modules.midas as midas
 import gc
 
-from modules import paths, shared, modelloader, devices, script_callbacks, sd_vae, sd_disable_initialization, errors, hashes, sd_models_config, sd_unet, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
+from modules import paths, shared, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_unet, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
 from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
+from modules_forge import forge_memory
+from modules_forge import forge_model
+from modules_forge import role_loader
+from modules_forge import attention_kernel, torch_compile
+from modules_forge import family_ui
 import modules_forge.ops as forge_ops
-from ldm_patched.modules.ops import manual_cast
-from ldm_patched.modules import model_management as model_management
-import ldm_patched.modules.model_patcher
-import weakref
+from comfy import model_management as model_management
+import comfy.model_patcher
+from comfy.model_patcher import ModelPatcher
 import logging as log
 
-import ldm_patched.modules.utils
-from ldm_patched.modules.patcher_extension import PatcherInjection
-
-# Store original functions
-original_set_attr = ldm_patched.modules.utils.set_attr
-original_set_attr_param = ldm_patched.modules.utils.set_attr_param
+import comfy.utils
+from comfy.patcher_extension import PatcherInjection
 
 # Create VAE structure preservation class
 class VAEStructurePreserver(PatcherInjection):
@@ -63,42 +62,6 @@ class VAEStructurePreserver(PatcherInjection):
     def eject(self, model_patcher):
         # Nothing needed on ejection
         pass
-
-# Safer versions of the attribute setting functions
-def safer_set_attr(obj, attr, value):
-    """A safer version of set_attr that checks for None objects and missing attributes"""
-    try:
-        attrs = attr.split(".")
-        for name in attrs[:-1]:
-            if obj is None:
-                return None
-            if not hasattr(obj, name):
-                return None
-            obj = getattr(obj, name)
-            
-        if obj is None:
-            return None
-            
-        prev = getattr(obj, attrs[-1], None)
-        setattr(obj, attrs[-1], value)  # Just set the value directly, don't convert to Parameter
-        return prev  # Return previous value instead of deleting it
-    except Exception as e:
-        # print(f"Error in safer_set_attr for {attr}: {str(e)}")
-        return None
-
-def safer_set_attr_param(obj, attr, value):
-    """A safer version of set_attr_param that handles None values and missing attributes"""
-    try:
-        if value is None:
-            return None
-        return safer_set_attr(obj, attr, torch.nn.Parameter(value, requires_grad=False))
-    except Exception as e:
-        # print(f"Error in safer_set_attr_param for {attr}: {str(e)}")
-        return None
-
-# Replace the original functions
-ldm_patched.modules.utils.set_attr = safer_set_attr
-ldm_patched.modules.utils.set_attr_param = safer_set_attr_param
 
 # Add a validation function for the VAE
 def validate_and_fix_vae(sd_model):
@@ -239,6 +202,7 @@ class CheckpointInfo:
         old_title = self.title
         self.title = f'{self.name} [{self.shorthash}]'
         self.short_title = f'{self.name_for_extra} [{self.shorthash}]'
+        family_ui.tag(self)
 
         replace_key(checkpoints_list, old_title, self.title, self)
         self.register()
@@ -259,9 +223,6 @@ def setup_model():
     """called once at startup to do various one-time tasks related to SD models"""
 
     os.makedirs(model_path, exist_ok=True)
-
-    enable_midas_autodownload()
-    patch_given_betas()
 
 
 def checkpoint_tiles(use_short=False):
@@ -289,9 +250,28 @@ def list_models():
     elif cmd_ckpt is not None and cmd_ckpt != shared.default_sd_model_file:
         print(f"Checkpoint in --ckpt argument not found (Possible it was moved to {model_path}: {cmd_ckpt}", file=sys.stderr)
 
+    entries = {}
+    if shared.opts.dit_checkpoints:
+        from modules_forge import model_index
+        entries = model_index.index()
+        # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
+        rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
+        model_list = [filename for filename in model_list if os.path.realpath(filename) not in rejected]
+
     for filename in model_list:
         checkpoint_info = CheckpointInfo(filename)
         checkpoint_info.register()
+
+    if shared.opts.dit_checkpoints:
+        listed = {os.path.realpath(info.filename) for info in checkpoints_list.values()}
+        for entry in model_index.diffusion_models(entries):
+            if entry['path'] in listed:
+                continue
+            checkpoint_info = CheckpointInfo(entry['file'])
+            checkpoint_info.family = model_index.family(entry)
+            family_ui.tag(checkpoint_info)
+            if checkpoint_info.title not in checkpoints_list:
+                checkpoint_info.register()
 
 
 re_strip_checksum = re.compile(r"\s*\[[^]]+]\s*$")
@@ -449,6 +429,8 @@ def complete_model_teardown(model):
     """Completely tear down a model by breaking all references to its components"""
     if model is None:
         return
+    if model is model_data.sd_model:
+        model_data._active_checkpoint_setting = None
         
     model_name = "Unknown"
     if hasattr(model, 'sd_checkpoint_info') and hasattr(model.sd_checkpoint_info, 'title'):
@@ -457,6 +439,7 @@ def complete_model_teardown(model):
         model_name = model.filename
         
     print(f"Performing complete teardown of model: {model_name}")
+    forge_memory.unload_models_of(model)
     
     # Create a set of objects to preserve (don't nullify these)
     preserve_attributes = set()
@@ -613,7 +596,7 @@ models_loaded_count = 0
 peak_memory_usage = 0
 
 def force_memory_deallocation():
-    """Force deallocation of memory using memory profiling and weak references"""
+    """Force deallocation of memory using memory profiling"""
     import gc
     import psutil
     
@@ -642,53 +625,14 @@ def force_memory_deallocation():
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
     
-    # 5. Use specialized weakref to identify and break circular references
-    # This trick helps identify objects that aren't being collected
-    tracked_objects = []
-    
-    def on_delete(ref):
-        tracked_objects.remove(ref)
-    
-    # Track large objects for collection - FIXED: Added try-except to handle garbage collected objects
-    large_objects = []
-    for obj in gc.get_objects():
-        try:
-            # Check if object is still valid before accessing its properties
-            if (isinstance(obj, torch.Tensor) and 
-                hasattr(obj, 'is_cuda') and not obj.is_cuda and 
-                hasattr(obj, 'numel') and obj.numel() > 1e6):
-                large_objects.append(obj)
-        except ReferenceError:
-            # Object was garbage collected during iteration, skip it
-            continue
-        except Exception:
-            # Any other exception, just skip this object
-            continue
-    
-    for obj in large_objects:
-        try:
-            ref = weakref.ref(obj, on_delete)
-            tracked_objects.append(ref)
-        except:
-            # If we can't create a weak reference, just skip it
-            pass
-    
-    # Force collection
-    del large_objects
-    gc.collect()
-    
-    # Report uncollected objects
-    if tracked_objects:
-        log.debug(f"Warning: {len(tracked_objects)} large tensor objects were not collected")
-    
-    # 6. Run several garbage collection passes
+    # 5. Run several garbage collection passes
     for i in range(3):
         count = gc.collect()
         if count == 0:
             break
         print(f"GC pass {i+1}: collected {count} objects")
     
-    # 7. Report memory change
+    # 6. Report memory change
     post_mem = process.memory_info().rss
     mem_diff = (post_mem - pre_mem) / (1024 * 1024)
     print(f"Memory change: {mem_diff:.2f} MB ({post_mem/(1024*1024*1024):.2f} GB total)")
@@ -712,7 +656,10 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
     print(f"Loading weights [{sd_model_hash}] from {checkpoint_info.filename}")
     
     # Use a more direct loading approach to avoid duplicate copies
-    if checkpoint_info.is_safetensors:
+    if checkpoint_info.filename.lower().endswith('.gguf'):
+        from modules_forge.gguf import reader
+        res, metadata = reader.load(checkpoint_info.filename)
+    elif checkpoint_info.is_safetensors:
         import safetensors.torch
         # Load directly to the appropriate device
         device = shared.weight_load_location or model_management.get_torch_device()
@@ -724,12 +671,10 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
                 # Move tensors to target device
                 res = {k: v.to(device) for k, v in res.items()}
                 del data  # Immediately delete raw data
+            metadata = read_safetensors_header_metadata(checkpoint_info.filename)
         else:
             # Direct file loading to device
-            res = safetensors.torch.load_file(
-                checkpoint_info.filename, 
-                device=device
-            )
+            res, metadata = comfy.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
     else:
         # For regular checkpoints
         res = torch.load(
@@ -737,9 +682,15 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
             map_location=shared.weight_load_location or model_management.get_torch_device()
         )
         res = get_state_dict_from_checkpoint(res)
+        metadata = None
     
     timer.record("load weights from disk")
-    return res
+    return res, metadata
+
+
+def read_safetensors_header_metadata(filename):
+    with safetensors.safe_open(filename, "pt") as f:
+        return f.metadata()
 
 
 class SkipWritingToConfig:
@@ -755,20 +706,6 @@ class SkipWritingToConfig:
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
         SkipWritingToConfig.skip = self.previous
-
-
-def check_fp8(model):
-    if model is None:
-        return None
-    if devices.get_optimal_device_name() == "mps":
-        enable_fp8 = False
-    elif shared.opts.fp8_storage == "Enable":
-        enable_fp8 = True
-    elif getattr(model, "is_sdxl", False) and shared.opts.fp8_storage == "Enable for SDXL":
-        enable_fp8 = True
-    else:
-        enable_fp8 = False
-    return enable_fp8
 
 
 def set_model_type(model, state_dict):
@@ -814,63 +751,6 @@ def load_model_weights(model, checkpoint_info: CheckpointInfo, state_dict, timer
     return
 
 
-def enable_midas_autodownload():
-    """
-    Gives the ldm.modules.midas.api.load_model function automatic downloading.
-
-    When the 512-depth-ema model, and other future models like it, is loaded,
-    it calls midas.api.load_model to load the associated midas depth model.
-    This function applies a wrapper to download the model to the correct
-    location automatically.
-    """
-
-    midas_path = os.path.join(paths.models_path, 'midas')
-
-    # stable-diffusion-stability-ai hard-codes the midas model path to
-    # a location that differs from where other scripts using this model look.
-    # HACK: Overriding the path here.
-    for k, v in midas.api.ISL_PATHS.items():
-        file_name = os.path.basename(v)
-        midas.api.ISL_PATHS[k] = os.path.join(midas_path, file_name)
-
-    midas_urls = {
-        "dpt_large": "https://github.com/intel-isl/DPT/releases/download/1_0/dpt_large-midas-2f21e586.pt",
-        "dpt_hybrid": "https://github.com/intel-isl/DPT/releases/download/1_0/dpt_hybrid-midas-501f0c75.pt",
-        "midas_v21": "https://github.com/AlexeyAB/MiDaS/releases/download/midas_dpt/midas_v21-f6b98070.pt",
-        "midas_v21_small": "https://github.com/AlexeyAB/MiDaS/releases/download/midas_dpt/midas_v21_small-70d6b9c8.pt",
-    }
-
-    midas.api.load_model_inner = midas.api.load_model
-
-    def load_model_wrapper(model_type):
-        path = midas.api.ISL_PATHS[model_type]
-        if not os.path.exists(path):
-            if not os.path.exists(midas_path):
-                os.mkdir(midas_path)
-
-            print(f"Downloading midas model weights for {model_type} to {path}")
-            request.urlretrieve(midas_urls[model_type], path)
-            print(f"{model_type} downloaded")
-
-        return midas.api.load_model_inner(model_type)
-
-    midas.api.load_model = load_model_wrapper
-
-
-def patch_given_betas():
-    import ldm.models.diffusion.ddpm
-
-    def patched_register_schedule(*args, **kwargs):
-        """a modified version of register_schedule function that converts plain list from Omegaconf into numpy"""
-
-        if isinstance(args[1], ListConfig):
-            args = (args[0], np.array(args[1]), *args[2:])
-
-        original_register_schedule(*args, **kwargs)
-
-    original_register_schedule = patches.patch(__name__, ldm.models.diffusion.ddpm.DDPM, 'register_schedule', patched_register_schedule)
-
-
 def repair_config(sd_config, state_dict=None):
     if not hasattr(sd_config.model.params, "use_ema"):
         sd_config.model.params.use_ema = False
@@ -900,48 +780,6 @@ def repair_config(sd_config, state_dict=None):
 
 
 
-def rescale_zero_terminal_snr_abar(alphas_cumprod):
-    alphas_bar_sqrt = alphas_cumprod.sqrt()
-
-    # Store old values.
-    alphas_bar_sqrt_0 = alphas_bar_sqrt[0].clone()
-    alphas_bar_sqrt_T = alphas_bar_sqrt[-1].clone()
-
-    # Shift so the last timestep is zero.
-    alphas_bar_sqrt -= (alphas_bar_sqrt_T)
-
-    # Scale so the first timestep is back to the old value.
-    alphas_bar_sqrt *= alphas_bar_sqrt_0 / (alphas_bar_sqrt_0 - alphas_bar_sqrt_T)
-
-    # Convert alphas_bar_sqrt to betas
-    alphas_bar = alphas_bar_sqrt ** 2  # Revert sqrt
-    alphas_bar[-1] = 4.8973451890853435e-08
-    return alphas_bar
-
-
-def apply_alpha_schedule_override(sd_model, p=None, force_apply=False):
-    """
-    Applies an override to the alpha schedule of the model according to settings.
-    - downcasts the alpha schedule to half precision
-    - rescales the alpha schedule to have zero terminal SNR
-    """
-
-    if not hasattr(sd_model, 'alphas_cumprod') or not hasattr(sd_model, 'alphas_cumprod_original'):
-        return
-
-    sd_model.alphas_cumprod = sd_model.alphas_cumprod_original.to(shared.device)
-
-    if shared.opts.use_downcasted_alpha_bar:
-        if p is not None:
-            p.extra_generation_params['Downcast alphas_cumprod'] = shared.opts.use_downcasted_alpha_bar
-        sd_model.alphas_cumprod = sd_model.alphas_cumprod.half().to(shared.device)
-
-    if shared.opts.sd_noise_schedule == "Zero Terminal SNR" or (hasattr(sd_model, 'ztsnr') and sd_model.ztsnr) or force_apply:
-        if p is not None and shared.opts.sd_noise_schedule != "Default":
-            p.extra_generation_params['Noise Schedule'] = shared.opts.sd_noise_schedule
-        sd_model.alphas_cumprod = rescale_zero_terminal_snr_abar(sd_model.alphas_cumprod).to(shared.device)
-
-
 sd1_clip_weight = 'cond_stage_model.transformer.text_model.embeddings.token_embedding.weight'
 sd2_clip_weight = 'cond_stage_model.model.transformer.resblocks.0.attn.in_proj_weight'
 sdxl_clip_weight = 'conditioner.embedders.1.model.ln_final.weight'
@@ -954,9 +792,13 @@ class SdModelData:
         self.loaded_sd_models = []
         self.was_loaded_at_least_once = False
         self.lock = threading.Lock()
+        self._active_checkpoint_setting = None
+        self._refiner_swapped = False
+        self._in_memory_custom_model = False
 
     def get_sd_model(self):
-        if self.was_loaded_at_least_once:
+        # --skip-load-model-at-start: reading shared.sd_model (startup, UI, extensions) does not load one, a generation does
+        if self.was_loaded_at_least_once or shared.cmd_opts.skip_load_model_at_start:
             return self.sd_model
 
         if self.sd_model is None:
@@ -977,10 +819,26 @@ class SdModelData:
 
     def set_sd_model(self, v, already_loaded=False):
         self.sd_model = v
+        if v is None:
+            self._active_checkpoint_setting = None
+            self._refiner_swapped = False
+            self._in_memory_custom_model = False
+        elif SkipWritingToConfig.skip:
+            self._refiner_swapped = True
+            self._in_memory_custom_model = False
+        else:
+            self._active_checkpoint_setting = getattr(shared.opts, 'sd_model_checkpoint', None)
+            self._refiner_swapped = False
+            self._in_memory_custom_model = v not in self.loaded_sd_models
+        if v is not None:
+            db = sd_hijack.model_hijack.embedding_db
+            if db.expected_shape != db.get_expected_shape():
+                db.load_textual_inversion_embeddings(force_reload=True)
         if already_loaded:
             sd_vae.base_vae = getattr(v, "base_vae", None)
             sd_vae.loaded_vae_file = getattr(v, "loaded_vae_file", None)
-            sd_vae.checkpoint_info = v.sd_checkpoint_info
+            # with no base VAE stored, the next VAE load has to store the one the model has now
+            sd_vae.checkpoint_info = v.sd_checkpoint_info if sd_vae.base_vae is not None else None
 
 
 model_data = SdModelData()
@@ -1011,7 +869,21 @@ def model_target_device(m):
 
 
 def send_model_to_device(m):
-    pass
+    if m is None:
+        return
+    objects = getattr(m, "forge_objects", None)
+    if objects is None:
+        return
+    patchers = []
+    for attr in ("unet", "clip", "vae", "audio_vae"):
+        obj = getattr(objects, attr, None)
+        if obj is None:
+            continue
+        patcher = getattr(obj, "patcher", obj)
+        if isinstance(patcher, ModelPatcher):
+            patchers.append(patcher)
+    if patchers:
+        model_management.load_models_gpu(patchers)
 
 
 def send_model_to_trash(m):
@@ -1086,22 +958,71 @@ def aggressive_memory_cleanup():
     
     return f"Memory cleanup complete. Current usage: {mem_info.rss/(1024*1024*1024):.2f} GB"
 
+def load_settings_changed(model):
+    """Why a loaded model no longer matches the settings a fresh load of it would read, None if it still does"""
+    recorded = getattr(model, 'load_settings', None)
+    if recorded is None:
+        return None
+    dtype = forge_loader.unet_dtype_option()
+    if recorded['sd_unet_dtype'] != dtype:
+        return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"
+    kernel = attention_kernel.option()
+    if recorded.get('attention_kernel', 'Automatic') != kernel:
+        return f"it was loaded with attention_kernel {recorded.get('attention_kernel', 'Automatic')}, the setting is now {kernel}"
+    changed = torch_compile.load_settings_changed(recorded, forge_loader.args)
+    if changed:
+        return changed
+    family = role_loader.native_diffusion_model(model.filename)
+    if family is None:
+        current = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
+    else:
+        try:
+            current = role_loader.text_encoder_option(family, model.sd_checkpoint_info, fallback=False).label
+        except RuntimeError:
+            # the setting does not resolve for this family: the loaded text encoder stays
+            return None
+    if recorded['sd_text_encoder'] != current:
+        return f"it was loaded with text encoder {recorded['sd_text_encoder']}, the setting is now {current}"
+    return None
+
+
 def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_reload=False):
     import logging as log
     global model_data
 
     checkpoint_info = checkpoint_info or select_checkpoint()
+    role_loader.reject(checkpoint_info.filename)
     timer = Timer()
 
     # Check if the model is already loaded (skip this check if forced_reload is True)
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
+                # the active model reloads from the onchange of these settings, only switching back to a cached one compares them
+                switched = loaded_model is not model_data.sd_model
+                changed = load_settings_changed(loaded_model) if switched else None
+                if changed:
+                    print(f"Reloading {loaded_model.sd_checkpoint_info.title}: {changed}")
+                    model_data.loaded_sd_models.remove(loaded_model)
+                    complete_model_teardown(loaded_model)
+                    break
                 log.debug(f"Using already loaded model {loaded_model.sd_checkpoint_info.title}")
                 # Set this model as active by moving it to the front
                 model_data.loaded_sd_models.remove(loaded_model)
                 model_data.loaded_sd_models.insert(0, loaded_model)
                 model_data.set_sd_model(loaded_model, already_loaded=True)
+                load_settings = getattr(loaded_model, 'load_settings', None)
+                vae_file = sd_vae.resolve_vae(checkpoint_info.filename).vae if switched else None
+                # a VAE the model rejected resolves the same again and is not retried
+                if switched and (load_settings is None or load_settings.get('vae_file') != vae_file):
+                    try:
+                        sd_vae.reload_vae_weights(loaded_model)
+                    except Exception as e:
+                        errors.display(e, f"loading the VAE of {loaded_model.sd_checkpoint_info.title}")
+                    if load_settings is not None:
+                        load_settings['vae_file'] = vae_file
+                while len(model_data.loaded_sd_models) > max(shared.opts.sd_checkpoints_limit, 1):
+                    unload_first_loaded_model()
                 return loaded_model
     else:
         # For forced reload, remove any existing model with the same filename first
@@ -1113,6 +1034,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 complete_model_teardown(loaded_model)
                 break
 
+    loaded_model = None
     # Enforce model limit
     while len(model_data.loaded_sd_models) >= shared.opts.sd_checkpoints_limit:
         unload_first_loaded_model()
@@ -1129,12 +1051,17 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     try:
         if already_loaded_state_dict is not None:
             state_dict = already_loaded_state_dict
+            metadata = read_safetensors_header_metadata(checkpoint_info.filename) if checkpoint_info.is_safetensors else None
         else:
-            state_dict = get_checkpoint_state_dict(checkpoint_info, timer)
+            state_dict, metadata = get_checkpoint_state_dict(checkpoint_info, timer)
 
         # Load the model
-        sd_model = forge_loader.load_model_for_a1111(timer=timer, checkpoint_info=checkpoint_info, state_dict=state_dict)
+        sd_model = forge_loader.load_model_for_a1111(timer=timer, checkpoint_info=checkpoint_info, state_dict=state_dict, metadata=metadata)
         sd_model.filename = checkpoint_info.filename
+        if not hasattr(sd_model, 'load_settings'):
+            # the A1111 path applies the text encoder setting after the load, in this function
+            sd_model.load_settings = {'sd_unet_dtype': sd_model.weights_info['selected'], 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'), 'attention_kernel': attention_kernel.option(),
+                                      **torch_compile.load_settings(sd_model)}
     finally:
         # Always clear state dict, even on failure
         if 'state_dict' in locals():
@@ -1155,6 +1082,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         sd_vae.delete_base_vae()
         sd_vae.clear_loaded_vae()
         vae_file, vae_source = sd_vae.resolve_vae(checkpoint_info.filename).tuple()
+        sd_model.load_settings['vae_file'] = vae_file
         sd_vae.load_vae(sd_model, vae_file, vae_source)
         timer.record("load VAE")
         # validate_and_fix_vae(sd_model) # comment it for now, go back if any issue happens.
@@ -1175,7 +1103,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
             print(f"Warning: Error applying text encoder: {e}")
 
         with torch.no_grad():
-            sd_model.cond_stage_model_empty_prompt = get_empty_cond(sd_model)
+            sd_model.cond_stage_model_empty_prompt = None if isinstance(sd_model, forge_model.NativeModel) else get_empty_cond(sd_model)
         timer.record("calculate empty prompt")
 
         print(f"Model {checkpoint_info.title} loaded in {timer.summary()}.")
@@ -1263,6 +1191,24 @@ def reload_model_weights(sd_model=None, info=None, forced_reload=False):
     return load_model(info, forced_reload=forced_reload)
 
 
+def reload_model_weights_if_changed(sd_model=None, info=None):
+    if info is not None or model_data.sd_model is None or model_data._refiner_swapped:
+        return reload_model_weights(sd_model=sd_model, info=info)
+    if getattr(shared.opts, 'sd_model_checkpoint', None) != model_data._active_checkpoint_setting:
+        return reload_model_weights(sd_model=sd_model, info=info)
+    if model_data._in_memory_custom_model:
+        return model_data.sd_model
+    skip_enabled = (
+        getattr(shared.opts, 'reload_checkpoint_only_when_changed', False)
+        or getattr(shared.cmd_opts, 'only_reload_changed_checkpoint', False)
+    )
+    if not skip_enabled:
+        return reload_model_weights(sd_model=sd_model, info=info)
+    if load_settings_changed(model_data.sd_model) is not None:
+        return reload_model_weights(sd_model=sd_model, info=info)
+    return model_data.sd_model
+
+
 def unload_model_weights(model=None):
     """Unload the currently active model to RAM"""
     if model is None:
@@ -1273,12 +1219,10 @@ def unload_model_weights(model=None):
         
     print(f"Unloading model weights for {model.sd_checkpoint_info.title}")
     
-    if hasattr(model, 'model_unload'):
-        model.model_unload()
-    elif hasattr(model, 'to') and hasattr(model, 'offload_device'):
-        model.to(model.offload_device)
-    else:
-        model.to('cpu')
+    try:
+        model_management.unload_all_models()
+    finally:
+        forge_memory.drop_unloaded_models()
     
     model_management.soft_empty_cache(force=True)
     gc.collect()
@@ -1365,6 +1309,7 @@ def unload_specific_model(model_index):
     
     status = f"Unloaded model: {name}"
     if is_active and len(model_data.loaded_sd_models) == 0:
+        model_data.set_sd_model(None)
         status += "\nWarning: No active model remaining"
     
     return status
@@ -1376,10 +1321,10 @@ def apply_token_merging(sd_model, token_merging_ratio):
 
     print(f'token_merging_ratio = {token_merging_ratio}')
 
-    from ldm_patched.contrib.nodes_tomesd import TomePatcher
+    from modules_forge.comfy_recipes import tomesd
 
-    sd_model.forge_objects.unet = TomePatcher().patch(
-        model=sd_model.forge_objects.unet,
+    sd_model.forge_objects.unet = tomesd.tome_patch_model(
+        unet=sd_model.forge_objects.unet,
         ratio=token_merging_ratio
     )
 

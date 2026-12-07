@@ -1,7 +1,9 @@
+import copy
 from dataclasses import dataclass
 from enum import Enum
 from typing import List, Optional, Union, Dict, TypedDict, Any
 import numpy as np
+from PIL import Image
 from modules import shared
 from lib_controlnet.logging import logger
 from lib_controlnet.enums import InputMode, HiResFixOption
@@ -111,6 +113,21 @@ def control_mode_from_value(value: Union[str, int, ControlMode]) -> ControlMode:
         raise TypeError(f"ControlMode value must be str, int, or ControlMode, not {type(value)}")
 
 
+def union_control_type_from_value(value: Union[str, ControlNetUnionControlType]) -> ControlNetUnionControlType:
+    if isinstance(value, ControlNetUnionControlType):
+        return value
+    if isinstance(value, str):
+        if value.startswith("ControlNetUnionControlType."):
+            member = ControlNetUnionControlType.__members__.get(value.split(".", 1)[1])
+            if member is not None:
+                return member
+        try:
+            return ControlNetUnionControlType(value)
+        except ValueError:
+            raise ValueError(f'union_control_type must be one of {", ".join(e.value for e in ControlNetUnionControlType)}, not "{value}"') from None
+    raise TypeError(f"ControlNetUnionControlType value must be str or ControlNetUnionControlType, not {type(value)}")
+
+
 def visualize_inpaint_mask(img):
     if img.ndim == 3 and img.shape[2] == 4:
         result = img.copy()
@@ -192,7 +209,7 @@ class ControlNetUnit:
     ## If the new field can be specified on UI, you need to
     - Add a new field of the same name in constructor of `ControlNetUiGroup`
     - Initialize the new `ControlNetUiGroup` field in `ControlNetUiGroup.render`
-      as a Gradio `IOComponent`.
+      as a Gradio `Component`.
     - Add the new `ControlNetUiGroup` field to `unit_args` in
       `ControlNetUiGroup.render`. The order of parameters matters.
 
@@ -268,6 +285,8 @@ class ControlNetUnit:
     # even advanced_weighting is set.
     advanced_weighting: Optional[List[float]] = None
     ipa_block_weight: Optional[str] = None
+    # Control type of a union ControlNet (xinsir union and promax); Unknown leaves it automatic.
+    union_control_type: ControlNetUnionControlType = ControlNetUnionControlType.UNKNOWN
 
     # Following fields should only be used in the API.
     # ====== Start of API only fields ======
@@ -295,6 +314,7 @@ class ControlNetUnit:
             "pixel_perfect",
             "control_mode",
             "hr_option",
+            "union_control_type",
         )
 
     @staticmethod
@@ -304,36 +324,41 @@ class ControlNetUnit:
         unit = ControlNetUnit(
             **{k: v for k, v in d.items() if k in vars(ControlNetUnit)}
         )
-        if isinstance(unit.image, str):
-            img = np.array(api.decode_base64_to_image(unit.image)).astype('uint8')
-            unit.image = {
-                "image": img,
-                "mask": np.zeros_like(img),
-            }
-        if isinstance(unit.mask_image, str):
-            mask = np.array(api.decode_base64_to_image(unit.mask_image)).astype('uint8')
-            if unit.image is not None:
-                # Attach mask on image if ControlNet has input image.
-                assert isinstance(unit.image, dict)
-                unit.image["mask"] = mask
-                unit.mask_image = None
-            else:
-                # Otherwise, wire to standalone mask.
-                # This happens in img2img when using A1111 img2img input.
-                unit.mask_image = {
-                    "image": mask,
-                    "mask": np.zeros_like(mask),
-                }
+        _decode_base64_fields(unit)
         # Convert strings to enums.
         unit.input_mode = InputMode(unit.input_mode)
         unit.hr_option = HiResFixOption.from_value(unit.hr_option)
         unit.resize_mode = resize_mode_from_value(unit.resize_mode)
         unit.control_mode = control_mode_from_value(unit.control_mode)
+        unit.union_control_type = union_control_type_from_value(unit.union_control_type)
         return unit
 
 
 # Backward Compatible
 UiControlNetUnit = ControlNetUnit
+
+
+def _decode_base64_fields(unit: ControlNetUnit) -> None:
+    if isinstance(unit.image, str):
+        img = np.array(api.decode_base64_to_image(unit.image)).astype('uint8')
+        unit.image = {
+            "image": img,
+            "mask": np.zeros_like(img),
+        }
+    if isinstance(unit.mask_image, str):
+        mask = np.array(api.decode_base64_to_image(unit.mask_image)).astype('uint8')
+        if unit.image is not None:
+            # Attach mask on image if ControlNet has input image.
+            assert isinstance(unit.image, dict)
+            unit.image["mask"] = mask
+            unit.mask_image = None
+        else:
+            # Otherwise, wire to standalone mask.
+            # This happens in img2img when using A1111 img2img input.
+            unit.mask_image = {
+                "image": mask,
+                "mask": np.zeros_like(mask),
+            }
 
 
 def to_base64_nparray(encoding: str):
@@ -352,6 +377,33 @@ def get_max_models_num():
     max_models_num = shared.opts.data.get("control_net_unit_count", 3)
     return max_models_num
 
+def _image_to_array(img) -> np.ndarray:
+    if isinstance(img, Image.Image):
+        return np.asarray(img.convert("RGB"), dtype=np.uint8)
+    if isinstance(img, str):
+        return np.asarray(api.decode_base64_to_image(img).convert("RGB"), dtype=np.uint8)
+    if isinstance(img, np.ndarray):
+        return img.astype(np.uint8, copy=False)
+    raise TypeError(f"Unsupported ControlNet image type: {type(img).__name__}")
+
+
+def normalize_cn_unit_image(img):
+    if img is None:
+        return None
+    if isinstance(img, dict):
+        image = img.get("image")
+        mask = img.get("mask")
+        if image is not None:
+            image = _image_to_array(image)
+        if mask is not None:
+            mask = _image_to_array(mask)
+        elif image is not None:
+            mask = np.zeros_like(image)
+        return {"image": image, "mask": mask}
+    arr = _image_to_array(img)
+    return {"image": arr, "mask": np.zeros_like(arr)}
+
+
 def to_processing_unit(unit: Union[Dict[str, Any], ControlNetUnit]) -> ControlNetUnit:
     """
     Convert different types to processing unit.
@@ -360,5 +412,72 @@ def to_processing_unit(unit: Union[Dict[str, Any], ControlNetUnit]) -> ControlNe
 
     if isinstance(unit, dict):
         unit = ControlNetUnit.from_dict(unit)
+    else:
+        _decode_base64_fields(unit)
+    if unit.image is not None:
+        unit.image = normalize_cn_unit_image(unit.image)
+    if unit.mask_image is not None:
+        unit.mask_image = normalize_cn_unit_image(unit.mask_image)
 
     return unit
+
+
+def find_cn_script(script_runner):
+    if script_runner is None:
+        return None
+    for s in getattr(script_runner, "alwayson_scripts", []):
+        if s.title().lower() == "controlnet":
+            return s
+    return None
+
+
+def get_all_units_from(script_args) -> List[ControlNetUnit]:
+    units = []
+    for arg in script_args or []:
+        if isinstance(arg, ControlNetUnit) or (
+            isinstance(arg, dict) and ("module" in arg or "model" in arg or "enabled" in arg)
+        ):
+            units.append(to_processing_unit(copy.copy(arg)))
+    return units
+
+
+def get_single_unit_from(script_args, index: int = 0) -> Optional[ControlNetUnit]:
+    units = get_all_units_from(script_args)
+    if 0 <= index < len(units):
+        return units[index]
+    return None
+
+
+def get_all_units_in_processing(p) -> List[ControlNetUnit]:
+    cn_script = find_cn_script(getattr(p, "scripts", None))
+    if cn_script is None:
+        return []
+    script_args = getattr(p, "script_args", None)
+    if not script_args or len(script_args) < cn_script.args_to:
+        return []
+    return [to_processing_unit(copy.copy(u)) for u in script_args[cn_script.args_from:cn_script.args_to]]
+
+
+def update_cn_script_in_processing(p, cn_units: List[ControlNetUnit], **_kwargs):
+    cn_script = find_cn_script(getattr(p, "scripts", None))
+    if cn_script is None:
+        return
+    orig_args = getattr(p, "script_args", None)
+    was_tuple = isinstance(orig_args, tuple) and len(orig_args) > 0
+    script_args = list(orig_args or [])
+    while len(script_args) < cn_script.args_to:
+        script_args.append(ControlNetUnit(enabled=False))
+
+    slot_count = cn_script.args_to - cn_script.args_from
+    existing = script_args[cn_script.args_from:cn_script.args_to]
+    updated = []
+    for idx in range(slot_count):
+        if idx < len(cn_units):
+            updated.append(to_processing_unit(copy.copy(cn_units[idx])))
+        elif idx < len(existing):
+            updated.append(existing[idx])
+        else:
+            updated.append(ControlNetUnit(enabled=False))
+
+    script_args[cn_script.args_from:cn_script.args_to] = updated
+    p.script_args = tuple(script_args) if was_tuple else script_args

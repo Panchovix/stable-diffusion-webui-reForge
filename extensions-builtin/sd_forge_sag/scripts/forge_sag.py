@@ -1,10 +1,7 @@
 import gradio as gr
 
 from modules import scripts
-from ldm_patched.contrib.nodes_sag import SelfAttentionGuidance
-
-
-opSelfAttentionGuidance = SelfAttentionGuidance()
+from modules_forge.comfy_recipes import sag
 
 
 class SAGForForge(scripts.Script):
@@ -32,7 +29,7 @@ class SAGForForge(scripts.Script):
 
         unet = p.sd_model.forge_objects.unet
 
-        unet = opSelfAttentionGuidance.patch(unet, scale, blur_sigma)[0]
+        unet = sag.self_attention_guidance(unet, scale, blur_sigma)
 
         p.sd_model.forge_objects.unet = unet
 

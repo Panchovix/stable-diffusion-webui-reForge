@@ -13,6 +13,7 @@ from io import BytesIO
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.exceptions import HTTPException
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 from secrets import compare_digest
@@ -22,17 +23,36 @@ from modules import sd_samplers, deepbooru, sd_hijack, images, scripts, ui, post
 from modules.api import models
 from modules.shared import opts
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img, process_images
-from modules.textual_inversion.textual_inversion import create_embedding, train_embedding
-from modules.hypernetworks.hypernetwork import create_hypernetwork, train_hypernetwork
 from PIL import Image, PngImagePlugin
 from modules.sd_models_config import find_checkpoint_config_near_filename
 from modules.realesrgan_model import get_realesrgan_models
-from modules import devices
-from typing import Any
+from typing import Annotated, Any, Union, get_args, get_origin
+import types
 import piexif
 import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
+from modules_forge import family_controls, media
+
+def field_type(model, name):
+    """The type a field of an API model holds, without Optional, constraints or the list or dict around it, as pydantic 1 gave it."""
+    annotation = model.model_fields[name].annotation
+    while True:
+        origin, args = get_origin(annotation), get_args(annotation)
+        if origin is Annotated:
+            annotation = args[0]
+        elif origin in (Union, types.UnionType):
+            rest = [x for x in args if x is not type(None)]
+            if len(rest) != 1:
+                return annotation
+            annotation = rest[0]
+        elif origin in (list, set, frozenset) and args:
+            annotation = args[0]
+        elif origin is dict and len(args) == 2:
+            annotation = args[1]
+        else:
+            return annotation
+
 
 def script_name_to_index(name, scripts):
     try:
@@ -100,6 +120,42 @@ def decode_base64_to_image(encoding):
         raise HTTPException(status_code=500, detail="Invalid encoded image") from e
 
 
+def validate_family_request(req):
+    message = family_controls.request_error(req)
+    if message is not None:
+        raise HTTPException(status_code=422, detail=message)
+
+
+def decode_family_image(encoding):
+    image = decode_base64_to_image(encoding)
+    if encoding.startswith("http://") or encoding.startswith("https://"):
+        return image
+    # the file itself, which the native pipeline reads like LoadImage of the pin
+    return base64.b64decode(encoding.split(";")[1].split(",")[1] if encoding.startswith("data:image/") else encoding)
+
+
+def decode_family_images(args):
+    decoded = {}
+    for name in ('first_frame', 'last_frame', 'reference_images'):
+        value = args.pop(name, None)
+        if value is None:
+            continue
+        try:
+            decoded[name] = [decode_family_image(x) for x in value] if isinstance(value, list) else decode_family_image(value)
+        except HTTPException as e:
+            raise HTTPException(status_code=422, detail=f"{name}: {e.detail}") from e
+    for name in ('reference_videos', 'reference_video_audios', 'reference_audios', 'control_video', 'pose_video', 'face_video', 'background_video', 'character_mask'):
+        value = args.pop(name, None)
+        if value is None:
+            continue
+        try:
+            files = [None if x is None else base64.b64decode(x.split(",", 1)[1] if x.startswith("data:") else x) for x in (value if isinstance(value, list) else [value])]
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=f"{name}: invalid base64 file") from e
+        decoded[name] = files if isinstance(value, list) else files[0]
+    return decoded
+
+
 def api_extra_images(processed):
     """Images that scripts add through p.extra_result_images, which the UI already returns."""
     images = []
@@ -108,6 +164,22 @@ def api_extra_images(processed):
             image = Image.fromarray(image)
         images.append(image)
     return images
+
+
+def api_media(processed):
+    out = {'videos': [], 'audios': []}
+    for result in getattr(processed, 'media', None) or []:
+        if result.path is None:
+            raw = media.encode(result)
+        else:
+            with open(result.path, 'rb') as file:
+                raw = file.read()
+        data = base64.b64encode(raw).decode()
+        video = result.kind != 'audio'
+        out['videos' if video else 'audios'].append(models.MediaItem(
+            data=data, mime=media.mime(result), fps=float(result.fps) if video else None, frames=len(result.frames) if video else None,
+            sample_rate=None if result.audio is None else int(result.sample_rate)))
+    return out
 
 
 def encode_pil_to_base64(image):
@@ -155,6 +227,7 @@ def api_middleware(app: FastAPI):
     except Exception:
         pass
 
+    app.middleware_stack = None  # the server may already be serving requests
     @app.middleware("http")
     async def log_and_time(req: Request, call_next):
         ts = time.time()
@@ -180,7 +253,8 @@ def api_middleware(app: FastAPI):
             "error": type(e).__name__,
             "detail": vars(e).get('detail', ''),
             "body": vars(e).get('body', ''),
-            "errors": str(e),
+            # Starlette 0.50 added __str__ to HTTPException: keep the previous empty errors field
+            "errors": "" if isinstance(e, StarletteHTTPException) else str(e),
         }
         if not isinstance(e, HTTPException):  # do not print backtrace on known httpexceptions
             message = f"API error: {request.method}: {request.url} {err}"
@@ -191,6 +265,7 @@ def api_middleware(app: FastAPI):
                 errors.report(message, exc_info=True)
         return JSONResponse(status_code=vars(e).get('status_code', 500), content=jsonable_encoder(err))
 
+    app.middleware_stack = None
     @app.middleware("http")
     async def exception_handling(request: Request, call_next):
         try:
@@ -205,6 +280,7 @@ def api_middleware(app: FastAPI):
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, e: HTTPException):
         return handle_exception(request, e)
+    app.middleware_stack = None
 
 
 class Api:
@@ -218,6 +294,25 @@ class Api:
         self.router = APIRouter()
         self.app = app
         self.queue_lock = queue_lock
+        self.default_script_arg_txt2img = []
+        self.default_script_arg_img2img = []
+
+        txt2img_script_runner = scripts.scripts_txt2img
+        img2img_script_runner = scripts.scripts_img2img
+
+        if not txt2img_script_runner.scripts or not img2img_script_runner.scripts:
+            ui.create_ui()
+
+        if not txt2img_script_runner.scripts:
+            txt2img_script_runner.initialize_scripts(False)
+        if not self.default_script_arg_txt2img:
+            self.default_script_arg_txt2img = self.init_default_script_args(txt2img_script_runner)
+
+        if not img2img_script_runner.scripts:
+            img2img_script_runner.initialize_scripts(True)
+        if not self.default_script_arg_img2img:
+            self.default_script_arg_img2img = self.init_default_script_args(img2img_script_runner)
+
         api_middleware(self.app)
         self.add_api_route("/sdapi/v1/txt2img", self.text2imgapi, methods=["POST"], response_model=models.TextToImageResponse)
         self.add_api_route("/sdapi/v1/img2img", self.img2imgapi, methods=["POST"], response_model=models.ImageToImageResponse)
@@ -245,10 +340,6 @@ class Api:
         self.add_api_route("/sdapi/v1/refresh-embeddings", self.refresh_embeddings, methods=["POST"])
         self.add_api_route("/sdapi/v1/refresh-checkpoints", self.refresh_checkpoints, methods=["POST"])
         self.add_api_route("/sdapi/v1/refresh-vae", self.refresh_vae, methods=["POST"])
-        self.add_api_route("/sdapi/v1/create/embedding", self.create_embedding, methods=["POST"], response_model=models.CreateResponse)
-        self.add_api_route("/sdapi/v1/create/hypernetwork", self.create_hypernetwork, methods=["POST"], response_model=models.CreateResponse)
-        self.add_api_route("/sdapi/v1/train/embedding", self.train_embedding, methods=["POST"], response_model=models.TrainResponse)
-        self.add_api_route("/sdapi/v1/train/hypernetwork", self.train_hypernetwork, methods=["POST"], response_model=models.TrainResponse)
         self.add_api_route("/sdapi/v1/memory", self.get_memory, methods=["GET"], response_model=models.MemoryResponse)
         self.add_api_route("/sdapi/v1/unload-checkpoint", self.unloadapi, methods=["POST"])
         self.add_api_route("/sdapi/v1/reload-checkpoint", self.reloadapi, methods=["POST"])
@@ -260,25 +351,6 @@ class Api:
             self.add_api_route("/sdapi/v1/server-kill", self.kill_webui, methods=["POST"])
             self.add_api_route("/sdapi/v1/server-restart", self.restart_webui, methods=["POST"])
             self.add_api_route("/sdapi/v1/server-stop", self.stop_webui, methods=["POST"])
-
-        self.default_script_arg_txt2img = []
-        self.default_script_arg_img2img = []
-
-        txt2img_script_runner = scripts.scripts_txt2img
-        img2img_script_runner = scripts.scripts_img2img
-
-        if not txt2img_script_runner.scripts or not img2img_script_runner.scripts:
-            ui.create_ui()
-
-        if not txt2img_script_runner.scripts:
-            txt2img_script_runner.initialize_scripts(False)
-        if not self.default_script_arg_txt2img:
-            self.default_script_arg_txt2img = self.init_default_script_args(txt2img_script_runner)
-
-        if not img2img_script_runner.scripts:
-            img2img_script_runner.initialize_scripts(True)
-        if not self.default_script_arg_img2img:
-            self.default_script_arg_img2img = self.init_default_script_args(img2img_script_runner)
 
 
 
@@ -383,7 +455,7 @@ class Api:
             return {}
 
         possible_fields = infotext_utils.paste_fields[tabname]["fields"]
-        set_fields = request.model_dump(exclude_unset=True) if hasattr(request, "request") else request.dict(exclude_unset=True)  # pydantic v1/v2 have different names for this
+        set_fields = request.model_dump(exclude_unset=True)
         params = infotext_utils.parse_generation_parameters(request.infotext)
 
         def get_field_value(field, params):
@@ -391,18 +463,18 @@ class Api:
             if value is None:
                 return None
 
-            if field.api in request.__fields__:
-                target_type = request.__fields__[field.api].type_
+            if field.api in type(request).model_fields:
+                target_type = field_type(type(request), field.api)
             else:
                 target_type = type(field.component.value)
 
             if target_type == type(None):
                 return None
 
-            if isinstance(value, dict) and value.get('__type__') == 'generic_update':  # this is a gradio.update rather than a value
+            if isinstance(value, dict) and value.get('__type__') in ('generic_update', 'update'):  # a gr.update from Gradio 3 or 4 rather than a value
                 value = value.get('value')
 
-            if value is not None and not isinstance(value, target_type):
+            if value is not None and isinstance(target_type, type) and not isinstance(value, target_type):
                 value = target_type(value)
 
             return value
@@ -417,6 +489,18 @@ class Api:
             value = get_field_value(field, params)
             if value is not None:
                 setattr(request, field.api, value)
+
+        for label, name in (('Frames', 'frames'), ('FPS', 'fps'), ('Video upscaler', 'video_upscaler'), ('Video upscale by', 'video_upscale_by'), ('Duration', 'duration'), ('Lyrics', 'lyrics')):
+            if name not in set_fields and params.get(label) is not None:
+                setattr(request, name, field_type(type(request), name)(params[label]))
+
+        from modules_forge import family_hints
+        if 'camera_pose' not in set_fields and params.get('Camera pose') in family_hints.CAMERA_POSES:
+            request.camera_pose = params['Camera pose']
+
+        if 'recipes' not in set_fields:
+            from modules_forge import native_pipeline
+            request.recipes = native_pipeline.pasted_recipes(params) or request.recipes
 
         if request.override_settings is None:
             request.override_settings = {}
@@ -442,6 +526,7 @@ class Api:
 
     def text2imgapi(self, txt2imgreq: models.StableDiffusionTxt2ImgProcessingAPI):
         task_id = txt2imgreq.force_task_id or create_task_id("txt2img")
+        validate_family_request(txt2imgreq)
 
         script_runner = scripts.scripts_txt2img
 
@@ -451,7 +536,7 @@ class Api:
         selectable_scripts, selectable_script_idx = self.get_selectable_script(txt2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(txt2imgreq.sampler_name or txt2imgreq.sampler_index, txt2imgreq.scheduler)
 
-        populate = txt2imgreq.copy(update={  # Override __init__ params
+        populate = txt2imgreq.model_copy(update={  # Override __init__ params
             "sampler_name": validate_sampler_name(sampler),
             "do_not_save_samples": not txt2imgreq.save_images,
             "do_not_save_grid": not txt2imgreq.save_images,
@@ -472,6 +557,7 @@ class Api:
 
         send_images = args.pop('send_images', True)
         args.pop('save_images', None)
+        args.update(decode_family_images(args))
 
         add_task_to_queue(task_id)
 
@@ -498,10 +584,11 @@ class Api:
 
         b64images = list(map(encode_pil_to_base64, processed.images + api_extra_images(processed))) if send_images else []
 
-        return models.TextToImageResponse(images=b64images, parameters=vars(txt2imgreq), info=processed.js())
+        return models.TextToImageResponse(images=b64images, parameters=vars(txt2imgreq), info=processed.js(), **(api_media(processed) if send_images else {}))
 
     def img2imgapi(self, img2imgreq: models.StableDiffusionImg2ImgProcessingAPI):
         task_id = img2imgreq.force_task_id or create_task_id("img2img")
+        validate_family_request(img2imgreq)
 
         init_images = img2imgreq.init_images
         if init_images is None:
@@ -519,7 +606,7 @@ class Api:
         selectable_scripts, selectable_script_idx = self.get_selectable_script(img2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(img2imgreq.sampler_name or img2imgreq.sampler_index, img2imgreq.scheduler)
 
-        populate = img2imgreq.copy(update={  # Override __init__ params
+        populate = img2imgreq.model_copy(update={  # Override __init__ params
             "sampler_name": validate_sampler_name(sampler),
             "do_not_save_samples": not img2imgreq.save_images,
             "do_not_save_grid": not img2imgreq.save_images,
@@ -542,6 +629,7 @@ class Api:
 
         send_images = args.pop('send_images', True)
         args.pop('save_images', None)
+        args.update(decode_family_images(args))
 
         add_task_to_queue(task_id)
 
@@ -573,7 +661,7 @@ class Api:
             img2imgreq.init_images = None
             img2imgreq.mask = None
 
-        return models.ImageToImageResponse(images=b64images, parameters=vars(img2imgreq), info=processed.js())
+        return models.ImageToImageResponse(images=b64images, parameters=vars(img2imgreq), info=processed.js(), **(api_media(processed) if send_images else {}))
 
     def extras_single_image_api(self, req: models.ExtrasSingleImageRequest):
         reqDict = setUpscalers(req)
@@ -668,7 +756,9 @@ class Api:
         return {}
 
     def reloadapi(self):
-        sd_models.send_model_to_device(shared.sd_model)
+        sd_models.reload_model_weights()
+        if sd_models.model_data.sd_model is not None:
+            sd_models.send_model_to_device(sd_models.model_data.sd_model)
 
         return {}
 
@@ -684,9 +774,15 @@ class Api:
             else:
                 options.update({key: shared.opts.data.get(key, None)})
 
-        return options
+        # as pydantic 1 answered: the values of opts.data go through the model, the other options keep their default as
+        # it is, where pydantic 2 would write the int default of a float option as a float
+        values = models.OptionsModel.model_validate(options)
+        return JSONResponse(jsonable_encoder({k: getattr(values, k) if k in values.model_fields_set else field.default for k, field in models.OptionsModel.model_fields.items()}))
 
     def set_config(self, req: dict[str, Any]):
+        message = family_controls.role_error(req)
+        if message is not None:
+            raise HTTPException(status_code=422, detail=message)
         checkpoint_name = req.get("sd_model_checkpoint", None)
         if checkpoint_name is not None and checkpoint_name not in sd_models.checkpoint_aliases:
             raise RuntimeError(f"model {checkpoint_name!r} not found")
@@ -701,9 +797,11 @@ class Api:
         return vars(shared.cmd_opts)
 
     def get_samplers(self):
-        return [{"name": sampler[0], "aliases":sampler[2], "options":sampler[3]} for sampler in sd_samplers.all_samplers]
+        allowed = family_controls.native_lists(family_controls.loaded()[1])[0]
+        return [{"name": sampler[0], "aliases":sampler[2], "options":sampler[3]} for sampler in sd_samplers.all_samplers if allowed is None or sampler[0] in allowed]
 
     def get_schedulers(self):
+        allowed = family_controls.native_lists(family_controls.loaded()[1])[1]
         return [
             {
                 "name": scheduler.name,
@@ -712,7 +810,7 @@ class Api:
                 "default_rho": scheduler.default_rho,
                 "need_inner_model": scheduler.need_inner_model,
             }
-            for scheduler in sd_schedulers.schedulers]
+            for scheduler in sd_schedulers.schedulers if allowed is None or scheduler.label in allowed]
 
     def get_upscalers(self):
         return [
@@ -791,73 +889,6 @@ class Api:
         with self.queue_lock:
             shared_items.refresh_vae_list()
 
-    def create_embedding(self, args: dict):
-        try:
-            shared.state.begin(job="create_embedding")
-            filename = create_embedding(**args) # create empty embedding
-            sd_hijack.model_hijack.embedding_db.load_textual_inversion_embeddings() # reload embeddings so new one can be immediately used
-            return models.CreateResponse(info=f"create embedding filename: {filename}")
-        except AssertionError as e:
-            return models.TrainResponse(info=f"create embedding error: {e}")
-        finally:
-            shared.state.end()
-
-
-    def create_hypernetwork(self, args: dict):
-        try:
-            shared.state.begin(job="create_hypernetwork")
-            filename = create_hypernetwork(**args) # create empty embedding
-            return models.CreateResponse(info=f"create hypernetwork filename: {filename}")
-        except AssertionError as e:
-            return models.TrainResponse(info=f"create hypernetwork error: {e}")
-        finally:
-            shared.state.end()
-
-    def train_embedding(self, args: dict):
-        try:
-            shared.state.begin(job="train_embedding")
-            apply_optimizations = shared.opts.training_xattention_optimizations
-            error = None
-            filename = ''
-            if not apply_optimizations:
-                sd_hijack.undo_optimizations()
-            try:
-                embedding, filename = train_embedding(**args) # can take a long time to complete
-            except Exception as e:
-                error = e
-            finally:
-                if not apply_optimizations:
-                    sd_hijack.apply_optimizations()
-            return models.TrainResponse(info=f"train embedding complete: filename: {filename} error: {error}")
-        except Exception as msg:
-            return models.TrainResponse(info=f"train embedding error: {msg}")
-        finally:
-            shared.state.end()
-
-    def train_hypernetwork(self, args: dict):
-        try:
-            shared.state.begin(job="train_hypernetwork")
-            shared.loaded_hypernetworks = []
-            apply_optimizations = shared.opts.training_xattention_optimizations
-            error = None
-            filename = ''
-            if not apply_optimizations:
-                sd_hijack.undo_optimizations()
-            try:
-                hypernetwork, filename = train_hypernetwork(**args)
-            except Exception as e:
-                error = e
-            finally:
-                shared.sd_model.cond_stage_model.to(devices.device)
-                shared.sd_model.first_stage_model.to(devices.device)
-                if not apply_optimizations:
-                    sd_hijack.apply_optimizations()
-                shared.state.end()
-            return models.TrainResponse(info=f"train embedding complete: filename: {filename} error: {error}")
-        except Exception as exc:
-            return models.TrainResponse(info=f"train embedding error: {exc}")
-        finally:
-            shared.state.end()
 
     def get_memory(self):
         try:
@@ -907,7 +938,7 @@ class Api:
                     "remote": ext.remote,
                     "branch": ext.branch,
                     "commit_hash":ext.commit_hash,
-                    "commit_date":ext.commit_date,
+                    "commit_date":str(ext.commit_date),
                     "version":ext.version,
                     "enabled":ext.enabled
                 })

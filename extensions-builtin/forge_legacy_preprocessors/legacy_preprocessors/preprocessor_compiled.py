@@ -727,10 +727,15 @@ legacy_preprocessors = {
         "label": "normal_bae_variant",
         "call_function": normal_bae,
         "unload_function": unload_normal_bae,
-        "managed_model": "model_normal_bae",
+        "managed_model": None,
         "model_free": False,
         "no_control_mode": False,
-        "resolution": None,
+        "resolution": {
+            "label": "Resolution",
+            "minimum": 128,
+            "maximum": 2048,
+            "value": 512
+        },
         "slider_1": None,
         "slider_2": None,
         "slider_3": None,

@@ -13,6 +13,7 @@ class ExtraNetworksPageCheckpoints(ui_extra_networks.ExtraNetworksPage):
 
     def refresh(self):
         shared.refresh_checkpoints()
+        ui_extra_networks.refresh_allowed_dirs()
 
     def create_item(self, name, index=None, enable_filter=True):
         checkpoint: sd_models.CheckpointInfo = sd_models.checkpoint_aliases.get(name)
@@ -45,7 +46,12 @@ class ExtraNetworksPageCheckpoints(ui_extra_networks.ExtraNetworksPage):
                 yield item
 
     def allowed_directories_for_previews(self):
-        return [v for v in [shared.cmd_opts.ckpt_dir, sd_models.model_path] if v is not None]
+        dirs = [v for v in [shared.cmd_opts.ckpt_dir, sd_models.model_path] if v is not None]
+        if shared.opts.dit_checkpoints:
+            from modules_forge import model_index
+            known = {os.path.realpath(v) for v in dirs}
+            dirs += [v for v in model_index.roots(roles=('diffusion_model',)) if os.path.realpath(v) not in known]
+        return dirs
 
     def create_user_metadata_editor(self, ui, tabname):
         return CheckpointUserMetadataEditor(ui, tabname, self)

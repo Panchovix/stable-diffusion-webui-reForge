@@ -15,12 +15,14 @@ finished_list = []
 
 
 class Task:
-    def __init__(self, task_id, func, args, kwargs):
+    def __init__(self, task_id, func, args, kwargs, keep=True):
         self.task_id = task_id
         self.func = func
         self.args = args
         self.kwargs = kwargs
+        self.keep = keep
         self.result = None
+        self.exception = None
 
     def work(self):
         self.result = self.func(*self.args, **self.kwargs)
@@ -38,8 +40,12 @@ def loop():
             except Exception as e:
                 traceback.print_exc()
                 print(e)
-            with lock:
-                finished_list.append(task)
+                task.exception = e
+            if task.keep:
+                with lock:
+                    finished_list.append(task)
+            # the loop frame would otherwise hold the last task and its result until the next one
+            del task
 
 
 def async_run(func, *args, **kwargs):
@@ -47,6 +53,15 @@ def async_run(func, *args, **kwargs):
     with lock:
         last_id += 1
         new_task = Task(task_id=last_id, func=func, args=args, kwargs=kwargs)
+        waiting_list.append(new_task)
+    return new_task.task_id
+
+
+def run_detached(func, *args, **kwargs):
+    global lock, last_id, waiting_list
+    with lock:
+        last_id += 1
+        new_task = Task(task_id=last_id, func=func, args=args, kwargs=kwargs, keep=False)
         waiting_list.append(new_task)
     return new_task.task_id
 
@@ -64,5 +79,7 @@ def run_and_wait_result(func, *args, **kwargs):
         if finished_task is not None:
             with lock:
                 finished_list.remove(finished_task)
+            if finished_task.exception is not None:
+                raise finished_task.exception
             return finished_task.result
 

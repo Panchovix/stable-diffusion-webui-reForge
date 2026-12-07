@@ -15,7 +15,7 @@ from typing import NamedTuple
 from pathlib import Path
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 from modules import cmd_args, errors
-from modules.paths_internal import script_path, extensions_dir, extensions_builtin_dir
+from modules.paths_internal import script_path, extensions_dir, extensions_builtin_dir, default_gradio_temp_dir
 from modules.timer import startup_timer
 from modules import logging_config
 from modules_forge import forge_version
@@ -34,6 +34,7 @@ dir_repos = "repositories"
 default_command_live = (os.environ.get('WEBUI_LAUNCH_LIVE_OUTPUT') == "1")
 
 os.environ.setdefault('GRADIO_ANALYTICS_ENABLED', 'False')
+os.environ.setdefault('GRADIO_TEMP_DIR', default_gradio_temp_dir)
 
 
 def check_python_version():
@@ -42,18 +43,17 @@ def check_python_version():
     minor = sys.version_info.minor
     micro = sys.version_info.micro
 
-    # Only show warning if Python version is < 3.7 or >= 3.14
-    if not (major == 3 and 7 <= minor <= 13):
+    if not (major == 3 and 11 <= minor <= 14):
         errors.print_error_explanation(f"""
 INCOMPATIBLE PYTHON VERSION
 
-This program is tested with 3.10.6 Python, but you have {major}.{minor}.{micro}.
+This program is tested with 3.12 Python and supports 3.11 to 3.14, but you have {major}.{minor}.{micro}.
 If you encounter an error with "RuntimeError: Couldn't install torch." message,
 or any other error regarding unsuccessful package (library) installation,
-please downgrade (or upgrade) to the latest version of 3.10 Python
+please downgrade (or upgrade) to the latest version of 3.12 Python
 and delete current Python and "venv" folder in WebUI's directory.
 
-You can download 3.10 Python from here: https://www.python.org/downloads/release/python-3106/
+You can download 3.12 Python from here: https://www.python.org/downloads/
 
 {"Alternatively, use a binary release of WebUI: https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/tag/v1.0.0-pre" if is_windows else ""}
 
@@ -236,6 +236,12 @@ def run_extension_installer(extension_dir):
     try:
         env = os.environ.copy()
         env['PYTHONPATH'] = f"{script_path}{os.pathsep}{env.get('PYTHONPATH', '')}"
+        requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")
+        if not os.path.isfile(requirements_file):
+            requirements_file = os.path.join(script_path, requirements_file)
+        if os.path.isfile(requirements_file):
+            # pip splits PIP_CONSTRAINT on whitespace, so pass the path as a file URI
+            env['PIP_CONSTRAINT'] = f"{env.get('PIP_CONSTRAINT', '')} {Path(requirements_file).resolve().as_uri()}".strip()
 
         stdout = run(f'"{python}" "{path_installer}"', errdesc=f"Error running install.py for extension {extension_dir}", custom_env=env).strip()
         if stdout:
@@ -287,9 +293,6 @@ def list_extensions_builtin(settings_file):
 
 
 def run_extensions_installers(settings_file):
-    if not os.path.isdir(extensions_dir):
-        return
-
     with startup_timer.subcategory("run extensions installers"):
         for dirname_extension in list_extensions(settings_file):
             logging.debug(f"Installing {dirname_extension}")
@@ -326,11 +329,16 @@ def requirements_met(requirements_file):
     """
 
     import importlib.metadata
+    import packaging.markers
     import packaging.version
 
     with open(requirements_file, "r", encoding="utf8") as file:
         for line in file:
+            line, _, marker = line.partition("#")[0].partition(";")
             if line.strip() == "":
+                continue
+
+            if marker.strip() and not packaging.markers.Marker(marker.strip()).evaluate():
                 continue
 
             m = re.match(re_requirement, line)
@@ -363,51 +371,31 @@ def get_cuda_comp_cap():
     Blackwell consumer GPUs should return 12.0 data-center GPUs should return 10.0
     """
     try:
-        return max(map(float, subprocess.check_output(['nvidia-smi', '--query-gpu=compute_cap', '--format=noheader,csv'], text=True).splitlines()))
+        return max(map(float, subprocess.check_output(['nvidia-smi', '--query-gpu=compute_cap', '--format=noheader,csv'], text=True, timeout=30).splitlines()))
     except Exception as _:
         return 0.0
 
+def needs_legacy_torch():
+    """True when every NVIDIA GPU is older than Turing: CUDA 13 wheels have no kernels for them."""
+    if 'TORCH_COMMAND' in os.environ or 'TORCH_INDEX_URL' in os.environ or args.use_ipex:
+        return False
+    return 0 < get_cuda_comp_cap() < 7.5
+
 def prepare_environment():
-    torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu128")
-    torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.9.0 torchvision --extra-index-url {torch_index_url}")
+    torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu134")
+    torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.15.0 torchvision==0.29.2 --extra-index-url {torch_index_url}")
     if args.use_ipex:
-        if platform.system() == "Windows":
-            # The "Nuullll/intel-extension-for-pytorch" wheels were built from IPEX source for Intel Arc GPU: https://github.com/intel/intel-extension-for-pytorch/tree/xpu-main
-            # This is NOT an Intel official release so please use it at your own risk!!
-            # See https://github.com/Nuullll/intel-extension-for-pytorch/releases/tag/v2.0.110%2Bxpu-master%2Bdll-bundle for details.
-            #
-            # Strengths (over official IPEX 2.0.110 windows release):
-            #   - AOT build (for Arc GPU only) to eliminate JIT compilation overhead: https://github.com/intel/intel-extension-for-pytorch/issues/399
-            #   - Bundles minimal oneAPI 2023.2 dependencies into the python wheels, so users don't need to install oneAPI for the whole system.
-            #   - Provides a compatible torchvision wheel: https://github.com/intel/intel-extension-for-pytorch/issues/465
-            # Limitation:
-            #   - Only works for python 3.10
-            url_prefix = "https://github.com/Nuullll/intel-extension-for-pytorch/releases/download/v2.0.110%2Bxpu-master%2Bdll-bundle"
-            torch_command = os.environ.get('TORCH_COMMAND', f"pip install {url_prefix}/torch-2.0.0a0+gite9ebda2-cp310-cp310-win_amd64.whl {url_prefix}/torchvision-0.15.2a0+fa99a53-cp310-cp310-win_amd64.whl {url_prefix}/intel_extension_for_pytorch-2.0.110+gitc6ea20b-cp310-cp310-win_amd64.whl")
-        else:
-            # Using official IPEX release for linux since it's already an AOT build.
-            # However, users still have to install oneAPI toolkit and activate oneAPI environment manually.
-            # See https://intel.github.io/intel-extension-for-pytorch/index.html#installation for details.
-            torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://pytorch-extension.intel.com/release-whl/stable/xpu/us/")
-            torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.0.0a0 intel-extension-for-pytorch==2.0.110+gitba7f6c1 --extra-index-url {torch_index_url}")
+        errors.print_error_explanation("""
+Intel XPU (--use-ipex) and DirectML are not supported by the reforge_comfy backend.
+Use the lts branch for them: git checkout lts
+""")
+        sys.exit(1)
     requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")
     requirements_file_for_npu = os.environ.get('REQS_FILE_FOR_NPU', "requirements_npu.txt")
 
-    xformers_package = os.environ.get('XFORMERS_PACKAGE', '--index-url https://download.pytorch.org/whl/cu128 xformers==0.0.33.post1')
-    clip_package = os.environ.get('CLIP_PACKAGE', "https://github.com/openai/CLIP/archive/d50d76daa670286dd6cacf3bcd80b5e4823fc8e1.zip")
-    openclip_package = os.environ.get('OPENCLIP_PACKAGE', "https://github.com/mlfoundations/open_clip/archive/bb6e834e9c70d9c27d0dc3ecedeebeaeb1ffad6b.zip")
-
-    assets_repo = os.environ.get('ASSETS_REPO', "https://github.com/AUTOMATIC1111/stable-diffusion-webui-assets.git")
-    stable_diffusion_repo = os.environ.get('STABLE_DIFFUSION_REPO', "https://github.com/joypaul162/Stability-AI-stablediffusion.git")
-    stable_diffusion_xl_repo = os.environ.get('STABLE_DIFFUSION_XL_REPO', "https://github.com/Stability-AI/generative-models.git")
-    k_diffusion_repo = os.environ.get('K_DIFFUSION_REPO', 'https://github.com/crowsonkb/k-diffusion.git')
-    blip_repo = os.environ.get('BLIP_REPO', 'https://github.com/salesforce/BLIP.git')
-
-    assets_commit_hash = os.environ.get('ASSETS_COMMIT_HASH', "6f7db241d2f8ba7457bac5ca9753331f0c266917")
-    stable_diffusion_commit_hash = os.environ.get('STABLE_DIFFUSION_COMMIT_HASH', "f16630a927e00098b524d687640719e4eb469b76")
-    stable_diffusion_xl_commit_hash = os.environ.get('STABLE_DIFFUSION_XL_COMMIT_HASH', "45c443b316737a4ab6e40413d7794a7f5657c19f")
-    k_diffusion_commit_hash = os.environ.get('K_DIFFUSION_COMMIT_HASH', "ab527a9a6d347f364e3d185ba6d714e22d80cb3c")
-    blip_commit_hash = os.environ.get('BLIP_COMMIT_HASH', "48211a1594f1321b00f14c9f7a5b4813144b2fb9")
+    xformers_package = os.environ.get('XFORMERS_PACKAGE', '--index-url https://download.pytorch.org/whl/cu134 xformers==0.0.36 mslk==1.4.0')
+    clip_package = os.environ.get('CLIP_PACKAGE', "https://github.com/openai/CLIP/archive/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6.zip")
+    openclip_package = os.environ.get('OPENCLIP_PACKAGE', "open-clip-torch==2.30.0")
 
     try:
         # the existence of this file is a signal to webui.sh/bat that webui needs to be restarted when it stops execution
@@ -430,11 +418,12 @@ def prepare_environment():
     print(f"Commit hash: {commit}")
 
     if args.reinstall_torch or not is_installed("torch") or not is_installed("torchvision"):
+        if needs_legacy_torch():
+            print("GPU older than Turing detected: installing torch 2.14.1 (cu126), the last build that supports it")
+            torch_command = "pip install torch==2.14.1 torchvision==0.29.1 --extra-index-url https://download.pytorch.org/whl/cu126"
         run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
         startup_timer.record("install torch")
 
-    if args.use_ipex:
-        args.skip_torch_cuda_test = True
     if not args.skip_torch_cuda_test and not check_run_python("import torch; assert torch.cuda.is_available()"):
         raise RuntimeError(
             'Torch is not able to use GPU; '
@@ -444,17 +433,16 @@ def prepare_environment():
 
     # Ensure build dependencies are installed before any package that might need them
     def ensure_build_dependencies():
-        """Ensure essential build tools are available"""
         if not is_installed("wheel"):
             run_pip("install wheel", "wheel")
-        # Check setuptools version compatibility
+        # <81 because pytorch_lightning 1.9.4 and modules/images.py still import pkg_resources
         try:
-            setuptools_version = run(f'"{python}" -c "import setuptools; print(setuptools.__version__)"', None, None).strip()
-            if setuptools_version >= "70":
-                run_pip("install setuptools==69.5.1", "setuptools")
+            setuptools_version = tuple(int(part) for part in importlib.metadata.version("setuptools").split(".")[:3])
+            setuptools_ok = setuptools_version < (81,)
         except Exception:
-            # If setuptools check fails, install compatible version
-            run_pip("install setuptools==69.5.1", "setuptools")
+            setuptools_ok = False
+        if not setuptools_ok:
+            run_pip('install "setuptools<81"', "setuptools")
     # Install build dependencies early
     ensure_build_dependencies()
 
@@ -467,25 +455,25 @@ def prepare_environment():
         startup_timer.record("install open_clip")
 
     if (not is_installed("xformers") or args.reinstall_xformers) and args.xformers:
-        run_pip(f"install -U -I --no-deps {xformers_package}", "xformers")
-        startup_timer.record("install xformers")
+        try:
+            torch_version = importlib.metadata.version("torch")
+        except Exception:
+            torch_version = None
+        if 'XFORMERS_PACKAGE' not in os.environ and not (torch_version or "").startswith("2.15."):
+            print(f"Skipping xformers: the default package needs torch 2.15, installed torch is {torch_version}. Set XFORMERS_PACKAGE to install a matching build.")
+        else:
+            run_pip(f"install -U -I --no-deps {xformers_package}", "xformers")
+            startup_timer.record("install xformers")
 
     if not is_installed("ngrok") and args.ngrok:
         run_pip("install ngrok", "ngrok")
         startup_timer.record("install ngrok")
 
-    os.makedirs(os.path.join(script_path, dir_repos), exist_ok=True)
-
-    git_clone(assets_repo, repo_dir('stable-diffusion-webui-assets'), "assets", assets_commit_hash)
-    git_clone(stable_diffusion_repo, repo_dir('stable-diffusion-stability-ai'), "Stable Diffusion", stable_diffusion_commit_hash)
-    git_clone(stable_diffusion_xl_repo, repo_dir('generative-models'), "Stable Diffusion XL", stable_diffusion_xl_commit_hash)
-    git_clone(k_diffusion_repo, repo_dir('k-diffusion'), "K-diffusion", k_diffusion_commit_hash)
-    git_clone(blip_repo, repo_dir('BLIP'), "BLIP", blip_commit_hash)
-
-    startup_timer.record("clone repositores")
-
     if not os.path.isfile(requirements_file):
         requirements_file = os.path.join(script_path, requirements_file)
+
+    if sys.version_info >= (3, 14) and platform.system() != "Windows":
+        os.environ.setdefault('CFLAGS', '-Wno-error=incompatible-pointer-types')
 
     if not requirements_met(requirements_file):
         run_pip(f"install -r \"{requirements_file}\"", "requirements")
@@ -562,6 +550,20 @@ def configure_forge_reference_checkout(a1111_home: Path):
 
 def start():
     print(f"Launching {'API server' if '--nowebui' in sys.argv else 'Web UI'} with arguments: {shlex.join(sys.argv[1:])}")
+    # find_spec and not import: importing comfy_kitchen loads torch and the CUDA libraries before the backend sets the device
+    if importlib.util.find_spec("comfy_kitchen") is None:
+        with open(os.path.join(script_path, "requirements_versions.txt"), encoding="utf8") as file:
+            pin = next((line.strip() for line in file if line.startswith("comfy-kitchen==")), "comfy-kitchen")
+        errors.print_error_explanation(f"""
+comfy-kitchen is required and it is not installed: the ComfyUI backend imports it.
+Install the version from requirements_versions.txt with:
+"{python}" -m pip install {pin}
+""")
+        sys.exit(1)
+    try:
+        import setuptools  # noqa: F401, loads the distutils shim that gradio needs on a fresh venv
+    except ImportError:
+        pass
     import webui
     if '--nowebui' in sys.argv:
         webui.api_only()

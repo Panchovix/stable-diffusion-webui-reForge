@@ -1,5 +1,7 @@
+import types
+import torch
 from modules.sd_hijack_clip import FrozenCLIPEmbedderWithCustomWords
-from ldm_patched.modules import model_management
+from comfy import model_management
 from modules import sd_models
 from modules.shared import opts
 
@@ -13,6 +15,33 @@ def move_clip_to_gpu():
     return
 
 
+def move_embeddings(transformer, device):
+    # with dynamic VRAM comfy.ops casts the embeddings to the TE dtype from the VBAR, moving them skips that cast
+    patcher = getattr(getattr(getattr(sd_models.model_data.sd_model, 'forge_objects', None), 'clip', None), 'patcher', None)
+    if patcher is None or not patcher.is_dynamic():
+        transformer.text_model.embeddings.to(device)
+
+
+def hf_outputs(transformer, tokens, index):
+    layer = index - 1 if index is not None and index > 0 else index
+    x, i, pooled = transformer.text_model(input_tokens=tokens, intermediate_output=layer, final_layer_norm_intermediate=False)
+    return types.SimpleNamespace(last_hidden_state=x, hidden_states={index: i}, pooler_output=pooled)
+
+
+class ClipSlot(torch.nn.Module):
+    def __init__(self, tokenizer, transformer, layer, layer_idx, return_pooled=None, text_projection=None):
+        super().__init__()
+        self.tokenizer = tokenizer
+        self.transformer = transformer
+        self.layer = layer
+        self.layer_idx = layer_idx
+        if return_pooled is not None:
+            self.return_pooled = return_pooled
+        self.max_length = 77
+        if text_projection is not None:
+            self.text_projection = text_projection
+
+
 class CLIP_SD_15_L(FrozenCLIPEmbedderWithCustomWords):
     def __init__(self, wrapped, hijack):
         super().__init__(wrapped, hijack)
@@ -20,11 +49,8 @@ class CLIP_SD_15_L(FrozenCLIPEmbedderWithCustomWords):
 
     def encode_with_transformers(self, tokens):
         move_clip_to_gpu()
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
-        if hasattr(self.wrapped.transformer, 'text_model'):
-            outputs = self.wrapped.transformer(input_ids=tokens, output_hidden_states=-opts.CLIP_stop_at_last_layers)
-        else:
-            outputs = self.wrapped.transformer(tokens, intermediate_output=-opts.CLIP_stop_at_last_layers)
+        move_embeddings(self.wrapped.transformer, tokens.device)
+        outputs = hf_outputs(self.wrapped.transformer, tokens, -opts.CLIP_stop_at_last_layers)
 
         if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
             z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
@@ -50,11 +76,9 @@ class CLIP_SD_21_H(FrozenCLIPEmbedderWithCustomWords):
 
     def encode_with_transformers(self, tokens):
         move_clip_to_gpu()
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
-        if hasattr(self.wrapped.transformer, 'text_model'):
-            outputs = self.wrapped.transformer(tokens, output_hidden_states=self.wrapped.layer == "hidden")
-        else:
-            outputs = self.wrapped.transformer(tokens, intermediate_output=self.wrapped.layer_idx if self.wrapped.layer == "hidden" else None)
+        move_embeddings(self.wrapped.transformer, tokens.device)
+        index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
+        outputs = hf_outputs(self.wrapped.transformer, tokens, index)
 
         if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
             z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
@@ -74,11 +98,9 @@ class CLIP_SD_XL_L(FrozenCLIPEmbedderWithCustomWords):
         self.minimal_clip_skip = 2
 
     def encode_with_transformers(self, tokens):
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
-        if hasattr(self.wrapped.transformer, 'text_model'):
-            outputs = self.wrapped.transformer(tokens, output_hidden_states=self.wrapped.layer == "hidden")
-        else:
-            outputs = self.wrapped.transformer(tokens, intermediate_output=self.wrapped.layer_idx if self.wrapped.layer == "hidden" else None)
+        move_embeddings(self.wrapped.transformer, tokens.device)
+        index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
+        outputs = hf_outputs(self.wrapped.transformer, tokens, index)
 
         if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
             z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
@@ -104,11 +126,9 @@ class CLIP_SD_XL_G(FrozenCLIPEmbedderWithCustomWords):
         self.minimal_clip_skip = 2
 
     def encode_with_transformers(self, tokens):
-        self.wrapped.transformer.text_model.embeddings.to(tokens.device)
-        if hasattr(self.wrapped.transformer, 'text_model'):
-            outputs = self.wrapped.transformer(tokens, output_hidden_states=self.wrapped.layer == "hidden")
-        else:
-            outputs = self.wrapped.transformer(tokens, intermediate_output=self.wrapped.layer_idx if self.wrapped.layer == "hidden" else None)
+        move_embeddings(self.wrapped.transformer, tokens.device)
+        index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
+        outputs = hf_outputs(self.wrapped.transformer, tokens, index)
 
         if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
             z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
@@ -118,8 +138,7 @@ class CLIP_SD_XL_G(FrozenCLIPEmbedderWithCustomWords):
             z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
 
         pooled_output = outputs.pooler_output if hasattr(outputs, 'pooler_output') else outputs[2]
-        text_projection = self.wrapped.text_projection
-        pooled_output = pooled_output.float().to(text_projection.device) @ text_projection.float()
+        pooled_output = self.wrapped.text_projection(pooled_output.float())
         z.pooled = pooled_output
         return z
     

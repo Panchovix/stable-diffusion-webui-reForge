@@ -1,11 +1,12 @@
-import copy
+import functools
+
 import torch
 
-from ldm_patched.modules.model_patcher import ModelPatcher
-from ldm_patched.modules.weight_adapter.lora import LoRAAdapter
-from ldm_patched.modules.sampler_helpers import convert_cond
-from ldm_patched.modules.samplers import encode_model_conds
-from ldm_patched.modules.args_parser import args
+from comfy.model_patcher import ModelPatcher, ModelPatcherDynamic
+from comfy.weight_adapter.lora import LoRAAdapter
+from comfy.sampler_helpers import convert_cond
+from comfy.samplers import encode_model_conds
+from modules_forge import block_modifiers
 
 
 class UnetPatcher(ModelPatcher):
@@ -15,25 +16,65 @@ class UnetPatcher(ModelPatcher):
         self.extra_preserved_memory_during_sampling = 0
         self.extra_model_patchers_during_sampling = []
         self.extra_concat_condition = None
-        self.compiled = False
 
-    def clone(self):
-        n = UnetPatcher(self.model, self.load_device, self.offload_device, self.size)
-        n.patches = {}
-        for k in self.patches:
-            n.patches[k] = self.patches[k][:]
-        n.object_patches = self.object_patches.copy()
-        n.model_options = copy.deepcopy(self.model_options)
+    @classmethod
+    def from_model_patcher(cls, mp):
+        if mp.is_dynamic():
+            cls = DynamicUnetPatcher
+        elif getattr(getattr(mp.model, 'diffusion_model', None), 'gguf_type', None):
+            from modules_forge.gguf.patcher import GGUFUnetPatcher
+            cls = GGUFUnetPatcher
+        patcher = cls(mp.model, mp.load_device, mp.offload_device, mp.size, weight_inplace_update=mp.weight_inplace_update, fast_disk=mp.fast_disk)
+        patcher.cached_patcher_init = mp.cached_patcher_init
+        return patcher
+
+    def clone(self, *args, **kwargs):
+        n = super().clone(*args, **kwargs)
+        if type(n) is ModelPatcher:
+            n.__class__ = UnetPatcher
         n.controlnet_linked_list = self.controlnet_linked_list
         n.extra_preserved_memory_during_sampling = self.extra_preserved_memory_during_sampling
         n.extra_model_patchers_during_sampling = self.extra_model_patchers_during_sampling.copy()
         n.extra_concat_condition = self.extra_concat_condition
-        n.patches_uuid = self.patches_uuid
-        n.backup = self.backup
-        n.object_patches_backup = self.object_patches_backup
-        n.compiled = self.compiled
-        n.parent = self
         return n
+
+    def uniform_grad_mode(self):
+        # the backend also moves the weights inside the inference mode of a generation, which breaks the ordinary weights of a compiled model
+        from modules_forge import torch_compile
+        return torch_compile.uniform_grad_mode(self)
+
+    def load(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().load(*args, **kwargs)
+
+    def partially_load(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().partially_load(*args, **kwargs)
+
+    def partially_unload(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().partially_unload(*args, **kwargs)
+
+    def unpatch_model(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().unpatch_model(*args, **kwargs)
+
+    def detach(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().detach(*args, **kwargs)
+
+    def model_patches_to(self, *args, **kwargs):
+        with self.uniform_grad_mode():
+            return super().model_patches_to(*args, **kwargs)
+
+    def add_patches(self, patches, strength_patch=1.0, strength_model=1.0, *, filename=None, online_mode=None):
+        # the signature of Forge Neo: filename becomes the 6th element of the new patch tuples, comfy reads the first 5
+        if online_mode:
+            online_lora_notice()
+        before = patch_counts(self)
+        keys = super().add_patches(patches, strength_patch, strength_model)
+        tag_patches(self, before, filename)
+        return keys
 
     def add_extra_preserved_memory_during_sampling(self, memory_in_bytes: int):
         # Use this to ask Forge to preserve a certain amount of memory during sampling.
@@ -65,99 +106,6 @@ class UnetPatcher(ModelPatcher):
 
         self.add_extra_model_patcher_during_sampling(patcher)
         return patcher
-    
-    # LoRAs don't work (again)
-    def compile_model(self, backend="inductor"):
-        """Compile the self model using torch.compile"""
-        if not hasattr(torch, 'compile'):
-            print("torch.compile not available - requires PyTorch 2.0 or newer")
-            return
-        
-        try:
-            torch_version = torch.__version__.split('.')
-            if int(torch_version[0]) < 2:
-                print(f"torch.compile requires PyTorch 2.0 or newer. Current version: {torch.__version__}")
-                return
-
-            import torch._dynamo as dynamo
-            dynamo.config.suppress_errors = True
-            dynamo.config.verbose = True
-            dynamo.config.cache_size_limit = 32
-
-            # Get the actual model to compile
-            if hasattr(self.model, 'diffusion_model'):
-                real_model = self.model.diffusion_model
-            else:
-                real_model = self.model
-
-            # Check if any individual options are enabled
-            has_custom_options = any([
-                args.torch_compile_epilogue_fusion,
-                args.torch_compile_max_autotune,
-                args.torch_compile_fallback_random,
-                args.torch_compile_shape_padding,
-                args.torch_compile_cudagraphs,
-                args.torch_compile_trace,
-                args.torch_compile_graph_diagram
-            ])
-
-            if backend == "cudagraphs":
-                # Simplified settings for cudagraphs
-                compile_settings = {
-                    "backend": backend,
-                    "fullgraph": True,
-                    "dynamic": True,
-                }
-            else:  # inductor and other backends
-                compile_settings = {
-                    "backend": backend,
-                    "fullgraph": False,
-                    "dynamic": True,
-                }
-
-                if has_custom_options:
-                    # If any custom options are specified, use options instead of mode
-                    options = {}
-                    if args.torch_compile_epilogue_fusion:
-                        options["epilogue_fusion"] = True
-                    if args.torch_compile_max_autotune:
-                        options["max_autotune"] = True
-                    if args.torch_compile_fallback_random:
-                        options["fallback_random"] = True
-                    if args.torch_compile_shape_padding:
-                        options["shape_padding"] = True
-                    if args.torch_compile_cudagraphs:
-                        options["triton.cudagraphs"] = True
-                    if args.torch_compile_trace:
-                        options["trace.enabled"] = True
-                    if args.torch_compile_graph_diagram:
-                        options["trace.graph_diagram"] = True
-
-                    compile_settings["options"] = options
-                else:
-                    # If no custom options, use the selected mode
-                    compile_settings["mode"] = args.torch_compile_mode
-
-            print(f"Compiling model using torch.compile with settings: {compile_settings}")
-
-            # Store settings for later recompilation if needed
-            real_model.compile_settings = compile_settings
-            
-            try:
-                compiled_model = torch.compile(real_model, **compile_settings)
-                if hasattr(self.model, 'diffusion_model'):
-                    self.model.diffusion_model = compiled_model
-                else:
-                    self.model = compiled_model
-                print("Model compilation successful with dynamic shapes support")
-                return True
-            except Exception as e:
-                print(f"Warning: torch.compile failed with error: {str(e)}")
-                print("Falling back to uncompiled model")
-                return False
-        except Exception as e:
-            print(f"Error during model compilation: {str(e)}")
-            return False
 
     def add_patched_controlnet(self, cnet):
         cnet.set_previous_controlnet(self.controlnet_linked_list)
@@ -246,10 +194,12 @@ class UnetPatcher(ModelPatcher):
 
     def add_block_modifier(self, modifier, ensure_uniqueness=False):
         self.append_transformer_option('block_modifiers', modifier, ensure_uniqueness)
+        block_modifiers.register(self)
         return
 
     def add_block_inner_modifier(self, modifier, ensure_uniqueness=False):
         self.append_transformer_option('block_inner_modifiers', modifier, ensure_uniqueness)
+        block_modifiers.register(self)
         return
 
     def add_controlnet_conditioning_modifier(self, modifier, ensure_uniqueness=False):
@@ -298,6 +248,99 @@ class UnetPatcher(ModelPatcher):
 
         self.add_patches(patches=patch_flat, strength_patch=float(strength), strength_model=1.0)
         return
+
+
+def cast_to_archived_model_dtypes(base_model):
+    from comfy.quant_ops import QuantizedTensor
+
+    diffusion_model = getattr(base_model, "diffusion_model", None)
+    if diffusion_model is None or getattr(diffusion_model, "gguf_type", None) is not None:
+        return
+    with torch.inference_mode(False):
+        for module in diffusion_model.modules():
+            if getattr(module, "gguf_type", None) is not None:
+                continue
+            for param_name, param in list(module.named_parameters(recurse=False)):
+                if (
+                    param is None
+                    or isinstance(param, QuantizedTensor)
+                    or getattr(param, "tensor_type", None) is not None
+                    or not param.is_floating_point()
+                ):
+                    continue
+                target_dtype = getattr(module, f"{param_name}_comfy_model_dtype", None)
+                if target_dtype is not None and param.dtype != target_dtype:
+                    setattr(module, param_name, torch.nn.Parameter(param.to(dtype=target_dtype), requires_grad=False))
+            for buf_name, buf in list(module.named_buffers(recurse=False)):
+                if (
+                    buf is None
+                    or isinstance(buf, QuantizedTensor)
+                    or getattr(buf, "tensor_type", None) is not None
+                    or not buf.is_floating_point()
+                ):
+                    continue
+                target_dtype = getattr(module, f"{buf_name}_comfy_model_dtype", None)
+                if target_dtype is not None and buf.dtype != target_dtype:
+                    module._buffers[buf_name] = buf.to(dtype=target_dtype)
+
+
+class DynamicUnetPatcher(UnetPatcher, ModelPatcherDynamic):
+    def get_non_dynamic_delegate(self):
+        root = self
+        while getattr(root, "parent", None) is not None and root.parent.is_dynamic():
+            root = root.parent
+        first_create = root.non_dynamic_delegate_model is None and self.non_dynamic_delegate_model is None
+        override = self.non_dynamic_delegate_model or root.non_dynamic_delegate_model
+        model_patcher = self.clone(disable_dynamic=True, model_override=override)
+        delegate_override = model_patcher.get_clone_model_override()
+        self.non_dynamic_delegate_model = delegate_override
+        root.non_dynamic_delegate_model = delegate_override
+        if first_create:
+            with torch.inference_mode(False):
+                cast_to_archived_model_dtypes(delegate_override[0])
+        root_patcher = getattr(root, "_non_dynamic_root_patcher", None)
+        if root_patcher is None:
+            import comfy.model_management
+            cast_size = comfy.model_management.module_size(delegate_override[0])
+            root_patcher = UnetPatcher(
+                delegate_override[0],
+                root.load_device,
+                root.offload_device,
+                cast_size,
+                weight_inplace_update=root.weight_inplace_update,
+                fast_disk=root.fast_disk,
+            )
+            root_patcher.backup, root_patcher.backup_buffers, root_patcher.object_patches_backup, root_patcher.pinned = delegate_override[1]
+            root_patcher.cached_patcher_init = root.cached_patcher_init
+            root._non_dynamic_root_patcher = root_patcher
+        model_patcher.size = root_patcher.model_size()
+        model_patcher.parent = root_patcher
+        model_patcher.hook_backup = root_patcher.hook_backup
+        if first_create:
+            gib = model_patcher.model_size() / (1024 ** 3)
+            print(
+                f"Notice: LoRA hooks with dynamic VRAM loaded a classic copy of {type(delegate_override[0]).__name__} "
+                f"(~{gib:.2f} GiB in RAM while hooked generations run)"
+            )
+        return model_patcher
+
+
+def patch_counts(patcher):
+    return {key: len(patches) for key, patches in patcher.patches.items()}
+
+
+def tag_patches(patcher, before, filename):
+    if patcher is None or filename is None:
+        return
+    for key, patches in patcher.patches.items():
+        for i in range(before.get(key, 0), len(patches)):
+            if len(patches[i]) == 5:
+                patches[i] = (*patches[i], filename)
+
+
+@functools.cache
+def online_lora_notice():
+    print('Notice: reForge has no online (on the fly) LoRA, online_mode is ignored and the patches apply as usual')
 
 
 def copy_and_update_model_options(model_options, patch, name, block_name, number, transformer_index=None):

@@ -313,8 +313,8 @@
       await this.invoke(pasteImage, createBlackImageBase64(width, height));
       await new Promise(r => setTimeout(r, 200));
       for (const [i, tab] of tabs.entries()) {
-        const generatedImage = tab.querySelector('.cnet-generated-image-group .cnet-image img');
-        if (!generatedImage) continue;
+        const generatedImage = tab.querySelector('.cnet-generated-image-group .cnet-image img.forge-image');
+        if (!generatedImage || !generatedImage.getAttribute('src')) continue;
         await this.invoke(pasteImage, generatedImage.src);
         // Wait 200ms for pasting to fully complete so that we do not ended up with 2 separate
         // documents.

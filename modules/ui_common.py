@@ -15,6 +15,13 @@ import modules.infotext_utils as parameters_copypaste
 
 folder_symbol = '\U0001f4c2'  # 📂
 refresh_symbol = '\U0001f504'  # 🔄
+save_symbol = '\U0001f4be' # 💾
+save_zip_symbol = '\U0001f5c3\ufe0f' # 🗃️
+image_symbol = '\U0001f5bc\ufe0f' # 🖼️
+painter_symbol = '\U0001f3a8\ufe0f' # 🎨️
+measure_symbol = '\U0001f4d0' # 📐
+movie_symbol = '\U0001f3ac' # 🎬
+sparkle_symbol = '\u2728' # ✨
 
 
 def update_generation_info(generation_info, html_info, img_index):
@@ -149,7 +156,19 @@ def save_files(js_data, images, do_make_zip, index):
                     zip_file.writestr(filenames[i], f.read())
         fullfns.insert(0, zip_filepath)
 
-    return gr.File.update(value=fullfns, visible=True), plaintext_to_html(f"Saved: {filenames[0]}")
+    return gr.update(value=fullfns, visible=True), plaintext_to_html(f"Saved: {filenames[0]}")
+
+
+def media_outputs(generation_info):
+    from modules_forge import media
+    try:
+        info = json.loads(generation_info)
+    except Exception:
+        info = {}
+    found = media.recall(info.get("job_timestamp"), info.get("infotexts"))
+    video = next((path for kind, path in found if kind != "audio"), None)
+    audio = next((path for kind, path in found if kind == "audio"), None)
+    return gr.update(value=video, visible=video is not None), gr.update(value=audio, visible=audio is not None)
 
 
 @dataclasses.dataclass
@@ -159,6 +178,9 @@ class OutputPanel:
     infotext = None
     html_log = None
     button_upscale = None
+    video = None
+    audio = None
+    media_args = None
 
 
 def create_output_panel(tabname, outdir, toprow=None):
@@ -170,7 +192,10 @@ def create_output_panel(tabname, outdir, toprow=None):
 
         try:
             if 'Sub' in shared.opts.open_dir_button_choice:
-                image_dir = os.path.split(images[index]["name"].rsplit('?', 1)[0])[0]
+                image = images[index]
+                # Gradio 4 gallery items are (image, caption), the image opened from the file it was saved to
+                name = image[0].filename if isinstance(image, (tuple, list)) else image["name"]
+                image_dir = os.path.split(name.rsplit('?', 1)[0])[0]
                 if 'temp' in shared.opts.open_dir_button_choice or not ui_tempdir.is_gradio_temp_path(image_dir):
                     f = image_dir
         except Exception:
@@ -184,24 +209,27 @@ def create_output_panel(tabname, outdir, toprow=None):
 
         with gr.Column(variant='panel', elem_id=f"{tabname}_results_panel"):
             with gr.Group(elem_id=f"{tabname}_gallery_container"):
-                res.gallery = gr.Gallery(label='Output', show_label=False, elem_id=f"{tabname}_gallery", columns=4, preview=True, height=shared.opts.gallery_height or None)
+                res.gallery = gr.Gallery(label='Output', show_label=False, elem_id=f"{tabname}_gallery", columns=4, preview=True, height=shared.opts.gallery_height or None, interactive=False, type="pil")
+            if tabname != "extras":
+                res.video = gr.Video(label='Video', interactive=False, visible=False, elem_id=f"{tabname}_video")
+                res.audio = gr.Audio(label='Audio', interactive=False, visible=False, elem_id=f"{tabname}_audio")
 
             with gr.Row(elem_id=f"image_buttons_{tabname}", elem_classes="image-buttons"):
                 open_folder_button = ToolButton(folder_symbol, elem_id=f'{tabname}_open_folder', visible=not shared.cmd_opts.hide_ui_dir_config, tooltip="Open images output directory.")
 
                 if tabname != "extras":
-                    save = ToolButton('💾', elem_id=f'save_{tabname}', tooltip=f"Save the image to a dedicated directory ({shared.opts.outdir_save}).")
-                    save_zip = ToolButton('🗃️', elem_id=f'save_zip_{tabname}', tooltip=f"Save zip archive with images to a dedicated directory ({shared.opts.outdir_save})")
+                    save = ToolButton(save_symbol, elem_id=f'save_{tabname}', tooltip=f"Save the image to a dedicated directory ({shared.opts.outdir_save}).")
+                    save_zip = ToolButton(save_zip_symbol, elem_id=f'save_zip_{tabname}', tooltip=f"Save zip archive with images to a dedicated directory ({shared.opts.outdir_save})")
 
                 buttons = {
-                    'img2img': ToolButton('🖼️', elem_id=f'{tabname}_send_to_img2img', tooltip="Send image and generation parameters to img2img tab."),
-                    'inpaint': ToolButton('🎨️', elem_id=f'{tabname}_send_to_inpaint', tooltip="Send image and generation parameters to img2img inpaint tab."),
-                    'extras': ToolButton('📐', elem_id=f'{tabname}_send_to_extras', tooltip="Send image and generation parameters to extras tab."),
-                    'svd': ToolButton('🎬', elem_id=f'{tabname}_send_to_svd', tooltip="Send image and generation parameters to SVD tab."),
+                    'img2img': ToolButton(image_symbol, elem_id=f'{tabname}_send_to_img2img', tooltip="Send image and generation parameters to img2img tab."),
+                    'inpaint': ToolButton(painter_symbol, elem_id=f'{tabname}_send_to_inpaint', tooltip="Send image and generation parameters to img2img inpaint tab."),
+                    'extras': ToolButton(measure_symbol, elem_id=f'{tabname}_send_to_extras', tooltip="Send image and generation parameters to extras tab."),
+                    'svd': ToolButton(movie_symbol, elem_id=f'{tabname}_send_to_svd', tooltip="Send image and generation parameters to SVD tab."),
                 }
 
                 if tabname == 'txt2img':
-                    res.button_upscale = ToolButton('✨', elem_id=f'{tabname}_upscale', tooltip="Create an upscaled version of the current image using hires fix settings.")
+                    res.button_upscale = ToolButton(sparkle_symbol, elem_id=f'{tabname}_upscale', tooltip="Create an upscaled version of the current image using hires fix settings.")
 
             open_folder_button.click(
                 fn=lambda images, index: open_folder(shared.opts.outdir_samples or outdir, images, index),
@@ -221,6 +249,7 @@ def create_output_panel(tabname, outdir, toprow=None):
                     res.html_log = gr.HTML(elem_id=f'html_log_{tabname}', elem_classes="html-log")
 
                     res.generation_info = gr.Textbox(visible=False, elem_id=f'generation_info_{tabname}')
+                    res.media_args = dict(fn=media_outputs, inputs=[res.generation_info], outputs=[res.video, res.audio], show_progress=False)
                     if tabname == 'txt2img' or tabname == 'img2img':
                         generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
                         generation_info_button.click(

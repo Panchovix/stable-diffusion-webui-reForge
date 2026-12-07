@@ -1,21 +1,3 @@
-import sys
-import subprocess
-
-try:
-    from depth_anything_v2.dpt import DepthAnythingV2
-    from depth_anything_v2.util.transform import Resize, NormalizeImage, PrepareForNet
-except ImportError:
-    print("Installing depth_anything_v2...")
-    subprocess.check_call([
-        sys.executable, 
-        "-m", 
-        "pip", 
-        "install",
-        "https://github.com/MackinationsAi/UDAV2-ControlNet/releases/download/v1.0.0/depth_anything_v2-2024.7.1.0-py2.py3-none-any.whl"
-    ])
-    from depth_anything_v2.dpt import DepthAnythingV2
-    from depth_anything_v2.util.transform import Resize, NormalizeImage, PrepareForNet
-
 import os
 import torch
 import cv2
@@ -26,21 +8,6 @@ from safetensors.torch import load_file
 from .util import load_model
 from .annotator_path import models_path
 
-transform = Compose(
-    [
-        Resize(
-            width=518,
-            height=518,
-            resize_target=False,
-            keep_aspect_ratio=True,
-            ensure_multiple_of=14,
-            resize_method="lower_bound",
-            image_interpolation_method=cv2.INTER_CUBIC,
-        ),
-        NormalizeImage(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        PrepareForNet(),
-    ]
-)
 
 class DepthAnythingV2Detector:
     """https://github.com/MackinationsAi/Upgraded-Depth-Anything-V2"""
@@ -48,6 +15,30 @@ class DepthAnythingV2Detector:
     model_dir = os.path.join(models_path, "depth_anything_v2")
 
     def __init__(self, device: torch.device):
+        try:
+            from depth_anything_v2.dpt import DepthAnythingV2
+            from depth_anything_v2.util.transform import Resize, NormalizeImage, PrepareForNet
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "depth_anything_v2 package is not installed; launch without --skip-install and --skip-prepare-environment, or install "
+                "https://github.com/MackinationsAi/UDAV2-ControlNet/releases/download/v1.0.0/depth_anything_v2-2024.7.1.0-py2.py3-none-any.whl"
+            ) from exc
+
+        self.transform = Compose(
+            [
+                Resize(
+                    width=518,
+                    height=518,
+                    resize_target=False,
+                    keep_aspect_ratio=True,
+                    ensure_multiple_of=14,
+                    resize_method="lower_bound",
+                    image_interpolation_method=cv2.INTER_CUBIC,
+                ),
+                NormalizeImage(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+                PrepareForNet(),
+            ]
+        )
         self.device = device
         self.model = (
             DepthAnythingV2(
@@ -72,7 +63,7 @@ class DepthAnythingV2Detector:
         h, w = image.shape[:2]
 
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) / 255.0
-        image = transform({"image": image})["image"]
+        image = self.transform({"image": image})["image"]
         image = torch.from_numpy(image).unsqueeze(0).to(self.device)
         @torch.no_grad()
         def predict_depth(model, image):

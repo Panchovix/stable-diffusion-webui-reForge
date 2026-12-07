@@ -76,6 +76,31 @@ def get_all_controlnet_names():
     return controlnet_names
 
 
+def loaded_model_class():
+    model = sd_models.model_data.sd_model
+    config = getattr(getattr(getattr(getattr(model, 'forge_objects', None), 'unet', None), 'model', None), 'model_config', None)
+    return None if config is None else type(config).__name__
+
+
+def fits_loaded_family(controlnet_name):
+    # by the model class the model index finds in the file, by the name as before when it finds none, and a native
+    # family takes no file it does not find a class for
+    from modules_forge import model_index, native_pipeline
+    loaded = loaded_model_class()
+    found = model_index.control_file(controlnet_filename_dict[controlnet_name]) if loaded is not None else None
+    if found is not None and found.get('patch') is not None:
+        return found['patch'] in (getattr(getattr(sd_models.model_data.sd_model, 'family', None), 'recipes', None) or ())
+    if found is None or found.get('family') is None:
+        return not native_pipeline.applies(sd_models.model_data.sd_model) and get_sd_version().is_compatible_with(StableDiffusionVersion.detect_from_model_name(controlnet_name))
+    return model_index.same_model(found['family'], loaded)
+
+
+def get_family_controlnet_names():
+    if loaded_model_class() is None:
+        return list(controlnet_names)
+    return [x for x in controlnet_names if x == 'None' or fits_loaded_family(x)]
+
+
 def get_controlnet_filename(controlnet_name):
     return controlnet_filename_dict[controlnet_name]
 
@@ -104,6 +129,10 @@ def get_filtered_preprocessor_names(tag):
 
 
 def get_filtered_controlnet_names(tag):
+    from modules_forge import native_pipeline
+    # the union and patch files of a native family carry no control type in their names
+    if tag == 'All' or native_pipeline.applies(sd_models.model_data.sd_model):
+        return get_family_controlnet_names()
     filtered_preprocessors = get_filtered_preprocessors(tag)
     model_filename_filters = []
     for p in filtered_preprocessors.values():
@@ -111,8 +140,8 @@ def get_filtered_controlnet_names(tag):
     return [
         x for x in controlnet_names
         if x == 'None' or (
-            any(f.lower() in x.lower() for f in model_filename_filters) and
-            get_sd_version().is_compatible_with(StableDiffusionVersion.detect_from_model_name(x))
+            (any(f.lower() in x.lower() for f in model_filename_filters) or 'union' in x.lower()) and
+            fits_loaded_family(x)
         )
     ]
 
@@ -126,7 +155,9 @@ def update_controlnet_filenames():
     ext_dirs = (shared.opts.data.get("control_net_models_path", None), getattr(shared.cmd_opts, 'controlnet_dir', None))
     extra_lora_paths = (extra_lora_path for extra_lora_path in ext_dirs
                         if extra_lora_path is not None and os.path.exists(extra_lora_path))
-    paths = [controlnet_dir, *extra_lora_paths]
+    from modules_forge import role_loader
+    # the model patches of models/model_patches and --model-patches-dir are units of their family too
+    paths = [controlnet_dir, *extra_lora_paths, *(path for path in role_loader.role_roots('model_patch') if os.path.isdir(path))]
 
     for path in paths:
         sort_by = shared.opts.data.get("control_net_models_sort_models_by", "name")
@@ -158,7 +189,7 @@ def select_control_type(
     global controlnet_names
 
     pattern = control_type.lower()
-    all_models = list(controlnet_names)
+    all_models = get_family_controlnet_names()
 
     if pattern == "all":
         preprocessors = get_sorted_preprocessors().values()
@@ -178,8 +209,10 @@ def select_control_type(
     if len(filtered_model_list) == 1:
         default_model = "None"
     else:
-        default_model = filtered_model_list[1]
-        for x in filtered_model_list:
+        non_union = [x for x in filtered_model_list[1:] if "union" not in x.lower()]
+        candidates = non_union or filtered_model_list[1:]
+        default_model = candidates[0]
+        for x in candidates:
             if "11" in x.split("[")[0]:
                 default_model = x
                 break

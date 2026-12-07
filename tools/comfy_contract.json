@@ -1,0 +1,3563 @@
+{
+ "alias": {
+  "ldm_patched.contrib.nodes": "modules_forge.nodes_frozen.nodes",
+  "ldm_patched.contrib.nodes_freelunch": "modules_forge.nodes_frozen.nodes_freelunch",
+  "ldm_patched.contrib.nodes_hypertile": "modules_forge.nodes_frozen.nodes_hypertile",
+  "ldm_patched.contrib.nodes_model_downscale": "modules_forge.nodes_frozen.nodes_model_downscale",
+  "ldm_patched.contrib.nodes_photomaker": "modules_forge.nodes_frozen.nodes_photomaker",
+  "ldm_patched.contrib.nodes_sag": "modules_forge.nodes_frozen.nodes_sag",
+  "ldm_patched.contrib.nodes_stable3d": "modules_forge.nodes_frozen.nodes_stable3d",
+  "ldm_patched.contrib.nodes_tomesd": "modules_forge.nodes_frozen.nodes_tomesd",
+  "ldm_patched.contrib.nodes_video_model": "modules_forge.nodes_frozen.nodes_video_model",
+  "ldm_patched.controlnet": "comfy.cldm",
+  "ldm_patched.controlnet.cldm": "comfy.cldm.cldm",
+  "ldm_patched.k_diffusion": "comfy.k_diffusion",
+  "ldm_patched.k_diffusion.deis": "comfy.k_diffusion.deis",
+  "ldm_patched.k_diffusion.sa_solver": "comfy.k_diffusion.sa_solver",
+  "ldm_patched.k_diffusion.sampling": "comfy.k_diffusion.sampling",
+  "ldm_patched.k_diffusion.utils": "comfy.k_diffusion.utils",
+  "ldm_patched.ldm": "comfy.ldm",
+  "ldm_patched.ldm.modules.attention": "comfy.ldm.modules.attention",
+  "ldm_patched.ldm.modules.diffusionmodules.openaimodel": "comfy.ldm.modules.diffusionmodules.openaimodel",
+  "ldm_patched.ldm.util": "comfy.ldm.util",
+  "ldm_patched.modules": "comfy",
+  "ldm_patched.modules.clip_model": "comfy.clip_model",
+  "ldm_patched.modules.clip_vision": "comfy.clip_vision",
+  "ldm_patched.modules.conds": "comfy.conds",
+  "ldm_patched.modules.controlnet": "comfy.controlnet",
+  "ldm_patched.modules.latent_formats": "comfy.latent_formats",
+  "ldm_patched.modules.lora": "comfy.lora",
+  "ldm_patched.modules.model_base": "comfy.model_base",
+  "ldm_patched.modules.model_detection": "comfy.model_detection",
+  "ldm_patched.modules.model_management": "comfy.model_management",
+  "ldm_patched.modules.model_patcher": "comfy.model_patcher",
+  "ldm_patched.modules.model_sampling": "comfy.model_sampling",
+  "ldm_patched.modules.ops": "comfy.ops",
+  "ldm_patched.modules.patcher_extension": "comfy.patcher_extension",
+  "ldm_patched.modules.sampler_helpers": "comfy.sampler_helpers",
+  "ldm_patched.modules.samplers": "comfy.samplers",
+  "ldm_patched.modules.sd": "comfy.sd",
+  "ldm_patched.modules.sd1_clip": "comfy.sd1_clip",
+  "ldm_patched.modules.sdxl_clip": "comfy.sdxl_clip",
+  "ldm_patched.modules.supported_models": "comfy.supported_models",
+  "ldm_patched.modules.supported_models_base": "comfy.supported_models_base",
+  "ldm_patched.modules.text_encoders": "comfy.text_encoders",
+  "ldm_patched.modules.utils": "comfy.utils",
+  "ldm_patched.modules.weight_adapter": "comfy.weight_adapter",
+  "ldm_patched.utils.path_utils": "modules_forge.path_utils"
+ },
+ "bodies": {
+  "comfy.clip_model.CLIPEmbeddings.forward": "c36773231d6774dce3eaab5a1612c0d456a949f990fda488cb23425cc573219a",
+  "comfy.clip_model.CLIPTextModel_.forward": "4565354fd260f5f046096611412210219726cf2e81a758a5e7f2feb95da1ebb9",
+  "comfy.k_diffusion.sampling.default_noise_sampler": "ff99eda51ce1ef93d2c5508045840100f7cd18726278a7dca5d812aaca8871f2",
+  "comfy.ldm.modules.attention.optimized_attention_for_device": "16e58e81fead33767c8f8b77002681e3e45a9642e5a2cee05cc428ff2b76d614",
+  "comfy.ldm.modules.attention.wrap_attn": "5158656fa2d94c1d0c1e5cf01937570083490030006fb684b4c85f0a6357de01",
+  "comfy.model_detection.model_config_from_unet_config": "2e3e3091359bb92bde9f3b76c3bfbce0cfe762ec44ef758b28392e8eae3a94c1",
+  "comfy.model_management.LoadedModel.is_dead": "3f1fd506778d1e02c66de145e26a67e239e9ea4e49a810ae2ffb4ce5446649a1",
+  "comfy.model_management.cleanup_models_gc": "847e5f48fea3a65f2c126c701d8847e3fa5cf8012b1a635e8a93a5ac4ba1a086",
+  "comfy.model_patcher.ModelPatcher.cleanup": "19183babd4d54f26756522297b6f31fe86789dfd45b08c843749d3cc3c4b5122",
+  "comfy.model_patcher.ModelPatcher.clone": "23a9bb023ac552ae8e267f5ed7e60678655012726a26e7bf44007d6f7e2d3c93",
+  "comfy.model_patcher.ModelPatcher.pre_run": "ef0baa168c728933f46674c81d94cf06ee92fd31d23deea0f30286ec9e7431a7",
+  "comfy.model_patcher.ModelPatcher.prepare_state": "62f86bfa10e523d5fc19ccb83c70a034dee8701f06e2e240adb6d806d7f66e0b",
+  "comfy.model_patcher.ModelPatcher.set_model_optimized_attention": "c8c3777446c397df1eca1101527547c8742eb10657ea00cfce5b42bed418d21a",
+  "comfy.model_sampling.CONST.noise_scaling": "e3b70daca16106c6fad90fb413e0229d7d82f84c1adc49e0be9b48697a4e4e8d",
+  "comfy.model_sampling.EPS.noise_scaling": "696a653214d7f851c1abef5f0c13ed450c6f9e7bc4b329bae7f998b8b931e3a4",
+  "comfy.model_sampling.ModelSamplingDiscrete._register_schedule": "83316d0d9dfaa9b792a299e6a8ccf3b831ffaef554ea91294818894b2034d9f3",
+  "comfy.model_sampling.ModelSamplingDiscrete.set_sigmas": "e1ce33db1bfe281dc1c261e52cadcae4a1a7529a61b66384e44588fa9b0d782f",
+  "comfy.model_sampling.rescale_zero_terminal_snr_sigmas": "393bd50f850a2a4bb3eddd15a284a105f114897799ad13110971ba834b951cbf",
+  "comfy.ops.pick_operations": "16dd5f5805e166d11a8539d78c62fbe34e5d2fcb4a40ae3c48c99ef3941486e2",
+  "comfy.sample.fix_empty_latent_channels": "96e102cce6c44f8a6681bf6a8b1a896a2f91819726bf341748e712384c6d3fa1",
+  "comfy.sample.prepare_noise": "fb8028f7775e64319b0be42e752d22a6534576c259d0bc0d1574fe2fdf6b5b4e",
+  "comfy.sample.sample_custom": "c6658311d10234bb7b349af713451df63bac1593dceadb3e469ae87bc923e333",
+  "comfy.sampler_helpers._prepare_sampling": "0b3d898aa44db36a00fe818a4b2e0a5033f61bfe89f478a5e534529cb7077b45",
+  "comfy.sampler_helpers.prepare_model_patcher": "aa02c52899ed46f22b4d5bc19941bc13b7dfbb838f81ff585915b93e4a72e5d7",
+  "comfy.sampler_helpers.prepare_sampling": "22d7ff05c510bf66f3e3def139a793b8b1ed3ededd5f56a9bacf6a64e7730537",
+  "comfy.samplers.CFGGuider.inner_sample": "7d6bd2b2962f34843827d635059e11b8b061846c26e263916ecb491a3d669ca0",
+  "comfy.samplers.CFGGuider.outer_sample": "d7c7591a30e9d2109601e6babe528143c291fc5d3deab941ff4fc8e4d3f7c7c1",
+  "comfy.samplers.CFGGuider.predict_noise": "35ed440a186960abb86f9ee81277cb03f4f3b6c0e786bf851554f0996ee37b5c",
+  "comfy.samplers.CFGGuider.sample": "7aade8310df7f6f2df07af6c59bfb4fe9033ac2a8818c384ce38dd7f2edea120",
+  "comfy.samplers.KSAMPLER.sample": "6ae3de845f41b981afb37b72feddd44a1535e45bfb8d56d59aa91f43d8202bc1",
+  "comfy.samplers.KSampler.calculate_sigmas": "52a1cd797cde5c7b532e810723f6cd604c17cfcc686b1ad0f17668d003891f51",
+  "comfy.samplers.KSampler.sample": "abbe8777d2312f94c97686ff80b4f324fd651334bcf19a5625b5c1b066cdad72",
+  "comfy.samplers.KSampler.set_steps": "295b4aeaee55cac34930f2dd106b7ad40540e8301d99f168ea1c54d8236dc1ae",
+  "comfy.samplers.Sampler.max_denoise": "b7d77b0456c3c516f37bf5f38b36693a8fbbd23c1f26cf111e60d36fc478dbe0",
+  "comfy.samplers._calc_cond_batch": "896c0685a58034d8c70652ae4adff8bf75ddc804f0c6c11ef1b043444c26a1ff",
+  "comfy.samplers.calc_cond_batch": "f42edaea3d4111107cf9817fa8239812f4bef243855ac233724beb89be479609",
+  "comfy.samplers.calculate_sigmas": "76fc50b0637150a0d4c551c838bda2e3edf1a561815b4b5a3730756c490e1e01",
+  "comfy.samplers.cfg_function": "dc6e5b26dd4c0caca997ee6a6b7a6299a8ed232a2d0fca0c80d19f59087b3d66",
+  "comfy.samplers.get_area_and_mult": "dbe1d73fc788ef886bbcd63f2eabe528981fde66b5eb5b07da56b630197a94da",
+  "comfy.samplers.process_conds": "b19fda51daab716f688169d6f1c4b8b8c4e138344aa3c34bfa4cdbf051331142",
+  "comfy.samplers.sampling_function": "b3208bf0c3a8c0670e0bd45e3dc3e1c0c6879106afb42fbc6d88e11f3c9fbd08",
+  "comfy.sd.VAE.__init__": "0b3fd15f5c3a81467c505de6ee43b09f72af743a44ab8a1aa332acc5077f55db",
+  "comfy.sd.load_state_dict_guess_config": "1926edc9e2d6bf34e64d52264ff92d9d8efe7b268e00189a8aafa802cbd39fc1",
+  "comfy.supported_models_base.BASE.__getattr__": "c8bfa5064d091ef8abe299c07d4687f49eeb03da545dd9791810039b1a3369f0",
+  "comfy.utils.deepcopy_list_dict": "ce3d7203fe20af3a33fa56f3c78780a1c282f6f05f40e34a04954ebfb123fd31",
+  "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
+ },
+ "comfy": {
+  "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+  "describe": "v0.46.0-64-g026ed501"
+ },
+ "flags": [
+  "--async-offload",
+  "--bf16-text-enc",
+  "--bf16-unet",
+  "--bf16-vae",
+  "--cpu",
+  "--cpu-vae",
+  "--deterministic",
+  "--disable-async-offload",
+  "--disable-comfy-compiler",
+  "--disable-dynamic-vram",
+  "--disable-fast-disk",
+  "--disable-mmap",
+  "--disable-nvml-pressure",
+  "--disable-pinned-memory",
+  "--disable-smart-memory",
+  "--disable-xformers",
+  "--dont-upcast-attention",
+  "--enable-dynamic-vram",
+  "--fast",
+  "--fast-disk",
+  "--force-channels-last",
+  "--force-fp16",
+  "--force-fp32",
+  "--force-upcast-attention",
+  "--fp16-text-enc",
+  "--fp16-unet",
+  "--fp16-vae",
+  "--fp32-text-enc",
+  "--fp32-unet",
+  "--fp32-vae",
+  "--fp64-unet",
+  "--fp8_e4m3fn-text-enc",
+  "--fp8_e4m3fn-unet",
+  "--fp8_e5m2-text-enc",
+  "--fp8_e5m2-unet",
+  "--fp8_e8m0fnu-unet",
+  "--gpu-only",
+  "--highvram",
+  "--lowvram",
+  "--mmap-torch-files",
+  "--novram",
+  "--oneapi-device-selector",
+  "--reserve-vram",
+  "--supports-fp8-compute",
+  "--use-flash-attention",
+  "--use-pytorch-cross-attention",
+  "--use-quad-cross-attention",
+  "--use-split-cross-attention",
+  "--vram-headroom"
+ ],
+ "hot_patches": [
+  "comfy.k_diffusion.sampling.torch",
+  "comfy.supported_models.models",
+  "comfy.ldm.modules.attention.register_attention_function",
+  "comfy.ldm.modules.attention.flash_attn_wrapper",
+  "comfy.model_management.cleanup_models_gc"
+ ],
+ "python": "3.12",
+ "recipes": {
+  "ace.ace15_encode": {
+   "body_hash": "0b4687c8881031bd995e74ce1ef9bc9dc3af582e907582ba4bdbf6c1f25927f8",
+   "calls": [
+    "ace.text_encode_ace_step_audio15"
+   ],
+   "kind": "local"
+  },
+  "ace.ace_encode": {
+   "body_hash": "7aac2ea5c79b407b434a4279c96901ee88be6790de2a8580ebd0823425e447fd",
+   "calls": [
+    "ace.text_encode_ace_step_audio"
+   ],
+   "kind": "local"
+  },
+  "ace.ace_tonemap": {
+   "body_hash": "6299f914e127d7c90a2033c4a9fc40e2fc2f240aea64b8a18c76e507a7fa0c3c",
+   "calls": [
+    "ace.latent_apply_operation_cfg",
+    "ace.latent_operation_tonemap_reinhard"
+   ],
+   "kind": "local"
+  },
+  "ace.empty_ace_step15_latent_audio": {
+   "body_hash": "8caa1b3eaa475d4931e2e45122d9d5b86d816f0ffb2a3a9366add04cc4eeb74e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "EmptyAceStep15LatentAudio.execute"
+  },
+  "ace.empty_ace_step_latent_audio": {
+   "body_hash": "996173979ad094db7fc5eecdb499ff1295e2d26a1bd6f2325d0301a5c3039947",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "EmptyAceStepLatentAudio.execute"
+  },
+  "ace.latent_apply_operation_cfg": {
+   "body_hash": "a5e7eef76d42803862be5caa391ef7a0630cfcadef045841472f060be577425b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_latent.py",
+   "symbol": "LatentApplyOperationCFG.execute"
+  },
+  "ace.latent_operation_tonemap_reinhard": {
+   "body_hash": "1c65dc0545eebbf3899a6789cc9a46d094b02ce9068b9e5674db37cb67a51737",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_latent.py",
+   "symbol": "LatentOperationTonemapReinhard.execute"
+  },
+  "ace.text_encode_ace_step_audio": {
+   "body_hash": "d6b0240a85b0c2adb44c92956d322b5d96fa48b516dce602c4ae4a6e15c268b4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "TextEncodeAceStepAudio.execute"
+  },
+  "ace.text_encode_ace_step_audio15": {
+   "body_hash": "2c1f6a210b313c83b3ca746dd6d5abedba109e294e9fe17e1c2748edb6999195",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ace.py",
+   "symbol": "TextEncodeAceStepAudio15.execute"
+  },
+  "audio.conditioning_stable_audio": {
+   "body_hash": "2a9e74b2e806232fba73a503c9c69114f1d5838b360de3d935e1da364a99ae85",
+   "calls": [
+    "audio.conditioning_stable_audio_node"
+   ],
+   "kind": "local"
+  },
+  "audio.conditioning_stable_audio_node": {
+   "body_hash": "bf9dc7aa7d3629e2027fcc60959989bf3d2c53a0cea02ef32e9d572411681ae8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio.py",
+   "symbol": "ConditioningStableAudio.execute"
+  },
+  "audio.empty_latent_audio": {
+   "body_hash": "972f6bbbb527d2bea2f78b468250e0df259d446444589fe61685a44f44504d4d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio.py",
+   "symbol": "EmptyLatentAudio.execute"
+  },
+  "audio.vae_decode_audio": {
+   "body_hash": "b42e66d93955cc91cae11d3f6e8840ec1e6bc7333e4973b4bd8a08c01b82b3a2",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio.py",
+   "symbol": "vae_decode_audio"
+  },
+  "audio.zero_out": {
+   "body_hash": "89299fa26232be0f87708a1363dce423982656504971514cdebba6ad63f7c86a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "nodes.py",
+   "symbol": "ConditioningZeroOut.zero_out"
+  },
+  "audio_encoder.audio_encoder_loader": {
+   "body_hash": "099bf98384e08293bc4b2928eabc55c65db6c9a6de51ceff33faf1f5579912b8",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "cf005092a458aaf7bc2422fb0d29f1b8ffa55821a05de9ab4fb5a99a5d6dd04c",
+    "note": "takes the path the audio encoder role resolves in place of audio_encoder_name and folder_paths, which reForge does not have"
+   },
+   "source": "comfy_extras/nodes_audio_encoder.py",
+   "symbol": "AudioEncoderLoader.execute"
+  },
+  "clip_vision.clip_vision_loader": {
+   "body_hash": "a4fe3fa65c1e19e26131445a44d0cee33ea035c94e0387fbdc470321b65a7056",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "0253cfedf32042498bd465e836b6b053826aae18d29d7f6d98057543225cc043",
+    "note": "takes the path the clip vision role resolves in place of clip_name and folder_paths, which reForge does not have"
+   },
+   "source": "nodes.py",
+   "symbol": "CLIPVisionLoader.load_clip"
+  },
+  "controlnet_apply.apply_controlnet": {
+   "body_hash": "f8c831ce04e8a0838ba3c7271507896f125c455664e0eed4a79d07545a6e00b1",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "nodes.py",
+   "symbol": "ControlNetApplyAdvanced.apply_controlnet"
+  },
+  "controlnet_apply.apply_inpaint_controlnet": {
+   "body_hash": "7d85d4eeab293646d7fb2757ee79b2989ec1bc86f074b5eb94fc562a9c206a08",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "453c9652c25fcc4d7a061a9822a85df4ddc9d019f072d91a829bd50c6b0c193b",
+    "note": "nodes.ControlNetApplyAdvanced().apply_controlnet is the recipe apply_controlnet of this module under the name apply_controlnet_advanced, reForge has no nodes.py"
+   },
+   "source": "comfy_extras/nodes_controlnet.py",
+   "symbol": "ControlNetInpaintingAliMamaApply.execute"
+  },
+  "custom_sampler.manual_sigmas": {
+   "body_hash": "e3f386f8ed00d4d21454418307ede333c8973081f59970bd48feb6bec203aa5b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_custom_sampler.py",
+   "symbol": "ManualSigmas.execute"
+  },
+  "custom_sampler.sampler_euler_ancestral": {
+   "body_hash": "6a22e96ebe199978c67711621eedb9172d3a248bc6a18b00de69e3743eed5cc4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_custom_sampler.py",
+   "symbol": "SamplerEulerAncestral.execute"
+  },
+  "easycache.EasyCacheHolder": {
+   "body_hash": "c709060494ad15a10a7aa2fd2d80c442aab6e7fd0d3c675700db2c9b2864ed59",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "EasyCacheHolder"
+  },
+  "easycache.LazyCacheHolder": {
+   "body_hash": "77a58ce352f2a79afb058d7b01e58898ed6758cc9ba5b0ea56743f8f58916dee",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "LazyCacheHolder"
+  },
+  "easycache._extract_tensor": {
+   "body_hash": "e127ec6e6847688f482e0be917f98478d8f41fb175c2b3110347fce6cc1f2594",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "_extract_tensor"
+  },
+  "easycache.easycache": {
+   "body_hash": "9befbd456ecaebe6113a425e1f70a584025f11676e3fd3e169febb141c2c9937",
+   "calls": [
+    "easycache.easycache_node"
+   ],
+   "kind": "local"
+  },
+  "easycache.easycache_calc_cond_batch_wrapper": {
+   "body_hash": "59b68dfb562078a083086b667ece13ede97fa06cf21454e56962736da7812cdd",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "easycache_calc_cond_batch_wrapper"
+  },
+  "easycache.easycache_forward_wrapper": {
+   "body_hash": "c61f0ba43fc575d762514510daea74955e7ec131f720109f79b1ab2f26546385",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "easycache_forward_wrapper"
+  },
+  "easycache.easycache_node": {
+   "body_hash": "5489c53ebbdbf249b9d5fcc8802305796c16d3bc673670e2bcc36fac0ee0dba2",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "EasyCacheNode.execute"
+  },
+  "easycache.easycache_sample_wrapper": {
+   "body_hash": "73cbed13296be3c383f3cc0ab6d03e7969b3950d81b5ac8603b12c89422b2154",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "easycache_sample_wrapper"
+  },
+  "easycache.lazycache": {
+   "body_hash": "c107d21f6c64cb0010f0dfff581eeda3c51ff2d30871ca28caef7cbb9f488058",
+   "calls": [
+    "easycache.lazycache_node"
+   ],
+   "kind": "local"
+  },
+  "easycache.lazycache_node": {
+   "body_hash": "59ac9bfcd81ce5dc9e470aaf7d83b1e130d83e0399eb1817cb27df56b9322f98",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "LazyCacheNode.execute"
+  },
+  "easycache.lazycache_predict_noise_wrapper": {
+   "body_hash": "7f3189cdfe029483b521cae1e1151f55ee1a3617438de6077fe543b3ea63458a",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "lazycache_predict_noise_wrapper"
+  },
+  "edit_model.reference_latent": {
+   "body_hash": "542439dc315aac7a7be304805006243a48a16ea9a486b37c87a509d8d3d51a86",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_edit_model.py",
+   "symbol": "ReferenceLatent.execute"
+  },
+  "flux.flux_kontext_multi_reference_latent_method": {
+   "body_hash": "57762ae92e47e809d66461a2d038a6623c6d08bcc95067915180ab1eade4d2ca",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_flux.py",
+   "symbol": "FluxKontextMultiReferenceLatentMethod.execute"
+  },
+  "freelunch.Fourier_filter": {
+   "body_hash": "3571b01127dc918920c3b3f5a99be705cd6c4676d69872aa76e34844404a2583",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_freelunch.py",
+   "symbol": "Fourier_filter"
+  },
+  "freelunch.freeu": {
+   "body_hash": "fafe4b024b897cd3174c5007f4f7e9111b217e11b1f3083a644b8f8ced278f94",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_freelunch.py",
+   "symbol": "FreeU.execute"
+  },
+  "freelunch.freeu_v2": {
+   "body_hash": "ccf274406d10d272b21c0eecb4103f4585c91717a665c5cda138d43704b18fbe",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_freelunch.py",
+   "symbol": "FreeU_V2.execute"
+  },
+  "hunyuan.latent_upscale_model_loader": {
+   "body_hash": "6d0edba332ba3d0ab023e4d99d2c29f55d0ebf6e0d3d5c508b46e45ddcc5d0a2",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "6bced1cef425147bd9467e08594fc56c18385c7511d7deab007742c49dedbeb2",
+    "note": "takes the path the latent upscaler role resolves in place of model_name and folder_paths, which reForge does not have"
+   },
+   "source": "comfy_extras/nodes_hunyuan.py",
+   "symbol": "LatentUpscaleModelLoader.execute"
+  },
+  "hypertile.hypertile": {
+   "body_hash": "e78712d29eb188123292dd0abed15ce45c152df032674e41b40ea8a8ef1235c5",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_hypertile.py",
+   "symbol": "HyperTile.execute"
+  },
+  "hypertile.random_divisor": {
+   "body_hash": "e506b90c3ac3adaf2d70159117a2cafc779b5179a390c727e5e5f2400cbb65ef",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_hypertile.py",
+   "symbol": "random_divisor"
+  },
+  "lt._append_guide_attention_entry": {
+   "body_hash": "33f1aaf498685c146c04e18ec69beddfd37add611a7e93d656b93fe2277f9623",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "_append_guide_attention_entry"
+  },
+  "lt.add_keyframe_index": {
+   "body_hash": "65434cae0a7f70b03cbbb2a6b799f4f2ab510426aa2e43d840eab48a3bad0db6",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "d0f0e7693ab97cdec4f8ec605afd2683c44d0f05d2a754df6f60d27216e8f105",
+    "note": "the class method as a module function: cls.PATCHIFIER is the module constant PATCHIFIER"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.add_keyframe_index"
+  },
+  "lt.append_keyframe": {
+   "body_hash": "772f49948b7328bec9e5f9ee6203e971b31895107280e23a168be1bc4e86da86",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "fe54107f2d2d3f3eaa1dd040db19d4ecfb59a00763a55f12c863f528a499e578",
+    "note": "the class method as a module function: cls.add_keyframe_index is the module function add_keyframe_index"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.append_keyframe"
+  },
+  "lt.attach_guide_latent": {
+   "body_hash": "44e7eddaa077e7ba624fc65b5b759b2187fc9ff8e9664a4dafe20d3d18642d6e",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "42afb88cf07eb2c557922266f880be5808b8ac7f4da1f06091dbfe9a7bb52775",
+    "note": "the class method as a module function: cls.dilate_latent and cls.append_keyframe are the module functions of the same name"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.attach_guide_latent"
+  },
+  "lt.conditioning_get_any_value": {
+   "body_hash": "264e0ffbf17b357ff722a21446b5367ec44e9cc56dd28ceba3196e23d4de6718",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "conditioning_get_any_value"
+  },
+  "lt.decode_single_frame": {
+   "body_hash": "0acf3a671a0a2318c23ed42ae8fa9fd30f824899efe80bf3459c620ef981d297",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "decode_single_frame"
+  },
+  "lt.dilate_latent": {
+   "body_hash": "60d0cd1ce4d7d5d4cc224c74448f7504d430f9e59cbc6875ea137fcaf37719e9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.dilate_latent"
+  },
+  "lt.empty_ltxv_latent_video": {
+   "body_hash": "f85cf3d9cac855b065b0d726a4588718916cb097b52fdf2ce81a0593886f0af1",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "EmptyLTXVLatentVideo.execute"
+  },
+  "lt.encode": {
+   "body_hash": "b798d174c0ca4489cea64e7c34ae63cb3998fc3d5ae0c9a730d0862ec23da1ca",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.encode"
+  },
+  "lt.encode_single_frame": {
+   "body_hash": "d4a9066bf9b8477dd853e2e1ee6c5a3421b3d1dedafe442862f53fa2af9bad18",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "encode_single_frame"
+  },
+  "lt.fit_audio": {
+   "body_hash": "2e9198fa73d4c9d6c441fb6cc0fd2e1e1e95962d5f9dd5bfb0a9f1d4b55f9f6c",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "0d8fc7f2fd6f7697bb0cfe4fb08c64b28881647e205aff18551b9bdaa71fd078",
+    "note": "the static method LTXVConcatAVLatent.fit_audio as a module function: the check takes the first parameter of a method as its self"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVConcatAVLatent.fit_audio"
+  },
+  "lt.get_keyframe_idxs": {
+   "body_hash": "883bf8b1983939478b5b3d80d90e4f0fa34347f0d77512ae7b2ad3e2b54dedb0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "get_keyframe_idxs"
+  },
+  "lt.get_latent_index": {
+   "body_hash": "dc9024a648d7e94ab649c7f24886c21333d9d76f257f63da79e591dab6ced006",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.get_latent_index"
+  },
+  "lt.get_noise_mask": {
+   "body_hash": "c51a5a3d0686eb6cfd8c5af56193521b892c64d137849143b4dfa81cd0d9e964",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "get_noise_mask"
+  },
+  "lt.get_reference_downscale_factor": {
+   "body_hash": "687c0bcd30760b66d4470d95bf0c96913fa149d5ec6adf8037338f920ae54491",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.get_reference_downscale_factor"
+  },
+  "lt.ltxv_add_guide": {
+   "body_hash": "d5d8663c85443e649a243be4a9dc8a51fabb0742f668c7becd01ae102eeefe7e",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "7a4f4100d57c01d7c8d4769b15faeb301ba9662b97b85861759224a586c78396",
+    "note": "cls.get_reference_downscale_factor, cls.encode, cls.get_latent_index and cls.attach_guide_latent are the module functions of the same name"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVAddGuide.execute"
+  },
+  "lt.ltxv_concat_av_latent": {
+   "body_hash": "63a1ac08fe7faf6dce24cc9780118ab8d2ce398423a491c7b681a7e8c259e41b",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "c9b35fa2416acc0e4d4144596c4ac6b435321bb4915236a43530619e731519d5",
+    "note": "cls.fit_audio is the module function fit_audio"
+   },
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVConcatAVLatent.execute"
+  },
+  "lt.ltxv_conditioning": {
+   "body_hash": "8e2c5c35d13e4dc8feda5521072886bd1efc13261bbe17edbf2f753220ac2fd5",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVConditioning.execute"
+  },
+  "lt.ltxv_crop_guides": {
+   "body_hash": "fc02b6e57999ae9219925a9667fa2ffbc5c780e3dc979f7eb8cdd1efb446e5d3",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVCropGuides.execute"
+  },
+  "lt.ltxv_img_to_video_inplace": {
+   "body_hash": "ccfe4bd7ef13021eb2b7962aaec31ffe794c80c399c0d3624997c6ae08980a0c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVImgToVideoInplace.execute"
+  },
+  "lt.ltxv_preprocess": {
+   "body_hash": "3528057a4f11083148ddf7a2b8ce186c164b85711b5b497b90653b4da10538d7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVPreprocess.execute"
+  },
+  "lt.ltxv_scheduler": {
+   "body_hash": "a1f4b18a62f8f1753343ec721220a2e2c92eac4751df839cae09837fd1fdde4c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVScheduler.execute"
+  },
+  "lt.ltxv_separate_av_latent": {
+   "body_hash": "8fff434ceab95e854b3ada6d33e02760144d10d6cd25009c691e54fa2f668e18",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVSeparateAVLatent.execute"
+  },
+  "lt.preprocess": {
+   "body_hash": "f0900d37132f2e49489c0e6789171dc2ae5b7e2f153b26f2b62c0db9629fd780",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "preprocess"
+  },
+  "lt.video_vae_downscale_factors": {
+   "body_hash": "bc2e99e4b5bf29cb1006347d7d86f2678d59b09d2fa731c510a8385c1d58fb20",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "video_vae_downscale_factors"
+  },
+  "lt_audio.ltxv_audio_vae_decode": {
+   "body_hash": "da1ca3b27f8244a51403f263353ee590511d4859a62d1d932c02fecb1d7379d8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt_audio.py",
+   "symbol": "LTXVAudioVAEDecode.execute"
+  },
+  "lt_audio.ltxv_empty_latent_audio": {
+   "body_hash": "49640d0dd39a888b36c8f52e3412d39c34d178d5ffb8912d13410a1c0961f17f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt_audio.py",
+   "symbol": "LTXVEmptyLatentAudio.execute"
+  },
+  "lt_guider.Guider_LTXAVDualCFG": {
+   "body_hash": "eb0f459057596799ad224a27180c551cb56c320b5d985da11a265488fbeea505",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "Guider_LTXAVDualCFG"
+  },
+  "lt_guider.dual_cfg_guider": {
+   "body_hash": "cca7e16db68e51aba1d3209905e2d81bfe5a7d3ca9f0f62d85ccbf31b26db6b6",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVDualCFGGuider.execute"
+  },
+  "lt_guider.modality_guidance": {
+   "body_hash": "253e866a2b9b80295adcbfbb81dc8ff3df99083245f560e4554786969336b073",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVModalityGuidance.execute"
+  },
+  "lt_guider.spatio_temporal_guidance": {
+   "body_hash": "702a6d9256b6336bceac0fd3aefb6deb6a6573fad55169848e8a51d1ed7ce37f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt.py",
+   "symbol": "LTXVSpatioTemporalGuidance.execute"
+  },
+  "lt_upsampler.ltxv_latent_upsampler": {
+   "body_hash": "8e1a72c3a61e4457eeedef83a60470f13ced245ac72f86dfbd2fcbc8860ea03c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_lt_upsampler.py",
+   "symbol": "LTXVLatentUpsampler.execute"
+  },
+  "mahiro.mahiro": {
+   "body_hash": "91c391b8917e3fb2d8de3e3108852341b0857a950ee0f77ef71efc5becb7ad6d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_mahiro.py",
+   "symbol": "Mahiro.execute"
+  },
+  "minimax_h3.MiniMaxH3FunControlBlockPatch": {
+   "body_hash": "2de11083b3f9f2888609923f26dfb560e020bd167d86031f1bb59163127c5a24",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3FunControlBlockPatch"
+  },
+  "minimax_h3.MiniMaxH3FunControlPatch": {
+   "body_hash": "1d161eff282728f1ae4d4ebe6e1c4df47ba84c29b67d665041f05df4186717ee",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3FunControlPatch"
+  },
+  "minimax_h3._av_latent": {
+   "body_hash": "ac62bd7ceeedb9a2b1c0cf9b554d8631984aa02ec530a4f92c00b5d17f747364",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_av_latent"
+  },
+  "minimax_h3._empty_av_latent": {
+   "body_hash": "a594c02b836aad8dd55e7f5bc4103d2da3a3c7289ab1d21169a059df7dc1cc8a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_empty_av_latent"
+  },
+  "minimax_h3._encode_ref_audio": {
+   "body_hash": "df8ab8da2f87aa2fb88e9581f599874406efdbf5f1de79bfd0127bb6902d33bb",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_encode_ref_audio"
+  },
+  "minimax_h3._image_refs": {
+   "body_hash": "1c81ca49d51d5549b0759a6a327bf0d13215978d75fc5b95a544927875be94e4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_image_refs"
+  },
+  "minimax_h3._resize": {
+   "body_hash": "1ff3b23e9fcdd6ff6f853c6df19bb06ba375c563bb4eb0329211ecda8e985e89",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_resize"
+  },
+  "minimax_h3._resize_to": {
+   "body_hash": "119e1a95384e1d8c2a2843b4c919e96907e5fdb0a5766cff902d752d3ce57310",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_resize_to"
+  },
+  "minimax_h3._size_short_edge": {
+   "body_hash": "e994753dd9c45e1eaef945ed3ac9df003cd351a2ebc278ea10cc35524a88b768",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "_size_short_edge"
+  },
+  "minimax_h3.adapt_canvas": {
+   "body_hash": "49dcb43f0a7cbf1f94c21da6eee2f056609fb11b831ca7fdcd199a5db6895170",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "adapt_canvas"
+  },
+  "minimax_h3.align_frame_count": {
+   "body_hash": "325a44f65f6c3a3fbe1e6c53a5c636ff7a722190598e2a7d539461e0659ad8f7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "align_frame_count"
+  },
+  "minimax_h3.minimax_h3_fun_controlnet_apply": {
+   "body_hash": "2426b1f2e4819eeb03ac4a6754ff791be4c170d712c0eb0147388b2d97caa134",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3FunControlNetApply.execute"
+  },
+  "minimax_h3.minimax_h3_image_conditioning": {
+   "body_hash": "31777ebcbecfa840d5d70df5d87fda30195555bbae2ed3ac0bbdf34ed681b397",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3ImageConditioning.execute"
+  },
+  "minimax_h3.minimax_h3_image_to_video": {
+   "body_hash": "e5c345f60df6f7ddad3e76a0ef351a77dffe7fd6eae4c694657c9492b1076a01",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3ImageToVideo.execute"
+  },
+  "minimax_h3.minimax_h3_reference_to_video": {
+   "body_hash": "f61670ffa88d304722f543b66efffa9078849a72038df4a5e077a3d45c2e182a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3ReferenceToVideo.execute"
+  },
+  "minimax_h3.minimax_h3_sigma_shift": {
+   "body_hash": "977b524c1973ca936544a98e4f97c313cb2ef4da4b63cf8b6b3c2e63fb91ed42",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "MiniMaxH3SigmaShift.execute"
+  },
+  "minimax_h3.temporal_shape": {
+   "body_hash": "822e32d474e924a8be2a8d102ce41c27936d7e3f8f7e279df0cd008450af6d01",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "temporal_shape"
+  },
+  "minimax_h3.video_latent_t": {
+   "body_hash": "9836ceed5276867fa002db14e550f1dc613cfcff497bca33c272171c6b4ebf70",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_h3.py",
+   "symbol": "video_latent_t"
+  },
+  "minimax_music.empty_minimax_music3_latent_audio": {
+   "body_hash": "a627bce3c086272f7ee4982567cdcee89d2b2224d3b2bff6b6641d084d27ddb9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_music.py",
+   "symbol": "EmptyMiniMaxMusic3LatentAudio.execute"
+  },
+  "minimax_music.minimax_music3_text_encode": {
+   "body_hash": "d74f31b4bc57c675cfc37000cfe8ea9d1b70afd8fcd909c718d040de83a07c35",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_minimax_music.py",
+   "symbol": "MiniMaxMusic3TextEncode.execute"
+  },
+  "minimax_music.minimax_music_encode": {
+   "body_hash": "9e291fc0485da5edc8d4a369f868bd1b9ee40b9a4dafe0a1bc35ddff571cb443",
+   "calls": [
+    "minimax_music.minimax_music3_text_encode"
+   ],
+   "kind": "local"
+  },
+  "model_advanced.LCM": {
+   "body_hash": "a61e46c0abfc9fc3dd7859ad88b5d86db12e1d3f13e474a387e301f621b28410",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "LCM"
+  },
+  "model_advanced.ModelSamplingDiscreteDistilled": {
+   "body_hash": "735dbf2c2a2c35beb3142af77398a4cee3ab88c137b31ccef7466786ab4f1ba7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingDiscreteDistilled"
+  },
+  "model_advanced.model_noise_scale": {
+   "body_hash": "de5b44003600216bae2c8842dfdc608bba7b03d35569842b9934d92109c75a9f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelNoiseScale.patch"
+  },
+  "model_advanced.model_sampling_aura_flow": {
+   "body_hash": "88307ce5c189cb6489f119e7587645465581822ce6b6923feb2ba3c7c2b212f7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingAuraFlow.patch_aura"
+  },
+  "model_advanced.model_sampling_continuous_edm": {
+   "body_hash": "e82f5a2ab95395f6d48f193449de1716ee8f02b4ee3b56448670e0073fe88dae",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingContinuousEDM.patch"
+  },
+  "model_advanced.model_sampling_continuous_v": {
+   "body_hash": "bda5144a19432f153fe578debfb67924e9ed11e5438b00d072aca881dae53e0f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingContinuousV.patch"
+  },
+  "model_advanced.model_sampling_discrete": {
+   "body_hash": "475e6ba3cfc1c8213eea0f36c6e4b214ce57620ec889f3a3eff5ac3f5c5b77a4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingDiscrete.patch"
+  },
+  "model_advanced.model_sampling_flux": {
+   "body_hash": "22feb4518539b0904c5516023836d904ceb589ba28cda2122ec98c31fb76bc36",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingFlux.patch"
+  },
+  "model_advanced.model_sampling_sd3": {
+   "body_hash": "535267ee8906f20694bb1e178fc92f46e91f79b7ace78aa7f5280036dfe34298",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingSD3.patch"
+  },
+  "model_advanced.model_sampling_stable_cascade": {
+   "body_hash": "d26b2849d13c550d97da13debeafa8da286cdb7cde9250271d127fcba2aa8385",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "ModelSamplingStableCascade.patch"
+  },
+  "model_advanced.rescale_cfg": {
+   "body_hash": "02b576f5a727bb9cb5238071a8c60f943e93792226706892064be49425d452ef",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_advanced.py",
+   "symbol": "RescaleCFG.patch"
+  },
+  "model_downscale.patch_model_add_downscale": {
+   "body_hash": "c21f3b512759030ea339ffbeaa787f1ad561856a376ded8bced1f8168d8b8a39",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_downscale.py",
+   "symbol": "PatchModelAddDownscale.execute"
+  },
+  "model_patch.DiffSynthCnetPatch": {
+   "body_hash": "8f13fdbd871c5daf4b75d417cfe184d85955ea69abcb84c14767babd195a958c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "DiffSynthCnetPatch"
+  },
+  "model_patch.QwenImage21FunControlBlockPatch": {
+   "body_hash": "364bd264cecb031373ef679534778cbc120c259f49edfa62d5d5bcab4ea35375",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "QwenImage21FunControlBlockPatch"
+  },
+  "model_patch.QwenImage21FunControlPatch": {
+   "body_hash": "5a236855ff6a6143341acb54e50d0d1a38aa70457b6e14ac73433e1bd7765111",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "QwenImage21FunControlPatch"
+  },
+  "model_patch.ZImageControlPatch": {
+   "body_hash": "ae23eb8ab79c7fc1fe480acf2ff0f5169ab17f669e7603429dca5fe708992656",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "ZImageControlPatch"
+  },
+  "model_patch.anima_lllite_apply": {
+   "body_hash": "6174164b5f2fc3a8049b4bac02cf7a32884ffc53e2a3cc798a139e1b33b7c99f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "AnimaLLLiteApply.apply_patch"
+  },
+  "model_patch.diffsynth_controlnet": {
+   "body_hash": "f129956b8986966d1dd82c88c14df113b3fa91d773a1c2d3e42cad6cffe9f59d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "QwenImageDiffsynthControlnet.diffsynth_controlnet"
+  },
+  "model_patch.dit_patch_operations": {
+   "body_hash": "95bf93c2b854b7746eea99a7c16b6c36a7355e944816216d3565a41e7a80bb3d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "dit_patch_operations"
+  },
+  "model_patch.in_sigma_range": {
+   "body_hash": "6ad9477e6215418faf6419c54d6701b2fdfa46453bd1dc319330c89c4793def0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "in_sigma_range"
+  },
+  "model_patch.load_model_patch": {
+   "body_hash": "648bdb9a4581c3b8d95c2c73bfdfe048efee4c56792282580c493e415c670ec9",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "1936c7334a65cb321af0c621e90675ad2ff81eb67663cef1aa6fc240dc8e843c",
+    "note": "takes the path the ControlNet unit resolves in place of name and folder_paths, which reForge does not have, the BlockWise, SigLIP and MultiTalk branches name classes that are not copied and are not reached, reForge loads only the patches a recipe of the family takes"
+   },
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "ModelPatchLoader.load_model_patch"
+  },
+  "model_patch.z_image_convert": {
+   "body_hash": "a6b7bf4e32b931857ffe1f8f7e4fe30c54e176eb61d7926a5255480f07b0d998",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_model_patch.py",
+   "symbol": "z_image_convert"
+  },
+  "moss_image.text_encode_moss_image_edit": {
+   "body_hash": "5d291947309dd921b8cc6672da81565f07db6c613806c76a7d38ad469854de59",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_moss_image.py",
+   "symbol": "TextEncodeMOSSImageEdit.execute"
+  },
+  "perpneg.Guider_PerpNeg": {
+   "body_hash": "1619bf3e7fec9febe055641efb4d2db6d4ee1d8112a4d0561718a4d541746579",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "Guider_PerpNeg"
+  },
+  "perpneg.perp_neg": {
+   "body_hash": "0b0be89fdbc173fc9ffc7555dd24b221b236b75f57d65fbb4158c8293e3e6e82",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "perp_neg"
+  },
+  "perpneg.perp_neg_guider": {
+   "body_hash": "7c9f45dc860d17ae5785526c4209041039d2fb9043e89e586351f141d1f99f55",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "PerpNegGuider.execute"
+  },
+  "perpneg.perp_neg_patch": {
+   "body_hash": "448b6e0f3591facd21ee35dab3f9fb0250464f9399f2bb6e06e98deb7061558b",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_perpneg.py",
+   "symbol": "PerpNeg.execute"
+  },
+  "photomaker.FuseModule": {
+   "body_hash": "84d4fe1aaeec999ae6cb9e205cc19f04be2f87eb332a85489ec0a229d5a76812",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "FuseModule"
+  },
+  "photomaker.MLP": {
+   "body_hash": "15846ad0ea144c213257cea3dacaa43531876bb20ac4e04a0bc7f19a410abb22",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "MLP"
+  },
+  "photomaker.PhotoMakerIDEncoder": {
+   "body_hash": "4d6b3faaf1002412859caf8f384e69d493219b1235d34e3cf5a5e91ee99313ff",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "PhotoMakerIDEncoder"
+  },
+  "photomaker.photomaker_encode": {
+   "body_hash": "172138cdf9b053ee97685779065ca3eb7e15687808f18cfad1f0c9488134dba9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_photomaker.py",
+   "symbol": "PhotoMakerEncode.execute"
+  },
+  "post_processing.finalize_image_mask_input": {
+   "body_hash": "83b29332e104a613449964a840589ea221517aeaddd0de97cd163281625e1208",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "finalize_image_mask_input"
+  },
+  "post_processing.init_image_mask_input": {
+   "body_hash": "6d08f4d004d3329e21ae1426ba9bcb28bfa0bbe464072c5b0f5f128f10152463",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "init_image_mask_input"
+  },
+  "post_processing.is_image": {
+   "body_hash": "29dba45bddaa44c85c31363936a5eb1942745b306b15f67cb4c1a7828a34057a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "is_image"
+  },
+  "post_processing.scale_dimensions": {
+   "body_hash": "50a2ab1be9a7af99f7a219ba0913f7920f0caa01735c594bdd9b64bf0ae34ecf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "scale_dimensions"
+  },
+  "post_processing.scale_longer_dimension": {
+   "body_hash": "b8a7857d36413013ca4e542888963916462dbefe6d2ca10ab78edfbe6d5fab4c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_post_processing.py",
+   "symbol": "scale_longer_dimension"
+  },
+  "qwen.text_encode_qwen_image_edit": {
+   "body_hash": "2fc3076559fb3d855067d02189ab1ce6e6faa6e79d95606f50d06c0c03c1c853",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_qwen.py",
+   "symbol": "TextEncodeQwenImageEdit.execute"
+  },
+  "qwen.text_encode_qwen_image_edit_plus": {
+   "body_hash": "20a118afe35699d71ab95939c4f0159950e91f0e4e810c7ec9385de8abe81955",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_qwen.py",
+   "symbol": "TextEncodeQwenImageEditPlus.execute"
+  },
+  "sag.attention_basic_with_sim": {
+   "body_hash": "35691720704f816b1be0abe5ddcc7d57c20e1a5dd985cab26e13a347d432963e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "attention_basic_with_sim"
+  },
+  "sag.create_blur_map": {
+   "body_hash": "7b79ef2db4d3cb4845dc3570c035903c7be3ccb9bc723fcd9a71780320100751",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "create_blur_map"
+  },
+  "sag.gaussian_blur_2d": {
+   "body_hash": "d161945747cc37e21a654d169617a2019f2209d0a215cbdd318b761f31527d5e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "gaussian_blur_2d"
+  },
+  "sag.self_attention_guidance": {
+   "body_hash": "ad46fd872abf437bfb549d1e7e711b21778511a1d9df188c00f17b5ea621b66f",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "d866be7a3b9c079794def7705034e66db23da73e8945e0eca79026f3af426122",
+    "note": "reForge keeps the guard `if uncond is None or uncond_attn is None: return cfg_result` in post_cfg_function: with NGMS (s_min_uncond) or skip early cond the step has no uncond and no recorded attention, and the pin body would fail"
+   },
+   "source": "comfy_extras/nodes_sag.py",
+   "symbol": "SelfAttentionGuidance.execute"
+  },
+  "slg.skip_layer_guidance_dit_simple": {
+   "body_hash": "537cb28897c211a961e84e0574cc21154fd5d4392740a980c07fa44c4fa8d0bf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_slg.py",
+   "symbol": "SkipLayerGuidanceDiTSimple.execute"
+  },
+  "stable3d.camera_embeddings": {
+   "body_hash": "f75554495af06de4ef70573f8d51cc3b1f2855a6710efc4f99cbce2fee35c0a0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_stable3d.py",
+   "symbol": "camera_embeddings"
+  },
+  "stable3d.stable_zero123_conditioning": {
+   "body_hash": "31fdd147d77aefabee52d948093521cac575b129d510897f69b8cb51d2fbb73d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_stable3d.py",
+   "symbol": "StableZero123_Conditioning.execute"
+  },
+  "stable3d.stable_zero123_conditioning_batched": {
+   "body_hash": "8b84345e2390a2d19c4789c4661f9d6c2a09a87d17baa97263a96450fbb8fc6b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_stable3d.py",
+   "symbol": "StableZero123_Conditioning_Batched.execute"
+  },
+  "textgen._generate_text": {
+   "body_hash": "0c6047612384c440771a51e224642408873cbfb660b77d5476ea0c08e76a3a14",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "1b4949e20f61309cdf90c1da80b9031ea16cee4bd766fecb7cb13719b6014c4a",
+    "note": "no server.PromptServer: the generated ids are decoded once, with no progress text to a web client"
+   },
+   "source": "comfy_extras/nodes_textgen.py",
+   "symbol": "_generate_text"
+  },
+  "textgen.text_generate_ltx2_prompt": {
+   "body_hash": "08bf543ad802a0ec24ac3974e0a73f6d79cc5fa0b1511bdab836dc636d4f1771",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "f12107b855f2a87302ae10f6093ab0c50c4db5adaf51f8b3775e3e55baa9e5fa",
+    "note": "super().execute is TextGenerateV2.execute through TextGenerate: the recipe text_generate_v2, called as execute, whose tuple replaces out.args"
+   },
+   "source": "comfy_extras/nodes_textgen.py",
+   "symbol": "TextGenerateLTX2Prompt.execute"
+  },
+  "textgen.text_generate_v2": {
+   "body_hash": "dea334caa5407fe383689547e696c78bb1d5eb5dc17350a3167a236dfd0e9941",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "3ac8684387d423f47e11093d92492a3aa615b594e99dda5c5b6b4f438658edea",
+    "note": "no node layer: node_id is None instead of the hidden unique_id, _generate_text does not use it"
+   },
+   "source": "comfy_extras/nodes_textgen.py",
+   "symbol": "TextGenerateV2.execute"
+  },
+  "tomesd.bipartite_soft_matching_random2d": {
+   "body_hash": "cb92243f3ce5bd0a33ce9a02a530a8485c2327c94078aaf552840ba74ad5c0bf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "bipartite_soft_matching_random2d"
+  },
+  "tomesd.do_nothing": {
+   "body_hash": "61313872995fb65ccbc3a689d5b3423566b20b652fc1f0bf29738f82e6a8cfee",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "do_nothing"
+  },
+  "tomesd.get_functions": {
+   "body_hash": "3ad76e3f6c9bc2f1258d89af29aa25639522b9e3d92d67135c11eda07940061e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "get_functions"
+  },
+  "tomesd.mps_gather_workaround": {
+   "body_hash": "41b078551d9d9139417ed0aa40227f5fd2f80a4464b5cbd7570f3a81c5488f6b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "mps_gather_workaround"
+  },
+  "tomesd.tome_patch_model": {
+   "body_hash": "671eb917922e7b3844c1f1ef093b5cb47cca7c1218791f995584f68d729521c7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_tomesd.py",
+   "symbol": "TomePatchModel.execute"
+  },
+  "video_model.svd_img2vid_conditioning": {
+   "body_hash": "7bcfd42d1a289c61ad31f4013db36bc7cbff7225068a6ed03e64ef5ab7517d17",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_video_model.py",
+   "symbol": "SVD_img2vid_Conditioning.encode"
+  },
+  "video_model.video_linear_cfg_guidance": {
+   "body_hash": "28ffc27f8d81ca5596edb311e5516808dccb5c939cdb98b40f054f3899323118",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_video_model.py",
+   "symbol": "VideoLinearCFGGuidance.patch"
+  },
+  "wan.Camera": {
+   "body_hash": "494054cdfec8603c6ac838d5520d6f668ef0637f073d2c87bf1c582b757d583d",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "Camera"
+  },
+  "wan.get_camera_motion": {
+   "body_hash": "6308326254ccb51f93095df8e30d29169acbaf6aa02feaa152feced2cf89073b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "get_camera_motion"
+  },
+  "wan.process_pose_params": {
+   "body_hash": "d6558a51333851a3061b8639a6bf5ab5e3fe2d63d89d3b1ef1f6c56919261843",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "process_pose_params"
+  },
+  "wan.ray_condition": {
+   "body_hash": "feb1490c86c331506d4cdbd58f24f7887b5938b44c7a661fcc027b9106b6a23e",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "ray_condition"
+  },
+  "wan.trim_video_latent": {
+   "body_hash": "70883db3a5a1acbd1fda4e5e6bd61af4da44a519b808519eca5f7eb0f3af78dc",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "TrimVideoLatent.execute"
+  },
+  "wan.wan22_fun_control_to_video": {
+   "body_hash": "06c3f84a6d54fc087d82e308224cb658096b5d0dbaef0527befa90cec446a182",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "Wan22FunControlToVideo.execute"
+  },
+  "wan.wan_camera_embedding": {
+   "body_hash": "3ef0e0f13ee290d64266b9c89d6722bb95b9c9a2523181b3aef47f91561e4a5b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_camera_trajectory.py",
+   "symbol": "WanCameraEmbedding.execute"
+  },
+  "wan.wan_camera_image_to_video": {
+   "body_hash": "207ab8ac580981f64501e35e518aa397cfce4c56f5d59129e28832a4cc1e1c77",
+   "calls": [
+    "wan.wan_camera_embedding",
+    "wan.wan_camera_image_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan.wan_camera_image_to_video_node": {
+   "body_hash": "8155d1c10b12978fb2a9560a295920accd0ad24cdb0f82dee0528ff0c4d0fc9b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanCameraImageToVideo.execute"
+  },
+  "wan.wan_fun_control_to_video": {
+   "body_hash": "682a4485c2a06e7ae06a92dcbbfa596cc9911d8374b15f91ea90884544110cd1",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanFunControlToVideo.execute"
+  },
+  "wan_audio._compute_mel_spectrogram": {
+   "body_hash": "55168ba4d5a257a8bbdf6b2b5ed8e3bd191b6d38cde079799402eb303de5316a",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_compute_mel_spectrogram"
+  },
+  "wan_audio._create_mel_filterbank": {
+   "body_hash": "f926e4151123c6743d9be4f23bf9c1b383fb0342e6aa6c7655b620a2daf3fa3b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_create_mel_filterbank"
+  },
+  "wan_audio._localmax": {
+   "body_hash": "800c2cf272c89f733ed26c2d3481364e2f93c05c31979014027a930649ac3af6",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_localmax"
+  },
+  "wan_audio._parabolic_interpolation": {
+   "body_hash": "4ef27e5b03dc9bc044738de7164415ad57c0c3c90defe61cabae656089060b6f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "_parabolic_interpolation"
+  },
+  "wan_audio.audio_encoder_encode": {
+   "body_hash": "f0405592f8edf4bb832ee27158edde9e5407f1bd4e3dba9fec64ebe9bba2e607",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_audio_encoder.py",
+   "symbol": "AudioEncoderEncode.execute"
+  },
+  "wan_audio.compute_chroma_cens": {
+   "body_hash": "a93d0c745cfc30661dde601d6a2f45803d67dc3c8b83fa57f088da2720232e33",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_chroma_cens"
+  },
+  "wan_audio.compute_cqt": {
+   "body_hash": "c73f78b37e9935ac08dbf101937ecc721747677181944269fe50ed9df3bc1911",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_cqt"
+  },
+  "wan_audio.compute_mfcc": {
+   "body_hash": "57a0de739e074eb35094007a57ddcdc20294ed940441c9e9608e53fab41f13ce",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_mfcc"
+  },
+  "wan_audio.compute_onset_envelope": {
+   "body_hash": "6a18fbc74fa2e36d9a7338f32f273f644308fb5c0fe33450cf1412186bfc536b",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "compute_onset_envelope"
+  },
+  "wan_audio.cq_to_chroma_mapping": {
+   "body_hash": "f7f79d3c0f35ffae363aad1c4263a0b39c1fae6e90e0801fa0dd059e085bd4f7",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "cq_to_chroma_mapping"
+  },
+  "wan_audio.detect_onset_peaks": {
+   "body_hash": "fffa80cc8e97406233d22a1a4a31862174817862875e34360f54f07c903725df",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "detect_onset_peaks"
+  },
+  "wan_audio.estimate_tempo_from_onset": {
+   "body_hash": "027bd657336c00c8ff8517f3b4640a2d96c1a0295b67527a2dc77bfba28bc455",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "estimate_tempo_from_onset"
+  },
+  "wan_audio.estimate_tuning": {
+   "body_hash": "cd6e5d5b563e55ccd7f1c44bca035b54053ff0f8bc74caea50620a1654835be2",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "estimate_tuning"
+  },
+  "wan_audio.get_audio_emb_window": {
+   "body_hash": "8bb886615085aafff70ebe2a69f3c569b003fb71ba8828f268fa2aa3c9ba5102",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "get_audio_emb_window"
+  },
+  "wan_audio.get_audio_embed_bucket_fps": {
+   "body_hash": "66cacb0e290362ac0ddee3230df649fa12719c0d9fe3dda3712d9c4ceba80aef",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "get_audio_embed_bucket_fps"
+  },
+  "wan_audio.get_sample_indices": {
+   "body_hash": "981504f1f7824560bdbe0b677cd63f11e337fd1f61d8ac468821d15561117db0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "get_sample_indices"
+  },
+  "wan_audio.hz_to_mel": {
+   "body_hash": "7d109fa8f49745832d10924df132a4165999ae04716721866587481dfedabe20",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "hz_to_mel"
+  },
+  "wan_audio.hz_to_octs": {
+   "body_hash": "631fef111612fe2ba64c54f06e9632820172de74856056e87be0b0f1b07be3bf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "hz_to_octs"
+  },
+  "wan_audio.linear_interpolation": {
+   "body_hash": "2eab8ca208854ac9ba5a84880c2807e654dbda9dff927c09d0da53be7b46aacf",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "linear_interpolation"
+  },
+  "wan_audio.mel_to_hz": {
+   "body_hash": "9d2d731181e71ce1c5d4ba1924a67d326bdd82dbee0f19fb9566029ca441a4a8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "mel_to_hz"
+  },
+  "wan_audio.piptrack": {
+   "body_hash": "59d9cb97d024c1dd27259e1a15a5a87101f99228687d7de56747a1b26f65a4b6",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "piptrack"
+  },
+  "wan_audio.pitch_tuning": {
+   "body_hash": "9923ca330b8443c29521663facac9de23fc7627bae6bc732518eb9f6b083c5b0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "pitch_tuning"
+  },
+  "wan_audio.power_to_db": {
+   "body_hash": "6368b4c581504d8e91b314aba16251f6734be2f2d02ac12a9302ef1b80c7ccb9",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "power_to_db"
+  },
+  "wan_audio.quick_tempo_estimate": {
+   "body_hash": "af867ab18f483e82715f61a1ba243d2088df6da55ea2ce2e6e7afb22eb2e46ba",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "quick_tempo_estimate"
+  },
+  "wan_audio.track_beats": {
+   "body_hash": "2d510e6bab9ddbb6f00a06fff8925dfca52c83fd4b60a5a70aa52746374280ab",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "track_beats"
+  },
+  "wan_audio.wan_dancer": {
+   "body_hash": "530842dce2bd1b166fe8d790061b2a180390f97cb2a4a6d1f20e026af9cbcc59",
+   "calls": [
+    "wan_audio.wan_dancer_encode_audio",
+    "wan_audio.wan_dancer_video"
+   ],
+   "kind": "local"
+  },
+  "wan_audio.wan_dancer_encode_audio": {
+   "body_hash": "a0cfeb9e91d55ab4dc469e90b2e425a7a59746989a2d2a43017492bdfa9e5e69",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "WanDancerEncodeAudio.execute"
+  },
+  "wan_audio.wan_dancer_video": {
+   "body_hash": "1063fbcb32e39ba0e3211b582c0c432005001c790e51d136f300b08a121eb09c",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wandancer.py",
+   "symbol": "WanDancerVideo.execute"
+  },
+  "wan_audio.wan_humo": {
+   "body_hash": "b2dcc66cdad3583f6574606e1f34a08aba2d0ebe3522578aa62a59b9a3f9e3d6",
+   "calls": [
+    "wan_audio.audio_encoder_encode",
+    "wan_audio.wan_humo_image_to_video"
+   ],
+   "kind": "local"
+  },
+  "wan_audio.wan_humo_image_to_video": {
+   "body_hash": "b7c0a003af65ad389d1a49abfe6f0e08f7046d048871e3d91cdf92a975b395b5",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanHuMoImageToVideo.execute"
+  },
+  "wan_audio.wan_s2v": {
+   "body_hash": "15fee833f22680bb8583db18b67c547f44294b3068a6036a4d61abf4a389f2ee",
+   "calls": [
+    "wan_audio.audio_encoder_encode",
+    "wan_audio.wan_sound_image_to_video"
+   ],
+   "kind": "local"
+  },
+  "wan_audio.wan_sound_image_to_video": {
+   "body_hash": "09b2b6146a6d048809914ecddbd30aed733b8136783d9f847dc8d34fc6bc7349",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanSoundImageToVideo.execute"
+  },
+  "wan_audio.wan_sound_to_video": {
+   "body_hash": "69ed737a5e2789062217ed8635d373f0128b4259dd0310b2b833570a567e99b8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "wan_sound_to_video"
+  },
+  "wan_pose._extract_mask_to_28ch": {
+   "body_hash": "b380a777ad08232f079b1b916dba41fe0ab222925aeba51b05a2704bcea60cd4",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_scail.py",
+   "symbol": "_extract_mask_to_28ch"
+  },
+  "wan_pose.wan_animate2_to_video": {
+   "body_hash": "cb84157a5b42bef9e1abc271177ede495f37ba1ea668557ad98aa6feac82df17",
+   "calls": [
+    "wan_pose.wan_animate2_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan_pose.wan_animate2_to_video_node": {
+   "body_hash": "e98b43d38b2a83b98756ff9a2e2b0bee55753764632bec49fd5e6542b884609e",
+   "commit": "026ed501",
+   "local_delta": {
+    "hash": "dd8f1e2214f9362f47c48d92c9b136410aaa02a7e1d20332a918f77deea87a69",
+    "note": "the class constant cls.CONTINUE_MOTION_FRAMES is the module constant CONTINUE_MOTION_FRAMES"
+   },
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanAnimate2ToVideo.execute"
+  },
+  "wan_pose.wan_animate_to_video": {
+   "body_hash": "0fb0e4cb78addd0f138da43b73d3d65053b30f1a88786e8f2c5b5109e6ed7f9c",
+   "calls": [
+    "wan_pose.wan_animate_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan_pose.wan_animate_to_video_node": {
+   "body_hash": "03f6eb78471bb4273ad9846cb2af6168f09d25d8ca1834859268b742cd869870",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanAnimateToVideo.execute"
+  },
+  "wan_pose.wan_scail_to_video": {
+   "body_hash": "fa591ef3c184f37624f22a75f07757a6e59c8884bb095764e3d92e6127098223",
+   "calls": [
+    "wan_pose.wan_scail_to_video_node"
+   ],
+   "kind": "local"
+  },
+  "wan_pose.wan_scail_to_video_node": {
+   "body_hash": "1904622e5231945682b5e6df2c96e13528ac05f635d03791a6051aee75bdfae0",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_scail.py",
+   "symbol": "WanSCAILToVideo.execute"
+  },
+  "yue2.empty_yue2_latent_audio": {
+   "body_hash": "fefd1455d4dd8568ee1181a4cb429702e4126f0b4fc283e9b6b111c6137bd04f",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_yue2.py",
+   "symbol": "EmptyYuE2LatentAudio.execute"
+  },
+  "yue2.yue2_encode": {
+   "body_hash": "57bf348883a9e4333da72692774534f797ee2ca58d1c466a9966f669fcb225b2",
+   "calls": [
+    "yue2.yue2_generate_music"
+   ],
+   "kind": "local"
+  },
+  "yue2.yue2_generate_music": {
+   "body_hash": "97f4feba47b4d80b7024e1ef3d8053b9bbef421e5bf9d1d77e2c6cb4964ed206",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_yue2.py",
+   "symbol": "YuE2GenerateMusic.execute"
+  }
+ },
+ "registry": {
+  "clip_types": [
+   "ACE",
+   "BOOGU",
+   "CHROMA",
+   "COGVIDEOX",
+   "COSMOS",
+   "FIBO2",
+   "FLUX",
+   "FLUX2",
+   "FLUX3",
+   "HIDREAM",
+   "HUNYUAN_DIT",
+   "HUNYUAN_IMAGE",
+   "HUNYUAN_VIDEO",
+   "HUNYUAN_VIDEO_15",
+   "IDEOGRAM4",
+   "JOYIMAGE",
+   "KANDINSKY5",
+   "KANDINSKY5_IMAGE",
+   "KREA2",
+   "LENS",
+   "LONGCAT_IMAGE",
+   "LTXV",
+   "LUMINA2",
+   "MAGE",
+   "MINIMAX",
+   "MOCHI",
+   "MOSS_IMAGE",
+   "NEWBIE",
+   "OMNIGEN2",
+   "OVIS",
+   "PAN2",
+   "PIXART",
+   "PIXELDIT",
+   "QWEN_IMAGE",
+   "SD3",
+   "STABLE_AUDIO",
+   "STABLE_CASCADE",
+   "STABLE_DIFFUSION",
+   "WAN",
+   "YUE2"
+  ],
+  "latent_formats": [
+   "ACEAudio",
+   "ACEAudio15",
+   "ChromaRadiance",
+   "CogVideoX",
+   "CogVideoX1_5",
+   "Cosmos1CV8x8x8",
+   "Flux",
+   "Flux2",
+   "HiDreamO1Pixel",
+   "Hunyuan3Dv2",
+   "Hunyuan3Dv2_1",
+   "Hunyuan3Dv2mini",
+   "HunyuanImage21",
+   "HunyuanImage21Refiner",
+   "HunyuanVideo",
+   "HunyuanVideo15",
+   "LTXAV",
+   "LTXV",
+   "LatentFormat",
+   "MingImage",
+   "MiniMaxH3AV",
+   "MiniMaxH3Video",
+   "MiniMaxMusic3",
+   "Mochi",
+   "PixelDiTPixel",
+   "QwenImage21",
+   "RelayVSR",
+   "SC_B",
+   "SC_Prior",
+   "SD15",
+   "SD3",
+   "SDXL",
+   "SDXL_Playground_2_5",
+   "SD_X4",
+   "SeedVR2",
+   "StableAudio1",
+   "StableAudio3",
+   "Trellis2",
+   "Trellis2SLAT",
+   "Trellis2ShapeSLAT",
+   "Trellis2TexSLAT",
+   "TripoSplat",
+   "Wan21",
+   "Wan22",
+   "YuE2",
+   "ZImagePixelSpace"
+  ],
+  "model_classes": [
+   "ACEStep",
+   "ACEStep15",
+   "Anima",
+   "AuraFlow",
+   "Boogu",
+   "Chroma",
+   "ChromaRadiance",
+   "CogVideoX_I2V",
+   "CogVideoX_Inpaint",
+   "CogVideoX_T2V",
+   "CosmosI2V",
+   "CosmosI2VPredict2",
+   "CosmosT2IPredict2",
+   "CosmosT2V",
+   "DepthAnything3",
+   "ErnieImage",
+   "Fibo2",
+   "Flux",
+   "Flux2",
+   "Flux3",
+   "FluxInpaint",
+   "FluxSchnell",
+   "GenmoMochi",
+   "HiDream",
+   "HiDreamO1",
+   "Hunyuan3Dv2",
+   "Hunyuan3Dv2_1",
+   "Hunyuan3Dv2mini",
+   "HunyuanDiT",
+   "HunyuanDiT1",
+   "HunyuanImage21",
+   "HunyuanImage21Refiner",
+   "HunyuanVideo",
+   "HunyuanVideo15",
+   "HunyuanVideo15_SR_Distilled",
+   "HunyuanVideoI2V",
+   "HunyuanVideoSkyreelsI2V",
+   "Ideogram4",
+   "JoyImage",
+   "KOALA_1B",
+   "KOALA_700M",
+   "Kandinsky5",
+   "Kandinsky5Image",
+   "Krea2",
+   "LTXAV",
+   "LTXV",
+   "Lens",
+   "LongCatImage",
+   "LotusD",
+   "Lumina2",
+   "MOSSImage",
+   "MageFlow",
+   "MingImage",
+   "MiniMaxH3",
+   "MiniMaxH3Image",
+   "MiniMaxMusic3",
+   "Omnigen2",
+   "PAN2",
+   "PiD",
+   "PixArtAlpha",
+   "PixArtSigma",
+   "PixelDiTT2I",
+   "QwenImage",
+   "QwenImage21",
+   "RT_DETR_v4",
+   "SAM3",
+   "SAM31",
+   "SD15",
+   "SD15_instructpix2pix",
+   "SD20",
+   "SD21UnclipH",
+   "SD21UnclipL",
+   "SD3",
+   "SDXL",
+   "SDXLRefiner",
+   "SDXL_instructpix2pix",
+   "SD_X4Upscaler",
+   "SSD1B",
+   "SV3D_p",
+   "SV3D_u",
+   "SVD_img2vid",
+   "SeedVR2",
+   "Segmind_Vega",
+   "SenseNovaU15",
+   "StableAudio",
+   "StableAudio3",
+   "Stable_Cascade_B",
+   "Stable_Cascade_C",
+   "Stable_Zero123",
+   "Trellis2",
+   "TripoSplat",
+   "WAN21_Camera",
+   "WAN21_CausalAR_T2V",
+   "WAN21_FlowRVS",
+   "WAN21_FunControl2V",
+   "WAN21_HuMo",
+   "WAN21_I2V",
+   "WAN21_SCAIL",
+   "WAN21_SCAIL2",
+   "WAN21_T2V",
+   "WAN21_Vace",
+   "WAN22_Animate",
+   "WAN22_Camera",
+   "WAN22_RelayVSR",
+   "WAN22_S2V",
+   "WAN22_T2V",
+   "WAN22_WanDancer",
+   "WAN_Animate2",
+   "YuE2",
+   "ZImage",
+   "ZImagePixelSpace"
+  ],
+  "nofam_exceptions": [
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "VALID_SAMPLING_MODES = (\"Discrete\", \"Continuous EDM\", \"Continuous V\", \"Stable Cascade\", \"SD3\", \"Aura Flow\", \"Flux\")"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "                # Avoid re-applying that stale value for SD3/Aura Flow; prefer current defaults in that case."
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "                if mode_name in (\"SD3\", \"Aura Flow\") and abs(coerced_legacy_value - 2.0) < 1e-9:"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            tabname, initial_mode, \"SD3\","
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            \"Shift (SD3)\", \"Shift\", self.sd3_shift"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            with gr.Group(visible=(initial_mode == \"SD3\")) as sd3_group:"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "                sd3_shift = gr.Slider(label=\"Shift (SD3)\", minimum=0.0, maximum=100.0, step=0.01, value=sd3_shift_value)"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            with gr.Group(visible=(initial_mode == \"Flux\")) as flux_group:"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "                    gr.update(visible=(mode == \"SD3\")),"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "                    gr.update(visible=(mode == \"Flux\"))"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "        elif self.sampling_mode == \"SD3\":"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            logging.info(f\"[Advanced Sampling Debug] Applying SD3 sampling with shift={self.sd3_shift}\")"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "        elif self.sampling_mode == \"Flux\":"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            \"sd3_shift\": self.sd3_shift if self.sampling_mode == \"SD3\" else None,"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            \"flux_max_shift\": self.flux_max_shift if self.sampling_mode == \"Flux\" else None,"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            \"flux_base_shift\": self.flux_base_shift if self.sampling_mode == \"Flux\" else None,"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            \"flux_width\": self.flux_width if self.sampling_mode == \"Flux\" else None,"
+   },
+   {
+    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
+    "text": "            \"flux_height\": self.flux_height if self.sampling_mode == \"Flux\" else None,"
+   },
+   {
+    "path": "modules/sd_models.py",
+    "reason": "member of the A1111 ModelType enum, kept for extensions that read it",
+    "text": "    SD3 = 5"
+   },
+   {
+    "path": "modules/sd_models.py",
+    "reason": "A1111 set_model_type marks SD3 style checkpoints by key, kept for extensions",
+    "text": "        model.model_type = ModelType.SD3"
+   },
+   {
+    "path": "modules/sd_models_types.py",
+    "reason": "A1111 docstring of WebuiSdModel.latent_channels",
+    "text": "    \"\"\"number of layer in latent image representation; will be 16 in SD3 and 4 in other version\"\"\""
+   },
+   {
+    "path": "modules/sd_samplers_common.py",
+    "reason": "comment on the PCA live preview for latents that do not have 4 channels",
+    "text": "    # For non-4-channel latents (e.g., SD3/Flux2), use PCA projection as a cheap preview."
+   },
+   {
+    "path": "modules_forge/families.py",
+    "reason": "the SDXL with the Flux2 VAE of reForge subclasses the Flux2 latent format of the pin",
+    "text": "class SDXL_Flux2(comfy.latent_formats.Flux2):"
+   }
+  ]
+ },
+ "signatures": {
+  "comfy.checkpoint_convert.convert_checkpoint": {
+   "kind": "function",
+   "params": [
+    [
+     "state_dict",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.clip_vision.clip_preprocess": {
+   "kind": "function",
+   "params": [
+    [
+     "image",
+     "pos",
+     null
+    ],
+    [
+     "size",
+     "pos",
+     "224"
+    ],
+    [
+     "mean",
+     "pos",
+     "[0.48145466, 0.4578275, 0.40821073]"
+    ],
+    [
+     "std",
+     "pos",
+     "[0.26862954, 0.26130258, 0.27577711]"
+    ],
+    [
+     "crop",
+     "pos",
+     "True"
+    ]
+   ],
+   "via": "comfy.clip_model.clip_preprocess"
+  },
+  "comfy.ldm.modules.attention.BasicTransformerBlock": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "dim",
+     "pos",
+     null
+    ],
+    [
+     "n_heads",
+     "pos",
+     null
+    ],
+    [
+     "d_head",
+     "pos",
+     null
+    ],
+    [
+     "dropout",
+     "pos",
+     "0.0"
+    ],
+    [
+     "context_dim",
+     "pos",
+     "None"
+    ],
+    [
+     "gated_ff",
+     "pos",
+     "True"
+    ],
+    [
+     "checkpoint",
+     "pos",
+     "True"
+    ],
+    [
+     "ff_in",
+     "pos",
+     "False"
+    ],
+    [
+     "inner_dim",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_self_attn",
+     "pos",
+     "False"
+    ],
+    [
+     "disable_temporal_crossattention",
+     "pos",
+     "False"
+    ],
+    [
+     "switch_temporal_ca_to_sa",
+     "pos",
+     "False"
+    ],
+    [
+     "attn_precision",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "operations",
+     "pos",
+     "ops"
+    ]
+   ]
+  },
+  "comfy.ldm.modules.attention.CrossAttention": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "query_dim",
+     "pos",
+     null
+    ],
+    [
+     "context_dim",
+     "pos",
+     "None"
+    ],
+    [
+     "heads",
+     "pos",
+     "8"
+    ],
+    [
+     "dim_head",
+     "pos",
+     "64"
+    ],
+    [
+     "dropout",
+     "pos",
+     "0.0"
+    ],
+    [
+     "attn_precision",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "operations",
+     "pos",
+     "ops"
+    ]
+   ]
+  },
+  "comfy.ldm.modules.attention.optimized_attention": {
+   "kind": "value"
+  },
+  "comfy.ldm.modules.diffusionmodules.openaimodel": {
+   "kind": "module"
+  },
+  "comfy.model_management": {
+   "kind": "module"
+  },
+  "comfy.model_management.cast_to_device": {
+   "kind": "function",
+   "params": [
+    [
+     "tensor",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "dtype",
+     "pos",
+     null
+    ],
+    [
+     "copy",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_management.cuda_device_context": {
+   "kind": "function",
+   "params": [
+    [
+     "device",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_management.current_loaded_models": {
+   "kind": "value"
+  },
+  "comfy.model_patcher.ModelPatcher": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "load_device",
+     "pos",
+     null
+    ],
+    [
+     "offload_device",
+     "pos",
+     null
+    ],
+    [
+     "size",
+     "pos",
+     "0"
+    ],
+    [
+     "weight_inplace_update",
+     "pos",
+     "False"
+    ],
+    [
+     "fast_disk",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_patcher.set_model_options_patch_replace": {
+   "kind": "function",
+   "params": [
+    [
+     "model_options",
+     "pos",
+     null
+    ],
+    [
+     "patch",
+     "pos",
+     null
+    ],
+    [
+     "name",
+     "pos",
+     null
+    ],
+    [
+     "block_name",
+     "pos",
+     null
+    ],
+    [
+     "number",
+     "pos",
+     null
+    ],
+    [
+     "transformer_index",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.model_sampling.CONST.inverse_noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "latent",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.CONST.noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "max_denoise",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_sampling.EPS.inverse_noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "latent",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.EPS.noise_scaling": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "max_denoise",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_config",
+     "pos",
+     "None"
+    ],
+    [
+     "zsnr",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete._register_schedule": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "given_betas",
+     "pos",
+     "None"
+    ],
+    [
+     "beta_schedule",
+     "pos",
+     "'linear'"
+    ],
+    [
+     "timesteps",
+     "pos",
+     "1000"
+    ],
+    [
+     "linear_start",
+     "pos",
+     "0.0001"
+    ],
+    [
+     "linear_end",
+     "pos",
+     "0.02"
+    ],
+    [
+     "cosine_s",
+     "pos",
+     "0.008"
+    ],
+    [
+     "zsnr",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete.set_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete.sigma": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "timestep",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.ModelSamplingDiscrete.timestep": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sigma",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.model_sampling.rescale_zero_terminal_snr_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "sigmas",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sample.fix_empty_latent_channels": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "downscale_ratio_spacial",
+     "pos",
+     "None"
+    ],
+    [
+     "downscale_ratio_temporal",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.sample.prepare_noise": {
+   "kind": "function",
+   "params": [
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "seed",
+     "pos",
+     null
+    ],
+    [
+     "noise_inds",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.sample.sample_custom": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "cfg",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "positive",
+     "pos",
+     null
+    ],
+    [
+     "negative",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "noise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.sampler_helpers._prepare_sampling": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise_shape",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     "None"
+    ],
+    [
+     "force_full_load",
+     "pos",
+     "False"
+    ],
+    [
+     "force_offload",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.sampler_helpers.cleanup_models": {
+   "kind": "function",
+   "params": [
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "models",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sampler_helpers.prepare_model_patcher": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sampler_helpers.prepare_sampling": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise_shape",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     "None"
+    ],
+    [
+     "force_full_load",
+     "pos",
+     "False"
+    ],
+    [
+     "force_offload",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_patcher",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.inner_sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     null
+    ],
+    [
+     "callback",
+     "pos",
+     null
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     null
+    ],
+    [
+     "seed",
+     "pos",
+     null
+    ],
+    [
+     "latent_shapes",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.outer_sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ],
+    [
+     "latent_shapes",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.predict_noise": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "x",
+     "pos",
+     null
+    ],
+    [
+     "timestep",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.set_cfg": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "cfg",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.CFGGuider.set_conds": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "positive",
+     "pos",
+     null
+    ],
+    [
+     "negative",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.KSAMPLER": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sampler_function",
+     "pos",
+     null
+    ],
+    [
+     "extra_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "inpaint_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.samplers.KSAMPLER.sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_wrap",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ],
+    [
+     "extra_args",
+     "pos",
+     null
+    ],
+    [
+     "callback",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     "None"
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "sampler",
+     "pos",
+     "None"
+    ],
+    [
+     "scheduler",
+     "pos",
+     "None"
+    ],
+    [
+     "denoise",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler.calculate_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler.sample": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "positive",
+     "pos",
+     null
+    ],
+    [
+     "negative",
+     "pos",
+     null
+    ],
+    [
+     "cfg",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     "None"
+    ],
+    [
+     "start_step",
+     "pos",
+     "None"
+    ],
+    [
+     "last_step",
+     "pos",
+     "None"
+    ],
+    [
+     "force_full_denoise",
+     "pos",
+     "False"
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "sigmas",
+     "pos",
+     "None"
+    ],
+    [
+     "callback",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_pbar",
+     "pos",
+     "False"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.KSampler.set_steps": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ],
+    [
+     "denoise",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.SAMPLER_NAMES": {
+   "kind": "value"
+  },
+  "comfy.samplers.Sampler": {
+   "kind": "class",
+   "params": null
+  },
+  "comfy.samplers.Sampler.max_denoise": {
+   "kind": "function",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "model_wrap",
+     "pos",
+     null
+    ],
+    [
+     "sigmas",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.calc_cond_uncond_batch": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "cond",
+     "pos",
+     null
+    ],
+    [
+     "uncond",
+     "pos",
+     null
+    ],
+    [
+     "x_in",
+     "pos",
+     null
+    ],
+    [
+     "timestep",
+     "pos",
+     null
+    ],
+    [
+     "model_options",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.calculate_sigmas": {
+   "kind": "function",
+   "params": [
+    [
+     "model_sampling",
+     "pos",
+     null
+    ],
+    [
+     "scheduler_name",
+     "pos",
+     null
+    ],
+    [
+     "steps",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.samplers.cast_to_load_options": {
+   "kind": "function",
+   "params": [
+    [
+     "model_options",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.process_conds": {
+   "kind": "function",
+   "params": [
+    [
+     "model",
+     "pos",
+     null
+    ],
+    [
+     "noise",
+     "pos",
+     null
+    ],
+    [
+     "conds",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     null
+    ],
+    [
+     "latent_image",
+     "pos",
+     "None"
+    ],
+    [
+     "denoise_mask",
+     "pos",
+     "None"
+    ],
+    [
+     "seed",
+     "pos",
+     "None"
+    ],
+    [
+     "latent_shapes",
+     "pos",
+     "None"
+    ]
+   ]
+  },
+  "comfy.samplers.sampler_object": {
+   "kind": "function",
+   "params": [
+    [
+     "name",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.sd.VAE": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "sd",
+     "pos",
+     "None"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "config",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "metadata",
+     "pos",
+     "None"
+    ],
+    [
+     "no_init",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.sd.load_state_dict_guess_config": {
+   "kind": "function",
+   "params": [
+    [
+     "sd",
+     "pos",
+     null
+    ],
+    [
+     "output_vae",
+     "pos",
+     "True"
+    ],
+    [
+     "output_clip",
+     "pos",
+     "True"
+    ],
+    [
+     "output_clipvision",
+     "pos",
+     "False"
+    ],
+    [
+     "embedding_directory",
+     "pos",
+     "None"
+    ],
+    [
+     "output_model",
+     "pos",
+     "True"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "te_model_options",
+     "pos",
+     "{}"
+    ],
+    [
+     "metadata",
+     "pos",
+     "None"
+    ],
+    [
+     "disable_dynamic",
+     "pos",
+     "False"
+    ]
+   ]
+  },
+  "comfy.sdxl_clip.SDXLClipG": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "'cpu'"
+    ],
+    [
+     "max_length",
+     "pos",
+     "77"
+    ],
+    [
+     "freeze",
+     "pos",
+     "True"
+    ],
+    [
+     "layer",
+     "pos",
+     "'penultimate'"
+    ],
+    [
+     "layer_idx",
+     "pos",
+     "None"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.sdxl_clip.SDXLClipModel": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "'cpu'"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.sdxl_clip.SDXLRefinerClipModel": {
+   "kind": "class",
+   "params": [
+    [
+     "self",
+     "pos",
+     null
+    ],
+    [
+     "device",
+     "pos",
+     "'cpu'"
+    ],
+    [
+     "dtype",
+     "pos",
+     "None"
+    ],
+    [
+     "model_options",
+     "pos",
+     "{}"
+    ]
+   ]
+  },
+  "comfy.utils.bislerp": {
+   "kind": "function",
+   "params": [
+    [
+     "samples",
+     "pos",
+     null
+    ],
+    [
+     "width",
+     "pos",
+     null
+    ],
+    [
+     "height",
+     "pos",
+     null
+    ]
+   ]
+  },
+  "comfy.utils.load_torch_file": {
+   "kind": "function",
+   "params": [
+    [
+     "ckpt",
+     "pos",
+     null
+    ],
+    [
+     "safe_load",
+     "pos",
+     "False"
+    ],
+    [
+     "device",
+     "pos",
+     "None"
+    ],
+    [
+     "return_metadata",
+     "pos",
+     "False"
+    ]
+   ]
+  }
+ }
+}

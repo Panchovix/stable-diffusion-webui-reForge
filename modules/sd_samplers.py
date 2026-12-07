@@ -8,6 +8,7 @@ from modules import sd_samplers_kdiffusion, sd_samplers_timesteps, sd_samplers_l
 samples_to_image_grid = sd_samplers_common.samples_to_image_grid
 sample_to_image = sd_samplers_common.sample_to_image
 from modules_forge import forge_alter_samplers
+from modules_forge import native_pipeline
 
 all_samplers = [
     *sd_samplers_kdiffusion.samplers_data_k_diffusion,
@@ -39,6 +40,9 @@ def create_sampler(name, model, scheduler=None):
 
     if model.is_sdxl and config.options.get("no_sdxl", False):
         raise Exception(f"Sampler {config.name} is not supported for SDXL")
+
+    if native_pipeline.applies(model) and config.name not in native_pipeline.samplers():
+        raise Exception(f"Sampler {config.name} is not supported for {native_pipeline.label(model.family)}")
 
     sampler = config.constructor(model)
     sampler.config = config
@@ -108,6 +112,7 @@ def get_sampler_and_scheduler(sampler_name, scheduler_name, *, convert_automatic
     found_scheduler = sd_schedulers.schedulers_map.get(scheduler_name, sd_schedulers.schedulers[0])
 
     name = sampler_name or default_sampler.name
+    name = samplers_map.get(name.lower(), name)
 
     # Check if it's a forge_alter sampler
     is_forge_alter = any(sampler.name.lower() == name.lower() for sampler in forge_alter_samplers.samplers_data_alter)
@@ -123,6 +128,7 @@ def get_sampler_and_scheduler(sampler_name, scheduler_name, *, convert_automatic
                     name = name[0:-(len(name_option) + 1)]
                     break
 
+        name = samplers_map.get(name.lower(), name)
         sampler = all_samplers_map.get(name, default_sampler)
 
         # revert back to Automatic if it's the default scheduler for the selected sampler

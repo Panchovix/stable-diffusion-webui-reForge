@@ -2,7 +2,7 @@ import gradio as gr
 from typing import List
 
 
-class ModalInterface(gr.Interface):
+class ModalInterface:
     modal_id_counter = 0
 
     def __init__(

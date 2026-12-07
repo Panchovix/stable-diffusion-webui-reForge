@@ -3,7 +3,8 @@ import collections
 from dataclasses import dataclass
 
 from modules import paths, shared, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
-from ldm_patched.modules import diffusers_convert
+from comfy import diffusers_convert
+from modules_forge import family_ui
 
 import glob
 from copy import deepcopy
@@ -32,7 +33,9 @@ def get_loaded_vae_hash():
     if loaded_vae_file is None:
         return None
 
-    sha256 = hashes.sha256(loaded_vae_file, 'vae')
+    from modules_forge import native_pipeline
+    title = f'vae/{os.path.basename(loaded_vae_file)}' if native_pipeline.applies(sd_models.model_data.sd_model) else 'vae'
+    sha256 = hashes.sha256(loaded_vae_file, title)
 
     return sha256[0:10] if sha256 else None
 
@@ -43,11 +46,18 @@ def get_base_vae(model):
     return None
 
 
+def vae_is_dynamic(model):
+    patcher = getattr(getattr(getattr(model, "forge_objects", None), "vae", None), "patcher", None)
+    return patcher is not None and patcher.is_dynamic()
+
+
 def store_base_vae(model):
     global base_vae, checkpoint_info
+    from modules_forge import forge_model
     if checkpoint_info != model.sd_checkpoint_info:
         assert not loaded_vae_file, "Trying to store non-base VAE!"
-        base_vae = deepcopy(model.first_stage_model.state_dict())
+        # a dynamic VAE holds read-only file mappings: it is kept and swapped, never loaded in place
+        base_vae = model.forge_objects.vae if isinstance(model, forge_model.NativeModel) or vae_is_dynamic(model) else deepcopy(model.first_stage_model.state_dict())
         checkpoint_info = model.sd_checkpoint_info
 
 
@@ -64,6 +74,33 @@ def restore_base_vae(model):
         _load_vae_dict(model, base_vae)
         loaded_vae_file = None
     delete_base_vae()
+    apply_vae_reflective_padding(getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None))
+
+
+def apply_vae_reflective_padding(vae_or_module, enabled=None):
+    import torch
+
+    if vae_or_module is None:
+        return
+    first_stage = getattr(vae_or_module, "first_stage_model", vae_or_module)
+    if first_stage is None or not hasattr(first_stage, "modules"):
+        return
+    if enabled is None:
+        enabled = getattr(shared.opts, "reflective_padding_vae_sd", "Disabled") == "Enabled"
+    else:
+        enabled = bool(enabled)
+    if getattr(first_stage, "_reflective_padding_enabled", False) == enabled:
+        return
+    for module in first_stage.modules():
+        if isinstance(module, torch.nn.Conv2d):
+            if isinstance(module.padding, str):
+                continue
+            pad_h, pad_w = module.padding if isinstance(module.padding, tuple) else (module.padding, module.padding)
+            if pad_h > 0 or pad_w > 0:
+                if not hasattr(module, "_orig_padding_mode"):
+                    module._orig_padding_mode = module.padding_mode
+                module.padding_mode = "reflect" if enabled else module._orig_padding_mode
+    first_stage._reflective_padding_enabled = enabled
 
 
 def get_filename(filepath):
@@ -107,6 +144,10 @@ def refresh_vae_list():
     vae_dict.update(dict(sorted(vae_dict.items(), key=lambda item: shared.natural_sort_key(item[0]))))
 
 
+def find_vae(name):
+    return next((path for filename, path in vae_dict.items() if name and os.path.splitext(filename)[0] == name), None) or family_ui.role_file('vae', name)
+
+
 def find_vae_near_checkpoint(checkpoint_file):
     checkpoint_path = os.path.basename(checkpoint_file).rsplit('.', 1)[0]
     for vae_file in vae_dict.values():
@@ -134,7 +175,7 @@ def resolve_vae_from_setting() -> VaeResolution:
     if shared.opts.sd_vae == "None":
         return VaeResolution()
 
-    vae_from_options = vae_dict.get(shared.opts.sd_vae, None)
+    vae_from_options = vae_dict.get(shared.opts.sd_vae, None) or family_ui.role_file('vae', shared.opts.sd_vae)
     if vae_from_options is not None:
         return VaeResolution(vae_from_options, 'specified in settings')
 
@@ -195,12 +236,23 @@ def load_vae_dict(filename, map_location):
 
 def load_vae(model, vae_file=None, vae_source="from unknown source"):
     global vae_dict, base_vae, loaded_vae_file
+    from modules_forge import forge_model, role_loader
     # save_settings = False
 
     cache_enabled = shared.opts.sd_vae_checkpoint_cache > 0
 
+    if vae_file and vae_file == getattr(model, 'vae_rejected', None):
+        model.vae_rejected = vae_file = None
+
+    if vae_file and not isinstance(model, forge_model.NativeModel) and not family_ui.vae_fits(vae_file, model):
+        vae_file = None
+
     if vae_file:
-        if cache_enabled and vae_file in checkpoints_loaded:
+        if isinstance(model, forge_model.NativeModel):
+            print(f"Loading VAE weights {vae_source} by role: {vae_file}")
+            store_base_vae(model)
+            _load_vae_dict(model, role_loader.load_vae(vae_file, model.family))
+        elif cache_enabled and vae_file in checkpoints_loaded:
             # use vae checkpoint cache
             print(f"Loading VAE weights {vae_source}: cached {get_filename(vae_file)}")
             store_base_vae(model)
@@ -235,29 +287,30 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     loaded_vae_file = vae_file
     model.base_vae = base_vae
     model.loaded_vae_file = loaded_vae_file
+    apply_vae_reflective_padding(getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None))
 
 
 # don't call this from outside
 def _load_vae_dict(model, vae_dict_1):
+    if not isinstance(vae_dict_1, dict):
+        model.forge_objects.vae = model.forge_objects_original.vae = model.forge_objects_after_applying_lora.vae = vae_dict_1
+        model.first_stage_model = vae_dict_1.first_stage_model
+        apply_vae_reflective_padding(vae_dict_1)
+        return
     # Prefer loading into the Forge VAE wrapper if available, because decode/encode in Forge uses it directly.
     forge_vae = getattr(getattr(model, "forge_objects", None), "vae", None)
     target_first_stage = getattr(forge_vae, "first_stage_model", None) if forge_vae is not None else None
     if target_first_stage is None:
         target_first_stage = model.first_stage_model
 
-    # Capture optional Flux2 latent BN stats for the wrapper (Comfy-style weights sometimes store these as bn.* buffers).
-    if forge_vae is not None and hasattr(forge_vae, "set_latent_bn_stats"):
-        if "bn.running_mean" in vae_dict_1 and "bn.running_var" in vae_dict_1:
-            forge_vae.set_latent_bn_stats(vae_dict_1["bn.running_mean"], vae_dict_1["bn.running_var"])
-            print("VAE load: detected bn.* latent stats (ignored for compatibility).")
-        else:
-            # Prevent stale stats when switching VAEs.
-            forge_vae.set_latent_bn_stats(None, None)
-
     state_dict_to_load = vae_dict_1
     if any(k.startswith("bn.") for k in vae_dict_1.keys()):
         # The underlying AutoencoderKL does not define a `bn` module; strip these keys before strict loading.
         state_dict_to_load = {k: v for k, v in vae_dict_1.items() if not k.startswith("bn.")}
+
+    if vae_is_dynamic(model):
+        _rebuild_vae(model, forge_vae, vae_dict_1)
+        return
 
     try:
         # strict=True ensures we don't silently ignore a VAE that didn't actually load.
@@ -273,33 +326,29 @@ def _load_vae_dict(model, vae_dict_1):
         # If the current VAE architecture doesn't match, rebuild a VAE wrapper that matches the weights
         # (e.g. flux2/BN VAEs) and make sure Forge references are updated too.
         print(f"VAE load: state_dict mismatch, rebuilding VAE wrapper ({type(e).__name__}: {e})")
+        _rebuild_vae(model, forge_vae, vae_dict_1)
+        return
+    apply_vae_reflective_padding(forge_vae if forge_vae is not None else target_first_stage)
 
-        from ldm_patched.modules import sd as ldm_sd
 
-        device = getattr(forge_vae, "device", None)
-        rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)
-        rebuilt.throw_exception_if_invalid()
+def _rebuild_vae(model, forge_vae, vae_dict_1):
+    from comfy import sd as ldm_sd
 
-        # Preserve packing behavior driven by the UNet model config (needed for flux2 packed latents).
-        try:
-            model_config = model.forge_objects.unet.model.model_config if hasattr(model, "forge_objects") else None
-            if model_config is not None and hasattr(model_config, "packed_vae_latent_channels"):
-                rebuilt.set_packed_latents(
-                    model_config.packed_vae_latent_channels,
-                    getattr(model_config, "packed_vae_spatial_factor", 2),
-                )
-        except Exception as pack_e:
-            print(f"VAE load: warning, could not apply packed-latent settings ({pack_e})")
+    device = getattr(forge_vae, "device", None)
+    rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)
+    rebuilt.throw_exception_if_invalid()
+    rebuilt.first_stage_model.requires_grad_(False)
 
-        if hasattr(model, "forge_objects") and getattr(model.forge_objects, "vae", None) is not None:
-            model.forge_objects.vae = rebuilt
-            if hasattr(model, "forge_objects_original") and getattr(model.forge_objects_original, "vae", None) is not None:
-                model.forge_objects_original.vae = rebuilt
-            if hasattr(model, "forge_objects_after_applying_lora") and getattr(model.forge_objects_after_applying_lora, "vae", None) is not None:
-                model.forge_objects_after_applying_lora.vae = rebuilt
+    if hasattr(model, "forge_objects") and getattr(model.forge_objects, "vae", None) is not None:
+        model.forge_objects.vae = rebuilt
+        if hasattr(model, "forge_objects_original") and getattr(model.forge_objects_original, "vae", None) is not None:
+            model.forge_objects_original.vae = rebuilt
+        if hasattr(model, "forge_objects_after_applying_lora") and getattr(model.forge_objects_after_applying_lora, "vae", None) is not None:
+            model.forge_objects_after_applying_lora.vae = rebuilt
 
-        model.first_stage_model = rebuilt.first_stage_model
-        print("VAE load: rebuilt VAE wrapper is now active.")
+    model.first_stage_model = rebuilt.first_stage_model
+    apply_vae_reflective_padding(rebuilt)
+    print("VAE load: rebuilt VAE wrapper is now active.")
 
 
 def _summarize_vae_first_stage(first_stage_model) -> str:
@@ -382,6 +431,9 @@ unspecified = object()
 def reload_vae_weights(sd_model=None, vae_file=unspecified):
     if not sd_model:
         sd_model = shared.sd_model
+
+    if not any(x is sd_model for x in sd_models.model_data.loaded_sd_models):
+        raise RuntimeError('No model is loaded: the VAE setting applies to the next model that loads')
 
     checkpoint_info = sd_model.sd_checkpoint_info
     checkpoint_file = checkpoint_info.filename

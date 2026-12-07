@@ -5,6 +5,7 @@ import os
 import re
 
 import lora_patches
+import oft_adapters
 import functools
 import network
 
@@ -12,8 +13,9 @@ import torch
 from typing import Union
 
 from modules import shared, sd_models, errors, scripts
-from ldm_patched.modules.utils import load_torch_file
-from ldm_patched.modules.sd import load_lora_for_models
+import comfy.sd
+from comfy.utils import load_torch_file
+from modules_forge import unet_patcher
 
 
 @functools.lru_cache(maxsize=5)
@@ -37,6 +39,18 @@ class BundledTIHash(str):
         return self.hash if shared.opts.lora_bundled_ti_to_infotext else ''
 
 
+def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None):
+    # comfy takes no file name: the new patch tuples get it as their 6th element, which comfy does not read
+    oft_adapters.install_oft_adapters()
+    patchers = (model, getattr(clip, 'patcher', None))
+    before = [unet_patcher.patch_counts(patcher) if patcher is not None else {} for patcher in patchers]
+    model, clip = comfy.sd.load_lora_for_models(model, clip, lora, strength_model, strength_clip)
+    for patcher, counts in zip((model, getattr(clip, 'patcher', None)), before):
+        oft_adapters.sanitize_oft_boft_patches(patcher)
+        unet_patcher.tag_patches(patcher, counts, filename)
+    return model, clip
+
+
 def load_network(name, network_on_disk):
     net = network.Network(name, network_on_disk)
     net.mtime = os.path.getmtime(network_on_disk.filename)
@@ -46,6 +60,11 @@ def load_network(name, network_on_disk):
 
 def purge_networks_from_memory():
     pass
+
+
+def patch_count(forge_objects):
+    patchers = (forge_objects.unet, getattr(forge_objects.clip, 'patcher', None))
+    return sum(len(patches) for patcher in patchers if patcher is not None for patches in patcher.patches.values())
 
 
 def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=None):
@@ -72,7 +91,11 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         list_available_networks()
         networks_on_disk = [available_networks.get(name, None) if name.lower() in forbidden_network_aliases else available_network_aliases.get(name, None) for name in names]
 
+    failed_to_load_networks = []
     for i, (network_on_disk, name) in enumerate(zip(networks_on_disk, names)):
+        if network_on_disk is None:
+            failed_to_load_networks.append(name)
+            continue
         try:
             net = load_network(name, network_on_disk)
         except Exception as e:
@@ -82,9 +105,13 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         network_on_disk.read_hash()
         loaded_networks.append(net)
 
+    if failed_to_load_networks:
+        print(f"Networks not found: {', '.join(failed_to_load_networks)}")
+
     compiled_lora_targets = []
     for a, b, c in zip(networks_on_disk, unet_multipliers, te_multipliers):
-        compiled_lora_targets.append([a.filename, b, c])
+        if a is not None:
+            compiled_lora_targets.append([a.filename, b, c])
 
     compiled_lora_targets_hash = str(compiled_lora_targets)
 
@@ -95,11 +122,15 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
     current_sd.forge_objects.unet = current_sd.forge_objects_original.unet
     current_sd.forge_objects.clip = current_sd.forge_objects_original.clip
 
+    current_sd.lora_matched_keys = {}
     for filename, strength_model, strength_clip in compiled_lora_targets:
         lora_sd = load_lora_state_dict(filename)
+        before = patch_count(current_sd.forge_objects)
         current_sd.forge_objects.unet, current_sd.forge_objects.clip = load_lora_for_models(
-            current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip,
-            filename=filename)
+            current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip, filename=filename)
+        current_sd.lora_matched_keys[filename] = patch_count(current_sd.forge_objects) - before
+        if getattr(current_sd, 'family', None) is not None:
+            print(f"LoRA {os.path.basename(filename)}: {current_sd.lora_matched_keys[filename]} keys match the model")
 
     current_sd.forge_objects_after_applying_lora = current_sd.forge_objects.shallow_copy()
     return

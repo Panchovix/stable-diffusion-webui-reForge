@@ -6,24 +6,16 @@ import math
 
 from modules import shared
 
-if shared.opts.sd_sampling == "A1111":
-    import k_diff.k_diffusion
-    from k_diff.k_diffusion.sampling import append_zero
-    from k_diff.k_diffusion import sampling
-elif shared.opts.sd_sampling == "ldm patched (Comfy)":
-    import ldm_patched.k_diffusion
-    from ldm_patched.k_diffusion.sampling import append_zero
-    from ldm_patched.k_diffusion import sampling
+import k_diff.k_diffusion
+from k_diff.k_diffusion.sampling import append_zero
+from k_diff.k_diffusion import sampling
 
 def to_d(x, sigma, denoised):
     """Converts a denoiser output to a Karras ODE derivative."""
     return (x - denoised) / sigma
 
 
-if shared.opts.sd_sampling == "A1111":
-    k_diff.k_diffusion.sampling.to_d = to_d
-elif shared.opts.sd_sampling == "ldm patched (Comfy)":
-    ldm_patched.k_diffusion.sampling.to_d = to_d
+k_diff.k_diffusion.sampling.to_d = to_d
 
 
 @dataclasses.dataclass
@@ -53,7 +45,7 @@ def sgm_uniform(n, sigma_min, sigma_max, inner_model, device):
 
 def get_sigmas_karras(n, sigma_min, sigma_max, rho=7., device='cpu'):
     rho = shared.opts.karras_rho
-    return ldm_patched.k_diffusion.sampling.get_sigmas_karras(n, sigma_min, sigma_max, rho, device)
+    return comfy.k_diffusion.sampling.get_sigmas_karras(n, sigma_min, sigma_max, rho, device)
 
 def get_sigmas_exponential(n, sigma_min, sigma_max, device='cpu'):
     shrink_factor = shared.opts.exponential_shrink_factor
@@ -64,7 +56,7 @@ def get_sigmas_exponential(n, sigma_min, sigma_max, device='cpu'):
 
 def get_sigmas_polyexponential(n, sigma_min, sigma_max, device='cpu'):
     rho = shared.opts.polyexponential_rho
-    return ldm_patched.k_diffusion.sampling.get_sigmas_polyexponential(n, sigma_min, sigma_max, rho, device)
+    return comfy.k_diffusion.sampling.get_sigmas_polyexponential(n, sigma_min, sigma_max, rho, device)
 
 
 def get_sigmas_sinusoidal_sf(n, sigma_min, sigma_max, device='cpu'):
@@ -201,7 +193,7 @@ def beta_scheduler(n, sigma_min, sigma_max, inner_model, device):
 def turbo_scheduler(n, sigma_min, sigma_max, inner_model, device):
     unet = inner_model.inner_model.forge_objects.unet
     timesteps = torch.flip(torch.arange(1, n + 1) * float(1000.0 / n) - 1, (0,)).round().long().clip(0, 999)
-    sigmas = unet.model.model_sampling.sigma(timesteps)
+    sigmas = unet.get_model_object('model_sampling').sigma(timesteps)
     sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
     return sigmas.to(device)
 

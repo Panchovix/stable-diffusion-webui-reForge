@@ -39,18 +39,14 @@ def imports():
         from modules import paths, timer, import_hook, errors  # noqa: F401
         startup_timer.record("setup paths")
 
-        import ldm.modules.encoders.modules  # noqa: F401
-        import ldm.modules.diffusionmodules.model
+        import ldm.modules.attention  # noqa: F401
         startup_timer.record("import ldm")
-
-        import sgm.modules.encoders.modules  # noqa: F401
-        startup_timer.record("import sgm")
 
     from modules import shared_init
     shared_init.initialize()
     startup_timer.record("initialize shared")
 
-    from modules import processing, gradio_extensons, ui  # noqa: F401
+    from modules import processing, gradio_extensions, ui  # noqa: F401
     startup_timer.record("other imports")
 
 
@@ -150,9 +146,10 @@ def initialize_rest(*, reload_script_modules=False):
     sd_unet.list_unets()
     startup_timer.record("scripts list_unets")
 
-    from modules_forge import main_thread
-    import modules.sd_models
-    main_thread.async_run(modules.sd_models.model_data.get_sd_model)
+    if not shared.cmd_opts.skip_load_model_at_start and not shared.cmd_opts.ui_debug_mode:
+        from modules_forge import main_thread
+        import modules.sd_models
+        main_thread.run_detached(modules.sd_models.model_data.get_sd_model)
 
     from modules import shared_items
     shared_items.reload_hypernetworks()

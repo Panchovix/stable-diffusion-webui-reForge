@@ -46,7 +46,7 @@ class MultiDiffusionForForge(scripts.Script):
         if not enabled:
             return
 
-        unet = p.sd_model.forge_objects.unet
+        unet = p.sd_model.forge_objects.unet.clone()
 
         # Store additional options for SpotDiffusion
         unet.model_options['tiled_diffusion_shift_method'] = shift_method

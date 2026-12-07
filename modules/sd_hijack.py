@@ -155,6 +155,10 @@ class StableDiffusionModelHijack:
         self.extra_generation_params = {}
 
     def get_prompt_lengths(self, text, cond_stage_model):
+        if not hasattr(cond_stage_model, 'process_texts'):
+            tokens = cond_stage_model.tokenize(text)
+            name = getattr(getattr(cond_stage_model, 'cond_stage_model', None), 'clip_name', None)
+            return max(sum(map(len, chunks)) for chunks in ([tokens[name]] if name in tokens else tokens.values())), None
         _, token_count = cond_stage_model.process_texts([text])
         return token_count, cond_stage_model.get_target_prompt_token_count(token_count)
 
@@ -168,13 +172,16 @@ class EmbeddingsWithFixes(torch.nn.Module):
         self.wrapped = wrapped
         self.embeddings = embeddings
         self.textual_inversion_key = textual_inversion_key
-        self.weight = self.wrapped.weight
 
-    def forward(self, input_ids):
+    @property
+    def weight(self):
+        return self.wrapped.weight
+
+    def forward(self, input_ids, **kwargs):
         batch_fixes = self.embeddings.fixes
         self.embeddings.fixes = None
 
-        inputs_embeds = self.wrapped(input_ids)
+        inputs_embeds = self.wrapped(input_ids, **kwargs)
 
         if batch_fixes is None or len(batch_fixes) == 0 or max([len(x) for x in batch_fixes]) == 0:
             return inputs_embeds

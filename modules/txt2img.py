@@ -57,9 +57,40 @@ def txt2img_create_processing(id_task: str, request: gr.Request, prompt: str, ne
     return p
 
 
+def _preserve_gallery_item(item):
+    if isinstance(item, (tuple, list)):
+        raw_src = item[0]
+        caption = item[1] if len(item) > 1 else None
+    else:
+        raw_src = item
+        caption = None
+    pil_img = raw_src if isinstance(raw_src, Image.Image) else infotext_utils.image_from_url_text(raw_src)
+    if pil_img is None:
+        return item
+    src_name = (
+        getattr(raw_src, "already_saved_as", None)
+        or getattr(raw_src, "filename", None)
+        or getattr(pil_img, "already_saved_as", None)
+        or getattr(pil_img, "filename", None)
+        or (raw_src.get("name") if isinstance(raw_src, dict) else None)
+    )
+    kept = pil_img.copy()
+    if src_name:
+        kept.already_saved_as = src_name.rsplit('?', 1)[0]
+    return (kept, caption) if isinstance(item, tuple) and len(item) == 2 and caption is not None else kept
+
+
 def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery_index, generation_info, *args):
+    if isinstance(gallery_index, str):
+        gallery_index = int(gallery_index)
     assert len(gallery) > 0, 'No image to upscale'
     assert 0 <= gallery_index < len(gallery), f'Bad image index: {gallery_index}'
+
+    geninfo = json.loads(generation_info)
+    first_image_index = geninfo.get("index_of_first_image", 0)
+    infotexts = geninfo.get("infotexts") or []
+    if len(gallery) > 1 and (gallery_index < first_image_index or gallery_index >= len(infotexts)):
+        return gallery, generation_info, plaintext_to_html("Unable to upscale grid or control images."), ""
 
     p = txt2img_create_processing(id_task, request, *args, force_enable_hr=True)
     p.batch_size = 1
@@ -67,14 +98,18 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     # txt2img_upscale attribute that signifies this is called by txt2img_upscale
     p.txt2img_upscale = True
 
-    geninfo = json.loads(generation_info)
-
     image_info = gallery[gallery_index] if 0 <= gallery_index < len(gallery) else gallery[0]
     p.firstpass_image = infotext_utils.image_from_url_text(image_info)
+    orig_width, orig_height = p.width, p.height
+    p.width = p.firstpass_image.width
+    p.height = p.firstpass_image.height
 
-    parameters = parse_generation_parameters(geninfo.get('infotexts')[gallery_index], [])
+    infotext_entry = infotexts[gallery_index] if gallery_index < len(infotexts) else ""
+    parameters = parse_generation_parameters(infotext_entry, [])
     p.seed = parameters.get('Seed', -1)
     p.subseed = parameters.get('Variation seed', -1)
+    if "Original Size" in parameters or (p.width, p.height) != (orig_width, orig_height):
+        p.extra_generation_params["Original Size"] = parameters.get("Original Size", f"{orig_width}x{orig_height}")
 
     p.override_settings['save_images_before_highres_fix'] = False
 
@@ -87,20 +122,22 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     shared.total_tqdm.clear()
 
     new_gallery = []
-    for i, image in enumerate(gallery):
+    new_infotexts = []
+    for i, item in enumerate(gallery):
         if i == gallery_index:
             if shared.opts.hires_button_gallery_inset:
-                fake_image = Image.new(mode="RGB", size=(1, 1))
-                fake_image.already_saved_as = image["name"].rsplit('?', 1)[0]
-                new_gallery.append(fake_image)
-                geninfo["infotexts"][gallery_index+1: gallery_index+1] = processed.infotexts
-            else:
-                geninfo["infotexts"][gallery_index: gallery_index+1] = processed.infotexts
+                new_gallery.append(_preserve_gallery_item(item))
+                if i < len(infotexts):
+                    new_infotexts.append(infotexts[i])
             new_gallery.extend(processed.images)
+            new_infotexts.extend(processed.infotexts)
         else:
-            fake_image = Image.new(mode="RGB", size=(1, 1))
-            fake_image.already_saved_as = image["name"].rsplit('?', 1)[0]
-            new_gallery.append(fake_image)
+            new_gallery.append(_preserve_gallery_item(item))
+            if i < len(infotexts):
+                new_infotexts.append(infotexts[i])
+    if len(infotexts) > len(gallery):
+        new_infotexts.extend(infotexts[len(gallery):])
+    geninfo["infotexts"] = new_infotexts
 
     return new_gallery, json.dumps(geninfo), plaintext_to_html(processed.info), plaintext_to_html(processed.comments, classname="comments")
 

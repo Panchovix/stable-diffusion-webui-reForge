@@ -2,7 +2,6 @@ import os
 from contextlib import closing
 from pathlib import Path
 
-import numpy as np
 from PIL import Image, ImageOps, ImageFilter, ImageEnhance, UnidentifiedImageError
 import gradio as gr
 
@@ -17,6 +16,37 @@ from modules.ui import plaintext_to_html
 import modules.scripts
 from modules_forge import main_thread
 
+def _file_birthtime_or_ctime(path):
+    st = os.stat(path)
+    return getattr(st, "st_birthtime", st.st_ctime)
+
+
+def _natural_dir_and_name_key(path):
+    return (shared.natural_sort_key(os.path.dirname(path)), shared.natural_sort_key(os.path.basename(path)))
+
+
+def sort_batch_images(batch_images, order):
+    items = list(batch_images)
+    if order == "Alphabetical (Z to A)":
+        return sorted(items, key=_natural_dir_and_name_key, reverse=True)
+    if order == "Modified time (oldest to newest)":
+        return sorted(items, key=os.path.getmtime)
+    if order == "Modified time (newest to oldest)":
+        return sorted(items, key=os.path.getmtime, reverse=True)
+    if order == "Creation time (oldest to newest)":
+        return sorted(items, key=_file_birthtime_or_ctime)
+    if order == "Creation time (newest to oldest)":
+        return sorted(items, key=_file_birthtime_or_ctime, reverse=True)
+    return sorted(items, key=_natural_dir_and_name_key)
+
+
+def scale_dimension(dim, scale_by, round_to_16=False):
+    raw = float(dim) * scale_by
+    if not round_to_16:
+        return int(raw)
+    return max(16, int(round(raw / 16.0)) * 16) if raw > 0 else 0
+
+
 def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, scale_by=1.0, use_png_info=False, png_info_props=None, png_info_dir=None):
     output_dir = output_dir.strip()
     processing.fix_seed(p)
@@ -25,6 +55,9 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
         batch_images = list(shared.walk_files(input, allowed_extensions=(".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff")))
     else:
         batch_images = [os.path.abspath(x.name) for x in input]
+
+    order = p.override_settings.get("img2img_batch_process_order", getattr(opts, "img2img_batch_process_order", "Natural (A to Z)"))
+    batch_images = sort_batch_images(batch_images, order)
 
     is_inpaint_batch = False
     if inpaint_mask_dir:
@@ -66,8 +99,9 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
         img = ImageOps.exif_transpose(img)
 
         if to_scale:
-            p.width = int(img.width * scale_by)
-            p.height = int(img.height * scale_by)
+            round_16 = p.override_settings.get("img2img_scale_round_to_16", getattr(opts, "img2img_scale_round_to_16", False))
+            p.width = scale_dimension(img.width, scale_by, round_16)
+            p.height = scale_dimension(img.height, scale_by, round_16)
 
         p.init_images = [img] * p.batch_size
 
@@ -149,25 +183,42 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
     return batch_results
 
 
-def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, negative_prompt: str, prompt_styles, init_img, sketch, init_img_with_mask, inpaint_color_sketch, inpaint_color_sketch_orig, init_img_inpaint, init_mask_inpaint, mask_blur: int, mask_alpha: float, inpainting_fill: int, n_iter: int, batch_size: int, cfg_scale: float, image_cfg_scale: float, denoising_strength: float, selected_scale_tab: int, height: int, width: int, scale_by: float, resize_mode: int, inpaint_full_res: bool, inpaint_full_res_padding: int, inpainting_mask_invert: int, img2img_batch_input_dir: str, img2img_batch_output_dir: str, img2img_batch_inpaint_mask_dir: str, override_settings_texts, img2img_batch_use_png_info: bool, img2img_batch_png_info_props: list, img2img_batch_png_info_dir: str, *args):
+def composite_strokes(image, strokes):
+    # strokes drawn over the image, as RGB like the color sketch editor this replaces
+    if image is None:
+        return None
+    if strokes is not None:
+        image = Image.alpha_composite(image, strokes)
+    return image.convert("RGB")
+
+
+def strokes_mask(image, strokes, threshold):
+    # white where the alpha of the strokes is above threshold: 128 rounds like create_binary_mask, 0 keeps every
+    # painted pixel like the pixel difference the inpaint sketch used before
+    if strokes is None:
+        return None if image is None else Image.new("L", image.size, 0)
+    return strokes.getchannel("A").point(lambda v: 255 if v > threshold else 0)
+
+
+def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, negative_prompt: str, prompt_styles, init_img, sketch, sketch_fg, init_img_with_mask, init_img_with_mask_fg, inpaint_color_sketch, inpaint_color_sketch_fg, init_img_inpaint, init_mask_inpaint, mask_blur: int, mask_alpha: float, inpainting_fill: int, n_iter: int, batch_size: int, cfg_scale: float, image_cfg_scale: float, denoising_strength: float, selected_scale_tab: int, height: int, width: int, scale_by: float, resize_mode: int, inpaint_full_res: bool, inpaint_full_res_padding: int, inpainting_mask_invert: int, img2img_batch_input_dir: str, img2img_batch_output_dir: str, img2img_batch_inpaint_mask_dir: str, override_settings_texts, img2img_batch_use_png_info: bool, img2img_batch_png_info_props: list, img2img_batch_png_info_dir: str, img2img_batch_process_order: str = None, *args):
     override_settings = create_override_settings_dict(override_settings_texts)
 
+    mode = int(mode)
     is_batch = mode == 5
 
     if mode == 0:  # img2img
         image = init_img
         mask = None
     elif mode == 1:  # img2img sketch
-        image = sketch
+        image = composite_strokes(sketch, sketch_fg)
         mask = None
     elif mode == 2:  # inpaint
-        image, mask = init_img_with_mask["image"], init_img_with_mask["mask"]
-        mask = processing.create_binary_mask(mask)
+        image = init_img_with_mask
+        mask = strokes_mask(init_img_with_mask, init_img_with_mask_fg, 128)
     elif mode == 3:  # inpaint sketch
-        image = inpaint_color_sketch
-        orig = inpaint_color_sketch_orig or inpaint_color_sketch
-        pred = np.any(np.array(image) != np.array(orig), axis=-1)
-        mask = Image.fromarray(pred.astype(np.uint8) * 255, "L")
+        image = composite_strokes(inpaint_color_sketch, inpaint_color_sketch_fg)
+        orig = inpaint_color_sketch.convert("RGB")
+        mask = strokes_mask(inpaint_color_sketch, inpaint_color_sketch_fg, 0)
         mask = ImageEnhance.Brightness(mask).enhance(1 - mask_alpha / 100)
         blur = ImageFilter.GaussianBlur(mask_blur)
         image = Image.composite(image.filter(blur), orig, mask.filter(blur))
@@ -184,8 +235,9 @@ def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, 
     if selected_scale_tab == 1 and not is_batch:
         assert image, "Can't scale by because no image is selected"
 
-        width = int(image.width * scale_by)
-        height = int(image.height * scale_by)
+        round_16 = override_settings.get("img2img_scale_round_to_16", getattr(opts, "img2img_scale_round_to_16", False))
+        width = scale_dimension(image.width, scale_by, round_16)
+        height = scale_dimension(image.height, scale_by, round_16)
 
     assert 0. <= denoising_strength <= 1., 'can only work with strength in [0.0, 1.0]'
 
@@ -225,6 +277,8 @@ def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, 
     with closing(p):
         if is_batch:
             assert not shared.cmd_opts.hide_ui_dir_config, "Launched with --hide-ui-dir-config, batch img2img disabled"
+            if img2img_batch_process_order and "img2img_batch_process_order" not in p.override_settings:
+                p.override_settings["img2img_batch_process_order"] = img2img_batch_process_order
             processed = process_batch(p, img2img_batch_input_dir, img2img_batch_output_dir, img2img_batch_inpaint_mask_dir, args, to_scale=selected_scale_tab == 1, scale_by=scale_by, use_png_info=img2img_batch_use_png_info, png_info_props=img2img_batch_png_info_props, png_info_dir=img2img_batch_png_info_dir)
 
             if processed is None:
@@ -245,7 +299,7 @@ def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, 
 
     return processed.images + processed.extra_images, generation_info_js, plaintext_to_html(processed.info), plaintext_to_html(processed.comments, classname="comments")
 
-def img2img(id_task: str, request: gr.Request, mode: int, prompt: str, negative_prompt: str, prompt_styles, init_img, sketch, init_img_with_mask, inpaint_color_sketch, inpaint_color_sketch_orig, init_img_inpaint, init_mask_inpaint, mask_blur: int, mask_alpha: float, inpainting_fill: int, n_iter: int, batch_size: int, cfg_scale: float, image_cfg_scale: float, denoising_strength: float, selected_scale_tab: int, height: int, width: int, scale_by: float, resize_mode: int, inpaint_full_res: bool, inpaint_full_res_padding: int, inpainting_mask_invert: int, img2img_batch_input_dir: str, img2img_batch_output_dir: str, img2img_batch_inpaint_mask_dir: str, override_settings_texts, img2img_batch_use_png_info: bool, img2img_batch_png_info_props: list, img2img_batch_png_info_dir: str, *args):
+def img2img(id_task: str, request: gr.Request, mode: int, prompt: str, negative_prompt: str, prompt_styles, init_img, sketch, sketch_fg, init_img_with_mask, init_img_with_mask_fg, inpaint_color_sketch, inpaint_color_sketch_fg, init_img_inpaint, init_mask_inpaint, mask_blur: int, mask_alpha: float, inpainting_fill: int, n_iter: int, batch_size: int, cfg_scale: float, image_cfg_scale: float, denoising_strength: float, selected_scale_tab: int, height: int, width: int, scale_by: float, resize_mode: int, inpaint_full_res: bool, inpaint_full_res_padding: int, inpainting_mask_invert: int, img2img_batch_input_dir: str, img2img_batch_output_dir: str, img2img_batch_inpaint_mask_dir: str, override_settings_texts, img2img_batch_use_png_info: bool, img2img_batch_png_info_props: list, img2img_batch_png_info_dir: str, img2img_batch_process_order: str = None, *args):
     return main_thread.run_and_wait_result(
         img2img_function,
         id_task,
@@ -256,9 +310,11 @@ def img2img(id_task: str, request: gr.Request, mode: int, prompt: str, negative_
         prompt_styles,
         init_img,
         sketch,
+        sketch_fg,
         init_img_with_mask,
+        init_img_with_mask_fg,
         inpaint_color_sketch,
-        inpaint_color_sketch_orig,
+        inpaint_color_sketch_fg,
         init_img_inpaint,
         init_mask_inpaint,
         mask_blur,
@@ -284,5 +340,6 @@ def img2img(id_task: str, request: gr.Request, mode: int, prompt: str, negative_
         img2img_batch_use_png_info,
         img2img_batch_png_info_props,
         img2img_batch_png_info_dir,
+        img2img_batch_process_order,
         *args
     )

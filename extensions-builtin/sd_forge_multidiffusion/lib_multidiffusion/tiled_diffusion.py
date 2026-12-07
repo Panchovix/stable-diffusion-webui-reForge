@@ -9,15 +9,15 @@ import torch
 from torch import Tensor
 from typing import List, Union, Tuple, Callable, Dict
 from weakref import WeakSet
-import ldm_patched.modules.utils
-import ldm_patched.modules.model_patcher
-import ldm_patched.modules.model_management
-from ldm_patched.contrib.nodes import ImageScale
-from ldm_patched.modules.model_base import BaseModel
-from ldm_patched.modules.model_patcher import ModelPatcher
-from ldm_patched.modules.controlnet import ControlNet, T2IAdapter
-from ldm_patched.modules.utils import common_upscale
-from ldm_patched.modules.model_management import processing_interrupted, loaded_models, load_models_gpu
+import comfy.utils
+import comfy.model_patcher
+import comfy.model_management
+from modules_forge.nodes_frozen.nodes import ImageScale
+from comfy.model_base import BaseModel
+from comfy.model_patcher import ModelPatcher
+from comfy.controlnet import ControlNet, T2IAdapter
+from comfy.utils import common_upscale
+from comfy.model_management import processing_interrupted, loaded_models, load_models_gpu
 from math import pi
 
 opt_C = 4
@@ -35,7 +35,7 @@ class BlendMode(Enum):  # i.e. LayerType
 class Processing: ...
 class Device: ...
 devices = Device()
-devices.device = ldm_patched.modules.model_management.get_torch_device()
+devices.device = comfy.model_management.get_torch_device()
 
 def null_decorator(fn):
     def wrapper(*args, **kwargs):
@@ -354,7 +354,7 @@ class AbstractDiffusion:
             while len(self.control_params[tuple_key][param_id]) <= batch_id:
                 self.control_params[tuple_key][param_id].append(None)
 
-            # Below is taken from ldm_patched.controlnet.py, but we need to additionally tile the cnets.
+            # Below is taken from comfy/controlnet.py, but we need to additionally tile the cnets.
             # if statement: eager eval. first time when cond_hint is None. 
             if self.refresh or control.cond_hint is None or not isinstance(self.control_params[tuple_key][param_id][batch_id], Tensor):
                 if control.cond_hint is not None:

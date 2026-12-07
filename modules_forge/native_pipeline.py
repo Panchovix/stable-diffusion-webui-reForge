@@ -1,0 +1,1339 @@
+def applies(sd_model):
+    family = getattr(sd_model, 'family', None)
+    return family is not None and family.sampling_mode == 'native'
+
+
+def label(family):
+    return family.label or family.name
+
+
+def notice(p, text):
+    shown = getattr(p, 'native_notices', None)
+    if shown is None:
+        shown = p.native_notices = set()
+    if text not in shown:
+        shown.add(text)
+        print(f'Notice: {text}')
+
+
+def pending(step):
+    raise NotImplementedError(f'native pipeline not implemented yet for {step}')
+
+
+def audio_latent_recipe(family):
+    from modules_forge import family_hints
+
+    if getattr(family, 'kind', None) != 'audio':
+        return None
+    return next((name for name in family.recipes or () if family_hints.RECIPES.get(name, {}).get('applies_to') == 'audio_latent'), None)
+
+
+def stop_audio(family, txt2img=False):
+    # img2img and inpaint of an audio family stop here, txt2img when the family has no recipe for its empty latent, before
+    # the text encoder and the VAE run
+    if getattr(family, 'kind', None) == 'audio' and not (txt2img and audio_latent_recipe(family) is not None):
+        pending(f'audio models ({label(family)}, {family.cls})')
+
+
+def sampler_name(sampler):
+    from modules import sd_samplers, sd_samplers_kdiffusion
+    from modules_forge import sampling_host
+
+    name = next((funcname.removeprefix("sample_") + ("_" + options["solver_type"] if "solver_type" in options else "")
+                 for title, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
+                 if title == sampler and isinstance(funcname, str)), None)
+    if name is not None:
+        return name
+    config = sd_samplers.all_samplers_map.get(sampler)
+    names = [sampler, *(config.aliases if config is not None else []), sampler.lower().replace(' ', '_')]
+    return next((x for x in names if x in sampling_host.native_sampler_names()), sampler)
+
+
+def scheduler_name(scheduler):
+    from modules import sd_schedulers
+
+    name = sd_schedulers.schedulers_map[scheduler].name
+    return {"automatic": "normal", "ddim": "ddim_uniform"}.get(name, name)
+
+
+def samplers():
+    from modules import sd_samplers, sd_samplers_timesteps
+    from modules_forge import sampling_host
+
+    timesteps = {x.name for x in sd_samplers_timesteps.samplers_data_timesteps}
+    return [x.name for x in sd_samplers.all_samplers if x.name not in timesteps and sampler_name(x.name) in sampling_host.native_sampler_names()]
+
+
+def schedulers():
+    import comfy.samplers
+    from modules import sd_schedulers
+
+    return [x.label for x in sd_schedulers.schedulers if scheduler_name(x.name) in comfy.samplers.SCHEDULER_HANDLERS]
+
+
+def check(family, sampler, scheduler):
+    from modules import sd_schedulers
+
+    if sampler not in samplers():
+        raise ValueError(f'Sampler {sampler} is not available for {label(family)}: native sampling takes the ComfyUI samplers')
+    known = sd_schedulers.schedulers_map.get(scheduler)
+    if known is None or known.label not in schedulers():
+        raise ValueError(f'Schedule type {scheduler} is not available for {label(family)}: native sampling takes the ComfyUI schedulers')
+
+
+def resolution_mu(spec, width, height):
+    return spec['mu_min'] + (spec['mu_max'] - spec['mu_min']) * (width * height / 256 - spec['x1']) / (spec['x2'] - spec['x1'])
+
+
+def shift(p, family, unet, variant=None):
+    import comfy.model_sampling
+    from modules_forge import family_controls
+    from modules_forge.comfy_recipes import model_advanced
+
+    value, base = getattr(p, 'shift', None), unet.get_model_object('model_sampling')
+    spec, wanted = family_controls.mu_default(family, variant), getattr(p, 'mu_by_resolution', None)
+    if wanted and spec is None:
+        notice(p, f'{label(family)} takes no mu by resolution with this model: mu_by_resolution does not apply')
+    elif spec is not None and wanted is not False:
+        mu = resolution_mu(spec, p.width, p.height)
+        if value is not None and value not in (mu, getattr(base, 'shift', None)):
+            notice(p, f'{label(family)} takes its mu from the image size, {mu:g} at {p.width}x{p.height}: the shift {value} does not apply')
+        value = mu
+    if value is None or value == getattr(base, 'shift', None):
+        return unet
+    if isinstance(base, comfy.model_sampling.ModelSamplingFlux):
+        p.extra_generation_params['Mu'] = value
+        return model_advanced.model_sampling_flux(unet, value, value, p.width, p.height)
+    if getattr(base, 'audio_shift', None) is not None:
+        p.extra_generation_params['Shift'] = value
+        return call('shift_av', recipe('shift_av'), unet, value, base.audio_shift)
+    if family_controls.shift_label(base) is not None:
+        p.extra_generation_params['Shift'] = value
+        return model_advanced.model_sampling_sd3(unet, value, multiplier=base.multiplier)
+    notice(p, f'{label(family)} takes no shift: {value} does not apply')
+    return unet
+
+
+def conds(p, clip, prompt, negative, steps, variant=None):
+    from modules import shared
+    from modules_forge import dynamic_vram, prompt_route
+
+    family = p.sd_model.family
+    route = prompt_route.route(p.sd_model)
+    p.extra_generation_params['Text route'] = route
+    zero = getattr(family, 'negative_cond', None) == 'zero'
+    old = shared.opts.use_old_scheduling
+    if family.kind == 'audio':
+        one_text(family, route, prompt, None if zero else negative, steps, old)
+    for text in prompt_route.notices(route, label(family), prompt, '' if zero else negative):
+        notice(p, text)
+    if zero and negative.strip():
+        notice(p, f'{label(family)} takes the zeroed prompt as its negative: the negative prompt is ignored')
+        no_effect(p, 'Negative prompt')
+    encoder = references(p, family) or audio_encoder(p, family, variant)
+    try:
+        positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder)
+        scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
+    finally:
+        dynamic_vram.after_stage()
+    if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
+        p.extra_generation_params['Prompt editing'] = 'sigma'
+    return scheduled
+
+
+def one_text(family, route, prompt, negative, steps, old):
+    from modules_forge import prompt_route
+
+    # an audio family encodes the prompt as one text, so prompt editing and AND stop before the text encoder runs. BREAK
+    # stays in the text
+    if any(len(prompt_route.schedule(route, text, steps, old)) > 1 for text in (prompt, negative) if text is not None):
+        raise ValueError(f'{label(family)} takes no prompt editing: the prompt or the negative prompt changes during sampling')
+    parts = prompt_route.subprompts(prompt)
+    if parts is not None and sum(weight for _, weight in parts) > 0:
+        raise ValueError(f'{label(family)} takes no AND: the prompt splits into {len(parts)} parts, write and in lower case to keep the word')
+
+
+def zeroed(positive, steps):
+    from modules_forge import prompt_route
+    from modules_forge.comfy_recipes import audio
+
+    # ConditioningZeroOut of the encoded prompt, as one schedule
+    return [(steps, audio.zero_out(prompt_route.flat(positive)))]
+
+
+def no_effect(p, name):
+    skipped = [x for x in (p.extra_generation_params.get('No effect on this family') or '').split(', ') if x]
+    p.extra_generation_params['No effect on this family'] = ', '.join(dict.fromkeys(skipped + [name]))
+
+
+def latent_frames(family, frames):
+    rule = family.frames_rule
+    if not frames or rule is None:
+        return 1
+    step, offset, ratio = rule['step'], rule['offset'], family.latent['temporal']
+    return (frames - offset) // step * ((step - 1) // ratio + 1) + (offset - 1) // ratio + 1
+
+
+def fit(p, family):
+    multiple = family.size_multiple or 1
+    width, height = (-(-side // multiple) * multiple for side in (p.width, p.height))
+    if (width, height) != (p.width, p.height):
+        notice(p, f'{label(family)} uses sides that are multiples of {multiple}: {p.width}x{p.height} runs as {width}x{height}')
+        p.width, p.height = width, height
+    rule, frames = family.frames_rule, getattr(p, 'frames', None)
+    # one frame is a still image, the EmptyLatentImage of the pin
+    if not frames or frames == 1 or rule is None:
+        return width, height, None
+    aligned = max(frames, rule['offset'])
+    aligned += -(aligned - rule['offset']) % rule['step']
+    if aligned != frames:
+        notice(p, f"{label(family)} makes {rule['step']}k+{rule['offset']} frames: {frames} frames run as {aligned}")
+        p.frames = aligned
+    return width, height, aligned
+
+
+def limit_batch(p):
+    family = p.sd_model.family if applies(p.sd_model) else None
+    limit = getattr(family, 'max_batch', None)
+    if limit and len(getattr(p, 'init_images', None) or []) > limit:
+        raise ValueError(f'{label(family)} takes a batch size of at most {limit}: {len(p.init_images)} init images with batch size {p.batch_size} do not fit in one batch')
+    if not limit or p.batch_size <= limit:
+        return
+    size = next(n for n in range(limit, 0, -1) if p.batch_size % n == 0)
+    count = p.n_iter * (p.batch_size // size)
+    notice(p, f'{label(family)} takes a batch size of at most {limit}: batch size {p.batch_size} with batch count {p.n_iter} runs as batch size {size} with batch count {count}')
+    p.batch_size, p.n_iter = size, count
+
+
+def empty_latent(family, batch_size, width, height, frames=None):
+    import torch
+
+    latent = family.latent
+    stop_audio(family)
+    if latent['dimensions'] not in (2, 3):
+        pending(f"{latent['dimensions']}D latents ({label(family)})")
+    ratio = latent['spatial']
+    time = [latent_frames(family, frames)] if latent['dimensions'] == 3 else []
+    return torch.zeros([batch_size, latent['channels'], *time, height // ratio, width // ratio])
+
+
+def audio_seconds(p, family, variant, default=True):
+    from modules_forge import family_controls
+
+    # a duration in the request wins over the duration of the family defaults
+    seconds = getattr(p, 'duration', None)
+    if seconds is None and default:
+        seconds = family_controls.family_defaults(family, variant).get('duration')
+    if seconds is not None and not seconds > 0:
+        raise ValueError(f'{label(family)}: duration takes a number of seconds above 0, not {seconds!r}')
+    return seconds
+
+
+def audio_latent(p, family, variant):
+    # the empty latent node of the family: the duration in seconds and the batch size, no width or height. The seconds an
+    # audio encode recipe returned take the place of the duration, unless the request gives the recipe its seconds
+    name = audio_latent_recipe(family)
+    picked = chosen(p, family)
+    if name in picked and picked[name] is None:
+        raise ValueError(f'recipe {name}: builds the latent of {label(family)}, it cannot be turned off')
+    args = picked.get(name) or {}
+    seconds = audio_seconds(p, family, variant, 'seconds' not in args)
+    if getattr(p, 'native_seconds', None) is not None and 'seconds' not in args:
+        seconds = p.native_seconds
+    fixed = {'batch_size': p.batch_size, **({} if seconds is None else {'seconds': seconds})}
+    kwargs = keywords(name, fixed, args)
+    # the seconds of the latent, for the conditioning recipes that take them
+    p.native_duration = kwargs.get('seconds')
+    return call(name, recipe(name), **kwargs)
+
+
+def encode(vae, pixels):
+    import torch
+    from modules import sd_vae
+    from modules_forge import dynamic_vram
+
+    if getattr(vae, 'first_stage_model', None) is not None:
+        sd_vae.apply_vae_reflective_padding(vae)
+    pixels = pixels.movedim(1, -1).to(device='cpu', dtype=torch.float32).contiguous()
+    try:
+        return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
+    finally:
+        dynamic_vram.after_stage()
+
+
+def noise_mask(mask):
+    import numpy
+    import torch
+
+    # LoadImageMask and SetLatentNoiseMask of the pin: the sampler scales it to the latent with comfy.utils.reshape_mask
+    return torch.from_numpy(numpy.array(mask.convert('L'), dtype=numpy.float32) / 255.0).reshape(-1, 1, mask.height, mask.width)
+
+
+def init_latent(p, pixels, mask=None):
+    import comfy.utils
+
+    stop_audio(p.sd_model.family)
+    latent = encode(p.sd_model.forge_objects.vae, pixels)
+    if p.resize_mode == 3:
+        ratio = p.sd_model.family.latent['spatial']
+        latent = comfy.utils.common_upscale(latent, p.width // ratio, p.height // ratio, 'bilinear', 'disabled')
+    if mask is not None and p.inpainting_fill in (2, 3):
+        notice(p, f'{label(p.sd_model.family)} keeps the original masked content: latent noise and latent nothing do not apply')
+    p.denoise_mask = None if mask is None else noise_mask(mask)
+    return latent
+
+
+def upscale(p, family, vae, latent):
+    import numpy
+    import torch
+    import comfy.utils
+    from PIL import Image
+    from modules import images as image_utils
+    from modules.processing import opt_f
+
+    multiple, ratio = family.size_multiple or 1, family.latent['spatial']
+    width, height = (-(-side // multiple) * multiple for side in (p.hr_upscale_to_x, p.hr_upscale_to_y))
+    if (width, height) != (p.hr_upscale_to_x, p.hr_upscale_to_y):
+        notice(p, f'{label(family)} uses sides that are multiples of {multiple}: the hires pass at {p.hr_upscale_to_x}x{p.hr_upscale_to_y} runs as {width}x{height}')
+        p.hr_upscale_to_x, p.hr_upscale_to_y = width, height
+    mode = p.latent_scale_mode
+    if mode is None:
+        pixels = images(p, decode(vae, latent)).movedim(1, -1).cpu().numpy()
+        resized = [image_utils.resize_image(0, Image.fromarray((255. * x).astype(numpy.uint8)), width, height, upscaler_name=p.hr_upscaler) for x in pixels]
+        latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
+    elif mode['antialias']:
+        flat = latent.squeeze(2) if latent.ndim == 5 else latent
+        flat = torch.nn.functional.interpolate(flat, size=(height // ratio, width // ratio), mode=mode['mode'], antialias=True)
+        latent = flat.unsqueeze(2) if latent.ndim == 5 else flat
+    else:
+        latent = comfy.utils.common_upscale(latent, width // ratio, height // ratio, mode['mode'], 'disabled')
+    x, y = (t * opt_f // ratio for t in (p.truncate_x, p.truncate_y))
+    return latent[..., y // 2:latent.shape[-2] - (y + 1) // 2, x // 2:latent.shape[-1] - (x + 1) // 2]
+
+
+def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, temporal_overlap=8):
+    # VAEDecodeTiled.decode of nodes.py in the pin, with the node defaults
+    if tile_size < overlap * 4:
+        overlap = tile_size // 4
+    if temporal_size < temporal_overlap * 2:
+        temporal_overlap = temporal_overlap // 2
+    temporal_compression = vae.temporal_compression_decode()
+    if temporal_compression is not None:
+        temporal_size = max(2, temporal_size // temporal_compression)
+        temporal_overlap = max(1, min(temporal_size // 2, temporal_overlap // temporal_compression))
+    else:
+        temporal_size = temporal_overlap = None
+    compression = vae.spacial_compression_decode()
+    return vae.decode_tiled(latent, tile_x=tile_size // compression, tile_y=tile_size // compression, overlap=overlap // compression, tile_t=temporal_size, overlap_t=temporal_overlap)
+
+
+def decode(vae, samples, tiled=None):
+    from modules import sd_vae
+    from modules_forge import dynamic_vram
+
+    if getattr(vae, 'first_stage_model', None) is not None:
+        sd_vae.apply_vae_reflective_padding(vae)
+    latent = samples.unbind()[0] if samples.is_nested else samples
+    try:
+        return decode_tiled(vae, latent, **tiled) if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+    finally:
+        dynamic_vram.after_stage()
+
+
+def decode_audio(p, family, objects, samples):
+    p.native_audio, vae = [], getattr(objects, 'audio_vae', None)
+    if 'audio_vae' not in (family.roles or {}) or vae is None or not samples.is_nested or len(samples.unbind()) < 2:
+        return
+    run_audio_decode(p, family, vae, samples)
+
+
+def run_audio_decode(p, family, vae, samples):
+    from modules_forge import dynamic_vram
+    from modules_forge.comfy_recipes import audio
+
+    function = audio.vae_decode_audio if family.audio_decode is None else recipe(family.audio_decode)
+    if function is None:
+        raise ValueError(f'{label(family)} decodes its audio with its {family.audio_decode} recipe, not available yet')
+    try:
+        out = function(audio_vae=vae, samples={'samples': samples})
+    finally:
+        dynamic_vram.after_stage()
+    p.native_audio, p.native_sample_rate = [x.float().cpu() for x in out['waveform']], out['sample_rate']
+
+
+def waves(p, family, objects, samples):
+    import numpy
+    import torch
+    from modules_forge import media
+
+    # the main VAE of an audio family is its audio VAE
+    run_audio_decode(p, family, objects.vae, samples)
+    dump_audio(p)
+    # the gallery shows a waveform image per sample: uint8 / 255 converts back to the same uint8
+    pictures = numpy.stack([numpy.asarray(media.waveform_image(x)) for x in p.native_audio])
+    return torch.from_numpy(pictures).float().div(255.0).movedim(-1, 1)
+
+
+def dump_audio(p):
+    import os
+    import torch
+    import comfy.utils
+    from modules import shared
+
+    # --dump-native-audio: the float waveform and the sample rate of each sample, without the loss of the flac
+    folder = getattr(shared.cmd_opts, 'dump_native_audio', None)
+    if not folder:
+        return
+    os.makedirs(folder, exist_ok=True)
+    first = (getattr(p, 'iteration', None) or 0) * p.batch_size
+    for i, waveform in enumerate(p.native_audio):
+        data = {'waveform': waveform.contiguous(), 'sample_rate': torch.tensor([int(p.native_sample_rate)], dtype=torch.int64)}
+        comfy.utils.save_torch_file(data, os.path.join(folder, f'native_audio-{first + i:05}-{p.seeds[i]}.safetensors'))
+
+
+def frames_uint8(pixels, chunk=16):
+    import torch
+
+    frames = pixels.reshape(-1, *pixels.shape[-3:])
+    out = torch.empty(frames.shape, dtype=torch.uint8)
+    for start in range(0, frames.shape[0], chunk):
+        out[start:start + chunk] = (frames[start:start + chunk] * 255).clamp(0, 255).byte()
+    return out
+
+
+def images(p, pixels):
+    import torch
+    from modules_forge import video_upscale
+
+    if pixels.ndim == 5 and pixels.shape[1] > 1:
+        family = getattr(getattr(p, 'sd_model', None), 'family', None)
+        p.native_frames, p.video_upscaled = video_upscale.videos(p, family, pixels, frames_uint8)
+        # the gallery shows frame 0 of the saved video: uint8 / 255 converts back to the same uint8
+        pixels = pixels[:, 0] if p.video_upscaled is None else torch.stack([x[0] for x in p.native_frames]).float() / 255.0
+    return pixels.reshape(-1, *pixels.shape[-3:]).movedim(-1, 1)
+
+
+def fps(p):
+    from modules_forge.media import FPS
+
+    return getattr(p, 'fps', None) or (p.sd_model.family.frames_rule or {}).get('fps') or FPS
+
+
+def media(p, index, infotext, saved=None):
+    import os
+    from modules_forge import media
+
+    frames = getattr(p, 'native_frames', None) or []
+    sounds = getattr(p, 'native_audio', None) or []
+    if frames:
+        if index >= len(frames):
+            return []
+        track = sounds[index] if index < len(sounds) else None
+        result = media.MediaResult('video' if track is None else 'av', frames[index], fps(p), track, None if track is None else p.native_sample_rate, infotext=infotext)
+    elif index < len(sounds):
+        result = media.MediaResult('audio', audio=sounds[index], sample_rate=p.native_sample_rate, infotext=infotext)
+    else:
+        return []
+    if saved is not None:
+        media.save(result, os.path.splitext(saved)[0] + media.extension(result))
+    elif not getattr(p, 'is_api', False):
+        media.save(result, media.temp_file(result))
+    return [result]
+
+
+def preview_image(x0, latent_format):
+    import torch
+    from PIL import Image
+
+    x0 = x0.unbind()[0] if x0.is_nested else x0
+    if latent_format.latent_rgb_factors_reshape is not None:
+        x0 = latent_format.latent_rgb_factors_reshape(x0)
+    x0 = x0[0, :, x0.shape[2] // 2] if x0.ndim == 5 else x0[0]
+    factors = torch.tensor(latent_format.latent_rgb_factors, dtype=x0.dtype, device=x0.device).transpose(0, 1)
+    bias = None if latent_format.latent_rgb_factors_bias is None else torch.tensor(latent_format.latent_rgb_factors_bias, dtype=x0.dtype, device=x0.device)
+    rgb = torch.nn.functional.linear(x0.movedim(0, -1), factors, bias=bias)
+    return Image.fromarray(((rgb + 1.0) / 2.0).clamp(0, 1).mul(0xFF).to('cpu', torch.uint8).numpy())
+
+
+def live_preview(p, family, unet):
+    from modules import errors, shared
+
+    latent_format = unet.get_model_object('latent_format')
+    if latent_format.latent_rgb_factors is None:
+        return None
+    if shared.opts.live_previews_enable and shared.opts.show_progress_type in ('Approx NN', 'TAESD'):
+        notice(p, f'{label(family)} shows live previews from the latent RGB factors: {shared.opts.show_progress_type} does not apply')
+
+    def show(x0):
+        state, opts = shared.state, shared.opts
+        if not shared.parallel_processing_allowed or not opts.live_previews_enable or opts.show_progress_every_n_steps == -1 or state.sampling_step - state.current_image_sampling_step < opts.show_progress_every_n_steps:
+            return
+        try:
+            state.assign_current_image(preview_image(x0, latent_format))
+            state.current_image_sampling_step = state.sampling_step
+        except Exception:
+            errors.record_exception()
+    return show
+
+
+def recipe(name):
+    import importlib
+    from modules_forge import family_hints
+
+    entry = family_hints.RECIPES.get(name)
+    if entry is None:
+        return None
+    module, _, function = entry['function'].partition('.')
+    return getattr(importlib.import_module(f'modules_forge.comfy_recipes.{module}'), function)
+
+
+def call(name, function, *args, **kwargs):
+    import inspect
+    from modules_forge import dynamic_vram
+
+    try:
+        inspect.signature(function).bind(*args, **kwargs)
+    except TypeError as e:
+        raise ValueError(f'recipe {name}: {e}') from None
+    try:
+        return function(*args, **kwargs)
+    finally:
+        dynamic_vram.after_stage()
+
+
+def keywords(name, fixed, args):
+    for key in fixed:
+        if key in args:
+            raise ValueError(f"recipe {name}: multiple values for argument '{key}'")
+    return dict(fixed, **args)
+
+
+def read_input(field, function, x):
+    try:
+        return function(x)
+    except ValueError as e:
+        raise ValueError(f'{field}: {e}') from None
+
+
+def chosen(p, family):
+    from modules_forge import family_hints
+
+    out = dict((family.defaults or {}).get('recipes', {}))
+    out.update(getattr(p, 'variant_recipes', None) or {})
+    needs = getattr(p, 'variant_recipe', None)
+    if needs is not None:
+        # the recipe of the variant takes the place of the defaults of its kind
+        kind = family_hints.RECIPES[needs]['applies_to']
+        out = {name: args for name, args in out.items() if family_hints.RECIPES.get(name, {}).get('applies_to') != kind}
+        out[needs] = {}
+    for name, args in (getattr(p, 'recipes', None) or {}).items():
+        if not (args is None or isinstance(args, (bool, dict))):
+            value = family_hints.RECIPES.get(name, {}).get('value')
+            if value is None:
+                raise ValueError(f'recipe {name}: takes true, null or a dictionary of arguments, not {args!r}')
+            args = {value: args}
+        out[name] = None if args is None or args is False else dict(out.get(name) or {}, **({} if args is True else args))
+    for name, args in out.items():
+        for key, allowed in family_hints.RECIPES.get(name, {}).get('choices', {}).items():
+            if args is not None and key in args and args[key] not in allowed:
+                raise ValueError(f'recipe {name}: {key} takes one of {", ".join(map(str, allowed))}, not {args[key]!r}')
+    return out
+
+
+def active(p, family, applies_to):
+    from modules_forge import family_hints
+
+    return [(name, recipe(name), args) for name, args in chosen(p, family).items()
+            if args is not None and name in family.recipes and family_hints.RECIPES.get(name, {}).get('applies_to') == applies_to]
+
+
+def recipes(p, family, unet):
+    from modules_forge import easycache_option, family_hints
+
+    selected = chosen(p, family)
+    if selected.get('easycache') is not None and selected.get('lazycache') is not None:
+        notice(p, 'easycache and lazycache cannot run together: using easycache and skipping lazycache')
+        selected['lazycache'] = None
+    for name, args in selected.items():
+        if args is None:
+            continue
+        spec = family_hints.RECIPES.get(name)
+        function = recipe(name) if spec is not None and (name in family.recipes or spec.get('universal')) else None
+        if function is None:
+            notice(p, f'{label(family)} has no recipe {name}: skipped')
+        elif spec['applies_to'] == 'unet':
+            unet = call(name, function, unet, **args)
+            if 'infotext' in spec:
+                p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    raw_recipes = getattr(p, 'recipes', None) or {}
+    cache_active = any(selected.get(name) is not None for name in ('easycache', 'lazycache'))
+    cache_disabled = any(name in raw_recipes for name in ('easycache', 'lazycache')) and getattr(p, 'easycache_mode', None) is None
+    if not cache_active and not cache_disabled:
+        unet = easycache_option.apply_option(p, unet)
+    return unet
+
+
+def picture(x):
+    import io
+    import numpy
+    import torch
+    from PIL import Image, ImageOps, ImageSequence
+    from modules_forge import media
+
+    # LoadImage of the pin: the file through PyAV, Pillow for a PIL image or a file with no frames in PyAV (animated webp)
+    if isinstance(x, str):
+        from modules.api import api
+        x = api.decode_family_image(x)
+    if isinstance(x, bytes):
+        images = media.read_video(io.BytesIO(x))[0]
+        if images.shape[0] > 0:
+            return images
+        x = Image.open(io.BytesIO(x))
+    frames = [ImageOps.exif_transpose(i).convert('RGB') for i in ImageSequence.Iterator(x)]
+    return torch.cat([torch.from_numpy(numpy.array(i).astype(numpy.float32) / 255.0)[None,] for i in frames if i.size == frames[0].size])
+
+
+def references(p, family):
+    import inspect
+    from modules_forge import prompt_route
+
+    images = getattr(p, 'reference_images', None) or []
+    encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
+    takes_latent = any('latent' in inspect.signature(function).parameters for _, function, _ in cond)
+    if not images or not encode and not takes_latent:
+        taken = 'reference_images' in cond_inputs(p, family) or any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1])
+        if images and not taken:
+            notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
+        return None
+    pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
+    vae = p.sd_model.forge_objects.vae
+    if takes_latent and getattr(vae, 'first_stage_model', None) is not None:
+        from modules import sd_vae
+        sd_vae.apply_vae_reflective_padding(vae)
+    latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []
+
+    def encoder(clip, route, text):
+        if encode:
+            name, function, args = encode[0]
+            params = inspect.signature(function).parameters
+            # an images dictionary, a single image like TextEncodeQwenImageEdit, or image1, image2... like TextEncodeQwenImageEditPlus
+            if 'images' in params:
+                given = {'images': {f'image_{i:03d}': x for i, x in enumerate(pixels)}}
+            elif 'image' in params and 'image1' not in params:
+                if len(pixels) > 1:
+                    notice(p, f'{label(family)} takes one of the reference images with its {name} recipe: {len(pixels) - 1} left out')
+                given = {'image': pixels[0]}
+            else:
+                given = {f'image{i + 1}': x for i, x in enumerate(pixels)}
+            out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, dict(given, vae=vae), args))
+        else:
+            out = prompt_route.encode(clip, route, text)
+        for name, function, args in cond:
+            if 'latent' not in inspect.signature(function).parameters:
+                out = call(name, function, out, **args)
+                continue
+            for latent in latents:
+                out = call(name, function, out, latent, **args)
+        return out
+    return encoder
+
+
+def clip_frames(x):
+    import io
+    from modules_forge import media
+
+    # the images of LoadVideo and GetVideoComponents in the pin
+    return media.read_video(io.BytesIO(x) if isinstance(x, bytes) else x)[0]
+
+
+def mask_frames(x):
+    import io
+    import numpy
+    import torch
+    from PIL import Image, ImageOps, ImageSequence
+    from modules_forge import media
+
+    # a MASK [N, H, W] from an image or a video: 1 minus the alpha channel, the MASK of LoadImage, when the alpha varies over
+    # the file, else the luminance of each frame as LoadVideo reads it, with the ITU-R 601 weights of Pillow's L in float64 so
+    # an RGB gray frame keeps its value. An alpha with one value (an opaque file, a palette PNG without transparency) holds no mask
+    def masked(images, alpha):
+        if alpha is None or alpha.min() == alpha.max():
+            return (images.double() @ torch.tensor([0.299, 0.587, 0.114], dtype=torch.float64)).float()
+        return 1.0 - alpha[..., -1]
+
+    if isinstance(x, str):
+        from modules.api import api
+        x = api.decode_family_image(x)
+    if isinstance(x, bytes):
+        images, _, alpha = media.read_video(io.BytesIO(x), with_alpha=True)
+        if images.shape[0] > 0:
+            return masked(images, alpha)
+        x = Image.open(io.BytesIO(x))
+    # Pillow, as picture: an image of the UI or a file with no frames in PyAV (animated webp)
+    frames = [ImageOps.exif_transpose(i) for i in ImageSequence.Iterator(x)]
+    frames = [i for i in frames if i.size == frames[0].size]
+    images = torch.stack([torch.from_numpy(numpy.array(i.convert('RGB')).astype(numpy.float32) / 255.0) for i in frames])
+    alpha = None
+    if 'A' in frames[0].getbands():
+        alpha = torch.stack([torch.from_numpy(numpy.array(i.getchannel('A')).astype(numpy.float32)[..., None] / 255.0) for i in frames])
+    return masked(images, alpha)
+
+
+def sound(x):
+    import io
+    from modules_forge import media
+
+    # LoadAudio of the pin
+    waveform, sample_rate = media.read_audio(io.BytesIO(x) if isinstance(x, bytes) else x)
+    return {'waveform': waveform.unsqueeze(0), 'sample_rate': sample_rate}
+
+
+def video(p, family):
+    import inspect
+    from modules_forge import prompt_route
+
+    p.video_latent = None
+    frames = {key: getattr(p, key, None) for key in ('first_frame', 'last_frame')}
+    refs = {key: getattr(p, f'reference_{key}', None) or [] for key in ('images', 'videos', 'video_audios', 'audios')}
+    listed = active(p, family, 'video')[:1]
+    found = listed if getattr(p, 'init_latent', None) is None else []
+    width, height, length = fit(p, family) if found else (None, None, None)
+    accepts = inspect.signature(listed[0][1]).parameters if listed else {}
+    takes = accepts if length is not None else {}
+    # as in generate: when it samples in stages its frame recipes take the frames
+    in_stages = family.stages is not None and getattr(p, 'init_latent', None) is None and fit(p, family)[2] is not None
+    taken = cond_inputs(p, family)
+    dropped = [key for key, x in frames.items() if x is not None and key not in takes and key not in taken]
+    if not in_stages and dropped and any(key in taken for key in frames):
+        notice(p, f"{label(family)} takes no {' and no '.join(key.replace('_', ' ') for key in dropped)} with its video conditioning recipe: left out")
+    elif not in_stages and dropped:
+        notice(p, f'{label(family)} takes the first and last frames only in a video from its video recipe: they are left out')
+    left = [f'reference_{key}' for key, x in refs.items() if x and f'ref_{key}' not in takes and (key != 'images' or 'ref_images' in accepts) and f'reference_{key}' not in taken]
+    if left:
+        notice(p, f"{label(family)} takes {', '.join(left)} only in a video from a recipe that takes them: they are left out")
+    if length is None:
+        return None
+    if p.batch_size > 1:
+        raise ValueError(f'{label(family)} takes a batch size of 1 with its video recipe: the request asks for {p.batch_size}')
+    name, function, args = found[0]
+    objects = p.sd_model.forge_objects
+    load = {'images': picture, 'videos': clip_frames, 'video_audios': sound, 'audios': sound}
+    inputs = {key: None if x is None else read_input(key, picture, x) for key, x in frames.items() if key in takes}
+    for key, items in refs.items():
+        if items and f'ref_{key}' in takes:
+            inputs[f'ref_{key}'] = {f'ref_{key[:-1]}_{i}': read_input(f'reference_{key}[{i}]', load[key], x) for i, x in enumerate(items) if x is not None}
+    if 'audio_vae' in takes:
+        inputs['audio_vae'] = getattr(objects, 'audio_vae', None)
+
+    def encoder(clip, route, text):
+        cond, latent = call(name, function, clip, **keywords(name, dict(vae=objects.vae, prompt=prompt_route.text(route, text), width=width, height=height, length=length, **inputs), args))
+        p.video_latent = latent['samples']
+        return cond
+    return encoder
+
+
+def image_recipe(p, family):
+    from modules_forge import prompt_route
+
+    found = active(p, family, 'image')[:1] if getattr(p, 'init_latent', None) is None else []
+    if not found:
+        return None
+    if p.batch_size > 1:
+        raise ValueError(f'{label(family)} takes a batch size of 1 with its image recipe: the request asks for {p.batch_size}')
+    name, function, args = found[0]
+    width, height, _ = fit(p, family)
+
+    def encoder(clip, route, text):
+        cond, latent = call(name, function, clip, prompt_route.text(route, text), width, height, **keywords(name, {'vae': p.sd_model.forge_objects.vae}, args))
+        p.video_latent = latent['samples']
+        return cond
+    return encoder
+
+
+def audio_encoder(p, family, variant=None):
+    import inspect
+    from modules_forge import family_hints, prompt_route
+
+    # the audio encode recipe encodes the prompt in place of the text encoder call, with the lyrics of the request and,
+    # when its function takes them, the seed of the sampling and the duration of the audio latent. A recipe the family
+    # requires cannot be turned off
+    for name, args in chosen(p, family).items():
+        if args is None and name in family.recipes and family_hints.RECIPES.get(name, {}).get('required'):
+            raise ValueError(f'recipe {name}: encodes the prompt of {label(family)}, it cannot be turned off')
+    found = active(p, family, 'audio_encode')[:1]
+    if not found:
+        return None
+    name, function, args = found[0]
+    takes = inspect.signature(function).parameters
+    fixed = {'lyrics': getattr(p, 'lyrics', None) or ''}
+    if 'seed' in takes:
+        fixed['seed'] = p.seeds[0]
+    if 'duration' in takes:
+        # the seconds given to the latent recipe, as both widgets share one value in the ComfyUI graph
+        latent = chosen(p, family).get(audio_latent_recipe(family)) or {}
+        fixed['duration'] = latent['seconds'] if 'seconds' in latent else audio_seconds(p, family, variant)
+    p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
+
+    def encoder(clip, route, text):
+        out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, fixed, args))
+        # a recipe that also returns the seconds of the audio it made, as the node does, gives them to the latent
+        if isinstance(out, tuple):
+            out, seconds = out
+            p.native_seconds = float(seconds)
+        return out
+    return encoder
+
+
+# typed fields of the API that only a video conditioning recipe takes
+VIDEO_FIELDS = ('control_video', 'pose_video', 'face_video', 'background_video', 'character_mask', 'camera_pose')
+
+
+def video_cond(p, family):
+    # the video conditioning recipe that runs: in a video from txt2img, as the video recipes
+    found = active(p, family, 'video_cond')[:1] if getattr(p, 'init_latent', None) is None else []
+    return found[0] if found and fit(p, family)[2] is not None else None
+
+
+def cond_inputs(p, family):
+    from modules_forge import family_hints
+
+    found = video_cond(p, family)
+    return family_hints.RECIPES[found[0]].get('inputs', {}) if found is not None else {}
+
+
+def cond_input(key, value):
+    # videos read like LoadVideo, images like LoadImage, the character mask (an image or a video) as a MASK, audios like
+    # LoadAudio, of a list field its first item
+    loaders = {'first_frame': picture, 'reference_images': picture, 'character_mask': mask_frames, 'reference_audios': sound, 'camera_pose': None}
+    field = key
+    if isinstance(value, list):
+        value, field = value[0], f'{key}[0]'
+    load = loaders.get(key, clip_frames)
+    return value if load is None else read_input(field, load, value)
+
+
+def replace_conds(name, schedules, made):
+    # the recipe returns new conds: they take the place of the encoded ones, so the sampling gets them. A recipe that
+    # splits the conds in sampling ranges (start_percent and end_percent) returns more: a prompt of one part takes them all
+    entries = [entries for scheduled in schedules for _, entries in scheduled]
+    if len(entries) == 1:
+        entries[0][:] = made
+        return
+    if sum(len(x) for x in entries) != len(made):
+        raise ValueError(f'recipe {name}: returns {len(made)} conds for {sum(len(x) for x in entries)}')
+    made = list(made)
+    for x in entries:
+        x[:], made = made[:len(x)], made[len(x):]
+
+
+def recipe_infotext(spec, name, function, args):
+    import inspect
+    import json
+
+    key = spec.get('infotext')
+    if key is None:
+        return {}
+    params = inspect.signature(function).parameters
+    scalars = {k: v for k, v in args.items() if isinstance(v, (bool, int, float, str)) and k in params and v != params[k].default}
+    return {key: name, **({f'{key} arguments': json.dumps(scalars)} if scalars else {})}
+
+
+def pasted_recipes(params):
+    import json
+    from modules_forge import family_hints
+
+    found = {}
+    for name, spec in family_hints.RECIPES.items():
+        key = spec.get('infotext')
+        if key is None or params.get(key) != name:
+            continue
+        try:
+            found[name] = json.loads(params.get(f'{key} arguments') or '{}')
+        except ValueError:
+            found[name] = {}
+    return found
+
+
+def conditioned_video(p, family, objects, parts, found):
+    import inspect
+    from modules_forge import family_hints, prompt_route
+
+    p.trim_latent = 0
+    spec = family_hints.RECIPES[found[0]] if found is not None else {}
+    takes = spec.get('inputs', {})
+    left = [key for key in VIDEO_FIELDS if getattr(p, key, None) is not None and key not in takes]
+    if left:
+        notice(p, f"{label(family)} takes {', '.join(left)} only in a video from a recipe that takes them: they are left out")
+    if found is None:
+        return None
+    name, function, args = found
+    # the recipe writes into the conds once, after they are encoded
+    if any(len(x) > 1 for x in parts[0] + parts[1]):
+        raise ValueError(f'{label(family)} takes no prompt editing with its video conditioning recipe: the prompt or the negative prompt changes during sampling')
+    given = {key: getattr(p, key, None) for key in takes}
+    given = {key: value for key, value in given.items() if value is not None and not (isinstance(value, list) and not value)}
+    # the audio encoder of the role reaches the recipes that take it, as the VAE does: without one the recipe runs with no
+    # audio encoder output
+    encoder = {'audio_encoder': getattr(objects, 'audio_encoder', None)} if 'audio_encoder' in inspect.signature(function).parameters else {}
+    if 'audio_encoder' in encoder and encoder['audio_encoder'] is None and 'reference_audios' in given:
+        notice(p, f'{label(family)} has no audio encoder for its {name} recipe: the reference audio is left out, choose one in the Audio encoder setting')
+        del given['reference_audios']
+    for key in ('reference_images', 'reference_audios'):
+        if len(given.get(key, ())) > 1:
+            notice(p, f"{label(family)} takes one of the {key.replace('_', ' ')} with its {name} recipe: {len(given[key]) - 1} left out")
+    inputs = {takes[key]: cond_input(key, value) for key, value in given.items()}
+    width, height, length = fit(p, family)
+    positive, negative = (prompt_route.flat(x) for x in parts)
+    fixed = dict(vae=objects.vae, width=width, height=height, length=length, batch_size=p.batch_size, **encoder, **inputs)
+    values = dict(zip(spec.get('outputs', ('positive', 'negative', 'latent')), call(name, function, positive, negative, **keywords(name, fixed, args))))
+    for schedules, made in zip(parts, (values['positive'], values['negative'])):
+        replace_conds(name, schedules, made)
+    p.video_latent, p.trim_latent = values['latent']['samples'], values.get('trim_latent') or 0
+    p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    if given.get('camera_pose', 'Static') != 'Static':
+        p.extra_generation_params['Camera pose'] = given['camera_pose']
+    return values['latent']
+
+
+def untag(prompt):
+    import re
+    from modules import extra_networks
+
+    text = re.sub(rf'\s*(?:{extra_networks.re_extra_net.pattern}\s*)+', '\0', prompt)
+    text = re.sub(r'^[\s,]*\0[\s,]*|[\s,]*\0[\s,]*$|,?\0(?=[,.;:!?])', '', text)
+    return text.replace('\0', ' ')
+
+
+def parse_prompts(sd_model, prompts):
+    from modules import extra_networks
+
+    texts, data = extra_networks.parse_prompts(prompts)
+    return [untag(x) for x in prompts] if applies(sd_model) else texts, data
+
+
+def rewrite(prompt, done):
+    from modules import extra_networks
+
+    text = untag(prompt)
+    return done[text] + ''.join(m.group(0) for m in extra_networks.re_extra_net.finditer(prompt)) if text in done else prompt
+
+
+def enhanced_info(key):
+    from modules import extra_networks
+    from modules_forge import family_ui
+
+    return lambda prompt_text='', **kwargs: family_ui.enhanced.get(extra_networks.parse_prompt(prompt_text)[0].strip(), {}).get(key)
+
+
+def enhance(p, family):
+    from modules_forge import family_ui
+
+    for name, function, args in active(p, family, 'prompt')[:1]:
+        done = {x: family_ui.enhance_prompt(x, p.sd_model, **args) for x in dict.fromkeys(p.prompts) if x.strip() not in family_ui.enhanced}
+        for key in ('prompts', 'hr_prompts', 'all_prompts', 'all_hr_prompts'):
+            if getattr(p, key, None):
+                setattr(p, key, [rewrite(x, done) for x in getattr(p, key)])
+    if family_ui.enhanced:
+        p.extra_generation_params.update({key: enhanced_info(key) for key in ('Prompt enhancer', 'Original prompt')})
+
+
+def composable_pre_cfg(args):
+    import math
+
+    out = args['conds_out']
+    if args['conds'][1] is None or 'sampler_cfg_function' in args['model_options']:
+        return out
+    sigma = args['sigma'][0]
+    strength = sum(c.get('strength', 1.0) for c in args['conds'][0] if not ('timestep_start' in c and sigma > c['timestep_start'] or 'timestep_end' in c and sigma < c['timestep_end']))
+    if math.isclose(strength, 1.0):
+        return out
+    return [out[1] + (out[0] - out[1]) * strength] + list(out[1:])
+
+
+def composable(p, family, unet, parts, cfg):
+    import math
+    from modules_forge import prompt_route
+
+    total = sum(prompt_route.flat([part])[0][1]['strength'] for part in parts)
+    replaced = f'{label(family)} averages the AND parts by their weights: a CFG function replaces the A1111 formula'
+    if not math.isclose(total, 1.0) and 'sampler_cfg_function' in unet.model_options:
+        notice(p, replaced)
+    elif not math.isclose(total, 1.0) and math.isclose(cfg, 1.0) and not unet.model_options.get('disable_cfg1_optimization', False):
+        notice(p, f'{label(family)} averages the AND parts by their weights at CFG 1, which leaves the negative prompt out: the weights add up to {total:g}')
+
+    def pre_cfg(args):
+        # a guider can bring its CFG function only while it samples
+        if not math.isclose(total, 1.0) and 'sampler_cfg_function' in args['model_options']:
+            notice(p, replaced)
+        return composable_pre_cfg(args)
+    unet = unet.clone()
+    unet.set_model_sampler_pre_cfg_function(pre_cfg)
+    return unet
+
+
+def infotext(p):
+    from modules import sd_text_encoder
+
+    family = p.sd_model.family
+    encoder = getattr(sd_text_encoder.current_text_encoder_option, 'te_info', None)
+    out = {'Family': family.cls, 'Variant': getattr(p, 'variant', None), 'Text encoder': sd_text_encoder.infotext_name(encoder) if getattr(encoder, 'filename', None) else None, 'Sampling mode': 'native'}
+    if family.kind in ('video', 'av'):
+        out.update({'Frames': getattr(p, 'frames', None), 'FPS': fps(p)})
+        upscale = getattr(p, 'video_upscaled', None)
+        if upscale is not None:
+            out.update({'Video upscaler': upscale[0], 'Video upscale by': upscale[1]})
+    if family.kind == 'audio':
+        sounds = getattr(p, 'native_audio', None) or []
+        # Size is the waveform image, not the audio
+        out.update({'Size': None, 'Duration': getattr(p, 'duration', None), 'Lyrics': getattr(p, 'lyrics', None) or None,
+                    'Audio duration': f'{sounds[0].shape[-1] / p.native_sample_rate:.2f} s' if sounds else None, 'Sample rate': p.native_sample_rate if sounds else None})
+    if 'audio_vae' in (family.roles or {}):
+        out['Audio VAE'] = audio_vae(p, family)
+    for role, key in (('clip_vision', 'CLIP vision'), ('audio_encoder', 'Audio encoder')):
+        if role in (family.roles or {}):
+            out[key] = role_name(family, role)
+    return out
+
+
+def audio_vae(p, family):
+    import os
+    from modules_forge import role_loader
+
+    try:
+        return os.path.basename(role_loader.vae_file(family, 'audio_vae', p.sd_model.sd_checkpoint_info))
+    except Exception:
+        return None
+
+
+def role_name(family, role):
+    import os
+    from modules_forge import role_loader
+
+    try:
+        path = role_loader.optional_file(family, role)
+    except Exception:
+        return None
+    return None if path is None else os.path.basename(path)
+
+
+def conditioned(p, family, positive, negative):
+    import inspect
+    from modules_forge import family_hints
+
+    for name, function, args in active(p, family, 'conditioning'):
+        spec = family_hints.RECIPES[name]
+        fixed = {'frame_rate': fps(p)} if 'frame_rate' in inspect.signature(function).parameters else {}
+        given = {spec['duration']: getattr(p, 'native_duration', None)} if 'duration' in spec else {}
+        positive, negative = call(name, function, positive, negative, **keywords(name, fixed, dict(given, **args)))
+        p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    if getattr(p, '_lora_hook_specs', None):
+        from modules_forge import lora_hooks
+        positive, negative = lora_hooks.apply_hooks_to_comfy_conds(p, positive, negative)
+    else:
+        import comfy.sampler_helpers
+        if not any(comfy.sampler_helpers.cond_has_hooks(c) for c in (positive, negative) if c):
+            from modules_forge import lora_hooks
+            lora_hooks.release_unused_dynamic_delegate(p.sd_model)
+    return positive, negative
+
+
+def guider(p, family, positive, negative, cfg):
+    from modules_forge import family_hints
+
+    for name, function, args in active(p, family, 'guider')[:1]:
+        scales = dict({key: cfg for key in family_hints.RECIPES[name].get('cfg', ())}, **args)
+        return lambda unet: call(name, function, unet, **keywords(name, {'positive': positive, 'negative': negative}, scales))
+    return None
+
+
+def controlled(p, unet, positive, negative, rows=None, hires=False):
+    import inspect
+    from modules_forge import family_hints
+
+    # the ControlNet units the extension kept on p, the images of the pass and of the rows of the sub-batch: a ControlNet
+    # on the conds, with the unit mask when it takes one, a model patch on the model by its recipe
+    vae = p.sd_model.forge_objects.vae
+    for unit in getattr(p, 'native_controlnets', None) or []:
+        if not unit['hires' if hires else 'first']:
+            continue
+        image = unit['image_hr' if hires else 'image']
+        # contiguous B H W C as LoadImage gives it: the layout changes the convolution kernels cuDNN picks to encode the hint
+        image = (image if rows is None else image[rows[0]:rows[-1] + 1]).movedim(1, -1).contiguous()
+        name = unit.get('patch')
+        if name is None:
+            control = unit['control']
+            if unit.get('control_type') is not None:
+                # a union ControlNet samples with a copy that has the type, as SetUnionControlNetType gives it
+                control = control.copy()
+                control.set_extra_arg('control_type', unit['control_type'])
+            mask = unit.get('mask_hr' if hires else 'mask')
+            if mask is not None and control.concat_mask:
+                mask = mask if rows is None else mask[rows[0]:rows[-1] + 1]
+                positive, negative = call('controlnet_inpaint_apply', recipe('controlnet_inpaint_apply'), positive, negative, control, vae, image, mask, unit['strength'], unit['start'], unit['end'])
+                continue
+            positive, negative = call('controlnet_apply', recipe('controlnet_apply'), positive, negative, control, image, unit['strength'], unit['start'], unit['end'], vae=vae)
+            continue
+        function = recipe(name)
+        fixed = {'model_patch': unit['control'], family_hints.RECIPES[name].get('image', 'image'): image, 'strength': unit['strength'], 'start_percent': unit['start'], 'end_percent': unit['end']}
+        unet = call(name, function, unet, **dict(fixed, **({'vae': vae} if 'vae' in inspect.signature(function).parameters else {})))
+    return unet, positive, negative
+
+
+def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None):
+    from modules_forge import prompt_route, sampling_host, sampling_link
+
+    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
+    for x in scheduled[0] + scheduled[1]:
+        prompt_route.set_ranges(x, sigmas)
+    if len(scheduled[0]) > 1:
+        unet = composable(p, family, unet, scheduled[0], cfg)
+    positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
+    unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
+    return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
+                                       sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
+                                       guider=guider(p, family, positive, negative, cfg), p=p, downscale_ratio_temporal=temporal)
+
+
+def stage_sigmas(p, family, count):
+    import numpy
+
+    tables = getattr(p, 'stage_sigmas', None)
+    if tables is None:
+        return list(family.stages['sigmas'][:count])
+    if len(tables) != count:
+        raise ValueError(f'{label(family)} samples in {count} stages: stage_sigmas has {len(tables)} lists of sigmas')
+    # the text of ManualSigmas takes no exponent
+    return [x if isinstance(x, str) else ', '.join(numpy.format_float_positional(float(v), trim='0') for v in x) for x in tables]
+
+
+def frame_recipe(p, family, kinds):
+    from modules_forge import family_hints
+
+    given = tuple(key for key in ('first_frame', 'last_frame') if getattr(p, key, None) is not None)
+    found = next((x for kind in kinds for x in active(p, family, kind) if family_hints.RECIPES[x[0]]['frames'] == given), None)
+    if given and found is None:
+        notice(p, f"{label(family)} has no frame recipe that takes {' and '.join(x.replace('_', ' ') for x in given)}: left out")
+    return found
+
+
+def frame_images(p, family, name, width, height):
+    import inspect
+    from modules_forge import family_hints
+
+    out, recipes = [], chosen(p, family)
+    for key in family_hints.RECIPES[name]['frames']:
+        image = read_input(key, picture, getattr(p, key))
+        for step in family_hints.RECIPES[name].get('images', ()):
+            if recipes.get(step) is None or step not in family.recipes:
+                continue
+            function = recipe(step)
+            sizes = {k: v for k, v in (('width', width), ('height', height)) if k in inspect.signature(function).parameters}
+            image = call(step, function, image, **keywords(step, sizes, recipes[step]))
+        out.append(image)
+    return out
+
+
+def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
+    import inspect
+    from modules import shared
+    from modules_forge import family_hints, prompt_route, sampling_host
+
+    plan, (width, height, length) = family.stages, size
+    if len(scheduled) > 1:
+        raise ValueError(f'{label(family)} samples in stages with one prompt per batch: the batch has {len(scheduled)} different prompts')
+    found = active(p, family, 'stages')[:1]
+    name, upscaler, args = found[0] if found else (None, None, {})
+    args = dict(args)
+    count = args.pop('stages', len(plan['sigmas'])) if found else 1
+    if count not in range(1, len(plan['sigmas']) + 1):
+        raise ValueError(f"recipe {name}: {label(family)} samples in 1 to {len(plan['sigmas'])} stages, not {count!r}")
+    frame = frame_recipe(p, family, ('frame', 'guide'))
+    guide = family_hints.RECIPES[frame[0]] if frame is not None and family_hints.RECIPES[frame[0]]['applies_to'] == 'guide' else None
+    count = min(count, guide.get('stages', count)) if guide is not None else count
+    tables = stage_sigmas(p, family, count)
+    sigma_name, sigma_function, sigma_args = (active(p, family, 'sigmas') or [(None, None, {})])[0]
+    takes = inspect.signature(sigma_function).parameters if sigma_function is not None else {}
+    if count > 1 and 'sigmas' not in takes:
+        raise ValueError(f"recipe {name}: {label(family)} samples in {count} stages with the sigmas of each stage, which {sigma_name or 'the scheduler'} does not take: use 1 stage")
+    if getattr(p, 'stage_sigmas', None) is not None and 'sigmas' not in takes:
+        notice(p, f'{label(family)} takes its sigmas from its {sigma_name or "scheduler"}: stage_sigmas does not apply')
+    if len(scheduled[0][0]) > 1:
+        unet = composable(p, family, unet, scheduled[0][0], p.cfg_scale)
+    positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled[0]))
+    if any(unit['first'] for unit in getattr(p, 'native_controlnets', None) or []):
+        # the stages hang no control: a ControlNet unit kept for the first pass would be lost without a word
+        notice(p, f'ControlNet has no effect on the stages of {label(family)}. Skipped')
+        skipped = [x for x in (p.extra_generation_params.get('No effect on this family') or '').split(', ') if x]
+        p.extra_generation_params['No effect on this family'] = ', '.join(dict.fromkeys(skipped + ['ControlNet']))
+    images = frame_images(p, family, frame[0], width, height) if frame is not None else []
+    scale = plan['scale'] ** (count - 1)
+    video = recipe(plan['latent'][0])(width // scale, height // scale, length, p.batch_size)
+    audio = recipe(plan['latent'][1])(length, fps(p), p.batch_size, objects.audio_vae)
+    if guide is not None:
+        for key, image in zip(guide['frames'], images):
+            fixed = {'vae': objects.vae, 'latent': video, 'image': image, 'frame_idx': {'first_frame': 0, 'last_frame': -1}[key]}
+            positive, negative, video = call(frame[0], frame[1], positive, negative, **keywords(frame[0], fixed, frame[2]))
+        picked = chosen(p, family).get(guide.get('sampler'))
+        if picked is not None and guide['sampler'] in family.recipes:
+            sampler = call(guide['sampler'], recipe(guide['sampler']), **picked)
+    factory = guider(p, family, positive, negative, p.cfg_scale)
+    for index in range(count):
+        if index > 0:
+            video, audio = recipe(plan['separate'])(latent)
+            video = call(name, upscaler, **keywords(name, {'samples': video, 'upscale_model': objects.latent_upscaler(), 'vae': objects.vae}, args))
+        if frame is not None and guide is None:
+            # a list argument of a frame recipe holds one value per stage
+            stage = {key: value[index] if isinstance(value, (list, tuple)) else value for key, value in frame[2].items()}
+            video = call(frame[0], frame[1], **keywords(frame[0], {'vae': objects.vae, 'image': images[0], 'latent': video}, stage))
+        latent = recipe(plan['concat'])(video, audio)
+        fixed = {key: value for key, value in (('sigmas', tables[index]), ('steps', p.steps), ('latent', latent)) if key in takes}
+        sigmas = None if sigma_function is None else call(sigma_name, sigma_function, **keywords(sigma_name, fixed, sigma_args))
+        if sigmas is not None and len(sigmas) < 2:
+            raise ValueError(f'{label(family)} needs at least 2 sigmas in each stage: stage {index + 1} has {len(sigmas)}')
+        if index == 0 and sigmas is not None and 'steps' not in takes and len(sigmas) - 1 != p.steps:
+            notice(p, f'{label(family)} samples with the sigmas of its stages, {len(sigmas) - 1} steps in the first one: the {p.steps} steps of the request do not apply')
+        seed = plan['noise_seeds'][index]
+        # SamplerCustomAdvanced of the pin: the noise of the stage seed over every stream and the noise mask of the latent
+        samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if seed is None else seed, sampler=sampler,
+                                              steps=p.steps if sigmas is None else len(sigmas) - 1, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
+                                              denoise_mask=latent.get('noise_mask'), preview=live_preview(p, family, unet), guider=factory, p=p)
+        latent = dict({key: value for key, value in latent.items() if key not in ('downscale_ratio_spacial', 'downscale_ratio_temporal')}, samples=samples)
+        if shared.state.interrupted or shared.state.skipped:
+            break
+    if guide is not None:
+        video, audio = recipe(plan['separate'])(latent)
+        positive, negative, video = recipe(guide['crop'])(positive, negative, video)
+        latent = recipe(plan['concat'])(video, audio)
+    return latent['samples']
+
+
+def batches(prompts, negatives):
+    if len(set(zip(prompts, negatives))) > 1:
+        return [[i] for i in range(len(prompts))]
+    return [list(range(len(prompts)))]
+
+
+def sub_batch(p, unet, latent, group, temporal=None):
+    import comfy.sample
+
+    # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
+    latent = comfy.sample.fix_empty_latent_channels(unet, latent[group[0]:group[-1] + 1], **({} if temporal is None else {'downscale_ratio_temporal': temporal}))
+    return latent, comfy.sample.prepare_noise(latent, p.seeds[0], noise_inds=group)
+
+
+def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False, temporal=None):
+    import torch
+
+    if len(groups) == 1:
+        return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires, temporal=temporal)
+    out = []
+    for group, part in zip(groups, scheduled):
+        sub, noise = sub_batch(p, unet, latent, group, temporal)
+        out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask, group, hires))
+    return torch.cat(out)
+
+
+def hires(p, family, unet, objects, latent, variant=None):
+    from modules import shared
+    from modules_forge import family_controls
+    from modules_forge.comfy_recipes import model_advanced
+
+    p.is_hr_pass = True
+    try:
+        if getattr(p, 'hr_checkpoint_info', None) is not None:
+            notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
+        latent = upscale(p, family, objects.vae, latent)
+        spec = family_controls.mu_default(family, variant)
+        if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
+            width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
+            first, mu = resolution_mu(spec, p.width, p.height), resolution_mu(spec, width, height)
+            # the second pass takes the mu of its own size, unless a script replaced the model sampling of the first
+            if mu != first and getattr(unet.get_model_object('model_sampling'), 'shift', None) == first:
+                p.extra_generation_params['Hires Mu'] = mu
+                unet = model_advanced.model_sampling_flux(unet, mu, mu, width, height)
+        steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
+        p.extra_generation_params['Hires CFG Scale'] = cfg
+        shared.state.nextjob()
+        groups = batches(p.hr_prompts, p.hr_negative_prompts)
+        scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps) for g in groups]
+        return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
+                      scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True)
+    finally:
+        p.is_hr_pass = False
+
+
+def cold_start(unet):
+    # HiDream-O1 keeps the prompt prefix K/V between calls, so a generation would depend on the previous one
+    clear = getattr(getattr(unet.model, 'diffusion_model', None), 'clear_kv_cache', None)
+    if clear is not None:
+        clear()
+
+
+def generate(p):
+    import torch
+    from modules import shared
+    from modules.processing import DecodedSamples
+    from modules_forge import family_controls, feature_gate, media, prompt_route
+
+    family = p.sd_model.family
+    p.native_seconds = None
+    stop_audio(family, txt2img=getattr(p, 'init_latent', None) is None)
+    check(family, p.sampler_name, p.scheduler)
+    if family.seed_required and p.seed is None:
+        raise ValueError(f'{label(family)} needs an integer seed, -1 for a random one: the request has none')
+    if family.max_batch and p.batch_size > family.max_batch:
+        raise ValueError(f'{label(family)} takes a batch size of at most {family.max_batch}: the request asks for {p.batch_size}')
+    variant = getattr(p, 'variant', None) or family_controls.detect_variant(family, getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'filename', None))
+    spec = (family.variants or {}).get(variant) or {}
+    needs = spec.get('recipe')
+    if needs is not None and recipe(needs) is None:
+        raise ValueError(f'{label(family)} {variant} needs its {needs} recipe, not available yet')
+    p.variant_recipe, p.variant_recipes = needs, (spec.get('defaults') or {}).get('recipes')
+    hires_fix, audio = getattr(p, 'enable_hr', False), family.kind == 'audio'
+    if hires_fix and audio:
+        notice(p, f'{label(family)} makes audio: hires fix does not apply')
+        no_effect(p, 'Hires fix')
+        hires_fix = False
+    if hires_fix:
+        check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
+        if getattr(p, 'firstpass_image', None) is not None:
+            pending(f'hires fix of a finished image ({label(family)})')
+    feature_gate.check_video(p, family)
+    enhance(p, family)
+    objects = p.sd_model.forge_objects
+    cold_start(objects.unet)
+    if audio:
+        # scripts that read the size see the waveform image of the gallery
+        p.width, p.height = media.WAVEFORM_SIZE
+    found = video_cond(p, family)
+    if found is not None and p.batch_size > 1:
+        raise ValueError(f'{label(family)} takes a batch size of 1 with its video conditioning recipe: the request asks for {p.batch_size}')
+    groups = batches(p.prompts, p.negative_prompts)
+    scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps, variant) for g in groups]
+    made = conditioned_video(p, family, objects, scheduled[0], found)
+    positive, negative = (prompt_route.flat(x) for x in scheduled[0])
+    size, init = (None, None, None) if audio else fit(p, family), getattr(p, 'init_latent', None)
+    made_audio = audio_latent(p, family, variant) if audio else {}
+    latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
+    p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
+    if p.scripts is not None:
+        p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
+    unet = recipes(p, family, p.sd_model.forge_objects.unet)
+    if family.stages is not None and init is None and size[2] is not None:
+        samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
+    else:
+        samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
+                         1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
+                         temporal=made_audio.get('downscale_ratio_temporal'))
+    if hires_fix and not (shared.state.interrupted or shared.state.skipped):
+        samples = hires(p, family, unet, objects, samples, variant)
+        groups = batches(p.hr_prompts, p.hr_negative_prompts)
+    if p.trim_latent:
+        samples = call('trim_video_latent', recipe('trim_video_latent'), {'samples': samples}, p.trim_latent)['samples']
+    if audio:
+        return DecodedSamples(waves(p, family, objects, samples))
+    pixels = decode(objects.vae, samples, family.decode_tiled) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1], family.decode_tiled) for g in groups])
+    out = DecodedSamples(images(p, pixels))
+    if getattr(p, 'native_frames', None):
+        decode_audio(p, family, objects, samples)
+    return out

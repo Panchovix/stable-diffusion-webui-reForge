@@ -16,7 +16,7 @@ exclude = [
 	"extensions-disabled",
 	"modules_forge",
 	"modules",
-	"ldm_patched",
+	"comfy",
 	"extensions-builtin",
 ]
 

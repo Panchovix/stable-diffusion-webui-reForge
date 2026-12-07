@@ -79,4 +79,5 @@ def forward_old(self: sd_hijack_clip.FrozenCLIPEmbedderWithCustomWordsBase, text
         self.hijack.comments.append(f"Used embeddings: {embedding_names}")
 
     self.hijack.fixes = hijack_fixes
-    return self.process_tokens(remade_batch_tokens, batch_multipliers)
+    z = self.process_tokens(remade_batch_tokens, batch_multipliers)
+    return (z, z.pooled) if self.return_pooled else z

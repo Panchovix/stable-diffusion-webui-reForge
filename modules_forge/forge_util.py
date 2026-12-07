@@ -6,7 +6,7 @@ import random
 import string
 import cv2
 
-from ldm_patched.modules import model_management
+from comfy import model_management
 
 
 def prepare_free_memory(aggressive=False):
@@ -95,15 +95,7 @@ def write_images_to_mp4(frame_list: list, filename=None, fps=6):
 
     full_path = os.path.join(video_folder, filename)
 
-    try:
-        import av
-    except ImportError:
-        from launch import run_pip
-        run_pip(
-            "install imageio[pyav]",
-            "imageio[pyav]",
-        )
-        import av
+    import av
 
     options = {
         "crf": str(23)

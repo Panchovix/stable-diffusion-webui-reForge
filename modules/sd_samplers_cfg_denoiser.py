@@ -1,12 +1,19 @@
 from modules.shared import opts
 import torch
+import uuid
+import gc
 from modules import prompt_parser, sd_samplers_common
 import modules.shared as shared
 from modules.script_callbacks import CFGDenoiserParams, cfg_denoiser_callback
+from modules.script_callbacks import CFGDenoisedParams, cfg_denoised_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
 from modules_forge import forge_sampler
-from ldm_patched.modules.conds import CONDRegular
-from ldm_patched.modules.samplers import sampling_function
+from comfy.conds import CONDRegular
+import comfy.samplers
+from comfy.samplers import sampling_function
+from modules_forge.comfy_recipes import perpneg
+import comfy.patcher_extension
+from comfy.patcher_extension import merge_nested_dicts
 
 
 def catenate_conds(conds):
@@ -40,6 +47,7 @@ class CFGDenoiser(torch.nn.Module):
         self.steps = None
         self.total_steps = None
         self.step = 0
+        self.cond_uuids = {}
         self.image_cfg_scale = None
         self.padded_cond_uncond = False
         self.padded_cond_uncond_v0 = False
@@ -51,13 +59,14 @@ class CFGDenoiser(torch.nn.Module):
         self.cond_scale_miltiplier = 1.0
         self.need_last_noise_uncond = False
         self.last_noise_uncond = None
+        self.sample_sigmas = None
 
     @property
     def inner_model(self):
         raise NotImplementedError()
 
     def combine_denoised(self, x_out, conds_list, uncond, cond_scale):
-        denoised_uncond = x_out[-uncond.shape[0]:]
+        denoised_uncond = x_out[-x_out.shape[0]:]
         denoised = torch.clone(denoised_uncond)
         return denoised
 
@@ -76,6 +85,11 @@ class CFGDenoiser(torch.nn.Module):
         c, uc = self.p.get_conds()
         self.sampler.sampler_extra_args['cond'] = c
         self.sampler.sampler_extra_args['uncond'] = uc
+        if getattr(self.sampler.model_wrap, 'inner_model', None) is not shared.sd_model:
+            self.sampler.model_wrap = self.inner_model
+            gc.collect()
+        if hasattr(self.sampler, 'unet'):
+            self.sampler.model, self.sampler.unet = shared.sd_model, shared.sd_model.forge_objects.unet
 
     def pad_cond_uncond(self, cond, uncond):
         empty = shared.sd_model.cond_stage_model_empty_prompt
@@ -118,7 +132,7 @@ class CFGDenoiser(torch.nn.Module):
         original_x_dtype = x.dtype
 
         if self.classic_ddim_eps_estimation:
-            acd = self.inner_model.inner_model.alphas_cumprod
+            acd = self.inner_model.inner_model.alphas_cumprod.to(sigma.device)
             fake_sigmas = ((1 - acd) / acd) ** 0.5
             real_sigma = fake_sigmas[sigma.round().long().clip(0, int(fake_sigmas.shape[0]))]
             real_sigma_data = 1.0
@@ -128,14 +142,6 @@ class CFGDenoiser(torch.nn.Module):
         if sd_samplers_common.apply_refiner(self, x):
             cond = self.sampler.sampler_extra_args['cond']
             uncond = self.sampler.sampler_extra_args['uncond']
-            # if self.p.scripts is not None:
-            #     self.p.scripts.process_before_every_sampling(
-            #         p=self.p,
-            #         x=self.init_latent,
-            #         noise=x,
-            #         c=cond,
-            #         uc=uncond,
-            #     )
 
         if getattr(shared.opts, "dynamic_clip_skip_enabled", False):
             schedule = getattr(self.p, "dynamic_clip_skip_schedule", None)
@@ -147,7 +153,10 @@ class CFGDenoiser(torch.nn.Module):
                 if selected is not None:
                     cond, uncond = selected
         cond_composition, cond = prompt_parser.reconstruct_multicond_batch(cond, self.step)
-        uncond = prompt_parser.reconstruct_cond_batch(uncond, self.step)
+        if isinstance(uncond, prompt_parser.MulticondLearnedConditioning) or hasattr(uncond, 'batch'):
+            uncond_composition, uncond = prompt_parser.reconstruct_multicond_batch(uncond, self.step)
+        else:
+            uncond_composition, uncond = None, prompt_parser.reconstruct_cond_batch(uncond, self.step)
 
         is_edit_model = shared.sd_model.cond_stage_key == "edit" and self.image_cfg_scale is not None and self.image_cfg_scale != 1.0
 
@@ -204,18 +213,34 @@ class CFGDenoiser(torch.nn.Module):
         elif shared.opts.pad_cond_uncond and cond.shape[1] != uncond.shape[1]:
             cond, uncond = self.pad_cond_uncond(cond, uncond)
 
-        # Use forge_sample
         model = self.inner_model.inner_model.forge_objects.unet.model
         control = self.inner_model.inner_model.forge_objects.unet.controlnet_linked_list
         extra_concat_condition = self.inner_model.inner_model.forge_objects.unet.extra_concat_condition
-        model_options = self.inner_model.inner_model.forge_objects.unet.model_options
+        model_options = dict(self.inner_model.inner_model.forge_objects.unet.model_options)
         if kwargs.get('model_options', None):
-            model_options = model_options.copy()
             model_options.update(kwargs['model_options'])
+        transformer_options = dict(model_options.get("transformer_options", {}))
+        transformer_options["wrappers"] = merge_nested_dicts(transformer_options.get("wrappers", {}), self.inner_model.inner_model.forge_objects.unet.wrappers)
+        transformer_options["callbacks"] = merge_nested_dicts(transformer_options.get("callbacks", {}), self.inner_model.inner_model.forge_objects.unet.callbacks)
+        if self.sample_sigmas is not None:
+            transformer_options["sample_sigmas"] = self.sample_sigmas
+        model_options["transformer_options"] = transformer_options
+        model_options["sampler_pre_cfg_function"] = list(model_options.get("sampler_pre_cfg_function", [])) + [forge_sampler.edit_strength_pre_cfg]
+        if opts.epsilon_scaling_enabled:
+            model_options["sampler_post_cfg_function"] = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
         seed = self.p.seeds[0]
 
-        uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
+        if uncond_composition is not None and len(denoiser_params.text_uncond) == len(uncond):
+            uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_uncond, uncond_composition)
+            if sum(c.get('strength', 1.0) for c in uncond_patched) <= 0:
+                for c in uncond_patched:
+                    c['strength'] = 1.0
+        else:
+            uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
         cond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_cond, cond_composition)
+        for kind, patched in (("uncond", uncond_patched), ("cond", cond_patched)):
+            for i, c in enumerate(patched):
+                c['uuid'] = self.cond_uuids.setdefault((kind, i), uuid.uuid4())
 
         if extra_concat_condition is not None:
             image_cond_in = extra_concat_condition
@@ -231,24 +256,67 @@ class CFGDenoiser(torch.nn.Module):
                 for i in range(len(cond_patched)):
                     cond_patched[i]['model_conds']['c_concat'] = CONDRegular(image_cond_in)
 
+        if getattr(self.p, 'is_hr_pass', False):
+            perp_uc = getattr(self.p, 'hr_perp_uc', None)
+            perp_scale = getattr(self.p, 'hr_perp_neg_scale', 0.0) or 0.0
+        else:
+            perp_uc = getattr(self.p, 'perp_uc', None)
+            perp_scale = getattr(self.p, 'perp_neg_scale', 0.0) or 0.0
+        perp_extra = []
+        if not skip_uncond and perp_scale > 0:
+            if perp_uc is not None:
+                perp_comp, perp_cond = prompt_parser.reconstruct_multicond_batch(perp_uc, self.step)
+                perp_extra = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(perp_cond, perp_comp)
+                for i, c in enumerate(perp_extra):
+                    c['uuid'] = self.cond_uuids.setdefault(('perp', i), uuid.uuid4())
+            elif getattr(shared.sd_model, 'cond_stage_model_empty_prompt', None) is not None:
+                perp_extra = forge_sampler.cond_from_a1111_to_patched_ldm(shared.sd_model.cond_stage_model_empty_prompt)
+                for i, c in enumerate(perp_extra):
+                    c['uuid'] = self.cond_uuids.setdefault(('perp_empty', i), uuid.uuid4())
+            if isinstance(image_cond_in, torch.Tensor) and image_cond_in.shape[0] == x.shape[0] and image_cond_in.shape[2] == x.shape[2] and image_cond_in.shape[3] == x.shape[3]:
+                for c in perp_extra:
+                    c['model_conds']['c_concat'] = CONDRegular(image_cond_in)
+
         if control is not None:
-            for h in cond_patched + uncond_patched:
+            for h in cond_patched + uncond_patched + perp_extra:
                 h['control'] = control
+
+        if perp_extra:
+            model_options['disable_cfg1_optimization'] = True
+            use_perp_branch = perp_uc is not None
+            def _perp_cfg(args):
+                perp_opts = {k: v for k, v in args['model_options'].items() if k != 'sampler_cfg_function'}
+                (extra_pred,) = comfy.samplers.calc_cond_batch(args['model'], [perp_extra], args['input'], args['sigma'], perp_opts)
+                if use_perp_branch:
+                    return args['input'] - perpneg.perp_neg(args['input'], args['cond_denoised'], extra_pred, args['uncond_denoised'], perp_scale, args['cond_scale'])
+                return args['input'] - perpneg.perp_neg(args['input'], args['cond_denoised'], args['uncond_denoised'], extra_pred, perp_scale, args['cond_scale'])
+            model_options['sampler_cfg_function'] = _perp_cfg
 
         for modifier in model_options.get('conditioning_modifiers', []):
             model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed = modifier(model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed)
 
-        if skip_uncond:
+        predict_wrappers = comfy.patcher_extension.get_all_wrappers(comfy.patcher_extension.WrappersMP.PREDICT_NOISE, model_options, is_model_options=True)
+        if predict_wrappers:
+            def _predict_noise(x_, sigma_, model_options_, seed_):
+                if skip_uncond:
+                    return sampling_function(model, x_, sigma_, None, cond_patched, 1.0, model_options_, seed_)
+                return sampling_function(model, x_, sigma_, uncond_patched, cond_patched, cond_scale, model_options_, seed_)
+            denoised = comfy.patcher_extension.WrapperExecutor.new_class_executor(_predict_noise, self, predict_wrappers).execute(x, sigma, model_options, seed)
+        elif skip_uncond:
             # Only use the conditional input when skipping unconditional
             denoised = sampling_function(model, x, sigma, None, cond_patched, 1.0, model_options, seed)
         else:
             denoised = sampling_function(model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed)
 
+        denoised_params = CFGDenoisedParams(denoised, shared.state.sampling_step, shared.state.sampling_steps, self.inner_model)
+        cfg_denoised_callback(denoised_params)
+        denoised = denoised_params.x
+
         if self.need_last_noise_uncond:
             if skip_uncond:
                 self.last_noise_uncond = torch.zeros_like(x)  # or another appropriate default
             else:
-                self.last_noise_uncond = torch.clone(denoised[-uncond.shape[0]:])
+                self.last_noise_uncond = torch.clone(denoised[-x.shape[0]:])
 
         if is_edit_model:
             denoised = self.combine_denoised_for_edit_model(denoised, cond_scale * self.cond_scale_miltiplier)

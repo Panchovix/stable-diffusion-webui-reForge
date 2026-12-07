@@ -210,7 +210,7 @@ class ControlNetPresetUI(object):
 
         def delete_preset(name: str):
             ControlNetPresetUI.delete_preset(name)
-            return gr.Dropdown.update(
+            return gr.update(
                 choices=ControlNetPresetUI.dropdown_choices(),
                 value=NEW_PRESET,
             ), gr.update(visible=False)

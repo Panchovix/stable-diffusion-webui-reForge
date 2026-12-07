@@ -1,17 +1,20 @@
 from __future__ import annotations
+import json
 import os
 from collections import namedtuple
 import enum
+import re
 
 import torch.nn as nn
 import torch.nn.functional as F
 
+import comfy.supported_models
 from modules import sd_models, cache, errors, hashes, shared
-import modules.models.sd3.mmdit
 
 NetworkWeights = namedtuple('NetworkWeights', ['network_key', 'sd_key', 'w', 'sd_module'])
 
 metadata_tags_order = {"ss_sd_model_name": 1, "ss_resolution": 2, "ss_clip_skip": 3, "ss_num_train_images": 10, "ss_tag_frequency": 20}
+sd_base_models = ("sd_v1", "sd_v2", "sdxl_", "stable-diffusion-v1", "stable-diffusion-v2", "stable-diffusion-xl")
 
 
 class SdVersion(enum.Enum):
@@ -30,7 +33,13 @@ class NetworkOnDisk:
 
         def read_metadata():
             metadata = sd_models.read_metadata_from_safetensors(filename)
-
+            raw_covers = metadata.pop('ssmd_cover_images', None)
+            if raw_covers:
+                try:
+                    if any(json.loads(raw_covers)):
+                        metadata['_has_ssmd_cover_images'] = True
+                except Exception:
+                    pass
             return metadata
 
         if self.is_safetensors:
@@ -40,9 +49,17 @@ class NetworkOnDisk:
                 errors.display(e, f"reading lora {filename}")
 
         if self.metadata:
+            raw_covers = self.metadata.get('ssmd_cover_images')
             m = {}
             for k, v in sorted(self.metadata.items(), key=lambda x: metadata_tags_order.get(x[0], 999)):
-                m[k] = v
+                if k != 'ssmd_cover_images':
+                    m[k] = v
+            if raw_covers:
+                try:
+                    if any(json.loads(raw_covers)):
+                        m['_has_ssmd_cover_images'] = True
+                except Exception:
+                    pass
 
             self.metadata = m
 
@@ -57,16 +74,31 @@ class NetworkOnDisk:
         )
 
         self.sd_version = self.detect_version()
+        self.family = self.detect_family()
+
+    def base_model(self):
+        return str(self.metadata.get('ss_base_model_version') or self.metadata.get('modelspec.architecture') or "").split("/")[0]
 
     def detect_version(self):
         if str(self.metadata.get('ss_base_model_version', "")).startswith("sdxl_"):
             return SdVersion.SDXL
         elif str(self.metadata.get('ss_v2', "")) == "True":
             return SdVersion.SD2
+        elif self.base_model() and not self.base_model().startswith(sd_base_models):
+            return SdVersion.Unknown
         elif len(self.metadata):
             return SdVersion.SD1
 
         return SdVersion.Unknown
+
+    def detect_family(self):
+        base = self.base_model()
+        if not base:
+            return None
+        if self.sd_version != SdVersion.Unknown:
+            return self.sd_version.name
+        key = re.sub(r"[^0-9a-z]", "", base.lower())
+        return next((cls.__name__ for cls in comfy.supported_models.models if cls.__name__.lower() == key), base)
 
     def set_hash(self, v):
         self.hash = v
@@ -115,10 +147,7 @@ class NetworkModule:
         self.sd_key = weights.sd_key
         self.sd_module = weights.sd_module
 
-        if isinstance(self.sd_module, modules.models.sd3.mmdit.QkvLinear):
-            s = self.sd_module.weight.shape
-            self.shape = (s[0] // 3, s[1])
-        elif hasattr(self.sd_module, 'weight'):
+        if hasattr(self.sd_module, 'weight'):
             self.shape = self.sd_module.weight.shape
         elif isinstance(self.sd_module, nn.MultiheadAttention):
             # For now, only self-attn use Pytorch's MHA

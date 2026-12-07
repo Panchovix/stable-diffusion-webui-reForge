@@ -5,27 +5,8 @@ import numpy as np
 import torch.nn.functional as F
 from torchvision.transforms import Compose
 
-from depth_anything.dpt import DPT_DINOv2
-from depth_anything.util.transform import Resize, NormalizeImage, PrepareForNet
 from .util import load_model
 from .annotator_path import models_path
-
-
-transform = Compose(
-    [
-        Resize(
-            width=518,
-            height=518,
-            resize_target=False,
-            keep_aspect_ratio=True,
-            ensure_multiple_of=14,
-            resize_method="lower_bound",
-            image_interpolation_method=cv2.INTER_CUBIC,
-        ),
-        NormalizeImage(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        PrepareForNet(),
-    ]
-)
 
 
 class DepthAnythingDetector:
@@ -34,6 +15,30 @@ class DepthAnythingDetector:
     model_dir = os.path.join(models_path, "depth_anything")
 
     def __init__(self, device: torch.device):
+        try:
+            from depth_anything.dpt import DPT_DINOv2
+            from depth_anything.util.transform import Resize, NormalizeImage, PrepareForNet
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "depth_anything package is not installed; launch without --skip-install and --skip-prepare-environment, or install "
+                "https://github.com/huchenlei/Depth-Anything/releases/download/v1.0.0/depth_anything-2024.1.22.0-py2.py3-none-any.whl"
+            ) from exc
+
+        self.transform = Compose(
+            [
+                Resize(
+                    width=518,
+                    height=518,
+                    resize_target=False,
+                    keep_aspect_ratio=True,
+                    ensure_multiple_of=14,
+                    resize_method="lower_bound",
+                    image_interpolation_method=cv2.INTER_CUBIC,
+                ),
+                NormalizeImage(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+                PrepareForNet(),
+            ]
+        )
         self.device = device
         self.model = (
             DPT_DINOv2(
@@ -52,14 +57,14 @@ class DepthAnythingDetector:
         model_path = load_model(
             "depth_anything_vitl14.pth", remote_url=remote_url, model_dir=self.model_dir
         )
-        self.model.load_state_dict(torch.load(model_path))
+        self.model.load_state_dict(torch.load(model_path, map_location="cpu"))
 
     def __call__(self, image: np.ndarray, colored: bool = True) -> np.ndarray:
         self.model.to(self.device)
         h, w = image.shape[:2]
 
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) / 255.0
-        image = transform({"image": image})["image"]
+        image = self.transform({"image": image})["image"]
         image = torch.from_numpy(image).unsqueeze(0).to(self.device)
         @torch.no_grad()
         def predict_depth(model, image):

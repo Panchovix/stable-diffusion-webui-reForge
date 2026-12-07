@@ -7,10 +7,7 @@ from modules import devices, images, sd_vae_approx, sd_samplers, sd_vae_taesd, s
 from modules.shared import opts, state
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 from modules import extra_networks
-if opts.sd_sampling == "A1111":
-    from k_diff.k_diffusion import sampling
-elif opts.sd_sampling == "ldm patched (Comfy)":
-    from ldm_patched.k_diffusion import sampling as sampling
+from modules_forge.sampling_host import scoped_torch_hijack
 
 SamplerDataTuple = namedtuple('SamplerData', ['name', 'constructor', 'aliases', 'options'])
 
@@ -177,6 +174,8 @@ def replace_torchsde_browinan():
     def torchsde_randn(size, dtype, device, seed):
         return devices.randn_local(seed, size).to(device=device, dtype=dtype)
 
+    brownian_interval = torchsde._brownian.brownian_interval
+    brownian_interval._randn_torchsde = getattr(brownian_interval, '_randn_torchsde', brownian_interval._randn)
     torchsde._brownian.brownian_interval._randn = torchsde_randn
 
 
@@ -224,14 +223,33 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
 
     with sd_models.SkipWritingToConfig():
         sd_models.reload_model_weights(info=refiner_checkpoint_info)
+    from modules_forge import args_parser, torch_compile
+    torch_compile.reconcile(sd_models.model_data.get_sd_model(), args_parser.args)
 
     if not cfg_denoiser.p.disable_extra_networks:
         extra_networks.activate(cfg_denoiser.p, cfg_denoiser.p.extra_network_data)
 
     cfg_denoiser.p.setup_conds()
+    p = cfg_denoiser.p
+    sd_model = sd_models.model_data.get_sd_model()
+    sd_model.forge_objects = sd_model.forge_objects_after_applying_lora.shallow_copy()
+    from modules import processing
+    from modules_forge import sampling_link
+    processing.apply_token_merging(sd_model, p.get_token_merging_ratio(for_hr=getattr(p, "is_hr_pass", False)))
+    sampling_link.patch_unet(p, is_refiner=True)
+    if p.scripts is not None:
+        c, uc = p.get_conds()
+        p.scripts.process_before_every_sampling(
+            p=p,
+            x=x,
+            noise=x,
+            c=c,
+            uc=uc,
+        )
+        p.modified_noise = None
     cfg_denoiser.update_inner_model()
 
-    sampling_prepare(sd_models.model_data.get_sd_model().forge_objects.unet, x=x)
+    sampling_prepare(sd_model.forge_objects.unet, x=x)
     return True
 
 
@@ -299,6 +317,7 @@ class Sampler:
             raise InterruptedException
 
         state.sampling_step = step
+        self.model_wrap_cfg.steps_done = step + 1
         shared.total_tqdm.update()
 
     def launch_sampling(self, steps, func):
@@ -306,9 +325,11 @@ class Sampler:
         self.model_wrap_cfg.total_steps = self.config.total_steps(steps)
         state.sampling_steps = steps
         state.sampling_step = 0
+        self.model_wrap_cfg.steps_done = 0
 
         try:
-            return func()
+            with scoped_torch_hijack(TorchHijack(self.p)):
+                return func()
         except RecursionError:
             print(
                 'Encountered RecursionError during sampling, returning last latent. '
@@ -328,27 +349,10 @@ class Sampler:
         self.model_wrap_cfg.mask = p.mask if hasattr(p, 'mask') else None
         self.model_wrap_cfg.nmask = p.nmask if hasattr(p, 'nmask') else None
         self.model_wrap_cfg.step = 0
+        self.model_wrap_cfg.cond_uuids = {}
         self.model_wrap_cfg.image_cfg_scale = getattr(p, 'image_cfg_scale', None)
         self.eta = p.eta if p.eta is not None else getattr(opts, self.eta_option_field, 0.0)
         self.s_min_uncond = getattr(p, 's_min_uncond', 0.0)
-
-        sampling.torch = TorchHijack(p)
-
-        # AlterSamplers (modules_forge/forge_alter_samplers.py) unconditionally
-        # bind to functions from ldm_patched.k_diffusion.sampling regardless of
-        # opts.sd_sampling, so when the A1111 backend is selected above the
-        # hijack lands on k_diff.k_diffusion.sampling and AlterSamplers miss
-        # it. Also install the hijack on the ldm_patched module when it is a
-        # distinct module object, so the randn_like intercept applies to the
-        # sampler functions AlterSamplers actually call. When the Comfy
-        # backend is selected `sampling` already IS that module and this is a
-        # no-op.
-        try:
-            from ldm_patched.k_diffusion import sampling as _ldm_patched_sampling
-        except ImportError:
-            _ldm_patched_sampling = None
-        if _ldm_patched_sampling is not None and _ldm_patched_sampling is not sampling:
-            _ldm_patched_sampling.torch = TorchHijack(p)
 
         extra_params_kwargs = {}
         for param_name in self.extra_params:
@@ -405,10 +409,7 @@ class Sampler:
         if shared.opts.no_dpmpp_sde_batch_determinism:
             return None
 
-        if opts.sd_sampling == "A1111":
-            from k_diff.k_diffusion.sampling import BrownianTreeNoiseSampler
-        elif opts.sd_sampling == "ldm patched (Comfy)":
-            from ldm_patched.k_diffusion.sampling import BrownianTreeNoiseSampler
+        from k_diff.k_diffusion.sampling import BrownianTreeNoiseSampler
         sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
         current_iter_seeds = p.all_seeds[p.iteration * p.batch_size:(p.iteration + 1) * p.batch_size]
         return BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=current_iter_seeds)

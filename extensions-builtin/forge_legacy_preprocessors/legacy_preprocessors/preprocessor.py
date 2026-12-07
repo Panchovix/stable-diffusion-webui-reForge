@@ -590,11 +590,27 @@ model_normal_bae = None
 
 
 def normal_bae(img, res=512, **kwargs):
-    pass
+    from modules_forge.shared import supported_preprocessors
+
+    out = supported_preprocessors['normalbae'](img, resolution=res or 512)
+    return out, True
 
 
 def unload_normal_bae():
-    pass
+    from modules_forge import forge_memory
+    from modules_forge._comfy import model_management
+    from modules_forge.shared import supported_preprocessors
+
+    pp = supported_preprocessors.get('normalbae')
+    if pp is not None and pp.model_patcher is not None:
+        target_id = id(pp.model_patcher.model)
+        keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) != target_id]
+        if len(keep) != len(model_management.current_loaded_models):
+            try:
+                for device in model_management.get_all_torch_devices():
+                    model_management.free_memory(1e30, device, keep)
+            finally:
+                forge_memory.drop_unloaded_models()
 
 
 model_oneformer_coco = None
@@ -774,10 +790,10 @@ class InsightFaceModel:
         img = HWC3(img)
         faces = self.model.get(img)
         if not faces:
-            raise Exception(f"Insightface: No face found in image {i}.")
+            raise Exception("Insightface: No face found in image.")
         if len(faces) > 1:
             print("Insightface: More than one face is detected in the image. "
-                        f"Only the first one will be used {i}.")
+                        "Only the first one will be used.")
         return torch.from_numpy(faces[0].normed_embedding).unsqueeze(0), False
 
     def run_model_instant_id(

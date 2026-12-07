@@ -35,11 +35,8 @@ function selected_gallery_index_id(gallery_container) {
 }
 
 function extract_image_from_gallery(gallery) {
-    if (gallery.length == 0) {
+    if (!gallery || gallery.length == 0) {
         return [null];
-    }
-    if (gallery.length == 1) {
-        return [gallery[0]];
     }
 
     var index = selected_gallery_index();
@@ -49,7 +46,8 @@ function extract_image_from_gallery(gallery) {
         index = 0;
     }
 
-    return [gallery[index]];
+    // the gallery input takes a list of images
+    return [[gallery[index]]];
 }
 
 window.args_to_array = Array.from; // Compatibility with e.g. extensions that may expect this to be around
@@ -118,8 +116,14 @@ function get_img2img_tab_index() {
     return res;
 }
 
-function create_submit_args(args) {
+function create_submit_args(args, outputCount) {
     var res = Array.from(args);
+
+    // Gradio 4 passes the values of the outputs after the inputs. Sending them back makes the gradio client put
+    // every value after a gr.State input one place off, so callers that know their outputs drop them here.
+    if (outputCount !== undefined) {
+        return res.slice(0, res.length - outputCount);
+    }
 
     // As it is currently, txt2img and img2img send back the previous output args (txt2img_gallery, generation_info, html_info) whenever you generate a new image.
     // This can lead to uploading a huge gallery of previously generated images, which leads to an unnecessary delay between submitting and beginning to generate.
@@ -164,7 +168,8 @@ function submit() {
         showRestoreProgressButton('txt2img', false);
     });
 
-    var res = create_submit_args(arguments);
+    // outputs: gallery, generation_info, html_info, html_log
+    var res = create_submit_args(arguments, 4);
 
     res[0] = id;
 
@@ -191,7 +196,8 @@ function submit_img2img() {
         showRestoreProgressButton('img2img', false);
     });
 
-    var res = create_submit_args(arguments);
+    // outputs: gallery, generation_info, html_info, html_log
+    var res = create_submit_args(arguments, 4);
 
     res[0] = id;
     res[1] = get_tab_index('mode_img2img');
@@ -208,7 +214,7 @@ function submit_extras() {
         showSubmitButtons('extras', true);
     });
 
-    var res = create_submit_args(arguments);
+    var res = create_submit_args(arguments, 3);
 
     res[0] = id;
 
@@ -280,7 +286,7 @@ function modelmerger() {
     var id = randomId();
     requestProgress(id, gradioApp().getElementById('modelmerger_results_panel'), null, function() {});
 
-    var res = create_submit_args(arguments);
+    var res = create_submit_args(arguments, 5);
     res[0] = id;
     return res;
 }
@@ -352,7 +358,12 @@ let txt2img_textarea, img2img_textarea = undefined;
 
 function restart_reload() {
     document.body.style.backgroundColor = "var(--background-fill-primary)";
-    document.body.innerHTML = '<h1 style="font-family:monospace;margin-top:20%;color:lightgray;text-align:center;">Reloading...</h1>';
+    // hide the page instead of replacing it: Gradio 4 keeps updating its components until the reload and logs an
+    // error for each one that is no longer in the document
+    for (const child of Array.from(document.body.children)) {
+        child.style.display = 'none';
+    }
+    document.body.insertAdjacentHTML('beforeend', '<h1 style="font-family:monospace;margin-top:20%;color:lightgray;text-align:center;">Reloading...</h1>');
     var requestPing = function() {
         requestGet("./internal/ping", {}, function(data) {
             location.reload();

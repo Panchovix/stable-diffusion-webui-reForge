@@ -1,0 +1,314 @@
+import importlib
+import logging
+import os
+import sys
+
+FLAGS = [
+    ("always_gpu", "--gpu-only"),
+    ("always_high_vram", "--highvram"),
+    ("always_low_vram", "--lowvram"),
+    ("always_no_vram", "--novram"),
+    ("always_offload_from_vram", "--disable-smart-memory"),
+    ("disable_smart_memory", "--disable-smart-memory"),
+    ("all_in_fp32", "--force-fp32"),
+    ("all_in_fp16", "--force-fp16"),
+    ("unet_in_bf16", "--bf16-unet"),
+    ("unet_in_fp16", "--fp16-unet"),
+    ("unet_in_fp8_e4m3fn", "--fp8_e4m3fn-unet"),
+    ("unet_in_fp8_e5m2", "--fp8_e5m2-unet"),
+    ("fp32_unet", "--fp32-unet"),
+    ("fp64_unet", "--fp64-unet"),
+    ("fp8_e8m0fnu_unet", "--fp8_e8m0fnu-unet"),
+    ("vae_in_fp16", "--fp16-vae"),
+    ("vae_in_fp32", "--fp32-vae"),
+    ("vae_in_bf16", "--bf16-vae"),
+    ("vae_in_cpu", "--cpu-vae"),
+    ("clip_in_fp8_e4m3fn", "--fp8_e4m3fn-text-enc"),
+    ("clip_in_fp8_e5m2", "--fp8_e5m2-text-enc"),
+    ("clip_in_fp16", "--fp16-text-enc"),
+    ("clip_in_fp32", "--fp32-text-enc"),
+    ("bf16_text_enc", "--bf16-text-enc"),
+    ("attention_split", "--use-split-cross-attention"),
+    ("attention_quad", "--use-quad-cross-attention"),
+    ("attention_pytorch", "--use-pytorch-cross-attention"),
+    ("use_flash_attention", "--use-flash-attention"),
+    ("disable_xformers", "--disable-xformers"),
+    ("force_upcast_attention", "--force-upcast-attention"),
+    ("disable_attention_upcast", "--dont-upcast-attention"),
+    ("dont_upcast_attention", "--dont-upcast-attention"),
+    ("pytorch_deterministic", "--deterministic"),
+    ("force_channels_last", "--force-channels-last"),
+    ("supports_fp8_compute", "--supports-fp8-compute"),
+    ("mmap_torch_files", "--mmap-torch-files"),
+    ("disable_mmap", "--disable-mmap"),
+]
+# A1111 order of preference, the backend takes a single attention flag
+A1111_ATTENTION = [
+    ("opt_split_attention", "--use-split-cross-attention"),
+    ("opt_sdp_no_mem_attention", "--use-pytorch-cross-attention"),
+    ("opt_sdp_attention", "--use-pytorch-cross-attention"),
+    ("opt_sub_quad_attention", "--use-quad-cross-attention"),
+    ("opt_split_attention_v1", "--use-split-cross-attention"),
+    ("opt_split_attention_invokeai", "--use-split-cross-attention"),
+]
+ATTENTION_FLAGS = {"attention_split": "--use-split-cross-attention", "attention_quad": "--use-quad-cross-attention",
+                   "attention_pytorch": "--use-pytorch-cross-attention", "use_flash_attention": "--use-flash-attention"}
+VALUE_FLAGS = [("reserve_vram", "--reserve-vram"), ("vram_headroom", "--vram-headroom"), ("oneapi_device_selector", "--oneapi-device-selector")]
+MEMORY_FLAGS = [
+    ("disable_async_offload", "--disable-async-offload"),
+    ("disable_pinned_memory", "--disable-pinned-memory"),
+    ("disable_dynamic_vram", "--disable-dynamic-vram"),
+    ("disable_nvml_pressure", "--disable-nvml-pressure"),
+    ("enable_dynamic_vram", "--enable-dynamic-vram"),
+    ("fast_disk", "--fast-disk"),
+    ("disable_fast_disk", "--disable-fast-disk"),
+    ("disable_comfy_compiler", "--disable-comfy-compiler"),
+]
+VRAM_FLAGS = {"--gpu-only", "--highvram", "--lowvram", "--novram", "--enable-dynamic-vram"}
+FAST_DEFAULT = ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops"]
+LOW_VRAM_HINT = ", when dynamic VRAM is on it already offloads what does not fit in VRAM, without it use --always-low-vram"
+SUB_QUAD_HINT = ", the backend sizes the sub-quadratic attention chunks itself"
+IGNORED = {
+    "always_normal_vram": "",
+    "cuda_stream": "",
+    "directml": ", use the lts branch for DirectML",
+    "disable_ipex_hijack": "",
+    "disable_opt_split_attention": ", the default attention is already pytorch attention",
+    "lowvram": LOW_VRAM_HINT,
+    "medvram": LOW_VRAM_HINT,
+    "medvram_sdxl": LOW_VRAM_HINT,
+    "nightly_builds": "",
+    "sub_quad_q_chunk_size": SUB_QUAD_HINT,
+    "sub_quad_kv_chunk_size": SUB_QUAD_HINT,
+    "sub_quad_chunk_threshold": SUB_QUAD_HINT,
+}
+
+
+def xformers_requested(args):
+    return getattr(args, "xformers", False) or getattr(args, "force_enable_xformers", False)
+
+
+def a1111_attention(args, argv):
+    requested = [(name, flag) for name, flag in A1111_ATTENTION if getattr(args, name, False)]
+    if not requested:
+        return
+    chosen = next((("--" + name.replace("_", "-"), flag) for name, flag in ATTENTION_FLAGS.items() if getattr(args, name, False)), None)
+    if xformers_requested(args):
+        name = "xformers" if getattr(args, "xformers", False) else "force_enable_xformers"
+        chosen = ("--" + name.replace("_", "-"), None)
+    if chosen is None:
+        name, flag = requested[0]
+        chosen = ("--" + name.replace("_", "-"), flag)
+        argv.append([flag])
+    for name, flag in requested:
+        if flag != chosen[1]:
+            logging.warning("--%s is ignored, %s already chooses the attention", name.replace("_", "-"), chosen[0])
+
+
+def translate(args, cpu):
+    from modules_forge import args_parser
+    argv = [["--cpu"]] if cpu else []
+    for name, flag in FLAGS:
+        if getattr(args, name) and [flag] not in argv and not (cpu and flag in VRAM_FLAGS):
+            argv.append([flag])
+    a1111_attention(args, argv)
+    if not xformers_requested(args) and ["--disable-xformers"] not in argv:
+        argv.append(["--disable-xformers"])
+    for name, flag in VALUE_FLAGS:
+        if getattr(args, name) is not None:
+            argv.append([flag, str(getattr(args, name))])
+    fast = None if args.fast is None else [feature.value for feature in args.fast] or list(FAST_DEFAULT)
+    if args.allow_fp16_accumulation:
+        fast = fast or []
+        if "fp16_accumulation" not in fast:
+            fast.append("fp16_accumulation")
+    if fast is not None:
+        argv.append(["--fast"] + fast)
+    if args.async_offload:
+        argv.append(["--async-offload", "2"])
+    for name, flag in MEMORY_FLAGS:
+        if getattr(args, name) and not (cpu and flag in VRAM_FLAGS):
+            argv.append([flag])
+    # the flags that keep dynamic VRAM off in enables_dynamic_vram() of comfy/cli_args.py
+    classic = cpu or any([flag] in argv for flag in ("--disable-dynamic-vram", "--gpu-only", "--highvram", "--novram"))
+    if args.torch_compile and not classic and not args.enable_dynamic_vram:
+        logging.warning("--torch-compile disables dynamic VRAM, torch.compile does not compile a dynamically loaded diffusion model")
+        argv.append(["--disable-dynamic-vram"])
+    if args.pin_shared_memory:
+        logging.warning("--pin-shared-memory has no effect: pinned memory is enabled by default, --disable-pinned-memory disables it")
+    for name, hint in IGNORED.items():
+        value = getattr(args, name, None)
+        # --sub-quad-q-chunk-size has a default of its own, only a value given on the command line warns
+        if value is not None and value is not False and value != args_parser.parser.get_default(name):
+            logging.warning("--%s has no effect on the reforge_comfy backend and is ignored%s", name.replace("_", "-"), hint)
+    return argv
+
+
+def enable_mslk_xformers(args, model_management):
+    if not xformers_requested(args) or model_management.XFORMERS_IS_AVAILABLE:
+        return
+    if model_management.args.disable_xformers or model_management.args.use_pytorch_cross_attention:
+        return
+    try:
+        import xformers
+        import xformers.ops
+    except Exception:
+        return
+    if not hasattr(xformers.ops, "memory_efficient_attention"):
+        return
+    model_management.XFORMERS_IS_AVAILABLE = True
+    model_management.XFORMERS_VERSION = xformers.__version__
+    model_management.XFORMERS_ENABLED_VAE = False
+    logging.warning("xformers %s detected through mslk, the VAE keeps pytorch attention", xformers.__version__)
+
+
+def console_log_level(args):
+    level = (getattr(args, "loglevel", None) or os.environ.get("SD_WEBUI_LOG_LEVEL") or "INFO").upper()
+    return "WARNING" if level == "WARN" else level
+
+
+def init_aimdo(args):
+    # main.py of the pin: before the comfy and comfy_aimdo modules that copy comfy_aimdo.control.lib are imported
+    import comfy.cli_args
+    import comfy_aimdo.control
+
+    if comfy.cli_args.enables_dynamic_vram():
+        simple_vram_headroom = None if args.reserve_vram is None else int(args.reserve_vram * 1024 ** 3)
+        comfy_aimdo.control.init(simple_vram_headroom=simple_vram_headroom, nvml_pressure=not args.disable_nvml_pressure)
+
+
+def dynamic_vram_supported(model_management):
+    if model_management.is_nvidia():
+        return True
+    if model_management.is_amd():
+        if model_management.rocm_version >= (7, 14):
+            return True
+    return False
+
+
+def enable_dynamic_vram(args, model_management, console_log_level):
+    # main.py of the pin, once comfy.model_management is imported and before any model is built
+    import comfy.cli_args
+    import comfy.memory_management
+    import comfy.model_patcher
+    import comfy_aimdo.control
+
+    if args.enable_dynamic_vram or (comfy.cli_args.enables_dynamic_vram() and dynamic_vram_supported(model_management)):
+        if (not args.enable_dynamic_vram) and (model_management.torch_version_numeric < (2, 8)):
+            logging.warning("Unsupported Pytorch detected. DynamicVRAM support requires Pytorch version 2.8 or later (2.12+ is recommended). Falling back to legacy ModelPatcher. VRAM estimates may be unreliable especially on Windows")
+        else:
+            try:
+                aimdo_initialized = comfy_aimdo.control.init_devices((d.index, int(args.vram_headroom * 1024 ** 3)) for d in model_management.get_all_torch_devices())
+            except TypeError:
+                # comfy-aimdo 0.4.9 protocol.
+                aimdo_initialized = comfy_aimdo.control.init_devices(d.index for d in model_management.get_all_torch_devices())
+
+            if aimdo_initialized:
+                if console_log_level == 'DEBUG':
+                    comfy_aimdo.control.set_log_debug()
+                elif console_log_level == 'DETAIL':
+                    try:
+                        comfy_aimdo.control.set_log_detail()
+                    except AttributeError:
+                        comfy_aimdo.control.set_log_info()
+                elif console_log_level == 'CRITICAL':
+                    comfy_aimdo.control.set_log_critical()
+                elif console_log_level == 'ERROR':
+                    comfy_aimdo.control.set_log_error()
+                elif console_log_level == 'WARNING':
+                    comfy_aimdo.control.set_log_warning()
+                else: #INFO
+                    comfy_aimdo.control.set_log_info()
+
+                comfy.model_patcher.CoreModelPatcher = comfy.model_patcher.ModelPatcherDynamic
+                comfy.memory_management.aimdo_enabled = True
+                logging.info("DynamicVRAM support detected and enabled")
+            else:
+                logging.warning("No working comfy-aimdo install detected. DynamicVRAM support disabled. Falling back to legacy ModelPatcher. VRAM estimates may be unreliable especially on Windows")
+    return comfy.memory_management.aimdo_enabled
+
+
+def check_comfy_path():
+    import comfy
+
+    expected = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "comfy")
+    paths = list(comfy.__path__)
+    if len(paths) != 1 or os.path.realpath(paths[0]) != os.path.realpath(expected):
+        raise SystemExit(f"comfy resolves to {paths} instead of only {expected}: remove the other comfy package from the Python path")
+
+
+def parse_comfy_args(argv_groups):
+    import comfy.options
+    import comfy.cli_args
+
+    known = comfy.cli_args.parser._option_string_actions
+    argv = []
+    for group in argv_groups:
+        if group[0] in known:
+            argv += group
+        else:
+            logging.warning("comfy has no %s option, it is skipped", group[0])
+    print("reforge_comfy backend args:", " ".join(argv))
+
+    saved = sys.argv
+    comfy.options.enable_args_parsing()
+    try:
+        sys.argv = [saved[0]] + argv
+        importlib.reload(comfy.cli_args)
+    finally:
+        sys.argv = saved
+        comfy.options.enable_args_parsing(False)
+
+
+def initialize():
+    # adds the A1111 flags to the parser and COMMANDLINE_ARGS to sys.argv, as launch.py does before webui.py
+    import modules.cmd_args  # noqa: F401
+    from modules_forge import args_parser
+
+    args_parser.args, _ = args_parser.parser.parse_known_args()
+    args = args_parser.args
+
+    if args.cuda_malloc:
+        from modules_forge.cuda_malloc import try_cuda_malloc
+        try_cuda_malloc()
+
+    if args.cuda_device is not None:
+        os.environ['CUDA_VISIBLE_DEVICES'] = str(args.cuda_device)
+        print("Set device to:", args.cuda_device)
+
+    import torch
+
+    cpu_wheel = torch.version.cuda is None and torch.version.hip is None and getattr(torch.version, "xpu", None) is None and not torch.backends.mps.is_available()
+    check_comfy_path()
+    parse_comfy_args(translate(args, args.always_cpu or cpu_wheel))
+    import comfy.cli_args
+    init_aimdo(comfy.cli_args.args)
+
+    from modules_forge.compat import ldm_patched_alias
+    ldm_patched_alias.install()
+
+    import comfy.model_management as model_management
+    from modules_forge import forge_memory
+    forge_memory.install_cleanup_models_gc(model_management)
+    enable_mslk_xformers(args, model_management)
+    dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))
+    import comfy.ldm.modules.attention as attention
+
+    device = model_management.get_torch_device()
+    torch.zeros((1, 1)).to(device, torch.float32)
+    model_management.soft_empty_cache()
+    print(f"reforge_comfy backend: device {device}, vram state {model_management.vram_state.name}, "
+          f"attention {attention.optimized_attention.__name__}, streams {model_management.NUM_STREAMS}, "
+          f"pinned memory {model_management.MAX_PINNED_MEMORY > 0}, dynamic vram {dynamic_vram}")
+
+    import modules_forge.patch_basic
+    modules_forge.patch_basic.patch_all_basics()
+
+    from modules_forge.shared import diffusers_dir
+
+    for key in ('HF_HOME', 'HF_DATASETS_CACHE', 'HUGGINGFACE_HUB_CACHE', 'HUGGINGFACE_ASSETS_CACHE', 'HF_HUB_CACHE'):
+        if key not in os.environ:
+            os.environ[key] = diffusers_dir
+
+    from modules_forge import families
+    families.register()

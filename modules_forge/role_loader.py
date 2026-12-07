@@ -1,0 +1,397 @@
+import functools
+import json
+import os
+import struct
+
+import torch
+
+import comfy.memory_management
+import comfy.model_detection
+import comfy.model_management
+import comfy.sd
+import comfy.supported_models
+import comfy.utils
+from modules_forge import _comfy, model_index
+
+
+def native_diffusion_model(filename):
+    entry = model_index.scan(filename)
+    if entry.get('role') != 'diffusion_model' or not entry.get('cls'):
+        return None
+    family = model_index.family(entry)
+    return family if family.sampling_mode == 'native' else None
+
+
+def rejection(path):
+    from modules_forge import family_hints
+    if not path.lower().endswith(model_index.HEADERS):
+        return None
+    with open(path, 'rb', buffering=0) as f:
+        head = f.read(8)
+        if head[:4] == b'GGUF':
+            return gguf_rejection(path)
+        size = struct.unpack('<Q', head)[0] if len(head) == 8 else 0
+        header = model_index.attempt(lambda: json.loads(model_index.read_exact(f, size))) if 0 < size <= comfy.utils._SAFETENSORS_MAX_HEADER_SIZE else None
+    if not isinstance(header, dict):
+        return None
+    if any(key.endswith('.quant_state.bitsandbytes__nf4') for key in header):
+        return family_hints.REJECTED['nf4']
+    if any(key.rsplit('.', 1)[-1] in ('proj_down', 'smooth_factor', 'wscales') for key in header) or 'svdquant' in str((header.get('__metadata__') or {}).get('quantization_config')):
+        return family_hints.REJECTED['svdquant']
+    entry = model_index.attempt(model_index.detect, path, dict(header), 8 + size)
+    family = model_index.family(entry) if entry and entry.get('cls') else None
+    if family is not None and family.rejected:
+        return f'{family.label or family.name} ({family.cls}): {family.rejected}'
+    required = (family.required or {}).get(entry['role']) if family is not None else None
+    if required is not None and required not in (header.get('__metadata__') or {}):
+        return f"{family.label or family.name} needs the {required} metadata of its {entry['role'].replace('_', ' ')}, which this file does not have"
+    forbidden = family.forbidden if family is not None else None
+    return next((text for prefix, text in (forbidden or {}).items() if any(key.startswith(prefix) for key in header)), None)
+
+
+def gguf_rejection(path):
+    from modules_forge.gguf import reader
+    try:
+        info = reader.header(path)
+    except Exception as e:
+        return f'GGUF header that cannot be read: {e}'
+    entry = reader.detect(info)
+    if entry['role'] == 'text_encoder':
+        return None
+    if entry['role'] != 'diffusion_model':
+        return f"GGUF architecture {info['arch']!r} with tensors that match no diffusion model of the pinned ComfyUI, the GGUF text encoders supported are {', '.join(reader.TEXT_ARCHS)}"
+    family = model_index.family(entry)
+    if family.sampling_mode != 'native':
+        return f'GGUF diffusion models load by role and {family.label or family.name} loads as an A1111 checkpoint, use a safetensors file'
+    return None
+
+
+def reject(path):
+    reason = rejection(path)
+    if reason is not None:
+        raise RuntimeError(f'{os.path.basename(path)}: {reason}')
+
+
+def gguf_state_dict(sd):
+    return any(hasattr(value, 'tensor_type') for value in sd.values())
+
+
+def quantized(sd, metadata):
+    return '_quantization_metadata' in (metadata or {}) or any(key.endswith(('.comfy_quant', 'scaled_fp8')) for key in sd) or gguf_state_dict(sd)
+
+
+def unet_dtype(selected, sd, metadata, filename, family=None):
+    from modules_forge import families, forge_loader
+    dtype = forge_loader.UNET_DTYPES.get(selected)
+    if dtype is None:
+        return None
+    if quantized(sd, metadata):
+        print(f'Notice: sd_unet_dtype {selected} does not apply to {os.path.basename(filename)}: its weights are quantized and keep their format')
+        return None
+    if dtype.itemsize == 1:
+        return dtype
+    if family is None:
+        config = model_index.attempt(comfy.model_detection.model_config_from_unet, sd, comfy.model_detection.unet_prefix_from_state_dict(sd), False, metadata)
+        family = families.describe(config) if config is not None else None
+    supported = family.dtypes if family is not None else ()
+    if not supported or str(dtype).removeprefix('torch.') in supported:
+        return dtype
+    names = {str(x).removeprefix('torch.'): x for x in forge_loader.UNET_DTYPES.values()}
+    fallback = next((x for x in supported if x in names), None)
+    print(f"Notice: sd_unet_dtype {selected} is not a dtype {family.label or family.name} supports ({', '.join(supported)}): loading in {fallback or 'Automatic'} instead, the setting keeps its value")
+    return names.get(fallback)
+
+
+def model_options(sd, metadata, selected_dtype, load_device, family=None, filename=''):
+    options = {'load_device': load_device, 'offload_device': comfy.model_management.unet_offload_device()}
+    dtype = unet_dtype(selected_dtype, sd, metadata, filename, family)
+    if dtype is not None:
+        options['dtype'] = dtype
+    return options
+
+
+def _reload_role_diffusion_model(filename, options, disable_dynamic=False):
+    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    with torch.inference_mode(False), torch.no_grad():
+        patcher = load_diffusion_model(sd, metadata, filename, dict(options), classic=disable_dynamic)
+        patcher.model.requires_grad_(False)
+    return patcher
+
+
+def load_diffusion_model(sd, metadata, filename, options, classic=False):
+    from modules_forge import forge_loader
+    forge_loader.check_quant_formats(sd, metadata, filename)
+    is_gguf = gguf_state_dict(sd)
+    if is_gguf:
+        from modules_forge.gguf import ops, patcher as gguf_patcher, reader
+        options = dict(options, custom_operations=ops.GGMLOps)
+        gguf_patcher.classic_notice()
+    with _comfy.cuda_device_context(options['load_device']):
+        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf or classic)
+    if patcher is None:
+        raise RuntimeError(f'Could not detect a diffusion model in {filename}')
+    if is_gguf:
+        gguf_patcher.adopt(patcher, patcher.model.diffusion_model, reader.label(metadata or {}, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
+    if classic and not is_gguf:
+        from modules_forge.unet_patcher import cast_to_archived_model_dtypes
+        with torch.inference_mode(False):
+            if hasattr(patcher.model, "requires_grad_"):
+                patcher.model.requires_grad_(False)
+            cast_to_archived_model_dtypes(patcher.model)
+            if hasattr(patcher, "model_size"):
+                patcher.size = 0
+                patcher.model_size()
+    if filename:
+        patcher.cached_patcher_init = (_reload_role_diffusion_model, (filename, dict(options)))
+    return patcher
+
+
+def clip_type(family):
+    return getattr(comfy.sd.CLIPType, family.clip_type or 'STABLE_DIFFUSION')
+
+
+def module_name(cls):
+    return f"{cls.__module__.rsplit('.', 1)[-1]}.{cls.__qualname__.split('.<locals>')[0]}"
+
+
+def expected_text_encoders(family):
+    # a class shared by several models (Lumina 2 and NewBie) names every encoder it takes
+    expected = family.te_expected
+    return () if expected is None else (expected,) if isinstance(expected, str) else tuple(expected)
+
+
+def check_text_encoder(family, clip, paths):
+    found = module_name(type(clip.cond_stage_model))
+    expected = expected_text_encoders(family)
+    if expected and found not in expected:
+        print(f"Warning: the text encoder {', '.join(os.path.basename(p) for p in paths)} loads as {found}, but {family.label or family.name} expects {' or '.join(expected)}")
+    return found
+
+
+def dequantized_formats(module):
+    formats = sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None) and getattr(m, '_full_precision_mm', False)})
+    return formats + [f'gguf {module.gguf_type}'] if getattr(module, 'gguf_type', None) else formats
+
+
+def load_text_encoders(paths, family, options=None):
+    from modules import shared
+    from modules_forge import forge_loader
+    options = options or {}
+    # ComfyUI builds three files as SD3's text encoder and four as HiDream-I1's, whatever the type
+    built = {3: 'SD3', 4: 'HIDREAM'}.get(len(paths))
+    if built is not None and clip_type(family) != getattr(comfy.sd.CLIPType, built):
+        raise RuntimeError(f"{family.label or family.name} cannot load the text encoder {', '.join(os.path.basename(p) for p in paths)}: ComfyUI reads {len(paths)} files only as the {'SD3' if built == 'SD3' else 'HiDream-I1'} text encoder")
+    state_dicts, tokenizer_data, labels = [], {}, []
+    gguf_paths = [path for path in paths if path.lower().endswith('.gguf')]
+    if gguf_paths:
+        from modules_forge.gguf import require
+        require(gguf_paths[0])
+        from modules_forge.gguf import ops, patcher as gguf_patcher, reader
+        options = dict(options, custom_operations=ops.GGMLOps, initial_device=options.get('initial_device', comfy.model_management.text_encoder_offload_device()))
+    for path in paths:
+        reject(path)
+        if path in gguf_paths:
+            sd, metadata = reader.load_text_encoder(path)
+            labels.append(reader.label(metadata, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
+        else:
+            sd, metadata = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
+            forge_loader.check_quant_formats(sd, metadata, path)
+            if gguf_paths and quantized(sd, metadata):
+                raise RuntimeError(f'{os.path.basename(path)}: a quantized safetensors text encoder cannot load together with the GGUF text encoder {os.path.basename(gguf_paths[0])}')
+        if options.get('custom_operations') is None:
+            sd, metadata = comfy.utils.convert_old_quants(sd, model_prefix='', metadata=metadata)
+        for key, value in (metadata or {}).items():
+            if key.endswith('_tokenizer_json'):
+                if tokenizer_data.get(key, value) != value:
+                    raise ValueError(f'Conflicting embedded tokenizer: {key}')
+                tokenizer_data[key] = value
+        state_dicts.append(sd)
+    if gguf_paths:
+        gguf_patcher.classic_notice()
+    clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(gguf_paths))
+    if gguf_paths:
+        gguf_patcher.adopt(clip.patcher, clip.cond_stage_model, '+'.join(sorted(set(labels))))
+    check_text_encoder(family, clip, paths)
+    formats = dequantized_formats(clip.cond_stage_model)
+    if formats:
+        print(f"Notice: the text encoder {', '.join(os.path.basename(p) for p in paths)} stores {', '.join(formats)} weights and dequantizes them to encode")
+    return clip
+
+
+def role_roots(role):
+    from modules import paths, shared
+    flag = getattr(shared.cmd_opts, model_index.FLAGS.get(role, ''), None)
+    extra = flag if isinstance(flag, list) else [flag] if flag else []
+    return [os.path.realpath(root) for root in [os.path.join(paths.models_path, folder) for folder in model_index.FOLDERS[role]] + extra]
+
+
+def te_model(option):
+    info = getattr(option, 'te_info', None)
+    return model_index.scan(info.filename).get('te_model') if info is not None else None
+
+
+def text_encoder_option(family, checkpoint_info, fallback=True):
+    from modules import sd_text_encoder, shared
+    options = sd_text_encoder.text_encoder_options
+    selected = getattr(shared.opts, 'sd_text_encoder', None) or 'Automatic'
+    roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
+    preferred = (family.roles or {}).get('text_encoder')
+    automatic = next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
+    if selected not in ('Automatic', 'None'):
+        option = next((x for x in options if x.label == selected), None)
+        if option is None:
+            raise RuntimeError(f"Text encoder '{selected}' not found: put {selected.removeprefix('TE: ')}.safetensors in models/text_encoders or choose another one in the Text Encoder setting")
+        reference = te_model(automatic) if automatic is not None else None
+        found = te_model(option)
+        if reference is None or found == reference:
+            return option
+        reason = f"sd_text_encoder {selected} is {f'a {found}' if found else 'not a'} text encoder, but {family.label or family.name} uses {reference} ({automatic.label})"
+        if not fallback:
+            raise RuntimeError(reason)
+        print(f'Notice: {reason}. Loading {automatic.label} instead, the setting keeps its value')
+        return automatic
+    if automatic is not None:
+        return automatic
+    needed = f'{preferred}.safetensors' if preferred else 'a text encoder'
+    raise RuntimeError(f'{family.label or family.name} needs a text encoder: put {needed} in models/text_encoders or choose one in the Text Encoder setting')
+
+
+def text_encoder_loaded(model):
+    from modules import sd_models, sd_text_encoder
+    info = getattr(model, 'sd_checkpoint_info', None)
+    family = native_diffusion_model(info.filename) if info is not None and any(x is model for x in sd_models.model_data.loaded_sd_models) else None
+    loaded = sd_text_encoder.current_text_encoder_option
+    return family is not None and loaded is not None and text_encoder_option(family, info, fallback=False).label == loaded.label
+
+
+def latent_stream(family):
+    fmt = next(cls for cls in comfy.supported_models.models if cls.__name__ == family.cls).latent_format()
+    latent = fmt.fix_empty_latent(torch.zeros([1, fmt.latent_channels] + [1] * fmt.latent_dimensions))
+    return (latent.unbind()[0] if latent.is_nested else latent).shape[1], fmt.latent_dimensions
+
+
+def load_vae(path, family=None):
+    from modules_forge import family_hints, forge_loader
+    if path.lower().endswith('.gguf'):
+        raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
+    reject(path)
+    sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
+    forge_loader.check_quant_formats(sd, metadata, path)
+    vae = comfy.sd.VAE(sd=sd, metadata=metadata)
+    vae.throw_exception_if_invalid()
+    if family is not None:
+        channels, dimensions = latent_stream(family)
+        if (vae.latent_channels, vae.latent_dim) != (channels, dimensions):
+            raise RuntimeError(f'The VAE {os.path.basename(path)} makes latents with {vae.latent_channels} channels in {vae.latent_dim} dimensions, but {family.label or family.name} uses {channels} channels in {dimensions} dimensions')
+    from modules import sd_vae
+    sd_vae.apply_vae_reflective_padding(vae)
+    return vae
+
+
+def pixel_space(family):
+    latent = getattr(family, 'latent', None) or {}
+    return (latent.get('channels'), latent.get('dimensions'), latent.get('spatial')) == (3, 2, 1)
+
+
+def vae_file(family, role, checkpoint_info):
+    from modules import sd_vae, shared
+    from modules_forge import family_controls, family_ui
+    preferred = (family.roles or {}).get(role)
+    if family_controls.INDEX_ROLES.get(role, 'vae') != 'vae':
+        found = {name: entry['file'] for entry in family_controls.role_entries(role) for name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+        path = found.get(getattr(shared.opts, f'sd_{role}', None)) or found.get(preferred)
+        if path is None:
+            raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {preferred}.safetensors in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]} or choose one in the {role.replace("_", " ").capitalize()} setting')
+        return path
+    path = sd_vae.resolve_vae(checkpoint_info.filename).vae if role == 'vae' else family_ui.role_file('vae', getattr(shared.opts, f'sd_{role}', None))
+    path = path or sd_vae.find_vae(preferred)
+    if path is None:
+        needed = f'{preferred}.safetensors' if preferred else 'a VAE'
+        raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {needed} in models/VAE or models/vae or choose one in the VAE setting')
+    return path
+
+
+def latent_upscaler(family, checkpoint_info):
+    from modules_forge.comfy_recipes import hunyuan
+    # loaded on first use: only the recipes with an upscale stage need it
+    return functools.cache(lambda: hunyuan.latent_upscale_model_loader(vae_file(family, 'latent_upscaler', checkpoint_info)))
+
+
+def optional_file(family, role):
+    from modules import shared
+    from modules_forge import family_controls
+    # a role the family runs without: Automatic loads the file the family names, none when it names none or the file is
+    # not there
+    name = getattr(shared.opts, family_controls.ROLES[role], None)
+    preferred = (family.roles or {}).get(role)
+    if (not name or name == 'Automatic') and preferred is None:
+        return None
+    found = {key: entry['file'] for entry in family_controls.role_entries(role) for key in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+    if not name or name == 'Automatic':
+        return found.get(preferred)
+    if name not in found:
+        raise RuntimeError(f"{family.label or family.name}: {family_controls.ROLES[role]} {name!r} not found: put it in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]} or use Automatic")
+    return found[name]
+
+
+def optional_role(family, role):
+    from modules_forge import family_controls
+    # CLIPVisionLoader and AudioEncoderLoader of the pin on the file of the setting
+    path = optional_file(family, role)
+    if path is None:
+        preferred = (family.roles or {}).get(role)
+        if preferred is not None:
+            print(f"Notice: {family.label or family.name} takes the {role.replace('_', ' ')} {preferred}, not found in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]}: none is loaded")
+        return None
+    if role == 'clip_vision':
+        from modules_forge.comfy_recipes import clip_vision
+        model = clip_vision.clip_vision_loader(path)
+    else:
+        from modules_forge.comfy_recipes import audio_encoder
+        model = audio_encoder.audio_encoder_loader(path)
+    print(f"Loaded {role.replace('_', ' ')} {os.path.basename(path)} by role")
+    return model
+
+
+@torch.inference_mode()
+def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
+    from modules import sd_vae
+    load_device = comfy.model_management.get_torch_device()
+    options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
+    from modules_forge import forge_loader, torch_compile
+    # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
+    # torch.compile does not compile a dynamically loaded model, so with compile on the family loads classic, as GGUF weights do
+    classic = torch_compile.wanted(family, forge_loader.args)
+    dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict) and not classic
+    ordinary = torch_compile.compiles(family, forge_loader.args, dynamic)
+    with torch.inference_mode(not ordinary):
+        parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options, classic=classic)}
+    torch_compile.mark(parts['diffusion_model'], ordinary and not parts['diffusion_model'].is_dynamic())
+    option = text_encoder_option(family, checkpoint_info)
+    encoder = option.create_text_encoder(family)
+    encoder.option = option
+    encoder._load_clip_from_checkpoint()
+    parts['text_encoder'] = encoder
+    if pixel_space(family):
+        # the pixel_space choice of ComfyUI's VAELoader: the family samples RGB pixels and has no VAE file
+        parts['vae'] = comfy.sd.VAE(sd={'pixel_space_vae': torch.tensor(1.0)})
+        print(f'{family.label or family.name} samples in pixel space: no VAE file is loaded')
+    else:
+        path = vae_file(family, 'vae', checkpoint_info)
+        try:
+            parts['vae'] = load_vae(path, family)
+        except Exception as e:
+            fallback = sd_vae.find_vae((family.roles or {}).get('vae'))
+            if fallback is None or os.path.realpath(fallback) == os.path.realpath(path):
+                raise
+            print(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
+            parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
+        print(f'Loaded VAE {os.path.basename(path)} by role')
+    if 'audio_vae' in (family.roles or {}):
+        parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))
+    if 'latent_upscaler' in (family.roles or {}):
+        parts['latent_upscaler'] = latent_upscaler(family, checkpoint_info)
+    for role in ('clip_vision', 'audio_encoder'):
+        if role in (family.roles or {}):
+            parts[role] = optional_role(family, role)
+    return parts

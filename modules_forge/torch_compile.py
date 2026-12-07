@@ -1,0 +1,467 @@
+import contextlib
+import dataclasses
+import functools
+import inspect
+import logging
+import os
+import warnings
+
+import torch
+
+import comfy.utils
+from comfy.patcher_extension import WrappersMP
+from comfy.quant_ops import QUANT_ALGOS
+from modules.paths_internal import data_path
+from modules_forge import block_modifiers
+
+COMPILE_KEY = "torch.compile"
+EAGER_SETTING = "torch_compile_eager is on in Settings"
+RECOMPILE_LIMIT = 64
+# bumped when a fake kernel changes, the FX graph cache does not key on fake implementations
+INDUCTOR_CACHE = "inductor-2"
+STEP_KEYS = ("sample_sigmas", "cond_or_uncond", "uuids", "sigmas")
+# the inductor options of the torch_compile_options setting and their flags, triton.cudagraphs has its own setting
+FLAG_OPTIONS = {
+    "epilogue_fusion": "torch_compile_epilogue_fusion",
+    "max_autotune": "torch_compile_max_autotune",
+    "fallback_random": "torch_compile_fallback_random",
+    "shape_padding": "torch_compile_shape_padding",
+    "trace.enabled": "torch_compile_trace",
+    "trace.graph_diagram": "torch_compile_graph_diagram",
+}
+
+
+# TRITON_LIBDEVICE_PATH the server started with, otherwise inductor sets it while emulate_precision_casts is on
+STARTUP_LIBDEVICE = os.environ.get("TRITON_LIBDEVICE_PATH")
+# without a CUDA toolkit emulate_precision_casts keeps Triton's bundled libdevice, a 1 ULP difference in pow and erf
+warnings.filterwarnings("ignore", message=r".*; using Triton's bundled libdevice")
+
+
+def skip_step_guards(guard_entries):
+    return [not ("transformer_options" in entry.name and any(f"['{key}']" in entry.name for key in STEP_KEYS)) for entry in guard_entries]
+
+
+AUDIO_TIME_AXIS = {"LTXAV": 2, "MiniMaxH3": 3}
+
+
+def dynamic_dims(family):
+    if family is None:
+        return 4, [2, 3]
+    if family.nested:
+        audio = AUDIO_TIME_AXIS.get(family.name)
+        return list, {5: [2, 3, 4], **({4: [audio]} if audio is not None else {})}
+    dimensions = (family.latent or {}).get("dimensions")
+    if dimensions == 2:
+        return 4, [2, 3]
+    if dimensions == 3:
+        return 5, ([2] if family.kind in ("video", "av") else []) + [3, 4]
+    return None, []
+
+
+def dynamic_dims_hook(family):
+    ndim, dims = dynamic_dims(family)
+    # a hard mark raises when the model specializes the dim (Wan frames in its RoPE), a soft one recompiles
+    mark = torch._dynamo.mark_dynamic if family is None else torch._dynamo.maybe_mark_dynamic
+
+    def mark_dims_dynamic(module, args):
+        if not dims or not args:
+            return
+        if ndim is list:
+            if isinstance(args[0], (list, tuple)):
+                for x in args[0]:
+                    if isinstance(x, torch.Tensor) and x.ndim in dims:
+                        mark(x, dims[x.ndim])
+        elif isinstance(args[0], torch.Tensor) and args[0].ndim == ndim:
+            mark(args[0], dims)
+
+    return mark_dims_dynamic
+
+
+def setting(name, default="Command line"):
+    from modules import shared
+    return getattr(shared.opts, name, default)
+
+
+def option():
+    return setting("torch_compile")
+
+
+def mode_option():
+    return setting("torch_compile_mode")
+
+
+def eager_option():
+    return bool(setting("torch_compile_eager", False))
+
+
+def on_off(selected, flag):
+    if selected in ("on", "off"):
+        return selected == "on"
+    return bool(flag)
+
+
+def emulate_option(cmd_args):
+    """emulate_precision_casts of the setting and the flags, None for Automatic"""
+    selected = setting("torch_compile_emulate_precision_casts")
+    if selected in ("on", "off"):
+        return selected == "on"
+    if selected == "Automatic":
+        return None
+    if getattr(cmd_args, "torch_compile_no_emulate_precision_casts", False):
+        return False
+    return True if getattr(cmd_args, "torch_compile_emulate_precision_casts", False) else None
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    backend: str
+    mode: str
+    cudagraphs: bool
+    static: bool
+    options: tuple
+    # None follows the family, see emulate_for
+    emulate_precision_casts: bool | None = None
+    # whether cudagraphs comes from the Settings radio, for the warnings only
+    cudagraphs_setting: bool = dataclasses.field(default=False, compare=False)
+
+
+@functools.cache
+def warn_unknown_mode(mode):
+    logging.warning("torch.compile: this torch has no mode %s, compiling with mode default", mode)
+
+
+def settings(cmd_args):
+    """The compile configuration of the Settings, each knob in Command line falls back to its flag"""
+    backend = setting("torch_compile_backend")
+    backend = cmd_args.torch_compile_backend if backend == "Command line" else backend
+    mode = mode_option()
+    mode = cmd_args.torch_compile_mode if mode == "Command line" else mode
+    if backend == "inductor":
+        from torch._inductor import list_mode_options
+
+        # lite is missing from older torch builds
+        if mode not in list_mode_options():
+            warn_unknown_mode(mode)
+            mode = "default"
+    graphs = setting("torch_compile_cudagraphs")
+    chosen = set(setting("torch_compile_options", None) or ()) | {key for key, flag in FLAG_OPTIONS.items() if getattr(cmd_args, flag, False)}
+    return Settings(backend=backend, mode=mode,
+                    cudagraphs=on_off(graphs, getattr(cmd_args, "torch_compile_cudagraphs", False)),
+                    static=on_off(setting("torch_compile_static"), getattr(cmd_args, "torch_compile_static", False)),
+                    options=tuple(key for key in FLAG_OPTIONS if key in chosen),
+                    emulate_precision_casts=emulate_option(cmd_args),
+                    cudagraphs_setting=graphs in ("on", "off"))
+
+
+def eager_reason(model, transformer_options):
+    if eager_option():
+        return EAGER_SETTING
+    if block_modifiers.active(transformer_options):
+        return "block modifiers are set"
+    # an extension that swaps modules during the call leaves its name in model_options["transformer_options"]
+    requested = transformer_options.get("eager_reason")
+    if requested:
+        return str(requested)
+    if getattr(model, "model_lowvram", False):
+        return "the model is partially loaded (lowvram)"
+    patcher = getattr(model, "current_patcher", None)
+    if patcher is not None and patcher.weight_wrapper_patches:
+        return "weight wrapper patches are set"
+    return None
+
+
+def wanted(family, cmd_args):
+    return on_off(option(), cmd_args.torch_compile)
+
+
+def compile_mode(cmd_args):
+    return settings(cmd_args).mode
+
+
+def effective_mode(cmd_args):
+    config = settings(cmd_args)
+    return config.mode if config.backend == "inductor" else config.backend
+
+
+def compiles(family, cmd_args, dynamic):
+    # apply() does not compile a dynamically loaded diffusion model
+    return wanted(family, cmd_args) and not dynamic
+
+
+def mark(unet, capable):
+    # on the inner model, which the clones of the patcher share
+    unet.model.compile_capable = bool(capable)
+
+
+def capable(unet):
+    """Whether the diffusion model was loaded classic with ordinary weights, so it can be compiled without a reload"""
+    return bool(getattr(getattr(unet, "model", None), "compile_capable", False))
+
+
+def model_unet(sd_model):
+    objects = getattr(sd_model, "forge_objects_original", None) or getattr(sd_model, "forge_objects", None)
+    return getattr(objects, "unet", None)
+
+
+def load_settings(sd_model):
+    return {"torch_compile_capable": capable(model_unet(sd_model))}
+
+
+def load_settings_changed(recorded, cmd_args):
+    """Why a model loaded with the recorded compile support has to load again now, None if it does not"""
+    if wanted(None, cmd_args) and not recorded.get("torch_compile_capable", False):
+        return "it was loaded without compile support, torch.compile is now on"
+    return None
+
+
+def emulate_for(config, family):
+    """emulate_precision_casts of a compile of family, Automatic takes the hint of the family and is off without one"""
+    if config.emulate_precision_casts is not None:
+        return config.emulate_precision_casts
+    return bool(getattr(family, "compile_emulate_precision_casts", False))
+
+
+def settings_key(cmd_args, family=None):
+    # what compile_kwargs reads from the settings and the flags, the rest of the kwargs is fixed for a loaded model
+    config = settings(cmd_args)
+    # emulate_precision_casts is an inductor option, it does not rebuild the cudagraphs backend
+    if config.backend != "inductor":
+        return dataclasses.replace(config, emulate_precision_casts=True)
+    # resolved, so Automatic recompiles for a family that resolves otherwise and not for the same one
+    return dataclasses.replace(config, emulate_precision_casts=emulate_for(config, family))
+
+
+def toolkit_libdevice_off():
+    """Undoes the CUDA toolkit libdevice an emulated compile left in the process, so off compiles like a server started with it off"""
+    if STARTUP_LIBDEVICE is not None or os.environ.pop("TRITON_LIBDEVICE_PATH", None) is None:
+        return
+    try:
+        from triton import knobs
+    except ImportError:
+        return
+    del knobs.nvidia.libdevice_path
+
+
+class CompiledApplyModel:
+    def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False, emulate=False):
+        self.compiled = compiled
+        self.cudagraphs = cudagraphs
+        self.mode = mode
+        self.settings = settings
+        self.static = static
+        self.emulate = emulate
+        self.eager_reason = None
+        self.new_batch()
+
+    def new_batch(self):
+        # the calls of the current batch, for the infotext
+        self.compiled_calls = 0
+        self.eager_reasons = []
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __call__(self, executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
+        reason = eager_reason(executor.class_obj, transformer_options)
+        if reason != self.eager_reason:
+            self.eager_reason = reason
+            if reason is not None:
+                logging.warning("torch.compile: %s, running without torch.compile until that changes", reason)
+        if reason is not None:
+            if reason not in self.eager_reasons:
+                self.eager_reasons.append(reason)
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        self.compiled_calls += 1
+        original = comfy.utils.set_attr(executor.class_obj, "diffusion_model", self.compiled)
+        try:
+            if self.cudagraphs:
+                torch.compiler.cudagraph_mark_step_begin()
+                return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs).clone()
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        finally:
+            comfy.utils.set_attr(executor.class_obj, "diffusion_model", original)
+
+
+def compile_kwargs(cmd_args, sage, family=None):
+    config = settings(cmd_args)
+    backend = config.backend
+    if backend == "cudagraphs":
+        if sage:
+            logging.warning("torch.compile: the cudagraphs backend is not used with sage attention, the model runs without torch.compile")
+            return None
+        options = {}
+    else:
+        from torch._inductor import list_mode_options
+
+        mode = config.mode
+        options = dict(list_mode_options(mode))
+        options.update({key: True for key in config.options})
+        # keeps the bf16/fp16 rounding of eager between fused ops, explicit so TORCHINDUCTOR_EMULATE_PRECISION_CASTS does not decide
+        options["emulate_precision_casts"] = emulate_for(config, family)
+        if config.cudagraphs:
+            options["triton.cudagraphs"] = True
+        if sage or not config.cudagraphs:
+            if options.get("triton.cudagraphs"):
+                source = "the torch.compile CUDA graphs setting" if config.cudagraphs_setting else "--torch-compile-cudagraphs"
+                sources = ([f"mode {mode}"] if list_mode_options(mode).get("triton.cudagraphs") else []) + ([source] if config.cudagraphs else [])
+                if sage:
+                    reason = "sage attention is active"
+                else:
+                    reason = "torch.compile CUDA graphs is off in Settings" if config.cudagraphs_setting else "--torch-compile-cudagraphs is not set"
+                logging.warning("torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)", " and ".join(sources), reason)
+            options["triton.cudagraphs"] = False
+    static = config.static
+    print(f"torch.compile: {backend} backend, options {options}" + (", static shapes" if static else ""))
+    options["guard_filter_fn"] = skip_step_guards
+    limit = {"recompile_limit": RECOMPILE_LIMIT} if "recompile_limit" in inspect.signature(torch.compile).parameters else {}
+    return dict(backend=backend, options=options, dynamic=False if static else None, **limit)
+
+
+@functools.cache
+def warn_unsupported_attention():
+    logging.warning("torch.compile: split and sub-quadratic attention are not supported under compile, running eager")
+
+
+def dynamic_notice(cmd_args):
+    # --torch-compile turns dynamic VRAM off unless --enable-dynamic-vram keeps it on
+    if getattr(cmd_args, "torch_compile", False):
+        print("torch.compile is on in Settings but the server runs with dynamic VRAM: --enable-dynamic-vram keeps it on, start the server without it to compile")
+    else:
+        print("torch.compile is on in Settings but the server runs with dynamic VRAM: start it with --disable-dynamic-vram (or --torch-compile) to compile")
+
+
+def apply(unet, cmd_args, family=None):
+    if unet.is_dynamic():
+        logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
+        if option() == "on":
+            dynamic_notice(cmd_args)
+        return
+    # the kernel forge_loader.apply_attention_override recorded on this model, a per-model override or the backend one
+    kernel = getattr(unet, "attention_kernel", None)
+    if kernel in ("split", "sub_quad"):
+        warn_unsupported_attention()
+        return
+    w4a8 = sorted({m.quant_format for m in unet.model.diffusion_model.modules() if QUANT_ALGOS.get(getattr(m, "quant_format", None), {}).get("comfy_tensor_layout") == "AsymW4A8Int8Layout"})
+    if w4a8:
+        logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
+        return
+    import comfy.model_management
+
+    # sage counts only when that kernel is sage, or the backend attention is sage
+    sage3 = None
+    if kernel == "sage3":
+        from modules_forge import attention_sage3
+        sage3 = attention_sage3.function(unet.load_device)
+    sage = kernel in ("sage", "sage3") or comfy.model_management.sage_attention_enabled()
+    kwargs = compile_kwargs(cmd_args, bool(sage), family)
+    if kwargs is None:
+        # a wrapper built with earlier settings would keep the model compiled
+        unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+        return
+    if sage3 is not None:
+        attention_sage3.compile_through_op()
+    emulate = kwargs["options"].get("emulate_precision_casts")
+    if emulate is False:
+        toolkit_libdevice_off()
+    import torch._dynamo
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    if os.environ.get("TORCHINDUCTOR_CACHE_DIR", default_cache_dir()) == default_cache_dir():
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(data_path, "cache", INDUCTOR_CACHE)
+    if hasattr(torch._dynamo.config, "recompile_limit"):
+        torch._dynamo.config.recompile_limit = RECOMPILE_LIMIT
+        torch._dynamo.config.accumulated_recompile_limit = 512
+    else:
+        torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
+    compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
+    static = kwargs["dynamic"] is False
+    if not static:
+        compiled.register_forward_pre_hook(dynamic_dims_hook(family))
+    unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+    cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
+    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args, family), static, emulate is True))
+
+
+def patcher_wrapper(unet):
+    if unet is None or not hasattr(unet, "get_wrappers"):
+        return None
+    return next((w for w in unet.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY) if isinstance(w, CompiledApplyModel)), None)
+
+
+def compiled_wrapper(sd_model):
+    return patcher_wrapper(getattr(getattr(sd_model, "forge_objects", None), "unet", None))
+
+
+def reconcile(sd_model, cmd_args):
+    """Brings the compile wrapper of the base patcher in line with the settings, before the LoRA clone of the generation"""
+    unet = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
+    if unet is None or not hasattr(unet, "get_wrappers"):
+        return
+    family = getattr(sd_model, "family", None)
+    if not wanted(family, cmd_args):
+        state = "off"
+    elif not capable(unet):
+        state = "unsupported"
+    else:
+        state = settings_key(cmd_args, family)
+    # each message once per change of state, not per generation
+    if getattr(sd_model, "compile_state", None) == state:
+        return
+    sd_model.compile_state = state
+    wrapper = patcher_wrapper(unet)
+    if state == "off":
+        if wrapper is not None:
+            unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+            print("torch.compile: off in Settings, the model runs eager")
+    elif state == "unsupported":
+        print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
+    elif wrapper is None or wrapper.mode != effective_mode(cmd_args) or wrapper.settings != state:
+        if family is not None and not family.compile_verified:
+            print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
+        apply(unet, cmd_args, family)
+        built = patcher_wrapper(unet)
+        if built is None and wrapper is not None:
+            print("torch.compile: the model runs eager from the next step")
+        elif built is not None and built is not wrapper:
+            print(f"torch.compile: {built.mode} from the next step")
+    # a LoRA clone kept from an earlier generation (the LoRA did not change) does not see the base patcher again
+    target = patcher_wrapper(unet)
+    for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
+        other = getattr(objects, "unet", None)
+        if other is None or other is unet or not hasattr(other, "get_wrappers") or patcher_wrapper(other) is target:
+            continue
+        other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+        if target is not None:
+            other.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, target)
+
+
+def new_batch(sd_model):
+    wrapper = compiled_wrapper(sd_model)
+    if wrapper is not None:
+        wrapper.new_batch()
+
+
+def infotext(sd_model):
+    # models loaded without compile stay out, so references recorded without it do not change
+    wrapper = compiled_wrapper(sd_model)
+    if wrapper is None:
+        return None
+    # the cudagraphs backend already names its CUDA graphs
+    mode = wrapper.mode + (" cudagraphs" if wrapper.cudagraphs and wrapper.mode != "cudagraphs" else "") + (" static" if wrapper.static else "") + (" emulate" if wrapper.emulate else "")
+    if wrapper.compiled_calls == 0 and not wrapper.eager_reasons:
+        # before the first step of the batch (params.txt) only the setting is known
+        return f"eager ({EAGER_SETTING})" if eager_option() else mode
+    if not wrapper.eager_reasons:
+        return mode
+    reasons = ", ".join(wrapper.eager_reasons)
+    return f"eager ({reasons})" if wrapper.compiled_calls == 0 else f"{mode}, partly eager ({reasons})"
+
+
+@contextlib.contextmanager
+def uniform_grad_mode(patcher):
+    # a model that can be compiled keeps its weights ordinary also while the wrapper is off, so it can turn on without a reload
+    if capable(patcher) or patcher.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY):
+        with torch.inference_mode(False), torch.no_grad():
+            yield
+    else:
+        yield

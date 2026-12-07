@@ -1,8 +1,9 @@
 import logging
 import sys
+import traceback
 import gradio as gr
 from modules import scripts, script_callbacks
-from RescaleCFG.nodes_RescaleCFG import RescaleCFG
+from modules_forge.comfy_recipes import model_advanced
 from RescaleCFG.nodes_AltRescaleCFG import AltRescaleCFG
 from functools import partial
 from typing import Any
@@ -69,7 +70,7 @@ class RescaleCFGScript(scripts.Script):
         if self.version == "Alternative":
             unet = AltRescaleCFG().patch(unet, self.multiplier)[0]
         else:
-            unet = RescaleCFG().patch(unet, self.multiplier)[0]
+            unet = model_advanced.rescale_cfg(unet, self.multiplier)
 
         p.sd_model.forge_objects.unet = unet
         p.extra_generation_params.update({

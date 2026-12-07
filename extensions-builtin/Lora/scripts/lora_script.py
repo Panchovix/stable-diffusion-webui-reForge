@@ -1,3 +1,4 @@
+import os
 import re
 
 import gradio as gr
@@ -9,7 +10,8 @@ import lora  # noqa:F401
 import lora_patches
 import extra_networks_lora
 import ui_extra_networks_lora
-from modules import script_callbacks, ui_extra_networks, extra_networks, shared
+from modules import extensions, script_callbacks, ui_extra_networks, extra_networks, shared
+from modules_forge import lora_hooks
 
 
 def unload():
@@ -22,18 +24,27 @@ def before_ui():
     networks.extra_network_lora = extra_networks_lora.ExtraNetworkLora()
     extra_networks.register_extra_network(networks.extra_network_lora)
     extra_networks.register_extra_network_alias(networks.extra_network_lora, "lyco")
+    extra_networks.register_extra_network_alias(networks.extra_network_lora, "loractl")
+
+
+def warn_external_loractl():
+    for ext in extensions.active():
+        if not ext.is_builtin and os.path.isfile(os.path.join(ext.path, "loractl", "lib", "lora_ctl_network.py")):
+            print(f"LoRA: the {ext.name} extension rewrites the weights of every <lora:...> tag before the built-in step schedules read them while its Dynamic Lora Weights are enabled: disable the extension to use the built-in schedules")
 
 
 networks.originals = lora_patches.LoraPatches()
+warn_external_loractl()
 
 script_callbacks.on_model_loaded(networks.assign_network_names_to_compvis_modules)
+script_callbacks.on_cfg_denoiser(lora_hooks.on_cfg_denoiser, name="lora_step_schedule")
 script_callbacks.on_script_unloaded(unload)
 script_callbacks.on_before_ui(before_ui)
 script_callbacks.on_infotext_pasted(networks.infotext_pasted)
 
 
 shared.options_templates.update(shared.options_section(('extra_networks', "Extra Networks"), {
-    "sd_lora": shared.OptionInfo("None", "Add network to prompt", gr.Dropdown, lambda: {"choices": ["None", *networks.available_networks]}, refresh=networks.list_available_networks),
+    "sd_lora": shared.OptionInfo("None", "Add network to prompt", gr.Dropdown, lambda: {"choices": ["None", *networks.available_networks], "allow_custom_value": True}, refresh=networks.list_available_networks),
     "lora_preferred_name": shared.OptionInfo("Alias from file", "When adding to prompt, refer to Lora by", gr.Radio, {"choices": ["Alias from file", "Filename"]}),
     "lora_add_hashes_to_infotext": shared.OptionInfo(True, "Add Lora hashes to infotext"),
     "lora_bundled_ti_to_infotext": shared.OptionInfo(True, "Add Lora name as TI hashes for bundled Textual Inversion").info('"Add Textual Inversion hashes to infotext" needs to be enabled'),

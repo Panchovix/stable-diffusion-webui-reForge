@@ -121,6 +121,12 @@
     }
 }
 
+/* ForgeCanvas fills its block: the buttons over the preview and over the input image stay on their own image */
+.cnet-input-image-group,
+.cnet-generated-image-group {
+    position: relative;
+}
+
 .cnet-generated-image-control-group,
 .cnet-upload-pose {
     display: flex;
@@ -243,6 +249,11 @@
 .cnet-toolbutton {
     background: unset !important;
     border: unset !important;
+}
+
+/* Gradio 4 puts the tool buttons of a row in a form block that grows by an inline style and took two thirds of the row */
+.controlnet_image_controls > .form {
+    flex: 0 0 auto !important;
 }
 
 .range-slider {

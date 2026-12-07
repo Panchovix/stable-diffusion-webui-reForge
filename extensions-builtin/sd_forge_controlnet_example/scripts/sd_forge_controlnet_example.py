@@ -8,7 +8,7 @@ from modules import scripts
 from modules.shared_cmd_options import cmd_opts
 from modules_forge.shared import supported_preprocessors
 from modules.modelloader import load_file_from_url
-from ldm_patched.modules.controlnet import load_controlnet
+from comfy.controlnet import load_controlnet
 from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.forge_util import numpy_to_pytorch
 from modules_forge.shared import controlnet_dir
@@ -28,7 +28,7 @@ class ControlNetExampleForge(scripts.Script):
         with gr.Accordion(open=False, label=self.title()):
             gr.HTML('This is an example controlnet extension for developers.')
             gr.HTML('You see this extension because you used --show-controlnet-example')
-            input_image = gr.Image(source='upload', type='numpy')
+            input_image = gr.Image(sources=['upload'], type='numpy')
             funny_slider = gr.Slider(label='This slider does nothing. It just shows you how to transfer parameters.',
                                      minimum=0.0, maximum=1.0, value=0.5)
 
@@ -119,8 +119,8 @@ class ControlNetExampleForge(scripts.Script):
         # The advanced_sigma_weighting allows you to dynamically compute control
         # weights given diffusion timestep (sigma).
         # For example below code can softly make beginning steps stronger than ending steps.
-        sigma_max = unet.model.model_sampling.sigma_max
-        sigma_min = unet.model.model_sampling.sigma_min
+        sigma_max = unet.get_model_object('model_sampling').sigma_max
+        sigma_min = unet.get_model_object('model_sampling').sigma_min
         advanced_sigma_weighting = lambda s: (s - sigma_min) / (sigma_max - sigma_min)
 
         # You can even input a tensor to mask all control injections

@@ -1,10 +1,7 @@
 import gradio as gr
 
 from modules import scripts
-from ldm_patched.contrib.nodes_model_downscale import PatchModelAddDownscale
-
-
-opPatchModelAddDownscale = PatchModelAddDownscale()
+from modules_forge.comfy_recipes import model_downscale
 
 
 class KohyaHRFixForForge(scripts.Script):
@@ -28,6 +25,17 @@ class KohyaHRFixForForge(scripts.Script):
             downscale_method = gr.Radio(label='Downscale Method', choices=upscale_methods, value=upscale_methods[0])
             upscale_method = gr.Radio(label='Upscale Method', choices=upscale_methods, value=upscale_methods[0])
 
+        self.infotext_fields = [
+            (enabled, lambda d: str(d.get("kohya_hrfix_enabled", False)).lower() == "true"),
+            (block_number, "kohya_hrfix_block_number"),
+            (downscale_factor, "kohya_hrfix_downscale_factor"),
+            (start_percent, "kohya_hrfix_start_percent"),
+            (end_percent, "kohya_hrfix_end_percent"),
+            (downscale_after_skip, "kohya_hrfix_downscale_after_skip"),
+            (downscale_method, "kohya_hrfix_downscale_method"),
+            (upscale_method, "kohya_hrfix_upscale_method"),
+        ]
+
         return enabled, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method
 
     def process_before_every_sampling(self, p, *script_args, **kwargs):
@@ -39,7 +47,7 @@ class KohyaHRFixForForge(scripts.Script):
 
         unet = p.sd_model.forge_objects.unet
 
-        unet = opPatchModelAddDownscale.patch(unet, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method)[0]
+        unet = model_downscale.patch_model_add_downscale(unet, block_number, downscale_factor, start_percent, end_percent, downscale_after_skip, downscale_method, upscale_method)
 
         p.sd_model.forge_objects.unet = unet
 

@@ -9,14 +9,10 @@ from modules.shared import opts
 import modules.shared as shared
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
 
-if opts.sd_sampling == "A1111":
-    import k_diff.k_diffusion
-    from k_diff.k_diffusion import sampling
-    from k_diff.k_diffusion.external import CompVisDenoiser, CompVisVDenoiser
-elif opts.sd_sampling == "ldm patched (Comfy)":
-    import ldm_patched.k_diffusion
-    from ldm_patched.k_diffusion import sampling
-    from ldm_patched.k_diffusion.external import CompVisDenoiser, CompVisVDenoiser
+import k_diff.k_diffusion
+from k_diff.k_diffusion import sampling
+from modules_forge.sampling_link import CompVisDenoiser, CompVisVDenoiser, a1111_table, lazy_table, sigma_max_anchor
+from modules_forge import sampler_options, sampling_host
 
 
 samplers_k_diffusion = [
@@ -81,13 +77,7 @@ class CFGDenoiserKDiffusion(sd_samplers_cfg_denoiser.CFGDenoiser):
     @property
     def inner_model(self):
         if self.model_wrap is None:
-            denoiser_constructor = getattr(shared.sd_model, 'create_denoiser', None)
-
-            if denoiser_constructor is not None:
-                self.model_wrap = denoiser_constructor()
-            else:
-                denoiser = CompVisVDenoiser if shared.sd_model.parameterization == "v" else CompVisDenoiser
-                self.model_wrap = denoiser(shared.sd_model, quantize=shared.opts.enable_quantization)
+            self.model_wrap = a1111_table(shared.sd_model)
 
         return self.model_wrap
 
@@ -136,7 +126,13 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         self.model_wrap_cfg = CFGDenoiserKDiffusion(self)
         self.model_wrap = self.model_wrap_cfg.inner_model
 
+    def initialize(self, p):
+        extra_params_kwargs = super().initialize(p)
+        extra_params_kwargs.update(sampler_options.sampler_kwargs(self.func))
+        return extra_params_kwargs
+
     def get_sigmas(self, p, steps):
+        lazy_table(self.model_wrap)
         discard_next_to_last_sigma = self.config is not None and self.config.options.get('discard_next_to_last_sigma', False)
         if opts.always_discard_next_to_last_sigma and not discard_next_to_last_sigma:
             discard_next_to_last_sigma = True
@@ -172,6 +168,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             if opts.sigma_max != 0 and opts.sigma_max != m_sigma_max:
                 sigmas_kwargs['sigma_max'] = opts.sigma_max
                 p.extra_generation_params["Schedule max sigma"] = opts.sigma_max
+            elif not scheduler.need_inner_model and not opts.use_old_karras_scheduler_sigmas:
+                sigmas_kwargs['sigma_max'] = sigma_max_anchor(p, self.model_wrap, scheduler.label, sigma_max)
 
             if scheduler.default_rho != -1 and opts.rho != 0 and opts.rho != scheduler.default_rho:
                 sigmas_kwargs['rho'] = opts.rho
@@ -192,8 +190,9 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         return sigmas.cpu()
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
-        unet_patcher = self.model_wrap.inner_model.forge_objects.unet
-        sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        unet = self.model_wrap.inner_model.forge_objects.unet
+        sampling_prepare(unet, x=x)
+        lazy_table(self.model_wrap)
 
         self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
         self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
@@ -204,7 +203,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         sigma_sched = sigmas[steps - t_enc - 1:]
 
         x = x.to(noise)
-        xi = x + noise * sigma_sched[0]
+        xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
 
         if opts.img2img_extra_noise > 0:
             p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
@@ -232,11 +231,11 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             noise_sampler = self.create_noise_sampler(x, sigmas, p)
             extra_params_kwargs['noise_sampler'] = noise_sampler
 
-        if opts.sd_sampling == "A1111":
-            if self.config.options.get('solver_type', None) == 'heun':
-                extra_params_kwargs['solver_type'] = 'heun'
-        else:
-            pass
+        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
+            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+
+        if self.config.options.get('solver_type', None) == 'heun':
+            extra_params_kwargs['solver_type'] = 'heun'
 
         self.model_wrap_cfg.init_latent = x
         self.last_latent = x
@@ -248,17 +247,19 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             's_min_uncond': self.s_min_uncond
         }
 
-        samples = self.launch_sampling(t_enc + 1, lambda: self.func(self.model_wrap_cfg, xi, extra_args=self.sampler_extra_args, disable=False, callback=self.callback_state, **extra_params_kwargs))
+        try:
+            samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
+        finally:
+            sampling_cleanup(shared.sd_model.forge_objects.unet)
 
         self.add_infotext(p)
-
-        sampling_cleanup(unet_patcher)
 
         return samples
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
-        unet_patcher = self.model_wrap.inner_model.forge_objects.unet
-        sampling_prepare(self.model_wrap.inner_model.forge_objects.unet, x=x)
+        unet = self.model_wrap.inner_model.forge_objects.unet
+        sampling_prepare(unet, x=x)
+        lazy_table(self.model_wrap)
 
         self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
         self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
@@ -271,7 +272,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             p.extra_generation_params["SGM noise multiplier"] = True
             x = x * torch.sqrt(1.0 + sigmas[0] ** 2.0)
         else:
-            x = x * sigmas[0]
+            x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
 
         extra_params_kwargs = self.initialize(p)
         parameters = inspect.signature(self.func).parameters
@@ -290,11 +291,11 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             noise_sampler = self.create_noise_sampler(x, sigmas, p)
             extra_params_kwargs['noise_sampler'] = noise_sampler
 
-        if opts.sd_sampling == "A1111":
-            if self.config.options.get('solver_type', None) == 'heun':
-                extra_params_kwargs['solver_type'] = 'heun'
-        else:
-            pass
+        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
+            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+
+        if self.config.options.get('solver_type', None) == 'heun':
+            extra_params_kwargs['solver_type'] = 'heun'
 
         self.last_latent = x
         self.sampler_extra_args = {
@@ -305,11 +306,12 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             's_min_uncond': self.s_min_uncond
         }
 
-        samples = self.launch_sampling(steps, lambda: self.func(self.model_wrap_cfg, x, extra_args=self.sampler_extra_args, disable=False, callback=self.callback_state, **extra_params_kwargs))
+        try:
+            samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
+        finally:
+            sampling_cleanup(shared.sd_model.forge_objects.unet)
 
         self.add_infotext(p)
-
-        sampling_cleanup(unet_patcher)
 
         return samples
 

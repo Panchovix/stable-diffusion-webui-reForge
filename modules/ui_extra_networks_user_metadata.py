@@ -173,7 +173,7 @@ class UserMetadataEditor:
             self.create_editor()
 
     def save_preview(self, index, gallery, name):
-        if len(gallery) == 0:
+        if not gallery:
             return self.get_card_html(name), "There is no image in gallery to save as a preview."
 
         item = self.page.items.get(name, {})

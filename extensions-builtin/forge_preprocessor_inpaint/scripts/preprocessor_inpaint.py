@@ -13,19 +13,24 @@ from modules.modelloader import load_file_from_url
 from annotator.lama.saicinpainting.training.trainers import load_checkpoint
 
 
+def _is_union_control(kwargs):
+    params = kwargs.get('params')
+    return params is not None and callable(getattr(params.model, 'is_union', None)) and params.model.is_union()
+
+
 class PreprocessorInpaint(Preprocessor):
     def __init__(self):
         super().__init__()
         self.name = 'inpaint_global_harmonious'
         self.tags = ['Inpaint']
-        self.model_filename_filters = ['inpaint']
+        self.model_filename_filters = ['inpaint', 'union', 'promax']
         self.slider_resolution = PreprocessorParameter(visible=False)
         self.fill_mask_with_one_when_resize_and_fill = True
         self.expand_mask_when_resize_and_fill = True
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         mask = mask.round()
-        mixed_cond = cond * (1.0 - mask) - mask
+        mixed_cond = cond * (1.0 - mask) if _is_union_control(kwargs) else cond * (1.0 - mask) - mask
         return mixed_cond, None
 
 
@@ -75,7 +80,7 @@ class PreprocessorInpaintOnly(PreprocessorInpaint):
 
         self.latent = latent_image
 
-        mixed_cond = cond * (1.0 - mask) - mask
+        mixed_cond = cond * (1.0 - mask) if _is_union_control(kwargs) else cond * (1.0 - mask) - mask
 
         return mixed_cond, None
 
@@ -162,7 +167,7 @@ class PreprocessorInpaintLama(PreprocessorInpaintOnly):
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         cond, mask = super().process_before_every_sampling(process, cond, mask, *args, **kwargs)
-        sigma_max = process.sd_model.forge_objects.unet.model.model_sampling.sigma_max
+        sigma_max = process.sd_model.forge_objects.unet.get_model_object('model_sampling').sigma_max
         original_noise = kwargs['noise']
         process.modified_noise = original_noise + self.latent.to(original_noise) / sigma_max.to(original_noise)
         return cond, mask

@@ -22,15 +22,27 @@ class ScriptStripComments(scripts.Script):
         return scripts.AlwaysVisible
 
     def process(self, p, *args):
+        p.unstripped_all_prompts = list(p.all_prompts)
+        p.unstripped_all_negative_prompts = list(p.all_negative_prompts)
+
         p.all_prompts = [strip_comments(x) for x in p.all_prompts]
         p.all_negative_prompts = [strip_comments(x) for x in p.all_negative_prompts]
+
+        p.stripped_all_prompts_snapshot = list(p.all_prompts)
+        p.stripped_all_negative_prompts_snapshot = list(p.all_negative_prompts)
 
         p.main_prompt = strip_comments(p.main_prompt)
         p.main_negative_prompt = strip_comments(p.main_negative_prompt)
 
         if getattr(p, 'enable_hr', False):
+            p.unstripped_all_hr_prompts = list(p.all_hr_prompts)
+            p.unstripped_all_hr_negative_prompts = list(p.all_hr_negative_prompts)
+
             p.all_hr_prompts = [strip_comments(x) for x in p.all_hr_prompts]
             p.all_hr_negative_prompts = [strip_comments(x) for x in p.all_hr_negative_prompts]
+
+            p.stripped_all_hr_prompts_snapshot = list(p.all_hr_prompts)
+            p.stripped_all_hr_negative_prompts_snapshot = list(p.all_hr_negative_prompts)
 
             p.hr_prompt = strip_comments(p.hr_prompt)
             p.hr_negative_prompt = strip_comments(p.hr_negative_prompt)

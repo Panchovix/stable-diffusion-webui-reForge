@@ -3,9 +3,28 @@ import gradio as gr
 import random
 import json
 import os
+import re
 from modules import rng
 from modules.shared import opts
 import math
+
+
+def parse_resolutions_text(text):
+    res_list = []
+    if not text:
+        return res_list
+    for entry in re.split(r'[;\r\n]+', text):
+        entry = entry.strip()
+        if not entry:
+            continue
+        parts = [part.strip() for part in re.split(r'[,xX]', entry)]
+        if len(parts) != 2:
+            raise ValueError(f"Invalid resolution entry: {entry!r}")
+        w, h = int(parts[0]), int(parts[1])
+        if w <= 0 or h <= 0:
+            raise ValueError(f"Resolution dimensions must be positive: {entry!r}")
+        res_list.append((w, h))
+    return res_list
 
 class AspectRatioPreset:
     def __init__(self, name, ratio):
@@ -80,14 +99,15 @@ class Script(scripts.Script):
                                          label="Resolution Weight Mode")
                 
                 with gr.Row():
-                    min_dim = gr.Slider(minimum=256, maximum=3072, step=8, value=832, 
+                    min_dim = gr.Slider(minimum=256, maximum=3072, step=8, value=512, 
                                       label="Minimum Dimension")
-                    max_dim = gr.Slider(minimum=256, maximum=3072, step=8, value=1216, 
+                    max_dim = gr.Slider(minimum=256, maximum=3072, step=8, value=1536, 
                                       label="Maximum Dimension")
                 
                 with gr.Row():
                     current_resolutions = gr.Textbox(
                         label="Current Resolutions (width,height format)", 
+                        value=';'.join([f"{w},{h}" for w, h in self.sdxl_resolutions]),
                         lines=2,
                         placeholder="Example: 768,1280;512,512;1024,1024"
                     )
@@ -120,10 +140,12 @@ class Script(scripts.Script):
             res_list = self.sdxl_resolutions if model_choice == "SDXL" else self.sd15_resolutions
             return ';'.join([f"{w},{h}" for w,h in res_list])
 
-        def on_enable_change(enable_value, current_model_type):
-            if enable_value:
+        def on_enable_change(enable_value, current_model_type, current_text=""):
+            if enable_value and not (current_text and current_text.strip()):
                 return update_resolutions(current_model_type)
             return gr.update()
+
+        self.on_enable_change = on_enable_change
 
         def add_resolution(model_choice, current, width, height):
             if not width or not height:
@@ -179,10 +201,7 @@ class Script(scripts.Script):
             if not current.strip():
                 return current
             
-            res_list = []
-            for res_pair in current.strip().split(';'):
-                w, h = map(int, res_pair.split(','))
-                res_list.append((w, h))
+            res_list = parse_resolutions_text(current)
             
             # Sort by total pixels (width * height)
             res_list.sort(key=lambda x: x[0] * x[1])
@@ -200,12 +219,10 @@ class Script(scripts.Script):
             if not current.strip():
                 return current
             
-            res_list = []
-            for res_pair in current.strip().split(';'):
-                w, h = map(int, res_pair.split(','))
-                mp = (w * h) / (1024 * 1024)
-                if min_mp <= mp <= max_mp:
-                    res_list.append((w, h))
+            res_list = [
+                (w, h) for w, h in parse_resolutions_text(current)
+                if min_mp <= (w * h) / (1024 * 1024) <= max_mp
+            ]
             
             if model_choice == "SDXL":
                 self.sdxl_resolutions = res_list
@@ -223,7 +240,7 @@ class Script(scripts.Script):
         
         # Add the enable checkbox interaction
         is_enabled.change(fn=on_enable_change,
-                         inputs=[is_enabled, model_type],
+                         inputs=[is_enabled, model_type, current_resolutions],
                          outputs=[current_resolutions])
         
         add_btn.click(fn=add_resolution, 
@@ -263,19 +280,23 @@ class Script(scripts.Script):
         if not is_enabled:
             return
 
-        try:
-            res_list = []
-            if current_resolutions.strip():
-                for res_pair in current_resolutions.strip().split(';'):
-                    w, h = map(int, res_pair.split(','))
-                    # Filter resolutions based on min/max dimensions
-                    if min(w, h) >= min_dim and max(w, h) <= max_dim:
-                        res_list.append((w, h))
-        except:
-            res_list = self.sdxl_resolutions if p.sd_model.is_sdxl else self.sd15_resolutions
+        is_sdxl = getattr(p.sd_model, 'is_sdxl', model_type == 'SDXL')
+        parsed = []
+        if current_resolutions and current_resolutions.strip():
+            try:
+                parsed = parse_resolutions_text(current_resolutions)
+            except ValueError as e:
+                print(f"[Random Resolution] Warning: failed to parse custom resolutions ({e}); falling back to configured resolutions.")
+                parsed = list(self.sdxl_resolutions if is_sdxl else self.sd15_resolutions)
 
-        if not res_list:  # If list is empty, use defaults
-            res_list = self.default_sdxl_res if p.sd_model.is_sdxl else self.default_sd15_res
+        res_list = [(w, h) for w, h in parsed if min_dim <= min(w, h) and max(w, h) <= max_dim]
+
+        if not res_list:
+            if parsed:
+                print(f"[Random Resolution] Warning: all {len(parsed)} resolutions fall outside [{min_dim}, {max_dim}]; using unfiltered resolutions.")
+                res_list = parsed
+            else:
+                res_list = self.default_sdxl_res if is_sdxl else self.default_sd15_res
 
         # Apply weighting based on selected mode
         weights = None

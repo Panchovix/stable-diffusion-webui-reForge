@@ -11,13 +11,11 @@ from modules.ui_components import ResizeHandleRow
 from modules import shared
 
 from modules_forge.forge_util import numpy_to_pytorch, pytorch_to_numpy, write_images_to_mp4
-from ldm_patched.modules.sd import load_checkpoint_guess_config
-from ldm_patched.contrib.nodes_video_model import VideoLinearCFGGuidance, SVD_img2vid_Conditioning
-from ldm_patched.contrib.nodes import KSampler, VAEDecode
+from comfy.sd import load_checkpoint_guess_config
+from modules_forge.comfy_recipes import video_model
+from modules_forge.nodes_frozen.nodes import KSampler, VAEDecode
 
 
-opVideoLinearCFGGuidance = VideoLinearCFGGuidance()
-opSVD_img2vid_Conditioning = SVD_img2vid_Conditioning()
 opKSampler = KSampler()
 opVAEDecode = VAEDecode()
 
@@ -43,9 +41,9 @@ def predict(filename, width, height, video_frames, motion_bucket_id, fps, augmen
     filename = os.path.join(svd_root, filename)
     model_raw, _, vae, clip_vision = \
         load_checkpoint_guess_config(filename, output_vae=True, output_clip=False, output_clipvision=True)
-    model = opVideoLinearCFGGuidance.patch(model_raw, guidance_min_cfg)[0]
+    model = video_model.video_linear_cfg_guidance(model_raw, guidance_min_cfg)
     init_image = numpy_to_pytorch(input_image)
-    positive, negative, latent_image = opSVD_img2vid_Conditioning.encode(
+    positive, negative, latent_image = video_model.svd_img2vid_conditioning(
         clip_vision, init_image, vae, width, height, video_frames, motion_bucket_id, fps, augmentation_level)
     output_latent = opKSampler.sample(model, sampling_seed, sampling_steps, sampling_cfg,
                                       sampling_sampler_name, sampling_scheduler, positive,
@@ -62,12 +60,12 @@ def on_ui_tabs():
     with gr.Blocks() as svd_block:
         with ResizeHandleRow():
             with gr.Column():
-                input_image = gr.Image(label='Input Image', source='upload', type='numpy', height=400)
+                input_image = gr.Image(label='Input Image', sources=['upload'], type='numpy', height=400)
 
                 with gr.Row():
                     filename = gr.Dropdown(label="SVD Checkpoint Filename",
                                            choices=svd_filenames,
-                                           value=svd_filenames[0] if len(svd_filenames) > 0 else None)
+                                           value=svd_filenames[0] if len(svd_filenames) > 0 else None, allow_custom_value=True)
                     refresh_button = ToolButton(value=refresh_symbol, tooltip="Refresh")
                     refresh_button.click(
                         fn=lambda: gr.update(choices=update_svd_filenames()),

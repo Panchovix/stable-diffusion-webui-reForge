@@ -1,3 +1,435 @@
+## reForge: model families on the ComfyUI backend
+
+Families other than SD1, SD2 and SDXL run natively on the ComfyUI backend, with separate files in `models/diffusion_models`, `models/text_encoders` and `models/VAE`.
+
+Native family batches take their noise from one seed (infotext adds `Noise index`), and extensions that do not fit are skipped as `No effect on this family`.
+
+### Families:
+* MOSS-Image generates natively as `[MOSSImage]` (txt2img, img2img, inpaint, hires fix, batches, LoRA) with `qwen3.5_9b_bf16` and `flux2-vae_small`.
+* MOSS-Image text encoder and VAE can be swapped in the Text Encoder and VAE settings, which list only files that fit the family.
+* MOSS-Image defaults: 25 steps, CFG 2.5, er_sde, Simple ("Family defaults" puts them back), width and height rounded up to multiples of 16.
+* MOSS-Image takes the prompt as written: no A1111 emphasis or prompt editing, `AND` splits weighted parts and `BREAK` stays in the text.
+* MOSS-Image skip layer guidance is on by default (layer 22, first half of the steps), `"recipes": {"slg": false}` turns it off in the API.
+* MOSS-Image edit: up to three reference images (`reference_images` in the API) plus the edit LoRA via `<lora:...>`, layout set with `recipes.edit`.
+* MOSS-Image "Enhance prompt" (or `"recipes": {"enhancer": true}`) rewrites the prompt with its text encoder, keeps `<lora:...>` tags, infotext adds `Prompt enhancer`.
+* MOSS-Image diffusion model can load in fp8 via `sd_unet_dtype`, quantized files keep their format and the infotext records `Weights format`.
+* MOSS-Image is bit identical to ComfyUI in txt2img (Euler, Euler a, er_sde), img2img and edit, inpaint pastes the original back outside the mask as A1111 does.
+* Anima runs natively as `[Anima]` (txt2img, img2img, inpaint, hires fix, batches, LoRA, fp8) with `qwen_3_06b_base` and `qwen_image_vae`, and the 2.9B preview.
+* Anima defaults: 30 steps, CFG 4, Euler, Simple, sides multiple of 16, `turbo` variant (file name, Variant list or `variant`) Family defaults 8 steps, CFG 1.
+* Anima supports A1111 emphasis, prompt editing, alternation and weighted `AND`, `BREAK` passes as text and the infotext adds `Prompt editing: sigma`.
+* Anima is bit identical to ComfyUI in txt2img (Euler, Euler a, er_sde), turbo, batch of two, emphasis and img2img, inpaint pastes the original back outside the mask.
+* Anima 3.8B (`anima_v2_connector`) is not supported yet and stops at load with a message.
+* MiniMax H3 generates video with audio natively as `[MiniMaxH3]` (text, first and last frame, 1 frame still, reference to video), audio VAE in `sd_audio_vae`.
+* MiniMax H3 defaults: 20 steps, CFG 1, res_multistep, Simple, 24 fps, 124 frames (17k+5 rule), sides multiple of 32, other values round up with a notice.
+* MiniMax H3 variant comes from the file name (`ref2va` for reference to video, `fl2va` or neither for the rest) or the Variant list and `variant`.
+* New Video accordion in txt2img and img2img sets Frames, FPS, First frame and Last frame (`frames`, `fps`, `first_frame`, `last_frame` in the API).
+* MiniMax H3 reference to video takes `reference_images`, `reference_videos`, `reference_video_audios` and `reference_audios` in the API, or 3 UI image slots.
+* MiniMax H3 "Shift (video and audio)" in the Family accordion (12 by default, `shift` in the API) sets the video shift, `recipes.shift_av` sets both.
+* MiniMax H3 saves an mp4 (h264 + AAC) next to the first frame PNG, plays it under the gallery and returns it in `videos` in the API response.
+* MiniMax H3 makes one video per batch (larger batches run as batch count) and needs an integer seed (`-1` for random).
+* MiniMax H3 Image generates txt2img natively as `[MiniMaxH3Image]` (w4a8 supported), needs `config` metadata in its file, reference images not wired yet.
+* MiniMax H3 Image defaults: 6 steps, CFG 1, Euler, Simple, sides multiple of 32, batch size 1 (larger runs as batch count), no shift.
+* MiniMax H3 is bit identical to ComfyUI in the latents and first frame of every supported mode, MiniMax H3 Image in txt2img with the w4a8 file.
+* Not supported yet for MiniMax H3: frame index guides, UI controls for reference videos and audios, and hires fix, img2img or inpaint for video.
+* MiniMax H3 at CFG above 1 encodes the negative prompt as text, where ComfyUI's graphs have none or zero it out.
+* MiniMax H3 Fun control works with `--torch-compile`.
+* LTX 2.5 generates video with audio natively as `[LTXAV]` (text, image, first and last frame to video), needs `config` metadata in its file.
+* LTX 2.5 latent upscaler comes from `models/latent_upscale_models`, chosen in `sd_latent_upscaler`.
+* LTX 2.5 defaults: 8 steps, CFG 1, Euler a, 24 fps, 121 frames (8k+1 rule), sides multiple of 64, other values round up with a notice.
+* LTX 2.5 variant (file name, Variant list or `variant`): `distilled` or neither samples in two stages, `dev` in one with video CFG 3 and audio CFG 7.
+* Distilled two stage video uses fixed family sigmas (Steps does not apply), `"recipes": {"lt_stages": 1}` runs one stage and `stage_sigmas` sets them.
+* LTX 2.5 image to video uses the First frame, first and last frame runs in one stage with Euler a instead of the chosen sampler, a Last frame alone is left out.
+* LTX 2.5 writes the same mp4 as MiniMax H3 (48 kHz audio), with the first frame in the gallery and `videos` in the API response.
+* The LTX 2.5 prompt reaches the text encoder as written, `AND` uses the A1111 formula (with dev's two CFG scales the parts are averaged by weight, with a notice).
+* LTX 2.5 is bit identical to ComfyUI in the latents and first frame of every mode with the distilled nvfp4 file, and of dev with the int8 and bf16 files.
+* LTX 2.5 audio decode is not bit deterministic between runs, and the text encoder unloads when the diffusion model does not fit next to it.
+* Not supported yet for LTX 2.5: dev two stage LoRA recipe, UI stage controls, 1 frame stills, hires fix, img2img, inpaint and mixed prompts in a batch.
+* Known limitation: LTX 2.5 first and last frame to video fails with `--xformers`, PyTorch attention (the default) works.
+* Video upscale (MiniMax H3, LTX 2.5) in the Video accordion: Upscaler (hires fix list), Upscale by 1 to 4 (default 2), API `video_upscaler`, `video_upscale_by` (1 to 8).
+* Video upscale: an unknown `video_upscaler` name returns 422, and at Upscale by 1 a model upscaler still runs, so a 1x model can clean the video.
+* Video upscale infotext adds `Video upscaler` and `Video upscale by` only when the upscale ran, and 1 frame stills are not upscaled.
+* Optional RTX Video Super Resolution upscaler (`RTX VSR` modes) with the `nvidia-vfx` package 0.2.0.0 or later on a CUDA device.
+* Hires fix, img2img and inpaint on a MiniMax H3 or LTX 2.5 video stop before sampling with a message, a 1 frame still image is not stopped.
+* Krea2 generates natively (txt2img, hires fix, LoRA, style reference) as `[Krea2]`: `krea2_turbo_nvfp4`, `krea2_turbo_bf16` or `krea2_raw_bf16`.
+* Krea2 loads from `models/diffusion_models`, the text encoder `qwen3vl_4b_fp8_scaled` from `models/text_encoders` and `qwen_image_vae` from `models/VAE`.
+* Krea2 variants come from the file name or the Variant list (`variant` in the API): `turbo` (also the fallback) and `raw`, sizes are multiples of 16.
+* Krea2 Turbo defaults to 8 steps, CFG 1, Euler, Simple and mu 1.15, Raw to 52 steps and CFG 4.5, and "Family defaults" puts back those of the variant.
+* Krea2 Raw takes the mu from the image size instead of Shift ("Mu by resolution", `mu_by_resolution` in the API, off for a manual mu), infotext `Mu` if not 1.15.
+* Hires fix with Krea2 Raw samples the second pass at the mu of its own size and records `Hires Mu`.
+* The prompt reaches the Krea2 text encoder as written, as with MOSS-Image.
+* Krea2 style reference, on by default in every variant: up to three Reference images in txt2img and img2img (`reference_images`), with `<lora:krea2_style_reference:1>`.
+* Krea2 style reference method set by `recipes.style_ref`, and `"qwen_edit_plus": null` ignores the reference images with a notice.
+* Krea2 Raw runs the turbo LoRA `<lora:krea2_turbo_lora_rank_64_bf16:1>` with 8 steps, CFG 1 and `mu_by_resolution: false`, or the `turbo` Variant in the UI.
+* Krea2 matches ComfyUI bit for bit in txt2img (Turbo and Raw), style reference and the turbo LoRA on Raw.
+* Krea2 known limits: with reference images and CFG above 1 the negative prompt is encoded with them (ComfyUI zeroes it), and hires fix is not verified.
+* Flux2 generates natively (txt2img, LoRA) with bf16 and GGUF weights of Flux.2 Klein 4B as `[Flux2]`, with `qwen_3_4b` and `flux2-vae_small` or `flux2vae`.
+* Flux2 has no family defaults or Automatic files: pick the text encoder and VAE in Settings or `override_settings`, and use 4 steps and CFG 1 for Klein 4B.
+* LoRA applies with its tag in the prompt to the bf16 and GGUF weights of Flux2.
+* Flux2 matches ComfyUI bit for bit (ComfyUI-GGUF for GGUF files), also with LoRA, and repeated runs give the same image.
+* Not verified yet for Flux2: img2img, inpaint, hires fix, ControlNet, Klein 9B and Flux.2 dev.
+* Other image classes of ComfyUI (Chroma, PixArt, Qwen-Image, SD3, HiDream-I1, Flux.3 and more) get a label and Automatic text encoder and VAE files.
+* Pixel space classes (Z-Image pixel space, PixelDiT, Chroma Radiance, SenseNova U1.5) load without a VAE file.
+* Text encoders of two to four files load from a folder in `models/text_encoders`, listed as `TE: <folder> (L+G)`, `(L+G+T5)` or `(L+G+T5+Llama)`.
+* Three-file text encoder folders load only for SD3 and four-file ones only for HiDream-I1, and the infotext lists every file and pastes back.
+* HiDream-O1 files with the text encoder and VAE inside, as `hidream_o1_image_dev_fp8_scaled`, load as checkpoints.
+* Flux.3 gets Automatic files (`qwen3vl_4b_fp8_scaled`, `flux2-vae_small`) and defaults Euler, Simple, mu ln(16), 16 steps, CFG 1 (`klein-base`: 50 steps, CFG 4).
+* New `smoke_verified` flag for classes that match ComfyUI bit for bit in a short txt2img: 28 image classes pass, status in `docs/supported_models.md`.
+* Video and audio classes get the same hints, a single `umt5_xxl` file loads as Wan's text encoder, and frame counts follow each latent format (4k+1 for Wan).
+* The six audio families generate in txt2img and stop with a message in img2img and inpaint, and ACE-Step 1.0 now samples as audio, not as an image.
+* 11 video classes (Wan 2.2, Wan VACE, HunyuanVideo, Mochi 1, LTX-Video and more) are `smoke_verified`, matching ComfyUI bit for bit.
+* Native video families decode the whole video and tile only when VRAM runs out, LTX 2.5 keeps the tiled decode of its template.
+* Classes that cannot run from a prompt (SAM 3, Depth Anything 3, Hunyuan3D, SeedVR2 and more) refuse to load, and "List diffusion models as checkpoints" leaves them out.
+* SD3 and SD3.5 single-file checkpoints with the text encoders inside now load instead of being rejected, and SD3 is `smoke_verified`.
+* Hunyuan-DiT 1.0, SenseNova U1.5, Flux.3 and HiDream-O1 are `smoke_verified`, HiDream-O1 loads as a checkpoint and no longer reuses the previous K/V cache.
+* At CFG 1 the negative prompt has no effect on the native families, as in ComfyUI.
+* On the native families, `AND` with weights not adding up to 1 averages the parts by weight at CFG 1 or with a CFG function (RescaleCFG, LTX 2.5 dev), with a notice.
+* Advanced Model Sampling on a native family applies only modes with its timestep scale, others are skipped with a notice (all on MiniMax H3 and LTX 2.5).
+* A diffusion model listed as a checkpoint gets a sha256 hash on its first load (minutes on large files), `--no-hashing` skips it.
+* PixArt-alpha and PixArt-sigma fail with `ZeroDivisionError` when width plus height is 520 px or less, as in ComfyUI.
+* `--use-sage-attention` and `--use-sage-attention3` apply to the diffusion model of every family, with default attention where sage cannot run.
+* xformers and flash attention on a native family fall back to pytorch attention with one notice when the kernel fails.
+* New `Attention kernel` setting (Settings, Optimizations): Automatic, pytorch, xformers, flash, sage or sage3, falling back to Automatic with a notice if unavailable.
+* Changing `Attention kernel` reloads the model, and the infotext records `Attention` only when the kernel is not the backend default.
+* One A1111 `--opt-*` attention flag reaches the backend if no other flag picks it, the rest, `--disable-opt-split-attention` and `--sub-quad-*` warn and are ignored.
+* Settings `torch.compile`, `torch.compile mode` and `Run the compiled model eager for this generation` apply at the next generation without a restart.
+* Turning `torch.compile` on reloads a model loaded without compile support, infotext `Compile` records the mode, `eager (<reason>)` or `<mode>, partly eager (<reason>)`.
+* Flash attention with torch.compile works on Krea2 and Flux.2 Klein.
+* The inductor cache moves to `cache/inductor-2` (old `cache/inductor` can be deleted), one set by `TORCHINDUCTOR_CACHE_DIR` does not move and must be cleared by hand.
+* More torch.compile settings: backend, CUDA graphs, static shapes, inductor options and five inductor modes, with `lite` (closest to eager, `--torch-compile-mode lite`).
+* The infotext `Compile` appends ` cudagraphs` or ` static` when used, for example `max-autotune-no-cudagraphs static`.
+* torch.compile `emulate_precision_casts` (flags, Settings) rounds like eager, default only for Flux.2 Klein (compile verified), infotext `Compile: default emulate`
+* `TORCHINDUCTOR_EMULATE_PRECISION_CASTS` no longer decides it, and with it on Triton uses the CUDA toolkit libdevice (`TRITON_LIBDEVICE_PATH` picks the file)
+* A1111 CFG callbacks and `conditioning_modifiers` now run on the native families, and `on_cfg_denoised`, which never fired, fires on both routes
+* LoRA patches carry the file name so LoRA Block Weight matches several LoRAs, and reForge detection strings are in `docs/extensions_contract.md`
+* Wan Fun Control 2.1 (optional first frame) and Wan 2.2 Fun Control 5B (first reference image) generate natively from `control_video`
+* Wan Fun Control 2.1 defaults to 16 fps, 50 steps, CFG 6, Euler and Simple, and a video recipe takes batch size 1 and no prompt editing
+* Infotext `Wan recipe` records the recipe arguments, which paste back into `recipes` of an API request
+* New optional Model parts: audio encoder (`models/audio_encoders`, `sd_audio_encoder`) and CLIP vision (`models/clip_vision`, `sd_clip_vision`, unused yet)
+* New API fields for video recipes: `control_video`, `pose_video`, `face_video`, `background_video`, `character_mask` and `camera_pose`
+* A bad base64 or `camera_pose` is a 422, an unreadable video stops with the field name, a field the recipe does not take is left out with a notice
+* Wan Fun Camera 2.1 and 2.2 (low noise expert only) generate natively from `camera_pose` (Static by default) and a first frame, infotext `Camera pose` (pastes back)
+* Wan Fun Camera takes `speed`, `fx`, `fy`, `cx` and `cy` as recipe arguments and defaults to 16 fps, 50 steps, CFG 6, Euler and Simple
+* Wan 2.2 S2V and HuMo (reference image, S2V also `control_video`) and WanDancer (first frame, untested on real music) generate natively from `reference_audios`
+* With Euler and Simple, S2V defaults to 16 fps, 40 steps, CFG 4.5, HuMo to 25 fps, 30 steps, CFG 6 and WanDancer to 30 fps, 25 steps, CFG 5
+* WanDancer takes `video_frames` (the frames of the request by default) and `audio_inject_scale` as recipe arguments
+* S2V and HuMo load `wav2vec2_large_english_fp16` and `whisper_large_v3_fp16` on Automatic (infotext `Audio encoder`), without one they run without audio
+* Wan 2.2 Animate, Wan Animate 2, SCAIL and SCAIL 2 generate natively from a reference image and `pose_video` (one segment), SCAIL 2 nvfp4/mxfp8 on Blackwell
+* Animate also takes `face_video`, `background_video` and `character_mask`, all four default to 4k+1 frames at 16 fps, SCAIL sides in steps of 32
+* With a pose window narrower than 0 to 1, Animate 2 and SCAIL stop a prompt with `AND` with an error
+* `character_mask` is read like ComfyUI: 1 minus the alpha when the alpha varies, else the luminance of each frame
+* Control, pose, face and background videos, character mask, camera pose and reference audios are API only for now: the UI has no control for them yet
+* Wan Animate and Animate 2 need preprocessed pose and face videos: reForge runs no pose or face detection
+* Audio families generate natively from txt2img: a flac per sample (`audios` in the API) and a 1024x256 waveform image, img2img and inpaint unsupported
+* Audio families get `duration` and `lyrics` (API and Audio accordion), skip hires fix and refuse prompt editing and `AND`
+* Audio infotext writes `Duration`, `Audio duration`, `Sample rate` and `Lyrics` instead of `Size`, and Duration and Lyrics paste back
+* Family hint `negative_cond: 'zero'` zeroes the negative (ACE-Step 1.0 and 1.5, MiniMax Music 3, YuE2), so the negative prompt is ignored with a notice
+* Native families get LCM, Gradient Estimation CFG++, SEEDS 2/3 DP, SA-Solver(-Pece), DPM++ SDE CFG++ and Euler A2
+* With them all 13 samplers of the Forge Neo extension `sd_forge_neo_extra_samplers` are on every family, SD1, SD2 and SDXL keep their samplers and pixels
+* The API and pasted infotext take ComfyUI and Forge Neo sampler aliases, which gave the default sampler before
+* Native sampling resizes latents made for another temporal ratio as ComfyUI's KSampler does
+* Native DPM++ SDE, 2M SDE and 3M SDE use ComfyUI's Brownian noise: new samples per seed in the native mode of SD1, SD2 and SDXL, default mode unchanged
+* Hidden option `--dump-native-audio <folder>` saves each native audio sample as safetensors (`waveform`, `sample_rate`)
+* Stable Audio Open generates audio natively with `t5-base`, defaults 50 steps, CFG 4.98, DPM++ 3M SDE, Exponential and 47.6 s
+* Optional `sa_conditioning` recipe sets `seconds_start` and `seconds_total`, infotext `Audio conditioning recipe`, which pastes back
+* Stable Audio 3 generates audio natively with `t5gemma_b_b_ul2`, defaults 8 steps, CFG 1, LCM, Simple and 120 s
+* ACE-Step 1.0 generates music natively from tags (the prompt), `lyrics` and `lyrics_strength`, with the `ace_tonemap` CFG recipe on by default
+* ACE-Step 1.0 defaults to 50 steps, CFG 5, Euler, Simple, shift 5 and 120 s
+* ACE-Step 1.5 generates music natively (`ace15_encode` takes `bpm`, `timesignature`, `language`, `keyscale`), defaults 8 steps, CFG 1 and 120 s
+* ACE-Step 1.5 text encoder is a folder of two Qwen3 files in `models/text_encoders`, chosen in the Text Encoder setting
+* MiniMax Music 3 generates music natively from a caption and `lyrics` and may end the song early, `minimax_music_encode` cannot be turned off
+* MiniMax Music 3 defaults to 30 steps, CFG 1.7, Euler, Simple and 60 s
+* YuE2 generates songs natively from a style and `lyrics` (ABC score in `abc`), without ABC planning or audio cover, `yue2_encode` cannot be turned off
+* YuE2 defaults to 32 steps, CFG 1, DPM2, SGM Uniform and 120 s
+* ACE-Step 1.0/1.5, MiniMax Music 3 and YuE2 infotext `Audio encode recipe` (ACE-Step 1.0 also `Audio CFG recipe`) pastes back into API `recipes`
+
+### Video, audio and dependencies:
+* PyAV reads API reference images and first/last frames like ComfyUI, every frame of animated files, so JPEG, WebP and grayscale PNG now match (MOSS-Image edits too).
+* Gradio temp files go to `tmp/gradio` in the data dir, cleared of `.png`, `.mp4` and `.flac` at startup, and a user-set `GRADIO_TEMP_DIR` is left as is.
+* PyAV is a requirement (`av` 18.1.1 on Python 3.11, 19.0.2 from 3.12) for video and audio files, and SVD no longer installs imageio at runtime.
+* comfy-kitchen is required at startup: if missing, the launcher stops and prints `pip install comfy-kitchen==0.2.42`.
+* Models loaded by role are built in inference mode, fixing `Cannot set version_counter for inference tensor` on partly unloaded quantized text encoders.
+* `transformers` in `requirements.txt` is aligned to 4.57.6.
+
+### Dynamic VRAM:
+* ComfyUI's dynamic VRAM is on by default on Nvidia and AMD ROCm 7.14+, so models larger than VRAM run (torch < 2.8 needs `--enable-dynamic-vram`).
+* `--disable-dynamic-vram`, `--always-gpu`, `--always-high-vram`, `--always-no-vram` and the CPU keep classic loading, and `--always-low-vram` only applies there.
+* `--disable-dynamic-vram --always-low-vram` matches ComfyUI `--lowvram` (partial loads, text encoder on CPU), and LTX 2.5 does not fit 16 GB on that path.
+* Pinned memory and async offload are on by default (`--disable-pinned-memory`, `--disable-async-offload`, `--async-offload`), `--pin-shared-memory` only warns.
+* New flags: `--vram-headroom`, `--enable-dynamic-vram`, `--fast-disk`, `--disable-fast-disk`, `--disable-comfy-compiler` and `--disable-nvml-pressure`.
+* With dynamic VRAM, `--reserve-vram` is the VRAM it keeps free for other software, as in ComfyUI.
+* On Linux dynamic VRAM reads VRAM pressure through CUDA, not NVML, so `--disable-nvml-pressure` only matters on Windows.
+* Each generation stage frees dynamic loading buffers when it ends (also on failure), and pinned memory is freed when free RAM drops under 10%.
+* With dynamic VRAM, `--always-offload-from-vram` unloads all models after each generation.
+* Switching or reloading checkpoints unloads the old model first, fixing "Unload checkpoint" failing with `'NoneType' object has no attribute 'encoder'`.
+* That failure also hit without dynamic VRAM when the previous checkpoint had a LoRA, and a failed unload of all models no longer breaks later generations.
+* The first checkpoint loaded at startup is no longer kept in memory after a checkpoint switch, and extensions get `main_thread.run_detached`.
+* `--torch-compile` turns dynamic VRAM off, and with `--enable-dynamic-vram` too the model runs uncompiled and logs why.
+* With dynamic VRAM, a VAE chosen by file is built as a new VAE and the checkpoint VAE is kept to switch back.
+* With dynamic VRAM, SD1, SD2 and SDXL text encoder embeddings are cast like ComfyUI, and the SDXL pooled projection keeps its LoRA patches.
+* SD1, SD2 and SDXL text encoders no longer register their token embedding twice, which dynamic VRAM put in VRAM (about 150 MB on fp32 SD1.5, 200 MB on SDXL).
+* With dynamic VRAM, fp32 text encoders keep layer norms and position embeddings in fp32 like ComfyUI, so fp32 SD1.5 renders slightly differently.
+* A1111 `--lowvram`, `--medvram` and `--medvram-sdxl` now print the ignored flag warning.
+* For extension authors: `UnetPatcher.from_model_patcher` returns a `DynamicUnetPatcher` for dynamically loaded models, with patches applied at cast time.
+* With dynamic VRAM, image-conditioned generations, LoRAs and fp8 models give different pixels (same as ComfyUI), `--disable-dynamic-vram` restores the old ones.
+
+### Quantized and GGUF files:
+* GGUF diffusion models in `models/diffusion_models` load by role, stay quantized and show their class, e.g. `flux-2-klein-4b-Q4_K_M.gguf [Flux2]`.
+* GGUF text encoders load by role and appear in the Text Encoder setting, qwen3 only (e.g. `Qwen3-0.6B-Base-Q8_0` for Anima), other architectures stop.
+* LoRA applies to GGUF weights as in ComfyUI-GGUF, at a time cost on every step.
+* GGUF models always load with the classic model patcher, even with dynamic VRAM on.
+* `Weights format` shows the GGUF type, e.g. `DiT float32 gguf Q4_K_M emulated`, and the Diffusion model dtype setting does not apply to GGUF.
+* GGUF VAEs, unrecognized GGUF files and GGUF diffusion models of A1111 checkpoint families stop with the file name and reason.
+* The `gguf` package (0.19.0) is a requirement, loaded only for GGUF files, with a `pip install gguf==0.19.0` hint if missing.
+* Text encoders whose quantized layers dequantize to encode (int8, fp8, nvfp4, GGUF) print a notice when they load.
+* LoRA on quantized diffusion weights (fp8 scaled, int8, nvfp4) partly offloaded by classic loading applies every forward like ComfyUI, costing time per step.
+* NF4 or SVDQuant files loaded as text encoder or VAE stop with the name of the format.
+* For extension authors: `UnetPatcher.from_model_patcher` returns a `GGUFUnetPatcher` for GGUF diffusion models, with LoRA patches applied in the forward.
+
+### Zero Terminal SNR and advanced model sampling:
+* Zero terminal SNR is applied once on checkpoints with the `ztsnr` key (NoobAI), changing most images, `use_old_ztsnr_double_rescale` restores old seeds.
+* With advanced model sampling Discrete on, its Zero SNR checkbox alone decides zsnr, over the noise schedule and the checkpoint `ztsnr` key, like ComfyUI.
+* `sigma_max` schedules (Karras, Exponential) on ztsnr now warn.
+* `ztsnr_pristine_sigma_max` (off) starts `sigma_max` schedules of A1111 samplers at about 14.6 instead of 4518.8, infotext `ztsnr pristine sigma max: True`.
+* Advanced model sampling adds `img_to_img`, `img_to_img_flow`, `edm`, `cosmos_rflow` and an "Aura Flow Sampling Type" radio (`flow`, `img_to_img_velocity`).
+* The Aura Flow type is an optional 17th script argument (16-argument requests use `flow`), and the infotext records `aura_flow_sampling` only when not `flow`.
+
+### ControlNet:
+* Native families run ControlNet through ComfyUI in first pass and hires fix; unfit units are skipped and listed in `No effect on this family`.
+* On native families the control mode is hidden; API control mode, advanced weighting or an unsupported unit mask give a notice and do not apply.
+* Model patches load from `models/model_patches` (`--model-patches-dir`) as unit models: Anima LLLite, Z-Image Fun and MiniMax H3 Fun; skipped on SD1, SD2 and SDXL.
+* SD1.5 and SDXL ControlNets (`cldm` files and Control-LoRA) load through ComfyUI's loader; IP-Adapter, InstantID and ControlLLLite keep their own paths.
+* A unit's model list hides ControlNets of another class than the loaded checkpoint and follows checkpoint changes; the API still accepts every file.
+* LTX 2.5 takes no ControlNet: first pass units are skipped with a notice.
+* SD1, SD2 and SDXL union ControlNets take `union_control_type` (UI or API), saved as `Union Control Type` unless `Unknown`; invalid API values disable the units.
+* Diff ControlNets load with the UNet of the loaded checkpoint, as ComfyUI's DiffControlNetLoader does.
+* A unit mask reaches the inpaint ControlNets of native families (Qwen-Image InstantX Inpainting, Flux AliMama inpainting beta).
+* The union type reaches Flux InstantX union ControlNets with a mode embedder; other native ControlNets ignore it with a console notice.
+* Flux InstantX Union Pro 2.0, Flux AliMama inpaint, Z-Image Fun and Anima LLLite with canny now match ComfyUI exactly (Anima canny images change).
+* Qwen-Image 2.1 takes the Qwen-Image 2.1 Fun ControlNet as a model patch.
+* Known issue: on Flux.1 or Flux2, setting the text encoder back to Automatic fails with `needs a text encoder`; pick a text encoder file or another checkpoint.
+
+### Fixes and API:
+* Fixed broken ControlNet preprocessors (pidinet, uniformer, normalbae, depth_anything_v2); insightface, mediapipe and others load on demand (#269).
+* Added ComfyUI EasyCache and LazyCache in Settings > Optimizations, with API fields and infotext, `Off` by default (#449).
+* `<lora:...>` takes `schedule=`, `start`, `end` and `mask` for per-step LoRA scheduling and spatial masking through ComfyUI hooks (#199).
+* `<lora:...>` takes loractl (`0@0,1@1`, `te=`, `unet=`, `hr=`, `hrte=`, `hrunet=`) and Forge Neo (`[0@0,1@1]`) step schedules, alias `<loractl:...>`.
+* LoRA step schedules are written as `Lora schedule` in infotext; hooked LoRAs now apply in `nativo` sampling modes.
+* ODE samplers now advance the step progress bar and show live previews (#409).
+* Added OFTv2 and legacy OFT diag LoRA support and fixed BOFT Conv2d patching (#219).
+* Qwen-Image gets the `qwen_edit`, `qwen_edit_plus` and `style_ref` recipes for reference image editing (#430).
+* `OPENCLIP_PACKAGE` now defaults to `open-clip-torch==2.30.0` from PyPI (#324).
+* Added `/controlnet/render_openpose_json` to render OpenPose human and animal JSON to PNG (#439).
+* Union ControlNet inpainting zeros masked pixels and picks the `repaint` type automatically with `Unknown` (#257).
+* Added ComfyUI Perp-Neg recipes and the `AND_PERP` prompt syntax (#327).
+* SDXL can load separate `clip_l` and `clip_g` text encoders (`TE: A + TE: B`), saved to and restored from infotext (#455).
+* Negative prompts support `AND` composition with weighted subprompts (#161).
+* In-memory merged models stay loaded until the checkpoint changes or a refiner swaps (#270).
+* Added the `reload_checkpoint_only_when_changed` setting and `--only-reload-changed-checkpoint` flag to skip redundant reloads (#385).
+* IP-Adapter fixes for `target_blocks`, legacy CLIP vision outputs, legacy FaceID inputs and InsightFace error messages (#386, #321).
+* ControlNet cycles batch tensors when scripts raise `n_iter` after preprocessing (#392).
+* ControlNet `external_code` exposes `find_cn_script`, `get_all_units_from` and related unit helpers (#106).
+* Infotext with Save comments keeps applied styles, multi-batch prompts and script prompt edits (#474).
+* Random Resolution keeps custom text, accepts `;`, newline and `x` separators, defaults to `[512, 1536]` and warns when no entry fits (#313).
+* Kohya HRFix Integrated restores all its settings from pasted infotext (#488).
+* Switching to a refiner re-applies scripts such as Advanced Model Sampling, ControlNet and IP-Adapter, which changes refiner outputs (#335).
+* Seeds stay deterministic with `randn_source` `NV` on Brownian tree samplers (#350).
+* Reference ControlNet preprocessors handle CFG++ and others that disable the CFG=1 optimization (#120).
+* Fooocus inpaint patches now work with Dynamic VRAM (#293).
+* `reflective_padding_vae_sd` applies reflect padding to the VAE and restores it when disabled (#422).
+* `--skip-load-model-at-start` is honored at startup (#181).
+* `/sdapi/v1/reload-checkpoint` reloads the checkpoint weights onto the device (#489).
+* Leaked model entries are dropped after one warning instead of forcing garbage collection on every generation (#458).
+* LoRAs with no matching keys are skipped and listed in `No effect on this family`; LoRA cards show and search their trained family.
+* A LoRA not found is skipped with `Networks not found: <names>` instead of failing the request.
+* API settings that fail to apply, such as a checkpoint that does not load, now return the error.
+* `override_settings` applies `sd_text_encoder`, `sd_vae`, `sd_audio_vae` and `sd_latent_upscaler` before the checkpoint loads; unknown names return 422.
+* With "List diffusion models as checkpoints" on, the Checkpoints page shows previews and folder buttons for diffusion model folders (#502).
+* Fixed quantized (int8 convrot) text encoders failing with `Cannot swap t1` when dynamic VRAM is off (#503).
+* With several checkpoints loaded, switching back reloads one whose `sd_unet_dtype` or text encoder setting changed and applies the VAE setting again (#504).
+* `models/upscale_models` loads any upscaler spandrel detects, tiling in Settings > Upscaling; CodeFormer and SRFormer load again; mismatched architectures warn.
+* `/sdapi/v1/extensions` lists git-installed extensions again instead of failing with 500.
+* Images with real transparency, such as NovelAI V5 backgrounds, stay transparent when saved with stealth infotext.
+* `--skip-load-model-at-start` works with the UI: the first generation loads the checkpoint.
+* torch.compile: extensions can request eager mode through `transformer_options["eager_reason"]`, recorded in infotext.
+* Hires fix on native families sets `p.is_hr_pass` during the hires pass so extensions can tell the passes apart.
+
+### UI:
+* LoRA scanning no longer keeps embedded `ssmd_cover_images` in memory or `cache.json`, and Extra Networks refresh keeps sort/filter (#135).
+* Added a `Process order` selector to the img2img `Batch` tab (`img2img_batch_process_order`): name, modified or creation time (#300).
+* Added `img2img_scale_round_to_16` setting to round `Resize by` dimensions to multiples of 16 (#179).
+* Hiding `Settings` or `Checkpoint Merger` through `hidden_tabs` no longer breaks tab switching and galleries (#301).
+* Send to img2img copies image dimensions reliably, expands the sliders for images over 2048 px, and Send to buttons switch tabs after taking the gallery image (#208).
+* Repeated txt2img gallery upscale now scales cumulatively and keeps unsaved batch thumbnails (#141, #485).
+* `Alt+Left/Right` prompt moves respect delimiters, line breaks, `BREAK`/`AND` and balanced brackets (#337).
+* Added `Always show all embeddings on the Textual Inversion page` (`textual_inversion_show_all`) setting (#230).
+* LoRA Edit Metadata keeps the saved `Stable Diffusion version`, matches casing like `ponyXL` and adds `Pony7` (#424).
+* FreeU Integrated adds `Start step`/`End step` sliders, X/Y/Z plot axes and infotext restore (#362).
+* The ControlNet Control Type filter sets `union_control_type` on Union units and keeps union models listed and selected when the type changes (#142, #257).
+* The UI runs on Gradio 4.40.0 with pydantic 2, the same versions as Forge Neo: install into a new venv (see `docs/advanced_install.md`).
+* The layout stays that of Gradio 3 with the same element ids, apart from the canvases, and sliders, margins and a few details are drawn by Gradio 4.
+* The API on pydantic 2: decimals for integer fields, numbers for text fields and `alwayson_scripts: []` get a 422, and errors use pydantic 2 messages.
+* The API accepts `width: "64.0"`, and `fps`, `duration` and `video_upscale_by` from an `infotext` come back in `parameters` as numbers.
+* `/sdapi/v1/options` swaps the `canvas_*` options for the new canvas and `SPANDREL_tile` settings, and `cmd-flags` lists the new flags.
+* A compatibility layer keeps Gradio 3 code of the webui and extensions working on Gradio 4 (`source`, `_js`, `gr.Box`, `update()`), from Forge Neo and Forge.
+* No stray `modules/ui_components.pyi` file is left in the install folder anymore.
+* Gradio 4 fixes for the UI components, settings hints and the img2img Resize by preview without a scale (from dev-gradio4 by Shinon).
+* The webui's own JavaScript and CSS load with `--data-dir` outside the install folder.
+* txt2img and img2img from the UI give the same pixels and infotext as the API, and an empty Override settings means no override (from dev-gradio4 by Shinon).
+* Output galleries show no upload area, and save, zip, send to, the folder button and the image viewer use the selected image (from dev-gradio4 by Shinon).
+* Extras and PNG info match the API and Gradio 3, and Send to fills every field the infotext has, leaving the others as they are (from dev-gradio4 by Shinon).
+* Extra networks cards, tree view, search, metadata editor and Save/Replace preview work on Gradio 4, and an empty gallery gives a message (from dev-gradio4 by Shinon).
+* Settings Apply, quicksettings, Defaults, Reload UI, Extensions Backup/Restore and Checkpoint Merger errors work as on Gradio 3.
+* Dropdowns whose list changes at runtime (checkpoint, VAE, sampler, styles, ControlNet models and more) keep values not in their list.
+* Sketch, Inpaint and Inpaint sketch use ForgeCanvas (ported from Forge Neo and Forge) with its own upload, paste, zoom, pan, undo/redo and brush controls.
+* Generate after removing a canvas picture stops with the same error as the img2img tab without a picture.
+* Inpaint, sketch and inpaint sketch give the same pixels as the API and the Gradio 3 editors, and img2img scripts get their arguments as from the API.
+* `img2img` and `img2img_function` take a strokes layer after each canvas image and drop `inpaint_color_sketch_orig`: positional callers need the new order.
+* A Forge Canvas settings page and an optional high contrast inpaint brush are added, and `canvas-zoom-and-pan` with its Canvas Hotkeys settings is removed.
+* ControlNet units use ForgeCanvas for the input image, preview and mask with the same element ids, also for Photopea and OpenPose (ported from Forge Neo).
+* ControlNet units from the UI match the API and Gradio 3, and the unit tool buttons, presets and preprocessor sliders work on Gradio 4.
+* The ControlNet webcam buttons are removed: Gradio 4 has no webcam source for them.
+* Family accordions and Model parts behave as on Gradio 3, and the video/audio outputs show only when a generation has video or audio.
+* Built-in extensions match the API and Gradio 3, the SVD and Z123 tabs work on Gradio 4, and the Z123 refresh button no longer empties its list.
+* New hidden `--dump-mask <dir>` and `--dump-controlnet <dir>` options save the img2img and ControlNet inputs and masks as PNG.
+* Added `tools/ui_inventory.py` to list and `--diff` the UI components of a running server or a saved `/config`.
+* UI and API generations share one queue as on Gradio 3, Interrupt and Skip only cut the running task, and Restore progress works.
+* `--no-gradio-queue` has no effect on Gradio 4 and says so, and the queue is set up with 64 concurrent jobs per event so queued tasks show in `/internal/progress`.
+* Checkpoint, Text Encoder and VAE quicksettings show the progress overlay again, so a second pick waits instead of flipping checkpoints.
+* `--gradio-auth` and `--gradio-auth-path` ask for a login on Gradio 4 (the API stays open, use `--api-auth`), and Add user name to infotext uses the logged-in user.
+* `--subpath sd` serves the UI and the API under `/sd`, also without a reverse proxy.
+* The progress bar, live preview, tooltips, bracket checker, mobile layout and login form work on Gradio 4 as on Gradio 3.
+
+## reForge: sampling host, schedule linker, recipes and torch.compile
+
+A1111 samplers run inside ComfyUI's sampler and `--torch-compile` works on reforge_comfy, default SD1, SD2 and SDXL keep images, seeds and infotexts unless noted.
+
+### Sampling host:
+* A1111 samplers (k-diffusion, overlay, Alter, DDIM, PLMS, UniPC) now run inside ComfyUI's sampler, images, seeds and infotexts unchanged.
+* Removed the `sd_sampling` setting ("ldm patched (Comfy)" mode, old configs warn at startup): SDE samplers and DPM++ 2M differ from that mode, DPM2 and DPM fast work.
+* SVD, Zero123 and other samplers outside the A1111 loop no longer use the last A1111 generation's noise generator, so their noise changes.
+* SVD and Zero123 sample through ComfyUI's native sampler and report progress (Interrupt/Skip still ignored), unknown sampler or scheduler names raise an error.
+* Overlay samplers get their settings as arguments instead of reading `shared.opts`, no change in the WebUI.
+* The native mode (ComfyUI batch noise, integer seed, stages) has no UI yet, two stages on one model are not bit exact with one stage, as in ComfyUI.
+
+### Checkpoints:
+* Re-activating a loaded checkpoint now unloads extras beyond "Maximum number of checkpoints loaded at the same time" (e.g. after a refiner).
+* A torn-down checkpoint is released immediately, with the sampler's references to it, instead of at garbage collection.
+
+### Schedule linker:
+* The Zero Terminal SNR rescale is always computed in fp32 on CPU, also in the first generation after loading a checkpoint, no image changes.
+* The SD1/SD2 A1111 schedule table is always built on the sampling device, some images with the Automatic scheduler change (worst about 21 dB).
+* Code reading `unet.model.model_sampling` misses the Zero Terminal SNR rescale on the first ztsnr generation, use `unet.get_model_object('model_sampling')`.
+* Samplers no longer move the model's `alphas_cumprod` between devices.
+* After a Zero Terminal SNR generation, SD1/SD2 without it give the same image with the Alter samplers (SA-Solver included) as on a fresh load.
+* Non-discrete advanced model sampling with Sigmas_merge and the Alter samplers no longer depends on load state or the previous generation.
+* SD1/SD2 refiners with DDIM, PLMS or UniPC no longer need a previous base run with a timestep sampler (failed on GPU before).
+* An extension writing the model's `model_sampling` in place logs a warning with Zero Terminal SNR (once per change) and generation continues.
+* img2img and inpaint with ztsnr keep the table without the Zero Terminal SNR override, NoobAI rescales once, `sigma_max` anchoring warns with an opt-in setting.
+* APG, LatentModifier and DynThres still assume timesteps from 0 to 999.
+
+### Recipes (extensions derived from ComfyUI nodes):
+* Advanced model sampling follows the ComfyUI node: LCM Zero SNR matches, discrete uses one table in hires too (Alter in fp64), SD3 flow, EDM, Continuous V images change.
+* Advanced model sampling Discrete on a zsnr checkpoint (NoobAI) applies Zero SNR once when checked and builds without zsnr when unchecked, as in ComfyUI.
+* Removed `reForge-advanced_model_sampling_backported` (covered by `reForge-advanced_model_sampling`), Lotus dropped from advanced model sampling.
+* RescaleCFG runs after advanced model sampling and takes the flow branch on flow models (images change), UI and infotext list advanced model sampling first.
+* RescaleCFG, Mahiro, FreeU, HyperTile, SAG, Kohya downscale, ToMe, PhotoMaker, SVD and Zero123 run the pinned ComfyUI node code.
+* `ldm_patched.contrib.nodes_*` keeps the node classes but no longer re-exports their imports (`torch`, `math`, `einsum` and similar).
+* PhotoMaker builds its ID encoder again (failed with `KeyError: 'model_type'`) and its conditioning reaches the UNet.
+* MultiDiffusion no longer leaves its options on the shared model.
+
+### Hooks and ControlNet readers:
+* The `UnetPatcher` hooks for `alphas_cumprod`, block, block inner and ControlNet conditioning modifiers and the ControlNet model function wrapper act again.
+* reference_adain, reference_adain+attn, tile_colorfix and tile_colorfix+sharp now take effect, reference_only uses per-image indices with batch larger than 1.
+* InstantID acts with its ControlNet, and next to a Control-LoRA runs without the face embeddings instead of failing.
+* ControlNet reads advanced weights again, applies the A1111 inpaint mask to units without an image, canny/MLSD use soft projection in hires.
+* Unlike Forge, unit conditioning modifiers skip earlier networks of the chain, list-form `advanced_weighting` (IP-Adapter) has no effect on ControlNet.
+* All ControlNet kinds ComfyUI recognizes (cldm, diffusers, Control-LoRA, T2I adapter, Stable Cascade, DiT) load through its loader.
+* Known limitation: SpotDiffusion still fails with a 500 on `store.sigmas`.
+
+### Ports from main:
+* "Prefer Prompt" and "Prefer ControlNet" work again from the UI and the API (#500).
+* With the A1111 inpaint mask and a unit without its own image, each iteration uses its own mask rows, batch count 3+ no longer fails (#500).
+* Union ControlNets (xinsir) in diffusers format load with their union layers (#499).
+* With "Prefer to load Upscaler in half precision", DAT/HAT models that fail in bf16 switch to fp32 once with a warning (#498).
+* Preprocessors with their own model (`normalbae`, `inpaint_only+lama`) no longer fail with a `TypeError` about `current_device` on first use (#501).
+* DPM2 always runs the A1111 code, so the DPM2 fix is not needed, and the ControlNet readers above cover the `ldm_patched` side (#498, #500).
+
+### torch.compile:
+* `--torch-compile` works again: applying, changing or removing a LoRA does not recompile, and hires does not recompile for each size.
+* `--torch-compile-mode` and inductor flags are passed as inductor options; CUDA graphs need `--torch-compile-cudagraphs` and are never used with sage attention.
+* The recompile limit is 64 per frame, and the inductor cache lives in `cache/inductor` in the data dir unless `TORCHINDUCTOR_CACHE_DIR` is set.
+* The model runs uncompiled, with a warning, with block modifiers (reference, tile_colorfix), lowvram partial loading, weight wrapper patches or W4A8 weights.
+* Sage attention runs as a custom op under `--torch-compile`, so it does not break the graph.
+* Per-step `transformer_options` keys no longer cause recompiles; SAG and IP-Adapter keep the cond/uncond order of the first compilation.
+* Latent height, width, frames and audio length are dynamic per family layout; a model that specializes one (Wan frames) recompiles instead of failing.
+* `--torch-compile-static` uses static shapes (log ends `, static shapes`): 2-3 % faster on MiniMax H3/Anima, recompiles per resolution, batch, unpadded prompt length.
+* Anima compiles once per latent shape (about 1 minute cold) with no graph breaks; images are close to but not bit-identical to eager, and LoRA applies as in eager.
+* `--torch-compile` compiles every family loaded by roles; unverified ones log a notice asking for reports (`torch_compile_unverified_families` removed).
+* A compile window counts as verified when compile stays as close to eager as an eager control that only swaps the attention kernel.
+* Compile windows verified for Anima, MiniMax H3, LTX 2.5, Krea2 and MOSS-Image (close to, not bit-identical to eager); MiniMax H3 Image has none yet.
+* The Flux.2 Klein compile window is not verified (5 to 10 dB further from eager than a kernel change, GGUF the most); it still compiles with the notice.
+* Warm compile speed against eager with `default`: LTX 2.5 +55 to +67 %, Anima about +10 %, MiniMax H3 +3 %, Krea2 about +11 %, SDXL about 2 %.
+* A new graph compiles cold in about 15 to 45 s (SDXL 10 s with the inductor cache); each new shape or model change compiles the first time it runs.
+* Known limitation: quantized checkpoints (nvfp4, fp8 scaled, int8) recompile every time they are loaded again; bf16 checkpoints reuse their graph.
+* Dynamic shapes change results once when a second shape recompiles, then stay reproducible; `--torch-compile-static` is reproducible from the first generation.
+* `max-autotune-no-cudagraphs` is not faster than `default` on any family and moves further from eager in some cases; `default` is the recommended mode.
+* Known limitation: Krea2 and Flux.2 Klein fail with `--use-flash-attention` plus `--torch-compile`; use PyTorch attention (the default) or xformers.
+* Fixed compiled families failing every generation with `Inference tensors do not track version counter` (seen on Anima).
+* Fixed `Cannot set version_counter for inference tensor` when a compiled model with quantized weights is unloaded or offloaded during a generation.
+* Sage attention (`--use-sage-attention`, `--use-sage-attention3`) applies to the diffusion model of every family.
+* With `--torch-compile-cudagraphs` and no sage, CUDA graphs are on in every inductor mode; no family loaded by roles was measured with them.
+* Known limitation: a checkpoint loaded mid-generation (refiner, hires checkpoint) or MultiDiffusion with a ControlNet VAE can recompile once per weight state.
+* Known limitation: HyperTile, SAG and FreeU recompile under compile (HyperTile also breaks the graph), below the recompile limit; IP-Adapter not measured.
+* `max-autotune` with `--torch-compile-cudagraphs` (no sage) is verified on GPU: about 5 minutes per shape with an empty cache, under 30 s warm.
+* PyTorch attention, xformers (as fast as PyTorch), sage attention 2 and 3 and FlashAttention 2 compile; `--use-flash-attention` means FlashAttention 2.
+* `--attention-split` and `--attention-quad` are not supported under compile: the model runs uncompiled and logs a warning once.
+* `--use-sage-attention3` uses SageAttention 3 (Blackwell); layers it cannot take use PyTorch attention (all SD1.5, with errors); hires past 1024 tokens recompiles once.
+* xformers is opt-in with `--xformers` (or `--force-enable-xformers`) as in A1111; xformers 0.0.36+ (`mslk`) is detected, and the VAE keeps PyTorch attention.
+
+### For extension authors:
+* `k_diff/k_diffusion/external.py` is removed (A1111 denoiser classes moved to `modules_forge/sampling_link.py`); `k_diffusion` keeps only `sampling` and `utils`.
+* `UnetPatcher.compile_model` and the dead `forge_sample` are removed.
+* Every step, the wrappers and callbacks of the current UNet are merged into `transformer_options`.
+* In DDIM, PLMS and UniPC, `transformer_options["sample_sigmas"]` carries integer timesteps, not sigmas.
+* Overlay samplers and reForge schedulers take settings as kwargs with no `shared.opts` fallback, so calls without them can fail; see `sampler_kwargs`/`scheduler_kwargs`.
+
+## reForge: reforge_comfy backend
+
+The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of ComfyUI 026ed501, the A1111 samplers and the 36 overlay samplers keep their code.
+
+### Behavior changes:
+* Conds carry a stable `uuid` during a generation, and ControlNet with a refiner no longer stays attached after sampling, also after an error.
+* Installs `transformers` 4.57.6, `huggingface_hub` 0.36.2, `comfy-kitchen` and `comfy-aimdo`, extensions that pin an older `transformers` may conflict.
+* Pinned memory, async weight offload and dynamic VRAM follow the ComfyUI defaults, `--pin-shared-memory` does nothing.
+* `--cuda-stream`, `--always-normal-vram`, `--disable-ipex-hijack`, `--nightly-builds` and `--directml` print a warning and do nothing.
+* `--fast` alone enables fp16_accumulation, fp8_matrix_mult and cublas_ops (not autotune), `--allow-fp16-accumulation` means `--fast fp16_accumulation`.
+* `--use-sage-attention3` selects SageAttention 3 for the UNet.
+* `--torch-compile` compiles on the new backend.
+* The `[LORA] Loaded ...` log line is gone.
+* The unused `extra_weight_calculators['fooocus']` is removed.
+* `safer_set_attr` is removed, errors in `set_attr` are now raised.
+* `import ldm_patched.*` works via an alias that warns once, parts the new backend does not have fail to import.
+* `ldm_patched.pfn`, `contrib.external`, `modules.args_parser`, `modules.checkpoint_pickle` and `_ATTN_PRECISION` no longer import.
+* A foreign `comfy` package on `sys.path` stops startup with a message.
+* `ModelPatcher.clone` shares the objects inside `transformer_options` with its clones, two IP-Adapter units still give the same result.
+* A checkpoint without a detectable UNet, or without CLIP and no separate text encoder, fails with a readable error.
+* "Comfy" samplers and non-overlay ones now run ComfyUI's code, images for a seed can change (the noise still comes from the WebUI seed).
+* The non-overlay ones are lms, dpm_2, dpmpp_2m, dpm_fast, dpm_adaptive, ddpm, er_sde, res_multistep*, sa_solver*, seeds_2/3, gradient_estimation*, exp_heun_2_x0*.
+* Weighted `AND` (`edit_strength`) is no longer bit exact, and changes to `args["input"]` made by a pre-CFG function are no longer propagated.
+* With the CFG hooks, `post_cfg` functions get `cond_denoised` extrapolated by the `AND` weights, not the weighted average (only the builtin Mahiro reads it).
+* `--use-sage-attention` applies only to the UNet: IP-Adapter, reference, SAG and extensions calling `optimized_attention` directly use PyTorch attention.
+* `SDXL_flux2` diffusers checkpoints are no longer detected, and its latent scale and shift leave the VAE, so `vae.encode` alone returns unscaled latents.
+* The text encoder selector also lists standalone CLIP files, a text encoder from another model family fails with a readable error.
+* "FP8 weight" and "Cache FP16 weight for LoRA" become "Diffusion model dtype" (Automatic, fp16, bf16, fp8_e4m3fn, fp8_e5m2).
+* Old infotexts with "FP8 weight" are ignored, new ones write "Weights format".
+* A checkpoint with an unknown quantization format fails with a readable error.
+* A LoRA on fp8 weights with partial offload now runs dequantized.
+* Zero terminal SNR with the advanced model sampling script in Flux mode no longer fails.
+* `--use-ipex` stops the launcher with a message that points to the `main` branch.
+* With a CUDA 12.6 torch (GPUs older than Turing), comfy-kitchen warns at startup that its kernels need CUDA 13.0 and runs in eager mode.
+* Python 3.15 is not supported: Gradio 3.41.2 blocks it.
+
+
 ## 1.10.1
 
 ### Bug Fixes:

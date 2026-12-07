@@ -13,8 +13,94 @@ from argparse import Action, ArgumentParser
 from collections import abc
 from importlib import import_module
 
-from addict import Dict
-from yapf.yapflib.yapf_api import FormatCode
+try:
+    from addict import Dict
+except ImportError:
+    class Dict(dict):
+        """Pure-Python fallback for addict.Dict when addict is not installed."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            for arg in args:
+                if isinstance(arg, abc.Mapping):
+                    for k, v in arg.items():
+                        self[k] = v
+                else:
+                    for k, v in arg:
+                        self[k] = v
+            for k, v in kwargs.items():
+                self[k] = v
+
+        @classmethod
+        def _hook(cls, item):
+            if type(item) is cls:
+                return item
+            if isinstance(item, abc.Mapping):
+                return cls(item)
+            if isinstance(item, (list, tuple)):
+                return type(item)(cls._hook(elem) for elem in item)
+            return item
+
+        def __setitem__(self, name, value):
+            super().__setitem__(name, type(self)._hook(value))
+
+        def __getattr__(self, name):
+            return self[name]
+
+        def __setattr__(self, name, value):
+            self[name] = value
+
+        def __delattr__(self, name):
+            del self[name]
+
+        def __missing__(self, name):
+            val = type(self)()
+            super().__setitem__(name, val)
+            return val
+
+        def copy(self):
+            return type(self)(self)
+
+        def __copy__(self):
+            return self.copy()
+
+        def deepcopy(self):
+            return type(self)({k: copy.deepcopy(v) for k, v in self.items()})
+
+        def __deepcopy__(self, memo):
+            res = type(self)()
+            memo[id(self)] = res
+            for k, v in self.items():
+                super(Dict, res).__setitem__(copy.deepcopy(k, memo), copy.deepcopy(v, memo))
+            return res
+
+        def update(self, *args, **kwargs):
+            other = {}
+            if args:
+                if len(args) > 1:
+                    raise TypeError(f'update expected at most 1 arguments, got {len(args)}')
+                other.update(args[0])
+            other.update(kwargs)
+            for k, v in other.items():
+                if k in self and isinstance(self[k], Dict) and isinstance(v, abc.Mapping):
+                    self[k].update(v)
+                else:
+                    self[k] = v
+
+        def to_dict(self):
+            def _unwrap(val):
+                if isinstance(val, dict):
+                    return {k: _unwrap(v) for k, v in val.items()}
+                if isinstance(val, (list, tuple)):
+                    return type(val)(_unwrap(elem) for elem in val)
+                return val
+
+            return _unwrap(self)
+
+try:
+    from yapf.yapflib.yapf_api import FormatCode
+except ImportError:
+    FormatCode = None
 
 from .misc import import_modules_from_strings
 from .path import check_file_exist
@@ -493,7 +579,8 @@ class Config:
             based_on_style='pep8',
             blank_line_before_nested_class_or_def=True,
             split_before_expression_after_opening_paren=True)
-        text, _ = FormatCode(text, style_config=yapf_style, verify=True)
+        if FormatCode is not None:
+            text, _ = FormatCode(text, style_config=yapf_style, verify=True)
 
         return text
 

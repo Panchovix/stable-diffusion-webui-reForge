@@ -1,0 +1,408 @@
+import os
+import types
+
+import gradio as gr
+
+from modules import shared
+from modules_forge import media
+
+ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler', 'clip_vision': 'sd_clip_vision', 'audio_encoder': 'sd_audio_encoder'}
+INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler', 'clip_vision': 'clip_vision', 'audio_encoder': 'audio_encoder'}
+CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
+SIZE_STEP = 8
+VIDEO_KINDS = ('video', 'av')
+# seconds of the default video length, rounded up to the frames rule
+VIDEO_SECONDS = 5
+tabs = {}
+parts = {}
+clip_options = {}
+watched = []
+memo = types.SimpleNamespace(state=None)
+
+
+def reset():
+    tabs.clear()
+    parts.clear()
+    clip_options.clear()
+    watched.clear()
+    memo.state = None
+
+
+def loaded():
+    from modules import sd_models
+    model = sd_models.model_data.sd_model
+    family = getattr(model, 'family', None)
+    if family is None or family.sampling_mode != 'native':
+        return model, None, None
+    objects = getattr(model, 'forge_objects_original', None) or model.forge_objects
+    return model, family, objects.unet.get_model_object('model_sampling')
+
+
+def label(family):
+    return family.label or family.name
+
+
+def shift_label(sampling):
+    import comfy.model_sampling
+    if isinstance(sampling, comfy.model_sampling.ModelSamplingFlux):
+        return 'Mu (flux)'
+    # a sampling with its own sigma, like the PDD grid of a file, takes no shift
+    if isinstance(sampling, comfy.model_sampling.ModelSamplingDiscreteFlow) and type(sampling).sigma is comfy.model_sampling.ModelSamplingDiscreteFlow.sigma:
+        return 'Shift (flow)' if getattr(sampling, 'audio_shift', None) is None else 'Shift (video and audio)'
+    return None
+
+
+def detect_variant(family, name):
+    name = os.path.basename(name or '').lower()
+    return next((key for key, spec in (family.variants or {}).items() if spec.get('match') and spec['match'] in name), 'None')
+
+
+def family_defaults(family, variant):
+    values = dict(family.defaults or {})
+    values.update(((family.variants or {}).get(variant) or {}).get('defaults') or {})
+    return values
+
+
+def mu_default(family, variant):
+    spec = (family.variants or {}).get(variant) or {}
+    return spec.get('mu_by_resolution', (family.defaults or {}).get('mu_by_resolution'))
+
+
+def extra_roles(family):
+    return [role for role in ROLES if role in ((family.roles or {}) if family is not None else {})]
+
+
+def role_entries(role):
+    from modules_forge import family_ui, model_index, role_loader
+    if INDEX_ROLES[role] == 'vae':
+        return family_ui.entries('vae')
+    roots = tuple(os.path.join(root, '') for root in role_loader.role_roots(INDEX_ROLES[role]))
+    return [entry for entry in model_index.index().values() if os.path.join(os.path.realpath(os.path.dirname(entry['file'])), '').startswith(roots)]
+
+
+def role_items(role):
+    from modules_forge import family_ui
+    family, found = family_ui.loaded_family(), role_entries(role)
+    preferred = (family.roles or {}).get(role) if family is not None else None
+    if INDEX_ROLES[role] == 'vae' and preferred is not None:
+        signature = {entry['path']: (entry.get('vae_branch'), family_ui.vae_input(entry['file'], entry['mtime'])) for entry in found}
+        reference = next((signature[entry['path']] for entry in found if os.path.splitext(os.path.basename(entry['file']))[0] == preferred), None)
+        found = [entry for entry in found if reference is None or signature[entry['path']] == reference]
+    return ['Automatic'] + sorted({os.path.basename(entry['file']) for entry in found}, key=shared.natural_sort_key)
+
+
+def native_lists(family):
+    if family is None:
+        return None, None
+    from modules_forge import native_pipeline
+    return native_pipeline.samplers(), native_pipeline.schedulers()
+
+
+def sampler_choices(family):
+    from modules import sd_samplers, sd_schedulers
+    samplers, schedulers = native_lists(family)
+    visible = [x.name for x in sd_samplers.visible_samplers()]
+    labels = [x.label for x in sd_schedulers.schedulers]
+    return [x for x in visible if samplers is None or x in samplers], [x for x in labels if schedulers is None or x in schedulers]
+
+
+def preferred_sampler(family, choices):
+    from modules import sd_schedulers
+    from modules_forge import native_pipeline
+    defaults = (family.defaults or {}) if family is not None else {}
+    sampler = next((x for x in choices[0] if defaults.get('sampler') and native_pipeline.sampler_name(x) == defaults['sampler']), None)
+    scheduler = next((x.label for x in sd_schedulers.schedulers if defaults.get('scheduler') and x.label in choices[1] and native_pipeline.scheduler_name(x.name) == defaults['scheduler']), None)
+    return sampler, scheduler
+
+
+def pick(value, choices, preferred, extra=(), keep=False):
+    choices = [*extra, *choices]
+    if keep or value in choices or not choices:
+        return gr.update(choices=choices)
+    return gr.update(choices=choices, value=preferred if preferred in choices else choices[0])
+
+
+def create(elem_id):
+    from modules.infotext_utils import PasteField
+    from modules.ui_components import FormRow
+    from modules_forge import family_ui
+
+    with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as accordion:
+        with FormRow():
+            variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
+            defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
+        with FormRow():
+            shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
+            mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
+    with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as references:
+        with FormRow():
+            images = [gr.Image(label=f'Reference {i + 1}', type='pil', elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
+    with gr.Accordion('Prompt enhancer', open=True, visible=False, elem_id=elem_id('family_enhancer')) as enhancer:
+        with FormRow():
+            enhance = gr.Button('Enhance prompt', elem_id=elem_id('family_enhance'))
+            max_length = gr.Slider(label='Max tokens', minimum=16, maximum=4096, step=16, value=512, elem_id=elem_id('family_enhance_max_length'))
+            enhance_seed = gr.Number(label='Seed', value=0, precision=0, elem_id=elem_id('family_enhance_seed'))
+    with gr.Accordion('Video', open=True, visible=False, elem_id=elem_id('family_video')) as video:
+        with FormRow():
+            frames = gr.Number(label='Frames', value=1, precision=0, minimum=1, elem_id=elem_id('family_frames'))
+            fps = gr.Number(label='FPS', value=media.FPS, minimum=0.01, elem_id=elem_id('family_fps'))
+            duration = gr.HTML(value='', elem_id=elem_id('family_duration'))
+        with FormRow():
+            first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
+            last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
+        with FormRow():
+            upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
+            upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
+    # audio_duration, since duration is the length text of the Video accordion
+    with gr.Accordion('Audio', open=True, visible=False, elem_id=elem_id('family_audio')) as audio:
+        audio_duration = gr.Number(label='Duration (seconds, 0 = family default)', value=0, minimum=0, elem_id=elem_id('family_audio_duration'))
+        lyrics = gr.Textbox(label='Lyrics', lines=4, elem_id=elem_id('family_lyrics'))
+    paste_fields = [
+        PasteField(variant, 'Variant', api='variant'),
+        PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
+        PasteField(frames, 'Frames', api='frames'),
+        PasteField(fps, 'FPS', api='fps'),
+        PasteField(upscaler, lambda d: d.get('Video upscaler', 'None'), api='video_upscaler'),
+        PasteField(upscale_by, lambda d: d.get('Video upscale by', 2.0), api='video_upscale_by'),
+        PasteField(audio_duration, 'Duration', api='duration'),
+        PasteField(lyrics, 'Lyrics', api='lyrics'),
+    ]
+    return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, references=references, enhancer=enhancer,
+                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, video=video, frames=frames, fps=fps, duration=duration, audio=audio,
+                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, audio_duration, lyrics, *images], paste_fields=paste_fields)
+
+
+def frames_run(rule, frames):
+    # one frame is a still image, as in native_pipeline.fit
+    if int(frames) == 1:
+        return None
+    aligned = max(int(frames), rule['offset'])
+    return aligned + -(aligned - rule['offset']) % rule['step']
+
+
+def video_defaults(family):
+    rule = family.frames_rule or {'step': 1, 'offset': 1}
+    rate = rule.get('fps') or media.FPS
+    return rule, frames_run(rule, round(VIDEO_SECONDS * rate)), rate
+
+
+def duration_text(frames, fps):
+    family = loaded()[1]
+    if family is None or family.kind not in VIDEO_KINDS or not frames or not fps:
+        return ''
+    rule = video_defaults(family)[0]
+    aligned = frames_run(rule, frames)
+    if aligned is None:
+        return '<p>1 frame makes a still image</p>'
+    note = '' if aligned == int(frames) else f"{int(frames)} frames run as {aligned} ({rule['step']}k+{rule['offset']}), "
+    return f'<p>{note}{aligned / fps:.2f} s</p>'
+
+
+def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, audio_duration, lyrics, *images):
+    from modules_forge import family_ui
+    model, family, sampling = loaded()
+    if family is None:
+        return
+    if family.kind in VIDEO_KINDS:
+        p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
+        p.first_frame, p.last_frame = first_frame, last_frame
+        if upscaler and upscaler != 'None':
+            p.video_upscaler, p.video_upscale_by = upscaler, float(upscale_by)
+    if family.kind == 'audio':
+        p.duration, p.lyrics = float(audio_duration) if audio_duration else None, lyrics or ''
+    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
+    if family_ui.takes_references(family, chosen):
+        family_ui.set_reference_images(p, *images)
+    if variant in (family.variants or {}):
+        p.variant = variant
+    if shift_label(sampling) is not None and shift:
+        p.shift = shift
+    if mu_default(family, variant) is not None:
+        p.mu_by_resolution = bool(mu_by_resolution)
+
+
+def apply_defaults(variant, negative):
+    model, family, sampling = loaded()
+    if family is None:
+        return [gr.update()] * 4
+    values = family_defaults(family, variant)
+    shift = values.get('shift', getattr(sampling, 'shift', None)) if shift_label(sampling) is not None else None
+    return [
+        gr.update(value=values['steps']) if 'steps' in values else gr.update(),
+        gr.update(value=values['cfg']) if 'cfg' in values else gr.update(),
+        gr.update(value=values['negative']) if values.get('negative') and not (negative or '').strip() else gr.update(),
+        gr.update(value=shift) if shift is not None else gr.update(),
+    ]
+
+
+def clip_option(key, family):
+    info = shared.opts.data_labels[key]
+    if family is None:
+        return gr.update(label=info.label, interactive=True)
+    return gr.update(label=f'{info.label} (does not apply to {label(family)})', interactive=False)
+
+
+def enhance(prompt, max_length, seed):
+    from modules_forge import family_ui, native_pipeline
+    text = native_pipeline.untag(prompt)
+    return native_pipeline.rewrite(prompt, {text: family_ui.enhance_prompt(text, max_length=int(max_length), seed=int(seed))})
+
+
+def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None):
+    from modules.call_queue import wrap_queued_call
+    controls = runner.script('Family').family
+    sampler, seed = runner.script('Sampler'), runner.script('Seed')
+    seed_extra = next(x for x in runner.inputs[seed.args_from:seed.args_to] if (x.elem_id or '').endswith('subseed_show'))
+    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler.sampler_name, scheduler=sampler.scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra)
+    tabs[tabname] = tab
+    watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
+    controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
+    controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+    controls.variant.change(fn=references_visible, inputs=[controls.variant], outputs=[controls.references], show_progress=False)
+    for control in (controls.frames, controls.fps):
+        control.change(fn=duration_text, inputs=[controls.frames, controls.fps], outputs=[controls.duration], show_progress=False)
+    if prompt is not None:
+        controls.enhance.click(fn=wrap_queued_call(enhance), inputs=[prompt, controls.max_length, controls.enhance_seed], outputs=[prompt], show_progress=False)
+
+
+def mu_visible(variant):
+    family = loaded()[1]
+    return gr.update(visible=family is not None and mu_default(family, variant) is not None)
+
+
+def references_visible(variant):
+    from modules_forge import family_ui
+    model, family, sampling = loaded()
+    if family is not None and variant not in (family.variants or {}):
+        variant = detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
+    return gr.update(visible=family is not None and family_ui.takes_references(family, variant))
+
+
+def model_parts(settings):
+    from modules.ui_components import FormRow
+
+    keys = [key for key in ROLES.values() if key not in settings.quicksettings_names]
+    with gr.Accordion('Model parts', open=True, visible=False, elem_id='model_parts') as accordion:
+        with FormRow():
+            for key in keys:
+                info = shared.opts.data_labels[key]
+                parts[key] = gr.Dropdown(label=info.label, value=getattr(shared.opts, key), elem_id=f'model_parts_{key}', **info.component_args())
+                parts[key].change(fn=lambda value, key=key: settings.run_settings_single(value, key=key), inputs=[parts[key]], outputs=[parts[key], settings.text_settings], show_progress=False)
+    parts['accordion'] = accordion
+    clip_options.update((key, settings.component_dict[key]) for key in CLIP_OPTIONS if key in settings.component_dict)
+    memo.state = gr.State(None)
+
+
+def inputs():
+    return [memo.state, *watched]
+
+
+def outputs():
+    root = gr.context.Context.root_block
+    if root is not None:
+        for key in [k for k, comp in clip_options.items() if getattr(comp, '_id', None) not in root.blocks]:
+            del clip_options[key]
+    found = [memo.state, *parts.values(), *clip_options.values()]
+    for tab in tabs.values():
+        found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
+        found += [tab.controls.video, tab.controls.frames, tab.controls.fps, tab.controls.duration, tab.controls.audio]
+    return found
+
+
+def refresh(previous, *values):
+    from modules_forge import family_ui
+    model, family, sampling = loaded()
+    key = getattr(getattr(model, 'sd_checkpoint_info', None), 'title', None)
+    fresh = previous != key
+    current = dict(zip(watched, values))
+    choices = sampler_choices(family)
+    preferred = preferred_sampler(family, choices)
+    shift = shift_label(sampling)
+    variants = list((family.variants or {}) if family is not None else {})
+    variant = detect_variant(family, model.sd_checkpoint_info.filename) if variants else 'None'
+    roles = extra_roles(family)
+    out = {memo.state: key}
+    if 'accordion' in parts:
+        out[parts['accordion']] = gr.update(visible=bool(roles))
+    for role, option in ROLES.items():
+        if option in parts:
+            out[parts[option]] = gr.update(visible=role in roles, choices=role_items(role), value=getattr(shared.opts, option))
+    for key, component in clip_options.items():
+        out[component] = clip_option(key, family)
+    for tab in tabs.values():
+        c = tab.controls
+        out[c.accordion] = gr.update(visible=family is not None and bool(variants or shift), label=label(family) if family is not None else 'Family')
+        # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
+        out[c.references] = gr.update(visible=family is not None and family_ui.takes_references(family, variant)) if fresh else gr.update()
+        out[c.enhancer] = gr.update(visible=family is not None and family_ui.has_enhancer(family))
+        out[c.variant] = gr.update(visible=bool(variants), choices=['None', *variants], **({'value': variant} if fresh else {}))
+        out[c.defaults] = gr.update(visible=family is not None)
+        out[c.shift] = gr.update(visible=shift is not None, label=shift or 'Shift', **({'value': sampling.shift} if fresh and shift is not None else {}))
+        out[c.mu_by_resolution] = gr.update(visible=family is not None and mu_default(family, variant) is not None, **({'value': bool(mu_default(family, variant))} if fresh and family is not None and mu_default(family, variant) is not None else {}))
+        step = family.size_multiple if family is not None and family.size_multiple else SIZE_STEP
+        audio = family is not None and family.kind == 'audio'
+        # an audio family takes no size: the gallery shows a waveform image of a fixed size
+        out[tab.width] = out[tab.height] = gr.update(step=step, visible=not audio)
+        out[c.audio] = gr.update(visible=audio)
+        out[tab.seed_extra] = gr.update(visible=True) if family is None else gr.update(visible=False, value=False)
+        video = family is not None and family.kind in VIDEO_KINDS
+        out[c.video] = gr.update(visible=video)
+        out[c.frames] = out[c.fps] = out[c.duration] = gr.update()
+        if video:
+            # every update of a gr.Number sends its step, 1 when it is not given
+            rule, frames, rate = video_defaults(family)
+            out[c.frames] = gr.update(minimum=rule['offset'], step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh else {}))
+        if video and fresh:
+            out[c.fps] = gr.update(value=rate)
+            out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')
+        out[tab.sampler] = pick(current.get(tab.sampler), choices[0], preferred[0], keep=family is None)
+        out[tab.scheduler] = pick(current.get(tab.scheduler), choices[1], preferred[1], keep=family is None)
+        if tab.hr_sampler is not None:
+            out[tab.hr_sampler] = pick(current.get(tab.hr_sampler), choices[0], None, ['Use same sampler'], family is None)
+        if tab.hr_scheduler is not None:
+            out[tab.hr_scheduler] = pick(current.get(tab.hr_scheduler), choices[1], None, ['Use same scheduler'], family is None)
+    return out
+
+
+def role_known(role, value):
+    names = {name for entry in role_entries(role) for name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+    return value in names
+
+
+def role_error(settings):
+    from modules import sd_models, sd_text_encoder, sd_vae
+    from modules_forge import family_ui, model_index
+    for key, value in settings.items():
+        if not isinstance(value, str):
+            continue
+        if key == 'sd_model_checkpoint' and value not in sd_models.checkpoint_aliases:
+            return f"sd_model_checkpoint {value!r} not found: use a title or name from /sdapi/v1/sd-models"
+        if key == 'sd_text_encoder' and value not in ('Automatic', 'None') and not any(x.label == value for x in sd_text_encoder.text_encoder_options) and sd_text_encoder.get_text_encoder_option(value) is None:
+            return f"sd_text_encoder {value!r} not found: put {value.removeprefix('TE: ')}.safetensors in models/text_encoders or use a label from the Text Encoder setting"
+        if key == 'sd_vae' and value not in ('Automatic', 'auto', 'None') and value not in sd_vae.vae_dict and family_ui.role_file('vae', value) is None:
+            return f"sd_vae {value!r} not found: put it in models/VAE or models/vae or use a name from /sdapi/v1/sd-vae"
+        role = next((role for role, option in ROLES.items() if option == key), None)
+        if role is not None and value != 'Automatic' and not role_known(role, value):
+            return f"{key} {value!r} not found: put it in models/{'vae' if INDEX_ROLES[role] == 'vae' else model_index.FOLDERS[INDEX_ROLES[role]][0]} or use Automatic"
+    return None
+
+
+def request_error(req):
+    from modules import sd_models
+    settings = req.override_settings or {}
+    message = role_error(settings)
+    if message is not None:
+        return message
+    images = (req.batch_size or 1) * (req.n_iter or 1)
+    if isinstance(req.prompt, list) and len(req.prompt) != images:
+        return f'prompt is a list of {len(req.prompt)} prompts, but batch_size times n_iter is {images}'
+    if req.variant is not None:
+        info = sd_models.checkpoint_aliases.get(settings.get('sd_model_checkpoint') or shared.opts.sd_model_checkpoint)
+        family = getattr(info, 'family', None)
+        variants = list((family.variants or {}) if family is not None else {})
+        if req.variant not in variants:
+            return f"variant {req.variant!r} does not apply to {info.title if info is not None else 'the checkpoint'}: " + (f"its variants are {', '.join(variants)}" if variants else 'it has no variants')
+    upscaler = getattr(req, 'video_upscaler', None)
+    if upscaler not in (None, 'None') and not any(x.name == upscaler for x in shared.sd_upscalers):
+        return f'video_upscaler {upscaler!r} is not an upscaler of this install: use a name from /sdapi/v1/upscalers'
+    return None

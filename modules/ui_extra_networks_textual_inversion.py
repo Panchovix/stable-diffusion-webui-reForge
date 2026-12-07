@@ -13,7 +13,10 @@ class ExtraNetworksPageTextualInversion(ui_extra_networks.ExtraNetworksPage):
         sd_hijack.model_hijack.embedding_db.load_textual_inversion_embeddings(force_reload=True)
 
     def create_item(self, name, index=None, enable_filter=True):
-        embedding = sd_hijack.model_hijack.embedding_db.word_embeddings.get(name)
+        db = sd_hijack.model_hijack.embedding_db
+        embedding = db.word_embeddings.get(name)
+        if embedding is None and (shared.opts.textual_inversion_show_all or not enable_filter):
+            embedding = db.skipped_embeddings.get(name)
         if embedding is None:
             return
 
@@ -35,7 +38,10 @@ class ExtraNetworksPageTextualInversion(ui_extra_networks.ExtraNetworksPage):
 
     def list_items(self):
         # instantiate a list to protect against concurrent modification
-        names = list(sd_hijack.model_hijack.embedding_db.word_embeddings)
+        db = sd_hijack.model_hijack.embedding_db
+        names = list(db.word_embeddings)
+        if shared.opts.textual_inversion_show_all:
+            names.extend(k for k in db.skipped_embeddings if k not in db.word_embeddings)
         for index, name in enumerate(names):
             item = self.create_item(name, index)
             if item is not None:

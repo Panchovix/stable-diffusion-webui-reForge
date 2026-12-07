@@ -10,16 +10,17 @@ from modules import processing, shared, sd_samplers, sd_samplers_common
 
 import torch
 import k_diff.k_diffusion as K
+from modules_forge import sampling_link
 
 def find_noise_for_image(p, cond, uncond, cfg_scale, steps):
     x = p.init_latent
 
     s_in = x.new_ones([x.shape[0]])
     if shared.sd_model.parameterization == "v":
-        dnw = K.external.CompVisVDenoiser(shared.sd_model)
+        dnw = sampling_link.CompVisVDenoiser(shared.sd_model, device=sampling_link.table_device())
         skip = 1
     else:
-        dnw = K.external.CompVisDenoiser(shared.sd_model)
+        dnw = sampling_link.CompVisDenoiser(shared.sd_model, device=sampling_link.table_device())
         skip = 0
     sigmas = dnw.get_sigmas(steps).flip(0)
 
@@ -68,10 +69,10 @@ def find_noise_for_image_sigma_adjustment(p, cond, uncond, cfg_scale, steps):
 
     s_in = x.new_ones([x.shape[0]])
     if shared.sd_model.parameterization == "v":
-        dnw = K.external.CompVisVDenoiser(shared.sd_model)
+        dnw = sampling_link.CompVisVDenoiser(shared.sd_model, device=sampling_link.table_device())
         skip = 1
     else:
-        dnw = K.external.CompVisDenoiser(shared.sd_model)
+        dnw = sampling_link.CompVisDenoiser(shared.sd_model, device=sampling_link.table_device())
         skip = 0
     sigmas = dnw.get_sigmas(steps).flip(0)
 

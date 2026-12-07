@@ -1,32 +1,26 @@
 import torch
 import contextlib
+import functools
 import os
-from ldm_patched.modules import model_management
-from ldm_patched.modules import model_detection
+import json
+import collections
+import comfy.utils
+from comfy import model_management
 
-from ldm_patched.modules.sd import VAE, CLIP, load_model_weights
-import ldm_patched.modules.model_patcher
-import ldm_patched.modules.utils
-import ldm_patched.modules.clip_vision
-
-from omegaconf import OmegaConf
-from modules.sd_models_config import find_checkpoint_config
+from modules.sd_models_config import find_parameterization
 from modules.shared import cmd_opts
 from modules import sd_hijack
-from modules.sd_models_xl import extend_sdxl
-from ldm.util import instantiate_from_config
-from modules_forge import forge_clip
-from modules_forge.unet_patcher import UnetPatcher
-from ldm_patched.modules.model_base import model_sampling, ModelType, SD3
-import logging
-import types
+from modules.sd_models_xl import extend_sdxl, Conditioner, SizeEmbedder
+from modules_forge import _comfy, attention_kernel, families, family_ui, forge_clip, forge_memory, forge_model, role_loader, torch_compile
+from modules_forge.unet_patcher import UnetPatcher, cast_to_archived_model_dtypes
+from comfy.model_base import model_sampling, ModelType
+from comfy.ops import get_disabled_quant_formats
+from comfy.quant_ops import QUANT_ALGOS
 
-import open_clip
-from transformers import CLIPTextModel, CLIPTokenizer
-from ldm_patched.modules.args_parser import args
+from modules_forge.args_parser import args
 
 
-def maybe_override_text_encoder(forge_objects, checkpoint_info):
+def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
     try:
         from modules import sd_text_encoder, shared
         import gc
@@ -54,10 +48,14 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
                 return forge_objects
             else:
                 # User explicitly selected a specific TE
-                matching_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+                raw_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+                if raw_te is not None and family is None and not family_ui.text_encoder_fits(raw_te):
+                    print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
+                    return forge_objects
+                matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option)
                 if matching_te:
                     # Check if the selected TE is the same as the checkpoint
-                    if checkpoint_info and matching_te.te_info.model_name == checkpoint_info.model_name:
+                    if checkpoint_info and not getattr(matching_te.te_info, 'filenames', None) and matching_te.te_info.model_name == checkpoint_info.model_name:
                         # Same model - use checkpoint's built-in TE
                         print(f"Selected text encoder matches checkpoint model - using checkpoint's built-in text encoder")
                         return forge_objects
@@ -88,7 +86,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
                 else:
                     selected_option = matching_options[0]
             else:
-                selected_option = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
+                selected_option = sd_text_encoder.get_text_encoder_option(text_encoder_option)
                 if selected_option is None:
                     raise RuntimeError(f"Text encoder '{text_encoder_option}' not found and checkpoint CLIP was not loaded")
         
@@ -97,7 +95,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
         
         # Load the separate text encoder
         print(f"Loading separate text encoder: {selected_option.label}")
-        separate_te = selected_option.create_text_encoder()
+        separate_te = selected_option.create_text_encoder(family) if family is not None else selected_option.create_text_encoder()
         separate_te.option = selected_option  # Add option reference
         separate_te._load_clip_from_checkpoint()  # Force load
         
@@ -154,21 +152,10 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info):
         return forge_objects
         
     except Exception as e:
+        if family is not None:
+            raise
         print(f"Error loading separate text encoder: {e}")
         return forge_objects  # Fall back to original
-
-
-class FakeObject:
-    def __init__(self, *args, **kwargs):
-        super().__init__()
-        self.visual = None
-        return
-
-    def eval(self, *args, **kwargs):
-        return self
-
-    def parameters(self, *args, **kwargs):
-        return []
 
 
 class ForgeSD:
@@ -179,31 +166,18 @@ class ForgeSD:
         self.clipvision = clipvision
 
     def shallow_copy(self):
-        return ForgeSD(
+        copy = ForgeSD(
             self.unet,
             self.clip,
             self.vae,
             self.clipvision
         )
+        copy.audio_vae = getattr(self, 'audio_vae', None)
+        copy.latent_upscaler = getattr(self, 'latent_upscaler', None)
+        copy.clip_vision = getattr(self, 'clip_vision', None)
+        copy.audio_encoder = getattr(self, 'audio_encoder', None)
+        return copy
 
-
-@contextlib.contextmanager
-def no_clip():
-    backup_openclip = open_clip.create_model_and_transforms
-    backup_CLIPTextModel = CLIPTextModel.from_pretrained
-    backup_CLIPTokenizer = CLIPTokenizer.from_pretrained
-
-    try:
-        open_clip.create_model_and_transforms = lambda *args, **kwargs: (FakeObject(), None, None)
-        CLIPTextModel.from_pretrained = lambda *args, **kwargs: FakeObject()
-        CLIPTokenizer.from_pretrained = lambda *args, **kwargs: FakeObject()
-        yield
-
-    finally:
-        open_clip.create_model_and_transforms = backup_openclip
-        CLIPTextModel.from_pretrained = backup_CLIPTextModel
-        CLIPTokenizer.from_pretrained = backup_CLIPTokenizer
-    return
 
 def model_detection_error_hint(path, state_dict):
     filename = os.path.basename(path)
@@ -211,199 +185,260 @@ def model_detection_error_hint(path, state_dict):
         return "\nHINT: This seems to be a Lora file and Lora files should be put in the lora folder and loaded via <lora:loraname:lorastrength>..."
     return ""
 
-def load_checkpoint_guess_config(ckpt, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}):
-    if isinstance(ckpt, str) and os.path.isfile(ckpt):
-        # If ckpt is a string and a valid file path, load it
-        sd, metadata = ldm_patched.modules.utils.load_torch_file(ckpt, return_metadata=True)
-        ckpt_path = ckpt  # Store the path for error reporting
-    elif isinstance(ckpt, dict):
-        # If ckpt is already a state dictionary, use it directly
-        sd = ckpt
-        metadata = None  # No metadata available for directly provided state dict
-        ckpt_path = "provided state dict"  # Generic description for error reporting
+
+def wrap_clip(clip, name, wrapper, source):
+    encoder = getattr(clip.cond_stage_model, name)
+    slot = forge_clip.ClipSlot(
+        tokenizer=getattr(clip.tokenizer, name).tokenizer,
+        transformer=encoder.transformer,
+        layer=source.layer,
+        layer_idx=source.layer_idx,
+        return_pooled=getattr(source, 'return_pooled', None),
+        text_projection=encoder.transformer.text_projection if name == 'clip_g' else None,
+    )
+    embeddings = slot.transformer.text_model.embeddings
+    key = {'textual_inversion_key': 'clip_g'} if name == 'clip_g' else {}
+    embeddings.token_embedding = sd_hijack.EmbeddingsWithFixes(embeddings.token_embedding, sd_hijack.model_hijack, **key)
+    return wrapper(slot, sd_hijack.model_hijack)
+
+
+UNSUPPORTED = {
+    'depth_model.model.pretrained.act_postprocess3.0.project.0.bias': 'depth2img',
+    'embedder.model.ln_final.weight': 'unCLIP',
+    'cond_stage_model.roberta.embeddings.word_embeddings.weight': 'AltDiffusion',
+}
+
+UNET_DTYPES = {
+    'fp16': torch.float16,
+    'bf16': torch.bfloat16,
+    'fp8_e4m3fn': torch.float8_e4m3fn,
+    'fp8_e5m2': torch.float8_e5m2,
+}
+
+
+def unet_dtype_option():
+    from modules import shared
+    return getattr(shared.opts, 'sd_unet_dtype', 'Automatic')
+
+
+def check_quant_formats(sd, metadata, filename):
+    formats = {json.loads(t.cpu().numpy().tobytes()).get('format') for k, t in sd.items() if k.endswith('.comfy_quant')}
+    if metadata and '_quantization_metadata' in metadata:
+        formats.update(conf.get('format') for conf in json.loads(metadata['_quantization_metadata']).get('layers', {}).values())
+    unknown = sorted(str(f) for f in formats if f not in QUANT_ALGOS)
+    if unknown:
+        raise RuntimeError(f'{filename} uses quantization formats this backend does not support: {", ".join(unknown)} (supported: {", ".join(QUANT_ALGOS)})')
+
+
+def quant_modes(module, load_device):
+    formats = sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None)})
+    disabled = get_disabled_quant_formats(load_device) if formats else set()
+    modes = {f: 'emulated' if f in disabled else 'native' for f in formats}
+    if getattr(module, 'gguf_type', None):
+        modes[f'gguf {module.gguf_type}'] = 'emulated'
+    return modes
+
+
+def role_weights(module, dtype, load_device):
+    # dtype None: a part without parameters, its text keeps only the quantized formats
+    return ' '.join(([] if dtype is None else [str(dtype).removeprefix('torch.')]) + [f'{f} {mode}' for f, mode in quant_modes(module, load_device).items()])
+
+
+def module_dtype(module):
+    counts = collections.Counter(p.dtype for p in module.parameters() if not (hasattr(p, 'tensor_type') and p.dtype == torch.uint8))
+    return counts.most_common(1)[0][0] if counts else None
+
+
+def weights_info(model, selected, load_device, roles=None):
+    modes = quant_modes(model.diffusion_model, load_device)
+    dtype = str(model.get_dtype()).removeprefix('torch.')
+    shown = selected != 'Automatic' or modes or dtype not in ('float16', 'bfloat16', 'float32')
+    text = ', '.join([dtype] + [f'{f} {mode}' for f, mode in modes.items()]) if shown else None
+    if roles:
+        text = ', '.join(f'{name} {weights}' for name, weights in roles.items())
+    return {'quant_config': model.model_config.quant_config, 'dtype': dtype, 'formats': modes, 'selected': selected, 'text': text, 'roles': roles}
+
+
+def native_roles(family, forge_objects, load_device):
+    unet, clip = forge_objects.unet, forge_objects.clip
+    roles = {'DiT' if family.arch == 'dit' else 'UNet': role_weights(unet.model.diffusion_model, unet.model.get_dtype(), load_device)}
+    if clip is not None:
+        # HiDream-O1's text encoder only tokenizes, the diffusion model encodes: no parameters and no role in the text
+        weights = role_weights(clip.cond_stage_model, module_dtype(clip.cond_stage_model), clip.patcher.load_device)
+        if weights:
+            roles['TE'] = weights
+    for name, vae in (('VAE', forge_objects.vae), ('audio VAE', getattr(forge_objects, 'audio_vae', None))):
+        if vae is not None:
+            roles[name] = role_weights(vae.first_stage_model, vae.vae_dtype, vae.device)
+    return roles
+
+
+@functools.cache
+def sage_unavailable_notice():
+    print("Sage attention requested but the sageattention package is not available, using the default attention")
+
+
+def override_ignored(unet):
+    import comfy.supported_models
+    # their attention does not take transformer_options, so the override would never run and only turn off CUDA graphs under compile
+    return isinstance(unet.model.model_config, (comfy.supported_models.PixArtAlpha, comfy.supported_models.HunyuanDiT, comfy.supported_models.ErnieImage))
+
+
+def guarded_kernel(unet, name, function):
+    # on a native family xformers and flash fall back to pytorch attention when the kernel raises (ltx first-last-frame with --xformers)
+    if name not in ("xformers", "flash") or families.sampling_mode(unet.model.model_config) != 'native':
+        return None
+    import comfy.ldm.modules.attention as comfy_attention
+    return attention_kernel.guarded_attention(name, function, comfy_attention.attention_pytorch)
+
+
+def guard_backend_kernel(unet):
+    if "optimized_attention_override" in unet.model_options.get("transformer_options", {}) or override_ignored(unet):
+        return
+    import comfy.ldm.modules.attention as comfy_attention
+    name = unet.attention_kernel
+    guarded = guarded_kernel(unet, name, getattr(comfy_attention, f"attention_{name}", None))
+    # layers whose checkpoint picks their attention (comfy_kitchen int8 or sol) keep it, an override would win over it
+    if guarded is not None and not any(isinstance(m, comfy_attention.ComfyAttention) and m.function is not None for m in unet.model.diffusion_model.modules()):
+        unet.set_model_optimized_attention(guarded)
+
+
+def apply_attention_override(unet):
+    # per model, so the VAE and the text encoders keep the default attention
+    if "optimized_attention_override" in unet.model_options.get("transformer_options", {}):
+        return
+    unet.attention_kernel = attention_kernel.global_name()
+    selected = attention_kernel.option()
+    flags = "sage3" if args.use_sage_attention3 else "sage" if args.use_sage_attention else None
+    requested = flags if selected == "Automatic" else selected
+    if requested is None:
+        return guard_backend_kernel(unet)
+    if override_ignored(unet):
+        print(f"Attention kernel {requested} does not reach the attention of {type(unet.model.model_config).__name__}, using the default attention")
+        return
+    if selected != "Automatic":
+        function = attention_kernel.resolve(selected, unet.load_device)
+        if function is not None:
+            unet.set_model_optimized_attention(guarded_kernel(unet, selected, function) or function)
+            unet.attention_kernel = selected
+            return
+        attention_kernel.unavailable_notice(selected)
+        if flags is None:
+            return guard_backend_kernel(unet)
+    if args.use_sage_attention3:
+        from modules_forge import attention_sage3
+        sage3 = attention_sage3.function(unet.load_device)
+        if sage3 is not None:
+            unet.set_model_optimized_attention(sage3)
+            unet.attention_kernel = "sage3"
     else:
-        raise ValueError("Input must be either a file path or a state dictionary")
+        from modules_forge import attention_sage
+        if attention_sage.available():
+            attention_sage.register()
+            unet.set_model_optimized_attention(attention_sage.attention_sage_reforge)
+            unet.attention_kernel = "sage"
+        else:
+            sage_unavailable_notice()
+    guard_backend_kernel(unet)
 
-    out = load_state_dict_guess_config(sd, output_vae, output_clip, output_clipvision, embedding_directory, output_model, model_options, te_model_options=te_model_options, metadata=metadata)
-    if out is None:
-        # Include helpful error hint
-        error_hint = model_detection_error_hint(ckpt_path, sd)
-        raise RuntimeError(f"ERROR: Could not detect model type of: {ckpt_path}{error_hint}")
-    return out
 
-def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, metadata=None):
-    clip = None
-    clipvision = None
-    vae = None
-    model = None
-    model_patcher = None
+def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device):
+    unet = forge_objects.unet
+    family = families.describe(unet.model.model_config, model=unet.model, clip=forge_objects.clip)
+    for module in (unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), getattr(forge_objects.vae, 'first_stage_model', None)):
+        if module is not None:
+            module.requires_grad_(False)
+    apply_attention_override(unet)
+    sd_model = forge_model.NativeModel(family, forge_objects)
+    sd_model.sd_model_hash = checkpoint_info.calculate_shorthash()
+    sd_model.sd_model_checkpoint = checkpoint_info.filename
+    sd_model.sd_checkpoint_info = checkpoint_info
+    sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device, native_roles(family, forge_objects, load_device))
+    sd_model.attention_kernel = getattr(unet, 'attention_kernel', None)
+    print(f"Weights format: {sd_model.weights_info['text']}")
+    timer.record("forge native model")
+    return sd_model
 
-    diffusion_model_prefix = model_detection.unet_prefix_from_state_dict(sd)
-    parameters = ldm_patched.modules.utils.calculate_parameters(sd, diffusion_model_prefix)
-    weight_dtype = ldm_patched.modules.utils.weight_dtype(sd, diffusion_model_prefix)
-    load_device = model_management.get_torch_device()
 
-    model_config = model_detection.model_config_from_unet(sd, diffusion_model_prefix, metadata=metadata)
-    if model_config is None:
-        logging.warning("Warning, This is not a checkpoint file, trying to load it as a diffusion model only.")
-        diffusion_model = load_diffusion_model_state_dict(sd, model_options={})
-        if diffusion_model is None:
-            return None
-        return (diffusion_model, None, VAE(sd={}), None)  # The VAE object is there to throw an exception if it's actually used'
+def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
+    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    sd = _comfy.convert_checkpoint(sd)
+    opts = dict(model_options)
+    with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]):
+        out = _comfy.load_state_dict_guess_config(
+            sd,
+            output_model=True,
+            output_vae=False,
+            output_clip=False,
+            output_clipvision=False,
+            embedding_directory=cmd_opts.embeddings_dir,
+            model_options=opts,
+            metadata=metadata,
+            disable_dynamic=disable_dynamic,
+        )
+        if out is None or out[0] is None:
+            raise RuntimeError(f"Could not reload checkpoint UNet from {filename}")
+        out[0].model.requires_grad_(False)
+        if disable_dynamic:
+            cast_to_archived_model_dtypes(out[0].model)
+            out[0].size = 0
+            out[0].model_size()
+        if v_prediction:
+            out[0].model.model_sampling = model_sampling(out[0].model.model_config, ModelType.V_PREDICTION)
+        return out[0]
 
-    unet_weight_dtype = list(model_config.supported_inference_dtypes)
-    if model_config.scaled_fp8 is not None:
-        weight_dtype = None
 
-    model_config.custom_operations = model_options.get("custom_operations", None)
-    unet_dtype = model_options.get("dtype", model_options.get("weight_dtype", None))
-
-    if unet_dtype is None:
-        unet_dtype = model_management.unet_dtype(model_params=parameters, supported_dtypes=unet_weight_dtype, weight_dtype=weight_dtype)
-
-    manual_cast_dtype = model_management.unet_manual_cast(unet_dtype, load_device, model_config.supported_inference_dtypes)
-    model_config.set_inference_dtype(unet_dtype, manual_cast_dtype)
-
-    if model_config.clip_vision_prefix is not None:
-        if output_clipvision:
-            clipvision = ldm_patched.modules.clip_vision.load_clipvision_from_sd(sd, model_config.clip_vision_prefix, True)
-
-    if output_model:
-        inital_load_device = model_management.unet_inital_load_device(parameters, unet_dtype)
-        model = model_config.get_model(sd, diffusion_model_prefix, device=inital_load_device)
-        model.load_model_weights(sd, diffusion_model_prefix)
-
-    if output_vae:
-        vae_sd = ldm_patched.modules.utils.state_dict_prefix_replace(sd, {k: "" for k in model_config.vae_key_prefix}, filter_keys=True)
-        vae_sd = model_config.process_vae_state_dict(vae_sd)
-        vae = VAE(sd=vae_sd, metadata=metadata)
-
-    if output_clip:
-        clip_target = model_config.clip_target(state_dict=sd)
-        if clip_target is not None:
-            clip_sd = model_config.process_clip_state_dict(sd)
-            if len(clip_sd) > 0:
-                parameters = ldm_patched.modules.utils.calculate_parameters(clip_sd)
-                clip = CLIP(clip_target, embedding_directory=embedding_directory, tokenizer_data=clip_sd, parameters=parameters, model_options=te_model_options)
-                m, u = clip.load_sd(clip_sd, full_model=True)
-                if len(m) > 0:
-                    m_filter = list(filter(lambda a: ".logit_scale" not in a and ".transformer.text_projection.weight" not in a, m))
-                    if len(m_filter) > 0:
-                        logging.warning("clip missing: {}".format(m))
-                    else:
-                        logging.debug("clip missing: {}".format(m))
-
-                if len(u) > 0:
-                    logging.debug("clip unexpected {}:".format(u))
-            else:
-                logging.warning("no CLIP/text encoder weights in checkpoint, the text encoder model will not be loaded.")
-
-    left_over = sd.keys()
-    if len(left_over) > 0:
-        logging.debug("left over keys: {}".format(left_over))
-
-    if output_model:
-        model_patcher = UnetPatcher(model, load_device=load_device, offload_device=model_management.unet_offload_device())
-        if inital_load_device != torch.device("cpu"):
-            print("loaded diffusion model directly to GPU")
-            model_management.load_models_gpu([model_patcher], force_full_load=True)
-
-    return ForgeSD(model_patcher, clip, vae, clipvision)
-
-def load_diffusion_model_state_dict(sd, model_options={}):
-    dtype = model_options.get("dtype", None)
-    metadata = model_options.get("metadata", None)
-
-    # Allow loading unets from checkpoint files
-    diffusion_model_prefix = model_detection.unet_prefix_from_state_dict(sd)
-    temp_sd = ldm_patched.modules.utils.state_dict_prefix_replace(sd, {diffusion_model_prefix: ""}, filter_keys=True)
-    if len(temp_sd) > 0:
-        sd = temp_sd
-
-    parameters = ldm_patched.modules.utils.calculate_parameters(sd)
-    weight_dtype = ldm_patched.modules.utils.weight_dtype(sd)
-
-    load_device = model_management.get_torch_device()
-    model_config = model_detection.model_config_from_unet(sd, "", metadata=metadata)
-
-    if model_config is not None:
-        new_sd = sd
-    else:
-        new_sd = model_detection.convert_diffusers_mmdit(sd, "")
-        if new_sd is not None:  # diffusers mmdit
-            model_config = model_detection.model_config_from_unet(new_sd, "", metadata=metadata)
-            if model_config is None:
-                return None
-        else:  # diffusers unet
-            model_config = model_detection.model_config_from_diffusers_unet(sd)
-            if model_config is None:
-                return None
-
-            diffusers_keys = ldm_patched.modules.utils.unet_to_diffusers(model_config.unet_config)
-
-            new_sd = {}
-            for k in diffusers_keys:
-                if k in sd:
-                    new_sd[diffusers_keys[k]] = sd.pop(k)
-                else:
-                    logging.warning("{} {}".format(diffusers_keys[k], k))
-
-    offload_device = model_management.unet_offload_device()
-    unet_weight_dtype = list(model_config.supported_inference_dtypes)
-    if model_config.scaled_fp8 is not None:
-        weight_dtype = None
-
-    if dtype is None:
-        unet_dtype = model_management.unet_dtype(model_params=parameters, supported_dtypes=unet_weight_dtype, weight_dtype=weight_dtype)
-    else:
-        unet_dtype = dtype
-
-    manual_cast_dtype = model_management.unet_manual_cast(unet_dtype, load_device, model_config.supported_inference_dtypes)
-    model_config.set_inference_dtype(unet_dtype, manual_cast_dtype)
-    model_config.custom_operations = model_options.get("custom_operations", model_config.custom_operations)
-    if model_options.get("fp8_optimizations", False):
-        model_config.optimizations["fp8"] = True
-
-    model = model_config.get_model(new_sd, "")
-    model = model.to(offload_device)
-    model.load_model_weights(new_sd, "")
-    left_over = sd.keys()
-    if len(left_over) > 0:
-        logging.info("left over keys in diffusion model: {}".format(left_over))
-    
-    # Return ForgeSD with just the UNet
-    model_patcher = UnetPatcher(model, load_device=load_device, offload_device=offload_device)
-    return ForgeSD(model_patcher, None, None, None)
-
-def load_diffusion_model(unet_path, model_options={}):
-    sd, metadata = ldm_patched.modules.utils.load_torch_file(unet_path, return_metadata=True)
-    model_options["metadata"] = metadata
-    model = load_diffusion_model_state_dict(sd, model_options=model_options)
-    if model is None:
-        logging.error("ERROR UNSUPPORTED DIFFUSION MODEL {}".format(unet_path))
-        raise RuntimeError("ERROR: Could not detect model type of: {}\n{}".format(unet_path, model_detection_error_hint(unet_path, sd)))
-    return model
+def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
+    parts = dict(output_vae=True, output_clip=output_clip, output_clipvision=True, embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata)
+    if not compile_at_load:
+        return _comfy.load_state_dict_guess_config(sd, output_model=True, **parts)
+    # torch.compile needs a classic UNet with ordinary weights, also when it loads during a generation,
+    # the text encoder and the VAE load as they do without compile
+    with torch.inference_mode(False):
+        model = _comfy.load_state_dict_guess_config(dict(sd), output_model=True, output_vae=False, output_clip=False, output_clipvision=False,
+                                                    embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata, disable_dynamic=True)
+        if model is not None and getattr(model[0], "model", None) is not None:
+            if hasattr(model[0].model, "requires_grad_"):
+                model[0].model.requires_grad_(False)
+            cast_to_archived_model_dtypes(model[0].model)
+            if hasattr(model[0], "model_size"):
+                model[0].size = 0
+                model[0].model_size()
+    # a file that is not a checkpoint comes back as a diffusion model with an empty VAE
+    if model is None or model[2] is not None:
+        return model
+    rest = _comfy.load_state_dict_guess_config(sd, output_model=False, **parts)
+    return (model[0],) + tuple(rest[1:])
 
 
 @torch.no_grad()
-def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
-    is_sd3 = 'model.diffusion_model.x_embedder.proj.weight' in state_dict
+def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=None):
+    family = role_loader.native_diffusion_model(checkpoint_info.filename)
+    if family is not None:
+        from modules import sd_text_encoder
+        selected_dtype = unet_dtype_option()
+        parts = role_loader.load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype)
+        timer.record("forge load by role")
+        encoder = parts['text_encoder']
+        sd_text_encoder.current_text_encoder_option, sd_text_encoder.current_text_encoder = encoder.option, encoder
+        forge_objects = ForgeSD(UnetPatcher.from_model_patcher(parts['diffusion_model']), encoder.clip_model, parts['vae'], None)
+        forge_objects.audio_vae = parts.get('audio_vae')
+        forge_objects.latent_upscaler = parts.get('latent_upscaler')
+        forge_objects.clip_vision = parts.get('clip_vision')
+        forge_objects.audio_encoder = parts.get('audio_encoder')
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
+        sd_model._separate_te_loaded = True
+        sd_model.vae_rejected = parts.get('vae_rejected')
+        sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label, 'attention_kernel': attention_kernel.option(),
+                                  **torch_compile.load_settings(sd_model)}
+        return sd_model
+    for key, name in UNSUPPORTED.items():
+        if key in state_dict:
+            raise RuntimeError(f'{name} checkpoints are not supported')
     ztsnr = 'ztsnr' in state_dict
     timer.record("forge solving config")
     
-    if not is_sd3:
-        a1111_config_filename = find_checkpoint_config(state_dict, checkpoint_info)
-        a1111_config = OmegaConf.load(a1111_config_filename)
-        if hasattr(a1111_config.model.params, 'network_config'):
-            a1111_config.model.params.network_config.target = 'modules_forge.forge_loader.FakeObject'
-        if hasattr(a1111_config.model.params, 'unet_config'):
-            a1111_config.model.params.unet_config.target = 'modules_forge.forge_loader.FakeObject'
-        if hasattr(a1111_config.model.params, 'first_stage_config'):
-            a1111_config.model.params.first_stage_config.target = 'modules_forge.forge_loader.FakeObject'
-        with no_clip():
-            sd_model = instantiate_from_config(a1111_config.model)
-    else:
-        sd_model = torch.nn.Module() 
+    parameterization = find_parameterization(checkpoint_info)
     
     timer.record("forge instantiate config")
     
@@ -422,86 +457,80 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
                 print(f"Skipping checkpoint CLIP loading - will use separate TE: {matching_options[0].label}")
         # If explicitly set to use a separate TE, also skip
         elif text_encoder_option != 'None' and text_encoder_option != 'Automatic':
-            separate_option = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
-            if separate_option:
+            separate_option = sd_text_encoder.get_text_encoder_option(text_encoder_option)
+            if separate_option and family_ui.text_encoder_fits(separate_option):
                 should_skip_clip = True
                 print(f"Skipping checkpoint CLIP loading - will use separate TE: {text_encoder_option}")
     except Exception as e:
         print(f"Warning: Error checking text encoder options: {e}")
         should_skip_clip = False
     
-    forge_objects = load_checkpoint_guess_config(
-        state_dict,
-        output_vae=True,
-        output_clip=not should_skip_clip,  # Skip CLIP loading if we'll replace it anyway
-        output_clipvision=True,
-        embedding_directory=cmd_opts.embeddings_dir,
-        output_model=True
-    )
+    sd = _comfy.convert_checkpoint(state_dict)
+    check_quant_formats(sd, metadata, checkpoint_info.filename)
+    load_device = model_management.get_torch_device()
+    model_options = {"load_device": load_device, "offload_device": model_management.unet_offload_device()}
+    selected_dtype = unet_dtype_option()
+    dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
+    if dtype is not None:
+        model_options["dtype"] = dtype
+    compile_at_load = torch_compile.wanted(None, args)
+    with _comfy.cuda_device_context(load_device):
+        try:
+            # Skip CLIP loading if we'll replace it anyway
+            out = load_checkpoint(sd, metadata, model_options, not should_skip_clip, compile_at_load)
+        except (KeyError, ValueError) as e:
+            raise RuntimeError(f'Could not load the weights of {checkpoint_info.filename}: {type(e).__name__}: {e}') from e
+    if out is None or out[0] is None or out[0].model.model_config is None:
+        raise RuntimeError(f'Could not detect a supported model in {checkpoint_info.filename}{model_detection_error_hint(checkpoint_info.filename, state_dict)}')
+    unet = UnetPatcher.from_model_patcher(out[0])
+    # only a UNet built for compile has ordinary weights, one loaded eager during a generation has inference weights
+    torch_compile.mark(unet, compile_at_load and not unet.is_dynamic())
+    if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
+        model_management.load_models_gpu([unet], force_full_load=True)
+    apply_attention_override(unet)
+    unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), False))
+    forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
+    family = families.describe(forge_objects.unet.model.model_config)
+    if family.sampling_mode == 'native':
+        return native_model(timer, checkpoint_info, maybe_override_text_encoder(forge_objects, checkpoint_info, family), selected_dtype, load_device)
+    texts, sizes = family.texts, family.sizes
+    if parameterization is None:
+        parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
+    if forge_objects.clip is None:
+        raise RuntimeError(f'No text encoder for {checkpoint_info.filename}: the checkpoint has no CLIP weights and no separate text encoder was loaded')
+    missing = [name for name, _, _ in texts if not hasattr(forge_objects.clip.cond_stage_model, name)]
+    if missing:
+        raise RuntimeError(f'The text encoder does not match the {family.name} model of {checkpoint_info.filename}: it has no {", ".join(missing)}')
+    for module in (forge_objects.unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), forge_objects.vae.first_stage_model):
+        if module is not None:
+            module.requires_grad_(False)
+    if sizes:
+        sd_model = forge_model.ForgeModel()
+    else:
+        sd_model = forge_model.make_ldm_model(parameterization, forge_objects.unet.model.diffusion_model.in_channels)
     sd_model.first_stage_model = forge_objects.vae.first_stage_model
     sd_model.model.diffusion_model = forge_objects.unet.model.diffusion_model
     sd_model.forge_objects = forge_objects
+    if not sizes and parameterization == 'v':
+        forge_objects.unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), True))
     sd_model.forge_objects_original = forge_objects.shallow_copy()
     sd_model.forge_objects_after_applying_lora = forge_objects.shallow_copy()
     
     # Transfer the separate TE flag to the sd_model
     if hasattr(forge_objects, '_separate_te_loaded'):
         sd_model._separate_te_loaded = True
-    if args.torch_compile:
-        timer.record("start model compilation")
-        if forge_objects.unet is not None:
-            forge_objects.unet.compile_model(backend=args.torch_compile_backend)
-        timer.record("model compilation complete")
     timer.record("forge load real models")
     
-    conditioner = getattr(sd_model, 'conditioner', None)
-
-    if conditioner:
-        text_cond_models = []
-        for i in range(len(conditioner.embedders)):
-            embedder = conditioner.embedders[i]
-            typename = type(embedder).__name__
-            if typename == 'FrozenCLIPEmbedder':  # SDXL Clip L
-                embedder.tokenizer = forge_objects.clip.tokenizer.clip_l.tokenizer
-                embedder.transformer = forge_objects.clip.cond_stage_model.clip_l.transformer
-                model_embeddings = embedder.transformer.text_model.embeddings
-                model_embeddings.token_embedding = sd_hijack.EmbeddingsWithFixes(
-                    model_embeddings.token_embedding, sd_hijack.model_hijack)
-                embedder = forge_clip.CLIP_SD_XL_L(embedder, sd_hijack.model_hijack)
-                conditioner.embedders[i] = embedder
-                text_cond_models.append(embedder)
-            elif typename == 'FrozenOpenCLIPEmbedder2':  # SDXL Clip G
-                embedder.tokenizer = forge_objects.clip.tokenizer.clip_g.tokenizer
-                embedder.transformer = forge_objects.clip.cond_stage_model.clip_g.transformer
-                embedder.text_projection = forge_objects.clip.cond_stage_model.clip_g.text_projection
-                model_embeddings = embedder.transformer.text_model.embeddings
-                model_embeddings.token_embedding = sd_hijack.EmbeddingsWithFixes(
-                    model_embeddings.token_embedding, sd_hijack.model_hijack, textual_inversion_key='clip_g')
-                embedder = forge_clip.CLIP_SD_XL_G(embedder, sd_hijack.model_hijack)
-                conditioner.embedders[i] = embedder
-                text_cond_models.append(embedder)
-        if len(text_cond_models) == 1:
-            sd_model.cond_stage_model = text_cond_models[0]
-        else:
-            sd_model.cond_stage_model = conditioner
-    elif type(sd_model.cond_stage_model).__name__ == 'FrozenCLIPEmbedder':  # SD15 Clip
-        sd_model.cond_stage_model.tokenizer = forge_objects.clip.tokenizer.clip_l.tokenizer
-        sd_model.cond_stage_model.transformer = forge_objects.clip.cond_stage_model.clip_l.transformer
-        model_embeddings = sd_model.cond_stage_model.transformer.text_model.embeddings
-        model_embeddings.token_embedding = sd_hijack.EmbeddingsWithFixes(
-            model_embeddings.token_embedding, sd_hijack.model_hijack)
-        sd_model.cond_stage_model = forge_clip.CLIP_SD_15_L(sd_model.cond_stage_model, sd_hijack.model_hijack)
-    elif type(sd_model.cond_stage_model).__name__ == 'FrozenOpenCLIPEmbedder':  # SD21 Clip
-        sd_model.cond_stage_model.tokenizer = forge_objects.clip.tokenizer.clip_h.tokenizer
-        sd_model.cond_stage_model.transformer = forge_objects.clip.cond_stage_model.clip_h.transformer
-        model_embeddings = sd_model.cond_stage_model.transformer.text_model.embeddings
-        model_embeddings.token_embedding = sd_hijack.EmbeddingsWithFixes(
-            model_embeddings.token_embedding, sd_hijack.model_hijack)
-        sd_model.cond_stage_model = forge_clip.CLIP_SD_21_H(sd_model.cond_stage_model, sd_hijack.model_hijack)
+    embedders = [wrap_clip(forge_objects.clip, *text) for text in texts]
+    if sizes:
+        conditioner = Conditioner(embedders + [SizeEmbedder(key, 256) for key in sizes])
+        sd_model.conditioner = conditioner
+        sd_model.cond_stage_model = embedders[0] if len(embedders) == 1 else conditioner
     else:
-        raise NotImplementedError('Bad Clip Class Name:' + type(sd_model.cond_stage_model).__name__)
+        conditioner = None
+        sd_model.cond_stage_model = embedders[0]
 
     timer.record("forge set components")
     sd_model_hash = checkpoint_info.calculate_shorthash()
@@ -511,21 +540,19 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
         sd_model.forge_objects.unet.model.model_sampling = model_sampling(sd_model.forge_objects.unet.model.model_config, ModelType.V_PREDICTION)
     
     sd_model.ztsnr = ztsnr
+    sd_model.weights_info = weights_info(forge_objects.unet.model, selected_dtype, load_device)
+    sd_model.attention_kernel = getattr(forge_objects.unet, 'attention_kernel', None)
 
-    sd_model.is_sd3 = is_sd3
-    # Prefer latent channels from the loaded Forge UNet if available (handles SDXL_flux2 with 32ch latents).
-    if hasattr(forge_objects, "unet") and hasattr(forge_objects.unet.model, "latent_channels"):
-        sd_model.latent_channels = forge_objects.unet.model.latent_channels
-    else:
-        sd_model.latent_channels = 16 if is_sd3 else 4
-    sd_model.is_sdxl = conditioner is not None and not is_sd3
+    sd_model.is_sd3 = False
+    sd_model.latent_channels = forge_objects.unet.model.latent_format.latent_channels
+    sd_model.is_sdxl = conditioner is not None
     sd_model.is_sdxl_inpaint = sd_model.is_sdxl and forge_objects.unet.model.diffusion_model.in_channels == 9
-    sd_model.is_sd2 = not sd_model.is_sdxl and not is_sd3 and hasattr(sd_model.cond_stage_model, 'model')
-    sd_model.is_sd1 = not sd_model.is_sdxl and not sd_model.is_sd2 and not is_sd3
+    sd_model.is_sd2 = not sd_model.is_sdxl and hasattr(sd_model.cond_stage_model, 'model')
+    sd_model.is_sd1 = not sd_model.is_sdxl and not sd_model.is_sd2
     sd_model.is_ssd = sd_model.is_sdxl and 'model.diffusion_model.middle_block.1.transformer_blocks.0.attn1.to_q.weight' not in sd_model.state_dict().keys()
     
     if sd_model.is_sdxl:
-        extend_sdxl(sd_model)
+        extend_sdxl(sd_model, parameterization)
     
     sd_model.sd_model_hash = sd_model_hash
     sd_model.sd_model_checkpoint = checkpoint_info.filename
@@ -533,15 +560,30 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None):
 
     @torch.inference_mode()
     def patched_decode_first_stage(x):
+        from modules import sd_vae
+        sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
         sample = sd_model.forge_objects.unet.model.model_config.latent_format.process_out(x)
-        sample = sd_model.forge_objects.vae.decode(sample).movedim(-1, 1) * 2.0 - 1.0
+        if forge_memory.VAE_ALWAYS_TILED:
+            sample = sd_model.forge_objects.vae.decode_tiled(sample, tile_x=forge_memory.VAE_DECODE_TILE_SIZE_X, tile_y=forge_memory.VAE_DECODE_TILE_SIZE_Y)
+        else:
+            sample = sd_model.forge_objects.vae.decode(sample)
+        sample = sample.movedim(-1, 1) * 2.0 - 1.0
         return sample.to(x)
 
     @torch.inference_mode()
     def patched_encode_first_stage(x):
-        sample = sd_model.forge_objects.vae.encode(x.movedim(1, -1) * 0.5 + 0.5)
+        from modules import sd_vae
+        sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
+        pixels = x.movedim(1, -1) * 0.5 + 0.5
+        if forge_memory.VAE_ALWAYS_TILED:
+            sample = sd_model.forge_objects.vae.encode_tiled(pixels, tile_x=forge_memory.VAE_ENCODE_TILE_SIZE_X, tile_y=forge_memory.VAE_ENCODE_TILE_SIZE_Y)
+        else:
+            sample = sd_model.forge_objects.vae.encode(pixels)
         sample = sd_model.forge_objects.unet.model.model_config.latent_format.process_in(sample)
         return sample.to(x)
+
+    from modules import sd_vae
+    sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
 
     sd_model.ema_scope = lambda *args, **kwargs: contextlib.nullcontext()
     sd_model.get_first_stage_encoding = lambda x: x

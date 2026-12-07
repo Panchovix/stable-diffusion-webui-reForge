@@ -1,5 +1,6 @@
 from __future__ import annotations
 from modules.shared import opts
+import contextlib
 import json
 import logging
 import math
@@ -30,14 +31,12 @@ import modules.images as images
 import modules.styles
 import modules.sd_models as sd_models
 import modules.sd_vae as sd_vae
-from ldm.data.util import AddMiDaS
-from ldm.models.diffusion.ddpm import LatentDepth2ImageDiffusion
-from ldm_patched.modules.model_sampling import rescale_zero_terminal_snr_sigmas
 
 from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
+from modules_forge import args_parser, attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link, torch_compile
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -115,10 +114,6 @@ def txt2img_image_conditioning(sd_model, x, width, height):
 
         return image_conditioning
 
-    elif sd_model.model.conditioning_key == "crossattn-adm": # UnCLIP models
-
-        return x.new_zeros(x.shape[0], 2*sd_model.noise_augmentor.time_embed.dim, dtype=x.dtype, device=x.device)
-
     else:
         if sd_model.is_sdxl_inpaint:
             # The "masked-image" in this case will just be all 0.5 since the entire image is masked.
@@ -138,12 +133,18 @@ def txt2img_image_conditioning(sd_model, x, width, height):
         return x.new_zeros(x.shape[0], 5, 1, 1, dtype=x.dtype, device=x.device)
 
 
+def negative_cond_function(negative_prompts):
+    if any(prompt_parser.re_AND.search(p) for p in negative_prompts):
+        return prompt_parser.get_negative_multicond_learned_conditioning
+    return prompt_parser.get_learned_conditioning
+
+
 @dataclass(repr=False)
 class StableDiffusionProcessing:
     sd_model: object = None
     outpath_samples: str = None
     outpath_grids: str = None
-    prompt: str = ""
+    prompt: str | list = ""
     prompt_for_display: str = None
     negative_prompt: str = ""
     styles: list[str] = None
@@ -185,6 +186,34 @@ class StableDiffusionProcessing:
     token_merging_ratio_hr = 0
     disable_extra_networks: bool = False
     firstpass_image: Image = None
+    variant: str = None
+    recipes: dict = None
+    shift: float = None
+    easycache_mode: str = None
+    easycache_reuse_threshold: float = None
+    easycache_start_percent: float = None
+    easycache_end_percent: float = None
+    easycache_verbose: bool = None
+    mu_by_resolution: bool = None
+    frames: int = None
+    fps: float = None
+    video_upscaler: str = None
+    video_upscale_by: float = None
+    first_frame: str = None
+    last_frame: str = None
+    reference_images: list = None
+    reference_videos: list = None
+    reference_video_audios: list = None
+    reference_audios: list = None
+    stage_sigmas: list = None
+    control_video: str = None
+    pose_video: str = None
+    face_video: str = None
+    background_video: str = None
+    character_mask: str = None
+    camera_pose: str = None
+    duration: float = None
+    lyrics: str = ''
 
     scripts_value: scripts.ScriptRunner = field(default=None, init=False)
     script_args_value: list = field(default=None, init=False)
@@ -260,6 +289,7 @@ class StableDiffusionProcessing:
 
         self.cached_uc = StableDiffusionProcessing.cached_uc
         self.cached_c = StableDiffusionProcessing.cached_c
+        self.cached_perp_uc = [None, None]
 
         self.dynamic_clip_skip_schedule = None
         self.dynamic_clip_skip_sets = None
@@ -269,15 +299,12 @@ class StableDiffusionProcessing:
         self.pixels_after_sampling = []
         self.modified_noise = None
 
-    if opts.sd_sampling == "A1111":
-        def fill_fields_from_opts(self):
-            self.s_min_uncond = self.s_min_uncond if self.s_min_uncond is not None else opts.s_min_uncond
-            self.s_churn = self.s_churn if self.s_churn is not None else opts.s_churn
-            self.s_tmin = self.s_tmin if self.s_tmin is not None else opts.s_tmin
-            self.s_tmax = (self.s_tmax if self.s_tmax is not None else opts.s_tmax) or float('inf')
-            self.s_noise = self.s_noise if self.s_noise is not None else opts.s_noise
-    else:
-        pass
+    def fill_fields_from_opts(self):
+        self.s_min_uncond = self.s_min_uncond if self.s_min_uncond is not None else opts.s_min_uncond
+        self.s_churn = self.s_churn if self.s_churn is not None else opts.s_churn
+        self.s_tmin = self.s_tmin if self.s_tmin is not None else opts.s_tmin
+        self.s_tmax = (self.s_tmax if self.s_tmax is not None else opts.s_tmax) or float('inf')
+        self.s_noise = self.s_noise if self.s_noise is not None else opts.s_noise
 
     @property
     def sd_model(self):
@@ -322,37 +349,10 @@ class StableDiffusionProcessing:
 
         return txt2img_image_conditioning(self.sd_model, x, width or self.width, height or self.height)
 
-    def depth2img_image_conditioning(self, source_image):
-        # Use the AddMiDaS helper to Format our source image to suit the MiDaS model
-        transformer = AddMiDaS(model_type="dpt_hybrid")
-        transformed = transformer({"jpg": rearrange(source_image[0], "c h w -> h w c")})
-        midas_in = torch.from_numpy(transformed["midas_in"][None, ...]).to(device=shared.device)
-        midas_in = repeat(midas_in, "1 ... -> n ...", n=self.batch_size)
-
-        conditioning_image = images_tensor_to_samples(source_image*0.5+0.5, approximation_indexes.get(opts.sd_vae_encode_method))
-        conditioning = torch.nn.functional.interpolate(
-            self.sd_model.depth_model(midas_in),
-            size=conditioning_image.shape[2:],
-            mode="bicubic",
-            align_corners=False,
-        )
-
-        (depth_min, depth_max) = torch.aminmax(conditioning)
-        conditioning = 2. * (conditioning - depth_min) / (depth_max - depth_min) - 1.
-        return conditioning
-
     def edit_image_conditioning(self, source_image):
         conditioning_image = shared.sd_model.encode_first_stage(source_image).mode()
 
         return conditioning_image
-
-    def unclip_image_conditioning(self, source_image):
-        c_adm = self.sd_model.embedder(source_image)
-        if self.sd_model.noise_augmentor is not None:
-            noise_level = 0 # TODO: Allow other noise levels?
-            c_adm, noise_level_emb = self.sd_model.noise_augmentor(c_adm, noise_level=repeat(torch.tensor([noise_level]).to(c_adm.device), '1 -> b', b=c_adm.shape[0]))
-            c_adm = torch.cat((c_adm, noise_level_emb), 1)
-        return c_adm
 
     def inpainting_image_conditioning(self, source_image, latent_image, image_mask=None, round_image_mask=True):
         self.is_using_inpainting_conditioning = True
@@ -396,19 +396,11 @@ class StableDiffusionProcessing:
     def img2img_image_conditioning(self, source_image, latent_image, image_mask=None, round_image_mask=True):
         source_image = devices.cond_cast_float(source_image)
 
-        # HACK: Using introspection as the Depth2Image model doesn't appear to uniquely
-        # identify itself with a field common to all models. The conditioning_key is also hybrid.
-        if isinstance(self.sd_model, LatentDepth2ImageDiffusion):
-            return self.depth2img_image_conditioning(source_image)
-
         if self.sd_model.cond_stage_key == "edit":
             return self.edit_image_conditioning(source_image)
 
         if self.sampler.conditioning_key in {'hybrid', 'concat'}:
             return self.inpainting_image_conditioning(source_image, latent_image, image_mask=image_mask, round_image_mask=round_image_mask)
-
-        if self.sampler.conditioning_key == "crossattn-adm":
-            return self.unclip_image_conditioning(source_image)
 
         if self.sampler.model_wrap.inner_model.is_sdxl_inpaint:
             return self.inpainting_image_conditioning(source_image, latent_image, image_mask=image_mask)
@@ -477,9 +469,11 @@ class StableDiffusionProcessing:
             opts.sdxl_crop_top,
             self.width,
             self.height,
-            opts.fp8_storage,
-            opts.cache_fp16_weight,
+            opts.sd_unet_dtype,
             opts.emphasis,
+            opts.use_old_emphasis_implementation,
+            getattr(opts, "sd_text_encoder", "Automatic"),
+            id(getattr(shared.sd_model, "cond_stage_model", None)),
         )
 
     def _minimal_clip_skip(self):
@@ -557,12 +551,26 @@ class StableDiffusionProcessing:
         cache[0] = cached_params
         return cache[1]
 
+    def _prepare_perp_neg(self, prompts, width, height, steps, caches, extra_network_data, total_steps=None, is_hr=False):
+        cleaned_prompts, perp_clauses, has_perp = prompt_parser.extract_perp_neg_clauses(prompts)
+        if not has_perp:
+            return prompts, None, 0.0
+        cleaned = prompt_parser.SdConditioning(cleaned_prompts, copy_from=prompts)
+        perp_texts = [", ".join(text for text, _ in clauses) if clauses else "" for clauses in perp_clauses]
+        perp_conds = prompt_parser.SdConditioning(perp_texts, width=width, height=height, is_negative_prompt=True)
+        perp_uc = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, perp_conds, steps, caches, extra_network_data, total_steps)
+        neg_scale = max((scale for clauses in perp_clauses for _, scale in clauses), default=0.0)
+        if not is_hr or "Perp-Neg scale" not in self.extra_generation_params:
+            self.extra_generation_params["Perp-Neg scale"] = neg_scale
+        return cleaned, perp_uc, neg_scale
+
     def setup_conds(self):
         prompts = prompt_parser.SdConditioning(self.prompts, width=self.width, height=self.height)
         negative_prompts = prompt_parser.SdConditioning(self.negative_prompts, width=self.width, height=self.height, is_negative_prompt=True)
 
         sampler_config = sd_samplers.find_sampler_config(self.sampler_name)
         total_steps = sampler_config.total_steps(self.steps) if sampler_config else self.steps
+        prompts, self.perp_uc, self.perp_neg_scale = self._prepare_perp_neg(prompts, self.width, self.height, total_steps, [self.cached_perp_uc], self.extra_network_data)
         self.step_multiplier = total_steps // self.steps
         self.firstpass_steps = total_steps
 
@@ -592,7 +600,7 @@ class StableDiffusionProcessing:
             try:
                 for clip_skip in unique_clip_skips:
                     opts.CLIP_stop_at_last_layers = clip_skip
-                    uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+                    uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
                     c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
                     cond_sets[clip_skip] = (c, uc)
             finally:
@@ -606,7 +614,7 @@ class StableDiffusionProcessing:
             if selected_clip_skip in cond_sets:
                 self.c, self.uc = cond_sets[selected_clip_skip]
             else:
-                self.uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+                self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
                 self.c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
 
             self.clip_skip = start_clip_skip
@@ -616,7 +624,7 @@ class StableDiffusionProcessing:
                 self.extra_generation_params["Dynamic clip skip"] = f"{start_clip_skip}->2"
                 self.extra_generation_params["Dynamic clip skip start"] = start_clip_skip
         else:
-            self.uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+            self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
             self.c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
             self.clip_skip = opts.CLIP_stop_at_last_layers
 
@@ -624,7 +632,7 @@ class StableDiffusionProcessing:
         return self.c, self.uc
 
     def parse_extra_network_prompts(self):
-        self.prompts, self.extra_network_data = extra_networks.parse_prompts(self.prompts)
+        self.prompts, self.extra_network_data = native_pipeline.parse_prompts(self.sd_model, self.prompts)
 
     def save_samples(self) -> bool:
         """Returns whether generated images need to be written to disk"""
@@ -632,9 +640,10 @@ class StableDiffusionProcessing:
 
 
 class Processed:
-    def __init__(self, p: StableDiffusionProcessing, images_list, seed=-1, info="", subseed=None, all_prompts=None, all_negative_prompts=None, all_seeds=None, all_subseeds=None, index_of_first_image=0, infotexts=None, comments="", extra_images_list=[]):
+    def __init__(self, p: StableDiffusionProcessing, images_list, seed=-1, info="", subseed=None, all_prompts=None, all_negative_prompts=None, all_seeds=None, all_subseeds=None, index_of_first_image=0, infotexts=None, comments="", extra_images_list=[], media=None):
         self.images = images_list
         self.extra_images = extra_images_list
+        self.media = media or []
         self.prompt = p.prompt
         self.negative_prompt = p.negative_prompt
         self.seed = seed
@@ -781,6 +790,21 @@ def program_version():
     return res
 
 
+def _non_native_text_encoder_infotext(sd_model):
+    if native_pipeline.applies(sd_model):
+        return None
+    selected = getattr(opts, "sd_text_encoder", "Automatic")
+    if not selected or selected in ("Automatic", "None"):
+        return None
+    if not getattr(sd_model, "_separate_te_loaded", False):
+        return None
+    from modules import sd_text_encoder
+    te_info = getattr(sd_text_encoder.current_text_encoder_option, "te_info", None)
+    if te_info is None or not getattr(te_info, "filename", None):
+        return None
+    return sd_text_encoder.infotext_name(te_info)
+
+
 def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iteration=0, position_in_batch=0, use_main_prompt=False, index=None, all_negative_prompts=None):
     """
     this function is used to generate the infotext that is stored in the generated images, it's contains the parameters that are required to generate the imagee
@@ -852,13 +876,16 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "Schedule type": p.scheduler,
         "CFG scale": p.cfg_scale,
         "Image CFG scale": getattr(p, 'image_cfg_scale', None),
-        "Seed": p.all_seeds[0] if use_main_prompt else all_seeds[index],
+        "Seed": p.all_seeds[0] if use_main_prompt else all_seeds[index - index % p.batch_size if native_pipeline.applies(p.sd_model) else index],
+        "Noise index": None if use_main_prompt or not native_pipeline.applies(p.sd_model) else index % p.batch_size or None,
         "Face restoration": opts.face_restoration_model if p.restore_faces else None,
         "Size": f"{p.width}x{p.height}",
         "Model hash": p.sd_model_hash if opts.add_model_hash_to_info else None,
         "Model": p.sd_model_name if opts.add_model_name_to_info else None,
-        "FP8 weight": opts.fp8_storage if devices.fp8 else None,
-        "Cache FP16 weight for LoRA": opts.cache_fp16_weight if devices.fp8 else None,
+        **(native_pipeline.infotext(p) if native_pipeline.applies(p.sd_model) else {"Text encoder": _non_native_text_encoder_infotext(p.sd_model)}),
+        "Weights format": getattr(p.sd_model, "weights_info", {}).get("text"),
+        "Attention": attention_kernel.infotext(p.sd_model),
+        "Compile": torch_compile.infotext(p.sd_model),
         "VAE hash": p.sd_vae_hash if opts.add_vae_hash_to_info else None,
         "VAE": p.sd_vae_name if opts.add_vae_name_to_info else None,
         "Variation seed": (None if p.subseed_strength == 0 else (p.all_subseeds[0] if use_main_prompt else all_subseeds[index])),
@@ -895,20 +922,39 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
     return f"{prompt_text}{negative_prompt_text}\n{generation_params_text}".strip()
 
 
+role_options = ('sd_text_encoder', 'sd_vae', 'sd_audio_vae', 'sd_latent_upscaler', 'sd_clip_vision', 'sd_audio_encoder')
+
+
 def process_images(p: StableDiffusionProcessing) -> Processed:
     if p.scripts is not None:
         p.scripts.before_process(p)
 
-    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data}
+    from modules_forge import easycache_option
+    absent_easycache_opts = {k for k in p.override_settings.keys() if k in easycache_option.OPTION_KEYS and k not in opts.data}
+    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode" or k in easycache_option.OPTION_KEYS}
+    text_encoder_reloaded = False
 
     try:
         # if no checkpoint override or the override checkpoint can't be found, remove override entry and load opts checkpoint
         # and if after running refiner, the refiner model is not unloaded - webui swaps back to main model here, if model over is present it will be reloaded afterwards
-        if sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint')) is None:
+        checkpoint = sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint'))
+        if checkpoint is None:
             p.override_settings.pop('sd_model_checkpoint', None)
-            sd_models.reload_model_weights()
+            # with --skip-load-model-at-start the first load waits for process_images_inner, a script that replaces it may not need a model
+            if sd_models.model_data.sd_model is not None or not cmd_opts.skip_load_model_at_start or p.override_settings:
+                sd_models.reload_model_weights_if_changed()
+
+        # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
+        fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
+        early = [k for k in role_options if k in p.override_settings] if fresh else []
+        text_encoder = opts.sd_text_encoder
+        for k in early:
+            opts.set(k, p.override_settings[k], is_api=True, run_callbacks=False)
 
         for k, v in p.override_settings.items():
+            if k in early:
+                continue
+
             opts.set(k, v, is_api=True, run_callbacks=False)
 
             if k == 'sd_model_checkpoint':
@@ -917,20 +963,31 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             if k == 'sd_vae':
                 sd_vae.reload_vae_weights()
 
+        if not fresh and opts.sd_text_encoder != text_encoder:
+            from modules import initialize_util
+            initialize_util.reload_model_for_text_encoder_change()
+            text_encoder_reloaded = True
+
         # backwards compatibility, fix sampler and scheduler if invalid
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
 
-        with profiling.Profiler():
+        with profiling.Profiler(), dynamic_vram.generation():
             res = process_images_inner(p)
 
     finally:
         # restore opts to original state
         if p.override_settings_restore_afterwards:
             for k, v in stored_opts.items():
+                if k in absent_easycache_opts:
+                    opts.data.pop(k, None)
+                    continue
                 setattr(opts, k, v)
 
                 if k == 'sd_vae':
                     sd_vae.reload_vae_weights()
+
+            if text_encoder_reloaded and 'sd_text_encoder' in stored_opts:
+                sd_models.reload_model_weights(forced_reload=True)
 
     return res
 
@@ -959,6 +1016,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         if p.refiner_checkpoint_info is None:
             raise Exception(f'Could not find checkpoint with name {p.refiner_checkpoint}')
 
+    if sd_models.model_data.sd_model is None:
+        sd_models.reload_model_weights()
+
     if hasattr(shared.sd_model, 'fix_dimensions'):
         p.width, p.height = shared.sd_model.fix_dimensions(p.width, p.height)
 
@@ -970,10 +1030,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     apply_circular_forge(p.sd_model, p.tiling)
     modules.sd_hijack.model_hijack.clear_comments()
 
-    if opts.sd_sampling == "A1111":
-        p.fill_fields_from_opts()
-    else:
-        pass
+    p.fill_fields_from_opts()
+    native_pipeline.limit_batch(p)
     p.setup_prompts()
 
     if isinstance(seed, list):
@@ -994,12 +1052,13 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
     infotexts = []
     output_images = []
+    media_results = []
     with torch.inference_mode():
         with devices.autocast():
             p.init(p.all_prompts, p.all_seeds, p.all_subseeds)
 
             # for OSX, loading the model during sampling changes the generated picture, so it is loaded here
-            if shared.opts.live_previews_enable and opts.show_progress_type == "Approx NN":
+            if shared.opts.live_previews_enable and opts.show_progress_type == "Approx NN" and not native_pipeline.applies(p.sd_model):
                 sd_vae_approx.model()
 
             sd_unet.apply_unet()
@@ -1016,7 +1075,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if state.interrupted or state.stopping_generation:
                 break
 
-            sd_models.reload_model_weights()  # model can be changed for example by refiner
+            sd_models.reload_model_weights_if_changed()  # model can be changed for example by refiner
+            # on the base patcher, before extra_networks clones it for the LoRA
+            torch_compile.reconcile(p.sd_model, args_parser.args)
 
             p.sd_model.forge_objects = p.sd_model.forge_objects_original.shallow_copy()
             p.prompts = p.all_prompts[n * p.batch_size:(n + 1) * p.batch_size]
@@ -1039,11 +1100,16 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 extra_networks.activate(p, p.extra_network_data)
 
             p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+            dynamic_vram.track(p.sd_model.forge_objects)
+            torch_compile.new_batch(p.sd_model)
 
             if p.scripts is not None:
                 p.scripts.process_batch(p, batch_number=n, prompts=p.prompts, seeds=p.seeds, subseeds=p.subseeds)
 
-            p.setup_conds()
+            native = native_pipeline.applies(p.sd_model)
+            if not native:
+                p.setup_conds()
+                dynamic_vram.after_stage()
 
             p.extra_generation_params.update(model_hijack.extra_generation_params)
 
@@ -1062,38 +1128,21 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if p.n_iter > 1:
                 shared.state.job = f"Batch {n+1} out of {p.n_iter}"
 
-            advanced_model_sampling_script = next((x for x in p.scripts.alwayson_scripts if x.name == 'advanced model sampling for reforge'), None)
-            force_apply_ztsnr = (
-                advanced_model_sampling_script is not None
-                and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][0]
-                and p.script_args[advanced_model_sampling_script.args_from:advanced_model_sampling_script.args_to][3]
-            )
-            if (
-                (
-                    opts.sd_noise_schedule == "Zero Terminal SNR"
-                    or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
-                    or force_apply_ztsnr
-                )
-                and p is not None
-            ):
-                p.sd_model.sigmas_original = p.sd_model.forge_objects.unet.model.model_sampling.sigmas
-                p.sd_model.alphas_cumprod_original = p.sd_model.alphas_cumprod
-                if not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False):
-                    sd_models.apply_alpha_schedule_override(p.sd_model, p, force_apply=force_apply_ztsnr)
-                p.sd_model.forge_objects.unet.model.model_sampling.set_sigmas(rescale_zero_terminal_snr_sigmas(p.sd_model.forge_objects.unet.model.model_sampling.sigmas).to(p.sd_model.forge_objects.unet.model.device))
-
-            samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
+            with sampling_link.generation(p) if not native else contextlib.nullcontext():
+                if native:
+                    samples_ddim = native_pipeline.generate(p)
+                elif opts.sampling_host_mode == "a1111":
+                    samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
+                else:
+                    samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
+            if not native:
+                dynamic_vram.after_stage()
 
             if samples_ddim is not None:
                 for x_sample in samples_ddim:
                     p.latents_after_sampling.append(x_sample)
             else:
                 print("Warning: samples_ddim is None. Skipping latent processing.")
-
-            if hasattr(p.sd_model, 'sigmas_original'):
-                p.sd_model.forge_objects.unet.model.model_sampling.set_sigmas(p.sd_model.sigmas_original)
-            if hasattr(p.sd_model, 'alphas_cumprod_original'):
-                p.sd_model.alphas_cumprod = p.sd_model.alphas_cumprod_original
 
             if p.scripts is not None:
                 ps = scripts.PostSampleArgs(samples_ddim)
@@ -1108,9 +1157,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 if opts.sd_vae_decode_method != 'Full':
                     p.extra_generation_params['VAE Decoder'] = opts.sd_vae_decode_method
                 x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
+                dynamic_vram.after_stage()
 
             x_samples_ddim = torch.stack(x_samples_ddim).float()
-            x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
+            if opts.sampling_host_mode != "nativo" and not native:
+                x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
 
             del samples_ddim
 
@@ -1128,12 +1179,34 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 p.scripts.postprocess_batch_list(p, batch_params, batch_number=n)
                 x_samples_ddim = batch_params.images
 
+            def _restore_commented_prompts(batch_prompts, all_prompts_fallback, unstripped, snapshot, batch_offset):
+                restored = list(batch_prompts)
+                for j in range(len(restored)):
+                    global_idx = batch_offset + j
+                    if unstripped is not None and snapshot is not None:
+                        if global_idx < len(unstripped) and global_idx < len(snapshot) and restored[j] == snapshot[global_idx]:
+                            restored[j] = unstripped[global_idx]
+                    elif all_prompts_fallback is not None and global_idx < len(all_prompts_fallback):
+                        restored[j] = all_prompts_fallback[global_idx]
+                return restored
+
             def infotext(index=0, use_main_prompt=False):
                 if shared.opts.enable_prompt_comments_def:
-                    commented_prompts = p.prompts
-                    commented_prompts[index] = p.prompt
-                    commented_negative_prompts = p.negative_prompts
-                    commented_negative_prompts[index] = p.negative_prompt
+                    batch_offset = n * p.batch_size
+                    commented_prompts = _restore_commented_prompts(
+                        p.prompts,
+                        getattr(p, 'all_prompts', None),
+                        getattr(p, 'unstripped_all_prompts', None),
+                        getattr(p, 'stripped_all_prompts_snapshot', None),
+                        batch_offset,
+                    )
+                    commented_negative_prompts = _restore_commented_prompts(
+                        p.negative_prompts,
+                        getattr(p, 'all_negative_prompts', None),
+                        getattr(p, 'unstripped_all_negative_prompts', None),
+                        getattr(p, 'stripped_all_negative_prompts_snapshot', None),
+                        batch_offset,
+                    )
                     return create_infotext(p, commented_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=commented_negative_prompts)
                 else:
                     clean_prompts = [comments_parser.strip_comments(prompt) for prompt in p.prompts]
@@ -1205,6 +1278,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 if opts.enable_pnginfo:
                     image.info["parameters"] = text
                 output_images.append(image)
+                media_results += native_pipeline.media(p, i, text, getattr(image, 'already_saved_as', None) if save_samples else None)
 
                 if mask_for_overlay is not None:
                     if opts.return_mask or opts.save_mask:
@@ -1259,7 +1333,9 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
         index_of_first_image=index_of_first_image,
         infotexts=infotexts,
         extra_images_list=p.extra_result_images,
+        media=media_results,
     )
+    media.remember(p, res)
 
     if p.scripts is not None:
         p.scripts.postprocess(p, res)
@@ -1327,6 +1403,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         self.cached_hr_uc = StableDiffusionProcessingTxt2Img.cached_hr_uc
         self.cached_hr_c = StableDiffusionProcessingTxt2Img.cached_hr_c
+        self.cached_hr_perp_uc = [None, None]
+        self.hr_perp_uc = None
+        self.hr_perp_neg_scale = 0.0
 
     def calculate_target_resolution(self):
         if opts.use_old_hires_fix_width_height and self.applied_old_hires_behavior_to != (self.width, self.height):
@@ -1447,6 +1526,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
 
                 samples = images_tensor_to_samples(image, approximation_indexes.get(opts.sd_vae_encode_method), self.sd_model)
+                dynamic_vram.after_stage()
                 decoded_samples = None
                 devices.torch_gc()
 
@@ -1457,6 +1537,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
             self.sd_model.forge_objects = self.sd_model.forge_objects_after_applying_lora.shallow_copy()
             apply_token_merging(self.sd_model, self.get_token_merging_ratio())
+            sampling_link.patch_unet(self)
 
             if self.scripts is not None:
                 self.scripts.process_before_every_sampling(self,
@@ -1475,15 +1556,19 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             if not self.enable_hr:
                 return samples
 
+            dynamic_vram.after_stage()
             devices.torch_gc()
 
             if self.latent_scale_mode is None:
                 decoded_samples = torch.stack(decode_latent_batch(self.sd_model, samples, target_device=devices.cpu, check_for_nans=True)).to(dtype=torch.float32)
+                dynamic_vram.after_stage()
             else:
                 decoded_samples = None
 
+        self.sampler = None
         with sd_models.SkipWritingToConfig():
             sd_models.reload_model_weights(info=self.hr_checkpoint_info)
+        torch_compile.reconcile(self.sd_model, args_parser.args)
 
         return self.sample_hr_pass(samples, decoded_samples, seeds, subseeds, subseed_strength, prompts)
 
@@ -1548,6 +1633,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
             image_conditioning = self.img2img_image_conditioning(decoded_samples, samples)
 
+        dynamic_vram.after_stage()
         shared.state.nextjob()
 
         samples = samples[:, :, self.truncate_y//2:samples.shape[2]-(self.truncate_y+1)//2, self.truncate_x//2:samples.shape[3]-(self.truncate_x+1)//2]
@@ -1562,11 +1648,15 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             with devices.autocast():
                 extra_networks.activate(self, self.hr_extra_network_data)
 
+        encode_conds = self.hr_c is None
         with devices.autocast():
             self.calculate_hr_conds()
+        if encode_conds:
+            dynamic_vram.after_stage()
 
         self.sd_model.forge_objects = self.sd_model.forge_objects_after_applying_lora.shallow_copy()
         apply_token_merging(self.sd_model, self.get_token_merging_ratio(for_hr=True))
+        sampling_link.patch_unet(self)
 
         if self.scripts is not None:
             self.scripts.before_hr(self)
@@ -1583,6 +1673,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             self.modified_noise = None
 
         samples = self.sampler.sample_img2img(self, samples, noise, self.hr_c, self.hr_uc, steps=self.hr_second_pass_steps or self.steps, image_conditioning=image_conditioning)
+        dynamic_vram.after_stage()
 
         self.sampler = None
         devices.torch_gc()
@@ -1596,6 +1687,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         super().close()
         self.hr_c = None
         self.hr_uc = None
+        self.hr_perp_uc = None
+        self.hr_perp_neg_scale = 0.0
         if not opts.persistent_cond_cache:
             StableDiffusionProcessingTxt2Img.cached_hr_uc = [None, None]
             StableDiffusionProcessingTxt2Img.cached_hr_c = [None, None]
@@ -1635,6 +1728,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         sampler_config = sd_samplers.find_sampler_config(self.hr_sampler_name or self.sampler_name)
         steps = self.hr_second_pass_steps or self.steps
         total_steps = sampler_config.total_steps(steps) if sampler_config else steps
+        hr_prompts, self.hr_perp_uc, self.hr_perp_neg_scale = self._prepare_perp_neg(hr_prompts, self.hr_upscale_to_x, self.hr_upscale_to_y, self.firstpass_steps, [self.cached_hr_perp_uc, self.cached_perp_uc], self.hr_extra_network_data, total_steps, is_hr=True)
 
         if self.enable_hr:
             if self.hr_cfg < 0 or (self.hr_cfg == 0 and self.cfg_scale == 0):
@@ -1644,10 +1738,10 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             elif self.hr_cfg == 0:
                 self.hr_cfg = self.cfg_scale
                 actual_hr_cfg = self.cfg_scale
-                self.hr_uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
             else:
                 actual_hr_cfg = self.hr_cfg
-                self.hr_uc = self.get_conds_with_caching(prompt_parser.get_learned_conditioning, hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
 
             if self.extra_generation_params.get("Hires CFG Scale", None) == 0:
                 self.extra_generation_params["Hires CFG Scale"] = actual_hr_cfg
@@ -1665,6 +1759,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         self.hr_uc = None
         self.hr_c = None
+        self.hr_perp_uc = None
+        self.hr_perp_neg_scale = 0.0
 
         if self.enable_hr and self.hr_checkpoint_info is None:
             if shared.opts.hires_fix_use_firstpass_conds:
@@ -1692,9 +1788,22 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             self.hr_prompts = self.all_hr_prompts[self.iteration * self.batch_size:(self.iteration + 1) * self.batch_size]
             self.hr_negative_prompts = self.all_hr_negative_prompts[self.iteration * self.batch_size:(self.iteration + 1) * self.batch_size]
 
-            self.hr_prompts, self.hr_extra_network_data = extra_networks.parse_prompts(self.hr_prompts)
+            self.hr_prompts, self.hr_extra_network_data = native_pipeline.parse_prompts(self.sd_model, self.hr_prompts)
 
         return res
+
+
+def dump_mask(p):
+    # --dump-mask: the initial image and the mask that img2img processing starts from
+    folder = getattr(shared.cmd_opts, 'dump_mask', None)
+    if not folder:
+        return
+    os.makedirs(folder, exist_ok=True)
+    index = len([name for name in os.listdir(folder) if name.endswith('-init.png')])
+    if p.init_images and isinstance(p.init_images[0], Image.Image):
+        p.init_images[0].save(os.path.join(folder, f'{index:05}-init.png'))
+    if isinstance(p.image_mask, Image.Image):
+        p.image_mask.save(os.path.join(folder, f'{index:05}-mask.png'))
 
 
 @dataclass(repr=False)
@@ -1744,11 +1853,15 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             self.mask_blur_y = value
 
     def init(self, all_prompts, all_seeds, all_subseeds):
+        dump_mask(self)
         self.extra_generation_params["Denoising strength"] = self.denoising_strength
 
         self.image_cfg_scale: float = self.image_cfg_scale if shared.sd_model.cond_stage_key == "edit" else None
 
-        self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
+        if native_pipeline.applies(self.sd_model):
+            native_pipeline.fit(self, self.sd_model.family)
+        else:
+            self.sampler = sd_samplers.create_sampler(self.sampler_name, self.sd_model)
         crop_region = None
 
         image_mask = self.image_mask
@@ -1871,10 +1984,15 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
         image = torch.from_numpy(batch_images)
         image = image.to(shared.device, dtype=torch.float32)
 
+        if native_pipeline.applies(self.sd_model):
+            self.init_latent = native_pipeline.init_latent(self, image, latent_mask if image_mask is not None else None)
+            return
+
         if opts.sd_vae_encode_method != 'Full':
             self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
 
         self.init_latent = images_tensor_to_samples(image, approximation_indexes.get(opts.sd_vae_encode_method), self.sd_model)
+        dynamic_vram.after_stage()
         devices.torch_gc()
 
         if self.resize_mode == 3:
@@ -1912,6 +2030,7 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         self.sd_model.forge_objects = self.sd_model.forge_objects_after_applying_lora.shallow_copy()
         apply_token_merging(self.sd_model, self.get_token_merging_ratio())
+        sampling_link.patch_unet(self)
 
         if self.scripts is not None:
             self.scripts.process_before_every_sampling(self,

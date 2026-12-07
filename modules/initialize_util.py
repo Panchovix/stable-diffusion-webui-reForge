@@ -181,8 +181,21 @@ def print_event_handler(event_name):
 def reload_model_for_text_encoder_change():
     """Special function to handle text encoder changes that forces model reload"""
     from modules import sd_models
+    from modules_forge import role_loader
+    if role_loader.text_encoder_loaded(sd_models.model_data.sd_model):
+        return
     print("Text encoder setting changed - forcing model reload to apply new text encoder")
     # Force model reload by clearing any cached state and reloading
+    return sd_models.reload_model_weights(forced_reload=True)
+
+def reload_model_for_compile_change():
+    """Reloads the active model once when torch.compile turns on and it was loaded without compile support, the next generation applies the rest"""
+    from modules import sd_models
+    from modules_forge import forge_loader, torch_compile
+    model = sd_models.model_data.sd_model
+    if model is None or not torch_compile.wanted(getattr(model, 'family', None), forge_loader.args) or torch_compile.capable(torch_compile.model_unet(model)):
+        return
+    print(f"Reloading {model.sd_checkpoint_info.title}: it was loaded without compile support, torch.compile is now on")
     return sd_models.reload_model_weights(forced_reload=True)
 
 def configure_opts_onchange():
@@ -197,8 +210,9 @@ def configure_opts_onchange():
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
     shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
-    shared.opts.onchange("fp8_storage", wrap_queued_call(lambda: sd_models.reload_model_weights()), call=False)
-    shared.opts.onchange("cache_fp16_weight", wrap_queued_call(lambda: sd_models.reload_model_weights(forced_reload=True)), call=False)
+    shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
     startup_timer.record("opts onchange")
 
 

@@ -8,44 +8,9 @@
 (function () {
     const cnetAllAccordions = new Set();
     onUiUpdate(() => {
-        const ImgChangeType = {
-            NO_CHANGE: 0,
-            REMOVE: 1,
-            ADD: 2,
-            SRC_CHANGE: 3,
-        };
-
-        function imgChangeObserved(mutationsList) {
-            // Iterate over all mutations that just occured
-            for (let mutation of mutationsList) {
-                // Check if the mutation is an addition or removal of a node
-                if (mutation.type === 'childList') {
-                    // Check if nodes were added
-                    if (mutation.addedNodes.length > 0) {
-                        for (const node of mutation.addedNodes) {
-                            if (node.tagName === 'IMG') {
-                                return ImgChangeType.ADD;
-                            }
-                        }
-                    }
-
-                    // Check if nodes were removed
-                    if (mutation.removedNodes.length > 0) {
-                        for (const node of mutation.removedNodes) {
-                            if (node.tagName === 'IMG') {
-                                return ImgChangeType.REMOVE;
-                            }
-                        }
-                    }
-                }
-                // Check if the mutation is a change of an attribute
-                else if (mutation.type === 'attributes') {
-                    if (mutation.target.tagName === 'IMG' && mutation.attributeName === 'src') {
-                        return ImgChangeType.SRC_CHANGE;
-                    }
-                }
-            }
-            return ImgChangeType.NO_CHANGE;
+        // The image of a ForgeCanvas, or null while the canvas holds none
+        function canvasImageSrc(img) {
+            return img && img.getAttribute('src') ? img.src : null;
         }
 
         function childIndex(element) {
@@ -118,9 +83,7 @@
              * Get the span that has text "Unit {X}".
              */
             getUnitHeaderTextElement() {
-                return this.tab.querySelector(
-                    `:nth-child(${this.tabIndex + 1}) span.svelte-s1r2yt`
-                );
+                return this.tab.querySelector('.label-wrap > span');
             }
 
             getActiveControlType() {
@@ -192,16 +155,14 @@
                 unitHeader.appendChild(span);
             }
             getInputImageSrc() {
-                const img = this.inputImageGroup.querySelector('.cnet-image img');
-                return img ? img.src : null;
+                return canvasImageSrc(this.inputImageGroup.querySelector('.cnet-image img.forge-image'));
             }
             getPreprocessorPreviewImageSrc() {
-                const img = this.generatedImageGroup.querySelector('.cnet-image img');
-                return img ? img.src : null;
+                return canvasImageSrc(this.generatedImageGroup.querySelector('.cnet-image img.forge-image'));
             }
             getMaskImageSrc() {
                 function isEmptyCanvas(canvas) {
-                    if (!canvas) return true;
+                    if (!canvas || !canvas.width || !canvas.height) return true;
                     const ctx = canvas.getContext('2d');
                     // Get the image data
                     const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -216,15 +177,15 @@
                     }
                     return isPureBlack;
                 }
-                const maskImg = this.maskImageGroup.querySelector('.cnet-mask-image img');
+                const maskImg = canvasImageSrc(this.maskImageGroup.querySelector('.cnet-mask-image img.forge-image'));
                 // Hand-drawn mask on mask upload.
-                const handDrawnMaskCanvas = this.maskImageGroup.querySelector('.cnet-mask-image canvas[key="mask"]');
+                const handDrawnMaskCanvas = this.maskImageGroup.querySelector('.cnet-mask-image canvas.forge-drawing-canvas');
                 // Hand-drawn mask on input image upload.
-                const inputImageHandDrawnMaskCanvas = this.inputImageGroup.querySelector('.cnet-image canvas[key="mask"]');
+                const inputImageHandDrawnMaskCanvas = this.inputImageGroup.querySelector('.cnet-image canvas.forge-drawing-canvas');
                 if (!isEmptyCanvas(handDrawnMaskCanvas)) {
                     return handDrawnMaskCanvas.toDataURL();
                 } else if (maskImg) {
-                    return maskImg.src;
+                    return maskImg;
                 } else if (!isEmptyCanvas(inputImageHandDrawnMaskCanvas)) {
                     return inputImageHandDrawnMaskCanvas.toDataURL();
                 } else {
@@ -300,23 +261,24 @@
             }
 
             attachImageStateChangeObserver() {
-                new MutationObserver((mutationsList) => {
-                    const changeObserved = imgChangeObserved(mutationsList);
-
-                    if (changeObserved === ImgChangeType.ADD) {
+                const image = this.inputImageContainer.querySelector('img.forge-image');
+                let hadImage = false;
+                new MutationObserver(() => {
+                    const hasImage = !!canvasImageSrc(image);
+                    if (hasImage === hadImage) return;
+                    hadImage = hasImage;
+                    if (hasImage) {
                         // enabling the run preprocessor button
                         this.runPreprocessorButton.removeAttribute("disabled");
                         this.runPreprocessorButton.title = 'Run preprocessor';
-                    }
-
-                    if (changeObserved === ImgChangeType.REMOVE) {
+                    } else {
                         // disabling the run preprocessor button
                         this.runPreprocessorButton.setAttribute("disabled", true);
                         this.runPreprocessorButton.title = "No ControlNet input image available";
                     }
-                }).observe(this.inputImageContainer, {
-                    childList: true,
-                    subtree: true,
+                }).observe(image, {
+                    attributes: true,
+                    attributeFilter: ['src'],
                 });
             }
 

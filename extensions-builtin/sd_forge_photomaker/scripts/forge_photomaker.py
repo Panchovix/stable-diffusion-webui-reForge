@@ -2,10 +2,7 @@ from modules_forge.supported_preprocessor import Preprocessor, PreprocessorParam
 from modules_forge.shared import add_supported_preprocessor
 from modules_forge.shared import add_supported_control_model
 from modules_forge.supported_controlnet import ControlModelPatcher
-from ldm_patched.contrib.nodes_photomaker import PhotoMakerEncode, PhotoMakerIDEncoder
-
-
-opPhotoMakerEncode = PhotoMakerEncode().apply_photomaker
+from modules_forge.comfy_recipes import photomaker
 
 
 class PreprocessorClipvisionForPhotomaker(Preprocessor):
@@ -33,7 +30,7 @@ class PhotomakerPatcher(ControlModelPatcher):
 
         state_dict = state_dict["id_encoder"]
 
-        photomaker_model = PhotoMakerIDEncoder()
+        photomaker_model = photomaker.PhotoMakerIDEncoder()
         photomaker_model.load_state_dict(state_dict)
 
         return PhotomakerPatcher(photomaker_model)
@@ -48,7 +45,7 @@ class PhotomakerPatcher(ControlModelPatcher):
         clip = process.sd_model.forge_objects.clip
         text = process.prompts[0]
 
-        cond_modified = opPhotoMakerEncode(photomaker=self.model, image=cond.movedim(1, -1), clip=clip, text=text)[0]
+        cond_modified = photomaker.photomaker_encode(photomaker=self.model, image=cond.movedim(1, -1), clip=clip, text=text)
         cond_modified = unet.encode_conds_after_clip(conds=cond_modified, noise=kwargs['x'])[0]
 
         def conditioning_modifier(model, x, timestep, uncond, cond, cond_scale, model_options, seed):

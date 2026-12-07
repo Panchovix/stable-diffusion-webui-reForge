@@ -2,31 +2,30 @@
 
 Stable Diffusion WebUI Forge/reForge is a platform on top of [Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui) (based on [Gradio](https://www.gradio.app/)) to make development easier, optimize resource management, speed up inference, and study experimental features.
 
-The `dev` branch already runs on the ComfyUI backend: `comfy/` is a verbatim copy of ComfyUI at a pinned commit, with the WebUI samplers, prompt syntax, extensions and API kept on top, and the same images as before for SD1, SD2 and SDXL. On top of that it generates natively with new model families, MOSS-Image, Anima, MiniMax H3, LTX 2.5 (video with audio), Krea2 and Flux2 (Klein 4B, with bf16 and GGUF weights) so far, plus the Wan control variants from the API (Fun Control, Fun Camera, S2V, HuMo, Animate, SCAIL) and the audio families Stable Audio Open and 3, ACE-Step 1.0 and 1.5, MiniMax Music 3 and YuE2 (text to audio and music from a prompt and lyrics, as a flac with a waveform image), loaded by role from `models/diffusion_models`, `models/text_encoders` and `models/VAE`, with dynamic VRAM by default (comfy_aimdo), torch.compile and the attention kernel (pytorch, xformers, flash, sage or sage3) chosen per model from Settings, applied at the next generation, and ControlNet on the native families through the ControlNet extension (Anima LLLite, MiniMax H3 Fun, Qwen-Image InstantX, Flux InstantX and AliMama inpaint, Z-Image Fun). It runs on Gradio 4.40.0, with a compatibility layer that keeps the Gradio 3 code of the WebUI and of extensions working. The main branch stays on Gradio 3.41.2, so an install that moves from main to dev needs a new venv. It also brings extensions of A1111 and Forge Neo to reForge as forks with a `reforge` branch (ADetailer, NovelAI API, Forge Couple, LoRA Block Weight and Regional Prompter, linked in its README), with Forge Couple, LoRA Block Weight and Regional Prompter also on the native families, loractl built in, EasyCache and LazyCache, and fixes for most of the open GitHub issues. It is under active development and needs Python 3.12 or 3.11 and a recent torch: to try it, `git checkout dev` and read its README and CHANGELOG.
-
 The name "Forge" is inspired from "Minecraft Forge". This project is aimed at becoming SD WebUI's Forge.
 
 ReForge will have some work and is WIP to update to latest samplers, model supports and more.
 
 # Branches
 
-* main: Main branch.
-* dev: Development branch. Changes land here first and then go to main. It runs on Gradio 4.40.0.
-* dev-gradio4: History of the Gradio 4 port, which dev now carries.
+* main: Main branch. Since 12-07-26 it carries the new backend (ComfyUI backend, Gradio 4.40.0), merged from dev.
+* dev: Development branch. Changes land here first and then go to main.
+* main-pre-newbackend: main as it was until 12-07-26, on the previous backend (`ldm_patched`) and Gradio 3.41.2. It is kept as it was for installs and extensions that still need the old backend.
 
-# Installing Forge/reForge
+# Installing reForge
 
 ### (Suggested) Clean install.
 
-For this, you will need Python (Python 3.7 up to 3.12 works fine, 3.13 still has some issues)
-If you know what you are doing, you can install Forge/reForge using same method as SD-WebUI. (Install Git, Python, Git Clone the reForge repo `https://github.com/Panchovix/stable-diffusion-webui-reForge.git` and then run webui-user.bat):
+You need Python 3.12 (recommended) or 3.11, and Git.
 
 ```bash
 git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
 cd stable-diffusion-webui-reForge
 git checkout main
 ```
-Then run webui-user.bat (Windows) or webui-user.sh (Linux, for this one make sure to uncomment the lines according of your folder, paths and setting you need).
+`git checkout main` is the stable branch, `git checkout dev` is the development branch and `git checkout main-pre-newbackend` gives the previous backend. Then run `webui-user.bat` (Windows) or `webui-user.sh` (Linux: first uncomment and adjust the lines for your folders, paths and settings).
+
+main and dev run on Gradio 4.40.0, main-pre-newbackend on Gradio 3.41.2. An install that comes from main before 12-07-26 or from main-pre-newbackend needs a new venv: see [docs/advanced_install.md](docs/advanced_install.md).
 
 When you want to update:
 ```bash
@@ -34,104 +33,138 @@ cd stable-diffusion-webui-reForge
 git pull
 ```
 
-### If using Windows 7 and/or CUDA 11.x
+Other Python versions, the torch build the launcher installs, older GPUs, CUDA 11, xformers, DirectML and Intel Arc: see [docs/advanced_install.md](docs/advanced_install.md).
 
-For this, way to install is a bit different, since it uses another req file. We will rename the original req file to a backup, and then copy the legacy one renmaed as the original, to keep updates working.
-For Windows CMD, it would be:
+Optional: with the `nvidia-vfx` package (0.2.0.0 or later, a CUDA 13 torch, an RTX GPU and the driver NVIDIA asks for) installed in the venv, RTX Video Super Resolution appears among the upscalers, also for the frames of a video. An older `nvidia-vfx` is ignored with a warning in the log. It is not verified yet.
 
-```bash
-git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
-cd stable-diffusion-webui-reForge
-git checkout main
-ren requirements_versions.txt requirements_versions_backup.txt
-copy requirements_versions_legacy.txt requirements_versions.txt
-```
+# Backend: comfy/
 
-Windows PS1
+reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbatim copy of ComfyUI at the commit named in `comfy_upstream.txt`, under the GPL-3.0 (full text in `LICENSE-ComfyUI`, also listed in `html/licenses.html`).
 
-```bash
-git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
-cd stable-diffusion-webui-reForge
-git checkout main
-Rename-Item requirements_versions.txt requirements_versions_backup.txt
-Copy-Item requirements_versions_legacy.txt requirements_versions.txt
-```
+- Nothing under `comfy/` or `node_helpers.py` is edited by hand. What reForge needs on top of the backend lives in `modules_forge/`: the bootstrap that translates the reForge flags into `comfy/cli_args.py` flags, the loader, the model families, sage attention and the sampler overlay.
+- `ldm_patched.*` is kept only as a compatibility alias for third-party extensions (`modules_forge/compat/ldm_patched_alias.py`). It returns the same `comfy` module objects, logs a warning once per module and will be removed.
+- What third-party extensions read to recognize reForge, the A1111 hooks each sampling route fires and the file name LoRA patches carry: [docs/extensions_contract.md](docs/extensions_contract.md).
+- The backend is synced with ComfyUI from the repository side, in periodic reviews. How, and the few runtime patches reForge applies on the `comfy` namespace: [docs/backend_sync.md](docs/backend_sync.md).
 
-Then run webui-user.bat (Windows).
+# Model families
 
-### You have A1111 and you know Git
-Tutorial from: https://github.com/continue-revolution/sd-webui-animatediff/blob/forge/master/docs/how-to-use.md#you-have-a1111-and-you-know-git
-If you have already had OG A1111 and you are familiar with git, An option is go to `/path/to/stable-diffusion-webui` and
-```bash
-git remote add reForge https://github.com/Panchovix/stable-diffusion-webui-reForge
-git branch Panchovix/main
-git checkout Panchovix/main
-git fetch reForge
-git branch -u reForge/main
-git stash
-git pull
-```
-To go back to OG A1111, just do `git checkout master` or `git checkout main`.
+Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations.
 
-If you got stuck in a merge to resolve conflicts, you can go back with `git merge --abort`
+| Family | What works |
+|---|---|
+| MOSS-Image | txt2img, img2img, inpaint, hires fix, LoRA, prompt enhancer, edit with up to three reference images |
+| Anima | txt2img, img2img, inpaint, hires fix, LoRA, emphasis, prompt editing, alternation |
+| MiniMax H3 | text to video with audio, first and last frame, reference to video |
+| MiniMax H3 Image | txt2img |
+| LTX 2.5 | text to video with audio in one or two stages, image to video with a first frame, first and last frame |
+| Krea2 | txt2img, hires fix, LoRA, style reference with up to three reference images |
+| Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
+| Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B (API) |
+| Wan Fun Camera | text to video with a camera pose and a first frame, Wan 2.1 and 2.2 (API) |
+| Wan 2.2 S2V | speech to video from an audio and a reference image (API) |
+| HuMo | video from text, a reference image and audio (API) |
+| Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video and a character mask (API) |
+| SCAIL and SCAIL 2 | character animation from a pose video and a reference image (API) |
+| Stable Audio Open and 3 | text to audio and music, duration from the request, LCM and the DPM++ SDE samplers as in ComfyUI |
+| ACE-Step 1.0 | text to music from tags and lyrics, lyrics strength and the tonemap on or off (API) |
+| ACE-Step 1.5 | text to music from tags and lyrics, batches, bpm, time signature, language, key and audio codes (API) |
+| MiniMax Music 3 | text to music from a caption and lyrics, the text encoder sets the length |
+| YuE2 | text to music from a style and lyrics, the language model sets the length |
 
--------
+Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
-Pre-done package is planned, but I'm not sure how to do it. Any PR or help with this is appreciated.
+# reForge-comfy backend
 
-# Forge/reForge Backend
+reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything to the backend now (`--no-half` only keeps the upscalers in fp32, and `--lowvram`, `--medvram` and `--medvram-sdxl` print a warning).
 
-Forge/reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything now.
+Without any cmd flag, reForge can run SDXL with 4GB vram and SD1.5 with 2GB vram.
 
-Without any cmd flag, Forge/reForge can run SDXL with 4GB vram and SD1.5 with 2GB vram.
+The flags below are defined in `modules_forge/args_parser.py` and `modules/cmd_args.py`. `modules_forge/bootstrap.py` translates most of them into `comfy/cli_args.py` flags and prints the result at startup as `reforge_comfy backend args:`.
 
 **Some flags that you may still pay attention to:** 
 
-1. `--always-offload-from-vram` (This flag will make things **slower** but less risky). This option will let Forge/reForge always unload models from VRAM. This can be useful if you use multiple software together and want Forge/reForge to use less VRAM and give some VRAM to other software, or when you are using some old extensions that will compete vram with Forge/reForge, or (very rarely) when you get OOM.
+1. `--disable-dynamic-vram` (**changed default**). Dynamic VRAM (ComfyUI's comfy-aimdo) is on by default on Nvidia, as in ComfyUI: model weights are paged into VRAM on demand while a model runs and evicted when VRAM runs short, so a model larger than the VRAM runs without the estimates of the classic loading. This flag goes back to the classic loading by estimates. `--always-gpu`, `--always-high-vram`, `--always-no-vram` and `--always-cpu` also use the classic loading, AMD needs ROCm 7.14 or later and torch 2.8 or later is needed. `--always-low-vram` has no effect with dynamic VRAM, as `--lowvram` in ComfyUI. `--torch-compile` turns dynamic VRAM off.
 
-2. `--cuda-malloc` (This flag will make things **faster** but more risky). This will ask pytorch to use *cudaMallocAsync* for tensor malloc. On some profilers I can observe performance gain at millisecond level, but the real speed up on most my devices are often unnoticed (about or less than 0.1 second per image). This cannot be set as default because many users reported issues that the async malloc will crash the program. Users need to enable this cmd flag at their own risk.
+2. `--always-offload-from-vram` (This flag will make things **slower** but less risky). Unloads models from VRAM to RAM after use instead of keeping them there (`--disable-smart-memory` in the backend). This can be useful if you use multiple software together and want reForge to use less VRAM and give some VRAM to other software, or when you are using some old extensions that will compete vram with reForge, or (very rarely) when you get OOM.
 
-3. `--cuda-stream` (This flag will make things **faster** but more risky). This will use pytorch CUDA streams (a special type of thread on GPU) to move models and compute tensors simultaneously. This can almost eliminate all model moving time, and speed up SDXL on 30XX/40XX devices with small VRAM (eg, RTX 4050 6GB, RTX 3060 Laptop 6GB, etc) by about 15\% to 25\%. However, this unfortunately cannot be set as default because I observe higher possibility of pure black images (Nan outputs) on 2060, and higher chance of OOM on 1080 and 2060. When the resolution is large, there is a chance that the computation time of one single attention layer is longer than the time for moving entire model to GPU. When that happens, the next attention layer will OOM since the GPU is filled with the entire model, and no remaining space is available for computing another attention layer. Most overhead detecting methods are not robust enough to be reliable on old devices (in my tests). Users need to enable this cmd flag at their own risk.
+3. `--cuda-malloc` (This flag will make things **faster** but more risky). This will ask pytorch to use *cudaMallocAsync* for tensor malloc (skipped on GPUs known not to support it). The real speed up is often small, and many users reported that the async malloc crashes the program, so it is not the default. Users need to enable this cmd flag at their own risk.
 
-4. `--pin-shared-memory` (This flag will make things **faster** but more risky). Effective only when used together with `--cuda-stream`. This will offload modules to Shared GPU Memory instead of system RAM when offloading models. On some 30XX/40XX devices with small VRAM (eg, RTX 4050 6GB, RTX 3060 Laptop 6GB, etc), I can observe significant (at least 20\%) speed-up for SDXL. However, this unfortunately cannot be set as default because the OOM of Shared GPU Memory is a much more severe problem than common GPU memory OOM. Pytorch does not provide any robust method to unload or detect Shared GPU Memory. Once the Shared GPU Memory OOM, the entire program will crash (observed with SDXL on GTX 1060/1050/1066), and there is no dynamic method to prevent or recover from the crash. Users need to enable this cmd flag at their own risk.
+4. `--disable-pinned-memory` (**changed default**). Pinned memory is on by default on Nvidia and AMD, as in ComfyUI: the backend keeps offloaded weights in pinned (page-locked) RAM, which moves them to the GPU faster. Pinned memory cannot be swapped out, so on systems with little RAM it can run out, and this flag turns it off. `--pin-shared-memory` is kept and does nothing.
 
-Some extra flags that can help with performance or save VRAM, or more, depending of your needs. Most of them are found on ldm_patched/modules/args_parser.py and on the normal A1111 path (modules/cmd_args.py):
+5. `--disable-async-offload` (**changed default**). Weights are offloaded asynchronously, on two streams, while the GPU computes, on by default on Nvidia and AMD as in ComfyUI. This flag turns it off, and `--async-offload` asks for the two streams.
 
-    --disable-xformers
-        Disables xformers, to use other attentions like SDP.
+`--disable-dynamic-vram --disable-pinned-memory --disable-async-offload` gives the memory behavior reForge had before these defaults changed.
+
+Some extra flags that can help with performance or save VRAM, or more, depending of your needs:
+
+(attention, only one of `--attention-*`, `--use-sage-attention`, `--use-sage-attention3` and `--use-flash-attention` at a time)
+
+    --xformers
+        Use xformers. The launcher installs it, see docs/advanced_install.md. Without this flag xformers is disabled.
     --use-sage-attention
-        Uses SAGE attention implementation, from https://github.com/thu-ml/SageAttention. You need to install the library separately, as it needs triton.
+        Use SageAttention, from https://github.com/thu-ml/SageAttention, on the diffusion model. Install the sageattention package in the venv separately, without it the default attention is used.
+    --use-sage-attention3
+        Use SageAttention 3. Needs the sageattn3 package and a Blackwell GPU, otherwise the default attention is used with a warning.
+    --use-flash-attention
+        Use FlashAttention. Needs the flash-attn package, startup stops without it.
     --attention-split
-        Use the split cross attention optimization. Ignored when xformers is used.
+        Use the split cross attention optimization.
     --attention-quad
-        Use the sub-quadratic cross attention optimization . Ignored when xformers is used.
+        Use the sub-quadratic cross attention optimization.
     --attention-pytorch
-        Use the new pytorch 2.0 cross attention function.
-    --disable-attention-upcast
-        Disable all upcasting of attention. Should be unnecessary except for debugging.
-    --force-channels-last
-        Force channels last format when inferencing the models.
-    --disable-cuda-malloc
-        Disable cudaMallocAsync.
-    --gpu-device-id
-        Set the id of the cuda device this instance will use.
+        Use PyTorch's scaled dot product attention.
     --force-upcast-attention
         Force enable attention upcasting.
+    --disable-attention-upcast
+        Disable all upcasting of attention. Should be unnecessary except for debugging.
+
+(performance)
+
+    --fast [fp16_accumulation fp8_matrix_mult cublas_ops]
+        Enable untested optimizations that can lower quality. With no arguments it enables all of them.
+    --allow-fp16-accumulation
+        Enable FP16 accumulation in cuBLAS operations (same as --fast fp16_accumulation).
+    --torch-compile
+        Compile the diffusion model with torch.compile. The --torch-compile-* flags tune it. Every model family compiles, a family without a verified compile window logs a notice on load. Turns dynamic VRAM off, with --enable-dynamic-vram the model runs without compiling.
+    --torch-compile-static
+        Compile with static shapes: no dimension is marked dynamic and dynamic=False, so every new resolution, batch size or prompt length compiles again. Faster kernels, more recompilations.
+    --force-channels-last
+        Force channels last format when inferencing the models.
+    --cuda-device
+        Set the id of the cuda device this instance will use.
 
 (VRAM related)
 
+    --disable-dynamic-vram
+        Turn dynamic VRAM off and load models by estimates (the classic loading).
+    --enable-dynamic-vram
+        Turn dynamic VRAM on where it is not on by default.
+    --vram-headroom
+        VRAM in GB that dynamic VRAM keeps free on top of its default, counting the VRAM of other software. 0 by default.
+    --fast-disk
+        Dynamic VRAM loads and offloads weights from the disk instead of unpinned RAM. Can be faster with fast NVMe disks.
+    --disable-fast-disk
+        Turn the disk-backed loading off. Overrides --fast-disk.
+    --disable-comfy-compiler
+        Turn off the Comfy model compiler of dynamic VRAM, including its CUDA graphs.
+    --disable-nvml-pressure
+        Measure the dynamic VRAM pressure with CUDA instead of NVML. NVML is only used on Windows: on Linux dynamic VRAM always measures with CUDA and this flag does nothing.
+    --disable-pinned-memory
+        Turn pinned memory off (on by default on Nvidia and AMD).
+    --disable-async-offload
+        Turn async weight offload off (on by default on Nvidia and AMD, two streams).
     --always-gpu
-        Store and run everything (text encoders/CLIP models, etc... on the GPU).
+        Store and run everything (text encoders/CLIP models, etc... on the GPU). Uses the classic loading.
     --always-high-vram
-        By default models will be unloaded to CPU memory after being used. This option keeps them in GPU memory.
-    --always-normal-vram
-        Used to force normal vram use if lowvram gets automatically enabled.
+        By default models will be unloaded to CPU memory after being used. This option keeps them in GPU memory. Uses the classic loading.
     --always-low-vram
-        Split the unet in parts to use less vram.
+        Split the unet in parts to use less vram. No effect with dynamic VRAM, use it with --disable-dynamic-vram.
     --always-no-vram
-        When lowvram isn't enough.
+        When lowvram isn't enough. Uses the classic loading.
     --always-cpu
         To use the CPU for everything (slow).
+    --reserve-vram
+        Amount of VRAM in GB to leave for the OS and other software. With dynamic VRAM it is the VRAM dynamic VRAM keeps free, as in ComfyUI.
 
 (float point type)
 
@@ -144,45 +177,65 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --vae-in-fp16
     --vae-in-fp32
     --vae-in-bf16
+    --vae-in-cpu
     --clip-in-fp8-e4m3fn
     --clip-in-fp8-e5m2
     --clip-in-fp16
     --clip-in-fp32
+    --bf16-text-enc
 
-(rare platforms)
+(model folders, for the model families)
 
-    --directml
-    --disable-ipex-hijack
+    --diffusion-models-dir
+        Extra folders with diffusion models, besides models/diffusion_models and models/unet.
+    --text-encoders-dir
+        Extra folders with text encoders, besides models/text_encoders, models/text_encoder and models/clip.
+    --vae-dir
+        Extra folder with VAE files, besides models/VAE and models/vae.
+
+(other)
+
     --pytorch-deterministic
+        Make pytorch use slower deterministic algorithms when it can. This might not make images deterministic in all cases.
+
+(ignored with a warning, kept so old command lines still start)
+
+    --directml (use the lts branch for DirectML)
+    --disable-ipex-hijack
+    --cuda-stream
+    --always-normal-vram
+    --nightly-builds
+    --lowvram, --medvram, --medvram-sdxl (A1111 flags, dynamic VRAM already offloads what does not fit)
+    --pin-shared-memory (pinned memory is on by default)
+
+# Ported extensions
+
+These are forks of A1111 and Forge Neo extensions with a `reforge` branch that makes them work on reForge, also on the native model families where it applies.
+
+| Fork | Original extension | What it covers |
+|---|---|---|
+| [ADetailer-reForge](https://github.com/Panchovix/ADetailer-reForge) | [ADetailer Neo](https://github.com/Haoming02/ADetailer-Neo) by Haoming02, a rewrite of [ADetailer](https://github.com/Bing-su/adetailer) by Bing-su | ADetailer Neo on reForge, with detector classes for every YOLO model and the API arguments of Bing-su's ADetailer. It also repaints Anima and MOSS Image through the native inpaint |
+| [sdwebui-nai-api-reforge](https://github.com/Panchovix/sdwebui-nai-api-reforge) | [sdwebui-nai-api](https://github.com/Metachs/sdwebui-nai-api) by Metachs | NovelAI generation through its API with the newer NovelAI models (V4 and V5), references that work on Gradio 4 and through the API, and the key kept out of `config.json` |
+| [sd-forge-couple-reforge](https://github.com/Panchovix/sd-forge-couple-reforge) | [sd-forge-couple](https://github.com/Haoming02/sd-forge-couple) by Haoming02 | Forge Couple on SD1.5 and SDXL as before, and on Anima through the native path (Basic, Mask and Advanced modes, hires fix) |
+| [sd-webui-lora-block-weight-reforge](https://github.com/Panchovix/sd-webui-lora-block-weight-reforge) | [sd-webui-lora-block-weight](https://github.com/hako-mikan/sd-webui-lora-block-weight) by hako-mikan | LoRA block weights on SD1.5, SD2 and SDXL as before, and on the native families Anima, MOSS Image, Krea2 and Flux |
+| [sd-webui-regional-prompter-reforge](https://github.com/Panchovix/sd-webui-regional-prompter-reforge) | [sd-webui-regional-prompter](https://github.com/hako-mikan/sd-webui-regional-prompter) by hako-mikan | Regional Prompter on SD1.5 and SDXL as before, and its Attention and Latent modes on Anima, MOSS Image and Krea2 |
+
+The default branch of each fork is `reforge`, so `git clone` and the install from URL of the Extensions tab take the reForge version. If the original extension is installed, disable it in Extensions.
+
+The extensions verified on reForge, with their commits and the families they were checked on, are listed in [docs/extensions_contract.md](docs/extensions_contract.md#verified-extensions).
 
 # Lora ctl (Control)
 
-I've added this repo adapted for reforge.
+loractl is now built in: the weight of a LoRA can follow the sampling steps with the syntax of loractl (`<lora:name:0@0,1@1>`) and with the one of Forge Neo (`<lora:name:[0@0,1@1]>`), also on the native families. See the "LoRA step schedules" section of [docs/extensions_contract.md](docs/extensions_contract.md#lora-step-schedules).
+
+The external extension `sd_webui_loractl_reforge_y` is no longer needed. If it is installed, disable it in Extensions: once its Dynamic Lora Weights are enabled it takes the `loractl` alias until a restart, and `<loractl:...>` tags stop reaching the built-in.
 
 This wouldn't be possible to do without the original ones!
 
-Huge credits to cheald for Lora ctl (Control). Link for the reforge extension is: https://github.com/Panchovix/sd_webui_loractl_reforge_y.git
+Huge credits to cheald for Lora ctl (Control). Link for the former reforge extension is: https://github.com/Panchovix/sd_webui_loractl_reforge_y.git
 
 Many thanks to @1rre for his work for preliminary working version for lora control!
 
 You can see how to use them on their respective repos
 
 https://github.com/cheald/sd-webui-loractl
-
-## Moved built-it extensions to separate repos
-
-Since the UI got really cluttered with built it extensions, I have removed some of them and made them separate repos. You can install them by the extension installer on the UI or doing `git clone repo.git` replacing `repo.git` with the following links, in the extensions folder.
-
-* RAUNet-MSW-MSA (HiDiffusion): https://github.com/Panchovix/reforge_jankhidiffusion.git
-* Skimmed CFG: https://github.com/Panchovix/reForge-SkimmedCFG.git
-* Forge Style Align: https://github.com/Panchovix/sd_forge_stylealign.git
-* reForge Sigmas Merge: https://github.com/Panchovix/reForge-Sigmas_merge.git
-* Differential Diffusion: https://github.com/Panchovix/reForge-DifferentialDiffusion.git
-* Auomatic CFG: https://github.com/Panchovix/reForge-AutomaticCFG.git
-* reForge_Advanced_CLIP_Text_Encode (not working yet): https://github.com/Panchovix/reForge_Advanced_CLIP_Text_Encode.git
-* Hunyuan-DiT-for-webUI-main: https://github.com/Panchovix/Hunyuan-DiT-for-webUI-main.git
-* PixArt-Sigma-for-webUI-main: https://github.com/Panchovix/PixArt-Sigma-for-webUI-main.git
-* StableCascade-for-webUI-main: https://github.com/Panchovix/StableCascade-for-webUI-main.git
-* StableDiffusion3-for-webUI-main: https://github.com/Panchovix/StableDiffusion3-for-webUI-main.git
-
-# Last "Old" Forge commit (https://github.com/lllyasviel/stable-diffusion-webui-forge/commit/bfee03d8d9415a925616f40ede030fe7a51cbcfd) before forge2.

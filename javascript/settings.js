@@ -22,6 +22,7 @@ onUiLoaded(function() {
     var editTextarea = gradioApp().querySelector('#settings_search > label > input');
     var buttonShowAllPages = gradioApp().getElementById('settings_show_all_pages');
     var settings_tabs = gradioApp().querySelector('#settings div');
+    if (!edit || !editTextarea || !buttonShowAllPages || !settings_tabs) return;
 
     onEdit('settingsSearch', editTextarea, 250, function() {
         var searchText = (editTextarea.value || "").trim().toLowerCase();

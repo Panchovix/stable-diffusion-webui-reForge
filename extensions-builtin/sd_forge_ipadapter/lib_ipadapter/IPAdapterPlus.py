@@ -7,12 +7,13 @@ import math
 import time
 from cachetools import LRUCache
 
-import ldm_patched.modules.utils
-import ldm_patched.modules.model_management
-from ldm_patched.modules.controlnet import ControlNet
-from ldm_patched.modules.clip_vision import clip_preprocess
-from ldm_patched.ldm.modules.attention import optimized_attention
-from ldm_patched.utils import path_utils as folder_paths
+import comfy.utils
+import comfy.model_management
+from comfy.controlnet import ControlNet
+from comfy.clip_vision import clip_preprocess
+from comfy.ldm.modules.attention import optimized_attention
+from modules_forge import path_utils as folder_paths
+from modules_forge import forge_memory
 
 from torch import nn
 from PIL import Image
@@ -192,11 +193,11 @@ def image_add_noise(image, noise):
 
 def zeroed_hidden_states(clip_vision, batch_size):
     image = torch.zeros([batch_size, 224, 224, 3])
-    ldm_patched.modules.model_management.load_model_gpu(clip_vision.patcher)
+    comfy.model_management.load_model_gpu(clip_vision.patcher)
     pixel_values = clip_preprocess(image.to(clip_vision.load_device)).float()
     output = clip_vision.model(pixel_values=pixel_values, intermediate_output=-2)
     intermediate = output[1] if len(output) >= 3 else output[0]
-    return intermediate.to(ldm_patched.modules.model_management.intermediate_device())
+    return intermediate.to(comfy.model_management.intermediate_device())
 
 def min_(tensor_list):
     # return the element-wise min of the tensor list.
@@ -282,7 +283,7 @@ class IPAdapter(nn.Module):
                            clip_embeddings_dim, clip_extra_context_tokens,
                            is_sdxl, is_plus, is_full, is_faceid, is_instant_id)
 
-            if ldm_patched.modules.model_management.enable_ipadapter_layer_cache():
+            if forge_memory.enable_ipadapter_layer_cache():
                 cls._cache[model_filename] = instance
 
             return instance
@@ -575,7 +576,7 @@ class IPAdapterModelLoader:
     def load_ipadapter_model(self, ipadapter_file):
         ckpt_path = folder_paths.get_full_path("ipadapter", ipadapter_file)
 
-        model = ldm_patched.modules.utils.load_torch_file(ckpt_path, safe_load=True)
+        model = comfy.utils.load_torch_file(ckpt_path, safe_load=True)
 
         if ckpt_path.lower().endswith(".safetensors"):
             st_model = {"image_proj": {}, "ip_adapter": {}}
@@ -664,7 +665,7 @@ class IPAdapterApply:
     CATEGORY = "ipadapter"
 
     def apply_ipadapter(self, ipadapter, model_filename, model, weight, clip_vision=None, image=None, weight_type="original",
-                        noise=None, embeds=None, attn_mask=None, start_at=0.0, end_at=1.0, unfold_batch=False,
+                        noise=None, embeds=None, face_embeds=None, attn_mask=None, start_at=0.0, end_at=1.0, unfold_batch=False,
                         insightface=None, faceid_v2=False, weight_v2=False, instant_id=False,
                         target_blocks=None):
                     
@@ -686,8 +687,8 @@ class IPAdapterApply:
             
         apply_ipadapter_start = time.perf_counter()
 
-        self.dtype = torch.float16 if ldm_patched.modules.model_management.should_use_fp16() else torch.float32
-        self.device = ldm_patched.modules.model_management.get_torch_device()
+        self.dtype = torch.float16 if comfy.model_management.should_use_fp16() else torch.float32
+        self.device = comfy.model_management.get_torch_device()
         self.weight = weight
         self.is_full = "proj.3.weight" in ipadapter["image_proj"]
         self.is_portrait = "proj.2.weight" in ipadapter["image_proj"] and not "proj.3.weight" in ipadapter["image_proj"] and not "0.to_q_lora.down.weight" in ipadapter["ip_adapter"]
@@ -695,7 +696,7 @@ class IPAdapterApply:
         self.is_plus = (self.is_full or "latents" in ipadapter["image_proj"] or "perceiver_resampler.proj_in.weight" in ipadapter["image_proj"])
         self.is_instant_id = instant_id
 
-        if self.is_faceid and not insightface:
+        if self.is_faceid and not insightface and embeds is None and face_embeds is None:
             raise Exception('InsightFace must be provided for FaceID models.')
 
         output_cross_attention_dim = ipadapter["ip_adapter"]["1.to_k_ip.weight"].shape[1]
@@ -706,10 +707,16 @@ class IPAdapterApply:
         if self.is_instant_id:
             cross_attention_dim = output_cross_attention_dim
 
+        if face_embeds is not None:
+            face_embed = face_embeds[0].cpu()
+            face_embed_zeroed = face_embeds[1].cpu()
+
         if embeds is not None:
             embeds = torch.unbind(embeds)
             clip_embed = embeds[0].cpu()
             clip_embed_zeroed = embeds[1].cpu()
+        elif face_embeds is not None and self.is_instant_id:
+            clip_embed = face_embed
         else:
             if self.is_instant_id:
                 insightface.det_model.input_size = (640, 640)  # reset the detection size
@@ -830,7 +837,7 @@ class IPAdapterApply:
                 if (
                     not isinstance(cnet, ControlNet) or
                     # model_file_name is None for Control LoRA.
-                    cnet.control_model.model_file_name is None or
+                    getattr(cnet.control_model, "model_file_name", None) is None or
                     "instant_id" not in cnet.control_model.model_file_name.lower()
                 ):
                     return x_noisy, t, cond, batched_number
@@ -845,8 +852,8 @@ class IPAdapterApply:
         if attn_mask is not None:
             attn_mask = attn_mask.to(self.device)
 
-        sigma_start = model.model.model_sampling.percent_to_sigma(start_at)
-        sigma_end = model.model.model_sampling.percent_to_sigma(end_at)
+        sigma_start = model.get_model_object("model_sampling").percent_to_sigma(start_at)
+        sigma_end = model.get_model_object("model_sampling").percent_to_sigma(end_at)
 
         patch_kwargs = {
             "number": 0,
@@ -1061,17 +1068,17 @@ class IPAdapterEncoder:
         
         if image_2 is not None:
             if image_1.shape[1:] != image_2.shape[1:]:
-                image_2 = ldm_patched.modules.utils.common_upscale(image_2.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
+                image_2 = comfy.utils.common_upscale(image_2.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
             image = torch.cat((image, image_2), dim=0)
             weight += [weight_2]*image_2.shape[0]
         if image_3 is not None:
             if image.shape[1:] != image_3.shape[1:]:
-                image_3 = ldm_patched.modules.utils.common_upscale(image_3.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
+                image_3 = comfy.utils.common_upscale(image_3.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
             image = torch.cat((image, image_3), dim=0)
             weight += [weight_3]*image_3.shape[0]
         if image_4 is not None:
             if image.shape[1:] != image_4.shape[1:]:
-                image_4 = ldm_patched.modules.utils.common_upscale(image_4.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
+                image_4 = comfy.utils.common_upscale(image_4.movedim(-1,1), image.shape[2], image.shape[1], "bilinear", "center").movedim(1,-1)
             image = torch.cat((image, image_4), dim=0)
             weight += [weight_4]*image_4.shape[0]
         

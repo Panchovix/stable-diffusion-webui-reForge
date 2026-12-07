@@ -10,12 +10,11 @@ from modules.ui_components import ResizeHandleRow
 from modules import shared
 
 from modules_forge.forge_util import numpy_to_pytorch, pytorch_to_numpy
-from ldm_patched.modules.sd import load_checkpoint_guess_config
-from ldm_patched.contrib.nodes_stable3d import StableZero123_Conditioning
-from ldm_patched.contrib.nodes import KSampler, VAEDecode
+from comfy.sd import load_checkpoint_guess_config
+from modules_forge.comfy_recipes import stable3d
+from modules_forge.nodes_frozen.nodes import KSampler, VAEDecode
 
 
-opStableZero123_Conditioning = StableZero123_Conditioning()
 opKSampler = KSampler()
 opVAEDecode = VAEDecode()
 
@@ -41,7 +40,7 @@ def predict(filename, width, height, batch_size, elevation, azimuth,
     model, _, vae, clip_vision = \
         load_checkpoint_guess_config(filename, output_vae=True, output_clip=False, output_clipvision=True)
     init_image = numpy_to_pytorch(input_image)
-    positive, negative, latent_image = opStableZero123_Conditioning.encode(
+    positive, negative, latent_image = stable3d.stable_zero123_conditioning(
         clip_vision, init_image, vae, width, height, batch_size, elevation, azimuth)
     output_latent = opKSampler.sample(model, sampling_seed, sampling_steps, sampling_cfg,
                                       sampling_sampler_name, sampling_scheduler, positive,
@@ -55,15 +54,15 @@ def on_ui_tabs():
     with gr.Blocks() as model_block:
         with ResizeHandleRow():
             with gr.Column():
-                input_image = gr.Image(label='Input Image', source='upload', type='numpy', height=400)
+                input_image = gr.Image(label='Input Image', sources=['upload'], type='numpy', height=400)
 
                 with gr.Row():
                     filename = gr.Dropdown(label="Zero123 Checkpoint Filename",
                                            choices=model_filenames,
-                                           value=model_filenames[0] if len(model_filenames) > 0 else None)
+                                           value=model_filenames[0] if len(model_filenames) > 0 else None, allow_custom_value=True)
                     refresh_button = ToolButton(value=refresh_symbol, tooltip="Refresh")
                     refresh_button.click(
-                        fn=lambda: gr.update(choices=update_model_filenames),
+                        fn=lambda: gr.update(choices=update_model_filenames()),
                         inputs=[], outputs=filename)
 
                 width = gr.Slider(label='Width', minimum=16, maximum=8192, step=8, value=256)

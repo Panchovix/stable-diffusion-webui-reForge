@@ -87,13 +87,13 @@ def webui_worker():
     launch_api = cmd_opts.api
 
     from modules import shared, ui_tempdir, script_callbacks, ui, progress, ui_extra_networks
+    from modules.paths import script_path
 
     warning_if_invalid_install_dir()
 
     while 1:
-        if shared.opts.clean_temp_dir_at_start:
-            ui_tempdir.cleanup_tmpdr()
-            startup_timer.record("cleanup temp dir")
+        ui_tempdir.cleanup_tmpdr(user_dir=shared.opts.clean_temp_dir_at_start)
+        startup_timer.record("cleanup temp dir")
 
         script_callbacks.before_ui_callback()
         startup_timer.record("scripts before_ui_callback")
@@ -101,8 +101,10 @@ def webui_worker():
         shared.demo = ui.create_ui()
         startup_timer.record("create ui")
 
-        if not cmd_opts.no_gradio_queue:
-            shared.demo.queue(64)
+        # Gradio 4 always sends events through its queue, without this call every event gets a concurrency limit of 1
+        if cmd_opts.no_gradio_queue:
+            print("--no-gradio-queue has no effect with Gradio 4, the queue is always on")
+        shared.demo.queue(default_concurrency_limit=64)
 
         gradio_auth_creds = list(initialize_util.get_gradio_auth_creds()) or None
 
@@ -112,6 +114,11 @@ def webui_worker():
                 auto_launch_browser = True
             elif shared.opts.auto_launch_browser == "Local":
                 auto_launch_browser = not cmd_opts.webui_is_non_local
+
+        from modules_forge.forge_canvas.canvas import canvas_js_root_path
+
+        # Gradio 3 also served the checkout because it was the cwd, Gradio 4 only serves allowed_paths
+        allowed_paths = list(dict.fromkeys([*cmd_opts.gradio_allowed_path, script_path, canvas_js_root_path]))
 
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,
@@ -124,7 +131,7 @@ def webui_worker():
             auth=gradio_auth_creds,
             inbrowser=auto_launch_browser,
             prevent_thread_lock=True,
-            allowed_paths=cmd_opts.gradio_allowed_path,
+            allowed_paths=allowed_paths,
             app_kwargs={
                 "docs_url": "/docs",
                 "redoc_url": "/redoc",

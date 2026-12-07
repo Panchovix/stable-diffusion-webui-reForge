@@ -10,7 +10,7 @@ import torch
 from modules import shared
 from modules.upscaler import Upscaler, UpscalerLanczos, UpscalerNearest, UpscalerNone
 from modules.util import load_file_from_url  # noqa, backwards compatibility
-from ldm_patched.modules.utils import load_torch_file
+from comfy.utils import load_torch_file
 import spandrel
 
 logger = logging.getLogger(__name__)
@@ -86,6 +86,8 @@ def load_upscalers():
     from modules.span_model     import UpscalerSPAN
     from modules.compact_model  import UpscalerCOMPACT
     from modules.realesrgan_model import UpscalerRealESRGAN
+    from modules.rtx_vsr_model  import UpscalerRTXVSR
+    from modules.spandrel_model import UpscalerSpandrel
 
     del shared.sd_upscalers
 
@@ -101,15 +103,23 @@ def load_upscalers():
         (UpscalerSPAN,     'span_models_path'),
         (UpscalerCOMPACT,  'compact_models_path'),
         (UpscalerRealESRGAN, 'realesrgan_models_path'),
+        (UpscalerRTXVSR,   'rtx_vsr_models_path'),
+        (UpscalerSpandrel, 'upscale_models_path'),
     ]
 
     all_scalers = []
+    seen_names = set()
     for cls, cmd_opt_name in upscaler_classes:
         commandline_model_path = getattr(shared.cmd_opts, cmd_opt_name, None)
         upscaler = cls(commandline_model_path)
         upscaler.user_path = commandline_model_path
         upscaler.model_download_path = commandline_model_path or upscaler.model_path
-        all_scalers.extend(upscaler.scalers)
+        for scaler in upscaler.scalers:
+            if scaler.name in seen_names:
+                logger.info(f'Skipping upscaler "{scaler.name}" from {scaler.data_path!r}: an upscaler with that name is already listed')
+                continue
+            seen_names.add(scaler.name)
+            all_scalers.append(scaler)
 
     shared.sd_upscalers = [
         *UpscalerNone().scalers,
@@ -119,11 +129,35 @@ def load_upscalers():
     ]
 
 
-def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *args, **kwargs) -> spandrel.ImageModelDescriptor:
+_spandrel_extra_init_state = None
+
+
+def _init_spandrel_extra_archs() -> None:
+    """
+    Try to install the architectures of `spandrel_extra_arches` (exactly once).
+    """
+    global _spandrel_extra_init_state
+    if _spandrel_extra_init_state is not None:
+        return
+
+    try:
+        import spandrel_extra_arches
+        spandrel_extra_arches.install(ignore_duplicates=True)
+        _spandrel_extra_init_state = True
+    except ImportError:
+        logger.warning("Failed to load spandrel_extra_arches", exc_info=True)
+        _spandrel_extra_init_state = False
+
+
+def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *, expected_architecture: str | None = None) -> spandrel.ImageModelDescriptor:
+    _init_spandrel_extra_archs()
+
     sd = load_torch_file(path, safe_load=True, device=device)
     model_descriptor = spandrel.ModelLoader(device=device).load_from_state_dict(sd)
 
     arch = model_descriptor.architecture
+    if expected_architecture and arch.name != expected_architecture:
+        logger.warning(f"Model {path!r} is not a {expected_architecture!r} model (got {arch.name!r})")
     logger.info(f'Loaded {arch.name} Model: "{os.path.basename(path)}"')
 
     if prefer_half:

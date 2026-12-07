@@ -59,8 +59,7 @@ class PreprocessorNormalBae(Preprocessor):
         image_normal = input_image
 
         with torch.no_grad():
-            image_normal = self.send_tensor_to_model_device(torch.from_numpy(image_normal))
-            image_normal = image_normal / 255.0
+            image_normal = self.send_tensor_to_model_device(torch.from_numpy(image_normal).float() / 255.0)
             image_normal = rearrange(image_normal, 'h w c -> 1 c h w')
             image_normal = self.norm(image_normal)
 

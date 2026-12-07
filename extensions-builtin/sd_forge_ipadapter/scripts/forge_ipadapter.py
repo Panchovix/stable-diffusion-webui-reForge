@@ -1,10 +1,53 @@
+from collections.abc import Mapping
+from pathlib import Path
+import sys
+
+import torch
+
 from modules_forge.supported_preprocessor import PreprocessorClipVision, Preprocessor, PreprocessorParameter
 from modules_forge.shared import add_supported_preprocessor
 from modules_forge.forge_util import numpy_to_pytorch
 from modules_forge.shared import add_supported_control_model
 from modules_forge.supported_controlnet import ControlModelPatcher
 from lib_ipadapter.IPAdapterPlus import IPAdapterApply, InsightFaceLoader
-from pathlib import Path
+
+_CLIP_VISION_H_UC = None
+_CLIP_VISION_G_UC = None
+
+
+def _get_clip_vision_h_uc(ref_tensor):
+    global _CLIP_VISION_H_UC
+    if _CLIP_VISION_H_UC is None:
+        uc_path = Path(__file__).resolve().parents[2] / "forge_legacy_preprocessors" / "annotator" / "clipvision" / "clip_vision_h_uc.data"
+        if uc_path.is_file():
+            data = torch.load(uc_path, map_location="cpu", weights_only=False)
+            _CLIP_VISION_H_UC = data["uc"] if isinstance(data, dict) else data
+        else:
+            _CLIP_VISION_H_UC = False
+    uc = _CLIP_VISION_H_UC
+    if isinstance(uc, torch.Tensor) and uc.shape[1:] == ref_tensor.shape[1:]:
+        return uc.to(dtype=ref_tensor.dtype).expand(ref_tensor.shape[0], -1, -1).contiguous()
+    return torch.zeros_like(ref_tensor)
+
+
+def _get_clip_vision_g_uc(ref_tensor):
+    global _CLIP_VISION_G_UC
+    if _CLIP_VISION_G_UC is None:
+        legacy_prep = sys.modules.get("legacy_preprocessors.preprocessor")
+        if legacy_prep is None:
+            try:
+                from legacy_preprocessors import preprocessor as legacy_prep
+            except ImportError:
+                legacy_prep = None
+        enc = getattr(legacy_prep, "clip_encoder", {}).get("clip_g") if legacy_prep is not None else None
+        if enc is not None:
+            import numpy as np
+            uc_out = enc(np.zeros((224, 224, 3), dtype=np.uint8))
+            _CLIP_VISION_G_UC = uc_out["hidden_states"][-2].detach().cpu()
+    uc = _CLIP_VISION_G_UC
+    if isinstance(uc, torch.Tensor) and uc.shape[1:] == ref_tensor.shape[1:]:
+        return uc.to(dtype=ref_tensor.dtype).expand(ref_tensor.shape[0], -1, -1).contiguous()
+    return torch.zeros_like(ref_tensor)
 
 
 opIPAdapterApply = IPAdapterApply().apply_ipadapter
@@ -139,11 +182,67 @@ class IPAdapterPatcher(ControlModelPatcher):
         self.model_filename = model_filename
         self.faceid_v2 = False
         self.weight_v2 = False
-        self.target_blocks= None,
+        self.target_blocks = None
+        self.unet_model_class = None
         return
+
+    def process_after_running_preprocessors(self, process, params, *args, **kwargs):
+        unet_inner = getattr(getattr(getattr(getattr(process, 'sd_model', None), 'forge_objects', None), 'unet', None), 'model', None)
+        self.unet_model_class = type(unet_inner) if unet_inner is not None else None
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         unet = process.sd_model.forge_objects.unet
+        unet_inner = getattr(unet, "model", None)
+        current_unet_class = type(unet_inner) if unet_inner is not None else None
+        if self.unet_model_class is not None and current_unet_class is not None and current_unet_class is not self.unet_model_class:
+            target = getattr(getattr(process.sd_model, "sd_checkpoint_info", None), "short_title", current_unet_class.__name__)
+            from modules_forge import native_pipeline
+            native_pipeline.notice(process, f"IP-Adapter {self.model_filename}: loaded for {self.unet_model_class.__name__}, skipped on {target}")
+            return
+        if hasattr(cond, "face_embed") and hasattr(cond, "clip_embed"):
+            f_emb = cond.face_embed.unsqueeze(0) if cond.face_embed.ndim == 1 else cond.face_embed
+            c_hidden = cond.clip_embed["hidden_states"][-2]
+            c_zeroed = _get_clip_vision_h_uc(c_hidden)
+            cond = {
+                "embeds": torch.stack([c_hidden.cpu(), c_zeroed.cpu()], dim=0),
+                "face_embeds": (f_emb.cpu(), torch.zeros_like(f_emb).cpu()),
+                "noise": 0.0,
+                "unfold_batch": False,
+            }
+        elif isinstance(cond, torch.Tensor):
+            f_emb = cond.unsqueeze(0) if cond.ndim == 1 else cond
+            cond = {
+                "embeds": torch.stack([f_emb.cpu(), torch.zeros_like(f_emb).cpu()], dim=0),
+                "face_embeds": (f_emb.cpu(), torch.zeros_like(f_emb).cpu()),
+                "noise": 0.0,
+                "unfold_batch": False,
+            }
+        elif isinstance(cond, Mapping) and "clip_vision" not in cond and ("image_embeds" in cond or "hidden_states" in cond):
+            img_proj = self.ip_adapter.get("image_proj", {})
+            is_plus = (
+                "proj.3.weight" in img_proj
+                or "latents" in img_proj
+                or "perceiver_resampler.proj_in.weight" in img_proj
+            )
+            if is_plus:
+                c_emb = cond["hidden_states"][-2]
+                if c_emb.shape[-1] == 1280:
+                    c_zeroed = _get_clip_vision_h_uc(c_emb)
+                elif c_emb.shape[-1] == 1664:
+                    c_zeroed = _get_clip_vision_g_uc(c_emb)
+                else:
+                    c_zeroed = torch.zeros_like(c_emb)
+            else:
+                c_emb = cond["image_embeds"]
+                c_zeroed = torch.zeros_like(c_emb)
+            cond = {
+                "embeds": torch.stack([c_emb.cpu(), c_zeroed.cpu()], dim=0),
+                "noise": 0.0,
+                "unfold_batch": False,
+            }
+        else:
+            cond = dict(cond)
+
         if self.positive_advanced_weighting is None:
             weight = self.strength
             cond["weight_type"] = "original"

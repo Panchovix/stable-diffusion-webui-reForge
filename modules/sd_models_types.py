@@ -1,4 +1,4 @@
-from ldm.models.diffusion.ddpm import LatentDiffusion
+import torch
 from typing import TYPE_CHECKING
 
 
@@ -6,7 +6,7 @@ if TYPE_CHECKING:
     from modules.sd_models import CheckpointInfo
 
 
-class WebuiSdModel(LatentDiffusion):
+class WebuiSdModel(torch.nn.Module):
     """This class is not actually instantinated, but its fields are created and fieeld by webui"""
 
     lowvram: bool

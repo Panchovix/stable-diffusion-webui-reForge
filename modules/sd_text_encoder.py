@@ -5,12 +5,15 @@ from dataclasses import dataclass
 
 from modules import script_callbacks, shared, paths
 from modules.timer import Timer
-import ldm_patched.modules.utils
-import ldm_patched.modules.model_detection
-from ldm_patched.modules.sd import CLIP
+import comfy.utils
+import comfy.model_detection
+import comfy.sd
+from comfy.sd import CLIP
 
 # Global state for text encoder management
 text_encoder_options = []
+# a folder of text encoder files loads as one encoder, as ComfyUI's Dual, Triple and Quadruple CLIP loaders
+FOLDER_PARTS = {2: 'L+G', 3: 'L+G+T5', 4: 'L+G+T5+Llama'}
 current_text_encoder_option = None
 current_text_encoder = None
 
@@ -22,6 +25,7 @@ class TextEncoderInfo:
     model_name: str
     hash: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+    filenames: Optional[list] = None
     
     @property
     def name_for_extra(self):
@@ -63,15 +67,114 @@ class CheckpointTextEncoderOption(SdTextEncoderOption):
         self.model_name = te_info.model_name
         self.label = te_info.title
         
-    def create_text_encoder(self):
-        return CheckpointTextEncoder(self.te_info)
+    def create_text_encoder(self, family=None):
+        return CheckpointTextEncoder(self.te_info, family)
+
+def _is_clip_g_keys(keys):
+    return (
+        "transformer.resblocks.0.ln_1.weight" in keys
+        or "text_model.encoder.layers.30.mlp.fc1.weight" in keys
+        or "encoder.layers.30.mlp.fc1.weight" in keys
+    )
+
+
+def _extract_sdxl_te_from_file(path, slot, full_sd=None):
+    if slot == "clip_l":
+        prefixes = ("conditioner.embedders.0.transformer.", "conditioner.embedders.0.model.")
+    else:
+        prefixes = ("conditioner.embedders.1.model.", "conditioner.embedders.1.transformer.")
+
+    out = {}
+    if full_sd is None and path.lower().endswith(".safetensors"):
+        import safetensors
+        with safetensors.safe_open(path, framework="pt", device="cpu") as f:
+            keys = list(f.keys())
+            is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
+            if not is_ckpt:
+                return {k: f.get_tensor(k) for k in keys}
+            for prefix in prefixes:
+                matched = [k for k in keys if k.startswith(prefix)]
+                if matched:
+                    for k in matched:
+                        out[k[len(prefix):]] = f.get_tensor(k)
+                    return out
+            return out
+
+    sd = full_sd if full_sd is not None else comfy.utils.load_torch_file(path)
+    keys = list(sd.keys())
+    is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
+    if not is_ckpt:
+        return sd
+    for prefix in prefixes:
+        matched = [k for k in keys if k.startswith(prefix)]
+        if matched:
+            for k in matched:
+                out[k[len(prefix):]] = sd[k]
+            return out
+    return out
+
+
+def _load_sdxl_dual_clip(filenames, embedding_directory):
+    metas = []
+    for path in filenames:
+        if path.lower().endswith(".safetensors"):
+            import safetensors
+            with safetensors.safe_open(path, framework="pt", device="cpu") as f:
+                keys = set(f.keys())
+            full_sd = None
+        else:
+            full_sd = comfy.utils.load_torch_file(path)
+            keys = set(full_sd.keys())
+        is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
+        metas.append((path, keys, is_ckpt, full_sd))
+
+    if not any(m[2] for m in metas):
+        return comfy.sd.load_clip(
+            filenames,
+            embedding_directory=embedding_directory,
+            clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+        )
+
+    slots = ["clip_l", "clip_g"]
+    if metas[0][2] != metas[1][2]:
+        standalone_idx = 1 if metas[0][2] else 0
+        standalone_is_g = _is_clip_g_keys(metas[standalone_idx][1])
+        if standalone_idx == 0 and standalone_is_g:
+            slots = ["clip_g", "clip_l"]
+        elif standalone_idx == 1 and not standalone_is_g:
+            slots = ["clip_g", "clip_l"]
+
+    state_dicts = [
+        _extract_sdxl_te_from_file(path, slot, full_sd=full_sd)
+        for (path, _, _, full_sd), slot in zip(metas, slots)
+    ]
+    del metas
+    return comfy.sd.load_text_encoder_state_dicts(
+        state_dicts=state_dicts,
+        embedding_directory=embedding_directory,
+        clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+    )
+
 
 class CheckpointTextEncoder(SdTextEncoder):
     """Text encoder loaded from a checkpoint file"""
-    def __init__(self, te_info: TextEncoderInfo):
+    def __init__(self, te_info: TextEncoderInfo, family=None):
         self.te_info = te_info
         self.clip_model = None
+        self.family = family
         
+    def _load_standalone_clip(self, filenames, timer):
+        if self.family is not None:
+            from modules_forge import role_loader
+            self.clip_model = role_loader.load_text_encoders(filenames, self.family)
+        elif len(filenames) == 2:
+            self.clip_model = _load_sdxl_dual_clip(filenames, shared.cmd_opts.embeddings_dir)
+        else:
+            self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
+        timer.record("load standalone text encoder")
+        print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
+        return self.clip_model
+
     def _load_clip_from_checkpoint(self):
         """Load CLIP model from checkpoint file"""
         if self.clip_model is not None:
@@ -80,20 +183,28 @@ class CheckpointTextEncoder(SdTextEncoder):
         timer = Timer()
         
         try:
+            if self.te_info.filenames or self.family is not None:
+                return self._load_standalone_clip(self.te_info.filenames or [self.te_info.filename], timer)
+            if self.te_info.filename.lower().endswith('.gguf'):
+                from modules_forge import role_loader
+                role_loader.reject(self.te_info.filename)
+                raise RuntimeError(f"{os.path.basename(self.te_info.filename)}: GGUF text encoders load only with the model families sampled natively, an A1111 checkpoint needs a safetensors text encoder")
+
             # Load state dict from file
-            state_dict, metadata = ldm_patched.modules.utils.load_torch_file(
+            state_dict, metadata = comfy.utils.load_torch_file(
                 self.te_info.filename, return_metadata=True
             )
             timer.record("load state dict")
             
             # Detect model configuration
-            diffusion_model_prefix = ldm_patched.modules.model_detection.unet_prefix_from_state_dict(state_dict)
-            model_config = ldm_patched.modules.model_detection.model_config_from_unet(
+            diffusion_model_prefix = comfy.model_detection.unet_prefix_from_state_dict(state_dict)
+            model_config = comfy.model_detection.model_config_from_unet(
                 state_dict, diffusion_model_prefix, metadata=metadata
             )
             
             if model_config is None:
-                raise RuntimeError(f"Could not detect model type for text encoder: {self.te_info.filename}")
+                del state_dict, metadata
+                return self._load_standalone_clip([self.te_info.filename], timer)
             
             timer.record("detect model type")
             
@@ -109,7 +220,7 @@ class CheckpointTextEncoder(SdTextEncoder):
             timer.record("process clip state dict")
             
             # Create CLIP model
-            parameters = ldm_patched.modules.utils.calculate_parameters(clip_sd)
+            parameters = comfy.utils.calculate_parameters(clip_sd)
             embedding_directory = shared.cmd_opts.embeddings_dir
             
             clip = CLIP(
@@ -193,6 +304,17 @@ class CheckpointTextEncoder(SdTextEncoder):
             # Clear the reference
             self.clip_model = None
 
+def infotext_name(info):
+    # a folder writes all of its files, so pasting it back restores the folder and not its first file
+    return '+'.join(os.path.basename(x) for x in getattr(info, 'filenames', None) or [info.filename])
+
+
+def gguf_text_encoder(path):
+    from modules_forge import model_index
+    entry = model_index.scan(path)
+    return entry['role'] == 'text_encoder' and entry.get('te_model') is not None
+
+
 def list_text_encoders():
     """Scan for available text encoder files and update the options list"""
     text_encoder_options.clear()
@@ -213,14 +335,17 @@ def list_text_encoders():
         except Exception:
             pass  # Ignore if we can't create the directory
     checkpoint_dirs.append(te_dir)
+    checkpoint_dirs += [x for x in shared.cmd_opts.text_encoders_dir or [] if os.path.realpath(x) not in map(os.path.realpath, checkpoint_dirs)]
     
     for checkpoint_dir in checkpoint_dirs:
         if not os.path.exists(checkpoint_dir):
             continue
             
         # Use shared.walk_files for recursive scanning like checkpoints do
-        for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin']):
+        for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
             if not os.path.isfile(full_path):
+                continue
+            if full_path.lower().endswith('.gguf') and not gguf_text_encoder(full_path):
                 continue
                 
             # Extract model name from filename for matching  
@@ -244,9 +369,44 @@ def list_text_encoders():
             option = CheckpointTextEncoderOption(te_info)
             text_encoder_options.append(option)
     
+    te_roots = []
+    seen_roots = set()
+    for root in [te_dir] + list(shared.cmd_opts.text_encoders_dir or []):
+        real_root = os.path.realpath(root)
+        if real_root not in seen_roots:
+            seen_roots.add(real_root)
+            te_roots.append(root)
+
+    part_exts = ('.safetensors', '.ckpt', '.pth', '.bin')
+    for root in te_roots:
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            folder = os.path.join(root, name)
+            files = sorted(
+                path
+                for path in (os.path.join(folder, x) for x in os.listdir(folder))
+                if os.path.isfile(path)
+                and (path.lower().endswith(part_exts) or (path.lower().endswith('.gguf') and gguf_text_encoder(path)))
+            ) if os.path.isdir(folder) else []
+            if len(files) in FOLDER_PARTS:
+                text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} ({FOLDER_PARTS[len(files)]})", model_name=name, filenames=files)))
+
     # Allow extensions to add their own text encoder options
     new_options = script_callbacks.list_text_encoders_callback()
     text_encoder_options.extend(new_options)
+
+
+def _resolve_single_te_option(token):
+    token = token.strip()
+    if not token:
+        return None
+    for x in text_encoder_options:
+        info = getattr(x, 'te_info', None)
+        if info is None or getattr(info, 'filenames', None):
+            continue
+        if x.label == token or os.path.basename(info.filename) == token or x.model_name == token or f"TE: {x.model_name}" == token:
+            return x
+    return None
+
 
 def get_text_encoder_option(option=None):
     """Get text encoder option by name or automatic selection"""
@@ -267,13 +427,41 @@ def get_text_encoder_option(option=None):
         return None  # Use checkpoint's built-in text encoder
         
     # Find by label
-    return next((x for x in text_encoder_options if x.label == option), None)
+    found = next((x for x in text_encoder_options if x.label == option), None)
+    if found is not None:
+        return found
+    if " + " in option or "+" in option:
+        from modules_forge import family_ui
+        sep = " + " if " + " in option else "+"
+        raw_parts = option.split(sep)
+        for idx in range(1, len(raw_parts)):
+            opt_l = _resolve_single_te_option(sep.join(raw_parts[:idx]))
+            opt_g = _resolve_single_te_option(sep.join(raw_parts[idx:]))
+            if opt_l is not None and opt_g is not None:
+                pair = CheckpointTextEncoderOption(
+                    TextEncoderInfo(
+                        filename=opt_l.te_info.filename,
+                        title=f"TE: {opt_l.model_name} + {opt_g.model_name} (L+G)",
+                        model_name=f"{opt_l.model_name}+{opt_g.model_name}",
+                        filenames=[opt_l.te_info.filename, opt_g.te_info.filename],
+                    )
+                )
+                if family_ui.text_encoder_fits(pair):
+                    return pair
+                break
+    return None
 
 def apply_text_encoder(option=None):
     """Apply a text encoder option"""
     global current_text_encoder_option, current_text_encoder
     
+    from modules import sd_models
     new_option = get_text_encoder_option(option)
+    sd_model = sd_models.model_data.sd_model
+    if new_option is not None and sd_model is not None and getattr(sd_model, "family", None) is None:
+        from modules_forge import family_ui
+        if not family_ui.text_encoder_fits(new_option):
+            new_option = None
     if new_option == current_text_encoder_option:
         return
         

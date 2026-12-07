@@ -1,7 +1,18 @@
 import os
 from modules import devices
 from annotator.annotator_path import models_path
-from .api import make_detectron2_model, semantic_run
+
+
+def _import_oneformer_api():
+    try:
+        from .api import make_detectron2_model, semantic_run
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            f"OneFormer segmentation requires {exc.name!r} (pure-Python dependency in "
+            "extensions-builtin/forge_legacy_preprocessors/requirements.txt); "
+            "install fvcore or launch without --skip-install and --skip-prepare-environment"
+        ) from exc
+    return make_detectron2_model, semantic_run
 
 
 class OneformerDetector:
@@ -24,6 +35,7 @@ class OneformerDetector:
         self.device = devices.get_device_for("controlnet")
 
     def load_model(self):
+        make_detectron2_model, _ = _import_oneformer_api()
         remote_model_path = "https://huggingface.co/lllyasviel/Annotators/resolve/main/" + self.config["name"]
         modelpath = os.path.join(self.model_dir, self.config["name"])
         if not os.path.exists(modelpath):
@@ -38,8 +50,9 @@ class OneformerDetector:
             self.model.model.cpu()
 
     def __call__(self, img):
+        _, semantic_run = _import_oneformer_api()
         if self.model is None:
             self.load_model()
-            
+
         self.model.model.to(self.device)
         return semantic_run(img, self.model, self.metadata)

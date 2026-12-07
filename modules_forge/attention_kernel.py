@@ -1,0 +1,109 @@
+import functools
+import logging
+
+import torch
+
+CHOICES = ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3"]
+GLOBAL_NAMES = {
+    "attention_pytorch": "pytorch",
+    "attention_xformers": "xformers",
+    "attention_flash": "flash",
+    "attention_sage": "sage",
+    "attention_split": "split",
+    "attention_sub_quad": "sub_quad",
+    "attention_basic": "basic",
+}
+
+
+def fix_flash_fake(op=None):
+    # flash-attn allocates its output with empty_like(q), comfy's fake returns it contiguous and inductor asserts on
+    # the strides when q is a transposed view (Krea2, Flux.2 Klein), upstream PR #15044
+    from torch._library.custom_ops import CustomOpDef
+    if op is None:
+        import comfy.ldm.modules.attention as comfy_attention
+        op = getattr(comfy_attention, "flash_attn_wrapper", None)
+    if not isinstance(op, CustomOpDef):
+        return False
+
+    def flash_attn_fake(q, k, v, dropout_p=0.0, causal=False, softmax_scale=-1.0):
+        # flash-attn makes q contiguous first when its last dim is not unit-stride (maybe_contiguous)
+        return torch.empty_like(q if q.stride(-1) == 1 else q.contiguous())
+
+    op.register_fake(flash_attn_fake)
+    return True
+
+
+try:
+    fix_flash_fake()
+except Exception as e:
+    print(f"flash attention fake kernel not patched: {e}")
+
+
+def guarded_attention(kernel_name, kernel_fn, fallback_fn):
+    # one per model: after the first kernel error the model stays on the fallback, so a run is not a mix of both kernels and a failing compile is not retried
+    # an out of memory error is not a kernel error: it propagates and the kernel is kept
+    failed = False
+
+    def attention_guarded(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
+        nonlocal failed
+        # under compile dynamo traces the kernel itself, as without the guard
+        if torch.compiler.is_compiling():
+            return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+        if not failed:
+            try:
+                return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+            except torch.OutOfMemoryError:
+                raise
+            except Exception as e:
+                failed = True
+                logging.error("Error running %s attention: %s, using pytorch attention instead.", kernel_name, e)
+        return fallback_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+    attention_guarded.kernel_name = kernel_name
+    return attention_guarded
+
+
+def option():
+    from modules import shared
+    return getattr(shared.opts, "attention_kernel", "Automatic")
+
+
+@functools.cache
+def unavailable_notice(name):
+    from modules_forge import args_parser, bootstrap
+    # the backend registers xformers only when it was launched with --xformers
+    if name == "xformers" and not bootstrap.xformers_requested(args_parser.args):
+        print("Attention kernel xformers needs --xformers on the command line, following the command line flags")
+        return
+    print(f"Attention kernel {name} is not available, following the command line flags")
+
+
+def resolve(name, load_device):
+    import comfy.ldm.modules.attention as comfy_attention
+    if name == "pytorch":
+        return comfy_attention.attention_pytorch
+    if name in ("xformers", "flash"):
+        # comfy registers them only when the package is installed (xformers also needs xformers enabled)
+        return comfy_attention.get_attention_function(name, None)
+    if name == "sage":
+        from modules_forge import attention_sage
+        if not attention_sage.available():
+            return None
+        attention_sage.register()
+        return attention_sage.attention_sage_reforge
+    if name == "sage3":
+        from modules_forge import attention_sage3
+        return attention_sage3.function(load_device)
+    return None
+
+
+def global_name():
+    import comfy.ldm.modules.attention as comfy_attention
+    name = getattr(comfy_attention.optimized_attention, "__name__", str(comfy_attention.optimized_attention))
+    return GLOBAL_NAMES.get(name, name)
+
+
+def infotext(sd_model):
+    # the backend default stays out, so references recorded with it do not change
+    name = getattr(sd_model, "attention_kernel", None)
+    return None if name in (None, global_name()) else name

@@ -1,8 +1,10 @@
 import torch
 from modules import sd_samplers_kdiffusion, sd_samplers_common
 
-from ldm_patched.k_diffusion import sampling as k_diffusion_sampling
-from ldm_patched.modules.samplers import calculate_sigmas
+from modules_forge import samplers_extra as k_diffusion_sampling
+from modules_forge.schedulers_extra import calculate_sigmas
+from modules_forge import sampler_options
+from modules_forge.sampling_link import table_model_sampling
 from modules import shared
 
 
@@ -193,18 +195,19 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             # Default to 'normal' if not available
             matched_scheduler = 'normal'
 
+        model_sampling = table_model_sampling(self.model.forge_objects.unet.get_model_object('model_sampling'))
         try:
             if use_turbo:
                 # Use Turbo scheduler
                 timesteps = torch.flip(torch.arange(1, steps + 1) * float(1000.0 / steps) - 1, (0,)).round().long().clip(0, 999)
-                sigmas = self.unet.model.model_sampling.sigma(timesteps)
+                sigmas = model_sampling.sigma(timesteps)
                 sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
             else:
-                sigmas = calculate_sigmas(self.unet.model.model_sampling, matched_scheduler, steps, is_sdxl=getattr(self.model, "is_sdxl", False))
+                sigmas = calculate_sigmas(model_sampling, matched_scheduler, steps, is_sdxl=getattr(self.model, "is_sdxl", False), **sampler_options.scheduler_kwargs(matched_scheduler))
         except Exception as e:
             print(f"Error calculating sigmas for scheduler {matched_scheduler}: {str(e)}")
             print("Falling back to normal scheduler")
-            sigmas = calculate_sigmas(self.unet.model.model_sampling, "normal", steps, is_sdxl=getattr(self.model, "is_sdxl", False))
+            sigmas = calculate_sigmas(model_sampling, "normal", steps, is_sdxl=getattr(self.model, "is_sdxl", False))
 
         if sigmas is None:
             raise ValueError(f"Invalid scheduler: {self.scheduler_name}")
@@ -233,17 +236,17 @@ samplers_data_alter = [
     sd_samplers_common.SamplerData('DPM++ 2M DY CFG++', build_constructor(sampler_name='dpmpp_2m_dy_cfg_pp'), ['dpmpp_2m_dy_cfg_pp'], {}),
     sd_samplers_common.SamplerData('RES Multistep', build_constructor(sampler_name='res_multistep'), ['res_multistep'], {}),
     sd_samplers_common.SamplerData('RES Multistep CFG++', build_constructor(sampler_name='res_multistep_cfg_pp'), ['res_multistep_cfg_pp'], {}),
-    sd_samplers_common.SamplerData('RES Multistep Ancestral', build_constructor(sampler_name='res_multistep_ancestral'), ['res_multistep_ancestral'], {}),
-    sd_samplers_common.SamplerData('RES Multistep Ancestral CFG++', build_constructor(sampler_name='res_multistep_ancestral_cfg_pp'), ['res_multistep_ancestral_cfg_pp'], {}),
+    sd_samplers_common.SamplerData('RES Multistep Ancestral', build_constructor(sampler_name='res_multistep_ancestral'), ['res_multistep_ancestral', 'Res Multistep A'], {}),
+    sd_samplers_common.SamplerData('RES Multistep Ancestral CFG++', build_constructor(sampler_name='res_multistep_ancestral_cfg_pp'), ['res_multistep_ancestral_cfg_pp', 'Res Multistep A CFG++'], {}),
     sd_samplers_common.SamplerData('Gradient Estimation', build_constructor(sampler_name='gradient_estimation'), ['gradient_estimation'], {}),
-    sd_samplers_common.SamplerData('Gradient Estimation CFG++', build_constructor(sampler_name='gradient_estimation_CFG++'), ['gradient_estimation_CFG++'], {}),
-    sd_samplers_common.SamplerData('SEEDS 2 DP', build_constructor(sampler_name='SEEDS_2'), ['SEEDS_2'], {}),
-    sd_samplers_common.SamplerData('SEEDS 3 DP', build_constructor(sampler_name='SEEDS_3'), ['SEEDS_3'], {}),
-    sd_samplers_common.SamplerData('SA-Solver', build_constructor(sampler_name='SA-Solver'), ['SA-Solver'], {}),
-    sd_samplers_common.SamplerData('SA-Solver-Pece', build_constructor(sampler_name='SA-Solver-Pece'), ['SA-Solver-Pece'], {}),
+    sd_samplers_common.SamplerData('Gradient Estimation CFG++', build_constructor(sampler_name='gradient_estimation_CFG++'), ['gradient_estimation_CFG++', 'gradient_estimation_cfg_pp'], {}),
+    sd_samplers_common.SamplerData('SEEDS 2 DP', build_constructor(sampler_name='SEEDS_2'), ['SEEDS_2', 'seeds_2', 'SEEDS 2'], {}),
+    sd_samplers_common.SamplerData('SEEDS 3 DP', build_constructor(sampler_name='SEEDS_3'), ['SEEDS_3', 'seeds_3', 'SEEDS 3'], {}),
+    sd_samplers_common.SamplerData('SA-Solver', build_constructor(sampler_name='SA-Solver'), ['SA-Solver', 'sa_solver', 'SA Solver'], {}),
+    sd_samplers_common.SamplerData('SA-Solver-Pece', build_constructor(sampler_name='SA-Solver-Pece'), ['SA-Solver-Pece', 'sa_solver_pece', 'SA Solver PECE'], {}),
     # sd_samplers_common.SamplerData('Kohaku_LoNyu_Yog CFG++', build_constructor(sampler_name='kohaku_lonyu_yog_cfg_pp'), ['kohaku_lonyu_yog_cfg_pp'], {}),
-    sd_samplers_common.SamplerData('EXP Heun 2 x0', build_constructor(sampler_name='exp_heun2'), ['exp_heun2'], {}),
-    sd_samplers_common.SamplerData('EXP Heun 2 x0 SDE', build_constructor(sampler_name='exp_heun2_sde'), ['exp_heun2_sde'], {}),
+    sd_samplers_common.SamplerData('EXP Heun 2 x0', build_constructor(sampler_name='exp_heun2'), ['exp_heun2', 'exp_heun_2_x0'], {}),
+    sd_samplers_common.SamplerData('EXP Heun 2 x0 SDE', build_constructor(sampler_name='exp_heun2_sde'), ['exp_heun2_sde', 'exp_heun_2_x0_sde'], {}),
     sd_samplers_common.SamplerData('DPM++ 2M DY', build_constructor(sampler_name='dpmpp_2m_dy'), ['dpmpp_2m_dy'], {}),
     sd_samplers_common.SamplerData('DPM++ 3M DY', build_constructor(sampler_name='dpmpp_3m_dy'), ['dpmpp_3m_dy'], {}),
     sd_samplers_common.SamplerData('DPM++ 3M SDE DY', build_constructor(sampler_name='dpmpp_3m_sde_dy'), ['dpmpp_3m_sde_dy'], {}),

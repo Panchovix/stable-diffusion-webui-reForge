@@ -1,10 +1,11 @@
 import inspect
 
-from pydantic import BaseModel, Field, create_model
-from typing import Any, Optional, Literal
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, create_model
+from typing import Annotated, Any, Optional, Literal
 from inflection import underscore
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img
 from modules.shared import sd_upscalers, opts, parser
+from modules_forge import family_hints
 
 API_NOT_ALLOWED = [
     "self",
@@ -24,6 +25,11 @@ API_NOT_ALLOWED = [
     "ddim_discretize"
 ]
 
+# pydantic 1 turned a number or a bool into its text in a str field: the options of a sampler hold bools, the port flag
+# is an int and settings can hold numbers
+NumberAsStr = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, (int, float)) else v)]
+
+
 class ModelDef(BaseModel):
     """Assistance Class for Pydantic Dynamic Model Generation"""
 
@@ -32,6 +38,7 @@ class ModelDef(BaseModel):
     field_type: Any
     field_value: Any
     field_exclude: bool = False
+    field_description: Optional[str] = None
 
 
 class PydanticModelGenerator:
@@ -82,7 +89,8 @@ class PydanticModelGenerator:
                 field_alias=fields["key"],
                 field_type=fields["type"],
                 field_value=fields["default"],
-                field_exclude=fields["exclude"] if "exclude" in fields else False))
+                field_exclude=fields["exclude"] if "exclude" in fields else False,
+                field_description=fields.get("description")))
 
     def generate_model(self):
         """
@@ -90,25 +98,56 @@ class PydanticModelGenerator:
         from the json and overrides provided at initialization
         """
         fields = {
-            d.field: (d.field_type, Field(default=d.field_value, alias=d.field_alias, exclude=d.field_exclude)) for d in self._model_def
+            d.field: (d.field_type, Field(default=d.field_value, alias=d.field_alias, exclude=d.field_exclude, description=d.field_description)) for d in self._model_def
         }
-        DynamicModel = create_model(self._model_name, **fields)
-        DynamicModel.__config__.allow_population_by_field_name = True
-        DynamicModel.__config__.allow_mutation = True
+        DynamicModel = create_model(self._model_name, __config__=ConfigDict(populate_by_name=True, frozen=False), **fields)
         return DynamicModel
+
+FAMILY_FIELDS = [
+    {"key": "prompt", "type": Optional[str | list[str]], "default": "", "description": "the prompt, or a list with one prompt per image, batch_size times n_iter prompts long"},
+    {"key": "variant", "type": Optional[str], "default": None, "description": "variant of the model family, one of the variants its descriptor names"},
+    {"key": "recipes", "type": Optional[dict[str, Any]], "default": None, "description": "family recipes by name: null or false turns one off, true keeps its defaults, an object sets its arguments"},
+    {"key": "shift", "type": Optional[float], "default": None, "description": "shift of a flow model or mu of a flux model; without it the model class value applies"},
+    {"key": "mu_by_resolution", "type": Optional[bool], "default": None, "description": "mu from the image size, for the variants that declare it"},
+    {"key": "frames", "type": Optional[Annotated[int, Field(ge=1)]], "default": None, "description": "frames of a video model, rounded up to the frame rule of the family"},
+    {"key": "fps", "type": Optional[Annotated[float, Field(gt=0)]], "default": None, "description": "frames per second of a video model"},
+    {"key": "video_upscaler", "type": Optional[str], "default": None, "description": "upscaler for the frames of a video model, a name from /sdapi/v1/upscalers: it runs on the decoded frames before the video is saved, the audio is kept"},
+    {"key": "video_upscale_by", "type": Optional[Annotated[float, Field(ge=1, le=8)]], "default": None, "description": "factor of the video upscaler, 1 to 8 as ComfyUI's ImageScaleBy (the UI slider goes to 4), 2 when the request names an upscaler and no factor"},
+    {"key": "first_frame", "type": Optional[str], "default": None, "description": "first frame of a video model as a base64 image, like init_images"},
+    {"key": "last_frame", "type": Optional[str], "default": None, "description": "last frame of a video model as a base64 image, like init_images"},
+    {"key": "reference_images", "type": Optional[list[str]], "default": None, "description": "reference images as base64 images, for the family recipes that take them"},
+    {"key": "reference_videos", "type": Optional[list[str]], "default": None, "description": "reference videos as base64 video files, for the family recipes that take them: their frames are read like LoadVideo, at their own frame rate"},
+    {"key": "reference_video_audios", "type": Optional[list[Optional[str]]], "default": None, "description": "soundtracks of the reference videos as base64 audio files, read like LoadAudio: the one at each position goes with the video at the same position, null for none"},
+    {"key": "reference_audios", "type": Optional[list[str]], "default": None, "description": "reference audios as base64 audio files, for the family recipes that take them: read like LoadAudio"},
+    {"key": "stage_sigmas", "type": Optional[list[StrictStr | list[float]]], "default": None, "description": "sigmas of each stage of a family that samples in stages, like ManualSigmas: one text or list of numbers per stage, in place of the ones of the family"},
+    {"key": "control_video", "type": Optional[str], "default": None, "description": "control video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "pose_video", "type": Optional[str], "default": None, "description": "pose video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "face_video", "type": Optional[str], "default": None, "description": "face video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "background_video", "type": Optional[str], "default": None, "description": "background video as a base64 video file, for the video conditioning recipes that take it: its frames are read like LoadVideo"},
+    {"key": "character_mask", "type": Optional[str], "default": None, "description": "character mask as a base64 video or image file, for the video conditioning recipes that take it: a mask of 1 minus its alpha channel when the alpha varies over the file, as the MASK of LoadImage, else of the luminance of each frame"},
+    {"key": "camera_pose", "type": Optional[Literal[family_hints.CAMERA_POSES]], "default": None, "description": f"camera motion for the video conditioning recipes that take it, one of {', '.join(family_hints.CAMERA_POSES)}"},
+    {"key": "duration", "type": Optional[Annotated[float, Field(gt=0)]], "default": None, "description": "seconds of audio for a model that makes only audio, the duration of the family defaults without it"},
+    {"key": "lyrics", "type": Optional[str], "default": "", "description": "lyrics for a model that makes only audio, for the family recipes that take them"},
+    {"key": "easycache_mode", "type": Optional[Literal["Off", "EasyCache", "LazyCache"]], "default": None, "description": "step caching recipe: Off leaves sampling untouched, EasyCache or LazyCache enables step caching"},
+    {"key": "easycache_reuse_threshold", "type": Optional[Annotated[float, Field(ge=0.0, le=3.0)]], "default": None, "description": "threshold for reusing cached denoising steps in EasyCache/LazyCache"},
+    {"key": "easycache_start_percent", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "relative sampling position to start EasyCache/LazyCache"},
+    {"key": "easycache_end_percent", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "relative sampling position to stop EasyCache/LazyCache"},
+    {"key": "easycache_verbose", "type": Optional[bool], "default": None, "description": "whether to log verbose EasyCache/LazyCache information"},
+]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(
     "StableDiffusionProcessingTxt2Img",
     StableDiffusionProcessingTxt2Img,
     [
         {"key": "sampler_index", "type": str, "default": "Euler"},
-        {"key": "script_name", "type": str, "default": None},
+        {"key": "script_name", "type": Optional[str], "default": None},
         {"key": "script_args", "type": list, "default": []},
         {"key": "send_images", "type": bool, "default": True},
         {"key": "save_images", "type": bool, "default": False},
         {"key": "alwayson_scripts", "type": dict, "default": {}},
-        {"key": "force_task_id", "type": str, "default": None},
-        {"key": "infotext", "type": str, "default": None},
+        {"key": "force_task_id", "type": Optional[str], "default": None},
+        {"key": "infotext", "type": Optional[str], "default": None},
+        *FAMILY_FIELDS,
     ]
 ).generate_model()
 
@@ -117,29 +156,41 @@ StableDiffusionImg2ImgProcessingAPI = PydanticModelGenerator(
     StableDiffusionProcessingImg2Img,
     [
         {"key": "sampler_index", "type": str, "default": "Euler"},
-        {"key": "init_images", "type": list, "default": None},
+        {"key": "init_images", "type": Optional[list], "default": None},
         {"key": "denoising_strength", "type": float, "default": 0.75},
-        {"key": "mask", "type": str, "default": None},
+        {"key": "mask", "type": Optional[str], "default": None},
         {"key": "include_init_images", "type": bool, "default": False, "exclude" : True},
-        {"key": "script_name", "type": str, "default": None},
+        {"key": "script_name", "type": Optional[str], "default": None},
         {"key": "script_args", "type": list, "default": []},
         {"key": "send_images", "type": bool, "default": True},
         {"key": "save_images", "type": bool, "default": False},
         {"key": "alwayson_scripts", "type": dict, "default": {}},
-        {"key": "force_task_id", "type": str, "default": None},
-        {"key": "infotext", "type": str, "default": None},
+        {"key": "force_task_id", "type": Optional[str], "default": None},
+        {"key": "infotext", "type": Optional[str], "default": None},
+        *FAMILY_FIELDS,
     ]
 ).generate_model()
 
+class MediaItem(BaseModel):
+    data: str = Field(title="Data", description="the file in base64: an mp4 with h264 video and, when the model makes sound, an aac audio track for a video, a flac file for an audio")
+    mime: str = Field(title="MIME type", description="video/mp4 for a video, audio/flac for an audio")
+    fps: Optional[float] = Field(default=None, title="FPS", description="frames per second of a video")
+    frames: Optional[int] = Field(default=None, title="Frames", description="number of frames of a video")
+    sample_rate: Optional[int] = Field(default=None, title="Sample rate", description="sample rate of an audio or of the audio track of a video, null for a video without sound")
+
 class TextToImageResponse(BaseModel):
-    images: list[str] = Field(default=None, title="Image", description="The generated image in base64 format.")
+    images: Optional[list[str]] = Field(default=None, title="Image", description="The generated image in base64 format.")
     parameters: dict
     info: str
+    videos: list[MediaItem] = Field(default=[], title="Videos", description="one per image of a video model, whose first frame is that image in images")
+    audios: list[MediaItem] = Field(default=[], title="Audios", description="the results of a model that makes only audio")
 
 class ImageToImageResponse(BaseModel):
-    images: list[str] = Field(default=None, title="Image", description="The generated image in base64 format.")
+    images: Optional[list[str]] = Field(default=None, title="Image", description="The generated image in base64 format.")
     parameters: dict
     info: str
+    videos: list[MediaItem] = Field(default=[], title="Videos", description="one per image of a video model, whose first frame is that image in images")
+    audios: list[MediaItem] = Field(default=[], title="Audios", description="the results of a model that makes only audio")
 
 class ExtrasBaseRequest(BaseModel):
     resize_mode: Literal[0, 1] = Field(default=0, title="Resize Mode", description="Sets the resize mode: 0 to upscale by upscaling_resize amount, 1 to upscale up to upscaling_resize_h x upscaling_resize_w.")
@@ -163,7 +214,7 @@ class ExtrasSingleImageRequest(ExtrasBaseRequest):
     image: str = Field(default="", title="Image", description="Image to work on, must be a Base64 string containing the image's data.")
 
 class ExtrasSingleImageResponse(ExtraBaseResponse):
-    image: str = Field(default=None, title="Image", description="The generated image in base64 format.")
+    image: Optional[str] = Field(default=None, title="Image", description="The generated image in base64 format.")
 
 class FileData(BaseModel):
     data: str = Field(title="File data", description="Base64 representation of the file")
@@ -190,15 +241,15 @@ class ProgressResponse(BaseModel):
     progress: float = Field(title="Progress", description="The progress with a range of 0 to 1")
     eta_relative: float = Field(title="ETA in secs")
     state: dict = Field(title="State", description="The current state snapshot")
-    current_image: str = Field(default=None, title="Current image", description="The current image in base64 format. opts.show_progress_every_n_steps is required for this to work.")
-    textinfo: str = Field(default=None, title="Info text", description="Info text used by WebUI.")
+    current_image: Optional[str] = Field(default=None, title="Current image", description="The current image in base64 format. opts.show_progress_every_n_steps is required for this to work.")
+    textinfo: Optional[str] = Field(default=None, title="Info text", description="Info text used by WebUI.")
 
 class InterrogateRequest(BaseModel):
     image: str = Field(default="", title="Image", description="Image to work on, must be a Base64 string containing the image's data.")
     model: str = Field(default="clip", title="Model", description="The interrogate model used.")
 
 class InterrogateResponse(BaseModel):
-    caption: str = Field(default=None, title="Caption", description="The generated caption for the image.")
+    caption: Optional[str] = Field(default=None, title="Caption", description="The generated caption for the image.")
 
 class TrainResponse(BaseModel):
     info: str = Field(title="Train info", description="Response string from train embedding or hypernetwork task.")
@@ -210,11 +261,12 @@ fields = {}
 for key, metadata in opts.data_labels.items():
     value = opts.data.get(key)
     optType = opts.typemap.get(type(metadata.default), type(metadata.default)) if metadata.default else Any
+    optType = NumberAsStr if optType is str else optType
 
     if metadata is not None:
         fields.update({key: (Optional[optType], Field(default=metadata.default, description=metadata.label))})
     else:
-        fields.update({key: (Optional[optType], Field())})
+        fields.update({key: (Optional[optType], Field(default=None))})
 
 OptionsModel = create_model("Options", **fields)
 
@@ -226,67 +278,74 @@ for key in _options:
         _type = str
         if _options[key].default is not None:
             _type = type(_options[key].default)
-        flags.update({flag.dest: (_type, Field(default=flag.default, description=flag.help))})
+        _type = NumberAsStr if _type is str else _type
+        flags.update({flag.dest: (Optional[_type] if flag.default is None else _type, Field(default=flag.default, description=flag.help))})
 
 FlagsModel = create_model("Flags", **flags)
 
 class SamplerItem(BaseModel):
     name: str = Field(title="Name")
     aliases: list[str] = Field(title="Aliases")
-    options: dict[str, str] = Field(title="Options")
+    options: dict[str, NumberAsStr] = Field(title="Options")
 
 class SchedulerItem(BaseModel):
     name: str = Field(title="Name")
     label: str = Field(title="Label")
-    aliases: Optional[list[str]] = Field(title="Aliases")
-    default_rho: Optional[float] = Field(title="Default Rho")
-    need_inner_model: Optional[bool] = Field(title="Needs Inner Model")
+    aliases: Optional[list[str]] = Field(default=None, title="Aliases")
+    default_rho: Optional[float] = Field(default=None, title="Default Rho")
+    need_inner_model: Optional[bool] = Field(default=None, title="Needs Inner Model")
 
 class UpscalerItem(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     name: str = Field(title="Name")
-    model_name: Optional[str] = Field(title="Model Name")
-    model_path: Optional[str] = Field(title="Path")
-    model_url: Optional[str] = Field(title="URL")
-    scale: Optional[float] = Field(title="Scale")
+    model_name: Optional[str] = Field(default=None, title="Model Name")
+    model_path: Optional[str] = Field(default=None, title="Path")
+    model_url: Optional[str] = Field(default=None, title="URL")
+    scale: Optional[float] = Field(default=None, title="Scale")
 
 class LatentUpscalerModeItem(BaseModel):
     name: str = Field(title="Name")
 
 class SDModelItem(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     title: str = Field(title="Title")
     model_name: str = Field(title="Model Name")
-    hash: Optional[str] = Field(title="Short hash")
-    sha256: Optional[str] = Field(title="sha256 hash")
+    hash: Optional[str] = Field(default=None, title="Short hash")
+    sha256: Optional[str] = Field(default=None, title="sha256 hash")
     filename: str = Field(title="Filename")
-    config: Optional[str] = Field(title="Config file")
+    config: Optional[str] = Field(default=None, title="Config file")
 
 class SDVaeItem(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     model_name: str = Field(title="Model Name")
     filename: str = Field(title="Filename")
 
 class HypernetworkItem(BaseModel):
     name: str = Field(title="Name")
-    path: Optional[str] = Field(title="Path")
+    path: Optional[str] = Field(default=None, title="Path")
 
 class FaceRestorerItem(BaseModel):
     name: str = Field(title="Name")
-    cmd_dir: Optional[str] = Field(title="Path")
+    cmd_dir: Optional[str] = Field(default=None, title="Path")
 
 class RealesrganItem(BaseModel):
     name: str = Field(title="Name")
-    path: Optional[str] = Field(title="Path")
-    scale: Optional[int] = Field(title="Scale")
+    path: Optional[str] = Field(default=None, title="Path")
+    scale: Optional[int] = Field(default=None, title="Scale")
 
 class PromptStyleItem(BaseModel):
     name: str = Field(title="Name")
-    prompt: Optional[str] = Field(title="Prompt")
-    negative_prompt: Optional[str] = Field(title="Negative Prompt")
+    prompt: Optional[str] = Field(default=None, title="Prompt")
+    negative_prompt: Optional[str] = Field(default=None, title="Negative Prompt")
 
 
 class EmbeddingItem(BaseModel):
-    step: Optional[int] = Field(title="Step", description="The number of steps that were used to train this embedding, if available")
-    sd_checkpoint: Optional[str] = Field(title="SD Checkpoint", description="The hash of the checkpoint this embedding was trained on, if available")
-    sd_checkpoint_name: Optional[str] = Field(title="SD Checkpoint Name", description="The name of the checkpoint this embedding was trained on, if available. Note that this is the name that was used by the trainer; for a stable identifier, use `sd_checkpoint` instead")
+    step: Optional[int] = Field(default=None, title="Step", description="The number of steps that were used to train this embedding, if available")
+    sd_checkpoint: Optional[str] = Field(default=None, title="SD Checkpoint", description="The hash of the checkpoint this embedding was trained on, if available")
+    sd_checkpoint_name: Optional[str] = Field(default=None, title="SD Checkpoint Name", description="The name of the checkpoint this embedding was trained on, if available. Note that this is the name that was used by the trainer; for a stable identifier, use `sd_checkpoint` instead")
     shape: int = Field(title="Shape", description="The length of each individual vector in the embedding")
     vectors: int = Field(title="Vectors", description="The number of vectors in the embedding")
 
@@ -300,12 +359,12 @@ class MemoryResponse(BaseModel):
 
 
 class ScriptsList(BaseModel):
-    txt2img: list = Field(default=None, title="Txt2img", description="Titles of scripts (txt2img)")
-    img2img: list = Field(default=None, title="Img2img", description="Titles of scripts (img2img)")
+    txt2img: Optional[list] = Field(default=None, title="Txt2img", description="Titles of scripts (txt2img)")
+    img2img: Optional[list] = Field(default=None, title="Img2img", description="Titles of scripts (img2img)")
 
 
 class ScriptArg(BaseModel):
-    label: str = Field(default=None, title="Label", description="Name of the argument in UI")
+    label: Optional[str] = Field(default=None, title="Label", description="Name of the argument in UI")
     value: Optional[Any] = Field(default=None, title="Value", description="Default value of the argument")
     minimum: Optional[Any] = Field(default=None, title="Minimum", description="Minimum allowed value for the argumentin UI")
     maximum: Optional[Any] = Field(default=None, title="Minimum", description="Maximum allowed value for the argumentin UI")
@@ -314,9 +373,9 @@ class ScriptArg(BaseModel):
 
 
 class ScriptInfo(BaseModel):
-    name: str = Field(default=None, title="Name", description="Script name")
-    is_alwayson: bool = Field(default=None, title="IsAlwayson", description="Flag specifying whether this script is an alwayson script")
-    is_img2img: bool = Field(default=None, title="IsImg2img", description="Flag specifying whether this script is an img2img script")
+    name: Optional[str] = Field(default=None, title="Name", description="Script name")
+    is_alwayson: Optional[bool] = Field(default=None, title="IsAlwayson", description="Flag specifying whether this script is an alwayson script")
+    is_img2img: Optional[bool] = Field(default=None, title="IsImg2img", description="Flag specifying whether this script is an img2img script")
     args: list[ScriptArg] = Field(title="Arguments", description="List of script's arguments")
 
 class ExtensionItem(BaseModel):

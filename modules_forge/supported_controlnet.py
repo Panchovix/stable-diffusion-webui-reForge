@@ -1,12 +1,9 @@
 import os
-import torch
-from ldm_patched.modules.controlnet import ControlLora, ControlNet, load_t2i_adapter, ControlBase
-from ldm_patched.modules.model_patcher import ModelPatcher
-from ldm_patched.modules import model_management, utils, ops, model_detection
-from ldm_patched.controlnet import cldm
-from ldm_patched.modules.ops import manual_cast
+import weakref
+from comfy.controlnet import load_t2i_adapter, load_controlnet_state_dict
 from modules_forge.controlnet import apply_controlnet_advanced
 from modules_forge.shared import add_supported_control_model
+from modules_forge import model_index
 
 
 class ControlModelPatcher:
@@ -37,106 +34,30 @@ class ControlModelPatcher:
 class ControlNetPatcher(ControlModelPatcher):
     @staticmethod
     def try_build_from_state_dict(controlnet_data, ckpt_path):
-        if "lora_controlnet" in controlnet_data:
-            return ControlNetPatcher(ControlLora(controlnet_data))
-
-        controlnet_config = None
-        if "controlnet_cond_embedding.conv_in.weight" in controlnet_data:  # diffusers format
-            unet_dtype = model_management.unet_dtype()
-            controlnet_config = model_detection.unet_config_from_diffusers_unet(controlnet_data, unet_dtype)
-            diffusers_keys = utils.unet_to_diffusers(controlnet_config)
-            diffusers_keys["controlnet_mid_block.weight"] = "middle_block_out.0.weight"
-            diffusers_keys["controlnet_mid_block.bias"] = "middle_block_out.0.bias"
-            count = 0
-            loop = True
-            while loop:
-                suffix = [".weight", ".bias"]
-                for s in suffix:
-                    k_in = "controlnet_down_blocks.{}{}".format(count, s)
-                    k_out = "zero_convs.{}.0{}".format(count, s)
-                    if k_in not in controlnet_data:
-                        loop = False
-                        break
-                    diffusers_keys[k_in] = k_out
-                count += 1
-            count = 0
-            loop = True
-            while loop:
-                suffix = [".weight", ".bias"]
-                for s in suffix:
-                    if count == 0:
-                        k_in = "controlnet_cond_embedding.conv_in{}".format(s)
-                    else:
-                        k_in = "controlnet_cond_embedding.blocks.{}{}".format(count - 1, s)
-                    k_out = "input_hint_block.{}{}".format(count * 2, s)
-                    if k_in not in controlnet_data:
-                        k_in = "controlnet_cond_embedding.conv_out{}".format(s)
-                        loop = False
-                    diffusers_keys[k_in] = k_out
-                count += 1
-            new_sd = {}
-            for k in diffusers_keys:
-                if k in controlnet_data:
-                    new_sd[diffusers_keys[k]] = controlnet_data.pop(k)
-            if "control_add_embedding.linear_1.bias" in controlnet_data:  # union ControlNet (xinsir), as ldm_patched loads it
-                controlnet_config["union_controlnet_num_control_type"] = controlnet_data["task_embedding"].shape[0]
-                for k in list(controlnet_data.keys()):
-                    new_sd[k.replace('.attn.in_proj_', '.attn.in_proj.')] = controlnet_data.pop(k)
-            leftover_keys = controlnet_data.keys()
-            if len(leftover_keys) > 0:
-                print("leftover keys:", leftover_keys)
-            controlnet_data = new_sd
-
-        pth_key = 'control_model.zero_convs.0.0.weight'
-        pth = False
-        key = 'zero_convs.0.0.weight'
-        if pth_key in controlnet_data:
-            pth = True
-            key = pth_key
-            prefix = "control_model."
-        elif key in controlnet_data:
-            prefix = ""
-        else:
-            net = load_t2i_adapter(controlnet_data)
-            if net is None:
-                return None
-            return ControlNetPatcher(net)
-
-        if controlnet_config is None:
-            unet_dtype = model_management.unet_dtype()
-            controlnet_config = model_detection.model_config_from_unet(controlnet_data, prefix, True).unet_config
-            controlnet_config['dtype'] = unet_dtype
-
-        load_device = model_management.get_torch_device()
-        manual_cast_dtype = model_management.unet_manual_cast(unet_dtype, load_device)
-        if manual_cast_dtype is not None:
-            controlnet_config["operations"] = manual_cast
-
-        controlnet_config.pop("out_channels")
-        controlnet_config["hint_channels"] = controlnet_data["{}input_hint_block.0.weight".format(prefix)].shape[1]
-        control_model = cldm.ControlNet(**controlnet_config)
-
-        if pth:
+        kind = model_index.control_kind(controlnet_data)
+        if kind is not None:
+            # comfy.controlnet.load_controlnet takes the global average pooling from the name the same way
+            filename = os.path.splitext(ckpt_path)[0]
+            # a Diff ControlNet adds the weights of the loaded checkpoint, without LoRAs, to its own, as DiffControlNetLoader does
+            model = None
             if 'difference' in controlnet_data:
-                print("WARNING: Your controlnet model is diff version rather than official float16 model. "
-                      "Please use an official float16/float32 model for robust performance.")
-            class WeightsLoader(torch.nn.Module):
-                pass
-            w = WeightsLoader()
-            w.control_model = control_model
-            missing, unexpected = w.load_state_dict(controlnet_data, strict=False)
-        else:
-            missing, unexpected = control_model.load_state_dict(controlnet_data, strict=False)
-        print(missing, unexpected)
+                from modules import shared
+                model = shared.sd_model.forge_objects_original.unet
+            control = load_controlnet_state_dict(controlnet_data, model=model, model_options={'global_average_pooling': True} if filename.endswith(("_shuffle", "_shuffle_fp16")) else {})
+            if control is None:
+                return None
+            if getattr(control, 'control_model', None) is not None:
+                # the InstantID modifier of IPAdapterPlus.py finds its ControlNet by this name
+                control.control_model.model_file_name = os.path.basename(ckpt_path)
+            patcher = ControlNetPatcher(control)
+            if model is not None:
+                patcher.diff_base = weakref.ref(model.model)
+            return patcher
 
-        global_average_pooling = False
-        filename = os.path.splitext(ckpt_path)[0]
-        if filename.endswith("_shuffle") or filename.endswith("_shuffle_fp16"):
-            global_average_pooling = True
-
-        control = ControlNet(control_model, global_average_pooling=global_average_pooling, load_device=load_device,
-                             manual_cast_dtype=manual_cast_dtype)
-        return ControlNetPatcher(control)
+        net = load_t2i_adapter(controlnet_data)
+        if net is None:
+            return None
+        return ControlNetPatcher(net)
 
     def __init__(self, model_patcher):
         super().__init__(model_patcher)
@@ -148,6 +69,18 @@ class ControlNetPatcher(ControlModelPatcher):
         self.advanced_frame_weighting = None
         self.advanced_sigma_weighting = None
         self.advanced_mask_weighting = None
+        self.control_type = None
+        self.diff_base = None
+
+    def diff_base_changed(self, unet):
+        # a Diff ControlNet holds the weights of the UNet it loaded with
+        return self.diff_base is not None and self.diff_base() is not unet.model
+
+    def is_union(self):
+        # a union cldm (xinsir union and promax) has the task embedding that control_type indexes, a union Flux InstantX
+        # ControlNet the mode embedder
+        control_model = getattr(self.model_patcher, 'control_model', None)
+        return getattr(control_model, 'task_embedding', None) is not None or getattr(control_model, 'controlnet_mode_embedder', None) is not None
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
         unet = process.sd_model.forge_objects.unet
@@ -162,7 +95,8 @@ class ControlNetPatcher(ControlModelPatcher):
             negative_advanced_weighting=self.negative_advanced_weighting,
             advanced_frame_weighting=self.advanced_frame_weighting,
             advanced_sigma_weighting=self.advanced_sigma_weighting,
-            advanced_mask_weighting=self.advanced_mask_weighting
+            advanced_mask_weighting=self.advanced_mask_weighting,
+            control_type=self.control_type
         )
         process.sd_model.forge_objects.unet = unet
         return
@@ -174,3 +108,13 @@ class ControlNetPatcher(ControlModelPatcher):
         return
     
 add_supported_control_model(ControlNetPatcher)
+
+
+class ModelPatchPatcher(ControlModelPatcher):
+    # a model patch of comfy_recipes.model_patch: the native pipeline applies it to the model with its recipe
+    def __init__(self, model_patcher, recipe):
+        super().__init__(model_patcher)
+        self.recipe = recipe
+
+    def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
+        raise ValueError(f'a model patch of the {self.recipe} recipe applies only on a native family')

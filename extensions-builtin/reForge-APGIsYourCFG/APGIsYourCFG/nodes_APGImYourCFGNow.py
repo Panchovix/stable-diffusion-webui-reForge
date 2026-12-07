@@ -1,4 +1,4 @@
-from ldm_patched.modules.model_patcher import ModelPatcher
+from comfy.model_patcher import ModelPatcher
 import torch
 
 
