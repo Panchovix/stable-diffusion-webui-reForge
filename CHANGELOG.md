@@ -145,7 +145,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 ### Video, audio and dependencies:
 * PyAV reads API reference images and first/last frames like ComfyUI, every frame of animated files, so JPEG, WebP and grayscale PNG now match (MOSS-Image edits too).
 * Gradio temp files go to `tmp/gradio` in the data dir, cleared of `.png`, `.mp4` and `.flac` at startup, and a user-set `GRADIO_TEMP_DIR` is left as is.
-* PyAV is a requirement (`av` 18.1.1 on Python 3.11, 19.0.2 from 3.12) for video and audio files, and SVD no longer installs imageio at runtime.
+* PyAV is a requirement (`av` 18.1.1 on Python 3.11, 19.0.2 from 3.12) for video and audio files.
 * comfy-kitchen is required at startup: if missing, the launcher stops and prints `pip install comfy-kitchen==0.2.42`.
 * Models loaded by role are built in inference mode, fixing `Cannot set version_counter for inference tensor` on partly unloaded quantized text encoders.
 * `transformers` in `requirements.txt` is aligned to 4.57.6.
@@ -289,7 +289,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * ControlNet units from the UI match the API and Gradio 3, and the unit tool buttons, presets and preprocessor sliders work on Gradio 4.
 * The ControlNet webcam buttons are removed: Gradio 4 has no webcam source for them.
 * Family accordions and Model parts behave as on Gradio 3, and the video/audio outputs show only when a generation has video or audio.
-* Built-in extensions match the API and Gradio 3, the SVD and Z123 tabs work on Gradio 4, and the Z123 refresh button no longer empties its list.
+* Built-in extensions keep their API and their Gradio 3 behavior on Gradio 4.
+* The SVD and Z123 tabs (Stable Video Diffusion and Stable Zero123) are removed, as in Forge Neo, and stay in the main-pre-newbackend branch.
 * New hidden `--dump-mask <dir>` and `--dump-controlnet <dir>` options save the img2img and ControlNet inputs and masks as PNG.
 * Added `tools/ui_inventory.py` to list and `--diff` the UI components of a running server or a saved `/config`.
 * UI and API generations share one queue as on Gradio 3, Interrupt and Skip only cut the running task, and Restore progress works.
@@ -306,8 +307,7 @@ A1111 samplers run inside ComfyUI's sampler and `--torch-compile` works on refor
 ### Sampling host:
 * A1111 samplers (k-diffusion, overlay, Alter, DDIM, PLMS, UniPC) now run inside ComfyUI's sampler, images, seeds and infotexts unchanged.
 * Removed the `sd_sampling` setting ("ldm patched (Comfy)" mode, old configs warn at startup): SDE samplers and DPM++ 2M differ from that mode, DPM2 and DPM fast work.
-* SVD, Zero123 and other samplers outside the A1111 loop no longer use the last A1111 generation's noise generator, so their noise changes.
-* SVD and Zero123 sample through ComfyUI's native sampler and report progress (Interrupt/Skip still ignored), unknown sampler or scheduler names raise an error.
+* Samplers outside the A1111 loop no longer use the last A1111 generation's noise generator, so their noise changes.
 * Overlay samplers get their settings as arguments instead of reading `shared.opts`, no change in the WebUI.
 * The native mode (ComfyUI batch noise, integer seed, stages) has no UI yet, two stages on one model are not bit exact with one stage, as in ComfyUI.
 
@@ -332,7 +332,7 @@ A1111 samplers run inside ComfyUI's sampler and `--torch-compile` works on refor
 * Advanced model sampling Discrete on a zsnr checkpoint (NoobAI) applies Zero SNR once when checked and builds without zsnr when unchecked, as in ComfyUI.
 * Removed `reForge-advanced_model_sampling_backported` (covered by `reForge-advanced_model_sampling`), Lotus dropped from advanced model sampling.
 * RescaleCFG runs after advanced model sampling and takes the flow branch on flow models (images change), UI and infotext list advanced model sampling first.
-* RescaleCFG, Mahiro, FreeU, HyperTile, SAG, Kohya downscale, ToMe, PhotoMaker, SVD and Zero123 run the pinned ComfyUI node code.
+* RescaleCFG, Mahiro, FreeU, HyperTile, SAG, Kohya downscale, ToMe and PhotoMaker run the pinned ComfyUI node code.
 * `ldm_patched.contrib.nodes_*` keeps the node classes but no longer re-exports their imports (`torch`, `math`, `einsum` and similar).
 * PhotoMaker builds its ID encoder again (failed with `KeyError: 'model_type'`) and its conditioning reaches the UNet.
 * MultiDiffusion no longer leaves its options on the shared model.
