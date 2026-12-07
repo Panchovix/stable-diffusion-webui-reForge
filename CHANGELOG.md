@@ -323,6 +323,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * The Audio tab sets the BPM, time signature, key and scale, language and audio codes of ACE-Step 1.5 (`recipes.ace15_encode` in the API), pasted back from the infotext.
 * The Video and Audio tabs show the video or audio of their own generation, and paste, styles, Extra Networks, Generate forever and Restore progress work in them.
 * Paste, Send to and the generation info follow the tabs by id, so they keep working with hidden, reordered or renamed tabs.
+* The Video and Audio tabs decide by script class before making an instance: a script not marked for them gets none, and Dynamic Prompts shows there as a copy of its txt2img instance, so its callbacks, prompt file and wildcards stay as with txt2img and img2img alone.
 * A Video or Audio tab hidden in Settings is not built, so txt2media and img2img keep refreshing their family controls and the page carries nothing of it.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile

@@ -4,6 +4,7 @@ from modules_forge import family_controls
 
 class ScriptFamily(scripts.ScriptBuiltinUI):
     section = "accordions"
+    media_tabs = scripts.MEDIA_TABS
     create_group = False
 
     def title(self):

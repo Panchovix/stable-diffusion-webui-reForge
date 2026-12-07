@@ -7,6 +7,7 @@ from modules.ui_components import FormRow, FormGroup
 
 class ScriptSampler(scripts.ScriptBuiltinUI):
     section = "sampler"
+    media_tabs = scripts.MEDIA_TABS
 
     def __init__(self):
         self.steps = None

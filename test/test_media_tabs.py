@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -71,23 +72,30 @@ def runner_checks(checks, demo):
     # loaded with the ControlNet scripts, whose folder is on sys.path only while they load
     ControlNetUiGroup = sys.modules["lib_controlnet.controlnet_ui.controlnet_ui_group"].ControlNetUiGroup
 
-    class Marked(scripts.Script):
-        media_tabs = ("audio",)
+    made = {}
 
-        def title(self):
-            return "Sampler"
+    def script_class(name, title, tabs=None):
+        def __init__(self):
+            made[name] = made.get(name, 0) + 1
 
-    class Plain(scripts.Script):
-        def title(self):
-            return "Some extension"
+        return type(name, (scripts.Script,), {"media_tabs": tabs, "__init__": __init__, "title": lambda self: title, "show": lambda self, is_img2img: scripts.AlwaysVisible})
 
-    class Prompts(scripts.Script):
-        def title(self):
-            return "Dynamic Prompts v2.17.1"
-
-    shown = {cls.__name__: [scripts.shows_in_tab(cls(), tab) for tab in ("txt2img", "img2img", "video", "audio")] for cls in (Marked, Plain, Prompts)}
-    checks["criterion: media_tabs wins over the table, a script in neither shows only in txt2img and img2img, the table matches by title pattern"] = shown == {
-        "Marked": [True, True, False, True], "Plain": [True, True, False, False], "Prompts": [True, True, True, True]}
+    classes = [script_class("Marked", "Dynamic Prompts v2.17.1", ("audio",)), script_class("Plain", "Some extension"), script_class("Prompts", "Dynamic Prompts v2.17.1"),
+               script_class("Named", "Comments"), script_class("Video", "Some extension", "video"), script_class("Broken", "Some extension", True)]
+    txt2img = [cls() for cls in classes]
+    made.clear()
+    shown = {}
+    data = [scripts.ScriptClassData(cls, f"{cls.__name__}.py", "", cls.__name__) for cls in classes]
+    with mock.patch.object(scripts, "scripts_data", data), mock.patch.object(scripts.scripts_txt2img, "scripts", txt2img):
+        for tab in scripts.MEDIA_TABS:
+            runner = scripts.ScriptRunner()
+            runner.initialize_scripts(False, tabname=tab)
+            shown[tab] = sorted(type(x).__name__ for x in runner.scripts)
+            copies = [x for x in runner.scripts if type(x).__name__ == "Prompts"]
+            shown[f"{tab} copy"] = len(copies) == 1 and copies[0] is not txt2img[2] and copies[0].tabname == tab and txt2img[2].tabname is None
+    checks["criterion: media_tabs wins over the table, a script in neither shows only in txt2img and img2img, the table matches by the title of the txt2img instance"] = shown == {
+        "video": ["Prompts", "Video"], "video copy": True, "audio": ["Marked", "Prompts"], "audio copy": True}
+    checks["criterion: a media tab runs __init__ only for the scripts with media_tabs that show in it, a table script is a copy of its txt2img instance"] = made == {"Video": 1, "Marked": 1}
 
     unit_count = shared.opts.data.get("control_net_unit_count", 3)
     classic = [g for g in ControlNetUiGroup.all_ui_groups if not g.media][:2 * unit_count]
@@ -95,6 +103,8 @@ def runner_checks(checks, demo):
 
     runners = {tab: getattr(scripts, f"scripts_{tab}") for tab in scripts.MEDIA_TABS}
     titles = {tab: sorted(x.title() for x in runner.scripts) for tab, runner in runners.items()}
+    checks["runners: the built-in scripts of the media tabs mark themselves with media_tabs, the table is for extensions"] = (
+        all(x.media_tabs is not None for runner in runners.values() for x in runner.scripts) and set(scripts.MEDIA_SCRIPTS) == {"dynamic prompts v*"})
     checks["runners: scripts_video and scripts_audio take only the scripts of their tab"] = titles == {
         "video": ["Comments", "ControlNet", "Family", "Sampler", "Seed"], "audio": ["Comments", "Family", "Sampler", "Seed"]}
     checks["runners: the scripts of a media tab are txt2img-like with the tab as tabname"] = all(

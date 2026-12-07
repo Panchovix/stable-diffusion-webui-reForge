@@ -124,6 +124,8 @@ class ControlNetCachedParameters:
 
 class ControlNetForForgeOfficial(scripts.Script):
     sorting_priority = 10
+    # the model patches of the video families (MiniMax H3 Fun), no audio family takes a ControlNet
+    media_tabs = ("video",)
 
     def title(self):
         return "ControlNet"

@@ -15,6 +15,9 @@ def strip_comments(text):
 
 
 class ScriptStripComments(scripts.Script):
+    # it strips the comments of the prompts, whatever the family
+    media_tabs = scripts.MEDIA_TABS
+
     def title(self):
         return "Comments"
 

@@ -100,17 +100,19 @@ A schedule can stand in any weight of the tag, with the cascade of loractl: the 
 
 ## Video and Audio tabs
 
-The Video and Audio tabs (ids `video` and `audio`, `modules.scripts.MEDIA_TABS`) have runners of their own, `modules.scripts.scripts_video` and `scripts_audio`, built as txt2img: the scripts there get `is_img2img` `False`, `is_txt2img` `True` and `tabname` `video` or `audio`, and `show(False)` decides between always visible and the Script dropdown. A script shows in a media tab only when it is marked for it, so the UIs written for txt2img and img2img stay out of these tabs:
+The Video and Audio tabs (ids `video` and `audio`, `modules.scripts.MEDIA_TABS`) have runners of their own, `modules.scripts.scripts_video` and `scripts_audio`, built as txt2img: the scripts there get `is_img2img` `False`, `is_txt2img` `True` and `tabname` `video` or `audio`, and `show(False)` decides between always visible and the Script dropdown. A script shows in a media tab only when it is marked for it, so the UIs written for txt2img and img2img stay out of these tabs. The runner of a media tab decides by class, before it makes any instance:
 
-- `media_tabs = ('video',)`, `('audio',)` or `('video', 'audio')` on the `Script` class marks it.
-- Without it, `modules.scripts.MEDIA_SCRIPTS` decides by the lowercase title (fnmatch patterns), for the built-in scripts and the extensions known to act on the video or audio families.
+- `media_tabs = ('video',)`, `('audio',)` or `('video', 'audio')` on the `Script` class marks it (a single string is one tab, the names are lowercase). The tab makes an instance of its own, so `__init__` runs once more for each media tab the script shows in, and never for the others. `media_tabs = ()` keeps a script out of the media tabs.
+- Without it, `modules.scripts.MEDIA_SCRIPTS` decides by the lowercase title of the script's txt2img instance (fnmatch patterns), for the extensions known to act on the video or audio families that do not know these tabs. The media tab takes a shallow copy of that txt2img instance and does not run `__init__` again, so an extension that registers callbacks or keeps itself in a global from `__init__`, and counts on two instances per build, keeps its two. The copy shares with the txt2img instance what `__init__` made (Dynamic Prompts its prompt writer and wildcard manager).
+- An error while deciding (a `media_tabs` that is not a tuple of names, a failing `title()`) is reported in the console and leaves the script out of that tab, as an error in `__init__` does.
+- A hidden Video or Audio tab (Settings, Hidden UI tabs) is not built: its runner stays empty and none of its scripts gets an instance or a `ui()` call.
 
-| Script | Video | Audio | Why |
-|---|---|---|---|
-| Sampler, Seed, Family (built in) | yes | yes | the controls of the tab |
-| Comments (built in) | yes | yes | it strips the comments of the prompts, whatever the family |
-| ControlNet (built in) | yes | no | the model patches of the video families (MiniMax H3 Fun); no audio family takes a ControlNet |
-| Dynamic Prompts (`sd-dynamic-prompts`) | yes | yes | it only rewrites the prompts |
+| Script | Video | Audio | How | Why |
+|---|---|---|---|---|
+| Sampler, Seed, Family (built in) | yes | yes | `media_tabs` | the controls of the tab |
+| Comments (built in) | yes | yes | `media_tabs` | it strips the comments of the prompts, whatever the family |
+| ControlNet (built in) | yes | no | `media_tabs` | the model patches of the video families (MiniMax H3 Fun); no audio family takes a ControlNet |
+| Dynamic Prompts (`sd-dynamic-prompts`) | yes | yes | `MEDIA_SCRIPTS`, copy | it rewrites the prompts; in combinatorial mode or with a max generations it also sets the batch count, so each prompt is a whole video or audio |
 
 Left out until they are checked on a video or audio family: the scripts that the native families gate by capability (`modules_forge/feature_gate.py`: FreeU, SAG, HyperTile, Kohya HRFix and MultiDiffusion need UNet blocks or 4D latents, which no video or audio family has, Latent Modifier, Dynamic Thresholding and APG need discrete timesteps), Advanced Model Sampling, RescaleCFG, Mahiro CFG, Never OOM, NegPiP (no effect on the native families), LoRA Block Weight, the image region and detailer extensions (Regional Prompter, Forge Couple, ADetailer), the Refiner, and the selectable scripts (X/Y/Z plot, Prompts from file and the rest), which build image grids or loops.
 

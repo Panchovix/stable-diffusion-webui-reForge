@@ -1,3 +1,4 @@
+import copy
 import fnmatch
 import os
 import re
@@ -19,15 +20,11 @@ MEDIA_TABS = ('video', 'audio')
 takes only the scripts that show in it; there a script is shown as in txt2img, with show(False)."""
 
 MEDIA_SCRIPTS = {
-    'sampler': MEDIA_TABS,
-    'seed': MEDIA_TABS,
-    'family': MEDIA_TABS,
-    'comments': MEDIA_TABS,
-    'controlnet': ('video',),
     'dynamic prompts v*': MEDIA_TABS,
 }
-"""The media tabs of the built-in scripts and of the extensions that act on the video or audio families, by lowercase
-title (fnmatch patterns), for the scripts that do not set Script.media_tabs."""
+"""The media tabs of the extensions written for txt2img and img2img that act on the video or audio families, by the
+lowercase title of their txt2img instance (fnmatch patterns). Such a script shows in a media tab as a copy of that
+instance, so its __init__ runs only for txt2img and img2img, as it expects."""
 
 class MaskBlendArgs:
     def __init__(self, current_latent, nmask, init_latent, mask, blended_latent, denoiser=None, sigma=None):
@@ -116,8 +113,8 @@ class Script:
     """Larger number will appear downwards in the UI."""
 
     media_tabs = None
-    """The media tabs ('video', 'audio') the script shows in. None leaves it to MEDIA_SCRIPTS: a script in neither shows
-    only in txt2img and img2img."""
+    """The media tabs ('video', 'audio') the script shows in, with an instance of its own in each. None leaves it to
+    MEDIA_SCRIPTS: a script in neither shows only in txt2img and img2img, and no instance of it is made for the media tabs."""
 
     def title(self):
         """this function should return the title of the script. This is what will be displayed in the dropdown menu."""
@@ -581,18 +578,28 @@ def wrap_call(func, filename, funcname, *args, default=None, **kwargs):
     return default
 
 
-def shows_in_tab(script, tabname):
-    if tabname not in MEDIA_TABS:
-        return True
-    tabs = script.media_tabs
-    if tabs is None:
-        title = (wrap_call(script.title, script.filename, "title") or "").lower()
-        tabs = next((found for pattern, found in MEDIA_SCRIPTS.items() if fnmatch.fnmatchcase(title, pattern)), ())
-    return tabname in tabs
+def media_tabs(script_class, txt2img_script=None):
+    """The media tabs of a Script class, without making an instance: its media_tabs, or MEDIA_SCRIPTS by the title of its txt2img instance."""
+    tabs = script_class.media_tabs
+    if tabs is not None:
+        return (tabs,) if isinstance(tabs, str) else tuple(tabs)
+    if txt2img_script is None:
+        return ()
+    title = (txt2img_script.title() or "").lower()
+    return next((found for pattern, found in MEDIA_SCRIPTS.items() if fnmatch.fnmatchcase(title, pattern)), ())
+
+
+def media_script(script_class, tabname, txt2img_scripts):
+    """The instance of script_class for a media tab, None when it does not show there. txt2img_scripts: the instances of scripts_txt2img by class."""
+    source = txt2img_scripts.get(script_class)
+    if tabname not in media_tabs(script_class, source):
+        return None
+    return script_class() if script_class.media_tabs is not None else copy.copy(source)
 
 
 class ScriptRunner:
     def __init__(self):
+        self.tabname = None
         self.scripts = []
         self.selectable_scripts = []
         self.alwayson_scripts = []
@@ -637,21 +644,25 @@ class ScriptRunner:
         self.selectable_scripts.clear()
 
         auto_processing_scripts = scripts_auto_postprocessing.create_auto_preprocessing_script_data()
+        self.tabname = tabname
+        media = tabname in MEDIA_TABS
+        txt2img_scripts = {type(x): x for x in scripts_txt2img.scripts} if media else {}
 
         for script_data in auto_processing_scripts + scripts_data:
             try:
-                script = script_data.script_class()
+                # a media tab decides by class, before any __init__ runs for it
+                script = media_script(script_data.script_class, tabname, txt2img_scripts) if media else script_data.script_class()
             except Exception:
                 errors.report(f"Error # failed to initialize Script {script_data.module}: ", exc_info=True)
+                continue
+
+            if script is None:
                 continue
 
             script.filename = script_data.path
             script.is_txt2img = not is_img2img
             script.is_img2img = is_img2img
             script.tabname = tabname or ("img2img" if is_img2img else "txt2img")
-
-            if not shows_in_tab(script, script.tabname):
-                continue
 
             visibility = script.show(script.is_img2img)
 
@@ -1048,7 +1059,8 @@ class ScriptRunner:
 
             for script_class in module.__dict__.values():
                 if type(script_class) == type and issubclass(script_class, Script):
-                    self.scripts[si] = script_class()
+                    source = next((x for x in scripts_txt2img.scripts if type(x) is script_class), None) if self.tabname in MEDIA_TABS and script_class.media_tabs is None else None
+                    self.scripts[si] = copy.copy(source) if source is not None else script_class()
                     self.scripts[si].filename = filename
                     self.scripts[si].args_from = args_from
                     self.scripts[si].args_to = args_to

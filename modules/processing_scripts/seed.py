@@ -11,6 +11,7 @@ from modules import infotext_utils
 
 class ScriptSeed(scripts.ScriptBuiltinUI):
     section = "seed"
+    media_tabs = scripts.MEDIA_TABS
     create_group = False
 
     def __init__(self):
