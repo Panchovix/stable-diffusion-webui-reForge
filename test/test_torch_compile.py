@@ -709,6 +709,16 @@ def settings_checks():
         no_reason = torch_compile.eager_reason(types.SimpleNamespace(), {})
     compiled = model(apply("--torch-compile-mode", "default"))
     lowvram = "the model is partially loaded (lowvram)"
+    # an extension leaves its reason on a clone of the unet, the sampler hands model_options["transformer_options"] to the wrapper
+    couple_unet = UnetPatcher(torch.nn.Linear(1, 1), torch.device("cpu"), torch.device("cpu")).clone()
+    couple_unet.model_options.setdefault("transformer_options", {})["eager_reason"] = "Forge Couple"
+    couple_wrapper = apply("--torch-compile-mode", "default")
+    couple_executor = mock.Mock(class_obj=types.SimpleNamespace(diffusion_model=None))
+    with opts(torch_compile_eager=False), mock.patch.object(torch_compile.logging, "warning") as couple_warning:
+        couple_reason = torch_compile.eager_reason(types.SimpleNamespace(), couple_unet.model_options["transformer_options"])
+        couple_wrapper(couple_executor, "x", "t", transformer_options=couple_unet.model_options["transformer_options"])
+        couple_wrapper(couple_executor, "x", "t", transformer_options={})
+        empty_reason = torch_compile.eager_reason(types.SimpleNamespace(), {"eager_reason": ""})
     # generation 1 eager by the setting, generation 2 compiled after turning it off, generation 3 the reverse
     sequence = infotexts(compiled, (True, False, True), (False, None, False), (False, False, True), (True, None, True), (True, False, False))
     partial = infotexts(compiled, (False, False, True), (False, True, False))
@@ -746,6 +756,10 @@ def settings_checks():
             wrapper.mode == "max-autotune-no-cudagraphs" and flag_wrapper.mode == "max-autotune-no-cudagraphs" and cudagraphs_wrapper.mode == "cudagraphs",
         "settings: torch_compile_eager gives the eager reason, off gives none on a plain model":
             eager_reason == "torch_compile_eager is on in Settings" and no_reason is None,
+        "eager_reason: a reason an extension leaves in transformer_options runs the call eager with the same warning, an empty one does not":
+            couple_reason == "Forge Couple" and empty_reason is None and couple_executor.call_count == 2 and couple_wrapper.compiled_calls == 1
+            and couple_wrapper.eager_reasons == ["Forge Couple"] and couple_wrapper.eager_reason is None
+            and couple_warning.call_args_list[0].args == ("torch.compile: %s, running without torch.compile until that changes", "Forge Couple"),
         "settings: the compiled wrapper runs eager while torch_compile_eager is on and compiled again when it is off":
             executor.call_count == 2 and wrapper.eager_reason is None and wrapper.compiled_calls == 1 and wrapper.eager_reasons == ["torch_compile_eager is on in Settings"],
         "infotext: a model without the compile wrapper adds nothing, a wrapper under another key does not count":

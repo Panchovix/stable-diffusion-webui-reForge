@@ -158,6 +158,10 @@ def eager_reason(model, transformer_options):
         return EAGER_SETTING
     if block_modifiers.active(transformer_options):
         return "block modifiers are set"
+    # an extension that swaps modules during the call leaves its name in model_options["transformer_options"]
+    requested = transformer_options.get("eager_reason")
+    if requested:
+        return str(requested)
     if getattr(model, "model_lowvram", False):
         return "the model is partially loaded (lowvram)"
     patcher = getattr(model, "current_patcher", None)
