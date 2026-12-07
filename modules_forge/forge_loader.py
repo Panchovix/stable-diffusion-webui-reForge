@@ -174,6 +174,16 @@ class ForgeSD:
         self.vae = vae
         self.clipvision = clipvision
 
+    @property
+    def clip(self):
+        return self._clip
+
+    @clip.setter
+    def clip(self, value):
+        self._clip = value
+        if value is not None:
+            forge_clip.install_dynamic_vbar_rounding(value)
+
     def shallow_copy(self):
         copy = ForgeSD(
             self.unet,

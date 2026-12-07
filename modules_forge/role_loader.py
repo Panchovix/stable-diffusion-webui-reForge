@@ -175,7 +175,7 @@ def dequantized_formats(module):
 
 def load_text_encoders(paths, family, options=None):
     from modules import shared
-    from modules_forge import forge_loader
+    from modules_forge import forge_clip, forge_loader
     options = options or {}
     # ComfyUI builds three files as SD3's text encoder and four as HiDream-I1's, whatever the type
     built = {3: 'SD3', 4: 'HIDREAM'}.get(len(paths))
@@ -215,6 +215,7 @@ def load_text_encoders(paths, family, options=None):
     formats = dequantized_formats(clip.cond_stage_model)
     if formats:
         print(f"Notice: the text encoder {', '.join(os.path.basename(p) for p in paths)} stores {', '.join(formats)} weights and dequantizes them to encode")
+    forge_clip.install_dynamic_vbar_rounding(clip)
     return clip
 
 

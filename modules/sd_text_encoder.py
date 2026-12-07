@@ -171,6 +171,8 @@ class CheckpointTextEncoder(SdTextEncoder):
             self.clip_model = _load_sdxl_dual_clip(filenames, shared.cmd_opts.embeddings_dir)
         else:
             self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
+        from modules_forge import forge_clip
+        forge_clip.install_dynamic_vbar_rounding(self.clip_model)
         timer.record("load standalone text encoder")
         print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
         return self.clip_model
@@ -247,6 +249,8 @@ class CheckpointTextEncoder(SdTextEncoder):
             timer.record("load clip weights")
             
             self.clip_model = clip
+            from modules_forge import forge_clip
+            forge_clip.install_dynamic_vbar_rounding(self.clip_model)
             print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
             
         except Exception as e:

@@ -1060,6 +1060,648 @@ def run_checks():
             mutated_before_reuse and restored_on_reuse and schedule_matches_fresh and unloaded_cleanly
         )
 
+        # 16. real resolve_cast_module_with_vbar cold vs warm alignment and guards
+        import comfy.memory_management
+        import comfy.ops
+        import comfy.quant_ops
+        import comfy.weight_adapter.lora
+        from modules import sd_text_encoder
+        from modules_forge import forge_clip, forge_loader, role_loader
+
+        def make_vbar_linear(vbar_dtype, with_bias=True, with_v=True, with_lowvram=True, mixed=False):
+            torch.manual_seed(7)
+            base_w = (torch.randn(4, 4, dtype=torch.float32) * 0.3713).to(vbar_dtype)
+            base_b = (torch.randn(4, dtype=torch.float32) * 0.2197).to(vbar_dtype) if with_bias else None
+            lora_up = torch.randn(4, 2, dtype=torch.float32) * 0.1371
+            lora_down = torch.randn(2, 4, dtype=torch.float32) * 0.1937
+            adapter = comfy.weight_adapter.lora.LoRAAdapter(
+                {"up", "down"},
+                (lora_up, lora_down, 2.0, None, None, None),
+            )
+            patches = {"weight": [(0.8, adapter, 1.0, None, None)]}
+            if with_bias:
+                patches["bias"] = [(0.8, (torch.tensor([0.00137, -0.00291, 0.00413, -0.00073], dtype=torch.float32),), 1.0, None, None)]
+
+            if mixed:
+                ops_cls = comfy.ops.mixed_precision_ops(compute_dtype=torch.bfloat16)
+                mod = ops_cls.Linear(4, 4, bias=with_bias, dtype=vbar_dtype)
+                mod.weight = nn.Parameter(base_w, requires_grad=False)
+                mod.weight_comfy_model_dtype = vbar_dtype
+                if with_bias:
+                    mod.bias = nn.Parameter(base_b, requires_grad=False)
+                    mod.bias_comfy_model_dtype = vbar_dtype
+            else:
+                with mock.patch.object(comfy.memory_management, "aimdo_enabled", True):
+                    mod = comfy.ops.disable_weight_init.Linear(4, 4, bias=with_bias, dtype=vbar_dtype)
+                    sd = {"weight": base_w}
+                    if with_bias:
+                        sd["bias"] = base_b
+                    mod.load_state_dict(sd, assign=True)
+
+            mod.seed_key = "vbar_test_layer"
+            mod.weight_function = []
+            mod.bias_function = []
+            if with_v:
+                mod._v = object()
+            if with_lowvram:
+                mod.weight_lowvram_function = comfy.model_patcher.LowVramPatch("weight", patches)
+                if with_bias:
+                    mod.bias_lowvram_function = comfy.model_patcher.LowVramPatch("bias", patches)
+            else:
+                mod.weight_lowvram_function = None
+                if with_bias:
+                    mod.bias_lowvram_function = None
+
+            cast_geom = comfy.memory_management.tensors_to_geometries([mod.weight, mod.bias])
+            xfer_dest = torch.empty((comfy.memory_management.vram_aligned_size(cast_geom),), dtype=torch.uint8, device="cpu")
+            for src, dst in zip([mod.weight, mod.bias], comfy.memory_management.interpret_gathered_like(cast_geom, xfer_dest)):
+                if dst is not None and src is not None:
+                    dst.copy_(src)
+            mod._prefetch = {
+                "resident": False,
+                "signature": "sig1",
+                "needs_cast": False,
+                "xfer_dest": xfer_dest,
+                "cast_dest": None,
+                "cast_geometry": cast_geom,
+            }
+            return mod, patches
+
+        def run_cold_and_warm(vbar_dtype, apply_fix, signature="sig1"):
+            mod, patches = make_vbar_linear(vbar_dtype, with_bias=True)
+            mod._prefetch["signature"] = signature
+            holder = nn.Module()
+            holder.linear = mod
+            with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()), \
+                 mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+                patcher = comfy.model_patcher.ModelPatcherDynamic(holder, torch.device("cpu"), torch.device("cpu"))
+            patcher.patches = dict(patches)
+            if apply_fix:
+                clip_obj = types.SimpleNamespace(patcher=patcher)
+                forge_clip.install_dynamic_vbar_rounding(clip_obj)
+                for cb in patcher.get_all_callbacks(comfy.model_patcher.CallbacksMP.ON_LOAD):
+                    cb(patcher, torch.device("cpu"), 0, False, False)
+            w_cold, b_cold = comfy.ops.resolve_cast_module_with_vbar(
+                mod, torch.float32, torch.device("cpu"), torch.float32, torch.float32, False
+            )
+            w_warm, b_warm = comfy.ops.resolve_cast_module_with_vbar(
+                mod, torch.float32, torch.device("cpu"), torch.float32, torch.float32, False
+            )
+            return mod, w_cold, b_cold, w_warm, b_warm
+
+        mod_raw_fp16, w_cold_raw, b_cold_raw, w_warm_raw, b_warm_raw = run_cold_and_warm(torch.float16, False)
+        mod_fix_fp16, w_cold_fp16, b_cold_fp16, w_warm_fp16, b_warm_fp16 = run_cold_and_warm(torch.float16, True)
+        mod_fix_bf16, w_cold_bf16, b_cold_bf16, w_warm_bf16, b_warm_bf16 = run_cold_and_warm(torch.bfloat16, True)
+        mod_raw_fp8, w_cold_fp8_raw, b_cold_fp8_raw, w_warm_fp8_raw, b_warm_fp8_raw = run_cold_and_warm(torch.float8_e4m3fn, False)
+        mod_fix_fp8, w_cold_fp8, b_cold_fp8, w_warm_fp8, b_warm_fp8 = run_cold_and_warm(torch.float8_e4m3fn, True)
+        mod_oom_fp8, w_oom_fp8, b_oom_fp8, _, _ = run_cold_and_warm(torch.float8_e4m3fn, True, signature=None)
+        mod_fix_e5m2, w_cold_e5m2, b_cold_e5m2, w_warm_e5m2, b_warm_e5m2 = run_cold_and_warm(torch.float8_e5m2, True)
+        mod_oom_e5m2, w_oom_e5m2, b_oom_e5m2, _, _ = run_cold_and_warm(torch.float8_e5m2, True, signature=None)
+
+        # Guards: non-dynamic, empty patches, missing _v, missing _lowvram_function (e.g. T5 in composite TE), fp32, QuantizedTensor, MixedPrecisionOp, emulated QuantizedTensor (normal, OOM with stale _v_weight, weight_wrapper_patches), needs_cast
+        g_static_mod, g_patches = make_vbar_linear(torch.float16, with_bias=False)
+        g_static_holder = nn.Module()
+        g_static_holder.linear = g_static_mod
+        g_static_patcher = comfy.model_patcher.ModelPatcher(g_static_holder, torch.device("cpu"), torch.device("cpu"))
+        g_static_patcher.patches = dict(g_patches)
+        forge_clip._apply_vbar_lora_rounding(g_static_patcher)
+
+        g_empty_mod, _ = make_vbar_linear(torch.float16, with_bias=False)
+        g_empty_holder = nn.Module()
+        g_empty_holder.linear = g_empty_mod
+        with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()), \
+             mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+            g_empty_patcher = comfy.model_patcher.ModelPatcherDynamic(g_empty_holder, torch.device("cpu"), torch.device("cpu"))
+        g_empty_patcher.patches = {}
+        forge_clip._apply_vbar_lora_rounding(g_empty_patcher)
+
+        def make_qt_emulated_mod(signature="sig_emu", pre_fns=None, stale_v=False):
+            m_emu, _ = make_vbar_linear(torch.bfloat16, with_bias=False, mixed=True)
+            qt_emu_w = comfy.quant_ops.QuantizedTensor.from_float(
+                torch.linspace(-0.4, 0.4, 16, dtype=torch.bfloat16).reshape(4, 4), "TensorCoreFP8Layout"
+            )
+            m_emu.weight = nn.Parameter(qt_emu_w, requires_grad=False)
+            m_emu._full_precision_mm = True
+            if pre_fns is not None:
+                m_emu.weight_function = list(pre_fns)
+            emu_cg = comfy.memory_management.tensors_to_geometries([m_emu.weight, None])
+            emu_xd = torch.empty((comfy.memory_management.vram_aligned_size(emu_cg),), dtype=torch.uint8, device="cpu")
+            for src, dst in zip([m_emu.weight, None], comfy.memory_management.interpret_gathered_like(emu_cg, emu_xd)):
+                if dst is not None and src is not None:
+                    dst.copy_(src)
+            m_emu._prefetch = {
+                "resident": False,
+                "signature": signature,
+                "needs_cast": False,
+                "xfer_dest": emu_xd,
+                "cast_dest": None,
+                "cast_geometry": emu_cg,
+            }
+            if stale_v:
+                m_emu._v_weight = comfy.quant_ops.QuantizedTensor.from_float(
+                    torch.full((4, 4), 0.75, dtype=torch.bfloat16), "TensorCoreFP8Layout"
+                )
+            return m_emu
+
+        g_composite = nn.Module()
+        g_composite.no_v, _ = make_vbar_linear(torch.float16, with_bias=False, with_v=False)
+        g_composite.t5_unpatched, _ = make_vbar_linear(torch.float16, with_bias=False, with_lowvram=False)
+        g_composite.fp32_mod, _ = make_vbar_linear(torch.float32, with_bias=False)
+        g_composite.qt_mod, _ = make_vbar_linear(torch.float16, with_bias=False)
+        qt_guard_w = comfy.quant_ops.QuantizedTensor.from_float(torch.ones((4, 4), dtype=torch.float32), "TensorCoreFP8Layout")
+        g_composite.qt_mod.weight = nn.Parameter(qt_guard_w, requires_grad=False)
+        g_composite.qt_emulated_mod = make_qt_emulated_mod(signature="sig_emu")
+        g_composite.qt_emulated_oom = make_qt_emulated_mod(signature=None, stale_v=True)
+        g_composite.qt_emulated_wrap = make_qt_emulated_mod(signature="sig_emu", pre_fns=[lambda w: w * 2.0])
+        g_composite.mixed_mod, _ = make_vbar_linear(torch.float8_e4m3fn, with_bias=False, mixed=True)
+        g_composite.mixed_mod.weight = nn.Parameter(qt_guard_w, requires_grad=False)
+        g_composite.mixed_bf16_mod, _ = make_vbar_linear(torch.bfloat16, with_bias=False, mixed=True)
+
+        # needs_cast=True: fp32 weight in RAM with _model_dtype=float16 and weight_comfy_model_dtype=float16 (SD1.5 style)
+        nc_mod, _ = make_vbar_linear(torch.float32, with_bias=False)
+        nc_w = nc_mod.weight.detach().clone()
+        nc_w._model_dtype = torch.float16
+        nc_mod.weight = nn.Parameter(nc_w, requires_grad=False)
+        nc_mod.weight_comfy_model_dtype = torch.float16
+        nc_src_geom = comfy.memory_management.tensors_to_geometries([nc_mod.weight, None], dtype=torch.float32)
+        nc_cast_geom = comfy.memory_management.tensors_to_geometries([nc_mod.weight, None])
+        nc_xd = torch.empty((comfy.memory_management.vram_aligned_size(nc_src_geom),), dtype=torch.uint8, device="cpu")
+        for src, dst in zip([nc_mod.weight, None], comfy.memory_management.interpret_gathered_like(nc_src_geom, nc_xd)):
+            if dst is not None and src is not None:
+                dst.copy_(src)
+        nc_cd = torch.empty((comfy.memory_management.vram_aligned_size(nc_cast_geom),), dtype=torch.uint8, device="cpu")
+        nc_mod._prefetch = {
+            "resident": False,
+            "signature": "sig_nc",
+            "needs_cast": True,
+            "xfer_dest": nc_xd,
+            "cast_dest": nc_cd,
+            "cast_geometry": nc_cast_geom,
+        }
+        g_composite.needs_cast_mod = nc_mod
+
+        with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()), \
+             mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+            g_comp_patcher = comfy.model_patcher.ModelPatcherDynamic(g_composite, torch.device("cpu"), torch.device("cpu"))
+        g_comp_patcher.patches = dict(g_patches)
+        forge_clip._apply_vbar_lora_rounding(g_comp_patcher)
+
+        w_cold_emu, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.qt_emulated_mod, torch.bfloat16, torch.device("cpu"), torch.bfloat16, torch.bfloat16, False
+        )
+        w_warm_emu, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.qt_emulated_mod, torch.bfloat16, torch.device("cpu"), torch.bfloat16, torch.bfloat16, False
+        )
+        w_oom_emu, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.qt_emulated_oom, torch.bfloat16, torch.device("cpu"), torch.bfloat16, torch.bfloat16, False
+        )
+        w_cold_wrap, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.qt_emulated_wrap, torch.bfloat16, torch.device("cpu"), torch.bfloat16, torch.bfloat16, False
+        )
+        w_warm_wrap, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.qt_emulated_wrap, torch.bfloat16, torch.device("cpu"), torch.bfloat16, torch.bfloat16, False
+        )
+        w_cold_nc, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.needs_cast_mod, torch.float32, torch.device("cpu"), torch.float32, torch.float32, False
+        )
+        w_warm_nc, _ = comfy.ops.resolve_cast_module_with_vbar(
+            g_composite.needs_cast_mod, torch.float32, torch.device("cpu"), torch.float32, torch.float32, False
+        )
+
+        # weakref without reference cycles (checked without calling gc.collect())
+        cyc_holder = nn.Module()
+        cyc_fp8, _ = make_vbar_linear(torch.float8_e4m3fn, with_bias=False)
+        cyc_qt = make_qt_emulated_mod(signature="sig_cyc")
+        cyc_holder.fp8 = cyc_fp8
+        cyc_holder.qt = cyc_qt
+        with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()), \
+             mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+            cyc_patcher = comfy.model_patcher.ModelPatcherDynamic(cyc_holder, torch.device("cpu"), torch.device("cpu"))
+        cyc_patcher.patches = dict(g_patches)
+        forge_clip._apply_vbar_lora_rounding(cyc_patcher)
+        ref_fp8 = weakref.ref(cyc_fp8)
+        ref_qt = weakref.ref(cyc_qt)
+        del cyc_holder, cyc_fp8, cyc_qt, cyc_patcher
+        no_ref_cycles_ok = ref_fp8() is None and ref_qt() is None
+
+        guards_ok = (
+            type(g_static_mod.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
+            and g_static_mod.weight_function == []
+            and type(g_empty_mod.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
+            and g_empty_mod.weight_function == []
+            and type(g_composite.no_v.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
+            and g_composite.no_v.weight_function == []
+            and g_composite.t5_unpatched.weight_lowvram_function is None
+            and g_composite.t5_unpatched.weight_function == []
+            and type(g_composite.fp32_mod.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
+            and g_composite.fp32_mod.weight_function == []
+            and type(g_composite.qt_mod.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
+            and g_composite.qt_mod.weight_function == []
+            and any(getattr(fn, "_is_vbar_sync_fn", False) for fn in g_composite.qt_emulated_mod.weight_function)
+            and torch.equal(w_cold_emu, w_warm_emu)
+            and torch.equal(w_oom_emu, w_warm_emu)
+            and len(g_composite.qt_emulated_wrap.weight_function) == 2
+            and getattr(g_composite.qt_emulated_wrap.weight_function[0], "_is_vbar_sync_fn", False)
+            and torch.equal(w_cold_wrap, w_warm_wrap)
+            and torch.equal(w_cold_wrap, w_warm_emu * 2.0)
+            and isinstance(g_composite.needs_cast_mod.weight_lowvram_function, forge_clip._RoundedLowVramPatch)
+            and g_composite.needs_cast_mod.weight_function == []
+            and torch.equal(w_cold_nc, w_warm_nc)
+            and type(g_composite.mixed_mod.weight_lowvram_function) is comfy.model_patcher.LowVramPatch
+            and g_composite.mixed_mod.weight_function == []
+            and isinstance(g_composite.mixed_bf16_mod.weight_lowvram_function, forge_clip._RoundedLowVramPatch)
+            and g_composite.mixed_bf16_mod.weight_function == []
+            and no_ref_cycles_ok
+        )
+
+        # 4 registration points: ForgeSD (init + setter + None), CheckpointTextEncoder (_load_standalone_clip & _load_clip_from_checkpoint), move_clip_to_gpu, role_loader.load_text_encoders
+        def make_cb_clip():
+            p_cb = comfy.model_patcher.ModelPatcher(nn.Module(), torch.device("cpu"), torch.device("cpu"))
+            return types.SimpleNamespace(patcher=p_cb)
+
+        def has_vbar_cb(clip_obj):
+            cbs = clip_obj.patcher.callbacks.get(comfy.model_patcher.CallbacksMP.ON_LOAD, {}).get("vbar_lora_round", ())
+            return forge_clip._apply_vbar_lora_rounding in cbs
+
+        clip_fsd_init = make_cb_clip()
+        clip_fsd_set = make_cb_clip()
+        fsd = forge_loader.ForgeSD(None, clip_fsd_init, None, None)
+        fsd_init_ok = has_vbar_cb(clip_fsd_init) and ("_clip" in vars(fsd))
+        fsd.clip = clip_fsd_set
+        fsd_set_ok = has_vbar_cb(clip_fsd_set) and (vars(fsd)["_clip"] is clip_fsd_set)
+
+        clip_global_none = make_cb_clip()
+        fake_sd_global_none = types.SimpleNamespace(forge_objects=types.SimpleNamespace(clip=clip_global_none))
+        with mock.patch.object(forge_clip.sd_models.model_data, "sd_model", fake_sd_global_none):
+            fsd_none = forge_loader.ForgeSD(None, None, None, None)
+            fsd_none.clip = None
+        fsd_none_ok = not has_vbar_cb(clip_global_none)
+
+        clip_standalone = make_cb_clip()
+        te_info_stub = sd_text_encoder.TextEncoderInfo(filename="dummy_te.safetensors", title="dummy", model_name="dummy")
+        te_standalone = sd_text_encoder.CheckpointTextEncoder(te_info_stub)
+        with mock.patch.object(sd_text_encoder.comfy.sd, "load_clip", return_value=clip_standalone):
+            te_standalone._load_standalone_clip(["dummy_te.safetensors"], sd_text_encoder.Timer())
+        standalone_reg_ok = has_vbar_cb(clip_standalone)
+
+        clip_from_ckpt = make_cb_clip()
+        clip_from_ckpt.load_sd = lambda sd, full_model=True: ([], [])
+        fake_mc = types.SimpleNamespace(
+            clip_target=lambda state_dict=None: object(),
+            process_clip_state_dict=lambda sd: {"w": torch.zeros(1)},
+        )
+        te_ckpt = sd_text_encoder.CheckpointTextEncoder(te_info_stub)
+        with mock.patch.object(sd_text_encoder.comfy.utils, "load_torch_file", return_value=({}, {})), \
+             mock.patch.object(sd_text_encoder.comfy.model_detection, "unet_prefix_from_state_dict", return_value=""), \
+             mock.patch.object(sd_text_encoder.comfy.model_detection, "model_config_from_unet", return_value=fake_mc), \
+             mock.patch.object(sd_text_encoder, "CLIP", return_value=clip_from_ckpt):
+            te_ckpt._load_clip_from_checkpoint()
+        ckpt_reg_ok = has_vbar_cb(clip_from_ckpt)
+
+        clip_move = make_cb_clip()
+        fake_sd_move = types.SimpleNamespace(forge_objects=types.SimpleNamespace(clip=clip_move))
+        with mock.patch.object(forge_clip.sd_models.model_data, "sd_model", fake_sd_move), \
+             mock.patch.object(forge_clip.model_management, "load_model_gpu", lambda *a, **kw: None):
+            forge_clip.move_clip_to_gpu()
+        move_reg_ok = has_vbar_cb(clip_move)
+
+        clip_role = make_cb_clip()
+        clip_role.cond_stage_model = nn.Module()
+        fake_role_family = types.SimpleNamespace(label="FakeRole", name="fake_role", clip_type="STABLE_DIFFUSION", te_expected=None)
+        with mock.patch.object(role_loader, "reject", lambda *a: None), \
+             mock.patch.object(role_loader.comfy.utils, "load_torch_file", return_value=({"w": torch.zeros(1)}, {})), \
+             mock.patch.object(role_loader.comfy.utils, "convert_old_quants", side_effect=lambda sd, **kw: (sd, {})), \
+             mock.patch.object(role_loader.comfy.sd, "load_text_encoder_state_dicts", return_value=clip_role):
+            role_loader.load_text_encoders(["dummy_role_te.safetensors"], fake_role_family)
+        role_reg_ok = has_vbar_cb(clip_role)
+        clone_reg_ok = forge_clip._apply_vbar_lora_rounding in clip_role.patcher.clone().callbacks.get(
+            comfy.model_patcher.CallbacksMP.ON_LOAD, {}
+        ).get("vbar_lora_round", ())
+
+        checks["real resolve_cast_module_with_vbar cold vs warm alignment and guards"] = (
+            not torch.equal(w_cold_raw, w_warm_raw)
+            and not torch.equal(b_cold_raw, b_warm_raw)
+            and mod_fix_fp16.weight_function == []
+            and mod_fix_fp16.bias_function == []
+            and torch.equal(w_cold_fp16, w_warm_fp16)
+            and torch.equal(b_cold_fp16, b_warm_fp16)
+            and torch.equal(w_cold_fp16, w_warm_raw)
+            and torch.equal(b_cold_fp16, b_warm_raw)
+            and mod_fix_bf16.weight_function == []
+            and mod_fix_bf16.bias_function == []
+            and torch.equal(w_cold_bf16, w_warm_bf16)
+            and torch.equal(b_cold_bf16, b_warm_bf16)
+            and not torch.equal(w_cold_fp8_raw, w_warm_fp8_raw)
+            and mod_fix_fp8.weight_function == []
+            and mod_fix_fp8.bias_function == []
+            and torch.equal(w_cold_fp8, w_warm_fp8)
+            and torch.equal(b_cold_fp8, b_warm_fp8)
+            and torch.equal(w_cold_fp8, w_warm_fp8_raw)
+            and torch.equal(b_cold_fp8, b_warm_fp8_raw)
+            and torch.equal(w_oom_fp8, w_warm_fp8)
+            and torch.equal(b_oom_fp8, b_warm_fp8)
+            and mod_fix_e5m2.weight_function == []
+            and mod_fix_e5m2.bias_function == []
+            and torch.equal(w_cold_e5m2, w_warm_e5m2)
+            and torch.equal(b_cold_e5m2, b_warm_e5m2)
+            and torch.equal(w_oom_e5m2, w_warm_e5m2)
+            and torch.equal(b_oom_e5m2, b_warm_e5m2)
+            and guards_ok
+            and fsd_init_ok
+            and fsd_set_ok
+            and fsd_none_ok
+            and standalone_reg_ok
+            and ckpt_reg_ok
+            and move_reg_ok
+            and role_reg_ok
+            and clone_reg_ok
+        )
+
+        # 17. dynamic TE VBAR history independence across S0, S1 hires flip, S2 eviction, S3 hires ckpt, and native routes
+        from modules import processing
+        from modules_forge import families, native_pipeline, prompt_route
+
+        def make_dynamic_vbar_te(seed=11, with_callback=True, ckpt_info="fake_vbar_ckpt"):
+            torch.manual_seed(seed)
+            base_w = (torch.randn(4, 4, dtype=torch.float32) * 0.4137).to(torch.float16)
+            lora_x_up = torch.randn(4, 2, dtype=torch.float32) * 0.1731
+            lora_x_down = torch.randn(2, 4, dtype=torch.float32) * 0.1493
+            lora_y_up = torch.randn(4, 2, dtype=torch.float32) * 0.1191
+            lora_y_down = torch.randn(2, 4, dtype=torch.float32) * 0.1877
+
+            class DynamicVbarTE:
+                def __init__(self):
+                    self.sd_checkpoint_info = ckpt_info
+                    self.cond_stage_model = object()
+                    self.current_lora_hash = ""
+                    self.with_callback = with_callback
+                    self.family = families.Family(
+                        name="Fake",
+                        texts=[],
+                        sizes=[],
+                        latent_channels=4,
+                        spacial_downscale_ratio=8,
+                        sampling_mode="native",
+                        kind="image",
+                        label="Fake",
+                    )
+                    self.clip = types.SimpleNamespace(
+                        patcher=self._new_patcher({}, "base"),
+                        tokenize=lambda text: text,
+                        encode_from_tokens_scheduled=lambda tok: [[self.encode_text(tok), {}]],
+                    )
+                    self.forge_objects = types.SimpleNamespace(clip=self.clip)
+                    self.forge_objects_original = types.SimpleNamespace(clip=self.clip)
+                    self.forge_objects_after_applying_lora = types.SimpleNamespace(clip=self.clip)
+                    self._last_loaded_uuid = None
+
+                def _new_linear(self):
+                    with mock.patch.object(comfy.memory_management, "aimdo_enabled", True):
+                        lin = comfy.ops.disable_weight_init.Linear(4, 4, bias=False, dtype=torch.float16)
+                        lin.load_state_dict({"weight": base_w.clone()}, assign=True)
+                    lin.seed_key = f"te_{ckpt_info}"
+                    lin.weight_function = []
+                    lin.bias_function = []
+                    return lin
+
+                def _new_patcher(self, patches, tag):
+                    holder = nn.Module()
+                    holder.linear = self._new_linear()
+                    with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object()), \
+                         mock.patch.object(comfy.model_management, "is_device_cpu", return_value=False):
+                        mp = comfy.model_patcher.ModelPatcherDynamic(holder, torch.device("cpu"), torch.device("cpu"))
+                    mp.patches = dict(patches)
+                    mp.patches_uuid = uuid.uuid5(uuid.NAMESPACE_OID, f"{ckpt_info}:{tag}")
+                    if self.with_callback:
+                        forge_clip.install_dynamic_vbar_rounding(types.SimpleNamespace(patcher=mp))
+                    return mp
+
+                def _load_dirty(self, patcher):
+                    lin = patcher.model.linear
+                    lin._v = object()
+                    lin._v_signature = None
+                    lin._v_weight = None
+                    lin.weight_function = []
+                    lin.weight_lowvram_function = comfy.model_patcher.LowVramPatch("weight", patcher.patches) if patcher.patches else None
+                    cast_geom = comfy.memory_management.tensors_to_geometries([lin.weight, None])
+                    xfer_dest = torch.empty((comfy.memory_management.vram_aligned_size(cast_geom),), dtype=torch.uint8, device="cpu")
+                    for src, dst in zip([lin.weight, None], comfy.memory_management.interpret_gathered_like(cast_geom, xfer_dest)):
+                        if dst is not None and src is not None:
+                            dst.copy_(src)
+                    lin._prefetch = {
+                        "resident": False,
+                        "signature": str(patcher.patches_uuid),
+                        "needs_cast": False,
+                        "xfer_dest": xfer_dest,
+                        "cast_dest": None,
+                        "cast_geometry": cast_geom,
+                    }
+                    for cb in patcher.get_all_callbacks(comfy.model_patcher.CallbacksMP.ON_LOAD):
+                        cb(patcher, torch.device("cpu"), 0, False, False)
+                    self._last_loaded_uuid = patcher.patches_uuid
+
+                def set_lora(self, lora_hash, spec=None):
+                    if self.current_lora_hash == lora_hash and self.clip.patcher is not None:
+                        return
+                    self.current_lora_hash = lora_hash
+                    patches = {}
+                    if spec == "X:0.8":
+                        patches = {
+                            "weight": [(0.8, comfy.weight_adapter.lora.LoRAAdapter({"u", "d"}, (lora_x_up, lora_x_down, 2.0, None, None, None)), 1.0, None, None)]
+                        }
+                    elif spec == "Y:0.5":
+                        patches = {
+                            "weight": [(0.5, comfy.weight_adapter.lora.LoRAAdapter({"u", "d"}, (lora_y_up, lora_y_down, 2.0, None, None, None)), 1.0, None, None)]
+                        }
+                    new_patcher = self._new_patcher(patches, lora_hash)
+                    self.clip.patcher = new_patcher
+                    self._load_dirty(new_patcher)
+
+                def unload(self):
+                    lin = self.clip.patcher.model.linear
+                    lin._v_signature = None
+                    lin._v_weight = None
+                    lin._prefetch["resident"] = False
+                    self._last_loaded_uuid = None
+
+                def encode_text(self, text):
+                    if self._last_loaded_uuid != self.clip.patcher.patches_uuid:
+                        self._load_dirty(self.clip.patcher)
+                    w, _ = comfy.ops.resolve_cast_module_with_vbar(
+                        self.clip.patcher.model.linear,
+                        torch.float32,
+                        torch.device("cpu"),
+                        torch.float32,
+                        torch.float32,
+                        False,
+                    )
+                    base_val = 0.13719 + (sum(ord(ch) * (idx + 1) for idx, ch in enumerate(text)) % 97) * 0.00173
+                    x = torch.arange(77 * 4, dtype=torch.float32).reshape(77, 4) * 0.00113 + base_val
+                    return x @ w.t()
+
+                def get_learned_conditioning(self, texts):
+                    return torch.stack([self.encode_text(t) for t in texts])
+
+            return DynamicVbarTE()
+
+        def run_vbar_cond_step(te, prompt_text, negative_text, lora_hash, spec=None, is_hr_pass=False):
+            clean_prompts, parsed_extra = extra_networks.parse_prompts([prompt_text])
+            te.set_lora(lora_hash, spec=spec)
+            p = processing.StableDiffusionProcessingTxt2Img(
+                sd_model=te,
+                prompt=clean_prompts[0],
+                negative_prompt=negative_text,
+                steps=20,
+                width=512,
+                height=512,
+                sampler_name="Euler",
+            )
+            p.prompts = list(clean_prompts)
+            p.negative_prompts = [negative_text]
+            p.extra_network_data = parsed_extra
+            if is_hr_pass:
+                p.is_hr_pass = True
+                p.enable_hr = True
+                p.firstpass_steps = 20
+                p.hr_c = None
+                p.hr_prompts = list(clean_prompts)
+                p.hr_negative_prompts = [negative_text]
+                p.hr_extra_network_data = parsed_extra
+                p.hr_upscale_to_x = 1024
+                p.hr_upscale_to_y = 1024
+            with mock.patch.object(sd_models.model_data, "sd_model", te), \
+                 mock.patch.object(sd_models.model_data, "was_loaded_at_least_once", True):
+                if is_hr_pass:
+                    p.calculate_hr_conds()
+                else:
+                    p.setup_conds()
+            if is_hr_pass:
+                return p.hr_uc[0][0].cond.clone(), p.hr_c.batch[0][0].schedules[0].cond.clone()
+            return p.uc[0][0].cond.clone(), p.c.batch[0][0].schedules[0].cond.clone()
+
+        saved_c_16 = list(processing.StableDiffusionProcessing.cached_c)
+        saved_uc_16 = list(processing.StableDiffusionProcessing.cached_uc)
+        saved_hr_c_16 = list(processing.StableDiffusionProcessingTxt2Img.cached_hr_c)
+        saved_hr_uc_16 = list(processing.StableDiffusionProcessingTxt2Img.cached_hr_uc)
+        try:
+            with mock.patch.dict(
+                shared.opts.data,
+                {
+                    "persistent_cond_cache": True,
+                    "use_old_scheduling": False,
+                    "dynamic_clip_skip_enabled": False,
+                    "CLIP_stop_at_last_layers": 1,
+                },
+            ):
+                # S0: base -> <lora:X:0.8> -> <lora:X:0.8:start=0.5> -> <lora:X:0.8:end=0.5> == fresh end=0.5
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                te_s0_hist = make_dynamic_vbar_te(with_callback=True)
+                run_vbar_cond_step(te_s0_hist, "a dog", "lowres", "base", None)
+                run_vbar_cond_step(te_s0_hist, "a dog <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+                run_vbar_cond_step(te_s0_hist, "a dog <lora:X:0.8:start=0.5>", "lowres", "hooked:X:0.8", "X:0.8")
+                uc_s0_hist, c_s0_hist = run_vbar_cond_step(te_s0_hist, "a dog <lora:X:0.8:end=0.5>", "lowres", "hooked:X:0.8", "X:0.8")
+
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                te_s0_direct = make_dynamic_vbar_te(with_callback=True)
+                run_vbar_cond_step(te_s0_direct, "a dog", "lowres", "base", None)
+                uc_s0_direct, c_s0_direct = run_vbar_cond_step(te_s0_direct, "a dog <lora:X:0.8:end=0.5>", "lowres", "hooked:X:0.8", "X:0.8")
+
+                # Red-to-green: without callback, S0 diverges
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                te_s0_nofix_h = make_dynamic_vbar_te(with_callback=False)
+                run_vbar_cond_step(te_s0_nofix_h, "a dog", "lowres", "base", None)
+                run_vbar_cond_step(te_s0_nofix_h, "a dog <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+                run_vbar_cond_step(te_s0_nofix_h, "a dog <lora:X:0.8:start=0.5>", "lowres", "hooked:X:0.8", "X:0.8")
+                uc_nofix_h, _ = run_vbar_cond_step(te_s0_nofix_h, "a dog <lora:X:0.8:end=0.5>", "lowres", "hooked:X:0.8", "X:0.8")
+
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                te_s0_nofix_d = make_dynamic_vbar_te(with_callback=False)
+                run_vbar_cond_step(te_s0_nofix_d, "a dog", "lowres", "base", None)
+                uc_nofix_d, _ = run_vbar_cond_step(te_s0_nofix_d, "a dog <lora:X:0.8:end=0.5>", "lowres", "hooked:X:0.8", "X:0.8")
+                s0_red_to_green = not torch.equal(uc_nofix_h, uc_nofix_d)
+
+                # Clean reference for ("a cat <lora:X:0.8>", "lowres")
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                te_clean_cat = make_dynamic_vbar_te(with_callback=True)
+                uc_clean_cat, c_clean_cat = run_vbar_cond_step(te_clean_cat, "a cat <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+
+                # S1 (hires flip): Gen A X:0.8 -> hires Y:0.5 -> Gen B X:0.8 with uc HIT ("lowres") & c MISS ("a cat")
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                processing.StableDiffusionProcessingTxt2Img.cached_hr_c[:] = [None, None]
+                processing.StableDiffusionProcessingTxt2Img.cached_hr_uc[:] = [None, None]
+                te_s1 = make_dynamic_vbar_te(with_callback=True)
+                run_vbar_cond_step(te_s1, "a dog <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+                run_vbar_cond_step(te_s1, "a dog <lora:Y:0.5>", "lowres", "static:Y:0.5", "Y:0.5", is_hr_pass=True)
+                uc_s1, c_s1 = run_vbar_cond_step(te_s1, "a cat <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+
+                # S2 (eviction / unload + repeated reload of SAME patcher): Gen A -> te.unload() -> Gen B with uc HIT ("lowres") & c MISS ("a cat")
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                te_s2 = make_dynamic_vbar_te(with_callback=True)
+                run_vbar_cond_step(te_s2, "a dog <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+                te_s2.unload()
+                uc_s2, c_s2 = run_vbar_cond_step(te_s2, "a cat <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8")
+
+                # S3 (hires ckpt switch): warm model B with "blurry" -> run model B ("a cat", "lowres") vs fresh model B
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                processing.StableDiffusionProcessingTxt2Img.cached_hr_c[:] = [None, None]
+                processing.StableDiffusionProcessingTxt2Img.cached_hr_uc[:] = [None, None]
+                te_s3_warm = make_dynamic_vbar_te(seed=29, with_callback=True, ckpt_info="fake_hr_ckpt_B")
+                run_vbar_cond_step(te_s3_warm, "a dog <lora:X:0.8>", "blurry", "static:X:0.8", "X:0.8", is_hr_pass=True)
+                uc_s3, c_s3 = run_vbar_cond_step(te_s3_warm, "a cat <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8", is_hr_pass=True)
+
+                processing.StableDiffusionProcessing.cached_c[:] = [None, None]
+                processing.StableDiffusionProcessing.cached_uc[:] = [None, None]
+                processing.StableDiffusionProcessingTxt2Img.cached_hr_c[:] = [None, None]
+                processing.StableDiffusionProcessingTxt2Img.cached_hr_uc[:] = [None, None]
+                te_s3_fresh = make_dynamic_vbar_te(seed=29, with_callback=True, ckpt_info="fake_hr_ckpt_B")
+                uc_s3_fresh, c_s3_fresh = run_vbar_cond_step(te_s3_fresh, "a cat <lora:X:0.8>", "lowres", "static:X:0.8", "X:0.8", is_hr_pass=True)
+
+                # S4 (native routes): positive before negative, cold vs warm across 2 calls and vs negative-first precision
+                te_s4 = make_dynamic_vbar_te(seed=37, with_callback=True)
+                te_s4.set_lora("static:X:0.8", "X:0.8")
+                p_nat = types.SimpleNamespace(sd_model=te_s4, extra_generation_params={})
+                with mock.patch.object(prompt_route, "route", return_value="sd1"), \
+                     mock.patch.object(prompt_route, "notices", return_value=[]):
+                    nat_cold = native_pipeline.conds(p_nat, te_s4.clip, "a cat", "lowres", 20)
+                    nat_warm = native_pipeline.conds(p_nat, te_s4.clip, "a cat", "lowres", 20)
+                te_s4_neg_first = make_dynamic_vbar_te(seed=37, with_callback=True)
+                te_s4_neg_first.set_lora("static:X:0.8", "X:0.8")
+                neg_first = te_s4_neg_first.encode_text("lowres")
+                pos_second = te_s4_neg_first.encode_text("a cat")
+                nat_pos_1 = nat_cold[0][0][0][1][0][0]
+                nat_neg_1 = nat_cold[1][0][0][1][0][0]
+                nat_pos_2 = nat_warm[0][0][0][1][0][0]
+                nat_neg_2 = nat_warm[1][0][0][1][0][0]
+        finally:
+            processing.StableDiffusionProcessing.cached_c[:] = saved_c_16
+            processing.StableDiffusionProcessing.cached_uc[:] = saved_uc_16
+            processing.StableDiffusionProcessingTxt2Img.cached_hr_c[:] = saved_hr_c_16
+            processing.StableDiffusionProcessingTxt2Img.cached_hr_uc[:] = saved_hr_uc_16
+
+        checks["dynamic TE VBAR history independence across S0, S1 hires flip, S2 eviction, S3 hires ckpt, and native routes"] = (
+            s0_red_to_green
+            and torch.equal(uc_s0_hist, uc_s0_direct)
+            and torch.equal(c_s0_hist, c_s0_direct)
+            and torch.equal(uc_s1, uc_clean_cat)
+            and torch.equal(c_s1, c_clean_cat)
+            and torch.equal(uc_s2, uc_clean_cat)
+            and torch.equal(c_s2, c_clean_cat)
+            and torch.equal(uc_s3, uc_s3_fresh)
+            and torch.equal(c_s3, c_s3_fresh)
+            and torch.equal(nat_pos_1, nat_pos_2)
+            and torch.equal(nat_neg_1, nat_neg_2)
+            and torch.equal(nat_pos_1, pos_second)
+            and torch.equal(nat_neg_1, neg_first)
+        )
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

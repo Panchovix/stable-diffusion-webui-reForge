@@ -1,9 +1,101 @@
 import types
 import torch
-from modules.sd_hijack_clip import FrozenCLIPEmbedderWithCustomWords
+import comfy.ops as comfy_ops
 from comfy import model_management
+from comfy.model_patcher import CallbacksMP, LowVramPatch
+from comfy.quant_ops import QuantizedTensor
+from modules.sd_hijack_clip import FrozenCLIPEmbedderWithCustomWords
 from modules import sd_models
 from modules.shared import opts
+
+
+class _RoundedLowVramPatch(LowVramPatch):
+    def __call__(self, weight):
+        out = super().__call__(weight)
+        target_dtype = getattr(self, '_vbar_dtype', out.dtype)
+        if target_dtype != out.dtype:
+            mod_ref = getattr(self, '_vbar_mod_ref', None)
+            if mod_ref is not None:
+                mod = mod_ref()
+                seed = comfy_ops.comfy.utils.string_to_seed(mod.seed_key) if mod is not None else 0
+                out = comfy_ops.comfy.float.stochastic_rounding(out, target_dtype, seed=seed).to(dtype=out.dtype)
+            else:
+                out = out.to(dtype=target_dtype).to(dtype=out.dtype)
+        return out
+
+
+def _make_vbar_sync_fn(mod, param_key, v_attr):
+    import weakref
+    mod_ref = weakref.ref(mod)
+
+    def _sync(x):
+        m = mod_ref()
+        if m is None or isinstance(x, QuantizedTensor):
+            return x
+        prefetch = getattr(m, '_prefetch', None)
+        if prefetch is None or prefetch['resident']:
+            return x
+        if prefetch['signature'] is not None:
+            v = getattr(m, v_attr, None)
+            if isinstance(v, QuantizedTensor):
+                return v.to(dtype=x.dtype).dequantize()
+            if v is not None and v.dtype != x.dtype:
+                return v.to(dtype=x.dtype)
+            return x
+        param = getattr(m, param_key, None)
+        if isinstance(param, QuantizedTensor):
+            seed = comfy_ops.comfy.utils.string_to_seed(m.seed_key)
+            y = param.requantize_from_float(x, scale='recalculate', stochastic_rounding=seed)
+            return y.to(dtype=x.dtype).dequantize()
+        return x
+
+    _sync._is_vbar_sync_fn = True
+    return _sync
+
+
+def _apply_vbar_lora_rounding(patcher, *_args, **_kwargs):
+    if patcher is None or not patcher.is_dynamic() or not patcher.patches:
+        return
+    import weakref
+    for m in patcher.model.modules():
+        if not hasattr(m, '_v'):
+            continue
+        for param_key, v_attr in (('weight', '_v_weight'), ('bias', '_v_bias')):
+            lowvram_fn = getattr(m, param_key + '_lowvram_function', None)
+            if lowvram_fn is None:
+                continue
+            param = getattr(m, param_key, None)
+            if param is None:
+                continue
+            if isinstance(param, QuantizedTensor):
+                if not getattr(m, '_full_precision_mm', False):
+                    continue
+                fns = getattr(m, param_key + '_function', None)
+                if isinstance(fns, list) and not any(getattr(fn, '_is_vbar_sync_fn', False) for fn in fns):
+                    fns.insert(0, _make_vbar_sync_fn(m, param_key, v_attr))
+                continue
+            model_dtype = getattr(param, '_model_dtype', None) or getattr(m, param_key + '_comfy_model_dtype', None) or param.dtype
+            if model_dtype == torch.float32:
+                continue
+            if isinstance(lowvram_fn, LowVramPatch):
+                lowvram_fn._vbar_dtype = model_dtype
+                lowvram_fn._vbar_mod_ref = None if model_dtype in (torch.float16, torch.bfloat16) else weakref.ref(m)
+                if not isinstance(lowvram_fn, _RoundedLowVramPatch):
+                    lowvram_fn.__class__ = _RoundedLowVramPatch
+
+
+def install_dynamic_vbar_rounding(target=None):
+    if target is None:
+        target = sd_models.model_data.sd_model
+    clip = getattr(getattr(target, 'forge_objects', None), 'clip', target)
+    patcher = getattr(clip, 'patcher', None)
+    if patcher is None or not hasattr(patcher, 'callbacks'):
+        return
+    existing = patcher.callbacks.get(CallbacksMP.ON_LOAD, {}).get('vbar_lora_round', ())
+    if _apply_vbar_lora_rounding not in existing:
+        patcher.add_callback_with_key(CallbacksMP.ON_LOAD, 'vbar_lora_round', _apply_vbar_lora_rounding)
+    if patcher.is_dynamic() and patcher.patches:
+        _apply_vbar_lora_rounding(patcher)
 
 
 def move_clip_to_gpu():
@@ -11,6 +103,7 @@ def move_clip_to_gpu():
         print('Error: CLIP called before SD is loaded!')
         return
 
+    install_dynamic_vbar_rounding(sd_models.model_data.sd_model)
     model_management.load_model_gpu(sd_models.model_data.sd_model.forge_objects.clip.patcher)
     return
 
