@@ -1238,24 +1238,28 @@ def hires(p, family, unet, objects, latent, variant=None):
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
 
-    if getattr(p, 'hr_checkpoint_info', None) is not None:
-        notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
-    latent = upscale(p, family, objects.vae, latent)
-    spec = family_controls.mu_default(family, variant)
-    if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
-        width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
-        first, mu = resolution_mu(spec, p.width, p.height), resolution_mu(spec, width, height)
-        # the second pass takes the mu of its own size, unless a script replaced the model sampling of the first
-        if mu != first and getattr(unet.get_model_object('model_sampling'), 'shift', None) == first:
-            p.extra_generation_params['Hires Mu'] = mu
-            unet = model_advanced.model_sampling_flux(unet, mu, mu, width, height)
-    steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
-    p.extra_generation_params['Hires CFG Scale'] = cfg
-    shared.state.nextjob()
-    groups = batches(p.hr_prompts, p.hr_negative_prompts)
-    scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps) for g in groups]
-    return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
-                  scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True)
+    p.is_hr_pass = True
+    try:
+        if getattr(p, 'hr_checkpoint_info', None) is not None:
+            notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
+        latent = upscale(p, family, objects.vae, latent)
+        spec = family_controls.mu_default(family, variant)
+        if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
+            width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
+            first, mu = resolution_mu(spec, p.width, p.height), resolution_mu(spec, width, height)
+            # the second pass takes the mu of its own size, unless a script replaced the model sampling of the first
+            if mu != first and getattr(unet.get_model_object('model_sampling'), 'shift', None) == first:
+                p.extra_generation_params['Hires Mu'] = mu
+                unet = model_advanced.model_sampling_flux(unet, mu, mu, width, height)
+        steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
+        p.extra_generation_params['Hires CFG Scale'] = cfg
+        shared.state.nextjob()
+        groups = batches(p.hr_prompts, p.hr_negative_prompts)
+        scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps) for g in groups]
+        return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
+                      scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True)
+    finally:
+        p.is_hr_pass = False
 
 
 def cold_start(unet):

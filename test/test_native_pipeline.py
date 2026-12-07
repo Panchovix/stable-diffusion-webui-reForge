@@ -899,6 +899,32 @@ def run_checks():
         refused = "hires fix of a finished image" in str(e)
     checks["toy generate hires: the upscale of a finished image stops with a legible error"] = refused
 
+    original_passes = native_pipeline.passes
+
+    def flagged_passes(p, *args, fail=False, **kwargs):
+        flags.append(p.is_hr_pass)
+        if fail and kwargs.get("hires"):
+            raise RuntimeError("hires failed")
+        return original_passes(p, *args, **kwargs)
+
+    flags = []
+    p = hires_p("Anima", 48, 48, is_hr_pass=False)
+    native_pipeline.passes = flagged_passes
+    try:
+        toy_generate(p)
+        done = p.is_hr_pass
+        failing = hires_p("Anima", 48, 48, is_hr_pass=False)
+        native_pipeline.passes = functools.partial(flagged_passes, fail=True)
+        try:
+            toy_generate(failing)
+            raised = False
+        except RuntimeError:
+            raised = True
+    finally:
+        native_pipeline.passes = original_passes
+    checks["toy generate hires: p.is_hr_pass is True during the hires pass only and False after it, also when the hires pass fails"] = (
+        flags == [False, True, False, True] and done is False and raised and failing.is_hr_pass is False)
+
     def krea2_hires(**fields):
         p = hires_p("Krea2", 64, 64, **fields)
         p.sd_model.forge_objects.unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)
