@@ -1,5 +1,5 @@
 import launch
-import pkg_resources
+import importlib.metadata
 import sys
 import os
 import shutil
@@ -19,7 +19,9 @@ def comparable_version(version: str) -> Tuple:
 
 def get_installed_version(package: str) -> Optional[str]:
     try:
-        return pkg_resources.get_distribution(package).version
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return None
     except Exception:
         return None
 
@@ -148,5 +150,13 @@ try_install_from_wheel(
         "DEPTH_ANYTHING_WHEEL",
         "https://github.com/huchenlei/Depth-Anything/releases/download/v1.0.0/depth_anything-2024.1.22.0-py2.py3-none-any.whl",
     ),
+)
+try_install_from_wheel(
+    "depth_anything_v2",
+    wheel_url=os.environ.get(
+        "DEPTH_ANYTHING_V2_WHEEL",
+        "https://github.com/MackinationsAi/UDAV2-ControlNet/releases/download/v1.0.0/depth_anything_v2-2024.7.1.0-py2.py3-none-any.whl",
+    ),
+    version="2024.7.1.0",
 )
 try_remove_legacy_submodule()

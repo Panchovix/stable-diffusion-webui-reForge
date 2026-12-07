@@ -590,11 +590,27 @@ model_normal_bae = None
 
 
 def normal_bae(img, res=512, **kwargs):
-    pass
+    from modules_forge.shared import supported_preprocessors
+
+    out = supported_preprocessors['normalbae'](img, resolution=res or 512)
+    return out, True
 
 
 def unload_normal_bae():
-    pass
+    from modules_forge import forge_memory
+    from modules_forge._comfy import model_management
+    from modules_forge.shared import supported_preprocessors
+
+    pp = supported_preprocessors.get('normalbae')
+    if pp is not None and pp.model_patcher is not None:
+        target_id = id(pp.model_patcher.model)
+        keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) != target_id]
+        if len(keep) != len(model_management.current_loaded_models):
+            try:
+                for device in model_management.get_all_torch_devices():
+                    model_management.free_memory(1e30, device, keep)
+            finally:
+                forge_memory.drop_unloaded_models()
 
 
 model_oneformer_coco = None

@@ -44,6 +44,8 @@ class Preprocessor:
             dtype = torch.float32
         model.eval()
         model = model.to(device=offload_device, dtype=dtype)
+        if not hasattr(model, "get_dtype"):
+            model.get_dtype = lambda _dt=dtype: _dt
         self.model_patcher = ModelPatcher(
             model=model,
             load_device=load_device,
