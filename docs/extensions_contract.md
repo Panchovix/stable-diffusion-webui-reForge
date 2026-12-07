@@ -37,6 +37,36 @@ What the CFG callbacks get on the native route:
 - `CFGDenoisedParams.x` is the output of `predict_noise` (after CFG), its `inner_model` the comfy model. On the A1111 route it is the output of `sampling_function`, also after CFG, and `inner_model` the k-diffusion wrapper of the model. On both routes an `x` the callback sets replaces the denoised.
 - Samplers with several model evaluations per step (Heun, DPM2) fire the callbacks more than once per step, as on the A1111 route.
 
+## DiT hooks on the native route
+
+The native families run the diffusion models of ComfyUI (`comfy/ldm/`), and each one reads a different set of the hooks of `transformer_options`. What an extension can hook on Anima, MOSS-Image and Krea2:
+
+| Hook | Anima (`comfy/ldm/cosmos/predict2.py`, `comfy/ldm/anima/model.py`) | MOSS-Image (`comfy/ldm/moss_image/model.py`) | Krea2 (`comfy/ldm/krea2/model.py`) |
+|---|---|---|---|
+| `patches_replace` | no | `patches_replace["dit"][("single_block", i)]` | no |
+| `attn1_patch` / `attn2_patch` | yes, on the input side: it gets `q_input=x` and `k_input=v_input=context` before the projections and returns a dict `{q, k, v, pe}` | no | `attn1_patch` after the projection and the QK norm, it can return an `attn_mask`. Only inside the blocks (`block_index` set), not in the text fusion |
+| `attn1_output_patch` / `attn2_output_patch` | no | no | `attn1_output_patch` |
+| `mlp_patch`, `post_input` | yes | no | `post_input` |
+| `WrappersMP.DIFFUSION_MODEL` wrapper | `MiniTrainDIT.forward` | yes | yes |
+| `optimized_attention_override` | every attention of the DiT goes through `optimized_attention(..., transformer_options=...)`. The `llm_adapter` calls `F.scaled_dot_product_attention` directly | yes, in `attention()`, with the mask of the text bias | yes |
+| `attn_op` per instance | `Attention.__init__` sets `self.attn_op` and `compute_attention` calls it as an attribute, so it can be swapped per module | does not apply | does not apply |
+| Text and image | separate cross attention, `cross_attn(x, crossattn_emb)`, the self attention sees only the image | joint attention, image first and text after it | joint attention, text first, `transformer_options["img_slice"]` gives the image range |
+| Context the DiT gets | the text has already gone through the `llm_adapter` (`extra_conds` in `comfy/model_base.py`) and is padded to 512 tokens: `c_crossattn` is `(B, max(512, L), 1024)`, the text axis is 1 | `c_crossattn` `(B, L, 4096)` and `context_attention_bias` when the prompt has weights | `c_crossattn` `(B, L, layers * dim)`, unpacked in `_unpack_context` |
+
+Forge Neo moves the Anima `llm_adapter` into the text encoder, so its Anima context has one more unit axis than in reForge: code written for Neo that squeezes or indexes the text axis of Anima has to take axis 1 here.
+
+Detection: `p.sd_model.family.name` is the class name of the ComfyUI model config (`Anima`, `MOSSImage`, `Krea2`, `ZImage`, `Lumina2`, `Flux`, ...), the same names Forge Neo uses for its engines, and `p.sd_model.family.arch` is `'dit'` for a DiT and `'unet'` for a UNet (`modules_forge/families.py`). `getattr(getattr(model, "family", None), "name", None) or type(model).__name__` gives the same answer on reForge and the type name on A1111, Forge and Forge Neo.
+
+Extra texts: `prompt_route.encode(clip, prompt_route.route(sd_model), text)` (`modules_forge/prompt_route.py`, with `clip = sd_model.forge_objects.clip`) encodes a text with the same route as the prompt and returns ComfyUI conditioning, `[[tensor, extras]]`. For Anima `extras` carries `t5xxl_ids` and `t5xxl_weights`.
+
+Where to install the hooks: in `process_before_every_sampling`, which runs once per generation on the native route, put a clone of `p.sd_model.forge_objects.unet` with the hooks back in `p.sd_model.forge_objects.unet`. The first pass and hires fix sample with that `unet`. `forge_objects` is rebuilt at the start of every batch from `forge_objects_original` and `forge_objects_after_applying_lora` (`modules/processing.py`), so a clone with its own wrappers or `model_options` does not need to be undone: it is dropped with the batch. Wrappers survive the `clone()` of the recipes and of the native ControlNet.
+
+Hires fix: the native route does not call `before_hr` and does not run `process_before_every_sampling` again for the hires pass. `p.is_hr_pass` is `True` while the native hires pass samples and `False` before and after it, also when it fails, as on the A1111 route, so a hook can tell the two passes apart. The latent size the hook sees is the one of the pass.
+
+`sampler_calc_cond_batch_function` has a single owner on the native route: the skip layer guidance recipe of MOSS-Image (`modules_forge/comfy_recipes/slg.py`) sets it, and a second one replaces the first. An extension that needs to change the batched model calls adds a `WrappersMP.CALC_COND_BATCH` wrapper (`comfy/patcher_extension.py`) instead.
+
+torch.compile: an extension that changes modules during the call (swapping `attn_op`, for example) leaves its name in `model_options["transformer_options"]["eager_reason"]` of its clone of the `unet`. While that key holds a text the compiled model runs eager, with the same warning as for the block modifiers (`torch.compile: <reason>, running without torch.compile until that changes`), and the infotext of the images records `eager (<reason>)`, or `<mode>, partly eager (<reason>)` when only some calls of the batch ran eager (`eager_reason` in `modules_forge/torch_compile.py`). The key goes away with the clone at the next batch.
+
 ## LoRA patches and their file name
 
 `UnetPatcher.add_patches(patches, strength_patch=1.0, strength_model=1.0, *, filename=None, online_mode=None)` takes the signature of Forge Neo. With a `filename`, each patch tuple it adds gets it as a 6th element: `(strength_patch, patch, strength_model, offset, function, filename)`. The weight code of ComfyUI reads only the first five, so the weights do not change, with dynamic VRAM and with GGUF as well. One ComfyUI export unpacks exactly five: `create_bypass_injections_from_patches` in `comfy/weight_adapter/bypass.py` raises on a tagged tuple. Nothing in reForge calls it, and the bypass LoRA loader does not read `patches`. `online_mode=True` prints once that reForge has no on-the-fly LoRA and the patches apply as usual.
