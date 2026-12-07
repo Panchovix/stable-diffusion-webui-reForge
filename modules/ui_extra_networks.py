@@ -764,7 +764,9 @@ def pages_in_preferred_order(pages):
     return sorted(pages, key=lambda x: tab_scores[x.name])
 
 
-def create_ui(interface: gr.Blocks, unrelated_tabs, tabname):
+def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
+    """lazy: the cards reach the page when one of the Extra Networks tabs is first opened, and not on every page load."""
+
     ui = ExtraNetworksUi()
     ui.pages = []
     ui.pages_contents = []
@@ -819,7 +821,18 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname):
             create_html()
         return ui.pages_contents
 
-    interface.load(fn=pages_html, inputs=[], outputs=ui.pages).then(fn=None, _js='setupAllResizeHandles', inputs=[], outputs=[], show_progress=False)
+    if not lazy:
+        interface.load(fn=pages_html, inputs=[], outputs=ui.pages).then(fn=None, _js='setupAllResizeHandles', inputs=[], outputs=[], show_progress=False)
+        return ui
+
+    filled = gr.State(False)
+
+    def pages_once(done):
+        return [True, *([gr.skip()] * len(ui.pages) if done else pages_html())]
+
+    for page, tab in zip(ui.stored_extra_pages, related_tabs):
+        tab.select(fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], show_progress=False).then(
+            fn=None, _js=f"function(){{applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles();}}", inputs=[], outputs=[], show_progress=False)
 
     return ui
 
