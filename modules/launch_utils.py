@@ -385,11 +385,8 @@ def prepare_environment():
     torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/cu134")
     torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.15.0 torchvision==0.29.2 --extra-index-url {torch_index_url}")
     if args.use_ipex:
-        errors.print_error_explanation("""
-Intel XPU (--use-ipex) and DirectML are not supported by the reforge_comfy backend.
-Use the lts branch for them: git checkout lts
-""")
-        sys.exit(1)
+        torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/xpu")
+        torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.15.0 torchvision==0.29.1 --index-url {torch_index_url}")
     requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")
     requirements_file_for_npu = os.environ.get('REQS_FILE_FOR_NPU', "requirements_npu.txt")
 
@@ -424,7 +421,8 @@ Use the lts branch for them: git checkout lts
         run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
         startup_timer.record("install torch")
 
-    if not args.skip_torch_cuda_test and not check_run_python("import torch; assert torch.cuda.is_available()"):
+    gpu_check = "import torch; assert torch.xpu.is_available()" if args.use_ipex else "import torch; assert torch.cuda.is_available()"
+    if not args.skip_torch_cuda_test and not check_run_python(gpu_check):
         raise RuntimeError(
             'Torch is not able to use GPU; '
             'add --skip-torch-cuda-test to COMMANDLINE_ARGS variable to disable this check'

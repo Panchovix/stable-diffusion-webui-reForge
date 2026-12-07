@@ -426,7 +426,7 @@ The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of Co
 * A checkpoint with an unknown quantization format fails with a readable error.
 * A LoRA on fp8 weights with partial offload now runs dequantized.
 * Zero terminal SNR with the advanced model sampling script in Flux mode no longer fails.
-* `--use-ipex` stops the launcher with a message that points to the `main` branch.
+* `--use-ipex` installs the PyTorch XPU build (torch 2.15.0+xpu) and runs on Intel GPUs through the native XPU support, not yet tested on Intel hardware.
 * With a CUDA 12.6 torch (GPUs older than Turing), comfy-kitchen warns at startup that its kernels need CUDA 13.0 and runs in eager mode.
 * Python 3.15 is not supported: Gradio 3.41.2 blocks it.
 

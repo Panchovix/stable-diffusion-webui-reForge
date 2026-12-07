@@ -44,9 +44,11 @@ Setting either variable also turns off the automatic choice for GPUs older than 
 - xformers is skipped unless `XFORMERS_PACKAGE` names a build that matches that torch.
 - The comfy-kitchen CUDA kernels are disabled and the warning is printed on every startup, because the build is older than CUDA 13.0.
 
-## DirectML and Intel Arc (IPEX)
+## Intel Arc (XPU) and DirectML
 
-The reforge_comfy backend does not support them: use the `lts` branch (`git checkout lts`). `--use-ipex` stops the launcher with that message and `--directml` is ignored with a warning.
+`--use-ipex` installs the PyTorch XPU build (`torch 2.15.0+xpu` from https://download.pytorch.org/whl/xpu, set `TORCH_INDEX_URL` or `TORCH_COMMAND` to change it) and the backend runs on the Intel GPU through the native XPU support of PyTorch, without intel-extension-for-pytorch. A venv that already has a CUDA torch needs `--reinstall-torch` once. It has not been tested on Intel hardware yet: if something fails, please open an issue with the console log.
+
+DirectML is not supported by the reforge_comfy backend: use the `main-pre-newbackend` branch (`git checkout main-pre-newbackend`). `--directml` is ignored with a warning.
 
 ## Old `repositories/` folders
 

@@ -200,7 +200,7 @@ Some extra flags that can help with performance or save VRAM, or more, depending
 
 (ignored with a warning, kept so old command lines still start)
 
-    --directml (use the lts branch for DirectML)
+    --directml (use the main-pre-newbackend branch for DirectML)
     --disable-ipex-hijack
     --cuda-stream
     --always-normal-vram

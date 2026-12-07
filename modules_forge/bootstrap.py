@@ -71,7 +71,7 @@ SUB_QUAD_HINT = ", the backend sizes the sub-quadratic attention chunks itself"
 IGNORED = {
     "always_normal_vram": "",
     "cuda_stream": "",
-    "directml": ", use the lts branch for DirectML",
+    "directml": ", use the main-pre-newbackend branch for DirectML",
     "disable_ipex_hijack": "",
     "disable_opt_split_attention": ", the default attention is already pytorch attention",
     "lowvram": LOW_VRAM_HINT,
