@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from modules import paths_internal, timer, shared_cmd_options, errors, launch_utils
+from modules_forge import forge_version
 
 checksum_token = "DontStealMyGamePlz__WINNERS_DONT_USE_DRUGS__DONT_COPY_THAT_FLOPPY"
 environment_whitelist = {
@@ -103,6 +104,7 @@ def get_dict():
     res = {
         "Platform": platform.platform(),
         "Python": platform.python_version(),
+        "Release": f"reForge v{forge_version.release}",
         "Version": launch_utils.git_tag(),
         "Commit": launch_utils.commit_hash(),
         "Git status": git_status(paths_internal.script_path),

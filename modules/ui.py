@@ -1,4 +1,5 @@
 import datetime
+import html
 import mimetypes
 import os
 import sys
@@ -25,7 +26,7 @@ import modules.shared as shared
 from modules import prompt_parser
 from modules.sd_hijack import model_hijack
 from modules.infotext_utils import image_from_url_text, PasteField
-from modules_forge import family_controls, family_ui
+from modules_forge import family_controls, family_ui, forge_version
 from modules_forge.forge_canvas.canvas import ForgeCanvas, canvas_head
 
 create_setting_component = ui_settings.create_setting_component
@@ -1017,6 +1018,8 @@ def versions_html():
     python_version = ".".join([str(x) for x in sys.version_info[0:3]])
     commit = launch.commit_hash()
     tag = launch.git_tag()
+    release = getattr(forge_version, "release", None)
+    version_text = f"reForge v{release} ({tag})" if release else tag
 
     if shared.xformers_available:
         import xformers
@@ -1025,9 +1028,9 @@ def versions_html():
         xformers_version = "N/A"
 
     return f"""
-version: <a href="https://github.com/Panchovix/stable-diffusion-webui-reForge/commit/{commit}">{tag}</a>
+version: <a href="https://github.com/Panchovix/stable-diffusion-webui-reForge/commit/{html.escape(commit, quote=True)}">{html.escape(version_text)}</a>
 &#x2000;•&#x2000;
-python: <span title="{sys.version}">{python_version}</span>
+python: <span title="{html.escape(sys.version, quote=True)}">{python_version}</span>
 &#x2000;•&#x2000;
 torch: {getattr(torch, '__long_version__',torch.__version__)}
 &#x2000;•&#x2000;
