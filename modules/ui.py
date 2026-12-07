@@ -237,8 +237,8 @@ def apply_setting(key, value):
     return getattr(opts, key)
 
 
-def create_output_panel(tabname, outdir, toprow=None):
-    return ui_common.create_output_panel(tabname, outdir, toprow)
+def create_output_panel(tabname, outdir, toprow=None, send_to=True):
+    return ui_common.create_output_panel(tabname, outdir, toprow, send_to)
 
 
 
@@ -264,6 +264,7 @@ def create_override_settings_dropdown(tabname, row):
 def create_ui():
     import modules.img2img
     import modules.txt2img
+    import modules.ui_media_tabs
 
     reload_javascript()
 
@@ -933,6 +934,10 @@ def create_ui():
 
     extensions_interface = ui_extensions.create_ui()
     interfaces += [(extensions_interface, "Extensions", "extensions")]
+
+    # built last so the ids other tabs number by themselves (input-accordion-N) stay, shown after img2img
+    media_interfaces = [(interface, modules.ui_media_tabs.LABELS[ifid], ifid) for interface, ifid in zip(modules.ui_media_tabs.create_ui(), scripts.MEDIA_TABS)]
+    interfaces[2:2] = media_interfaces
 
     shared.tab_names = []
     for _interface, label, _ifid in interfaces:

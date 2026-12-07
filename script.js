@@ -28,7 +28,7 @@ function get_uiCurrentTabContent() {
  * Ids of the top-level tabs that generate, each with the toprow and output panel of its id (<id>_prompt, <id>_generate,
  * <id>_gallery, ...). The tab of an id is #tab_<id>, whatever its label.
  */
-var generationTabs = ['txt2img', 'img2img'];
+var generationTabs = ['txt2img', 'img2img', 'video', 'audio'];
 
 /**
  * Id of the generation tab shown, or null when the tab shown does not generate.

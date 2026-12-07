@@ -93,6 +93,18 @@ function switch_to_extras() {
     return Array.from(arguments);
 }
 
+function switch_to_video() {
+    switch_to_tab('video');
+
+    return Array.from(arguments);
+}
+
+function switch_to_audio() {
+    switch_to_tab('audio');
+
+    return Array.from(arguments);
+}
+
 function get_tab_index(tabId) {
     let buttons = gradioApp().getElementById(tabId).querySelector('div').querySelectorAll('button');
     for (let i = 0; i < buttons.length; i++) {
@@ -197,6 +209,15 @@ function submit_img2img() {
     return res;
 }
 
+// outputs: gallery, video, audio, generation_info, html_info, html_log
+function submit_video() {
+    return submit_tab('video', arguments, 6);
+}
+
+function submit_audio() {
+    return submit_tab('audio', arguments, 6);
+}
+
 function submit_extras() {
     showSubmitButtons('extras', false);
 
@@ -235,6 +256,14 @@ function restoreProgressTxt2img() {
 
 function restoreProgressImg2img() {
     return restoreProgressTab('img2img');
+}
+
+function restoreProgressVideo() {
+    return restoreProgressTab('video');
+}
+
+function restoreProgressAudio() {
+    return restoreProgressTab('audio');
 }
 
 

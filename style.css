@@ -300,15 +300,15 @@ input[type="checkbox"].input-accordion-checkbox{
     font-weight: bold;
 }
 
-#txt2img_generate, #img2img_generate {
+#txt2img_generate, #img2img_generate, #video_generate, #audio_generate {
     min-height: 4.5em;
 }
-.generate-box-compact #txt2img_generate, .generate-box-compact #img2img_generate {
+.generate-box-compact #txt2img_generate, .generate-box-compact #img2img_generate, .generate-box-compact #video_generate, .generate-box-compact #audio_generate {
     min-height: 3em;
 }
 
 @media screen and (min-width: 2500px) {
-    #txt2img_gallery, #img2img_gallery {
+    #txt2img_gallery, #img2img_gallery, #video_gallery, #audio_gallery {
         min-height: 768px;
     }
 }
@@ -316,10 +316,10 @@ input[type="checkbox"].input-accordion-checkbox{
 .gradio-gallery .thumbnails img {
     object-fit: scale-down !important;
 }
-#txt2img_actions_column, #img2img_actions_column {
+#txt2img_actions_column, #img2img_actions_column, #video_actions_column, #audio_actions_column {
     gap: 0.5em;
 }
-#txt2img_tools, #img2img_tools{
+#txt2img_tools, #img2img_tools, #video_tools, #audio_tools{
     gap: 0.4em;
 }
 
@@ -938,7 +938,7 @@ footer {
     max-width: 12em;
 }
 
-#txt2img_extra_view, #img2img_extra_view {
+#txt2img_extra_view, #img2img_extra_view, #video_extra_view, #audio_extra_view {
     width: auto;
 }
 
@@ -1184,7 +1184,7 @@ div.accordions > div.input-accordion.input-accordion-open{
 
 /* sticky right hand columns */
 
-#img2img_results, #txt2img_results, #extras_results {
+#img2img_results, #txt2img_results, #video_results, #audio_results, #extras_results {
     position: sticky;
     top: 0.5em;
 }

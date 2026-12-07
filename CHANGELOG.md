@@ -316,6 +316,13 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * `--gradio-auth` and `--gradio-auth-path` ask for a login on Gradio 4 (the API stays open, use `--api-auth`), and Add user name to infotext uses the logged-in user.
 * `--subpath sd` serves the UI and the API under `/sd`, also without a reverse proxy.
 * The progress bar, live preview, tooltips, bracket checker, mobile layout and login form work on Gradio 4 as on Gradio 3.
+* New Video and Audio tabs after img2img (ids `video` and `audio`) generate with the loaded video or audio model and refuse a model of another kind with a message.
+* MiniMax H3 and LTX 2.5 (video with audio) run in the Video tab, the Video and Audio accordions of txt2media and img2img stay as they were.
+* The Video and Audio tabs have runners of their own: ControlNet and Dynamic Prompts show in Video, Dynamic Prompts in Audio, and scripts opt in with `media_tabs`.
+* The Video tab takes the first and last frame as files, which reach the model as bytes like in the API, and its Upscale by goes from 1 to 8 as `video_upscale_by`.
+* The Audio tab sets the BPM, time signature, key and scale, language and audio codes of ACE-Step 1.5 (`recipes.ace15_encode` in the API), pasted back from the infotext.
+* The Video and Audio tabs show the video or audio of their own generation, and paste, styles, Extra Networks, Generate forever and Restore progress work in them.
+* Paste, Send to and the generation info follow the tabs by id, so they keep working with hidden, reordered or renamed tabs.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

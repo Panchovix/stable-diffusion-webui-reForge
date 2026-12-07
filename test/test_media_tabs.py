@@ -67,8 +67,7 @@ def family_checks(checks):
 
 
 def runner_checks(checks, demo):
-    import gradio as gr
-    from modules import scripts, shared, shared_items
+    from modules import scripts, shared, ui_media_tabs
     # loaded with the ControlNet scripts, whose folder is on sys.path only while they load
     ControlNetUiGroup = sys.modules["lib_controlnet.controlnet_ui.controlnet_ui_group"].ControlNetUiGroup
 
@@ -90,50 +89,25 @@ def runner_checks(checks, demo):
     checks["criterion: media_tabs wins over the table, a script in neither shows only in txt2img and img2img, the table matches by title pattern"] = shown == {
         "Marked": [True, True, False, True], "Plain": [True, True, False, False], "Prompts": [True, True, True, True]}
 
-    classic = [g for g in ControlNetUiGroup.all_ui_groups if not g.media]
     unit_count = shared.opts.data.get("control_net_unit_count", 3)
+    classic = [g for g in ControlNetUiGroup.all_ui_groups if not g.media][:2 * unit_count]
     checks["ControlNet: the txt2img and img2img units register their callbacks as before"] = len(classic) == 2 * unit_count and all(g.callbacks_registered for g in classic)
 
-    ids = {}
-    for block in demo.blocks.values():
-        elem_id = getattr(block, "elem_id", None)
-        if elem_id:
-            ids[elem_id] = ids.get(elem_id, 0) + 1
-    built = {}
-    for tabname in scripts.MEDIA_TABS:
-        runner = getattr(scripts, f"scripts_{tabname}")
-        empty = not runner.scripts
-        runner.initialize_scripts(False, tabname=tabname)
-        scripts.scripts_current = runner
-        try:
-            with gr.Blocks() as blocks:
-                gr.Button(elem_id=f"{tabname}_generate")
-                if tabname == "video":
-                    gr.Slider(elem_id=f"{tabname}_width")
-                    gr.Slider(elem_id=f"{tabname}_height")
-                runner.prepare_ui()
-                for category in shared_items.ui_reorder_categories():
-                    if category == "scripts":
-                        runner.setup_ui()
-                    else:
-                        runner.setup_ui_for_section(category)
-        finally:
-            scripts.scripts_current = None
-        built[tabname] = (empty, runner, blocks)
-
-    titles = {tab: sorted(x.title() for x in runner.scripts) for tab, (empty, runner, blocks) in built.items()}
-    checks["runners: scripts_video and scripts_audio start empty and take only the scripts of their tab"] = (
-        all(empty for empty, runner, blocks in built.values()) and titles == {"video": ["Comments", "ControlNet", "Family", "Sampler", "Seed"], "audio": ["Comments", "Family", "Sampler", "Seed"]})
+    runners = {tab: getattr(scripts, f"scripts_{tab}") for tab in scripts.MEDIA_TABS}
+    titles = {tab: sorted(x.title() for x in runner.scripts) for tab, runner in runners.items()}
+    checks["runners: scripts_video and scripts_audio take only the scripts of their tab"] = titles == {
+        "video": ["Comments", "ControlNet", "Family", "Sampler", "Seed"], "audio": ["Comments", "Family", "Sampler", "Seed"]}
     checks["runners: the scripts of a media tab are txt2img-like with the tab as tabname"] = all(
-        x.tabname == tab and x.is_txt2img and not x.is_img2img for tab, (empty, runner, blocks) in built.items() for x in runner.scripts)
+        x.tabname == tab and x.is_txt2img and not x.is_img2img for tab, runner in runners.items() for x in runner.scripts)
 
-    classic_dupes = {k for k, n in ids.items() if n > 1}
-    clashes = {}
-    for tabname, (empty, runner, blocks) in built.items():
-        own = [getattr(b, "elem_id", None) for b in blocks.blocks.values() if getattr(b, "elem_id", None)]
-        clashes[tabname] = sorted({x for x in own if x in ids and x not in classic_dupes and x not in (f"{tabname}_generate", f"{tabname}_width", f"{tabname}_height")})
-    checks["runners: the element ids of a media tab do not take ids that are unique in txt2img and img2img"] = clashes == {"video": [], "audio": []}
-    video = built["video"][1]
+    media_blocks = {key for tab in scripts.MEDIA_TABS for key in ui_media_tabs.tabs[tab].interface.blocks}
+    rest = {}
+    for key, block in demo.blocks.items():
+        if key not in media_blocks and getattr(block, "elem_id", None):
+            rest[block.elem_id] = rest.get(block.elem_id, 0) + 1
+    clashes = {tab: sorted({b.elem_id for b in ui_media_tabs.tabs[tab].interface.blocks.values() if getattr(b, "elem_id", None) and rest.get(b.elem_id) == 1}) for tab in scripts.MEDIA_TABS}
+    checks["runners: the element ids of a media tab do not take ids that are unique in the rest of the UI"] = clashes == {"video": [], "audio": []}
+    video = runners["video"]
     checks["runners: built-in ids take the tab as prefix"] = (
         video.script("Sampler").steps.elem_id == "video_steps" and video.script("Seed").seed.elem_id == "video_seed" and video.script("Family").family.frames.elem_id == "video_family_frames")
 
@@ -141,6 +115,134 @@ def runner_checks(checks, demo):
     checks["ControlNet: the units of the Video tab take its generate button and size, and register their callbacks there"] = (
         len(media) == unit_count and all(g.callbacks_registered and g.submit_button.elem_id == "video_generate" and g.width_slider.elem_id == "video_width" for g in media)
         and not any(g.tabname == "audio" for g in ControlNetUiGroup.all_ui_groups))
+
+
+def ui_checks(checks, demo):
+    import gradio as gr
+    from modules import infotext_utils, scripts, shared, ui_media_tabs
+
+    checks["tabs: Video and Audio right after img2img, with ids video and audio"] = shared.tab_names[:5] == [infotext_utils.tab_labels.get("txt2img", "txt2img"), "img2img", "Video", "Audio", "Extras"]
+    config = demo.get_config_file()
+    ids = {c["id"] for c in config["components"]}
+    missing = [cid for dep in config["dependencies"] for cid in dep.get("inputs", []) + dep.get("outputs", []) if cid not in ids]
+    elems = {c.get("props", {}).get("elem_id") for c in config["components"]}
+    checks["tabs: every event of the UI points to components that exist, the tabs have their toprow, outputs and Extra Networks"] = not missing and {
+        f"{tab}_{x}" for tab in ("video", "audio") for x in ("generate", "prompt", "gallery", "video", "audio", "extra_tabs", "steps", "seed", "cfg_scale", "batch_count")} <= elems and {"tab_video", "tab_audio"} <= elems
+    checks["tabs: the Video tab has a size, the Audio tab a batch size and no size"] = {"video_width", "video_height", "audio_batch_size"} <= elems and not {"audio_width", "audio_height", "video_batch_size"} & elems
+    checks["tabs: no send to buttons under the outputs of the media tabs"] = not any(x and x.startswith(("video_send_to", "audio_send_to")) for x in elems)
+
+    video, audio = (scripts.scripts_video.script("Family").family, scripts.scripts_audio.script("Family").family)
+    checks["Family in the Video tab: Family and Video only, first and last frame as files of bytes, Upscale by 1 to 8 as the API"] = (
+        video.audio is None and video.references is None and isinstance(video.first_frame, gr.File) and video.first_frame.type == "binary" and video.upscale_by.maximum == 8.0)
+    checks["Family in the Audio tab: Family and Audio with the musical arguments of ACE-Step 1.5"] = (
+        audio.video is None and audio.music is not None and [x for x in audio.names if x not in ("variant", "shift", "mu_by_resolution")] == ["audio_duration", "lyrics", "bpm", "timesignature", "language", "keyscale", "generate_audio_codes"])
+
+    fields = {tab: [x.label for x in infotext_utils.paste_fields[tab]["fields"] if isinstance(x.label, str)] for tab in ("video", "audio")}
+    checks["paste: the media tabs take Prompt, Steps, Seed and the fields of their kind from an infotext"] = (
+        {"Prompt", "Negative prompt", "CFG scale", "Size-1", "Steps", "Seed", "Frames", "FPS"} <= set(fields["video"]) and {"Prompt", "Batch size", "Steps", "Seed", "Duration", "Lyrics"} <= set(fields["audio"])
+        and infotext_utils.paste_fields["video"]["override_settings_component"] is not None)
+    pasted = {x.component.elem_id: x.function({"Audio encode recipe": "ace15_encode", "Audio encode recipe arguments": '{"bpm": 90, "keyscale": "A minor"}'})
+              for x in infotext_utils.paste_fields["audio"]["fields"] if x.function is not None and "family_" in (x.component.elem_id or "")}
+    checks["paste: the ACE-Step 1.5 arguments of an infotext, the defaults for the ones it does not have"] = (
+        pasted.get("audio_family_bpm") == 90 and pasted.get("audio_family_keyscale") == "A minor" and pasted.get("audio_family_timesignature") == "2" and pasted.get("audio_family_generate_audio_codes") is True)
+
+    res = ui_media_tabs.restore_progress("task(none)")
+    checks["restore progress: the fallback fills the video and audio outputs"] = len(res) == 6 and "Couldn't restore progress" in res[-1]
+
+
+def generation_checks(checks):
+    import base64
+    import io
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from modules import call_queue, processing, scripts, sd_models, ui_media_tabs
+    from modules.api import api
+    from modules_forge import media
+
+    seen = {}
+
+    def fabricated(p):
+        seen["p"] = p
+        return processing.Processed(p, [Image.new("RGB", (64, 48))], seed=1, info="x", infotexts=["x"], media=seen.get("media", []))
+
+    app = FastAPI()
+    api.Api(app, call_queue.queue_lock)
+    client = TestClient(app)
+    originals = api.process_images, processing.process_images
+    api.process_images = processing.process_images = fabricated
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 24), (200, 30, 90)).save(buffer, format="PNG")
+    png = buffer.getvalue()
+    request = types.SimpleNamespace(username=None)
+
+    def tab_p(tab, values):
+        state = ui_media_tabs.tabs[tab]
+        runner = state.runner
+        given = {x: x.value for x in state.inputs[1:]}
+        named = dict(zip(state.names, state.inputs[1:]))
+        family = runner.script("Family").family
+        sampler, seed = runner.script("Sampler"), runner.script("Seed")
+        where = {"steps": sampler.steps, "sampler_name": sampler.sampler_name, "scheduler": sampler.scheduler, "seed": seed.seed, **named,
+                 **{name: x for name, x in zip(family.names, family.inputs)}}
+        for key, value in values.items():
+            given[where[key]] = value
+        # the index the Script list gives after its preprocess, None is 0
+        given[runner.inputs[0]] = 0
+        seen.pop("p", None)
+        out = ui_media_tabs.generate_function(tab, "task(test)", request, *[given[x] for x in state.inputs[1:]])
+        return seen.get("p"), out
+
+    def differ(tab, ref):
+        found = [x for x in fields if tab is None or ref is None or getattr(tab, x) != getattr(ref, x)]
+        for x in found:
+            print(f"differs: {x}: tab {getattr(tab, x, None)!r:.120} api {getattr(ref, x, None)!r:.120}")
+        return found
+
+    def api_p(payload):
+        seen.pop("p", None)
+        status = client.post("/sdapi/v1/txt2img", json=payload).status_code
+        return seen.get("p"), status
+
+    # denoising_strength is left out: without hires fix it does nothing, the API has the None of StableDiffusionProcessing and txt2img its slider
+    fields = ("prompt", "negative_prompt", "styles", "seed", "subseed", "subseed_strength", "seed_resize_from_h", "seed_resize_from_w", "sampler_name", "scheduler", "steps", "cfg_scale",
+              "width", "height", "n_iter", "batch_size", "enable_hr", "variant", "shift", "mu_by_resolution", "frames", "fps", "first_frame", "last_frame",
+              "reference_images", "reference_videos", "reference_audios", "video_upscaler", "video_upscale_by", "duration", "lyrics", "recipes", "override_settings", "stage_sigmas", "camera_pose")
+    common = {"prompt": "a cat on a boat", "negative_prompt": "blurry", "steps": 9, "sampler_name": "Euler", "scheduler": "Karras", "cfg_scale": 1.5, "seed": 1234, "n_iter": 2}
+    try:
+        sd_models.model_data.sd_model = stub("MiniMaxH3")
+        tab, out = tab_p("video", dict(common, width=320, height=192, frames=41, fps=12.5, first_frame=png, upscaler="Lanczos", upscale_by=1.5))
+        ref, status = api_p(dict(common, width=320, height=192, frames=41, fps=12.5, first_frame=base64.b64encode(png).decode(), video_upscaler="Lanczos", video_upscale_by=1.5))
+        diff = differ(tab, ref)
+        checks["parity: a video request from the Video tab builds the p of the same request to /sdapi/v1/txt2img"] = status == 200 and tab is not None and diff == []
+        checks["parity: the first frame reaches p as the bytes of the file, as from the API"] = tab is not None and tab.first_frame == png and tab.scripts is scripts.scripts_video and not tab.is_api
+
+        sd_models.model_data.sd_model = stub("ACEStep15")
+        music = {"bpm": 96, "timesignature": "4", "language": "es", "keyscale": "A minor", "generate_audio_codes": False}
+        tab, out = tab_p("audio", dict(common, batch_size=2, audio_duration=12.5, lyrics="la la\nla", **music))
+        ref, status = api_p(dict(common, batch_size=2, duration=12.5, lyrics="la la\nla", recipes={"ace15_encode": music}))
+        diff = differ(tab, ref)
+        checks["parity: an audio request with the ACE-Step 1.5 arguments from the Audio tab builds the p of the same request to /sdapi/v1/txt2img"] = status == 200 and tab is not None and diff == []
+        tab, out = tab_p("audio", dict(common, audio_duration=0, lyrics=""))
+        checks["parity: the ACE-Step 1.5 arguments at their defaults leave recipes empty, 0 leaves the duration to the family"] = tab is not None and tab.recipes is None and tab.duration is None
+
+        refused = {}
+        for tab, name in (("video", "Anima"), ("video", "ACEStep15"), ("audio", "MiniMaxH3"), ("audio", "Anima")):
+            sd_models.model_data.sd_model = stub(name)
+            made, out = tab_p(tab, dict(common))
+            refused[(tab, name)] = out[-1] if made is None and out[0] is None else None
+        checks["kind: a tab refuses a model of another kind before it generates, with the tab that makes it, as a message and not an exception"] = (
+            all(refused.values()) and "the Video tab" in refused[("audio", "MiniMaxH3")] and "the Audio tab" in refused[("video", "ACEStep15")]
+            and refused[("video", "Anima")].startswith("<div class='error'>The Video tab makes video"))
+
+        sd_models.model_data.sd_model = stub("MiniMaxH3")
+        seen["media"] = [media.MediaResult("av", None, 24.0, path="/outputs/first.mp4"), media.MediaResult("av", None, 24.0, path="/outputs/second.mp4")]
+        tab, out = tab_p("video", dict(common))
+        seen.pop("media")
+        checks["outputs: the video of this generation goes to the player, with no audio player"] = out[1].get("value") == "/outputs/first.mp4" and out[1].get("visible") and not out[2].get("visible")
+    finally:
+        api.process_images, processing.process_images = originals
+        sd_models.model_data.sd_model = None
 
 
 def run_checks():
@@ -151,6 +253,8 @@ def run_checks():
     demo = ui.create_ui()
     family_checks(checks)
     runner_checks(checks, demo)
+    ui_checks(checks, demo)
+    generation_checks(checks)
 
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

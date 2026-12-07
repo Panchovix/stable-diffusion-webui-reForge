@@ -19,6 +19,16 @@ function update_img2img_tokens(...args) {
     return update_tab_tokens('img2img', args);
 }
 
+function update_video_tokens(...args) {
+    // Called from Gradio
+    return update_tab_tokens('video', args);
+}
+
+function update_audio_tokens(...args) {
+    // Called from Gradio
+    return update_tab_tokens('audio', args);
+}
+
 function update_token_counter(button_id) {
     promptTokenCountUpdateFunctions[button_id]?.();
 }
@@ -42,6 +52,16 @@ function recalculate_prompts_txt2img() {
 function recalculate_prompts_img2img() {
     // Called from Gradio
     return recalculate_prompts_tab('img2img', arguments);
+}
+
+function recalculate_prompts_video() {
+    // Called from Gradio
+    return recalculate_prompts_tab('video', arguments);
+}
+
+function recalculate_prompts_audio() {
+    // Called from Gradio
+    return recalculate_prompts_tab('audio', arguments);
 }
 
 function setupTokenCounting(id, id_counter, id_button) {

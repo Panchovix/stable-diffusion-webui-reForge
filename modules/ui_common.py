@@ -183,7 +183,7 @@ class OutputPanel:
     media_args = None
 
 
-def create_output_panel(tabname, outdir, toprow=None):
+def create_output_panel(tabname, outdir, toprow=None, send_to=True):
     res = OutputPanel()
 
     def open_folder(f, images=None, index=None):
@@ -225,7 +225,7 @@ def create_output_panel(tabname, outdir, toprow=None):
                     'img2img': ToolButton(image_symbol, elem_id=f'{tabname}_send_to_img2img', tooltip="Send image and generation parameters to img2img tab."),
                     'inpaint': ToolButton(painter_symbol, elem_id=f'{tabname}_send_to_inpaint', tooltip="Send image and generation parameters to img2img inpaint tab."),
                     'extras': ToolButton(measure_symbol, elem_id=f'{tabname}_send_to_extras', tooltip="Send image and generation parameters to extras tab."),
-                }
+                } if send_to else {}
 
                 if tabname == 'txt2img':
                     res.button_upscale = ToolButton(sparkle_symbol, elem_id=f'{tabname}_upscale', tooltip="Create an upscaled version of the current image using hires fix settings.")
@@ -249,7 +249,7 @@ def create_output_panel(tabname, outdir, toprow=None):
 
                     res.generation_info = gr.Textbox(visible=False, elem_id=f'generation_info_{tabname}')
                     res.media_args = dict(fn=media_outputs, inputs=[res.generation_info], outputs=[res.video, res.audio], show_progress=False)
-                    if tabname == 'txt2img' or tabname == 'img2img':
+                    if tabname in ('txt2img', 'img2img', *modules.scripts.MEDIA_TABS):
                         generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
                         generation_info_button.click(
                             fn=update_generation_info,

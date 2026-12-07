@@ -304,8 +304,8 @@
      */
     async fetchFromControlNet(tabs) {
       if (tabs.length === 0) return;
-      const isImg2Img = tabs[0].querySelector('.cnet-mask-upload').id.includes('img2img');
-      const generationType = isImg2Img ? 'img2img' : 'txt2img';
+      // txt2img, img2img or a media tab: the ids of a unit start with its tab
+      const generationType = tabs[0].querySelector('.cnet-mask-upload').id.split('_')[0];
       const width = gradioApp().querySelector(`#${generationType}_width input[type=number]`).value;
       const height = gradioApp().querySelector(`#${generationType}_height input[type=number]`).value;
 
