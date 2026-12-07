@@ -527,14 +527,14 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     missing = [name for name, _, _ in texts if not hasattr(forge_objects.clip.cond_stage_model, name)]
     if missing:
         raise RuntimeError(f'The text encoder does not match the {family.name} model of {checkpoint_info.filename}: it has no {", ".join(missing)}')
-    for module in (forge_objects.unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), forge_objects.vae.first_stage_model):
+    for module in (forge_objects.unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), getattr(forge_objects.vae, 'first_stage_model', None)):
         if module is not None:
             module.requires_grad_(False)
     if sizes:
         sd_model = forge_model.ForgeModel()
     else:
         sd_model = forge_model.make_ldm_model(parameterization, forge_objects.unet.model.diffusion_model.in_channels)
-    sd_model.first_stage_model = forge_objects.vae.first_stage_model
+    sd_model.first_stage_model = getattr(forge_objects.vae, 'first_stage_model', None)
     sd_model.model.diffusion_model = forge_objects.unet.model.diffusion_model
     sd_model.forge_objects = forge_objects
     if not sizes and parameterization == 'v':

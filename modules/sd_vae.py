@@ -57,7 +57,12 @@ def store_base_vae(model):
     if checkpoint_info != model.sd_checkpoint_info:
         assert not loaded_vae_file, "Trying to store non-base VAE!"
         # a dynamic VAE holds read-only file mappings: it is kept and swapped, never loaded in place
-        base_vae = model.forge_objects.vae if isinstance(model, forge_model.NativeModel) or vae_is_dynamic(model) else deepcopy(model.first_stage_model.state_dict())
+        if isinstance(model, forge_model.NativeModel) or vae_is_dynamic(model):
+            base_vae = model.forge_objects.vae
+        elif getattr(model, "first_stage_model", None) is not None:
+            base_vae = deepcopy(model.first_stage_model.state_dict())
+        else:
+            base_vae = None
         checkpoint_info = model.sd_checkpoint_info
 
 
@@ -308,7 +313,7 @@ def _load_vae_dict(model, vae_dict_1):
         # The underlying AutoencoderKL does not define a `bn` module; strip these keys before strict loading.
         state_dict_to_load = {k: v for k, v in vae_dict_1.items() if not k.startswith("bn.")}
 
-    if vae_is_dynamic(model):
+    if target_first_stage is None or vae_is_dynamic(model):
         _rebuild_vae(model, forge_vae, vae_dict_1)
         return
 
@@ -339,12 +344,10 @@ def _rebuild_vae(model, forge_vae, vae_dict_1):
     rebuilt.throw_exception_if_invalid()
     rebuilt.first_stage_model.requires_grad_(False)
 
-    if hasattr(model, "forge_objects") and getattr(model.forge_objects, "vae", None) is not None:
-        model.forge_objects.vae = rebuilt
-        if hasattr(model, "forge_objects_original") and getattr(model.forge_objects_original, "vae", None) is not None:
-            model.forge_objects_original.vae = rebuilt
-        if hasattr(model, "forge_objects_after_applying_lora") and getattr(model.forge_objects_after_applying_lora, "vae", None) is not None:
-            model.forge_objects_after_applying_lora.vae = rebuilt
+    for holder_name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora"):
+        holder = getattr(model, holder_name, None)
+        if holder is not None and hasattr(holder, "vae"):
+            holder.vae = rebuilt
 
     model.first_stage_model = rebuilt.first_stage_model
     apply_vae_reflective_padding(rebuilt)

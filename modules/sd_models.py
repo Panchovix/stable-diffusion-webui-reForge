@@ -46,15 +46,16 @@ class VAEStructurePreserver(PatcherInjection):
             vae = model.forge_objects.vae
             self.preserved_vae_refs.add(id(vae))
             
-            if hasattr(vae, 'model'):
-                vae_model = vae.model
-                self.preserved_vae_refs.add(id(vae_model))
-                
-                if hasattr(vae_model, 'encoder'):
-                    self.preserved_vae_refs.add(id(vae_model.encoder))
-                
-                if hasattr(vae_model, 'decoder'):
-                    self.preserved_vae_refs.add(id(vae_model.decoder))
+            for vae_attr in ('first_stage_model', 'model'):
+                vae_model = getattr(vae, vae_attr, None)
+                if vae_model is not None:
+                    self.preserved_vae_refs.add(id(vae_model))
+                    
+                    if hasattr(vae_model, 'encoder'):
+                        self.preserved_vae_refs.add(id(vae_model.encoder))
+                    
+                    if hasattr(vae_model, 'decoder'):
+                        self.preserved_vae_refs.add(id(vae_model.decoder))
                     
             if hasattr(vae, 'patcher'):
                 self.preserved_vae_refs.add(id(vae.patcher))
@@ -74,9 +75,10 @@ def validate_and_fix_vae(sd_model):
         return
         
     vae = sd_model.forge_objects.vae
+    vae_model = getattr(vae, 'first_stage_model', None) or getattr(vae, 'model', None)
     
     # Check model attribute exists
-    if not hasattr(vae, 'model'):
+    if vae_model is None:
         print("Reloading VAE")
         sd_vae.delete_base_vae()
         sd_vae.clear_loaded_vae()
@@ -86,10 +88,10 @@ def validate_and_fix_vae(sd_model):
         
     # Check encoder/decoder exist
     missing_components = []
-    if not hasattr(vae.model, 'encoder') or vae.model.encoder is None:
+    if not hasattr(vae_model, 'encoder') or vae_model.encoder is None:
         missing_components.append('encoder')
         
-    if not hasattr(vae.model, 'decoder') or vae.model.decoder is None:
+    if not hasattr(vae_model, 'decoder') or vae_model.decoder is None:
         missing_components.append('decoder')
         
     if len(missing_components) > 0:
@@ -452,19 +454,21 @@ def complete_model_teardown(model):
             vae = model.forge_objects.vae
             preserve_attributes.add(id(vae))
             
-            if hasattr(vae, 'model'):
-                preserve_attributes.add(id(vae.model))
-                
-                # Preserve encoder/decoder structure but not their internal weights
-                if hasattr(vae.model, 'encoder'):
-                    preserve_attributes.add(id(vae.model.encoder))
+            for vae_attr in ('first_stage_model', 'model'):
+                vae_mod = getattr(vae, vae_attr, None)
+                if vae_mod is not None:
+                    preserve_attributes.add(id(vae_mod))
                     
-                if hasattr(vae.model, 'decoder'):
-                    preserve_attributes.add(id(vae.model.decoder))
-                    
-                # Also preserve quantizer if it exists
-                if hasattr(vae.model, 'quantize'):
-                    preserve_attributes.add(id(vae.model.quantize))
+                    # Preserve encoder/decoder structure but not their internal weights
+                    if hasattr(vae_mod, 'encoder'):
+                        preserve_attributes.add(id(vae_mod.encoder))
+                        
+                    if hasattr(vae_mod, 'decoder'):
+                        preserve_attributes.add(id(vae_mod.decoder))
+                        
+                    # Also preserve quantizer if it exists
+                    if hasattr(vae_mod, 'quantize'):
+                        preserve_attributes.add(id(vae_mod.quantize))
                     
             # Preserve patcher for VRAM offloading
             if hasattr(vae, 'patcher'):
@@ -837,8 +841,8 @@ class SdModelData:
         if already_loaded:
             sd_vae.base_vae = getattr(v, "base_vae", None)
             sd_vae.loaded_vae_file = getattr(v, "loaded_vae_file", None)
-            # with no base VAE stored, the next VAE load has to store the one the model has now
-            sd_vae.checkpoint_info = v.sd_checkpoint_info if sd_vae.base_vae is not None else None
+            # with no base VAE stored, the next VAE load has to store the one the model has now unless an external VAE is already active
+            sd_vae.checkpoint_info = v.sd_checkpoint_info if (sd_vae.base_vae is not None or sd_vae.loaded_vae_file is not None) else None
 
 
 model_data = SdModelData()
@@ -1296,12 +1300,7 @@ def unload_specific_model(model_index):
     if hasattr(model_to_unload, 'model_unload'):
         print(f"Calling model_unload() for {name}")
         model_to_unload.model_unload()
-    elif hasattr(model_to_unload, 'to') and hasattr(model_to_unload, 'offload_device'):
-        print(f"Moving {name} to {model_to_unload.offload_device}")
-        model_to_unload.to(model_to_unload.offload_device)
-    else:
-        print(f"Moving {name} to CPU")
-        model_to_unload.to('cpu')
+    complete_model_teardown(model_to_unload)
     
     # Force cleanup
     model_management.soft_empty_cache(force=True)
