@@ -33,18 +33,15 @@ def torch_bgr_to_pil_image(tensor: torch.Tensor) -> Image.Image:
     return Image.fromarray(arr.cpu().numpy(), "RGB")
 
 
-def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
-    """
-    Upscale a given PIL image using the given model.
-    """
+def _run_upscaler_tensor(model, tensor: torch.Tensor) -> torch.Tensor:
+    """Run an upscaler module on a tensor tile with bfloat16->float32 fallback."""
     param = torch_utils.get_param(model)
 
     with torch.inference_mode():
-        tensor = pil_image_to_torch_bgr(img).unsqueeze(0)  # add batch dimension
-        tensor = tensor.to(device=param.device, dtype=param.dtype)
+        tile_tensor = tensor.to(device=param.device, dtype=param.dtype)
         with devices.without_autocast():
             try:
-                return torch_bgr_to_pil_image(model(tensor))
+                return model(tile_tensor)
             except RuntimeError as error:
                 # "Prefer half-precision upscalers" turns a model that has no fp16 into bf16, but
                 # some architectures do not run in it: spandrel's DAT builds its shifted-window
@@ -57,7 +54,16 @@ def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
                 logger.warning("Upscaler model does not run in bfloat16, using float32: %s", error)
                 with torch.inference_mode(False), torch.no_grad():
                     model.float()
-                return torch_bgr_to_pil_image(model(tensor.float()))
+                return model(tile_tensor.float())
+
+
+def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
+    """
+    Upscale a given PIL image using the given model.
+    """
+    with torch.inference_mode():
+        tensor = pil_image_to_torch_bgr(img).unsqueeze(0)  # add batch dimension
+        return torch_bgr_to_pil_image(_run_upscaler_tensor(model, tensor))
 
 
 def upscale_with_offload(
@@ -86,7 +92,111 @@ def upscale_with_offload(
         devices.torch_gc()
 
 
-def upscale_with_model(
+def _tile_starts(length: int, tile_size: int, overlap: int):
+    """Compute tile start offsets, clamping the final tile so all tiles are full-sized."""
+    if length <= tile_size:
+        return [0]
+    effective_overlap = max(0, min(overlap, tile_size - 1))
+    stride = max(1, tile_size - effective_overlap)
+    starts = [0]
+    while starts[-1] + tile_size < length:
+        nxt = min(starts[-1] + stride, length - tile_size)
+        if nxt <= starts[-1]:
+            break
+        starts.append(nxt)
+    return starts
+
+
+def _axis_ramp(length: int, ov: int, at_start: bool, at_end: bool, device: torch.device) -> torch.Tensor:
+    """Build a 1D feathered blend profile along one axis, keeping outer borders at 1.0."""
+    w = torch.ones(length, device=device, dtype=torch.float32)
+    if ov <= 0:
+        return w
+    r = min(ov, length // 2)
+    if r <= 0:
+        return w
+    if not at_start:
+        w[:r] = torch.arange(1, r + 1, device=device, dtype=torch.float32) / (r + 1)
+    if not at_end:
+        w[-r:] = torch.arange(r, 0, -1, device=device, dtype=torch.float32) / (r + 1)
+    return w
+
+
+@torch.inference_mode()
+def upscale_tensor_tiles(
+    model: Callable[[torch.Tensor], torch.Tensor],
+    tensor: torch.Tensor,
+    tile_size: int,
+    tile_overlap: int = 0,
+    desc: str = "tiled upscale",
+):
+    """Upscale a (B, C, H, W) tensor by running tiles and feathered-blending overlaps on the output device."""
+    _, _, h_in, w_in = tensor.shape
+    if tile_size <= 0 or (h_in <= tile_size and w_in <= tile_size):
+        if shared.state.interrupted:
+            return None
+        with tqdm.tqdm(total=1, desc=desc, disable=not shared.opts.enable_upscale_progressbar) as p:
+            out = _run_upscaler_tensor(model, tensor)
+            p.update(1)
+        return out
+
+    xs = _tile_starts(w_in, tile_size, tile_overlap)
+    ys = _tile_starts(h_in, tile_size, tile_overlap)
+    total_tiles = len(xs) * len(ys)
+
+    result = None
+    weights = None
+    scale_y = 0.0
+    scale_x = 0.0
+    exact_scale_y = 0
+    exact_scale_x = 0
+    ov_out_y = 0
+    ov_out_x = 0
+
+    with tqdm.tqdm(total=total_tiles, desc=desc, disable=not shared.opts.enable_upscale_progressbar) as p:
+        for y in ys:
+            tile_h = min(tile_size, h_in - y)
+            at_y_start = y == 0
+            at_y_end = (y + tile_h) >= h_in
+            for x in xs:
+                if shared.state.interrupted:
+                    return None
+                tile_w = min(tile_size, w_in - x)
+                tile = tensor[:, :, y:y + tile_h, x:x + tile_w]
+                out = _run_upscaler_tensor(model, tile)
+                b_out, c_out, th_out, tw_out = out.shape
+
+                if result is None:
+                    scale_y = th_out / tile_h
+                    scale_x = tw_out / tile_w
+                    exact_scale_y = th_out // tile_h if th_out % tile_h == 0 else 0
+                    exact_scale_x = tw_out // tile_w if tw_out % tile_w == 0 else 0
+                    h_out = h_in * exact_scale_y if exact_scale_y else int(round(h_in * scale_y))
+                    w_out = w_in * exact_scale_x if exact_scale_x else int(round(w_in * scale_x))
+                    ov_out_y = int(round(max(0, tile_overlap) * scale_y))
+                    ov_out_x = int(round(max(0, tile_overlap) * scale_x))
+                    result = torch.zeros((b_out, c_out, h_out, w_out), device=out.device, dtype=torch.float32)
+                    weights = torch.zeros((b_out, 1, h_out, w_out), device=out.device, dtype=torch.float32)
+
+                y_out = y * exact_scale_y if exact_scale_y else int(round(y * scale_y))
+                x_out = x * exact_scale_x if exact_scale_x else int(round(x * scale_x))
+                wy = _axis_ramp(th_out, ov_out_y, at_y_start, at_y_end, out.device)
+                wx = _axis_ramp(tw_out, ov_out_x, x == 0, (x + tile_w) >= w_in, out.device)
+                weight = (wy[:, None] * wx[None, :]).unsqueeze(0).unsqueeze(0)
+
+                result[:, :, y_out:y_out + th_out, x_out:x_out + tw_out] += out.to(device=result.device, dtype=torch.float32) * weight
+                weights[:, :, y_out:y_out + th_out, x_out:x_out + tw_out] += weight
+                p.update(1)
+
+    if result is None or weights is None:
+        return None
+    result.div_(weights.clamp_min(1e-6))
+    del weights
+    return result
+
+
+@torch.inference_mode()
+def upscale_with_model_gpu(
     model: Callable[[torch.Tensor], torch.Tensor],
     img: Image.Image,
     *,
@@ -94,6 +204,35 @@ def upscale_with_model(
     tile_overlap: int = 0,
     desc="tiled upscale",
 ) -> Image.Image:
+    """Upscale an image by compositing all tiles on the model device before transferring to PIL."""
+    if tile_size <= 0:
+        logger.debug("Upscaling %s without tiling", img)
+        output = upscale_pil_patch(model, img)
+        logger.debug("=> %s", output)
+        return output
+
+    tensor = pil_image_to_torch_bgr(img).unsqueeze(0)
+    output_tensor = upscale_tensor_tiles(
+        model,
+        tensor,
+        tile_size=tile_size,
+        tile_overlap=tile_overlap,
+        desc=desc,
+    )
+    if output_tensor is None:
+        return img
+    return torch_bgr_to_pil_image(output_tensor)
+
+
+def upscale_with_model_cpu(
+    model: Callable[[torch.Tensor], torch.Tensor],
+    img: Image.Image,
+    *,
+    tile_size: int,
+    tile_overlap: int = 0,
+    desc="tiled upscale",
+) -> Image.Image:
+    """Upscale an image tile by tile and composite the output grid on CPU with PIL."""
     if tile_size <= 0:
         logger.debug("Upscaling %s without tiling", img)
         output = upscale_pil_patch(model, img)
@@ -124,6 +263,31 @@ def upscale_with_model(
         overlap=grid.overlap * scale_factor,
     )
     return images.combine_grid(newgrid)
+
+
+def upscale_with_model(
+    model: Callable[[torch.Tensor], torch.Tensor],
+    img: Image.Image,
+    *,
+    tile_size: int,
+    tile_overlap: int = 0,
+    desc="tiled upscale",
+) -> Image.Image:
+    if getattr(shared.opts, "composite_tiles_on_gpu", False):
+        return upscale_with_model_gpu(
+            model,
+            img,
+            tile_size=tile_size,
+            tile_overlap=tile_overlap,
+            desc=desc,
+        )
+    return upscale_with_model_cpu(
+        model,
+        img,
+        tile_size=tile_size,
+        tile_overlap=tile_overlap,
+        desc=desc,
+    )
 
 
 def tiled_upscale_2(

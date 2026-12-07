@@ -732,6 +732,131 @@ def core_memory_checks():
         and unload_hook_ok
     )
 
+    def _composite_tiles_checks():
+        from unittest import mock
+        import numpy as np
+        import torch.nn as nn
+        import torch.nn.functional as F
+        from PIL import Image
+        from modules import upscaler_utils
+
+        class _MockTileUpscaler(nn.Module):
+            def __init__(self, dtype=torch.float32, fail_bf16=False):
+                super().__init__()
+                self.weight = nn.Parameter(torch.ones(1, dtype=dtype), requires_grad=False)
+                self.fail_bf16 = fail_bf16
+                self.calls = []
+                self.bf16_failures = 0
+
+            def forward(self, x):
+                self.calls.append((tuple(x.shape), x.dtype))
+                if self.fail_bf16 and x.dtype == torch.bfloat16:
+                    self.bf16_failures += 1
+                    raise RuntimeError("expected m1 and m2 to have the same dtype")
+                return F.interpolate(x.float(), scale_factor=2, mode="nearest").to(dtype=x.dtype)
+
+        prev_comp = shared.opts.data.get("composite_tiles_on_gpu", False)
+        prev_pbar = shared.opts.data.get("enable_upscale_progressbar", True)
+        prev_interrupted = shared.state.interrupted
+        try:
+            default_comp_ok = (
+                shared.opts.get_default("composite_tiles_on_gpu") is False
+                and getattr(shared.opts, "composite_tiles_on_gpu", None) is False
+            )
+
+            # Default False routes to CPU path
+            shared.opts.data["composite_tiles_on_gpu"] = False
+            rgb_small = Image.new("RGB", (20, 20), (80, 140, 200))
+            with mock.patch.object(upscaler_utils, "upscale_with_model_cpu", return_value="cpu_path") as m_cpu, mock.patch.object(
+                upscaler_utils, "upscale_with_model_gpu", side_effect=AssertionError("unexpected gpu path")
+            ):
+                cpu_dispatch_ok = upscaler_utils.upscale_with_model(_MockTileUpscaler(), rgb_small, tile_size=16, tile_overlap=4) == "cpu_path"
+                cpu_dispatch_ok = cpu_dispatch_ok and m_cpu.call_count == 1
+
+            # Enabled path: non-multiple (37, 29) constant + smooth gradient RGB and RGBA, full tile sizes, 4-tile no-skip
+            shared.opts.data["composite_tiles_on_gpu"] = True
+            shared.opts.data["enable_upscale_progressbar"] = False
+            shared.state.interrupted = False
+
+            const_rgb = Image.new("RGB", (37, 29), (80, 140, 200))
+            const_model = _MockTileUpscaler()
+            out_const_rgb = upscaler_utils.upscale_with_model(const_model, const_rgb, tile_size=16, tile_overlap=4)
+            const_arr = np.asarray(out_const_rgb, dtype=np.int16)
+            expected_rgb = np.array([80, 140, 200], dtype=np.int16)
+            const_rgb_ok = (
+                out_const_rgb.size == (74, 58)
+                and len(const_model.calls) == 9
+                and all(s == (1, 3, 16, 16) for s, _ in const_model.calls)
+                and int(np.max(np.abs(const_arr - expected_rgb))) <= 1
+            )
+
+            const_rgba = Image.new("RGBA", (37, 29), (80, 140, 200, 255))
+            out_const_rgba = upscaler_utils.upscale_with_model(_MockTileUpscaler(), const_rgba, tile_size=16, tile_overlap=4)
+            rgba_pil_ok = out_const_rgba.size == (74, 58) and int(np.max(np.abs(np.asarray(out_const_rgba, dtype=np.int16) - expected_rgb))) <= 1
+
+            # 4-channel tensor directly preserves 4 channels cleanly
+            tensor4 = torch.full((1, 4, 29, 37), 0.5, dtype=torch.float32)
+            out_tensor4 = upscaler_utils.upscale_tensor_tiles(_MockTileUpscaler(), tensor4, tile_size=16, tile_overlap=4)
+            tensor4_ok = (
+                out_tensor4 is not None
+                and tuple(out_tensor4.shape) == (1, 4, 58, 74)
+                and float(torch.max(torch.abs(out_tensor4 - 0.5)).item()) < 1e-5
+            )
+
+            # Smooth horizontal/vertical gradient matches full-frame upscale without edge seams
+            ys_grid, xs_grid = np.meshgrid(np.linspace(0, 255, 29), np.linspace(0, 255, 37), indexing="ij")
+            grad_arr = np.stack([xs_grid, ys_grid, (xs_grid + ys_grid) * 0.5], axis=-1).round().clip(0, 255).astype(np.uint8)
+            grad_img = Image.fromarray(grad_arr, mode="RGB")
+            grad_tiled = upscaler_utils.upscale_with_model(_MockTileUpscaler(), grad_img, tile_size=16, tile_overlap=4)
+            grad_full = upscaler_utils.upscale_with_model(_MockTileUpscaler(), grad_img, tile_size=0, tile_overlap=4)
+            grad_diff = int(np.max(np.abs(np.asarray(grad_tiled, dtype=np.int16) - np.asarray(grad_full, dtype=np.int16))))
+            grad_ok = grad_tiled.size == (74, 58) and grad_diff <= 1
+
+            # <=4 tiles still tile when tile_size > 0 and <= tile_size / tile_size=0 run in 1 call
+            four_tile_model = _MockTileUpscaler()
+            _ = upscaler_utils.upscale_with_model(four_tile_model, rgb_small, tile_size=16, tile_overlap=4)
+            four_tile_ok = len(four_tile_model.calls) == 4 and all(s == (1, 3, 16, 16) for s, _ in four_tile_model.calls)
+
+            single_tile_model = _MockTileUpscaler()
+            single_out = upscaler_utils.upscale_with_model(single_tile_model, Image.new("RGB", (16, 12), (10, 20, 30)), tile_size=16, tile_overlap=4)
+            single_ok = single_out.size == (32, 24) and len(single_tile_model.calls) == 1
+
+            # Interrupted stops cleanly returning original image
+            shared.state.interrupted = True
+            int_model = _MockTileUpscaler()
+            int_out = upscaler_utils.upscale_with_model(int_model, rgb_small, tile_size=16, tile_overlap=4)
+            interrupted_ok = int_out is rgb_small and len(int_model.calls) == 0
+            shared.state.interrupted = False
+
+            # bfloat16 -> float32 fallback persists across subsequent tiles
+            bf16_model = _MockTileUpscaler(dtype=torch.bfloat16, fail_bf16=True)
+            bf16_out = upscaler_utils.upscale_with_model(bf16_model, rgb_small, tile_size=16, tile_overlap=4)
+            bf16_ok = (
+                bf16_out.size == (40, 40)
+                and bf16_model.weight.dtype == torch.float32
+                and bf16_model.bf16_failures == 1
+                and len(bf16_model.calls) == 5
+            )
+        finally:
+            shared.opts.data["composite_tiles_on_gpu"] = prev_comp
+            shared.opts.data["enable_upscale_progressbar"] = prev_pbar
+            shared.state.interrupted = prev_interrupted
+
+        return (
+            default_comp_ok
+            and cpu_dispatch_ok
+            and const_rgb_ok
+            and rgba_pil_ok
+            and tensor4_ok
+            and grad_ok
+            and four_tile_ok
+            and single_ok
+            and interrupted_ok
+            and bf16_ok
+        )
+
+    checks["composite_tiles_on_gpu defaults False, blends non-multiple tiles smoothly, and handles bf16 fallback"] = _composite_tiles_checks()
+
     return checks
 
 

@@ -220,6 +220,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Spandrel upscalers stay cached on CPU (`maxsize=2`), read `prefer_fp16_upscalers` dynamically, and offload back to CPU immediately after upscaling.
 * Cached upscalers load and offload outside `torch.inference_mode` so reusing a Hires fix upscaler in Extras no longer hits version-counter errors.
 * Face restoration models now offload back to CPU by default after processing (and on checkpoint unload) without lazy-loading unused helpers or leaving inference tensors.
+* Optional `composite_tiles_on_gpu` setting (off by default) to composite upscaler tiles with feathered overlap blending on the GPU before CPU conversion.
 * Hypernetwork activation now skips loading unused weights into VRAM and logs a one-time notice instead.
 * Fixed conditioning cache reset length, Karras/Polyexponential scheduler imports, SMEA RNG hijack, refiner compile/hook lifecycle, and meta/offloaded embedding init.
 * Fixed Gradio 4 Send to tab switching, Copy image sequencing, Extra Options loading, hidden txt2media/img2img tab wiring, and txt2img upscale default selection.

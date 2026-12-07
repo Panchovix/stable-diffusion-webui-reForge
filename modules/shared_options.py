@@ -107,6 +107,7 @@ options_templates.update(options_section(('saving-to-dirs', "Saving to a directo
 
 options_templates.update(options_section(('upscaling', "Upscaling", "postprocessing"), {
     "unload_sd_during_upscale": OptionInfo(False, "Unload SD Model from VRAM to RAM during upscale"),
+    "composite_tiles_on_gpu": OptionInfo(False, "Composite the Tiles on GPU").info("keep upscaled tiles on the GPU and blend overlaps with feathered weights instead of compositing on the CPU with PIL"),
     "ESRGAN_tile": OptionInfo(256, "Tile size for ESRGAN upscalers.", gr.Slider, {"minimum": 0, "maximum": 4096, "step": 16}).info("0 = no tiling"),
     "ESRGAN_tile_overlap": OptionInfo(32, "Tile overlap for ESRGAN upscalers.", gr.Slider, {"minimum": 0, "maximum": 2048, "step": 8}).info("Low values = visible seam"),
     "RCAN_tile": OptionInfo(512, "Tile size for RCAN upscaler. 0 = no tiling.", gr.Slider, {"minimum": 0, "maximum": 4096, "step": 16}),
