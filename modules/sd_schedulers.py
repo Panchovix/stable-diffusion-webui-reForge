@@ -44,6 +44,8 @@ def sgm_uniform(n, sigma_min, sigma_max, inner_model, device):
     return torch.FloatTensor(sigs).to(device)
 
 def get_sigmas_karras(n, sigma_min, sigma_max, rho=7., device='cpu'):
+    import comfy.k_diffusion.sampling
+
     rho = shared.opts.karras_rho
     return comfy.k_diffusion.sampling.get_sigmas_karras(n, sigma_min, sigma_max, rho, device)
 
@@ -55,6 +57,8 @@ def get_sigmas_exponential(n, sigma_min, sigma_max, device='cpu'):
 
 
 def get_sigmas_polyexponential(n, sigma_min, sigma_max, device='cpu'):
+    import comfy.k_diffusion.sampling
+
     rho = shared.opts.polyexponential_rho
     return comfy.k_diffusion.sampling.get_sigmas_polyexponential(n, sigma_min, sigma_max, rho, device)
 

@@ -225,6 +225,7 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
         sd_models.reload_model_weights(info=refiner_checkpoint_info)
     from modules_forge import args_parser, torch_compile
     torch_compile.reconcile(sd_models.model_data.get_sd_model(), args_parser.args)
+    torch_compile.new_batch(sd_models.model_data.get_sd_model())
 
     if not cfg_denoiser.p.disable_extra_networks:
         extra_networks.activate(cfg_denoiser.p, cfg_denoiser.p.extra_network_data)
@@ -237,6 +238,14 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
     from modules_forge import sampling_link
     processing.apply_token_merging(sd_model, p.get_token_merging_ratio(for_hr=getattr(p, "is_hr_pass", False)))
     sampling_link.patch_unet(p, is_refiner=True)
+    prev_hook_state = getattr(cfg_denoiser, "_refiner_hook_state", None)
+    if prev_hook_state is not None:
+        cfg_denoiser._refiner_hook_state = None
+        from modules_forge import lora_hooks
+        lora_hooks.cleanup_registered_hooks(prev_hook_state)
+    if sd_model.forge_objects.unet.model_options.get("reforge_lora_hook_specs"):
+        from modules_forge import lora_hooks
+        cfg_denoiser._refiner_hook_state = lora_hooks.prepare_registered_hooks(sd_model.forge_objects.unet)
     if p.scripts is not None:
         c, uc = p.get_conds()
         p.scripts.process_before_every_sampling(

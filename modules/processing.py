@@ -419,8 +419,8 @@ class StableDiffusionProcessing:
         self.c = None
         self.uc = None
         if not opts.persistent_cond_cache:
-            StableDiffusionProcessing.cached_c = [None, None]
-            StableDiffusionProcessing.cached_uc = [None, None]
+            StableDiffusionProcessing.cached_c = [None, None, None]
+            StableDiffusionProcessing.cached_uc = [None, None, None]
 
     def get_token_merging_ratio(self, for_hr=False):
         if for_hr:
@@ -1690,8 +1690,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         self.hr_perp_uc = None
         self.hr_perp_neg_scale = 0.0
         if not opts.persistent_cond_cache:
-            StableDiffusionProcessingTxt2Img.cached_hr_uc = [None, None]
-            StableDiffusionProcessingTxt2Img.cached_hr_c = [None, None]
+            StableDiffusionProcessingTxt2Img.cached_hr_uc = [None, None, None]
+            StableDiffusionProcessingTxt2Img.cached_hr_c = [None, None, None]
 
     def setup_prompts(self):
         super().setup_prompts()

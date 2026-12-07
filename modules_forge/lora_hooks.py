@@ -448,6 +448,43 @@ def install_on_unet(unet, specs: list[LoraHookSpec]):
     return unet
 
 
+def prepare_registered_hooks(unet):
+    """Register hook patches and timesteps on unet before refiner sampling."""
+    hook_specs = unet.model_options.get("reforge_lora_hook_specs") or []
+    if not hook_specs:
+        return None
+    conds = {"positive": [{"hooks": s.hook_group} for s in hook_specs], "negative": []}
+    prev_hook_mode = unet.hook_mode
+    prev_has_reg = "registered_hooks" in unet.model_options
+    prev_reg = unet.model_options.get("registered_hooks")
+    model_options = comfy.model_patcher.create_model_options_clone(unet.model_options)
+    model_options.setdefault("transformer_options", {})
+    if comfy.samplers.get_total_hook_groups_in_conds(conds) <= 1:
+        unet.hook_mode = comfy.hooks.EnumHookMode.MinVram
+    comfy.sampler_helpers.prepare_model_patcher(unet, conds, model_options)
+    for spec in hook_specs:
+        for hook in spec.hook_group.hooks:
+            hook.initialize_timesteps(unet.model)
+    if "registered_hooks" in model_options:
+        unet.model_options["registered_hooks"] = model_options["registered_hooks"]
+    return (unet, prev_hook_mode, prev_has_reg, prev_reg)
+
+
+def cleanup_registered_hooks(state):
+    """Restore hook mode, registered hooks metadata, and hook patches."""
+    if not state:
+        return
+    unet, prev_hook_mode, prev_has_reg, prev_reg = state
+    try:
+        unet.hook_mode = prev_hook_mode
+        if prev_has_reg:
+            unet.model_options["registered_hooks"] = prev_reg
+        else:
+            unet.model_options.pop("registered_hooks", None)
+    finally:
+        unet.restore_hook_patches()
+
+
 def release_unused_dynamic_delegate(sd_model):
     root = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
     if root is not None and root.is_dynamic() and getattr(root, "non_dynamic_delegate_model", None) is not None:

@@ -7,9 +7,10 @@ import functools
 def scoped_torch_hijack(hijack):
     from comfy.k_diffusion import sampling as comfy_sampling
     from k_diff.k_diffusion import sampling as k_diff_sampling
+    from modules import sd_samplers_kdiffusion_smea
     from modules_forge import samplers_extra
 
-    modules = (k_diff_sampling, comfy_sampling, samplers_extra)
+    modules = (k_diff_sampling, comfy_sampling, samplers_extra, sd_samplers_kdiffusion_smea)
     originals = [module.torch for module in modules]
     for module in modules:
         module.torch = hijack
@@ -316,10 +317,13 @@ def sample_processing(p, mode):
                 sd_models.reload_model_weights(info=p.refiner_checkpoint_info)
             from modules_forge import args_parser, torch_compile
             torch_compile.reconcile(p.sd_model, args_parser.args)
+            torch_compile.new_batch(p.sd_model)
             if not p.disable_extra_networks:
                 extra_networks.activate(p, p.extra_network_data)
-            p.setup_conds()
+            if mode == "nativo-ab":
+                p.setup_conds()
             p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+            sampling_link.patch_unet(p, is_refiner=True, hooks=False)
             yield Stage(p.sd_model.forge_objects.unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[switch:])
 
     seed = None if p.seed is None else p.seeds[0]
@@ -391,6 +395,11 @@ def a1111_sampler_class():
                         unet_opts["registered_hooks"] = prev_reg
                     else:
                         unet_opts.pop("registered_hooks", None)
+                refiner_hook_state = getattr(model_wrap_cfg, "_refiner_hook_state", None)
+                if refiner_hook_state is not None:
+                    model_wrap_cfg._refiner_hook_state = None
+                    from modules_forge import lora_hooks
+                    lora_hooks.cleanup_registered_hooks(refiner_hook_state)
             return self.result
 
     return A1111Sampler
