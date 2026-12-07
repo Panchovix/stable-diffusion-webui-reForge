@@ -334,6 +334,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * The Video and Audio tabs have their own model selector filtered by kind, synced with quicksettings and showing a banner when the loaded model is for another tab.
 * Outputs of the Video and Audio tabs stay isolated from global `media.latest`, include the multi-file download list, and save media cleanly to `outdir_save`.
 * The Video tab adds a Mode selector (Text, Image, First & last frame, unlimited References, Control, Camera, Voice, and Animate), raw binary file inputs with previews, and generic recipe controls with infotext paste.
+* The Audio tab adds generic recipe accordions (`sa_conditioning`, `ace_encode`, `ace_tonemap`, `minimax_music_encode`, `yue2_encode`) with optional/required toggles, shared label isolation, and full infotext round-trip while keeping ACE-Step 1.5 musical controls intact.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

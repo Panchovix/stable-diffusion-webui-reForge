@@ -147,7 +147,9 @@ def ui_checks(checks, demo):
     checks["Family in the Video tab: Family and Video only, first and last frame as files of bytes, Upscale by 1 to 8 as the API"] = (
         video.audio is None and video.references is None and isinstance(video.first_frame, gr.File) and video.first_frame.type == "binary" and video.upscale_by.maximum == 8.0)
     checks["Family in the Audio tab: Family and Audio with the musical arguments of ACE-Step 1.5"] = (
-        audio.video is None and audio.music is not None and [x for x in audio.names if x not in ("variant", "shift", "mu_by_resolution")] == ["audio_duration", "lyrics", "bpm", "timesignature", "language", "keyscale", "generate_audio_codes"])
+        audio.video is None and audio.music is not None and audio.audio_recipes is not None
+        and [x for x in audio.names if x not in ("variant", "shift", "mu_by_resolution") and not x.startswith("recipe:")] == ["audio_duration", "lyrics", "bpm", "timesignature", "language", "keyscale", "generate_audio_codes"]
+        and list(audio.audio_recipes.panels) == ["sa_conditioning", "ace_encode", "ace_tonemap", "minimax_music_encode", "yue2_encode"])
 
     fields = {tab: [x.label for x in infotext_utils.paste_fields[tab]["fields"] if isinstance(x.label, str)] for tab in ("video", "audio")}
     checks["paste: the media tabs take Prompt, Steps, Seed and the fields of their kind from an infotext"] = (
@@ -504,6 +506,56 @@ def generation_checks(checks):
                     if mr.path and os.path.isfile(mr.path):
                         os.unlink(mr.path)
             checks["outputs: samples_save=False saves temp media file on UI route"] = tmp_ok
+
+        # F4 Audio generic recipe parity across StableAudio, ACEStep, MiniMaxMusic3, and YuE2
+        from modules_forge import native_pipeline
+        sd_models.model_data.sd_model = stub("StableAudio")
+        tab, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:sa_conditioning:__enable__": False, "recipe:sa_conditioning:seconds_start": 0.0}))
+        checks["audio recipes: StableAudio keeps sa_conditioning off by default"] = (
+            tab is not None and tab.recipes is None and "sa_conditioning" not in native_pipeline.chosen(tab, stub("StableAudio").family))
+        tab_on, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:sa_conditioning:__enable__": True, "recipe:sa_conditioning:seconds_start": 0.0}))
+        ref_on, status_on = api_p(dict(common, recipes={"sa_conditioning": True}))
+        tab_arg, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:sa_conditioning:__enable__": True, "recipe:sa_conditioning:seconds_start": 5.5}))
+        ref_arg, status_arg = api_p(dict(common, recipes={"sa_conditioning": {"seconds_start": 5.5}}))
+        checks["audio recipes: StableAudio enables sa_conditioning (bool or dict) matching the API and chosen()"] = (
+            status_on == 200 and tab_on is not None and differ(tab_on, ref_on) == [] and tab_on.recipes == {"sa_conditioning": True}
+            and native_pipeline.chosen(tab_on, stub("StableAudio").family).get("sa_conditioning") == {}
+            and status_arg == 200 and tab_arg is not None and differ(tab_arg, ref_arg) == [] and tab_arg.recipes == {"sa_conditioning": {"seconds_start": 5.5}})
+
+        sd_models.model_data.sd_model = stub("ACEStep")
+        tab_def, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:ace_encode:__enable__": True, "recipe:ace_encode:lyrics_strength": 1.0,
+                                                                    "recipe:ace_tonemap:__enable__": True, "recipe:ace_tonemap:multiplier": 1.0}))
+        tab_off, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:ace_encode:__enable__": True, "recipe:ace_encode:lyrics_strength": 0.75,
+                                                                    "recipe:ace_tonemap:__enable__": False, "recipe:ace_tonemap:multiplier": 1.4}))
+        ref_off, status_off = api_p(dict(common, recipes={"ace_encode": {"lyrics_strength": 0.75}, "ace_tonemap": None}))
+        chosen_off = native_pipeline.chosen(tab_off, stub("ACEStep").family)
+        checks["audio recipes: ACEStep supports optional toggle disable (-> None) and scalar overrides matching the API"] = (
+            tab_def is not None and tab_def.recipes is None
+            and status_off == 200 and tab_off is not None and differ(tab_off, ref_off) == []
+            and tab_off.recipes == {"ace_encode": {"lyrics_strength": 0.75}, "ace_tonemap": None}
+            and chosen_off.get("ace_encode") == {"lyrics_strength": 0.75} and chosen_off.get("ace_tonemap") is None)
+
+        sd_models.model_data.sd_model = stub("MiniMaxMusic3")
+        tab_mm_def, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:minimax_music_encode:cfg_scale": 1.7, "recipe:minimax_music_encode:top_k": 50}))
+        tab_mm, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:minimax_music_encode:cfg_scale": 2.5, "recipe:minimax_music_encode:top_k": 40}))
+        ref_mm, status_mm = api_p(dict(common, recipes={"minimax_music_encode": {"cfg_scale": 2.5, "top_k": 40}}))
+        checks["audio recipes: MiniMaxMusic3 omits defaults and passes modified required recipe args as the API"] = (
+            tab_mm_def is not None and tab_mm_def.recipes is None
+            and status_mm == 200 and tab_mm is not None and differ(tab_mm, ref_mm) == []
+            and tab_mm.recipes == {"minimax_music_encode": {"cfg_scale": 2.5, "top_k": 40}})
+
+        sd_models.model_data.sd_model = stub("YuE2")
+        tab_y_def, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:yue2_encode:mode": "full", "recipe:yue2_encode:temperature": 1.0, "recipe:yue2_encode:top_p": 0.95,
+                                                                       "recipe:yue2_encode:top_k": 100, "recipe:yue2_encode:repetition_penalty": 1.2,
+                                                                       "recipe:yue2_encode:abc": "", "recipe:yue2_encode:cfg_scale": None}))
+        tab_y_blank, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:yue2_encode:cfg_scale": ""}))
+        tab_y, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:yue2_encode:mode": "melody", "recipe:yue2_encode:abc": "X:1\nK:C\nCDEF", "recipe:yue2_encode:cfg_scale": 2.0}))
+        ref_y, status_y = api_p(dict(common, recipes={"yue2_encode": {"mode": "melody", "abc": "X:1\nK:C\nCDEF", "cfg_scale": 2.0}}))
+        checks["audio recipes: YuE2 handles cfg_scale=None/blank and abc='' cleanly and passes edits as the API"] = (
+            tab_y_def is not None and tab_y_def.recipes is None
+            and tab_y_blank is not None and tab_y_blank.recipes is None
+            and status_y == 200 and tab_y is not None and differ(tab_y, ref_y) == []
+            and tab_y.recipes == {"yue2_encode": {"mode": "melody", "abc": "X:1\nK:C\nCDEF", "cfg_scale": 2.0}})
     finally:
         api.process_images, processing.process_images = originals
         sd_models.model_data.sd_model = None
@@ -718,6 +770,124 @@ def video_mode_checks(checks):
     )
 
 
+def audio_recipe_checks(checks):
+    import inspect
+    from modules import infotext_utils, scripts, sd_models
+    from modules_forge import family_controls, family_hints, native_pipeline, recipe_ui
+
+    audio = scripts.scripts_audio.script("Family").family
+    img2img = scripts.scripts_img2img.script("Family").family
+    txt2img = scripts.scripts_txt2img.script("Family").family
+    panels = audio.audio_recipes.panels
+
+    checks["audio recipes: UI derives widgets for all 5 recipes with toggles only on optional recipes"] = (
+        img2img.audio_recipes is None and txt2img.audio_recipes is None
+        and panels["sa_conditioning"].enable is not None and list(panels["sa_conditioning"].fields) == ["seconds_start"]
+        and panels["ace_encode"].enable is not None and list(panels["ace_encode"].fields) == ["lyrics_strength"]
+        and panels["ace_tonemap"].enable is not None and list(panels["ace_tonemap"].fields) == ["multiplier"]
+        and panels["minimax_music_encode"].enable is None and list(panels["minimax_music_encode"].fields) == ["cfg_scale", "top_k"]
+        and panels["yue2_encode"].enable is None
+        and list(panels["yue2_encode"].fields) == ["mode", "temperature", "top_p", "top_k", "repetition_penalty", "abc", "cfg_scale"]
+        and panels["yue2_encode"].fields["cfg_scale"][0].default is None
+        and panels["yue2_encode"].fields["cfg_scale"][0].scalar_type is float
+        and panels["yue2_encode"].fields["abc"][0].default == ""
+    )
+
+    excl_ok = True
+    for rname, expected in {
+        "sa_conditioning": {"positive", "negative", "seconds_total"},
+        "ace_encode": {"clip", "tags", "lyrics"},
+        "ace_tonemap": {"model"},
+        "minimax_music_encode": {"clip", "text", "lyrics", "duration", "seed"},
+        "yue2_encode": {"clip", "text", "lyrics", "duration", "seed"},
+    }.items():
+        excl = recipe_ui.excluded_params(rname)
+        field_names = {f.name for f in recipe_ui.recipe_fields(rname)}
+        sig = set(inspect.signature(native_pipeline.recipe(rname)).parameters)
+        if not (expected <= excl) or (expected & field_names) or (excl - sig):
+            excl_ok = False
+    checks["audio recipes: excluded_params derives pipeline-injected args cleanly per recipe"] = excl_ok
+
+    saved_model = sd_models.model_data.sd_model
+    try:
+        values = [None] * len(family_controls.watched)
+        res = {}
+        for cname in ("StableAudio", "StableAudio3", "ACEStep", "ACEStep15", "MiniMaxMusic3", "YuE2", "MiniMaxH3"):
+            sd_models.model_data.sd_model = stub(cname)
+            out = family_controls.refresh(None, *values)
+            res[cname] = {rname: out[p.container]["visible"] for rname, p in panels.items()}
+            res[(cname, "extras")] = (
+                out[audio.music]["visible"],
+                out.get(panels["sa_conditioning"].enable, {}).get("value"),
+                out.get(panels["ace_encode"].enable, {}).get("value"),
+                out.get(panels["yue2_encode"].fields["cfg_scale"][1], {}).get("value", "MISSING"),
+            )
+    finally:
+        sd_models.model_data.sd_model = saved_model
+
+    checks["audio recipes: refresh shows relevant accordions and resets defaults/toggles across all audio families"] = (
+        res["StableAudio"] == {"sa_conditioning": True, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+        and res[("StableAudio", "extras")] == (False, False, None, "MISSING")
+        and res["StableAudio3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+        and res["ACEStep"] == {"sa_conditioning": False, "ace_encode": True, "ace_tonemap": True, "minimax_music_encode": False, "yue2_encode": False}
+        and res[("ACEStep", "extras")][2] is True
+        and res["ACEStep15"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+        and res[("ACEStep15", "extras")][0] is True
+        and res["MiniMaxMusic3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": True, "yue2_encode": False}
+        and res["YuE2"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": True}
+        and res[("YuE2", "extras")][3] is None
+        and res["MiniMaxH3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+    )
+
+    def run_paste(params):
+        return {
+            x.component.elem_id: x.function(params)
+            for x in infotext_utils.paste_fields["audio"]["fields"]
+            if x.function is not None and "family_" in (x.component.elem_id or "")
+        }
+
+    def it_for(rname, args):
+        return native_pipeline.recipe_infotext(family_hints.RECIPES[rname], rname, native_pipeline.recipe(rname), args)
+
+    sd_models.model_data.sd_model = stub("StableAudio")
+    sa_on = run_paste({**it_for("sa_conditioning", {"seconds_start": 5.5}), "Text route": "audio"})
+    sa_off = run_paste({"Text route": "audio"})
+    minimal = run_paste({"Prompt": "ambient synth", "Steps": 20})
+
+    sd_models.model_data.sd_model = stub("ACEStep")
+    ace_mix = run_paste({**it_for("ace_encode", {"lyrics_strength": 0.75}), "Text route": "audio"})
+
+    sd_models.model_data.sd_model = stub("MiniMaxMusic3")
+    mm_it = run_paste({**it_for("minimax_music_encode", {"cfg_scale": 2.5, "top_k": 40}), "Text route": "audio"})
+    mm_def = run_paste({**it_for("minimax_music_encode", {"cfg_scale": 1.7, "top_k": 50}), "Text route": "audio"})
+
+    sd_models.model_data.sd_model = stub("YuE2")
+    yue_it = run_paste({**it_for("yue2_encode", {"mode": "melody", "abc": "X:1\nK:C\nCDEF", "cfg_scale": 2.0}), "Text route": "audio"})
+    yue_def = run_paste({**it_for("yue2_encode", {"mode": "full", "cfg_scale": None}), "Text route": "audio"})
+    sd_models.model_data.sd_model = saved_model
+
+    # Verify full connect_paste on yue2 cfg_scale (default=None) returns gr.update(value=2.0) and resets to gr.update(value=None) cleanly
+    checks["paste: Audio tab round-trips recipe_infotext -> pasted_recipes -> widgets including optional toggles and cfg_scale=None"] = (
+        sa_on.get("audio_family_sa_conditioning_enable") is True
+        and sa_on.get("audio_family_sa_conditioning_seconds_start") == 5.5
+        and sa_off.get("audio_family_sa_conditioning_enable") is False
+        and minimal.get("audio_family_sa_conditioning_enable") is None
+        and ace_mix.get("audio_family_ace_encode_enable") is True
+        and ace_mix.get("audio_family_ace_encode_lyrics_strength") == 0.75
+        and ace_mix.get("audio_family_ace_tonemap_enable") is False
+        and mm_it.get("audio_family_minimax_music_encode_cfg_scale") == 2.5
+        and mm_it.get("audio_family_minimax_music_encode_top_k") == 40
+        and mm_def.get("audio_family_minimax_music_encode_cfg_scale") == 1.7
+        and yue_it.get("audio_family_yue2_encode_mode") == "melody"
+        and yue_it.get("audio_family_yue2_encode_abc") == "X:1\nK:C\nCDEF"
+        and isinstance(yue_it.get("audio_family_yue2_encode_cfg_scale"), dict)
+        and yue_it["audio_family_yue2_encode_cfg_scale"].get("value") == 2.0
+        and isinstance(yue_def.get("audio_family_yue2_encode_cfg_scale"), dict)
+        and yue_def["audio_family_yue2_encode_cfg_scale"].get("value") is None
+        and yue_def.get("audio_family_yue2_encode_mode") == "full"
+    )
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -728,6 +898,7 @@ def run_checks():
     runner_checks(checks, demo)
     ui_checks(checks, demo)
     video_mode_checks(checks)
+    audio_recipe_checks(checks)
     model_selector_checks(checks, demo)
     generation_checks(checks)
 

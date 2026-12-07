@@ -173,15 +173,34 @@ def _arg_paste_reader(recipe_name, field):
     return read
 
 
+def _pasted_family(params):
+    from modules import sd_models
+    from modules_forge import family_controls, family_hints
+
+    fam_cls = params.get('Family')
+    if fam_cls and fam_cls in family_hints.HINTS:
+        return family_hints.HINTS[fam_cls].get('recipes') or ()
+    for key in ('Model hash', 'Model'):
+        alias = params.get(key)
+        if alias and alias in sd_models.checkpoint_aliases:
+            fam = family_controls.checkpoint_family(sd_models.checkpoint_aliases[alias])
+            if fam is not None:
+                return fam.recipes
+    if 'Text route' in params or any(spec.get('infotext') in params for spec in family_hints.RECIPES.values() if spec.get('infotext')):
+        fam = family_controls.loaded()[1]
+        if fam is not None:
+            return fam.recipes
+    return ()
+
+
 def _enable_paste_reader(recipe_name, infotext_key):
     def read(params):
-        from modules_forge import family_hints, native_pipeline
+        from modules_forge import native_pipeline
 
         found = native_pipeline.pasted_recipes(params)
         if recipe_name in found:
             return True
-        fam_cls = params.get('Family')
-        if fam_cls and recipe_name in (family_hints.HINTS.get(fam_cls, {}).get('recipes') or ()):
+        if recipe_name in _pasted_family(params):
             return False
         if infotext_key and params.get(infotext_key) in ('None', 'False', 'false', ''):
             return False
@@ -223,12 +242,14 @@ def build_panel(elem_id, names, *, toggle=True, accordion=True, visible=False, e
         with ctx as container:
             if toggle and not spec.get('required'):
                 enable_comp = gr.Checkbox(label=f'Enable {pretty}', value=True, elem_id=elem_id(f'family_{name}_enable'))
+                enable_comp.do_not_save_to_config = True
                 key = enable_key(name)
                 panel_inputs.append(enable_comp)
                 panel_names.append(key)
                 paste_fields.append(PasteField(enable_comp, _enable_paste_reader(name, spec.get('infotext')), api=None))
             for field in fields:
                 comp = _widget(field, elem_id(f'family_{name}_{field.name}'))
+                comp.do_not_save_to_config = True
                 field_map[field.name] = (field, comp)
                 key = input_key(name, field.name)
                 panel_inputs.append(comp)

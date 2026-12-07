@@ -20,11 +20,12 @@ VIDEO_MODE_FIELDS = (
 )
 SECTIONS = ('family', 'references', 'enhancer', 'video', 'audio')
 # the controls of the Video and Audio tabs, which take the kinds of family each makes
-TAB_SECTIONS = {'video': ('family', 'video'), 'audio': ('family', 'audio', 'music')}
+TAB_SECTIONS = {'video': ('family', 'video'), 'audio': ('family', 'audio', 'music', 'audio_recipes')}
 TAB_KINDS = {'video': VIDEO_KINDS, 'audio': ('audio',)}
 # the musical arguments of ACE-Step 1.5 that the Audio tab sets, the ones of the language model stay in the API
 MUSIC_RECIPE = 'ace15_encode'
 MUSIC_ARGS = ('bpm', 'timesignature', 'language', 'keyscale', 'generate_audio_codes')
+AUDIO_RECIPES = ('sa_conditioning', 'ace_encode', 'ace_tonemap', 'minimax_music_encode', 'yue2_encode')
 # seconds of the default video length, rounded up to the frames rule
 VIDEO_SECONDS = 5
 tabs = {}
@@ -244,6 +245,19 @@ def _video_outputs(controls, include_mode=True):
     return comps
 
 
+def _merge_recipes(p, extracted):
+    if not extracted:
+        return
+    merged = dict(p.recipes or {})
+    for key, val in extracted.items():
+        if isinstance(val, dict):
+            existing = merged.get(key)
+            merged[key] = dict(existing if isinstance(existing, dict) else {}, **val)
+        else:
+            merged[key] = val
+    p.recipes = merged
+
+
 def pasted_video_mode(params):
     from modules_forge import family_ui, native_pipeline
     found = native_pipeline.pasted_recipes(params)
@@ -278,7 +292,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
                               upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
-                              generate_audio_codes=None, video_mode=None, video_mode_boxes={}, video_recipes=None,
+                              generate_audio_codes=None, video_mode=None, video_mode_boxes={}, video_recipes=None, audio_recipes=None,
                               reference_images=None, reference_videos=None, reference_video_audios=None, reference_audios=None,
                               control_video=None, camera_pose=None, pose_video=None, face_video=None, background_video=None, character_mask=None)
     if 'family' in sections:
@@ -358,6 +372,8 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                     c.keyscale = gr.Dropdown(label='Key and scale', choices=list(choices['keyscale']), value=defaults['keyscale'], elem_id=elem_id('family_keyscale'))
                     c.language = gr.Dropdown(label='Language', choices=list(choices['language']), value=defaults['language'], elem_id=elem_id('family_language'))
                     c.generate_audio_codes = gr.Checkbox(label='Audio codes', value=defaults['generate_audio_codes'], elem_id=elem_id('family_generate_audio_codes'))
+            if 'audio_recipes' in sections:
+                c.audio_recipes = recipe_ui.build_panel(elem_id, AUDIO_RECIPES, toggle=True, accordion=True, visible=False)
     fields = [
         (c.variant, 'Variant', 'variant'),
         (c.shift, lambda d: d.get('Shift', d.get('Mu')), 'shift'),
@@ -376,12 +392,16 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     c.paste_fields = [PasteField(component, target, api=api) for component, target, api in fields if component is not None]
     if c.video_recipes is not None:
         c.paste_fields += c.video_recipes.paste_fields
+    if c.audio_recipes is not None:
+        c.paste_fields += c.audio_recipes.paste_fields
     named = [(name, getattr(c, name)) for name in (
         'variant', 'shift', 'mu_by_resolution', 'frames', 'fps', 'video_mode',
         *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
     )]
     if c.video_recipes is not None:
         named += list(zip(c.video_recipes.names, c.video_recipes.inputs))
+    if c.audio_recipes is not None:
+        named += list(zip(c.audio_recipes.names, c.audio_recipes.inputs))
     named += [('images', x) for x in c.images]
     # inputs of the Family script, by the names setup_values takes
     c.names = [name for name, x in named if x is not None]
@@ -455,12 +475,7 @@ def setup_values(p, values, checkpoint=None, controls=None):
             else:
                 p.camera_pose = None
             if cond_active is not None:
-                extracted = recipe_ui.extract(getattr(controls, 'video_recipes', None), values, family, chosen, only=(cond_active,))
-                if extracted:
-                    merged = dict(p.recipes or {})
-                    for key, val in extracted.items():
-                        merged[key] = dict(merged.get(key) or {}, **val) if isinstance(val, dict) else val
-                    p.recipes = merged
+                _merge_recipes(p, recipe_ui.extract(getattr(controls, 'video_recipes', None), values, family, chosen, only=(cond_active,)))
         else:
             p.first_frame, p.last_frame = values['first_frame'], values['last_frame']
         if upscaler and upscaler != 'None':
@@ -473,6 +488,8 @@ def setup_values(p, values, checkpoint=None, controls=None):
         changed = {key: value for key, value in given.items() if value is not None and value != defaults[key]}
         if changed:
             p.recipes = dict(p.recipes or {}, **{MUSIC_RECIPE: dict((p.recipes or {}).get(MUSIC_RECIPE) or {}, **changed)})
+    if family.kind == 'audio' and getattr(controls, 'audio_recipes', None) is not None:
+        _merge_recipes(p, recipe_ui.extract(controls.audio_recipes, values, family, chosen))
     if 'images' in values and family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *values['images'])
     if variant in (family.variants or {}):
@@ -591,7 +608,7 @@ def _prune_unrendered():
         return
     for key in [k for k, comp in clip_options.items() if getattr(comp, '_id', None) not in root.blocks]:
         del clip_options[key]
-    for name in [n for n, tab in tabs.items() if getattr(tab.width, '_id', None) not in root.blocks]:
+    for name in [n for n, tab in tabs.items() if getattr(tab.width if tab.width is not None else (tab.sampler or tab.controls.accordion), '_id', None) not in root.blocks]:
         del tabs[name]
     watched[:] = [comp for comp in watched if getattr(comp, '_id', None) in root.blocks]
 
@@ -607,7 +624,7 @@ def outputs():
     for tab in tabs.values():
         c = tab.controls
         found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
-        found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music) if x is not None]
+        found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music, *recipe_ui.output_components(c.audio_recipes)) if x is not None]
     return found
 
 
@@ -662,6 +679,11 @@ def refresh(previous, *values):
         put(tab.height, size)
         put(c.audio, gr.update(visible=audio))
         put(c.music, gr.update(visible=audio and MUSIC_RECIPE in v.family.recipes))
+        if c.audio_recipes is not None:
+            chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
+            if v.family is None or chosen_variant not in (v.family.variants or {}):
+                chosen_variant = v.variant
+            out.update(recipe_ui.refresh_updates(c.audio_recipes, v.family if audio else None, chosen_variant, fresh=fresh))
         put(tab.seed_extra, gr.update(visible=True) if v.family is None else gr.update(visible=False, value=False))
         video = c.video is not None and v.family is not None and v.family.kind in VIDEO_KINDS
         put(c.video, gr.update(visible=video))
