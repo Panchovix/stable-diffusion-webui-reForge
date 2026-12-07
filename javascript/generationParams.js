@@ -16,7 +16,7 @@ onAfterUiUpdate(function() {
 
 let modalObserver = new MutationObserver(function(mutations) {
     mutations.forEach(function(mutationRecord) {
-        let selectedTab = gradioApp().querySelector('#tabs div button.selected')?.innerText;
+        let selectedTab = get_uiCurrentTabContent()?.id?.replace(/^tab_/, '');
         if (mutationRecord.target.style.display === 'none' && (selectedTab === 'txt2img' || selectedTab === 'img2img')) {
             gradioApp().getElementById(selectedTab + "_generation_info_button")?.click();
         }
