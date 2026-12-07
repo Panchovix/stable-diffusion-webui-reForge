@@ -1688,3 +1688,22 @@ body.resizing .resize-handle {
     background: var(--background-fill-secondary);
     font-size: 0.9em;
 }
+
+.media-file-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em;
+    margin-top: 0.25em;
+}
+
+.media-file-preview img,
+.media-file-preview video {
+    max-width: 100%;
+    max-height: 160px;
+    border-radius: var(--radius-sm);
+    object-fit: contain;
+}
+
+.media-file-preview audio {
+    width: 100%;
+}

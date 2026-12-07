@@ -468,3 +468,31 @@ function onEdit(editId, elem, afterMs, func) {
 
     return edited;
 }
+
+function mediaFilePreview(files, kind) {
+    if (!files) return '';
+    var list = Array.isArray(files) ? files : [files];
+    var esc = function(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    };
+    var items = [];
+    for (var i = 0; i < list.length; i++) {
+        var f = list[i];
+        if (!f) continue;
+        var src = f.url || (f.path ? 'file=' + encodeURIComponent(f.path) : '');
+        if (!src) continue;
+        var name = f.orig_name || f.path || '';
+        var mime = f.mime_type || '';
+        var isVideo = kind === 'video' || mime.indexOf('video/') === 0 || /\.(mp4|webm|mov|mkv|avi|m4v)(\?|$)/i.test(name);
+        var isAudio = !isVideo && (kind === 'audio' || mime.indexOf('audio/') === 0 || /\.(mp3|wav|flac|ogg|m4a|aac|opus)(\?|$)/i.test(name));
+        var isImage = !isVideo && !isAudio && (kind === 'image' || mime.indexOf('image/') === 0 || /\.(png|jpe?g|webp|gif|bmp|tiff?)(\?|$)/i.test(name));
+        if (isVideo) {
+            items.push('<video controls muted preload="metadata" src="' + esc(src) + '" title="' + esc(name) + '"></video>');
+        } else if (isAudio) {
+            items.push('<audio controls preload="metadata" src="' + esc(src) + '" title="' + esc(name) + '"></audio>');
+        } else if (isImage) {
+            items.push('<img src="' + esc(src) + '" alt="' + esc(name) + '" title="' + esc(name) + '"/>');
+        }
+    }
+    return items.length ? '<div class="media-file-preview">' + items.join('') + '</div>' : '';
+}

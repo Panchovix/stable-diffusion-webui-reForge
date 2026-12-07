@@ -333,6 +333,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * A Video or Audio tab hidden in Settings is not built, so txt2media and img2img keep refreshing their family controls and the page carries nothing of it.
 * The Video and Audio tabs have their own model selector filtered by kind, synced with quicksettings and showing a banner when the loaded model is for another tab.
 * Outputs of the Video and Audio tabs stay isolated from global `media.latest`, include the multi-file download list, and save media cleanly to `outdir_save`.
+* The Video tab adds a Mode selector (Text, Image, First & last frame, unlimited References, Control, Camera, Voice, and Animate), raw binary file inputs with previews, and generic recipe controls with infotext paste.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

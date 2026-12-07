@@ -158,6 +158,45 @@ def ui_checks(checks, demo):
     checks["paste: the ACE-Step 1.5 arguments of an infotext, the defaults for the ones it does not have"] = (
         pasted.get("audio_family_bpm") == 90 and pasted.get("audio_family_keyscale") == "A minor" and pasted.get("audio_family_timesignature") == "2" and pasted.get("audio_family_generate_audio_codes") is True)
 
+    from modules_forge import family_controls, family_hints
+    file_attrs = ("first_frame", "last_frame", "reference_images", "reference_videos", "reference_video_audios", "reference_audios",
+                  "control_video", "pose_video", "face_video", "background_video", "character_mask")
+    multi_attrs = {"reference_images", "reference_videos", "reference_video_audios", "reference_audios"}
+    preview_ids = {f"video_family_{name}_preview" for name in file_attrs}
+    input_ids = {getattr(comp, "elem_id", None) for comp in video.inputs}
+    checks["video modes: UI builds Radio, binary gr.File boxes, non-participating previews, and generic video_cond recipe panel"] = (
+        isinstance(video.video_mode, gr.Radio)
+        and [c[0] if isinstance(c, tuple) else c for c in video.video_mode.choices] == list(family_controls.VIDEO_MODES)
+        and all(isinstance(getattr(video, attr), gr.File) and getattr(video, attr).type == "binary" for attr in file_attrs)
+        and all(getattr(video, attr).file_count == "multiple" for attr in multi_attrs)
+        and preview_ids <= elems and not (preview_ids & input_ids)
+        and isinstance(video.camera_pose, gr.Dropdown) and list(video.camera_pose.choices) == [(c, c) for c in family_hints.CAMERA_POSES]
+        and video.video_recipes is not None
+        and set(video.video_recipes.panels) == {"wan_camera", "wan_animate", "wan_animate2", "wan_scail"}
+        and "wan_dancer" not in video.video_recipes.panels
+        and list(video.video_recipes.panels["wan_camera"].fields) == ["speed", "fx", "fy", "cx", "cy"]
+    )
+    cam_pasted = {
+        x.component.elem_id: x.function({"Camera pose": "Zoom In", "Wan recipe": "wan_camera", "Wan recipe arguments": '{"speed": 2.25, "fx": 0.6}'})
+        for x in infotext_utils.paste_fields["video"]["fields"]
+        if x.function is not None and "family_" in (x.component.elem_id or "")
+    }
+    scail_pasted = {
+        x.component.elem_id: x.function({"Wan recipe": "wan_scail", "Wan recipe arguments": '{"replacement_mode": true, "pose_strength": 0.8}'})
+        for x in infotext_utils.paste_fields["video"]["fields"]
+        if x.function is not None and "family_" in (x.component.elem_id or "")
+    }
+    checks["paste: Video tab restores mode, Camera pose, and generic Wan recipe arguments from infotext"] = (
+        cam_pasted.get("video_family_video_mode") == "Camera"
+        and cam_pasted.get("video_family_camera_pose") == "Zoom In"
+        and cam_pasted.get("video_family_wan_camera_speed") == 2.25
+        and cam_pasted.get("video_family_wan_camera_fx") == 0.6
+        and cam_pasted.get("video_family_wan_camera_fy") == 0.5
+        and scail_pasted.get("video_family_video_mode") == "Animate"
+        and scail_pasted.get("video_family_wan_scail_replacement_mode") is True
+        and scail_pasted.get("video_family_wan_scail_pose_strength") == 0.8
+    )
+
     res = ui_media_tabs.restore_progress("task(none)")
     checks["restore progress: the fallback fills the video, audio, and download outputs"] = len(res) == 7 and "Couldn't restore progress" in res[-1]
 
@@ -233,15 +272,18 @@ def generation_checks(checks):
     # denoising_strength is left out: without hires fix it does nothing, the API has the None of StableDiffusionProcessing and txt2img its slider
     fields = ("prompt", "negative_prompt", "styles", "seed", "subseed", "subseed_strength", "seed_resize_from_h", "seed_resize_from_w", "sampler_name", "scheduler", "steps", "cfg_scale",
               "width", "height", "n_iter", "batch_size", "enable_hr", "variant", "shift", "mu_by_resolution", "frames", "fps", "first_frame", "last_frame",
-              "reference_images", "reference_videos", "reference_audios", "video_upscaler", "video_upscale_by", "duration", "lyrics", "recipes", "override_settings", "stage_sigmas", "camera_pose")
+              "reference_images", "reference_videos", "reference_video_audios", "reference_audios", "control_video", "pose_video", "face_video", "background_video", "character_mask",
+              "video_upscaler", "video_upscale_by", "duration", "lyrics", "recipes", "override_settings", "stage_sigmas", "camera_pose")
     common = {"prompt": "a cat on a boat", "negative_prompt": "blurry", "steps": 9, "sampler_name": "Euler", "scheduler": "Karras", "cfg_scale": 1.5, "seed": 1234, "n_iter": 2}
     try:
         sd_models.model_data.sd_model = stub("MiniMaxH3")
-        tab, out = tab_p("video", dict(common, width=320, height=192, frames=41, fps=12.5, first_frame=png, upscaler="Lanczos", upscale_by=1.5))
+        tab, out = tab_p("video", dict(common, width=320, height=192, frames=41, fps=12.5, video_mode="Image", first_frame=png, upscaler="Lanczos", upscale_by=1.5))
         ref, status = api_p(dict(common, width=320, height=192, frames=41, fps=12.5, first_frame=base64.b64encode(png).decode(), video_upscaler="Lanczos", video_upscale_by=1.5))
         diff = differ(tab, ref)
         checks["parity: a video request from the Video tab builds the p of the same request to /sdapi/v1/txt2img"] = status == 200 and tab is not None and diff == []
         checks["parity: the first frame reaches p as the bytes of the file, as from the API"] = tab is not None and tab.first_frame == png and tab.scripts is scripts.scripts_video and not tab.is_api
+        text_only, _ = tab_p("video", dict(common, width=320, height=192, frames=41, fps=12.5, video_mode="Text", first_frame=png))
+        checks["video modes: Text mode leaves out leftover first_frame from other modes"] = text_only is not None and text_only.first_frame is None
 
         sd_models.model_data.sd_model = stub("ACEStep15")
         music = {"bpm": 96, "timesignature": "4", "language": "es", "keyscale": "A minor", "generate_audio_codes": False}
@@ -256,7 +298,7 @@ def generation_checks(checks):
             sd_models.checkpoint_aliases[f"test_{name}"] = types.SimpleNamespace(title=f"{name}.safetensors [0]", name_for_extra=name, filename=f"/models/{name}.safetensors", family=stub(name).family)
         with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "test_Anima", "disable_weights_auto_swap": False}), mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", True):
             sd_models.model_data.sd_model = stub("Anima")
-            tab, out = tab_p("video", dict(common, frames=41, fps=12.5, first_frame=png, override_settings=["Model hash: test_MiniMaxH3"]))
+            tab, out = tab_p("video", dict(common, frames=41, fps=12.5, video_mode="Image", first_frame=png, override_settings=["Model hash: test_MiniMaxH3"]))
             ref, status = api_p(dict(common, frames=41, fps=12.5, first_frame=base64.b64encode(png).decode(), override_settings={"sd_model_checkpoint": "test_MiniMaxH3"}))
             checks["checkpoint: with an image model loaded, an override to a video checkpoint runs in the Video tab with the p of the same request to the API"] = (
                 status == 200 and tab is not None and differ(tab, ref) == [] and tab.frames == 41)
@@ -269,14 +311,108 @@ def generation_checks(checks):
 
             sd_models.model_data.sd_model = stub("MiniMaxH3")
             runs, _ = tab_p("video", dict(common, variant="fl2va"))
-            made, out = tab_p("video", dict(common, variant="ref2va"))
-            references = out[-1] if made is None else ""
+            ref_runs, _ = tab_p("video", dict(common, variant="ref2va"))
             made, out = tab_p("video", dict(common, variant="distilled"))
             detail = client.post("/sdapi/v1/txt2img", json=dict(common, variant="distilled")).json().get("detail") or "?"
-            checks["variant: the Video tab refuses a variant that takes reference images, and one of another family with the message of the API"] = (
-                runs is not None and runs.variant == "fl2va" and "has no reference images, and the ref2va variant of" in references and made is None and html.escape(detail) in out[-1])
+            checks["variant: the Video tab accepts ref2va and refuses a variant of another family with the message of the API"] = (
+                runs is not None and runs.variant == "fl2va" and ref_runs is not None and ref_runs.variant == "ref2va" and made is None and html.escape(detail) in out[-1])
         for name in ("MiniMaxH3", "Anima"):
             sd_models.checkpoint_aliases.pop(f"test_{name}")
+
+        # F3 Video mode parity across First & last frame, unlimited References, Control, Camera, Voice, and Animate
+        png2_buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (10, 120, 220)).save(png2_buf, format="PNG")
+        png2 = png2_buf.getvalue()
+        img_refs = []
+        for idx in range(5):
+            buf = io.BytesIO()
+            Image.new("RGB", (16, 16), (idx * 40, 20, 200 - idx * 30)).save(buf, format="PNG")
+            img_refs.append(buf.getvalue())
+        vid_refs = [f"vid-{i}".encode() for i in range(4)]
+        vaud_refs = [f"vaud-{i}".encode() for i in range(4)]
+        aud_refs = [f"aud-{i}".encode() for i in range(4)]
+
+        sd_models.model_data.sd_model = stub("MiniMaxH3")
+        for cname in ("MiniMaxH3", "WAN22_T2V"):
+            sd_models.checkpoint_aliases[f"test_{cname}"] = types.SimpleNamespace(title=f"{cname}.safetensors [0]", name_for_extra=cname, filename=f"/models/{cname}.safetensors", family=stub(cname).family)
+        try:
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "test_MiniMaxH3"}):
+                tab, _ = tab_p("video", dict(common, frames=41, fps=24.0, video_mode="First & last frame", first_frame=png, last_frame=png2))
+                ref, status = api_p(dict(common, frames=41, fps=24.0, first_frame=base64.b64encode(png).decode(), last_frame=base64.b64encode(png2).decode()))
+                checks["video modes: First & last frame reaches p as raw bytes matching the API"] = (
+                    status == 200 and tab is not None and differ(tab, ref) == [] and tab.first_frame == png and tab.last_frame == png2)
+
+                tab, _ = tab_p("video", dict(common, frames=41, fps=24.0, variant="ref2va", video_mode="References",
+                                             reference_images=img_refs, reference_videos=vid_refs, reference_video_audios=vaud_refs, reference_audios=aud_refs))
+                ref, status = api_p(dict(common, frames=41, fps=24.0, variant="ref2va",
+                                         reference_images=[base64.b64encode(x).decode() for x in img_refs],
+                                         reference_videos=[base64.b64encode(x).decode() for x in vid_refs],
+                                         reference_video_audios=[base64.b64encode(x).decode() for x in vaud_refs],
+                                         reference_audios=[base64.b64encode(x).decode() for x in aud_refs]))
+                checks["video modes: References sends unlimited reference lists (>3) byte-for-byte as the API"] = (
+                    status == 200 and tab is not None and differ(tab, ref) == []
+                    and len(tab.reference_images) == 5 and len(tab.reference_videos) == 4
+                    and len(tab.reference_video_audios) == 4 and len(tab.reference_audios) == 4)
+
+            sd_models.model_data.sd_model = stub("WAN21_FunControl2V")
+            tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Control", control_video=b"ctrl-bin", first_frame=png))
+            ref, status = api_p(dict(common, frames=41, fps=16.0, control_video=base64.b64encode(b"ctrl-bin").decode(), first_frame=base64.b64encode(png).decode()))
+            checks["video modes: Control (wan_fun_control) matches API byte-for-byte"] = (
+                status == 200 and tab is not None and differ(tab, ref) == [] and tab.control_video == b"ctrl-bin" and tab.first_frame == png)
+
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "test_WAN22_T2V"}):
+                sd_models.model_data.sd_model = stub("WAN22_T2V")
+                tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, variant="fun_control", video_mode="Control", control_video=b"ctrl22", reference_images=[png, png2]))
+                ref, status = api_p(dict(common, frames=41, fps=16.0, variant="fun_control", control_video=base64.b64encode(b"ctrl22").decode(),
+                                         reference_images=[base64.b64encode(png).decode(), base64.b64encode(png2).decode()]))
+                checks["video modes: Control variant (wan22_fun_control) passes control_video + references as the API"] = (
+                    status == 200 and tab is not None and differ(tab, ref) == [] and tab.reference_images == [png, png2])
+        finally:
+            for cname in ("MiniMaxH3", "WAN22_T2V"):
+                sd_models.checkpoint_aliases.pop(f"test_{cname}", None)
+
+        sd_models.model_data.sd_model = stub("WAN21_Camera")
+        tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Camera", first_frame=png, camera_pose="Pan Right",
+                                     **{"recipe:wan_camera:speed": 1.75, "recipe:wan_camera:fx": 0.5}))
+        ref, status = api_p(dict(common, frames=41, fps=16.0, first_frame=base64.b64encode(png).decode(), camera_pose="Pan Right", recipes={"wan_camera": {"speed": 1.75}}))
+        static_tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Camera", camera_pose="Static"))
+        text_cam, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Text", first_frame=png, camera_pose="Zoom In",
+                                          **{"recipe:wan_camera:speed": 2.0}))
+        checks["video modes: Camera passes pose + non-default scalars as the API, ignores Static, and Text mode drops leftover camera/file fields"] = (
+            status == 200 and tab is not None and differ(tab, ref) == []
+            and tab.recipes == {"wan_camera": {"speed": 1.75}}
+            and static_tab is not None and static_tab.camera_pose is None and static_tab.recipes is None
+            and text_cam is not None and text_cam.first_frame is None and text_cam.camera_pose is None and text_cam.recipes is None)
+
+        sd_models.model_data.sd_model = stub("WAN22_S2V")
+        tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Voice", reference_audios=[b"aud-a", b"aud-b"], reference_images=[png], control_video=b"pose-v"))
+        ref, status = api_p(dict(common, frames=41, fps=16.0, reference_audios=[base64.b64encode(b"aud-a").decode(), base64.b64encode(b"aud-b").decode()],
+                                 reference_images=[base64.b64encode(png).decode()], control_video=base64.b64encode(b"pose-v").decode()))
+        checks["video modes: Voice (wan_s2v) passes reference audios, images, and control_video as the API"] = (
+            status == 200 and tab is not None and differ(tab, ref) == [])
+
+        sd_models.model_data.sd_model = stub("WAN22_Animate")
+        tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Animate", reference_images=[png], pose_video=b"pose",
+                                     face_video=b"face", background_video=b"bg", character_mask=png2,
+                                     **{"recipe:wan_animate:continue_motion_max_frames": 8, "recipe:wan_animate:video_frame_offset": 4}))
+        ref, status = api_p(dict(common, frames=41, fps=16.0,
+                                 reference_images=[base64.b64encode(png).decode()],
+                                 pose_video=base64.b64encode(b"pose").decode(),
+                                 face_video=base64.b64encode(b"face").decode(),
+                                 background_video=base64.b64encode(b"bg").decode(),
+                                 character_mask=base64.b64encode(png2).decode(),
+                                 recipes={"wan_animate": {"continue_motion_max_frames": 8, "video_frame_offset": 4}}))
+        checks["video modes: Animate passes binary character_mask (bytes), pose/face/bg videos, and non-default recipe args as the API"] = (
+            status == 200 and tab is not None and differ(tab, ref) == [] and isinstance(tab.character_mask, bytes) and tab.character_mask == png2)
+
+        sd_models.model_data.sd_model = stub("WAN21_SCAIL")
+        tab, _ = tab_p("video", dict(common, frames=41, fps=16.0, video_mode="Animate", pose_video=b"scail-p", reference_images=[png],
+                                     **{"recipe:wan_scail:replacement_mode": True, "recipe:wan_scail:pose_strength": 0.6}))
+        ref, status = api_p(dict(common, frames=41, fps=16.0, pose_video=base64.b64encode(b"scail-p").decode(),
+                                 reference_images=[base64.b64encode(png).decode()],
+                                 recipes={"wan_scail": {"replacement_mode": True, "pose_strength": 0.6}}))
+        checks["video modes: Animate (wan_scail) passes boolean/float recipe args as the API"] = (
+            status == 200 and tab is not None and differ(tab, ref) == [] and tab.recipes == {"wan_scail": {"replacement_mode": True, "pose_strength": 0.6}})
 
         refused = {}
         for tab, name in (("video", "Anima"), ("video", "ACEStep15"), ("audio", "MiniMaxH3"), ("audio", "Anima")):
@@ -490,6 +626,98 @@ def model_selector_checks(checks, demo):
         sd_models.model_data.sd_model = saved_model
 
 
+def video_mode_checks(checks):
+    import inspect
+    from modules import scripts, sd_models
+    from modules_forge import family_controls, family_hints, family_ui, native_pipeline, recipe_ui
+
+    caps = {}
+    for cls_name in ("MiniMaxH3", "LTXAV", "WAN22_T2V", "WAN21_FunControl2V", "WAN21_Camera", "WAN22_Camera", "WAN22_S2V", "WAN21_HuMo", "WAN22_Animate", "WAN_Animate2", "WAN21_SCAIL", "WAN21_SCAIL2", "WAN22_WanDancer"):
+        fam = stub(cls_name).family
+        for var in (None, *(fam.variants or {})):
+            caps[(cls_name, var)] = family_ui.video_capabilities(fam, var)
+
+    checks["video capabilities: family_ui derives modes per family and variant while keeping wan_dancer excluded"] = (
+        caps[("MiniMaxH3", None)]["modes"] == ("Text", "Image", "First & last frame")
+        and caps[("MiniMaxH3", "fl2va")]["modes"] == ("Text", "Image", "First & last frame")
+        and caps[("MiniMaxH3", "ref2va")]["modes"] == ("Text", "References")
+        and caps[("MiniMaxH3", "ref2va")]["has_video_ref"] is True
+        and caps[("LTXAV", None)]["modes"] == ("Text", "Image", "First & last frame")
+        and caps[("WAN22_T2V", None)]["modes"] == ("Text",)
+        and caps[("WAN22_T2V", "fun_control")]["modes"] == ("Text", "Control")
+        and caps[("WAN22_T2V", "fun_control")]["cond_name"] == "wan22_fun_control"
+        and caps[("WAN21_FunControl2V", None)]["modes"] == ("Text", "Control")
+        and caps[("WAN21_Camera", None)]["modes"] == ("Text", "Camera")
+        and caps[("WAN22_Camera", None)]["modes"] == ("Text", "Camera")
+        and caps[("WAN22_S2V", None)]["modes"] == ("Text", "Voice")
+        and caps[("WAN21_HuMo", None)]["modes"] == ("Text", "Voice")
+        and caps[("WAN22_Animate", None)]["modes"] == ("Text", "Animate")
+        and caps[("WAN_Animate2", None)]["modes"] == ("Text", "Animate")
+        and caps[("WAN21_SCAIL", None)]["modes"] == ("Text", "Animate")
+        and caps[("WAN21_SCAIL2", None)]["modes"] == ("Text", "Animate")
+        and caps[("WAN22_WanDancer", None)]["modes"] == ("Text",)
+        and caps[("WAN22_WanDancer", None)]["cond_name"] is None
+    )
+
+    excl_ok = True
+    for name, spec in family_hints.RECIPES.items():
+        if spec.get("applies_to") != "video_cond" or name in family_ui.EXCLUDED_VIDEO_COND:
+            continue
+        fn = native_pipeline.recipe(name)
+        params = list(inspect.signature(fn).parameters)
+        sig = set(params)
+        excl = recipe_ui.excluded_params(name, fn, spec)
+        field_names = {f.name for f in recipe_ui.recipe_fields(name)}
+        expected_skip = ({"vae", "width", "height", "length", "batch_size", "audio_encoder"} | set(params[:2]) | set((spec.get("inputs") or {}).values())) & sig
+        if not (expected_skip <= excl) or (expected_skip & field_names):
+            excl_ok = False
+    checks["recipe_ui: excludes pipeline-injected args and cond inputs dynamically for all video_cond recipes"] = excl_ok
+
+    video = scripts.scripts_video.script("Family").family
+    saved_model = sd_models.model_data.sd_model
+    try:
+        values = [None] * len(family_controls.watched)
+        sd_models.model_data.sd_model = stub("MiniMaxH3")
+        out_mm = family_controls.refresh(None, *values)
+        sd_models.model_data.sd_model = stub("WAN22_T2V")
+        out_w22 = family_controls.refresh(None, *values)
+        sd_models.model_data.sd_model = stub("WAN21_Camera")
+        out_cam = family_controls.refresh(None, *values)
+
+        # Simulate variant switch on MiniMaxH3 -> ref2va and WAN22_T2V -> fun_control, plus mode switch Camera -> Text -> Camera
+        sd_models.model_data.sd_model = stub("MiniMaxH3")
+        out_ref_var = family_controls._video_mode_updates(video, stub("MiniMaxH3").family, "ref2va", fresh=True)
+        out_fc_var = family_controls._video_mode_updates(video, stub("WAN22_T2V").family, "fun_control", fresh=True)
+        out_cam_text = family_controls._video_mode_updates(video, stub("WAN21_Camera").family, "None", mode="Text", fresh=False)
+        out_cam_back = family_controls._video_mode_updates(video, stub("WAN21_Camera").family, "None", mode="Camera", fresh=False)
+    finally:
+        sd_models.model_data.sd_model = saved_model
+
+    cam_panel = video.video_recipes.panels["wan_camera"]
+    checks["video modes: refresh & variant/mode switching update mode choices and box visibility cleanly"] = (
+        out_mm[video.video_mode].get("choices") == ["Text", "Image", "First & last frame"]
+        and out_mm[video.video_mode].get("value") == "Text"
+        and not any(out_mm[box].get("visible") for box in video.video_mode_boxes.values())
+        and out_w22[video.video_mode].get("choices") == ["Text"]
+        and out_cam[video.video_mode].get("choices") == ["Text", "Camera"]
+        and out_cam[video.video_mode].get("value") == "Camera"
+        and out_cam[video.video_mode_boxes["first_frame"]].get("visible") is True
+        and out_cam[video.video_mode_boxes["camera_pose"]].get("visible") is True
+        and out_cam[cam_panel.container].get("visible") is True
+        and out_ref_var[video.video_mode].get("choices") == ["Text", "References"]
+        and out_ref_var[video.video_mode].get("value") == "References"
+        and all(out_ref_var[video.video_mode_boxes[k]].get("visible") is True for k in ("reference_images", "reference_videos", "reference_video_audios", "reference_audios"))
+        and out_fc_var[video.video_mode].get("choices") == ["Text", "Control"]
+        and out_fc_var[video.video_mode_boxes["control_video"]].get("visible") is True
+        and out_fc_var[video.video_mode_boxes["reference_images"]].get("visible") is True
+        and out_cam_text[video.video_mode_boxes["first_frame"]].get("visible") is False
+        and out_cam_text[cam_panel.container].get("visible") is False
+        and out_cam_back[video.video_mode_boxes["first_frame"]].get("visible") is True
+        and out_cam_back[cam_panel.container].get("visible") is True
+        and cam_panel.inputs[0] not in out_cam_back
+    )
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -499,6 +727,7 @@ def run_checks():
     family_checks(checks)
     runner_checks(checks, demo)
     ui_checks(checks, demo)
+    video_mode_checks(checks)
     model_selector_checks(checks, demo)
     generation_checks(checks)
 

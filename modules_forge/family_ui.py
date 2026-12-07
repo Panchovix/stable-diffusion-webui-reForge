@@ -97,6 +97,109 @@ def role_choices(keys):
 
 
 REFERENCE_SLOTS = 3
+EXCLUDED_VIDEO_COND = frozenset({'wan_dancer'})
+VIDEO_COND_MODES = {
+    'wan_fun_control': 'Control',
+    'wan22_fun_control': 'Control',
+    'wan_camera': 'Camera',
+    'wan_s2v': 'Voice',
+    'wan_humo': 'Voice',
+    'wan_animate': 'Animate',
+    'wan_animate2': 'Animate',
+    'wan_scail': 'Animate',
+}
+
+
+def active_recipe_names(family=None, variant=None):
+    """Return active recipe names for `(family, variant)` matching `native_pipeline.chosen`."""
+    from modules_forge import family_hints
+    family = loaded_family() if family is None else family
+    if family is None:
+        return []
+    specs = family_hints.RECIPES
+    selected = dict((family.defaults or {}).get('recipes') or {})
+    selected.update(((family.variants or {}).get(variant) or {}).get('defaults', {}).get('recipes') or {})
+    needs = ((family.variants or {}).get(variant) or {}).get('recipe')
+    if needs is not None:
+        kind = specs[needs]['applies_to']
+        selected = {name: args for name, args in selected.items() if specs.get(name, {}).get('applies_to') != kind}
+        selected[needs] = {}
+    return [name for name, args in selected.items() if args is not None and name in family.recipes]
+
+
+def video_cond_spec(family=None, variant=None):
+    """Return `(recipe_name, inputs_dict)` for the active exposed `video_cond` recipe of `(family, variant)`."""
+    from modules_forge import family_hints
+    specs = family_hints.RECIPES
+    for name in active_recipe_names(family, variant):
+        spec = specs.get(name, {})
+        if spec.get('applies_to') == 'video_cond' and name not in EXCLUDED_VIDEO_COND:
+            return name, dict(spec.get('inputs') or {})
+    return None, {}
+
+
+def video_capabilities(family=None, variant=None):
+    """Return Video tab mode availability and conditioning inputs for `(family, variant)`."""
+    import inspect
+    from modules_forge import family_hints, native_pipeline
+
+    family = loaded_family() if family is None else family
+    empty = {
+        'cond_name': None,
+        'cond_inputs': {},
+        'modes': ('Text',),
+        'default_mode': 'Text',
+        'has_video_ref': False,
+        'has_first_frame': False,
+        'has_last_frame': False,
+    }
+    if family is None or family.kind not in ('video', 'av'):
+        return empty
+    specs = family_hints.RECIPES
+    names = active_recipe_names(family, variant)
+    cond_name, cond_inputs = video_cond_spec(family, variant)
+    has_video_ref = any(
+        specs.get(n, {}).get('applies_to') == 'video'
+        and (specs[n].get('references') or 'reference_images' in (specs[n].get('inputs') or {}))
+        for n in names
+    )
+    has_first = False
+    has_last = False
+    for name in names:
+        spec = specs.get(name, {})
+        applies_to = spec.get('applies_to')
+        if applies_to in ('frame', 'guide'):
+            frames = spec.get('frames', ())
+            has_first = has_first or 'first_frame' in frames
+            has_last = has_last or frames == ('first_frame', 'last_frame')
+        elif applies_to == 'video' and not spec.get('references'):
+            fn = native_pipeline.recipe(name)
+            params = inspect.signature(fn).parameters if fn is not None else {}
+            has_first = has_first or 'first_frame' in params
+            has_last = has_last or 'last_frame' in params
+    modes = ['Text']
+    cond_mode = VIDEO_COND_MODES.get(cond_name)
+    if cond_mode is not None:
+        modes.append(cond_mode)
+        default_mode = cond_mode
+    elif has_video_ref:
+        modes.append('References')
+        default_mode = 'References'
+    else:
+        if has_first:
+            modes.append('Image')
+        if has_last:
+            modes.append('First & last frame')
+        default_mode = 'Text'
+    return {
+        'cond_name': cond_name,
+        'cond_inputs': cond_inputs,
+        'modes': tuple(modes),
+        'default_mode': default_mode,
+        'has_video_ref': has_video_ref,
+        'has_first_frame': has_first,
+        'has_last_frame': has_last,
+    }
 
 
 def takes_references(family=None, variant=None):
@@ -108,10 +211,7 @@ def takes_references(family=None, variant=None):
     if any(specs.get(name, {}).get('applies_to') in ('encode', 'cond') for name in family.recipes):
         return True
     # the video recipe that runs, as native_pipeline.chosen picks it: the one of the variant, else the default
-    names = list((family.defaults or {}).get('recipes', {}))
-    needs = ((family.variants or {}).get(variant) or {}).get('recipe')
-    if needs is not None:
-        names = [name for name in names if specs.get(name, {}).get('applies_to') != specs[needs]['applies_to']] + [needs]
+    names = active_recipe_names(family, variant)
     video = next((name for name in names if name in family.recipes and specs.get(name, {}).get('applies_to') in ('video', 'video_cond')), None)
     return video is not None and bool(specs[video].get('references') or 'reference_images' in specs[video].get('inputs', {}))
 

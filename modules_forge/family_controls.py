@@ -4,13 +4,20 @@ import types
 import gradio as gr
 
 from modules import shared
-from modules_forge import media
+from modules_forge import media, recipe_ui
 
 ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler', 'clip_vision': 'sd_clip_vision', 'audio_encoder': 'sd_audio_encoder'}
 INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler', 'clip_vision': 'clip_vision', 'audio_encoder': 'audio_encoder'}
 CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
 SIZE_STEP = 8
 VIDEO_KINDS = ('video', 'av')
+VIDEO_MODES = ('Text', 'Image', 'First & last frame', 'References', 'Control', 'Camera', 'Voice', 'Animate')
+VIDEO_MODE_FIELDS = (
+    'first_frame', 'last_frame',
+    'reference_images', 'reference_videos', 'reference_video_audios', 'reference_audios',
+    'control_video', 'camera_pose',
+    'pose_video', 'face_video', 'background_video', 'character_mask',
+)
 SECTIONS = ('family', 'references', 'enhancer', 'video', 'audio')
 # the controls of the Video and Audio tabs, which take the kinds of family each makes
 TAB_SECTIONS = {'video': ('family', 'video'), 'audio': ('family', 'audio', 'music')}
@@ -171,6 +178,96 @@ def pasted_music(key):
     return read
 
 
+def _file_bytes(value):
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    return None
+
+
+def _file_list(value):
+    if not value:
+        return None
+    items = value if isinstance(value, (list, tuple)) else [value]
+    out = [x for x in (_file_bytes(item) for item in items) if x is not None]
+    return out or None
+
+
+def _effective_variant(model, family, variant):
+    if family is not None and variant in (family.variants or {}):
+        return variant
+    return detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)) if family is not None else 'None'
+
+
+def video_mode_specs(family, variant, mode=None):
+    """Return `(caps, active_mode, active_fields, cond_active)` for Video tab mode visibility and setup."""
+    from modules_forge import family_ui
+    caps = family_ui.video_capabilities(family, variant)
+    active = mode if mode in caps['modes'] else caps['default_mode']
+    if family is None or family.kind not in VIDEO_KINDS:
+        fields = set()
+    elif active == 'Image':
+        fields = {'first_frame'}
+    elif active == 'First & last frame':
+        fields = {'first_frame', 'last_frame'}
+    elif active == 'References':
+        fields = {'reference_images', 'reference_videos', 'reference_video_audios', 'reference_audios'}
+    elif caps['cond_name'] is not None and active == family_ui.VIDEO_COND_MODES.get(caps['cond_name']):
+        fields = set(caps['cond_inputs'])
+    else:
+        fields = set()
+    cond_active = caps['cond_name'] if (caps['cond_name'] is not None and active == family_ui.VIDEO_COND_MODES.get(caps['cond_name'])) else None
+    return caps, active, fields, cond_active
+
+
+def _video_mode_updates(controls, family, variant, mode=None, fresh=True):
+    """Return Gradio component updates for Video tab mode radio, file boxes, and video_cond recipe controls."""
+    caps, active, active_fields, cond_active = video_mode_specs(family, variant, mode)
+    out = {}
+    if controls.video_mode is not None:
+        out[controls.video_mode] = gr.update(choices=list(caps['modes']), value=active) if fresh else gr.update(choices=list(caps['modes']))
+    for attr, box in controls.video_mode_boxes.items():
+        out[box] = gr.update(visible=attr in active_fields)
+    if controls.video_recipes is not None:
+        visible_names = (cond_active,) if cond_active is not None else ()
+        out.update(recipe_ui.refresh_updates(controls.video_recipes, family, variant, visible_names=visible_names, fresh=fresh))
+    return out
+
+
+def _video_outputs(controls, include_mode=True):
+    comps = []
+    if include_mode and controls.video_mode is not None:
+        comps.append(controls.video_mode)
+    comps.extend(controls.video_mode_boxes.values())
+    comps.extend(recipe_ui.output_components(controls.video_recipes))
+    return comps
+
+
+def pasted_video_mode(params):
+    from modules_forge import family_ui, native_pipeline
+    found = native_pipeline.pasted_recipes(params)
+    mode = next((family_ui.VIDEO_COND_MODES[name] for name in found if name in family_ui.VIDEO_COND_MODES), None)
+    if mode is None:
+        return None
+    _, family, _ = loaded()
+    if family is not None:
+        variants = (None, *(family.variants or {}))
+        if not any(mode in family_ui.video_capabilities(family, var)['modes'] for var in variants):
+            return None
+    return mode
+
+
+def pasted_camera_pose(params):
+    from modules_forge import family_hints, native_pipeline
+    pose = params.get('Camera pose')
+    if pose in family_hints.CAMERA_POSES:
+        return pose
+    if 'wan_camera' in native_pipeline.pasted_recipes(params):
+        return 'Static'
+    return None
+
+
 def create(elem_id, sections=SECTIONS, media_tab=False):
     """media_tab: the Video and Audio tabs, whose files keep their bytes (gr.File) as the API takes them, with the ranges of the API"""
 
@@ -181,7 +278,9 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
                               upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
-                              generate_audio_codes=None)
+                              generate_audio_codes=None, video_mode=None, video_mode_boxes={}, video_recipes=None,
+                              reference_images=None, reference_videos=None, reference_video_audios=None, reference_audios=None,
+                              control_video=None, camera_pose=None, pose_video=None, face_video=None, background_video=None, character_mask=None)
     if 'family' in sections:
         with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as c.accordion:
             with FormRow():
@@ -206,11 +305,41 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                 c.frames = gr.Number(label='Frames', value=1, precision=0, minimum=1, elem_id=elem_id('family_frames'))
                 c.fps = gr.Number(label='FPS', value=media.FPS, minimum=0.01, elem_id=elem_id('family_fps'))
                 c.duration = gr.HTML(value='', elem_id=elem_id('family_duration'))
-            with FormRow():
-                if media_tab:
-                    c.first_frame = gr.File(label='First frame', type='binary', file_types=['image'], elem_id=elem_id('family_first_frame'))
-                    c.last_frame = gr.File(label='Last frame', type='binary', file_types=['image'], elem_id=elem_id('family_last_frame'))
-                else:
+            if media_tab:
+                def file_with_preview(attr, label_text, id_suffix, preview_kind, **file_kwargs):
+                    with gr.Column(visible=False, min_width=180) as box:
+                        comp = gr.File(label=label_text, type='binary', elem_id=elem_id(id_suffix), **file_kwargs)
+                        preview = gr.HTML(value='', elem_id=elem_id(f'{id_suffix}_preview'))
+                    comp.change(fn=None, _js=f"(x) => mediaFilePreview(x, '{preview_kind}')", inputs=[comp], outputs=[preview], show_progress=False)
+                    setattr(c, attr, comp)
+                    c.video_mode_boxes[attr] = box
+
+                c.video_mode = gr.Radio(label='Mode', choices=list(VIDEO_MODES), value='Text', elem_id=elem_id('family_video_mode'))
+                with FormRow():
+                    file_with_preview('first_frame', 'First frame', 'family_first_frame', 'image', file_types=['image'])
+                    file_with_preview('last_frame', 'Last frame', 'family_last_frame', 'image', file_types=['image'])
+                with FormRow():
+                    file_with_preview('reference_images', 'Reference images', 'family_reference_images', 'image', file_count='multiple', file_types=['image'])
+                    file_with_preview('reference_videos', 'Reference videos', 'family_reference_videos', 'video', file_count='multiple', file_types=['video', 'image'])
+                    file_with_preview('reference_video_audios', 'Reference video soundtracks', 'family_reference_video_audios', 'audio', file_count='multiple', file_types=['audio', 'video'])
+                    file_with_preview('reference_audios', 'Reference audios', 'family_reference_audios', 'audio', file_count='multiple', file_types=['audio', 'video'])
+                with FormRow():
+                    file_with_preview('control_video', 'Control video', 'family_control_video', 'auto', file_types=['video', 'image'])
+                    with gr.Column(visible=False, min_width=180) as camera_box:
+                        c.camera_pose = gr.Dropdown(label='Camera pose', choices=list(family_hints.CAMERA_POSES), value='Static', elem_id=elem_id('family_camera_pose'))
+                    c.video_mode_boxes['camera_pose'] = camera_box
+                with FormRow():
+                    file_with_preview('pose_video', 'Pose video', 'family_pose_video', 'auto', file_types=['video', 'image'])
+                    file_with_preview('face_video', 'Face video', 'family_face_video', 'auto', file_types=['video', 'image'])
+                    file_with_preview('background_video', 'Background video', 'family_background_video', 'auto', file_types=['video', 'image'])
+                    file_with_preview('character_mask', 'Character mask', 'family_character_mask', 'auto', file_types=['image', 'video'])
+                cond_names = [
+                    name for name, spec in family_hints.RECIPES.items()
+                    if spec.get('applies_to') == 'video_cond' and name not in family_ui.EXCLUDED_VIDEO_COND
+                ]
+                c.video_recipes = recipe_ui.build_panel(elem_id, cond_names, toggle=False, accordion=False, visible=False)
+            else:
+                with FormRow():
                     c.first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
                     c.last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
             with FormRow():
@@ -239,9 +368,20 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
         (c.audio_duration, 'Duration', 'duration'),
         (c.lyrics, 'Lyrics', 'lyrics'),
     ]
+    if c.video_mode is not None:
+        fields.append((c.video_mode, pasted_video_mode, None))
+    if c.camera_pose is not None:
+        fields.append((c.camera_pose, pasted_camera_pose, 'camera_pose'))
     fields += [(getattr(c, key), pasted_music(key), None) for key in MUSIC_ARGS]
     c.paste_fields = [PasteField(component, target, api=api) for component, target, api in fields if component is not None]
-    named = [(name, getattr(c, name)) for name in ('variant', 'shift', 'mu_by_resolution', 'frames', 'fps', 'first_frame', 'last_frame', 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS)]
+    if c.video_recipes is not None:
+        c.paste_fields += c.video_recipes.paste_fields
+    named = [(name, getattr(c, name)) for name in (
+        'variant', 'shift', 'mu_by_resolution', 'frames', 'fps', 'video_mode',
+        *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
+    )]
+    if c.video_recipes is not None:
+        named += list(zip(c.video_recipes.names, c.video_recipes.inputs))
     named += [('images', x) for x in c.images]
     # inputs of the Family script, by the names setup_values takes
     c.names = [name for name, x in named if x is not None]
@@ -287,7 +427,7 @@ def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_fr
                          upscale_by=upscale_by, audio_duration=audio_duration, lyrics=lyrics, images=images))
 
 
-def setup_values(p, values, checkpoint=None):
+def setup_values(p, values, checkpoint=None, controls=None):
     """The values the Family script has, by name: a tab without some of the controls leaves those fields of p as they are.
     checkpoint: what effective gives for p, the loaded model when None."""
 
@@ -299,10 +439,30 @@ def setup_values(p, values, checkpoint=None):
     if family is None:
         return
     variant = values.get('variant')
+    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(info, 'filename', None))
     if family.kind in VIDEO_KINDS and 'frames' in values:
         frames, fps, upscaler = values['frames'], values['fps'], values['upscaler']
         p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
-        p.first_frame, p.last_frame = values['first_frame'], values['last_frame']
+        if 'video_mode' in values:
+            _caps, _active_mode, active_fields, cond_active = video_mode_specs(family, chosen, values.get('video_mode'))
+            for attr in ('first_frame', 'last_frame', 'control_video', 'pose_video', 'face_video', 'background_video', 'character_mask'):
+                setattr(p, attr, _file_bytes(values.get(attr)) if attr in active_fields else None)
+            for attr in ('reference_images', 'reference_videos', 'reference_video_audios', 'reference_audios'):
+                setattr(p, attr, _file_list(values.get(attr)) if attr in active_fields else None)
+            if 'camera_pose' in active_fields:
+                pose = values.get('camera_pose')
+                p.camera_pose = None if pose in (None, '', 'Static') else pose
+            else:
+                p.camera_pose = None
+            if cond_active is not None:
+                extracted = recipe_ui.extract(getattr(controls, 'video_recipes', None), values, family, chosen, only=(cond_active,))
+                if extracted:
+                    merged = dict(p.recipes or {})
+                    for key, val in extracted.items():
+                        merged[key] = dict(merged.get(key) or {}, **val) if isinstance(val, dict) else val
+                    p.recipes = merged
+        else:
+            p.first_frame, p.last_frame = values['first_frame'], values['last_frame']
         if upscaler and upscaler != 'None':
             p.video_upscaler, p.video_upscale_by = upscaler, float(values['upscale_by'])
     if family.kind == 'audio' and 'audio_duration' in values:
@@ -313,7 +473,6 @@ def setup_values(p, values, checkpoint=None):
         changed = {key: value for key, value in given.items() if value is not None and value != defaults[key]}
         if changed:
             p.recipes = dict(p.recipes or {}, **{MUSIC_RECIPE: dict((p.recipes or {}).get(MUSIC_RECIPE) or {}, **changed)})
-    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(info, 'filename', None))
     if 'images' in values and family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *values['images'])
     if variant in (family.variants or {}):
@@ -363,7 +522,7 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
     from modules.call_queue import wrap_queued_call
     tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler, scheduler=scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra, kinds=kinds)
     tabs[tabname] = tab
-    watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
+    watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler, controls.variant, controls.video_mode) if x is not None)
     if controls.defaults is not None:
         controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[steps, cfg, negative, controls.shift], show_progress=False)
         controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
@@ -372,6 +531,28 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
     if controls.video is not None:
         for control in (controls.frames, controls.fps):
             control.change(fn=duration_text, inputs=[controls.frames, controls.fps], outputs=[controls.duration], show_progress=False)
+    if controls.video_mode is not None:
+        mode_outputs = _video_outputs(controls, include_mode=False)
+
+        def on_video_mode_change(mode, variant=None, _controls=controls, _kinds=kinds, _outputs=mode_outputs):
+            model, family, _ = loaded()
+            active_family = family if (family is not None and (_kinds is None or family.kind in _kinds)) else None
+            updates = _video_mode_updates(_controls, active_family, _effective_variant(model, active_family, variant), mode=mode, fresh=False)
+            return [updates.get(comp, gr.update()) for comp in _outputs]
+
+        mode_inputs = [controls.video_mode] + ([controls.variant] if controls.variant is not None else [])
+        controls.video_mode.change(fn=on_video_mode_change, inputs=mode_inputs, outputs=mode_outputs, show_progress=False)
+
+        if controls.variant is not None:
+            variant_outputs = _video_outputs(controls, include_mode=True)
+
+            def on_video_variant_change(variant, _controls=controls, _kinds=kinds, _outputs=variant_outputs):
+                model, family, _ = loaded()
+                active_family = family if (family is not None and (_kinds is None or family.kind in _kinds)) else None
+                updates = _video_mode_updates(_controls, active_family, _effective_variant(model, active_family, variant), mode=None, fresh=True)
+                return [updates.get(comp, gr.update()) for comp in _outputs]
+
+            controls.variant.change(fn=on_video_variant_change, inputs=[controls.variant], outputs=variant_outputs, show_progress=False)
     if prompt is not None and controls.enhancer is not None:
         controls.enhance.click(fn=wrap_queued_call(enhance), inputs=[prompt, controls.max_length, controls.enhance_seed], outputs=[prompt], show_progress=False)
 
@@ -426,7 +607,7 @@ def outputs():
     for tab in tabs.values():
         c = tab.controls
         found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
-        found += [x for x in (c.video, c.frames, c.fps, c.duration, c.audio, c.music) if x is not None]
+        found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music) if x is not None]
     return found
 
 
@@ -493,6 +674,12 @@ def refresh(previous, *values):
         if video and fresh:
             out[c.fps] = gr.update(value=rate)
             out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')
+        if c.video_mode is not None:
+            chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
+            if v.family is None or chosen_variant not in (v.family.variants or {}):
+                chosen_variant = v.variant
+            chosen_mode = current.get(c.video_mode) if not fresh else None
+            out.update(_video_mode_updates(c, v.family if video else None, chosen_variant, mode=chosen_mode, fresh=fresh))
         keep = v.family is None
         put(tab.sampler, pick(current.get(tab.sampler), v.choices[0], v.preferred[0], keep=keep))
         put(tab.scheduler, pick(current.get(tab.scheduler), v.choices[1], v.preferred[1], keep=keep))

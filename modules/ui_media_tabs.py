@@ -425,7 +425,7 @@ def refusal(tabname, p):
         if message is not None:
             return message
     chosen = given if given in variants else family_controls.detect_variant(family, getattr(info, 'filename', None))
-    if 'references' not in family_controls.TAB_SECTIONS[tabname] and family_ui.takes_references(family, chosen):
+    if tabname != 'video' and 'references' not in family_controls.TAB_SECTIONS[tabname] and family_ui.takes_references(family, chosen):
         what = f"the {chosen} variant of {family_controls.label(family)}" if chosen in variants else family_controls.label(family)
         return (f"The {LABELS[tabname]} tab has no reference images, and {what} takes them: " + ('pick another Variant or ' if len(variants) > 1 else '')
                 + f"generate in {parameters_copypaste.tab_labels.get('txt2img', 'txt2img')}, which has them")
