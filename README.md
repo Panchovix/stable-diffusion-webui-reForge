@@ -208,13 +208,31 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --lowvram, --medvram, --medvram-sdxl (A1111 flags, dynamic VRAM already offloads what does not fit)
     --pin-shared-memory (pinned memory is on by default)
 
+# Ported extensions
+
+These are forks of A1111 and Forge Neo extensions with a `reforge` branch that makes them work on reForge, also on the native model families where it applies.
+
+| Fork | Original extension | What it covers |
+|---|---|---|
+| [ADetailer-reForge](https://github.com/Panchovix/ADetailer-reForge) | [ADetailer Neo](https://github.com/Haoming02/ADetailer-Neo) by Haoming02, a rewrite of [ADetailer](https://github.com/Bing-su/adetailer) by Bing-su | ADetailer Neo on reForge, with detector classes for every YOLO model and the API arguments of Bing-su's ADetailer. It also repaints Anima and MOSS Image through the native inpaint |
+| [sdwebui-nai-api-reforge](https://github.com/Panchovix/sdwebui-nai-api-reforge) | [sdwebui-nai-api](https://github.com/Metachs/sdwebui-nai-api) by Metachs | NovelAI generation through its API with the newer NovelAI models (V4 and V5), references that work on Gradio 4 and through the API, and the key kept out of `config.json` |
+| [sd-forge-couple-reforge](https://github.com/Panchovix/sd-forge-couple-reforge) | [sd-forge-couple](https://github.com/Haoming02/sd-forge-couple) by Haoming02 | Forge Couple on SD1.5 and SDXL as before, and on Anima through the native path (Basic, Mask and Advanced modes, hires fix) |
+| [sd-webui-lora-block-weight-reforge](https://github.com/Panchovix/sd-webui-lora-block-weight-reforge) | [sd-webui-lora-block-weight](https://github.com/hako-mikan/sd-webui-lora-block-weight) by hako-mikan | LoRA block weights on SD1.5, SD2 and SDXL as before, and on the native families Anima, MOSS Image, Krea2 and Flux |
+| [sd-webui-regional-prompter-reforge](https://github.com/Panchovix/sd-webui-regional-prompter-reforge) | [sd-webui-regional-prompter](https://github.com/hako-mikan/sd-webui-regional-prompter) by hako-mikan | Regional Prompter on SD1.5 and SDXL as before, and its Attention and Latent modes on Anima, MOSS Image and Krea2 |
+
+The default branch of each fork is `reforge`, so `git clone` and the install from URL of the Extensions tab take the reForge version. If the original extension is installed, disable it in Extensions.
+
+The extensions verified on reForge, with their commits and the families they were checked on, are listed in [docs/extensions_contract.md](docs/extensions_contract.md#verified-extensions).
+
 # Lora ctl (Control)
 
-I've added this repo adapted for reforge.
+loractl is now built in: the weight of a LoRA can follow the sampling steps with the syntax of loractl (`<lora:name:0@0,1@1>`) and with the one of Forge Neo (`<lora:name:[0@0,1@1]>`), also on the native families. See the "LoRA step schedules" section of [docs/extensions_contract.md](docs/extensions_contract.md#lora-step-schedules).
+
+The external extension `sd_webui_loractl_reforge_y` is no longer needed. If it is installed, disable it in Extensions: once its Dynamic Lora Weights are enabled it takes the `loractl` alias until a restart, and `<loractl:...>` tags stop reaching the built-in.
 
 This wouldn't be possible to do without the original ones!
 
-Huge credits to cheald for Lora ctl (Control). Link for the reforge extension is: https://github.com/Panchovix/sd_webui_loractl_reforge_y.git
+Huge credits to cheald for Lora ctl (Control). Link for the former reforge extension is: https://github.com/Panchovix/sd_webui_loractl_reforge_y.git
 
 Many thanks to @1rre for his work for preliminary working version for lora control!
 
