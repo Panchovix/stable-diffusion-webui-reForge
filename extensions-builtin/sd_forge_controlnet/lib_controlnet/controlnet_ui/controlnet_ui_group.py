@@ -3,7 +3,7 @@ import json
 import gradio as gr
 from copy import copy
 from typing import List, Optional, Union, Callable, Dict, Tuple, Literal
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 
 from lib_controlnet.utils import read_image, judge_image_type
@@ -19,7 +19,7 @@ from lib_controlnet.controlnet_ui.tool_button import ToolButton
 from lib_controlnet.controlnet_ui.photopea import Photopea
 from lib_controlnet.controlnet_ui.multi_inputs_gallery import MultiInputsGallery, gallery_files
 from lib_controlnet.enums import InputMode, HiResFixOption
-from modules import shared, script_callbacks
+from modules import shared, script_callbacks, scripts
 from modules.ui_components import FormRow
 from modules_forge.forge_util import HWC3
 from modules_forge.forge_canvas.canvas import ForgeCanvas
@@ -47,6 +47,9 @@ def canvas_image_and_mask(background, foreground):
     return {"image": image, "mask": np.ascontiguousarray(np.repeat(foreground[:, :, 3:4], 3, axis=2))}
 
 
+MEDIA_IDS = {f"{tab}_{name}" for tab in scripts.MEDIA_TABS for name in ("generate", "width", "height")}
+
+
 @dataclass
 class A1111Context:
     """Contains all components from A1111."""
@@ -71,6 +74,9 @@ class A1111Context:
 
     img2img_inpaint_area: Optional[gr.components.Component] = None
     txt2img_enable_hr: Optional[gr.components.Component] = None
+
+    # <tab>_generate, <tab>_width and <tab>_height of the media tabs, by elem_id
+    media_components: Dict[str, gr.components.Component] = field(default_factory=dict)
 
     @property
     def img2img_inpaint_tabs(self) -> Tuple[gr.components.Component]:
@@ -102,8 +108,11 @@ class A1111Context:
         return all(
             c
             for name, c in vars(self).items()
-            if name not in optional_components.values()
+            if name not in optional_components.values() and name != "media_components"
         )
+
+    def media_ready(self, tabname: str) -> bool:
+        return f"{tabname}_generate" in self.media_components
 
     def set_component(self, component: gr.components.Component):
         id_mapping = {
@@ -125,6 +134,9 @@ class A1111Context:
             "txt2img_hr-checkbox": "txt2img_enable_hr",
         }
         elem_id = getattr(component, "elem_id", None)
+        if elem_id in MEDIA_IDS:
+            self.media_components.setdefault(elem_id, component)
+            return
         # Do not set component if it has already been set.
         # https://github.com/Mikubill/sd-webui-controlnet/issues/2587
         if elem_id in id_mapping and getattr(self, id_mapping[elem_id]) is None:
@@ -160,7 +172,13 @@ class ControlNetUiGroup(object):
     all_ui_groups: List["ControlNetUiGroup"] = []
 
     @property
+    def media(self) -> bool:
+        return self.tabname in scripts.MEDIA_TABS
+
+    @property
     def width_slider(self):
+        if self.media:
+            return ControlNetUiGroup.a1111_context.media_components.get(f"{self.tabname}_width")
         if self.is_img2img:
             return ControlNetUiGroup.a1111_context.img2img_w_slider
         else:
@@ -168,16 +186,28 @@ class ControlNetUiGroup(object):
 
     @property
     def height_slider(self):
+        if self.media:
+            return ControlNetUiGroup.a1111_context.media_components.get(f"{self.tabname}_height")
         if self.is_img2img:
             return ControlNetUiGroup.a1111_context.img2img_h_slider
         else:
             return ControlNetUiGroup.a1111_context.txt2img_h_slider
+
+    @property
+    def submit_button(self):
+        if self.media:
+            return ControlNetUiGroup.a1111_context.media_components.get(f"{self.tabname}_generate")
+        if self.is_img2img:
+            return ControlNetUiGroup.a1111_context.img2img_submit_button
+        else:
+            return ControlNetUiGroup.a1111_context.txt2img_submit_button
 
     def __init__(
         self,
         is_img2img: bool,
         default_unit: external_code.ControlNetUnit,
         photopea: Optional[Photopea] = None,
+        tabname: Optional[str] = None,
     ):
         # Whether callbacks have been registered.
         self.callbacks_registered: bool = False
@@ -185,6 +215,8 @@ class ControlNetUiGroup(object):
         self.ui_initialized: bool = False
 
         self.is_img2img = is_img2img
+        # txt2img, img2img or a media tab, which is txt2img-like
+        self.tabname = tabname or ("img2img" if is_img2img else "txt2img")
         self.default_unit = default_unit
         self.photopea = photopea
 
@@ -706,11 +738,7 @@ class ControlNetUiGroup(object):
                     fn=create_unit, inputs=list(unit_args), outputs=unit
                 )
 
-        (
-            ControlNetUiGroup.a1111_context.img2img_submit_button
-            if self.is_img2img
-            else ControlNetUiGroup.a1111_context.txt2img_submit_button
-        ).click(
+        self.submit_button.click(
             fn=create_unit,
             inputs=list(unit_args),
             outputs=unit,
@@ -1239,13 +1267,14 @@ class ControlNetUiGroup(object):
             return
 
         self.callbacks_registered = True
-        self.register_send_dimensions()
+        if self.width_slider is not None and self.height_slider is not None:
+            self.register_send_dimensions()
         self.register_run_annotator()
         self.register_sync_batch_dir()
         self.register_shift_upload_mask()
         if self.is_img2img:
             self.register_shift_crop_input_image()
-        else:
+        elif not self.media:
             self.register_shift_hr_options()
 
     @staticmethod
@@ -1289,27 +1318,43 @@ class ControlNetUiGroup(object):
 
     @staticmethod
     def try_register_all_callbacks():
+        # All A1111 components ControlNet units care about are all registered.
+        if not ControlNetUiGroup.a1111_context.ui_initialized:
+            return
         unit_count = shared.opts.data.get("control_net_unit_count", 3)
         all_unit_count = unit_count * 2  # txt2img + img2img.
+        groups = [g for g in ControlNetUiGroup.all_ui_groups if getattr(g, "tabname", None) not in scripts.MEDIA_TABS]
         if (
-            # All A1111 components ControlNet units care about are all registered.
-            ControlNetUiGroup.a1111_context.ui_initialized
-            and all_unit_count == len(ControlNetUiGroup.all_ui_groups)
+            all_unit_count == len(groups)
             and all(
                 g.ui_initialized and (not g.callbacks_registered)
-                for g in ControlNetUiGroup.all_ui_groups
+                for g in groups
             )
         ):
-            for ui_group in ControlNetUiGroup.all_ui_groups:
+            for ui_group in groups:
                 ui_group.register_callbacks()
 
             ControlNetUiGroup.register_input_mode_sync(
-                [g for g in ControlNetUiGroup.all_ui_groups if g.is_img2img]
+                [g for g in groups if g.is_img2img]
             )
             ControlNetUiGroup.register_input_mode_sync(
-                [g for g in ControlNetUiGroup.all_ui_groups if not g.is_img2img]
+                [g for g in groups if not g.is_img2img]
             )
             logger.info("ControlNet UI callback registered.")
+
+        # the units of a media tab, built after img2img, once that tab has its own components
+        for tabname in scripts.MEDIA_TABS:
+            groups = [g for g in ControlNetUiGroup.all_ui_groups if getattr(g, "tabname", None) == tabname]
+            if (
+                groups
+                and ControlNetUiGroup.a1111_context.media_ready(tabname)
+                and unit_count == len(groups)
+                and all(g.ui_initialized and (not g.callbacks_registered) for g in groups)
+            ):
+                for ui_group in groups:
+                    ui_group.register_callbacks()
+                ControlNetUiGroup.register_input_mode_sync(groups)
+                logger.info(f"ControlNet UI callback registered for the {tabname} tab.")
 
     @staticmethod
     def on_after_component(component, **_kwargs):

@@ -136,7 +136,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         ui_groups = []
         controls = []
         max_models = shared.opts.data.get("control_net_unit_count", 3)
-        gen_type = "img2img" if is_img2img else "txt2img"
+        gen_type = "img2img" if is_img2img else self.tabname if self.tabname in scripts.MEDIA_TABS else "txt2img"
         elem_id_tabname = gen_type + "_controlnet"
         default_unit = ControlNetUnit(enabled=False, module="None", model="None")
         with gr.Group(elem_id=elem_id_tabname):
@@ -154,7 +154,7 @@ class ControlNetForForgeOfficial(scripts.Script):
                             label=f"ControlNet Unit {i}",
                             elem_classes=["cnet-unit-enabled-accordion"],  # Class on accordion
                         ):
-                            group = ControlNetUiGroup(is_img2img, default_unit, photopea)
+                            group = ControlNetUiGroup(is_img2img, default_unit, photopea, tabname=gen_type)
                             ui_groups.append(group)
                             controls.append(group.render(f"ControlNet-{i}", elem_id_tabname))
 
