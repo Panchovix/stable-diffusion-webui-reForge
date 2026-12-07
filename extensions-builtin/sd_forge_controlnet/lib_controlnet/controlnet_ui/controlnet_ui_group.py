@@ -207,7 +207,6 @@ class ControlNetUiGroup(object):
         self.batch_input_gallery = None
         self.batch_mask_gallery = None
         self.multi_inputs_upload_tab = None
-        self.multi_inputs_input_gallery = None
         self.create_canvas = None
         self.canvas_width = None
         self.canvas_height = None

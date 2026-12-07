@@ -69,11 +69,10 @@ class LegacyPreprocessor(Preprocessor):
             self.model_filename_filters += filters_aliases.get(tag_lower, [])
 
         if legacy_dict['resolution'] is None:
-            self.resolution = PreprocessorParameter(visible=False)
+            self.slider_resolution = self.resolution = PreprocessorParameter(visible=False)
         else:
-            legacy_dict['resolution']['label'] = 'Resolution'
-            legacy_dict['resolution']['step'] = 8
-            self.resolution = PreprocessorParameter(**legacy_dict['resolution'], visible=True)
+            res_params = {**legacy_dict['resolution'], 'label': 'Resolution', 'step': 8}
+            self.slider_resolution = self.resolution = PreprocessorParameter(**res_params, visible=True)
 
         if legacy_dict['slider_1'] is None:
             self.slider_1 = PreprocessorParameter(visible=False)

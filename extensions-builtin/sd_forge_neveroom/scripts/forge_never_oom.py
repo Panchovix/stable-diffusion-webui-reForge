@@ -75,7 +75,7 @@ class NeverOOMForForge(scripts.Script):
                 model_management.vram_state = model_management.VRAMState.NO_VRAM
             else:
                 model_management.vram_state = self.original_vram_state
-            print(f'VARM State Changed To {model_management.vram_state.name}')
+            print(f'VRAM State Changed To {model_management.vram_state.name}')
             self.previous_unet_enabled = unet_enabled
 
         return

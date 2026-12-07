@@ -9,7 +9,7 @@ class PreprocessorRecolor(Preprocessor):
     def __init__(self, name, use_intensity):
         super().__init__()
         self.name = name
-        self.use_intensity = False
+        self.use_intensity = bool(use_intensity)
         self.tags = ['Recolor']
         self.model_filename_filters = ['color', 'recolor', 'grey', 'gray']
         self.slider_resolution = PreprocessorParameter(visible=False)

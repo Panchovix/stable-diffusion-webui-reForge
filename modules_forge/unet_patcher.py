@@ -1,4 +1,6 @@
+import contextlib
 import functools
+import sys
 
 import torch
 
@@ -40,8 +42,18 @@ class UnetPatcher(ModelPatcher):
 
     def uniform_grad_mode(self):
         # the backend also moves the weights inside the inference mode of a generation, which breaks the ordinary weights of a compiled model
+        if sys.meta_path is None:
+            return contextlib.nullcontext()
         from modules_forge import torch_compile
         return torch_compile.uniform_grad_mode(self)
+
+    def set_model_sampler_cfg_function(self, sampler_cfg_function, disable_cfg1_optimization=False):
+        existing = self.model_options.get("sampler_cfg_function")
+        if existing is not None and existing is not sampler_cfg_function:
+            existing_name = getattr(existing, "__qualname__", getattr(existing, "__name__", repr(existing)))
+            new_name = getattr(sampler_cfg_function, "__qualname__", getattr(sampler_cfg_function, "__name__", repr(sampler_cfg_function)))
+            print(f"Notice: overriding sampler_cfg_function {existing_name} with {new_name}; only one CFG modifier can run at a time")
+        return super().set_model_sampler_cfg_function(sampler_cfg_function, disable_cfg1_optimization=disable_cfg1_optimization)
 
     def load(self, *args, **kwargs):
         with self.uniform_grad_mode():

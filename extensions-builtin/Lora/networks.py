@@ -12,7 +12,7 @@ import network
 import torch
 from typing import Union
 
-from modules import shared, sd_models, errors, scripts
+from modules import devices, shared, sd_models, errors, scripts
 import comfy.sd
 from comfy.utils import load_torch_file
 from modules_forge import unet_patcher
