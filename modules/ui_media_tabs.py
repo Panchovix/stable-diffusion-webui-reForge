@@ -10,7 +10,7 @@ from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call
 from modules.infotext_utils import PasteField, create_override_settings_dict
 from modules.shared import opts
 from modules.ui_components import FormGroup, FormRow, ResizeHandleRow, ToolButton
-from modules_forge import family_controls, main_thread
+from modules_forge import family_controls, family_ui, main_thread
 
 LABELS = {'video': 'Video', 'audio': 'Audio'}
 MAKES = {'image': 'images', 'video': 'video', 'av': 'video with audio', 'audio': 'audio'}
@@ -187,7 +187,19 @@ def refusal(tabname, p):
         elsewhere = 'the Video tab' if kind in family_controls.VIDEO_KINDS else 'the Audio tab' if kind == 'audio' else parameters_copypaste.tab_labels.get('txt2img', 'txt2img')
         return (f"The {LABELS[tabname]} tab makes {'video' if tabname == 'video' else 'audio'}, and {name} makes {MAKES.get(kind, kind)}: "
                 f"load {'a video' if tabname == 'video' else 'an audio'} model in the checkpoint list, or generate with this one in {elsewhere}")
-    # as the API checks a request, but the Variant list only has the variants of the loaded family and setup keeps them
+    # the Variant of the tab, which setup only puts in p when it is one of the family
+    script = tabs[tabname].runner.script('Family')
+    given = family_controls.values(script.family, p.script_args[script.args_from:script.args_to]).get('variant')
+    variants = list(family.variants or {})
+    if given not in (None, 'None'):
+        message = family_controls.variant_error(given, info, family)
+        if message is not None:
+            return message
+    chosen = given if given in variants else family_controls.detect_variant(family, getattr(info, 'filename', None))
+    if 'references' not in family_controls.TAB_SECTIONS[tabname] and family_ui.takes_references(family, chosen):
+        what = f"the {chosen} variant of {family_controls.label(family)}" if chosen in variants else family_controls.label(family)
+        return (f"The {LABELS[tabname]} tab has no reference images, and {what} takes them: " + ('pick another Variant or ' if len(variants) > 1 else '')
+                + f"generate in {parameters_copypaste.tab_labels.get('txt2img', 'txt2img')}, which has them")
     return family_controls.request_error(types.SimpleNamespace(override_settings=p.override_settings, batch_size=p.batch_size, n_iter=p.n_iter, prompt=p.prompt, variant=None,
                                                                video_upscaler=p.video_upscaler))
 

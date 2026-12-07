@@ -327,6 +327,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * The Video and Audio tabs fill their Extra Networks cards when one of their pages is first opened, so a page load carries only the cards of txt2media and img2img.
 * The ControlNet units of the Video tab refresh their model list and Control Mode when the checkpoint changes, as in txt2media.
 * The Video and Audio tabs check the kind and set the family fields of the checkpoint they run with, also when an override (a pasted Model hash) changes it or no model is loaded yet (`--skip-load-model-at-start`).
+* The Video tab refuses a family or variant that takes reference images (MiniMax H3 ref2va, Wan S2V, HuMo, Animate, SCAIL, Wan 2.2 Fun Control), which it has no slots for, and points to txt2media.
+* A Variant of another family in a Video or Audio tab (pasted from an infotext) is refused with the message of the API instead of being dropped.
 * A Video or Audio tab hidden in Settings is not built, so txt2media and img2img keep refreshing their family controls and the page carries nothing of it.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile

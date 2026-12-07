@@ -62,8 +62,10 @@ def effective(override_settings):
     model, family, sampling = loaded()
     current = getattr(model, 'sd_checkpoint_info', None)
     info = sd_models.checkpoint_aliases.get((override_settings or {}).get('sd_model_checkpoint') or shared.opts.sd_model_checkpoint)
-    if info is None or (current is not None and getattr(info, 'filename', None) == getattr(current, 'filename', None)):
+    if info is None:
         return current, family, sampling
+    if current is not None and getattr(info, 'filename', None) == getattr(current, 'filename', None):
+        return info, family, sampling
     return info, checkpoint_family(info), None
 
 
@@ -519,6 +521,13 @@ def role_error(settings):
     return None
 
 
+def variant_error(variant, info, family):
+    variants = list((family.variants or {}) if family is not None else {})
+    if variant in variants:
+        return None
+    return f"variant {variant!r} does not apply to {info.title if info is not None else 'the checkpoint'}: " + (f"its variants are {', '.join(variants)}" if variants else 'it has no variants')
+
+
 def request_error(req):
     from modules import sd_models
     settings = req.override_settings or {}
@@ -530,10 +539,9 @@ def request_error(req):
         return f'prompt is a list of {len(req.prompt)} prompts, but batch_size times n_iter is {images}'
     if req.variant is not None:
         info = sd_models.checkpoint_aliases.get(settings.get('sd_model_checkpoint') or shared.opts.sd_model_checkpoint)
-        family = getattr(info, 'family', None)
-        variants = list((family.variants or {}) if family is not None else {})
-        if req.variant not in variants:
-            return f"variant {req.variant!r} does not apply to {info.title if info is not None else 'the checkpoint'}: " + (f"its variants are {', '.join(variants)}" if variants else 'it has no variants')
+        message = variant_error(req.variant, info, getattr(info, 'family', None))
+        if message is not None:
+            return message
     upscaler = getattr(req, 'video_upscaler', None)
     if upscaler not in (None, 'None') and not any(x.name == upscaler for x in shared.sd_upscalers):
         return f'video_upscaler {upscaler!r} is not an upscaler of this install: use a name from /sdapi/v1/upscalers'

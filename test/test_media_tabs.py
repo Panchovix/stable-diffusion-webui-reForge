@@ -1,3 +1,4 @@
+import html
 import importlib
 import os
 import subprocess
@@ -250,6 +251,15 @@ def generation_checks(checks):
             ref, status = api_p(dict(common, frames=41, fps=12.5))
             checks["checkpoint: with no model loaded (--skip-load-model-at-start), the video checkpoint of the settings runs in the Video tab as from the API"] = (
                 status == 200 and tab is not None and differ(tab, ref) == [] and tab.frames == 41)
+
+            sd_models.model_data.sd_model = stub("MiniMaxH3")
+            runs, _ = tab_p("video", dict(common, variant="fl2va"))
+            made, out = tab_p("video", dict(common, variant="ref2va"))
+            references = out[-1] if made is None else ""
+            made, out = tab_p("video", dict(common, variant="distilled"))
+            detail = client.post("/sdapi/v1/txt2img", json=dict(common, variant="distilled")).json().get("detail") or "?"
+            checks["variant: the Video tab refuses a variant that takes reference images, and one of another family with the message of the API"] = (
+                runs is not None and runs.variant == "fl2va" and "has no reference images, and the ref2va variant of" in references and made is None and html.escape(detail) in out[-1])
         for name in ("MiniMaxH3", "Anima"):
             sd_models.checkpoint_aliases.pop(f"test_{name}")
 
