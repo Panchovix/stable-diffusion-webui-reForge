@@ -45,6 +45,28 @@ def loaded():
     return model, family, objects.unet.get_model_object('model_sampling')
 
 
+def checkpoint_family(info):
+    """The native family of a checkpoint, from its info or the model index, without loading it."""
+    from modules_forge import model_index
+    family = getattr(info, 'family', None)
+    if family is None and getattr(info, 'filename', None):
+        entry = model_index.index().get(os.path.realpath(info.filename)) or {}
+        family = model_index.family(entry) if entry.get('cls') else None
+    return family if family is not None and family.sampling_mode == 'native' else None
+
+
+def effective(override_settings):
+    """The checkpoint a generation runs with, as process_images loads it (its override, else the one of the settings), with its
+    native family, and its model sampling when it is the loaded model."""
+    from modules import sd_models
+    model, family, sampling = loaded()
+    current = getattr(model, 'sd_checkpoint_info', None)
+    info = sd_models.checkpoint_aliases.get((override_settings or {}).get('sd_model_checkpoint') or shared.opts.sd_model_checkpoint)
+    if info is None or (current is not None and getattr(info, 'filename', None) == getattr(current, 'filename', None)):
+        return current, family, sampling
+    return info, checkpoint_family(info), None
+
+
 def label(family):
     return family.label or family.name
 
@@ -261,11 +283,15 @@ def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_fr
                          upscale_by=upscale_by, audio_duration=audio_duration, lyrics=lyrics, images=images))
 
 
-def setup_values(p, values):
-    """The values the Family script has, by name: a tab without some of the controls leaves those fields of p as they are."""
+def setup_values(p, values, checkpoint=None):
+    """The values the Family script has, by name: a tab without some of the controls leaves those fields of p as they are.
+    checkpoint: what effective gives for p, the loaded model when None."""
 
     from modules_forge import family_ui
-    model, family, sampling = loaded()
+    if checkpoint is None:
+        model, family, sampling = loaded()
+        checkpoint = getattr(model, 'sd_checkpoint_info', None), family, sampling
+    info, family, sampling = checkpoint
     if family is None:
         return
     variant = values.get('variant')
@@ -282,7 +308,7 @@ def setup_values(p, values):
         changed = {key: value for key, value in given.items() if value is not None and value != music_defaults()[key]}
         if changed:
             p.recipes = dict(p.recipes or {}, **{MUSIC_RECIPE: dict((p.recipes or {}).get(MUSIC_RECIPE) or {}, **changed)})
-    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
+    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(info, 'filename', None))
     if 'images' in values and family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *values['images'])
     if variant in (family.variants or {}):

@@ -166,7 +166,7 @@ def generation_checks(checks):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from PIL import Image
-    from modules import call_queue, processing, scripts, sd_models, ui_media_tabs
+    from modules import call_queue, processing, scripts, sd_models, shared, ui_media_tabs
     from modules.api import api
     from modules_forge import media
 
@@ -235,6 +235,23 @@ def generation_checks(checks):
         checks["parity: an audio request with the ACE-Step 1.5 arguments from the Audio tab builds the p of the same request to /sdapi/v1/txt2img"] = status == 200 and tab is not None and diff == []
         tab, out = tab_p("audio", dict(common, audio_duration=0, lyrics=""))
         checks["parity: the ACE-Step 1.5 arguments at their defaults leave recipes empty, 0 leaves the duration to the family"] = tab is not None and tab.recipes is None and tab.duration is None
+
+        for name in ("MiniMaxH3", "Anima"):
+            sd_models.checkpoint_aliases[f"test_{name}"] = types.SimpleNamespace(title=f"{name}.safetensors [0]", name_for_extra=name, filename=f"/models/{name}.safetensors", family=stub(name).family)
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "test_Anima", "disable_weights_auto_swap": False}), mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", True):
+            sd_models.model_data.sd_model = stub("Anima")
+            tab, out = tab_p("video", dict(common, frames=41, fps=12.5, first_frame=png, override_settings=["Model hash: test_MiniMaxH3"]))
+            ref, status = api_p(dict(common, frames=41, fps=12.5, first_frame=base64.b64encode(png).decode(), override_settings={"sd_model_checkpoint": "test_MiniMaxH3"}))
+            checks["checkpoint: with an image model loaded, an override to a video checkpoint runs in the Video tab with the p of the same request to the API"] = (
+                status == 200 and tab is not None and differ(tab, ref) == [] and tab.frames == 41)
+            sd_models.model_data.sd_model = None
+            shared.opts.data["sd_model_checkpoint"] = "test_MiniMaxH3"
+            tab, out = tab_p("video", dict(common, frames=41, fps=12.5))
+            ref, status = api_p(dict(common, frames=41, fps=12.5))
+            checks["checkpoint: with no model loaded (--skip-load-model-at-start), the video checkpoint of the settings runs in the Video tab as from the API"] = (
+                status == 200 and tab is not None and differ(tab, ref) == [] and tab.frames == 41)
+        for name in ("MiniMaxH3", "Anima"):
+            sd_models.checkpoint_aliases.pop(f"test_{name}")
 
         refused = {}
         for tab, name in (("video", "Anima"), ("video", "ACEStep15"), ("audio", "MiniMaxH3"), ("audio", "Anima")):

@@ -1,12 +1,11 @@
 import html
-import os
 import types
 from contextlib import closing
 
 import gradio as gr
 
 import modules.infotext_utils as parameters_copypaste
-from modules import processing, progress, scripts, sd_models, shared, ui_common, ui_extra_networks, ui_toprow
+from modules import processing, progress, scripts, shared, ui_common, ui_extra_networks, ui_toprow
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call
 from modules.infotext_utils import PasteField, create_override_settings_dict
 from modules.shared import opts
@@ -177,26 +176,12 @@ def create_tab(tabname):
     return interface
 
 
-def checkpoint_kind(info):
-    from modules_forge import model_index
-
-    family = getattr(info, 'family', None)
-    if family is None:
-        entry = model_index.index().get(os.path.realpath(info.filename)) or {}
-        family = model_index.family(entry) if entry.get('cls') else None
-    return family.kind if family is not None and family.sampling_mode == 'native' else 'image'
-
-
 def refusal(tabname, p):
     """Why the tab does not run p, before it loads or samples anything: a model of another kind, or what the API refuses."""
 
-    info = sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint'))
-    if info is None:
-        info = getattr(shared.sd_model, 'sd_checkpoint_info', None)
-        family = family_controls.loaded()[1]
-        kind = family.kind if family is not None else 'image'
-    else:
-        kind = checkpoint_kind(info)
+    # the checkpoint process_images loads, which need not be the loaded one
+    info, family, _ = family_controls.effective(p.override_settings)
+    kind = family.kind if family is not None else 'image'
     if kind not in family_controls.TAB_KINDS[tabname]:
         name = getattr(info, 'name_for_extra', None) or getattr(info, 'title', 'the checkpoint')
         elsewhere = 'the Video tab' if kind in family_controls.VIDEO_KINDS else 'the Audio tab' if kind == 'audio' else parameters_copypaste.tab_labels.get('txt2img', 'txt2img')
