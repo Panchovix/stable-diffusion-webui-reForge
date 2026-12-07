@@ -58,6 +58,8 @@ module.exports = {
         uiCurrentTab: "writable",
         uiElementInSight: "readonly",
         uiElementIsVisible: "readonly",
+        generationTabs: "readonly",
+        get_uiCurrentGenerationTab: "readonly",
         //ui.js
         opts: "writable",
         all_gallery_buttons: "readonly",
@@ -70,6 +72,7 @@ module.exports = {
         switch_to_inpaint: "readonly",
         switch_to_inpaint_sketch: "readonly",
         switch_to_extras: "readonly",
+        switch_to_tab: "readonly",
         get_tab_index: "readonly",
         create_submit_args: "readonly",
         restart_reload: "readonly",

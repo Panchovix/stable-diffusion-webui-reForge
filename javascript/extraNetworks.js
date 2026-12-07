@@ -29,6 +29,7 @@ function setupExtraNetworksForTab(tabname) {
     }
 
     var tabnav = gradioApp().querySelector('#' + tabname + '_extra_tabs > div.tab-nav');
+    if (!tabnav) return;
     var controlsDiv = document.createElement('DIV');
     controlsDiv.classList.add('extra-networks-controls-div');
     tabnav.appendChild(controlsDiv);
@@ -191,8 +192,9 @@ var extraNetworksApplySort = {};
 var activePromptTextarea = {};
 
 function setupExtraNetworks() {
-    setupExtraNetworksForTab('txt2img');
-    setupExtraNetworksForTab('img2img');
+    for (const tabname of generationTabs) {
+        setupExtraNetworksForTab(tabname);
+    }
 }
 
 var re_extranet = /<([^:^>]+:[^:]+):[\d.]+>(.*)/s;

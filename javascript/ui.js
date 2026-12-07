@@ -156,24 +156,28 @@ function showRestoreProgressButton(tabname, show) {
     button.style.setProperty('display', show ? 'flex' : 'none', 'important');
 }
 
-function submit() {
-    showSubmitButtons('txt2img', false);
+function submit_tab(tabname, args, outputCount) {
+    showSubmitButtons(tabname, false);
 
     var id = randomId();
-    localSet("txt2img_task_id", id);
+    localSet(tabname + "_task_id", id);
 
-    requestProgress(id, gradioApp().getElementById('txt2img_gallery_container'), gradioApp().getElementById('txt2img_gallery'), function() {
-        showSubmitButtons('txt2img', true);
-        localRemove("txt2img_task_id");
-        showRestoreProgressButton('txt2img', false);
+    requestProgress(id, gradioApp().getElementById(tabname + '_gallery_container'), gradioApp().getElementById(tabname + '_gallery'), function() {
+        showSubmitButtons(tabname, true);
+        localRemove(tabname + "_task_id");
+        showRestoreProgressButton(tabname, false);
     });
 
-    // outputs: gallery, generation_info, html_info, html_log
-    var res = create_submit_args(arguments, 4);
+    var res = create_submit_args(args, outputCount);
 
     res[0] = id;
 
     return res;
+}
+
+function submit() {
+    // outputs: gallery, generation_info, html_info, html_log
+    return submit_tab('txt2img', arguments, 4);
 }
 
 function submit_txt2img_upscale() {
@@ -185,21 +189,9 @@ function submit_txt2img_upscale() {
 }
 
 function submit_img2img() {
-    showSubmitButtons('img2img', false);
-
-    var id = randomId();
-    localSet("img2img_task_id", id);
-
-    requestProgress(id, gradioApp().getElementById('img2img_gallery_container'), gradioApp().getElementById('img2img_gallery'), function() {
-        showSubmitButtons('img2img', true);
-        localRemove("img2img_task_id");
-        showRestoreProgressButton('img2img', false);
-    });
-
     // outputs: gallery, generation_info, html_info, html_log
-    var res = create_submit_args(arguments, 4);
+    var res = submit_tab('img2img', arguments, 4);
 
-    res[0] = id;
     res[1] = get_tab_index('mode_img2img');
 
     return res;
@@ -222,33 +214,27 @@ function submit_extras() {
     return res;
 }
 
-function restoreProgressTxt2img() {
-    showRestoreProgressButton("txt2img", false);
-    var id = localGet("txt2img_task_id");
+function restoreProgressTab(tabname) {
+    showRestoreProgressButton(tabname, false);
+
+    var id = localGet(tabname + "_task_id");
 
     if (id) {
-        showSubmitInterruptingPlaceholder('txt2img');
-        requestProgress(id, gradioApp().getElementById('txt2img_gallery_container'), gradioApp().getElementById('txt2img_gallery'), function() {
-            showSubmitButtons('txt2img', true);
+        showSubmitInterruptingPlaceholder(tabname);
+        requestProgress(id, gradioApp().getElementById(tabname + '_gallery_container'), gradioApp().getElementById(tabname + '_gallery'), function() {
+            showSubmitButtons(tabname, true);
         }, null, 0);
     }
 
     return id;
 }
 
+function restoreProgressTxt2img() {
+    return restoreProgressTab('txt2img');
+}
+
 function restoreProgressImg2img() {
-    showRestoreProgressButton("img2img", false);
-
-    var id = localGet("img2img_task_id");
-
-    if (id) {
-        showSubmitInterruptingPlaceholder('img2img');
-        requestProgress(id, gradioApp().getElementById('img2img_gallery_container'), gradioApp().getElementById('img2img_gallery'), function() {
-            showSubmitButtons('img2img', true);
-        }, null, 0);
-    }
-
-    return id;
+    return restoreProgressTab('img2img');
 }
 
 
@@ -276,10 +262,12 @@ function setupResolutionPasting(tabname) {
 }
 
 onUiLoaded(function() {
-    showRestoreProgressButton('txt2img', localGet("txt2img_task_id"));
-    showRestoreProgressButton('img2img', localGet("img2img_task_id"));
-    setupResolutionPasting('txt2img');
-    setupResolutionPasting('img2img');
+    for (const tabname of generationTabs) {
+        showRestoreProgressButton(tabname, localGet(tabname + "_task_id"));
+    }
+    for (const tabname of generationTabs) {
+        setupResolutionPasting(tabname);
+    }
 });
 
 

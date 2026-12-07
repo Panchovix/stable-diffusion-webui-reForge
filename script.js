@@ -24,6 +24,20 @@ function get_uiCurrentTabContent() {
     return gradioApp().querySelector('#tabs > .tabitem[id^=tab_]:not([style*="display: none"])');
 }
 
+/**
+ * Ids of the top-level tabs that generate, each with the toprow and output panel of its id (<id>_prompt, <id>_generate,
+ * <id>_gallery, ...). The tab of an id is #tab_<id>, whatever its label.
+ */
+var generationTabs = ['txt2img', 'img2img'];
+
+/**
+ * Id of the generation tab shown, or null when the tab shown does not generate.
+ */
+function get_uiCurrentGenerationTab() {
+    var id = get_uiCurrentTabContent()?.id?.replace(/^tab_/, '');
+    return generationTabs.includes(id) ? id : null;
+}
+
 var uiUpdateCallbacks = [];
 var uiAfterUpdateCallbacks = [];
 var uiLoadedCallbacks = [];

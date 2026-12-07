@@ -92,10 +92,9 @@ window.document.addEventListener('drop', async e => {
         e.stopPropagation();
         e.preventDefault();
 
-        const isImg2img = get_tab_index('tabs') == 1;
-        let prompt_image_target = isImg2img ? "img2img_prompt_image" : "txt2img_prompt_image";
-
-        const imgParent = gradioApp().getElementById(prompt_image_target);
+        // the prompt image of the tab the prompt is in, txt2img for a prompt of another tab
+        const tabname = target.closest('#tabs > .tabitem')?.id?.replace(/^tab_/, '');
+        const imgParent = gradioApp().getElementById((generationTabs.includes(tabname) ? tabname : 'txt2img') + "_prompt_image");
         const files = e.dataTransfer.files;
         const fileInput = imgParent.querySelector('input[type="file"]');
         if (eventHasFiles(e) && fileInput) {

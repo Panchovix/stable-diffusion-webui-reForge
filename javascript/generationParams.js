@@ -1,12 +1,11 @@
-// attaches listeners to the txt2img and img2img galleries to update displayed generation param text when the image changes
+// attaches listeners to the galleries of the generation tabs to update displayed generation param text when the image changes
 
-let txt2img_gallery, img2img_gallery, modal = undefined;
+let generationGalleries = {}, modal = undefined;
 onAfterUiUpdate(function() {
-    if (!txt2img_gallery) {
-        txt2img_gallery = attachGalleryListeners("txt2img");
-    }
-    if (!img2img_gallery) {
-        img2img_gallery = attachGalleryListeners("img2img");
+    for (const tab_name of generationTabs) {
+        if (!generationGalleries[tab_name]) {
+            generationGalleries[tab_name] = attachGalleryListeners(tab_name);
+        }
     }
     if (!modal) {
         modal = gradioApp().getElementById('lightboxModal');
@@ -16,8 +15,8 @@ onAfterUiUpdate(function() {
 
 let modalObserver = new MutationObserver(function(mutations) {
     mutations.forEach(function(mutationRecord) {
-        let selectedTab = get_uiCurrentTabContent()?.id?.replace(/^tab_/, '');
-        if (mutationRecord.target.style.display === 'none' && (selectedTab === 'txt2img' || selectedTab === 'img2img')) {
+        let selectedTab = get_uiCurrentGenerationTab();
+        if (mutationRecord.target.style.display === 'none' && selectedTab) {
             gradioApp().getElementById(selectedTab + "_generation_info_button")?.click();
         }
     });
