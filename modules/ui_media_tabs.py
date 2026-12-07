@@ -123,10 +123,112 @@ def restore_progress(id_task):
     return res if len(res) == 7 else (res[0], gr.update(), gr.update(), gr.update(), *res[1:])
 
 
+def checkpoint_kind(info, entries=None):
+    """Return the family kind ('image', 'video', 'av', or 'audio') for a CheckpointInfo without loading it."""
+    family = getattr(info, 'family', None)
+    if family is not None:
+        return family.kind
+    filename = getattr(info, 'filename', None)
+    if filename:
+        entries = model_index.index() if entries is None else entries
+        entry = entries.get(os.path.realpath(filename))
+        if entry and entry.get('cls'):
+            try:
+                return model_index.family(entry).kind
+            except Exception:
+                pass
+    return 'image'
+
+
+def model_choices(tabname, entries=None):
+    """List checkpoint titles whose family kind is runnable in tabname."""
+    allowed = family_controls.TAB_KINDS[tabname]
+    infos = list(sd_models.checkpoints_list.values())
+    if entries is None and any(getattr(info, 'family', None) is None and getattr(info, 'filename', None) for info in infos):
+        entries = model_index.index()
+    return [info.title for info in infos if checkpoint_kind(info, entries) in allowed]
+
+
+def current_model_value(tabname, choices=None, info=None):
+    choices = model_choices(tabname) if choices is None else choices
+    if info is None:
+        info = family_controls.effective({})[0]
+    return info.title if (info is not None and info.title in choices) else None
+
+
+def _refresh_model_dropdown(tabname):
+    choices = model_choices(tabname)
+    return {"choices": choices, "value": current_model_value(tabname, choices)}
+
+
+def model_banner_update(tabname, info=None, family=None):
+    if info is None and family is None:
+        info, family, _ = family_controls.effective({})
+    kind = family.kind if family is not None else ('image' if info is not None else None)
+    if kind in family_controls.TAB_KINDS[tabname]:
+        return gr.update(value="", visible=False)
+    if info is None:
+        msg = f"No checkpoint loaded. Pick {'a video' if tabname == 'video' else 'an audio'} model above."
+    else:
+        name = getattr(info, 'name_for_extra', None) or getattr(info, 'title', 'the checkpoint')
+        elsewhere = 'the Video tab' if kind in family_controls.VIDEO_KINDS else 'the Audio tab' if kind == 'audio' else parameters_copypaste.tab_labels.get('txt2img', 'txt2img')
+        msg = f"Loaded model {name} makes {MAKES.get(kind, kind)}: pick {'a video' if tabname == 'video' else 'an audio'} model above, or generate in {elsewhere}."
+    return gr.update(value=f"<div class='media-model-banner-text'>{html.escape(msg)}</div>", visible=True)
+
+
 def create_ui():
     # a hidden tab is not built, so none of its components, events or scripts reach the UI
     tabs.clear()
     return [None if LABELS[tabname] in shared.opts.hidden_tabs else create_tab(tabname) for tabname in scripts.MEDIA_TABS]
+
+
+def bind_settings(demo, settings):
+    """Connect per-tab model selectors and mismatch banners with global checkpoint settings."""
+    def in_demo(comp):
+        return comp is not None and getattr(comp, '_id', None) in demo.blocks
+
+    active = [tab for tab in tabs.values() if in_demo(tab.model_dropdown) and in_demo(tab.model_banner)]
+    if not active:
+        return
+
+    ckpt_comp = settings.component_dict.get('sd_model_checkpoint')
+    has_ckpt = in_demo(ckpt_comp)
+    sync_outputs = [t.model_dropdown for t in active] + [t.model_banner for t in active]
+
+    def sync_models():
+        infos = list(sd_models.checkpoints_list.values())
+        entries = model_index.index() if any(getattr(i, 'family', None) is None and getattr(i, 'filename', None) for i in infos) else None
+        info, family, _ = family_controls.effective({})
+        dropdowns = []
+        banners = []
+        for tab in active:
+            choices = model_choices(tab.tabname, entries)
+            dropdowns.append(gr.update(choices=choices, value=current_model_value(tab.tabname, choices, info)))
+            banners.append(model_banner_update(tab.tabname, info, family))
+        return dropdowns + banners
+
+    for tab in active:
+        def select_model(value):
+            if not value:
+                return (gr.skip(), gr.skip()) if has_ckpt else gr.skip()
+            picked = sd_models.get_closet_checkpoint_match(value)
+            loaded_info = getattr(sd_models.model_data.sd_model, 'sd_checkpoint_info', None)
+            current = sd_models.get_closet_checkpoint_match(shared.opts.sd_model_checkpoint)
+            if picked is not None and current is not None and loaded_info is not None and picked.title == current.title == loaded_info.title:
+                return (gr.skip(), gr.skip()) if has_ckpt else gr.skip()
+            ckpt_val, text_json = settings.run_settings_single(value, key='sd_model_checkpoint')
+            return (ckpt_val, text_json) if has_ckpt else text_json
+
+        # .input only: programmatic updates from sync_models must never re-trigger checkpoint loading
+        tab.model_dropdown.input(
+            fn=select_model,
+            inputs=[tab.model_dropdown],
+            outputs=[ckpt_comp, settings.text_settings] if has_ckpt else [settings.text_settings],
+            show_progress=True,
+        )
+
+    settings.text_settings.change(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
+    demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
 
 
 def create_tab(tabname):
@@ -149,6 +251,28 @@ def create_tab(tabname):
 
         with gr.Tab("Generation", id=f"{tabname}_generation") as generation_tab, ResizeHandleRow(equal_height=False):
             with gr.Column(variant='compact', elem_id=f"{tabname}_settings"):
+                init_choices = model_choices(tabname)
+                with FormRow(elem_id=f"{tabname}_model_row", variant="compact"):
+                    model_dropdown = gr.Dropdown(
+                        label=f"{LABELS[tabname]} model",
+                        choices=init_choices,
+                        value=current_model_value(tabname, init_choices),
+                        allow_custom_value=False,
+                        elem_id=f"{tabname}_model",
+                        scale=4,
+                    )
+                    model_dropdown.do_not_save_to_config = True
+                    model_refresh = ui_common.create_refresh_button(
+                        model_dropdown,
+                        sd_models.list_models,
+                        lambda t=tabname: _refresh_model_dropdown(t),
+                        f"{tabname}_model_refresh",
+                    )
+                model_banner = gr.HTML(value="", visible=False, elem_id=f"{tabname}_model_banner", elem_classes="media-model-banner")
+                tab.model_dropdown = model_dropdown
+                tab.model_refresh = model_refresh
+                tab.model_banner = model_banner
+
                 runner.prepare_ui()
 
                 for category in ui.ordered_ui_categories():

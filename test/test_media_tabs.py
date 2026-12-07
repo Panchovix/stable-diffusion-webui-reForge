@@ -161,6 +161,20 @@ def ui_checks(checks, demo):
     res = ui_media_tabs.restore_progress("task(none)")
     checks["restore progress: the fallback fills the video, audio, and download outputs"] = len(res) == 7 and "Couldn't restore progress" in res[-1]
 
+    checks["model selector: Video and Audio tabs have filtered dropdown, refresh button, and mismatch banner"] = {
+        f"{tab}_{suffix}" for tab in ("video", "audio") for suffix in ("model", "model_refresh", "model_banner")
+    } <= elems
+
+    model_ids = {tabs_obj.model_dropdown._id: tab for tab, tabs_obj in ui_media_tabs.tabs.items()}
+    deps = config["dependencies"]
+    model_deps = [dep for dep in deps if any(t[0] in model_ids for t in dep.get("targets", []))]
+    tab_select_deps = [dep for dep in deps if any(c.get("props", {}).get("elem_id") in ("tab_video", "tab_audio") for c in config["components"] if c["id"] in [t[0] for t in dep.get("targets", [])])]
+    checks["model selector: dropdowns bind only .input (never .change) and tab switches trigger zero loads"] = (
+        len(model_deps) == 2
+        and all(t[1] == "input" for dep in model_deps for t in dep["targets"])
+        and tab_select_deps == []
+    )
+
 
 def generation_checks(checks):
     import base64
@@ -359,6 +373,123 @@ def generation_checks(checks):
         sd_models.model_data.sd_model = None
 
 
+def model_selector_checks(checks, demo):
+    from modules import sd_models, shared, ui_media_tabs
+    from modules_forge import model_index
+
+    video_tab = ui_media_tabs.tabs["video"]
+    audio_tab = ui_media_tabs.tabs["audio"]
+    video_id = video_tab.model_dropdown._id
+    settings_json_id = next(c["id"] for c in demo.get_config_file()["components"] if c.get("props", {}).get("elem_id") == "settings_json")
+
+    deps = demo.get_config_file()["dependencies"]
+    select_dep = next(d for d in deps if any(t[0] == video_id and t[1] == "input" for t in d.get("targets", [])))
+    sync_dep = next(
+        d for d in deps
+        if any(t[0] == settings_json_id and t[1] == "change" for t in d.get("targets", []))
+        and video_id in d.get("outputs", [])
+        and audio_tab.model_banner._id in d.get("outputs", [])
+    )
+
+    entries = {
+        "/models/StableAudio3.safetensors": {"cls": "StableAudio3"},
+        "/models/SDXL.safetensors": {"cls": "SDXL"},
+    }
+    infos = {
+        "MiniMaxH3": stub("MiniMaxH3").sd_checkpoint_info,
+        "WAN22_T2V": stub("WAN22_T2V").sd_checkpoint_info,
+        "ACEStep15": stub("ACEStep15").sd_checkpoint_info,
+        "StableAudio3": types.SimpleNamespace(title="StableAudio3.safetensors [0]", name_for_extra="StableAudio3", filename="/models/StableAudio3.safetensors", family=None),
+        "SDXL": types.SimpleNamespace(title="SDXL.safetensors [0]", name_for_extra="SDXL", filename="/models/SDXL.safetensors", family=None),
+    }
+    infos["MiniMaxH3"].family = stub("MiniMaxH3").family
+    infos["WAN22_T2V"].family = stub("WAN22_T2V").family
+    infos["ACEStep15"].family = stub("ACEStep15").family
+
+    saved_list = dict(sd_models.checkpoints_list)
+    saved_aliases = dict(sd_models.checkpoint_aliases)
+    saved_model = sd_models.model_data.sd_model
+    try:
+        sd_models.checkpoints_list.clear()
+        sd_models.checkpoint_aliases.clear()
+        for key, info in infos.items():
+            sd_models.checkpoints_list[info.title] = info
+            sd_models.checkpoint_aliases[info.title] = info
+            sd_models.checkpoint_aliases[key] = info
+
+        with mock.patch.object(model_index, "index", return_value=entries):
+            v_choices = ui_media_tabs.model_choices("video")
+            a_choices = ui_media_tabs.model_choices("audio")
+            checks["model selector: model_choices filters DiT and all-in-one checkpoints by kind"] = (
+                v_choices == [infos["MiniMaxH3"].title, infos["WAN22_T2V"].title]
+                and a_choices == [infos["ACEStep15"].title, infos["StableAudio3"].title]
+            )
+
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["SDXL"].title}):
+                sd_models.model_data.sd_model = types.SimpleNamespace(sd_checkpoint_info=infos["SDXL"], family=None)
+                sync_res = demo.fns[sync_dep["id"]].fn()
+                sync_map = dict(zip(sync_dep["outputs"], sync_res))
+                banner_sdxl_ok = (
+                    sync_map[video_id].get("value") is None
+                    and sync_map[video_tab.model_banner._id].get("visible") is True
+                    and "txt2media" in sync_map[video_tab.model_banner._id].get("value", "")
+                    and sync_map[audio_tab.model_banner._id].get("visible") is True
+                )
+
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title}):
+                sd_models.model_data.sd_model = stub("MiniMaxH3")
+                sync_res = demo.fns[sync_dep["id"]].fn()
+                sync_map = dict(zip(sync_dep["outputs"], sync_res))
+                banner_av_ok = (
+                    sync_map[video_id].get("value") == infos["MiniMaxH3"].title
+                    and sync_map[video_tab.model_banner._id].get("visible") is False
+                    and sync_map[audio_tab.model_banner._id].get("visible") is True
+                    and "the Video tab" in sync_map[audio_tab.model_banner._id].get("value", "")
+                )
+
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["ACEStep15"].title}):
+                sd_models.model_data.sd_model = stub("ACEStep15")
+                sync_res = demo.fns[sync_dep["id"]].fn()
+                sync_map = dict(zip(sync_dep["outputs"], sync_res))
+                banner_audio_ok = (
+                    sync_map[audio_tab.model_dropdown._id].get("value") == infos["ACEStep15"].title
+                    and sync_map[audio_tab.model_banner._id].get("visible") is False
+                    and sync_map[video_tab.model_banner._id].get("visible") is True
+                    and "the Audio tab" in sync_map[video_tab.model_banner._id].get("value", "")
+                )
+
+            sd_models.model_data.sd_model = None
+            with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": ""}):
+                banner_empty_ok = (
+                    ui_media_tabs.model_banner_update("video").get("visible") is True
+                    and "No checkpoint loaded" in ui_media_tabs.model_banner_update("video").get("value", "")
+                )
+
+            checks["model selector: sync updates dropdowns and mismatch banners accurately across kinds"] = (
+                banner_sdxl_ok and banner_av_ok and banner_audio_ok and banner_empty_ok
+            )
+
+        # Verify select_model loads once only when selection changes from currently loaded model
+        called = []
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title}):
+            sd_models.model_data.sd_model = types.SimpleNamespace(sd_checkpoint_info=infos["MiniMaxH3"])
+            # Locate UiSettings callback bound inside closure by patching opts.set
+            with mock.patch.object(shared.opts, "set", side_effect=lambda k, v: called.append((k, v)) or True), mock.patch.object(shared.opts, "save"):
+                demo.fns[select_dep["id"]].fn(infos["MiniMaxH3"].title)
+                no_reload_same = called == []
+                demo.fns[select_dep["id"]].fn(infos["WAN22_T2V"].title)
+                reloads_once_new = called == [("sd_model_checkpoint", infos["WAN22_T2V"].title)]
+        checks["model selector: selecting an already-loaded model is a no-op and picking another calls run_settings_single once"] = (
+            no_reload_same and reloads_once_new
+        )
+    finally:
+        sd_models.checkpoints_list.clear()
+        sd_models.checkpoints_list.update(saved_list)
+        sd_models.checkpoint_aliases.clear()
+        sd_models.checkpoint_aliases.update(saved_aliases)
+        sd_models.model_data.sd_model = saved_model
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -368,6 +499,7 @@ def run_checks():
     family_checks(checks)
     runner_checks(checks, demo)
     ui_checks(checks, demo)
+    model_selector_checks(checks, demo)
     generation_checks(checks)
 
     for name, ok in checks.items():

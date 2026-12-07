@@ -1675,3 +1675,16 @@ body.resizing .resize-handle {
     visibility: visible;
     width: auto;
 }
+
+#video_model_row, #audio_model_row {
+    align-items: flex-end;
+    gap: 0.4em;
+}
+
+.media-model-banner-text {
+    padding: 0.45em 0.7em;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color-accent);
+    background: var(--background-fill-secondary);
+    font-size: 0.9em;
+}

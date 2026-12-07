@@ -331,6 +331,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * A Variant of another family in a Video or Audio tab (pasted from an infotext) is refused with the message of the API instead of being dropped.
 * The player of the Video and Audio tabs shows the video or audio of the item selected in the gallery, so every item of a batch plays there.
 * A Video or Audio tab hidden in Settings is not built, so txt2media and img2img keep refreshing their family controls and the page carries nothing of it.
+* The Video and Audio tabs have their own model selector filtered by kind, synced with quicksettings and showing a banner when the loaded model is for another tab.
+* Outputs of the Video and Audio tabs stay isolated from global `media.latest`, include the multi-file download list, and save media cleanly to `outdir_save`.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

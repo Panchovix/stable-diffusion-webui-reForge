@@ -995,6 +995,7 @@ def create_ui():
             settings.text_settings.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
         settings.text_settings.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
         demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
+        modules.ui_media_tabs.bind_settings(demo, settings)
 
         if "Checkpoint Merger" not in shared.opts.hidden_tabs:
             ckpt_comp = settings.component_dict.get('sd_model_checkpoint')
