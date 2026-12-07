@@ -318,25 +318,19 @@ def load_hypernetwork(name):
         return None
 
 
+_warned_unsupported_hypernetworks = set()
+
+
 def load_hypernetworks(names, multipliers=None):
-    already_loaded = {}
-
-    for hypernetwork in shared.loaded_hypernetworks:
-        if hypernetwork.name in names:
-            already_loaded[hypernetwork.name] = hypernetwork
-
+    """Clear active hypernetworks and skip loading unused weights to VRAM."""
     shared.loaded_hypernetworks.clear()
-
-    for i, name in enumerate(names):
-        hypernetwork = already_loaded.get(name, None)
-        if hypernetwork is None:
-            hypernetwork = load_hypernetwork(name)
-
-        if hypernetwork is None:
-            continue
-
-        hypernetwork.set_multiplier(multipliers[i] if multipliers else 1.0)
-        shared.loaded_hypernetworks.append(hypernetwork)
+    skipped = [name for name in (names or ()) if name and name != "None"]
+    if not skipped:
+        return
+    key = tuple(skipped)
+    if key not in _warned_unsupported_hypernetworks:
+        _warned_unsupported_hypernetworks.add(key)
+        print(f"Notice: hypernetworks are not applied by the current Forge/Comfy backend; skipping load of {', '.join(skipped)}")
 
 
 def apply_single_hypernetwork(hypernetwork, context_k, context_v, layer=None):
