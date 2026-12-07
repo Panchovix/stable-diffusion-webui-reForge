@@ -52,15 +52,20 @@ function extract_image_from_gallery(gallery) {
 
 window.args_to_array = Array.from; // Compatibility with e.g. extensions that may expect this to be around
 
+// by the id of the tab, which stays when tabs are hidden, reordered or renamed
+function switch_to_tab(ifid) {
+    gradioApp().getElementById('tab_' + ifid + '-button')?.click();
+}
+
 function switch_to_txt2img() {
-    gradioApp().querySelector('#tabs').querySelectorAll('button')[0].click();
+    switch_to_tab('txt2img');
 
     return Array.from(arguments);
 }
 
 function switch_to_img2img_tab(no) {
-    gradioApp().querySelector('#tabs').querySelectorAll('button')[1].click();
-    gradioApp().getElementById('mode_img2img').querySelectorAll('button')[no].click();
+    switch_to_tab('img2img');
+    gradioApp().getElementById('mode_img2img')?.querySelectorAll('button')[no]?.click();
 }
 function switch_to_img2img() {
     switch_to_img2img_tab(0);
@@ -83,13 +88,8 @@ function switch_to_inpaint_sketch() {
 }
 
 function switch_to_extras() {
-    gradioApp().querySelector('#tabs').querySelectorAll('button')[2].click();
+    switch_to_tab('extras');
 
-    return Array.from(arguments);
-}
-
-function switch_to_svd() {
-    gradioApp().querySelector('#tabs').querySelectorAll('button')[6].click();
     return Array.from(arguments);
 }
 
@@ -259,6 +259,7 @@ function restoreProgressImg2img() {
 function setupResolutionPasting(tabname) {
     var width = gradioApp().querySelector(`#${tabname}_width input[type=number]`);
     var height = gradioApp().querySelector(`#${tabname}_height input[type=number]`);
+    if (!width || !height) return;
     for (const el of [width, height]) {
         el.addEventListener('paste', function(event) {
             var pasteData = event.clipboardData.getData('text/plain');

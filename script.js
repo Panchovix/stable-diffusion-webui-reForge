@@ -119,7 +119,7 @@ var executedOnLoaded = false;
 
 document.addEventListener("DOMContentLoaded", function() {
     var mutationObserver = new MutationObserver(function(m) {
-        if (!executedOnLoaded && gradioApp().querySelector('#txt2img_prompt')) {
+        if (!executedOnLoaded && (gradioApp().querySelector('#txt2img_prompt') || gradioApp().querySelector('#footer'))) {
             executedOnLoaded = true;
             executeCallbacks(uiLoadedCallbacks);
         }
@@ -147,12 +147,15 @@ document.addEventListener('keydown', function(e) {
     const isAltKey = e.altKey;
     const isEsc = e.key === 'Escape';
 
-    const generateButton = get_uiCurrentTabContent().querySelector('button[id$=_generate]');
-    const interruptButton = get_uiCurrentTabContent().querySelector('button[id$=_interrupt]');
-    const skipButton = get_uiCurrentTabContent().querySelector('button[id$=_skip]');
+    const tabContent = get_uiCurrentTabContent();
+    if (!tabContent) return;
 
-    if (isCtrlKey && isEnter) {
-        if (interruptButton.style.display === 'block') {
+    const generateButton = tabContent.querySelector('button[id$=_generate]');
+    const interruptButton = tabContent.querySelector('button[id$=_interrupt]');
+    const skipButton = tabContent.querySelector('button[id$=_skip]');
+
+    if (isCtrlKey && isEnter && generateButton) {
+        if (interruptButton && interruptButton.style.display === 'block') {
             interruptButton.click();
             const callback = (mutationList) => {
                 for (const mutation of mutationList) {
@@ -172,12 +175,12 @@ document.addEventListener('keydown', function(e) {
         e.preventDefault();
     }
 
-    if (isAltKey && isEnter) {
+    if (isAltKey && isEnter && skipButton) {
         skipButton.click();
         e.preventDefault();
     }
 
-    if (isEsc) {
+    if (isEsc && interruptButton) {
         const globalPopup = document.querySelector('.global-popup');
         const lightboxModal = document.querySelector('#lightboxModal');
         if (!globalPopup || globalPopup.style.display === 'none') {

@@ -221,6 +221,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Hypernetwork activation now skips loading unused weights into VRAM and logs a one-time notice instead.
 * Fixed conditioning cache reset length, Karras/Polyexponential scheduler imports, SMEA RNG hijack, refiner compile/hook lifecycle, and meta/offloaded embedding init.
 * Fixed Gradio 4 Send to tab switching, Copy image sequencing, Extra Options loading, hidden txt2media/img2img tab wiring, and txt2img upscale default selection.
+* Fixed Gradio 4 aspect-ratio overlay number inputs, id-based tab switching, keyboard shortcut and mobile null-guards, and obsolete CSS rules.
 * ODE samplers now advance the step progress bar and show live previews (#409).
 * Added OFTv2 and legacy OFT diag LoRA support and fixed BOFT Conv2d patching (#219).
 * Qwen-Image gets the `qwen_edit`, `qwen_edit_plus` and `style_ref` recipes for reference image editing (#430).

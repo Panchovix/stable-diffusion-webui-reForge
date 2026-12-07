@@ -12,7 +12,8 @@ function dimensionChange(e, is_width, is_height) {
         currentHeight = e.target.value * 1.0;
     }
 
-    var inImg2img = gradioApp().querySelector("#tab_img2img").style.display == "block";
+    var tabImg2img = gradioApp().querySelector("#tab_img2img");
+    var inImg2img = tabImg2img && tabImg2img.style.display == "block";
 
     if (!inImg2img) {
         return;
@@ -33,6 +34,7 @@ function dimensionChange(e, is_width, is_height) {
 
 
     if (targetElement) {
+        if (!currentWidth || !currentHeight || !targetElement.naturalWidth || !targetElement.naturalHeight) return;
 
         var arPreviewRect = gradioApp().querySelector('#imageARPreview');
         if (!arPreviewRect) {
@@ -92,8 +94,8 @@ onAfterUiUpdate(function() {
         if (inImg2img) {
             let inputs = gradioApp().querySelectorAll('input');
             inputs.forEach(function(e) {
-                var is_width = e.parentElement.id == "img2img_width";
-                var is_height = e.parentElement.id == "img2img_height";
+                var is_width = Boolean(e.closest('#img2img_width'));
+                var is_height = Boolean(e.closest('#img2img_height'));
 
                 if ((is_width || is_height) && !e.classList.contains('scrollwatch')) {
                     e.addEventListener('input', function(e) {

@@ -303,10 +303,6 @@ input[type="checkbox"].input-accordion-checkbox{
 #txt2img_generate, #img2img_generate {
     min-height: 4.5em;
 }
-
-#txt2img_generate, #img2img_generate {
-    min-height: 4.5em;
-}
 .generate-box-compact #txt2img_generate, .generate-box-compact #img2img_generate {
     min-height: 3em;
 }
@@ -392,7 +388,7 @@ div#extras_scale_to_tab div.form{
 }
 
 #img2img_sketch, #img2maskimg, #inpaint_sketch {
-    overflow: overlay !important;
+    overflow: auto !important;
     resize: auto;
     background: var(--panel-background-fill);
     z-index: 5;
