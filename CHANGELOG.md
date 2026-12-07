@@ -73,7 +73,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Three-file text encoder folders load only for SD3 and four-file ones only for HiDream-I1, and the infotext lists every file and pastes back.
 * HiDream-O1 files with the text encoder and VAE inside, as `hidream_o1_image_dev_fp8_scaled`, load as checkpoints.
 * Flux.3 gets Automatic files (`qwen3vl_4b_fp8_scaled`, `flux2-vae_small`) and defaults Euler, Simple, mu ln(16), 16 steps, CFG 1 (`klein-base`: 50 steps, CFG 4).
-* New `smoke_verified` flag for classes that match ComfyUI bit for bit in a short txt2img: 28 image classes pass, status in `docs/supported_models.md`.
+* New `smoke_verified` flag for classes that match ComfyUI bit for bit in a short txt2img: 32 image classes pass, status in `docs/supported_models.md`.
 * Video and audio classes get the same hints, a single `umt5_xxl` file loads as Wan's text encoder, and frame counts follow each latent format (4k+1 for Wan).
 * The six audio families generate in txt2img and stop with a message in img2img and inpaint, and ACE-Step 1.0 now samples as audio, not as an image.
 * 11 video classes (Wan 2.2, Wan VACE, HunyuanVideo, Mochi 1, LTX-Video and more) are `smoke_verified`, matching ComfyUI bit for bit.
@@ -225,6 +225,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Fixed soft-inpainting overlay mask list crash, ScuNET PSNR downloads, SwinIR compile cache and CPU offload, Fooocus inpaint batch/unpatch switching, and MultiDiffusion 1-channel T2IAdapter.
 * Fixed legacy preprocessor resolution sliders, recolor intensity mode, LoRA/ControlNet attribute guards, NeverOOM log typo, and CFG modifier collision warnings.
 * Fixed webui.sh/bat launcher scripts, macOS/ROCm/NPU torch defaults, launch_utils version check and Python 3.13 CFLAGS, torch/xformers version floors, and requirements.txt.
+* Fixed comfy_sync nofam-regex AST parsing, cross-platform role_oracle RAM check, test_extras endpoints, GitHub Actions CI workflows, and README/docs.
 * ODE samplers now advance the step progress bar and show live previews (#409).
 * Added OFTv2 and legacy OFT diag LoRA support and fixed BOFT Conv2d patching (#219).
 * Qwen-Image gets the `qwen_edit`, `qwen_edit_plus` and `style_ref` recipes for reference image editing (#430).
@@ -440,7 +441,7 @@ The backend moves from the `ldm_patched` fork to `comfy/`, a verbatim copy of Co
 * Zero terminal SNR with the advanced model sampling script in Flux mode no longer fails.
 * `--use-ipex` installs the PyTorch XPU build (torch 2.15.0+xpu) and runs on Intel GPUs through the native XPU support, not yet tested on Intel hardware.
 * With a CUDA 12.6 torch (GPUs older than Turing), comfy-kitchen warns at startup that its kernels need CUDA 13.0 and runs in eager mode.
-* Python 3.15 is not supported: Gradio 3.41.2 blocks it.
+* Python 3.15 is not supported: Gradio 4.40.0 blocks it.
 
 
 ## 1.10.1

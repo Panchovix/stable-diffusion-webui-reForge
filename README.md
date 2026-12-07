@@ -16,14 +16,14 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 
 ### (Suggested) Clean install.
 
-You need Python 3.12 (recommended) or 3.11, and Git.
+You need Python 3.12 (recommended; 3.11 to 3.14 are supported), and Git.
 
 ```bash
 git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
 cd stable-diffusion-webui-reForge
 git checkout main
 ```
-`git checkout main` is the stable branch, `git checkout dev` is the development branch and `git checkout main-pre-newbackend` gives the previous backend. Then run `webui-user.bat` (Windows) or `webui-user.sh` (Linux: first uncomment and adjust the lines for your folders, paths and settings).
+`git checkout main` is the stable branch, `git checkout dev` is the development branch and `git checkout main-pre-newbackend` gives the previous backend. Then run `webui-user.bat` (Windows) or `./webui.sh` (Linux; first edit `webui-user.sh` to uncomment and adjust the lines for your folders, paths and settings).
 
 main and dev run on Gradio 4.40.0, main-pre-newbackend on Gradio 3.41.2. An install that comes from main before 12-07-26 or from main-pre-newbackend needs a new venv: see [docs/advanced_install.md](docs/advanced_install.md).
 
@@ -48,7 +48,7 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbat
 
 # Model families
 
-Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations.
+Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations. In the UI, the main generation tab is labeled `txt2media` (the API endpoint remains `txt2img`).
 
 | Family | What works |
 |---|---|
@@ -126,8 +126,18 @@ Some extra flags that can help with performance or save VRAM, or more, depending
         Enable FP16 accumulation in cuBLAS operations (same as --fast fp16_accumulation).
     --torch-compile
         Compile the diffusion model with torch.compile. The --torch-compile-* flags tune it. Every model family compiles, a family without a verified compile window logs a notice on load. Turns dynamic VRAM off, with --enable-dynamic-vram the model runs without compiling.
+    --torch-compile-backend
+        Backend for torch.compile (`inductor` or `cudagraphs`). `cudagraphs` is not used with sage attention.
+    --torch-compile-mode
+        Compilation mode for the inductor backend (`default`, `lite`, `reduce-overhead`, `max-autotune`, `max-autotune-no-cudagraphs`).
+    --torch-compile-cudagraphs
+        Enable CUDA graphs in the inductor backend (ignored with sage attention).
     --torch-compile-static
         Compile with static shapes: no dimension is marked dynamic and dynamic=False, so every new resolution, batch size or prompt length compiles again. Faster kernels, more recompilations.
+    --torch-compile-emulate-precision-casts
+        Keep the low precision casts of the model in every family so the compiled model rounds to bf16 or fp16 where eager does (by default follows the family, on for Flux.2 Klein only).
+    --torch-compile-no-emulate-precision-casts
+        Let inductor fuse across low precision casts in every family, Flux.2 Klein included (cannot be combined with --torch-compile-emulate-precision-casts).
     --force-channels-last
         Force channels last format when inferencing the models.
     --cuda-device
@@ -172,8 +182,11 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --all-in-fp16
     --unet-in-bf16
     --unet-in-fp16
+    --fp32-unet
+    --fp64-unet
     --unet-in-fp8-e4m3fn
     --unet-in-fp8-e5m2
+    --fp8_e8m0fnu-unet
     --vae-in-fp16
     --vae-in-fp32
     --vae-in-bf16
@@ -192,9 +205,13 @@ Some extra flags that can help with performance or save VRAM, or more, depending
         Extra folders with text encoders, besides models/text_encoders, models/text_encoder and models/clip.
     --vae-dir
         Extra folder with VAE files, besides models/VAE and models/vae.
+    --model-patches-dir
+        Extra folders with model patches, for the model index and ControlNet units.
 
 (other)
 
+    --use-ipex
+        Use Intel XPU as the torch device and install the PyTorch XPU build.
     --pytorch-deterministic
         Make pytorch use slower deterministic algorithms when it can. This might not make images deterministic in all cases.
 

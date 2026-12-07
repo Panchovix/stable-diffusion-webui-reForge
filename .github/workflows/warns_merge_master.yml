@@ -1,4 +1,4 @@
-name: Pull requests can't target master branch
+name: Pull requests can't target main branch
 
 "on":
   pull_request:
@@ -7,13 +7,13 @@ name: Pull requests can't target master branch
       - synchronize
       - reopened
     branches:
-      - master
+      - main
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Warning marge into master
+      - name: Warning merge into main
         run: |
-          echo -e "::warning::This pull request directly merge into \"master\" branch, normally development happens on \"dev\" branch."
+          echo -e "::warning::This pull request directly merge into \"main\" branch, normally development happens on \"dev\" branch."
           exit 1

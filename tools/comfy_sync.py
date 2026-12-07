@@ -649,7 +649,7 @@ def nofam_regex(root=REPO):
     sd_formats = {latent_format(name) for name in classes if name not in family}
     names = set(family) | ({latent_format(name) for name in family} - sd_formats - {None, "LatentFormat"})
     hints = {node.targets[0].id: ast.literal_eval(node.value) for node in tree(os.path.join(REPO, "modules_forge", "family_hints.py")).body
-             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
+             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ("CLIPTYPE", "IDENTIFIERS")}
     names |= set(hints.get("CLIPTYPE", {}).values()) | set(hints.get("IDENTIFIERS", ()))
     return r"\b(" + "|".join(sorted(names)) + r")\b"
 

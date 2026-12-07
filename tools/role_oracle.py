@@ -47,8 +47,12 @@ def ram_guard(paths, margin_gb):
     for p in paths:
         info, _, _ = read_header(p)
         need += sum(math.prod(v["shape"]) * CPU_BYTES.get(v["dtype"], 1) for v in info.values())
-    with open("/proc/meminfo") as f:
-        avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+    try:
+        with open("/proc/meminfo") as f:
+            avail = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+    except OSError:
+        import psutil
+        avail = psutil.virtual_memory().available
     rest = (avail - need) / 2**30
     if rest < margin_gb:
         raise SystemExit(f"RAM: {rest:.1f} GB would remain after loading ~{need / 2**30:.1f} GB ({', '.join(paths)}), the minimum is {margin_gb} GB")
