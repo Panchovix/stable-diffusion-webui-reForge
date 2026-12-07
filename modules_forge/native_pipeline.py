@@ -548,18 +548,28 @@ def active(p, family, applies_to):
 
 
 def recipes(p, family, unet):
-    from modules_forge import family_hints
+    from modules_forge import easycache_option, family_hints
 
-    for name, args in chosen(p, family).items():
+    selected = chosen(p, family)
+    if selected.get('easycache') is not None and selected.get('lazycache') is not None:
+        notice(p, 'easycache and lazycache cannot run together: using easycache and skipping lazycache')
+        selected['lazycache'] = None
+    for name, args in selected.items():
         if args is None:
             continue
-        function = recipe(name) if name in family.recipes else None
+        spec = family_hints.RECIPES.get(name)
+        function = recipe(name) if spec is not None and (name in family.recipes or spec.get('universal')) else None
         if function is None:
             notice(p, f'{label(family)} has no recipe {name}: skipped')
-        elif family_hints.RECIPES[name]['applies_to'] == 'unet':
+        elif spec['applies_to'] == 'unet':
             unet = call(name, function, unet, **args)
-            if 'infotext' in family_hints.RECIPES[name]:
-                p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
+            if 'infotext' in spec:
+                p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    raw_recipes = getattr(p, 'recipes', None) or {}
+    cache_active = any(selected.get(name) is not None for name in ('easycache', 'lazycache'))
+    cache_disabled = any(name in raw_recipes for name in ('easycache', 'lazycache')) and getattr(p, 'easycache_mode', None) is None
+    if not cache_active and not cache_disabled:
+        unet = easycache_option.apply_option(p, unet)
     return unet
 
 

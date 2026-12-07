@@ -344,6 +344,16 @@ def a1111_sampler_class():
             prev_reg = unet_opts.get("registered_hooks") if unet_opts is not None else None
             if unet_opts is not None and "registered_hooks" in extra_args["model_options"]:
                 unet_opts["registered_hooks"] = extra_args["model_options"]["registered_hooks"]
+            extra_ec = extra_args["model_options"].get("transformer_options", {}).get("easycache")
+            unet_to = (
+                unet_opts.setdefault("transformer_options", {})
+                if unet_opts is not None and extra_ec is not None
+                else (unet_opts.get("transformer_options") if unet_opts is not None else None)
+            )
+            has_prev_ec = unet_to is not None and "easycache" in unet_to
+            prev_ec = unet_to.get("easycache") if unet_to is not None else None
+            if unet_to is not None and extra_ec is not None:
+                unet_to["easycache"] = extra_ec
             try:
                 self.result = s.func(model_wrap_cfg, noise, extra_args=s.sampler_extra_args, disable=disable_pbar, callback=s.callback_state, **self.kwargs)
             except RecursionError:
@@ -356,6 +366,11 @@ def a1111_sampler_class():
             except InterruptedException:
                 self.result = s.last_latent
             finally:
+                if unet_to is not None and extra_ec is not None:
+                    if has_prev_ec:
+                        unet_to["easycache"] = prev_ec
+                    else:
+                        unet_to.pop("easycache", None)
                 if unet_opts is not None:
                     if has_prev_reg:
                         unet_opts["registered_hooks"] = prev_reg

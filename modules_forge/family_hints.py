@@ -98,6 +98,8 @@ ACE15_KEYSCALES = (
 # sample without it
 RECIPES = {
     'slg': {'function': 'slg.skip_layer_guidance_dit_simple', 'applies_to': 'unet'},
+    'easycache': {'function': 'easycache.easycache', 'applies_to': 'unet', 'value': 'reuse_threshold', 'infotext': 'Cache recipe', 'universal': True},
+    'lazycache': {'function': 'easycache.lazycache', 'applies_to': 'unet', 'value': 'reuse_threshold', 'infotext': 'Cache recipe', 'universal': True},
     'edit': {'function': 'moss_image.text_encode_moss_image_edit', 'applies_to': 'encode', 'value': 'edit_format'},
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
     'qwen_edit_plus': {'function': 'qwen.text_encode_qwen_image_edit_plus', 'applies_to': 'encode'},

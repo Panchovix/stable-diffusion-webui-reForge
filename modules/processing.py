@@ -189,6 +189,11 @@ class StableDiffusionProcessing:
     variant: str = None
     recipes: dict = None
     shift: float = None
+    easycache_mode: str = None
+    easycache_reuse_threshold: float = None
+    easycache_start_percent: float = None
+    easycache_end_percent: float = None
+    easycache_verbose: bool = None
     mu_by_resolution: bool = None
     frames: int = None
     fps: float = None
@@ -924,7 +929,9 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
     if p.scripts is not None:
         p.scripts.before_process(p)
 
-    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode"}
+    from modules_forge import easycache_option
+    absent_easycache_opts = {k for k in p.override_settings.keys() if k in easycache_option.OPTION_KEYS and k not in opts.data}
+    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode" or k in easycache_option.OPTION_KEYS}
     text_encoder_reloaded = False
 
     try:
@@ -969,6 +976,9 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         # restore opts to original state
         if p.override_settings_restore_afterwards:
             for k, v in stored_opts.items():
+                if k in absent_easycache_opts:
+                    opts.data.pop(k, None)
+                    continue
                 setattr(opts, k, v)
 
                 if k == 'sd_vae':

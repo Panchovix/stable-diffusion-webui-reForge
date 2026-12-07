@@ -236,7 +236,7 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
     from modules import processing
     from modules_forge import sampling_link
     processing.apply_token_merging(sd_model, p.get_token_merging_ratio(for_hr=getattr(p, "is_hr_pass", False)))
-    sampling_link.patch_unet(p)
+    sampling_link.patch_unet(p, is_refiner=True)
     if p.scripts is not None:
         c, uc = p.get_conds()
         p.scripts.process_before_every_sampling(

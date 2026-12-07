@@ -308,6 +308,83 @@
    "source": "comfy_extras/nodes_custom_sampler.py",
    "symbol": "SamplerEulerAncestral.execute"
   },
+  "easycache.EasyCacheHolder": {
+   "body_hash": "c709060494ad15a10a7aa2fd2d80c442aab6e7fd0d3c675700db2c9b2864ed59",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "EasyCacheHolder"
+  },
+  "easycache.LazyCacheHolder": {
+   "body_hash": "77a58ce352f2a79afb058d7b01e58898ed6758cc9ba5b0ea56743f8f58916dee",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "LazyCacheHolder"
+  },
+  "easycache._extract_tensor": {
+   "body_hash": "e127ec6e6847688f482e0be917f98478d8f41fb175c2b3110347fce6cc1f2594",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "_extract_tensor"
+  },
+  "easycache.easycache": {
+   "body_hash": "9befbd456ecaebe6113a425e1f70a584025f11676e3fd3e169febb141c2c9937",
+   "calls": [
+    "easycache.easycache_node"
+   ],
+   "kind": "local"
+  },
+  "easycache.easycache_calc_cond_batch_wrapper": {
+   "body_hash": "59b68dfb562078a083086b667ece13ede97fa06cf21454e56962736da7812cdd",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "easycache_calc_cond_batch_wrapper"
+  },
+  "easycache.easycache_forward_wrapper": {
+   "body_hash": "c61f0ba43fc575d762514510daea74955e7ec131f720109f79b1ab2f26546385",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "easycache_forward_wrapper"
+  },
+  "easycache.easycache_node": {
+   "body_hash": "5489c53ebbdbf249b9d5fcc8802305796c16d3bc673670e2bcc36fac0ee0dba2",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "EasyCacheNode.execute"
+  },
+  "easycache.easycache_sample_wrapper": {
+   "body_hash": "73cbed13296be3c383f3cc0ab6d03e7969b3950d81b5ac8603b12c89422b2154",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "easycache_sample_wrapper"
+  },
+  "easycache.lazycache": {
+   "body_hash": "c107d21f6c64cb0010f0dfff581eeda3c51ff2d30871ca28caef7cbb9f488058",
+   "calls": [
+    "easycache.lazycache_node"
+   ],
+   "kind": "local"
+  },
+  "easycache.lazycache_node": {
+   "body_hash": "59ac9bfcd81ce5dc9e470aaf7d83b1e130d83e0399eb1817cb27df56b9322f98",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "LazyCacheNode.execute"
+  },
+  "easycache.lazycache_predict_noise_wrapper": {
+   "body_hash": "7f3189cdfe029483b521cae1e1151f55ee1a3617438de6077fe543b3ea63458a",
+   "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "lazycache_predict_noise_wrapper"
+  },
   "edit_model.reference_latent": {
    "body_hash": "542439dc315aac7a7be304805006243a48a16ea9a486b37c87a509d8d3d51a86",
    "commit": "026ed501",

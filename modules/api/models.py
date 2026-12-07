@@ -128,6 +128,11 @@ FAMILY_FIELDS = [
     {"key": "camera_pose", "type": Optional[Literal[family_hints.CAMERA_POSES]], "default": None, "description": f"camera motion for the video conditioning recipes that take it, one of {', '.join(family_hints.CAMERA_POSES)}"},
     {"key": "duration", "type": Optional[Annotated[float, Field(gt=0)]], "default": None, "description": "seconds of audio for a model that makes only audio, the duration of the family defaults without it"},
     {"key": "lyrics", "type": Optional[str], "default": "", "description": "lyrics for a model that makes only audio, for the family recipes that take them"},
+    {"key": "easycache_mode", "type": Optional[Literal["Off", "EasyCache", "LazyCache"]], "default": None, "description": "step caching recipe: Off leaves sampling untouched, EasyCache or LazyCache enables step caching"},
+    {"key": "easycache_reuse_threshold", "type": Optional[Annotated[float, Field(ge=0.0, le=3.0)]], "default": None, "description": "threshold for reusing cached denoising steps in EasyCache/LazyCache"},
+    {"key": "easycache_start_percent", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "relative sampling position to start EasyCache/LazyCache"},
+    {"key": "easycache_end_percent", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "relative sampling position to stop EasyCache/LazyCache"},
+    {"key": "easycache_verbose", "type": Optional[bool], "default": None, "description": "whether to log verbose EasyCache/LazyCache information"},
 ]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(

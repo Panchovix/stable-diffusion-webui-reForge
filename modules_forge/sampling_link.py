@@ -342,7 +342,7 @@ def restore_modified_alphas_cumprod(modified):
             sd_model.forge_objects.unet = unet
 
 
-def patch_unet(p):
+def patch_unet(p, is_refiner=False):
     ztsnr = _generations.get(id(p))
     if ztsnr is not None and ztsnr_solo_base(ztsnr[0](), p.sd_model):
         unet = p.sd_model.forge_objects.unet.clone()
@@ -362,6 +362,22 @@ def patch_unet(p):
     elif not p.sd_model.forge_objects.unet.model_options.get("reforge_lora_hook_specs"):
         from modules_forge import lora_hooks
         lora_hooks.release_unused_dynamic_delegate(p.sd_model)
+    from modules_forge import easycache_option
+    if is_refiner:
+        if easycache_option.would_apply(p):
+            from modules_forge import native_pipeline
+            msg = "EasyCache does not apply after switching to the refiner checkpoint; running refiner steps uncached"
+            if p is None:
+                print(f"Notice: {msg}")
+            else:
+                native_pipeline.notice(p, msg)
+        return
+    patched = easycache_option.apply_to_unet(p, p.sd_model.forge_objects.unet)
+    if patched is not p.sd_model.forge_objects.unet:
+        p.sd_model.forge_objects.unet = patched
+        model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
+        if getattr(model_wrap, 'model_patcher', None) is not None:
+            model_wrap.model_patcher = patched
 
 
 @contextlib.contextmanager

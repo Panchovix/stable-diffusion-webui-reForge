@@ -12,6 +12,7 @@ from comfy.conds import CONDRegular
 import comfy.samplers
 from comfy.samplers import sampling_function
 from modules_forge.comfy_recipes import perpneg
+import comfy.patcher_extension
 from comfy.patcher_extension import merge_nested_dicts
 
 
@@ -294,7 +295,14 @@ class CFGDenoiser(torch.nn.Module):
         for modifier in model_options.get('conditioning_modifiers', []):
             model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed = modifier(model, x, sigma, uncond_patched, cond_patched, cond_scale, model_options, seed)
 
-        if skip_uncond:
+        predict_wrappers = comfy.patcher_extension.get_all_wrappers(comfy.patcher_extension.WrappersMP.PREDICT_NOISE, model_options, is_model_options=True)
+        if predict_wrappers:
+            def _predict_noise(x_, sigma_, model_options_, seed_):
+                if skip_uncond:
+                    return sampling_function(model, x_, sigma_, None, cond_patched, 1.0, model_options_, seed_)
+                return sampling_function(model, x_, sigma_, uncond_patched, cond_patched, cond_scale, model_options_, seed_)
+            denoised = comfy.patcher_extension.WrapperExecutor.new_class_executor(_predict_noise, self, predict_wrappers).execute(x, sigma, model_options, seed)
+        elif skip_uncond:
             # Only use the conditional input when skipping unconditional
             denoised = sampling_function(model, x, sigma, None, cond_patched, 1.0, model_options, seed)
         else:
