@@ -1,0 +1,217 @@
+import builtins
+import importlib.util
+import inspect
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read_text(rel_path):
+    with open(os.path.join(ROOT, rel_path), encoding="utf-8") as f:
+        return f.read()
+
+
+def load_module(name, rel_path):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel_path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_checks():
+    checks = {}
+
+    # 1. comfy_sync.py nofam-regex
+    nofam = subprocess.run(
+        [sys.executable, "-B", os.path.join(ROOT, "tools", "comfy_sync.py"), "nofam-regex"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    pattern = nofam.stdout.strip()
+    compiled = re.compile(pattern) if nofam.returncode == 0 and pattern else None
+    checks["tools/comfy_sync.py nofam-regex emits valid regex with Flux2 and QwenImage"] = (
+        nofam.returncode == 0
+        and compiled is not None
+        and bool(compiled.search("Flux2"))
+        and bool(compiled.search("QwenImage"))
+    )
+
+    # 2. role_oracle.ram_guard fallback via psutil when /proc/meminfo is missing
+    role_oracle = load_module("role_oracle_tested", "tools/role_oracle.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        st_path = os.path.join(tmp, "tiny.safetensors")
+        hdr = json.dumps({"w": {"dtype": "F32", "shape": [4, 4], "data_offsets": [0, 64]}}).encode("utf-8")
+        with open(st_path, "wb") as f:
+            f.write(struct.pack("<Q", len(hdr)))
+            f.write(hdr)
+            f.write(b"\x00" * 64)
+
+        real_open = builtins.open
+
+        def fake_open(path, *args, **kwargs):
+            if path == "/proc/meminfo":
+                raise FileNotFoundError(path)
+            return real_open(path, *args, **kwargs)
+
+        fake_psutil = types.SimpleNamespace(
+            virtual_memory=lambda: types.SimpleNamespace(available=16 * (2**30))
+        )
+        with mock.patch.object(builtins, "open", side_effect=fake_open), mock.patch.dict(sys.modules, {"psutil": fake_psutil}):
+            res = role_oracle.ram_guard([st_path], margin_gb=4)
+            too_high = False
+            try:
+                role_oracle.ram_guard([st_path], margin_gb=32)
+            except SystemExit:
+                too_high = True
+    checks["role_oracle.ram_guard falls back to psutil when /proc/meminfo is absent"] = (
+        res == {"estimado_gb": 0.0, "disponible_gb": 16.0} and too_high
+    )
+
+    # 3. Shell launchers syntax & content
+    sh_scripts = ("webui.sh", "webui-user.sh", "webui-macos-env.sh")
+    syntax_ok = all(
+        subprocess.run(["bash", "-n", os.path.join(ROOT, s)], cwd=ROOT).returncode == 0
+        for s in sh_scripts
+    )
+    webui_sh = read_text("webui.sh")
+    accel_false = subprocess.run(
+        ["bash", "-c", 'ACCELERATE="False"; if [[ "${ACCELERATE}" == "True" ]]; then echo YES; else echo NO; fi'],
+        capture_output=True,
+        text=True,
+    )
+    checks["shell launchers pass bash -n and webui.sh drops dead A1111/ROCm/Navi1/ACCELERATE bugs"] = (
+        syntax_ok
+        and "AUTOMATIC1111/stable-diffusion-webui.git" not in webui_sh
+        and "https://github.com/Panchovix/stable-diffusion-webui-reForge.git" in webui_sh
+        and "RX 5000 series GPUs python version" not in webui_sh
+        and "; pip install" not in webui_sh
+        and "rocm6.4" in webui_sh
+        and '[[ "${ACCELERATE}" == "True" ]]' in webui_sh
+        and accel_false.stdout.strip() == "NO"
+    )
+
+    # 4. webui-macos-env.sh & webui-user.sh
+    macos_sh = read_text("webui-macos-env.sh")
+    user_sh = read_text("webui-user.sh")
+    checks["webui-macos-env.sh and webui-user.sh remove obsolete pins and flags"] = (
+        "--use-cpu interrogate" not in macos_sh
+        and "torch==2.1.0" not in macos_sh
+        and "torch==2.3.1" not in macos_sh
+        and "torch==2.4.0" not in macos_sh
+        and "stable-diffusion-webui-reForge" in user_sh
+        and "K_DIFFUSION_PACKAGE" not in user_sh
+        and "GFPGAN_PACKAGE" not in user_sh
+    )
+
+    # 5. webui.bat fixes
+    webui_bat = read_text("webui.bat")
+    show_stderr_block = webui_bat.split("\n:show_stderr", 1)[1].split("\n:endofscript", 1)[0]
+    checks["webui.bat fixes ACCELERATE condition, %* forwarding, and show_stderr jump"] = (
+        'if /I "%ACCELERATE%" == "True" goto :accelerate' in webui_bat
+        and "%ACCELERATE% launch --num_cpu_threads_per_process=6 launch.py %*" in webui_bat
+        and "goto :show_stderr" not in show_stderr_block
+        and "goto :endofscript" in show_stderr_block
+    )
+
+    # 6. modules/launch_utils.py
+    sys.path.insert(0, ROOT)
+    launch_utils = load_module("launch_utils_tested", "modules/launch_utils.py")
+    vc_src = inspect.getsource(launch_utils.version_check)
+    pyv_src = inspect.getsource(launch_utils.check_python_version)
+    prep_src = inspect.getsource(launch_utils.prepare_environment)
+    checks["launch_utils.py updates version_check repo, drops v1.0.0-pre link, keeps xpu index-url, widens CFLAGS to 3.13"] = (
+        "Panchovix/stable-diffusion-webui-reForge/branches/main" in vc_src
+        and "AUTOMATIC1111/stable-diffusion-webui/branches/master" not in vc_src
+        and "v1.0.0-pre" not in pyv_src
+        and "--index-url {torch_index_url}" in prep_src
+        and "sys.version_info >= (3, 13)" in prep_src
+    )
+
+    # 7. modules/errors.py version floor
+    errors = load_module("errors_tested", "modules/errors.py")
+    warned_versions = []
+    with mock.patch.object(errors, "print_error_explanation", side_effect=warned_versions.append):
+        for ver in ("2.6.0", "2.7.0", "2.15.0"):
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "modules": types.SimpleNamespace(shared=types.SimpleNamespace(xformers_available=False)),
+                    "modules.shared": types.SimpleNamespace(xformers_available=False),
+                    "torch": types.SimpleNamespace(__version__=ver),
+                    "gradio": types.SimpleNamespace(__version__="4.40.0"),
+                },
+                clear=False,
+            ):
+                errors.check_versions()
+    checks["errors.check_versions enforces torch >= 2.7.0 without false positives"] = (
+        len(warned_versions) == 1 and "2.7.0" in warned_versions[0]
+    )
+
+    # 8. test/test_extras.py endpoints
+    extras = load_module("test_extras_tested", "test/test_extras.py")
+    posted_urls = []
+    with mock.patch.object(
+        extras.requests,
+        "post",
+        side_effect=lambda url, **kw: (posted_urls.append(url), types.SimpleNamespace(status_code=200))[1],
+    ):
+        extras.test_png_info_performed("http://localhost:7860", "abc")
+        extras.test_interrogate_performed("http://localhost:7860", "abc")
+    checks["test/test_extras.py calls /sdapi/v1/png-info and /sdapi/v1/interrogate"] = (
+        posted_urls == ["http://localhost:7860/sdapi/v1/png-info", "http://localhost:7860/sdapi/v1/interrogate"]
+    )
+
+    # 9. requirements.txt alignment
+    reqs = {line.strip() for line in read_text("requirements.txt").splitlines() if line.strip()}
+    expected_reqs = {
+        "setuptools>=77.0.3,<81",
+        "pillow<11",
+        "numpy<2",
+        "gradio==4.40.0",
+        "comfy-aimdo",
+        "comfy-kitchen",
+        "spandrel",
+        "gguf",
+        "av",
+    }
+    checks["requirements.txt includes core backend packages and compatibility pins"] = expected_reqs.issubset(reqs)
+
+    # 10. CI workflows & pyproject.toml
+    warn_wf = read_text(".github/workflows/warns_merge_master.yml")
+    test_wf = read_text(".github/workflows/run_tests.yaml")
+    pyproject = read_text("pyproject.toml")
+    checks["CI workflows target main/Python 3.12 CPU suite and pyproject targets py311"] = (
+        "- main" in warn_wf
+        and "master" not in warn_wf
+        and '"3.12"' in test_wf
+        and "comfy_sync.py check" in test_wf
+        and 'target-version = "py311"' in pyproject
+    )
+
+    return checks
+
+
+def main():
+    checks = run_checks()
+    for name, ok in checks.items():
+        print("ok  " if ok else "FAIL", name)
+    print("OK" if all(checks.values()) else "FAIL")
+    return 0 if all(checks.values()) else 1
+
+
+def test_launchers_and_tools():
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ["OK"], result.stdout + result.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())
