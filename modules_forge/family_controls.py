@@ -11,6 +11,7 @@ INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler', 'clip_vision':
 CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
 SIZE_STEP = 8
 VIDEO_KINDS = ('video', 'av')
+SECTIONS = ('family', 'references', 'enhancer', 'video', 'audio')
 # seconds of the default video length, rounded up to the frames rule
 VIDEO_SECONDS = 5
 tabs = {}
@@ -122,54 +123,62 @@ def pick(value, choices, preferred, extra=(), keep=False):
     return gr.update(choices=choices, value=preferred if preferred in choices else choices[0])
 
 
-def create(elem_id):
+def create(elem_id, sections=SECTIONS):
     from modules.infotext_utils import PasteField
     from modules.ui_components import FormRow
     from modules_forge import family_ui
 
-    with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as accordion:
-        with FormRow():
-            variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
-            defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
-        with FormRow():
-            shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
-            mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
-    with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as references:
-        with FormRow():
-            images = [gr.Image(label=f'Reference {i + 1}', type='pil', elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
-    with gr.Accordion('Prompt enhancer', open=True, visible=False, elem_id=elem_id('family_enhancer')) as enhancer:
-        with FormRow():
-            enhance = gr.Button('Enhance prompt', elem_id=elem_id('family_enhance'))
-            max_length = gr.Slider(label='Max tokens', minimum=16, maximum=4096, step=16, value=512, elem_id=elem_id('family_enhance_max_length'))
-            enhance_seed = gr.Number(label='Seed', value=0, precision=0, elem_id=elem_id('family_enhance_seed'))
-    with gr.Accordion('Video', open=True, visible=False, elem_id=elem_id('family_video')) as video:
-        with FormRow():
-            frames = gr.Number(label='Frames', value=1, precision=0, minimum=1, elem_id=elem_id('family_frames'))
-            fps = gr.Number(label='FPS', value=media.FPS, minimum=0.01, elem_id=elem_id('family_fps'))
-            duration = gr.HTML(value='', elem_id=elem_id('family_duration'))
-        with FormRow():
-            first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
-            last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
-        with FormRow():
-            upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
-            upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
+    c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, references=None, images=[], enhancer=None, enhance=None,
+                              max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
+                              upscale_by=None, audio=None, audio_duration=None, lyrics=None)
+    if 'family' in sections:
+        with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as c.accordion:
+            with FormRow():
+                c.variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
+                c.defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
+            with FormRow():
+                c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
+                c.mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
+    if 'references' in sections:
+        with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as c.references:
+            with FormRow():
+                c.images = [gr.Image(label=f'Reference {i + 1}', type='pil', elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
+    if 'enhancer' in sections:
+        with gr.Accordion('Prompt enhancer', open=True, visible=False, elem_id=elem_id('family_enhancer')) as c.enhancer:
+            with FormRow():
+                c.enhance = gr.Button('Enhance prompt', elem_id=elem_id('family_enhance'))
+                c.max_length = gr.Slider(label='Max tokens', minimum=16, maximum=4096, step=16, value=512, elem_id=elem_id('family_enhance_max_length'))
+                c.enhance_seed = gr.Number(label='Seed', value=0, precision=0, elem_id=elem_id('family_enhance_seed'))
+    if 'video' in sections:
+        with gr.Accordion('Video', open=True, visible=False, elem_id=elem_id('family_video')) as c.video:
+            with FormRow():
+                c.frames = gr.Number(label='Frames', value=1, precision=0, minimum=1, elem_id=elem_id('family_frames'))
+                c.fps = gr.Number(label='FPS', value=media.FPS, minimum=0.01, elem_id=elem_id('family_fps'))
+                c.duration = gr.HTML(value='', elem_id=elem_id('family_duration'))
+            with FormRow():
+                c.first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
+                c.last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
+            with FormRow():
+                c.upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
+                c.upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
     # audio_duration, since duration is the length text of the Video accordion
-    with gr.Accordion('Audio', open=True, visible=False, elem_id=elem_id('family_audio')) as audio:
-        audio_duration = gr.Number(label='Duration (seconds, 0 = family default)', value=0, minimum=0, elem_id=elem_id('family_audio_duration'))
-        lyrics = gr.Textbox(label='Lyrics', lines=4, elem_id=elem_id('family_lyrics'))
-    paste_fields = [
-        PasteField(variant, 'Variant', api='variant'),
-        PasteField(shift, lambda d: d.get('Shift', d.get('Mu')), api='shift'),
-        PasteField(frames, 'Frames', api='frames'),
-        PasteField(fps, 'FPS', api='fps'),
-        PasteField(upscaler, lambda d: d.get('Video upscaler', 'None'), api='video_upscaler'),
-        PasteField(upscale_by, lambda d: d.get('Video upscale by', 2.0), api='video_upscale_by'),
-        PasteField(audio_duration, 'Duration', api='duration'),
-        PasteField(lyrics, 'Lyrics', api='lyrics'),
+    if 'audio' in sections:
+        with gr.Accordion('Audio', open=True, visible=False, elem_id=elem_id('family_audio')) as c.audio:
+            c.audio_duration = gr.Number(label='Duration (seconds, 0 = family default)', value=0, minimum=0, elem_id=elem_id('family_audio_duration'))
+            c.lyrics = gr.Textbox(label='Lyrics', lines=4, elem_id=elem_id('family_lyrics'))
+    fields = [
+        (c.variant, 'Variant', 'variant'),
+        (c.shift, lambda d: d.get('Shift', d.get('Mu')), 'shift'),
+        (c.frames, 'Frames', 'frames'),
+        (c.fps, 'FPS', 'fps'),
+        (c.upscaler, lambda d: d.get('Video upscaler', 'None'), 'video_upscaler'),
+        (c.upscale_by, lambda d: d.get('Video upscale by', 2.0), 'video_upscale_by'),
+        (c.audio_duration, 'Duration', 'duration'),
+        (c.lyrics, 'Lyrics', 'lyrics'),
     ]
-    return types.SimpleNamespace(accordion=accordion, variant=variant, defaults=defaults, shift=shift, mu_by_resolution=mu_by_resolution, references=references, enhancer=enhancer,
-                                 enhance=enhance, max_length=max_length, enhance_seed=enhance_seed, video=video, frames=frames, fps=fps, duration=duration, audio=audio,
-                                 inputs=[variant, shift, mu_by_resolution, frames, fps, first_frame, last_frame, upscaler, upscale_by, audio_duration, lyrics, *images], paste_fields=paste_fields)
+    c.paste_fields = [PasteField(component, target, api=api) for component, target, api in fields if component is not None]
+    c.inputs = [c.variant, c.shift, c.mu_by_resolution, c.frames, c.fps, c.first_frame, c.last_frame, c.upscaler, c.upscale_by, c.audio_duration, c.lyrics, *c.images]
+    return c
 
 
 def frames_run(rule, frames):
@@ -249,19 +258,27 @@ def enhance(prompt, max_length, seed):
 
 
 def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None):
-    from modules.call_queue import wrap_queued_call
-    controls = runner.script('Family').family
     sampler, seed = runner.script('Sampler'), runner.script('Seed')
     seed_extra = next(x for x in runner.inputs[seed.args_from:seed.args_to] if (x.elem_id or '').endswith('subseed_show'))
-    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler.sampler_name, scheduler=sampler.scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra)
+    bind_controls(tabname, runner.script('Family').family, width, height, sampler.sampler_name, sampler.scheduler, sampler.steps, cfg, negative,
+                  seed_extra=seed_extra, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, prompt=prompt)
+
+
+def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, cfg, negative, seed_extra=None, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
+    # kinds: the family kinds the tab is for, None for all of them
+    from modules.call_queue import wrap_queued_call
+    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler, scheduler=scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra, kinds=kinds)
     tabs[tabname] = tab
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler) if x is not None)
-    controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[sampler.steps, cfg, negative, controls.shift], show_progress=False)
-    controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
-    controls.variant.change(fn=references_visible, inputs=[controls.variant], outputs=[controls.references], show_progress=False)
-    for control in (controls.frames, controls.fps):
-        control.change(fn=duration_text, inputs=[controls.frames, controls.fps], outputs=[controls.duration], show_progress=False)
-    if prompt is not None:
+    if controls.defaults is not None:
+        controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[steps, cfg, negative, controls.shift], show_progress=False)
+        controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+    if controls.references is not None and controls.variant is not None:
+        controls.variant.change(fn=references_visible, inputs=[controls.variant], outputs=[controls.references], show_progress=False)
+    if controls.video is not None:
+        for control in (controls.frames, controls.fps):
+            control.change(fn=duration_text, inputs=[controls.frames, controls.fps], outputs=[controls.duration], show_progress=False)
+    if prompt is not None and controls.enhancer is not None:
         controls.enhance.click(fn=wrap_queued_call(enhance), inputs=[prompt, controls.max_length, controls.enhance_seed], outputs=[prompt], show_progress=False)
 
 
@@ -313,9 +330,17 @@ def outputs():
     _prune_unrendered()
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
-        found += [tab.controls.accordion, tab.controls.references, tab.controls.enhancer, tab.controls.variant, tab.controls.defaults, tab.controls.shift, tab.controls.mu_by_resolution, tab.width, tab.height, tab.seed_extra, *(x for x in (tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None)]
-        found += [tab.controls.video, tab.controls.frames, tab.controls.fps, tab.controls.duration, tab.controls.audio]
+        c = tab.controls
+        found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
+        found += [x for x in (c.video, c.frames, c.fps, c.duration, c.audio) if x is not None]
     return found
+
+
+def family_view(model, family, sampling):
+    choices = sampler_choices(family)
+    variants = list((family.variants or {}) if family is not None else {})
+    return types.SimpleNamespace(family=family, choices=choices, preferred=preferred_sampler(family, choices), shift=shift_label(sampling) if family is not None else None,
+                                 variants=variants, variant=detect_variant(family, model.sd_checkpoint_info.filename) if variants else 'None')
 
 
 def refresh(previous, *values):
@@ -324,11 +349,7 @@ def refresh(previous, *values):
     key = getattr(getattr(model, 'sd_checkpoint_info', None), 'title', None)
     fresh = previous != key
     current = dict(zip(watched, values))
-    choices = sampler_choices(family)
-    preferred = preferred_sampler(family, choices)
-    shift = shift_label(sampling)
-    variants = list((family.variants or {}) if family is not None else {})
-    variant = detect_variant(family, model.sd_checkpoint_info.filename) if variants else 'None'
+    views = {True: family_view(model, family, sampling)}
     roles = extra_roles(family)
     out = {memo.state: key}
     if 'accordion' in parts:
@@ -338,38 +359,50 @@ def refresh(previous, *values):
             out[parts[option]] = gr.update(visible=role in roles, choices=role_items(role), value=getattr(shared.opts, option))
     for key, component in clip_options.items():
         out[component] = clip_option(key, family)
+
+    def put(component, update):
+        if component is not None:
+            out[component] = update
+
     for tab in tabs.values():
-        c = tab.controls
-        out[c.accordion] = gr.update(visible=family is not None and bool(variants or shift), label=label(family) if family is not None else 'Family')
+        # a tab for other kinds sees no family
+        shown = tab.kinds is None or (family is not None and family.kind in tab.kinds)
+        if shown not in views:
+            views[shown] = family_view(model, None, None)
+        v, c = views[shown], tab.controls
+        put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift), label=label(v.family) if v.family is not None else 'Family'))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
-        out[c.references] = gr.update(visible=family is not None and family_ui.takes_references(family, variant)) if fresh else gr.update()
-        out[c.enhancer] = gr.update(visible=family is not None and family_ui.has_enhancer(family))
-        out[c.variant] = gr.update(visible=bool(variants), choices=['None', *variants], **({'value': variant} if fresh else {}))
-        out[c.defaults] = gr.update(visible=family is not None)
-        out[c.shift] = gr.update(visible=shift is not None, label=shift or 'Shift', **({'value': sampling.shift} if fresh and shift is not None else {}))
-        out[c.mu_by_resolution] = gr.update(visible=family is not None and mu_default(family, variant) is not None, **({'value': bool(mu_default(family, variant))} if fresh and family is not None and mu_default(family, variant) is not None else {}))
-        step = family.size_multiple if family is not None and family.size_multiple else SIZE_STEP
-        audio = family is not None and family.kind == 'audio'
+        put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
+        put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
+        put(c.variant, gr.update(visible=bool(v.variants), choices=['None', *v.variants], **({'value': v.variant} if fresh else {})))
+        put(c.defaults, gr.update(visible=v.family is not None))
+        put(c.shift, gr.update(visible=v.shift is not None, label=v.shift or 'Shift', **({'value': sampling.shift} if fresh and v.shift is not None else {})))
+        mu = mu_default(v.family, v.variant) if v.family is not None else None
+        put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None else {})))
+        step = v.family.size_multiple if v.family is not None and v.family.size_multiple else SIZE_STEP
+        audio = v.family is not None and v.family.kind == 'audio'
         # an audio family takes no size: the gallery shows a waveform image of a fixed size
-        out[tab.width] = out[tab.height] = gr.update(step=step, visible=not audio)
-        out[c.audio] = gr.update(visible=audio)
-        out[tab.seed_extra] = gr.update(visible=True) if family is None else gr.update(visible=False, value=False)
-        video = family is not None and family.kind in VIDEO_KINDS
-        out[c.video] = gr.update(visible=video)
-        out[c.frames] = out[c.fps] = out[c.duration] = gr.update()
+        size = gr.update(step=step, visible=not audio)
+        put(tab.width, size)
+        put(tab.height, size)
+        put(c.audio, gr.update(visible=audio))
+        put(tab.seed_extra, gr.update(visible=True) if v.family is None else gr.update(visible=False, value=False))
+        video = c.video is not None and v.family is not None and v.family.kind in VIDEO_KINDS
+        put(c.video, gr.update(visible=video))
+        for component in (c.frames, c.fps, c.duration):
+            put(component, gr.update())
         if video:
             # every update of a gr.Number sends its step, 1 when it is not given
-            rule, frames, rate = video_defaults(family)
+            rule, frames, rate = video_defaults(v.family)
             out[c.frames] = gr.update(minimum=rule['offset'], step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh else {}))
         if video and fresh:
             out[c.fps] = gr.update(value=rate)
             out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')
-        out[tab.sampler] = pick(current.get(tab.sampler), choices[0], preferred[0], keep=family is None)
-        out[tab.scheduler] = pick(current.get(tab.scheduler), choices[1], preferred[1], keep=family is None)
-        if tab.hr_sampler is not None:
-            out[tab.hr_sampler] = pick(current.get(tab.hr_sampler), choices[0], None, ['Use same sampler'], family is None)
-        if tab.hr_scheduler is not None:
-            out[tab.hr_scheduler] = pick(current.get(tab.hr_scheduler), choices[1], None, ['Use same scheduler'], family is None)
+        keep = v.family is None
+        put(tab.sampler, pick(current.get(tab.sampler), v.choices[0], v.preferred[0], keep=keep))
+        put(tab.scheduler, pick(current.get(tab.scheduler), v.choices[1], v.preferred[1], keep=keep))
+        put(tab.hr_sampler, pick(current.get(tab.hr_sampler), v.choices[0], None, ['Use same sampler'], keep) if tab.hr_sampler is not None else None)
+        put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), v.choices[1], None, ['Use same scheduler'], keep) if tab.hr_scheduler is not None else None)
     return out
 
 
