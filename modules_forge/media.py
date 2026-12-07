@@ -152,7 +152,7 @@ def temp_file(result):
 
 
 def remember(p, processed):
-    if not getattr(p, 'is_api', False):
+    if not getattr(p, 'is_api', False) and not getattr(p, 'own_media', False):
         latest.key = (processed.job_timestamp, list(processed.infotexts))
         latest.files = [(result.kind, result.path) for result in processed.media if result.path is not None]
 

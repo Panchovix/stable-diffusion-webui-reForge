@@ -180,12 +180,16 @@ class OutputPanel:
     button_upscale = None
     video = None
     audio = None
+    download_files = None
+    save = None
+    save_zip = None
     media_args = None
     generation_info_button = None
 
 
 def create_output_panel(tabname, outdir, toprow=None, send_to=True):
     res = OutputPanel()
+    is_media_tab = tabname in modules.scripts.MEDIA_TABS
 
     def open_folder(f, images=None, index=None):
         if shared.cmd_opts.hide_ui_dir_config:
@@ -219,8 +223,12 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                 open_folder_button = ToolButton(folder_symbol, elem_id=f'{tabname}_open_folder', visible=not shared.cmd_opts.hide_ui_dir_config, tooltip="Open images output directory.")
 
                 if tabname != "extras":
-                    save = ToolButton(save_symbol, elem_id=f'save_{tabname}', tooltip=f"Save the image to a dedicated directory ({shared.opts.outdir_save}).")
-                    save_zip = ToolButton(save_zip_symbol, elem_id=f'save_zip_{tabname}', tooltip=f"Save zip archive with images to a dedicated directory ({shared.opts.outdir_save})")
+                    save_tip = f"Save the media file to a dedicated directory ({shared.opts.outdir_save})." if is_media_tab else f"Save the image to a dedicated directory ({shared.opts.outdir_save})."
+                    zip_tip = f"Save zip archive with media files to a dedicated directory ({shared.opts.outdir_save})." if is_media_tab else f"Save zip archive with images to a dedicated directory ({shared.opts.outdir_save})"
+                    save = ToolButton(save_symbol, elem_id=f'save_{tabname}', tooltip=save_tip)
+                    save_zip = ToolButton(save_zip_symbol, elem_id=f'save_zip_{tabname}', tooltip=zip_tip)
+                    res.save = save
+                    res.save_zip = save_zip
 
                 buttons = {
                     'img2img': ToolButton(image_symbol, elem_id=f'{tabname}_send_to_img2img', tooltip="Send image and generation parameters to img2img tab."),
@@ -243,6 +251,7 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
 
             if tabname != "extras":
                 download_files = gr.File(None, file_count="multiple", interactive=False, show_label=False, visible=False, elem_id=f'download_files_{tabname}')
+                res.download_files = download_files
 
                 with gr.Group():
                     res.infotext = gr.HTML(elem_id=f'html_info_{tabname}', elem_classes="infotext")
@@ -260,36 +269,37 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                             show_progress=False,
                         )
 
-                    save.click(
-                        fn=call_queue.wrap_gradio_call_no_job(save_files),
-                        _js="(x, y, z, w) => [x, y, false, selected_gallery_index()]",
-                        inputs=[
-                            res.generation_info,
-                            res.gallery,
-                            res.infotext,
-                            res.infotext,
-                        ],
-                        outputs=[
-                            download_files,
-                            res.html_log,
-                        ],
-                        show_progress=False,
-                    )
+                    if not is_media_tab:
+                        save.click(
+                            fn=call_queue.wrap_gradio_call_no_job(save_files),
+                            _js="(x, y, z, w) => [x, y, false, selected_gallery_index()]",
+                            inputs=[
+                                res.generation_info,
+                                res.gallery,
+                                res.infotext,
+                                res.infotext,
+                            ],
+                            outputs=[
+                                download_files,
+                                res.html_log,
+                            ],
+                            show_progress=False,
+                        )
 
-                    save_zip.click(
-                        fn=call_queue.wrap_gradio_call_no_job(save_files),
-                        _js="(x, y, z, w) => [x, y, true, selected_gallery_index()]",
-                        inputs=[
-                            res.generation_info,
-                            res.gallery,
-                            res.infotext,
-                            res.infotext,
-                        ],
-                        outputs=[
-                            download_files,
-                            res.html_log,
-                        ]
-                    )
+                        save_zip.click(
+                            fn=call_queue.wrap_gradio_call_no_job(save_files),
+                            _js="(x, y, z, w) => [x, y, true, selected_gallery_index()]",
+                            inputs=[
+                                res.generation_info,
+                                res.gallery,
+                                res.infotext,
+                                res.infotext,
+                            ],
+                            outputs=[
+                                download_files,
+                                res.html_log,
+                            ]
+                        )
 
             else:
                 res.generation_info = gr.HTML(elem_id=f'html_info_x_{tabname}')

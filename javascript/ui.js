@@ -209,13 +209,13 @@ function submit_img2img() {
     return res;
 }
 
-// outputs: gallery, video, audio, generation_info, html_info, html_log
+// outputs: gallery, video, audio, download_files, generation_info, html_info, html_log
 function submit_video() {
-    return submit_tab('video', arguments, 6);
+    return submit_tab('video', arguments, 7);
 }
 
 function submit_audio() {
-    return submit_tab('audio', arguments, 6);
+    return submit_tab('audio', arguments, 7);
 }
 
 function submit_extras() {

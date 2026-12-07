@@ -1,17 +1,20 @@
 import html
 import json
+import os
+import shutil
 import types
+import zipfile
 from contextlib import closing
 
 import gradio as gr
 
 import modules.infotext_utils as parameters_copypaste
-from modules import processing, progress, scripts, shared, ui_common, ui_extra_networks, ui_toprow
+from modules import call_queue, processing, progress, scripts, sd_models, shared, ui_common, ui_extra_networks, ui_toprow
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call
 from modules.infotext_utils import PasteField, create_override_settings_dict
 from modules.shared import opts
 from modules.ui_components import FormGroup, FormRow, ResizeHandleRow, ToolButton
-from modules_forge import family_controls, family_ui, main_thread
+from modules_forge import family_controls, family_ui, main_thread, model_index
 
 LABELS = {'video': 'Video', 'audio': 'Audio'}
 MAKES = {'image': 'images', 'video': 'video', 'av': 'video with audio', 'audio': 'audio'}
@@ -29,6 +32,63 @@ def batch_sliders(tabname):
 
 def hidden():
     return gr.update(value=None, visible=False)
+
+
+def media_files_update(found):
+    """Gradio update for the multi-file download list of generated media."""
+    paths = [path for _, path in found if path]
+    return gr.update(value=paths, visible=True) if paths else hidden()
+
+
+def _unique_dest(outdir, filename):
+    stem, ext = os.path.splitext(filename)
+    candidate = os.path.join(outdir, filename)
+    n = 1
+    while os.path.exists(candidate):
+        candidate = os.path.join(outdir, f"{stem}_{n}{ext}")
+        n += 1
+    return candidate
+
+
+def save_media(tabname, js_data, do_make_zip, index):
+    """Copy the current media output(s) of a media tab to outdir_save and return download list + log HTML."""
+    try:
+        info = json.loads(js_data) if js_data else {}
+    except Exception:
+        info = {}
+    stamp, found = latest.get(tabname, (None, []))
+    if not stamp or info.get('job_timestamp') != stamp:
+        return gr.update(), ui_common.plaintext_to_html("No media files to save.")
+
+    paths = [path for _, path in found if path and os.path.isfile(path)]
+    if not paths:
+        return gr.update(), ui_common.plaintext_to_html("No media files to save.")
+
+    raw_index = int(index)
+    idx = raw_index - int(info.get('index_of_first_image') or 0)
+    if raw_index > -1 and shared.opts.save_selected_only and 0 <= idx < len(paths):
+        paths = [paths[idx]]
+
+    outdir = shared.opts.outdir_save
+    os.makedirs(outdir, exist_ok=True)
+    saved_paths = []
+    rel_names = []
+    for src in paths:
+        dest = _unique_dest(outdir, os.path.basename(src))
+        shutil.copy2(src, dest)
+        saved_paths.append(dest)
+        rel_names.append(os.path.relpath(dest, outdir))
+
+    if do_make_zip:
+        safe_stamp = "".join(c for c in str(stamp) if c.isalnum() or c in "._-") or "media"
+        zip_path = _unique_dest(outdir, f"{tabname}_{safe_stamp}.zip")
+        with zipfile.ZipFile(zip_path, "w") as zip_file:
+            for dest, rel in zip(saved_paths, rel_names):
+                zip_file.write(dest, arcname=rel)
+        saved_paths.insert(0, zip_path)
+        rel_names.insert(0, os.path.relpath(zip_path, outdir))
+
+    return gr.update(value=saved_paths, visible=True), ui_common.plaintext_to_html(f"Saved: {', '.join(rel_names)}")
 
 
 def players(found, index=0):
@@ -60,7 +120,7 @@ def selected_media(tabname):
 def restore_progress(id_task):
     res = progress.restore_progress(id_task)
     # its fallback has the outputs of txt2img: gallery, generation info, infotext and log
-    return res if len(res) == 6 else (res[0], gr.update(), gr.update(), *res[1:])
+    return res if len(res) == 7 else (res[0], gr.update(), gr.update(), gr.update(), *res[1:])
 
 
 def create_ui():
@@ -139,6 +199,20 @@ def create_tab(tabname):
             output_panel = ui_common.create_output_panel(tabname, opts.outdir_txt2img_samples, toprow, send_to=False)
             output_panel.generation_info_button.click(fn=selected_media(tabname), _js="function(x, y){ return [x, selected_gallery_index()] }", inputs=[output_panel.generation_info, output_panel.infotext],
                                                       outputs=[output_panel.video, output_panel.audio], show_progress=False)
+            output_panel.save.click(
+                fn=call_queue.wrap_gradio_call_no_job(lambda js_data, _a, _b, idx, t=tabname: save_media(t, js_data, False, idx)),
+                _js="(x, y, z, w) => [x, y, z, selected_gallery_index()]",
+                inputs=[output_panel.generation_info, output_panel.infotext, output_panel.infotext, output_panel.infotext],
+                outputs=[output_panel.download_files, output_panel.html_log],
+                show_progress=False,
+            )
+            output_panel.save_zip.click(
+                fn=call_queue.wrap_gradio_call_no_job(lambda js_data, _a, _b, idx, t=tabname: save_media(t, js_data, True, idx)),
+                _js="(x, y, z, w) => [x, y, z, selected_gallery_index()]",
+                inputs=[output_panel.generation_info, output_panel.infotext, output_panel.infotext, output_panel.infotext],
+                outputs=[output_panel.download_files, output_panel.html_log],
+                show_progress=False,
+            )
 
             named = [
                 ('prompt', toprow.prompt),
@@ -153,10 +227,10 @@ def create_tab(tabname):
             ]
             tab.names = [name for name, x in named if x is not None]
             tab.inputs = [dummy_component, *(x for name, x in named if x is not None), *custom_inputs]
-            tab.outputs = [output_panel.gallery, output_panel.video, output_panel.audio, output_panel.generation_info, output_panel.infotext, output_panel.html_log]
+            tab.outputs = [output_panel.gallery, output_panel.video, output_panel.audio, output_panel.download_files, output_panel.generation_info, output_panel.infotext, output_panel.html_log]
 
             generate_args = dict(
-                fn=wrap_gradio_gpu_call(GENERATE[tabname], extra_outputs=[None, hidden(), hidden(), '', '']),
+                fn=wrap_gradio_gpu_call(GENERATE[tabname], extra_outputs=[None, hidden(), hidden(), hidden(), '', '']),
                 _js=f"submit_{tabname}",
                 inputs=tab.inputs,
                 outputs=tab.outputs,
@@ -248,6 +322,7 @@ def create_processing(tabname, request, *args):
     )
     p.scripts = tab.runner
     p.script_args = args[len(tab.names):]
+    p.own_media = True
 
     p.user = request.username
 
@@ -263,7 +338,7 @@ def generate_function(tabname, id_task: str, request: gr.Request, *args):
     with closing(p):
         message = refusal(tabname, p)
         if message is not None:
-            return None, hidden(), hidden(), '', '', f"<div class='error'>{html.escape(message)}</div>"
+            return None, hidden(), hidden(), hidden(), '', '', f"<div class='error'>{html.escape(message)}</div>"
 
         processed = tabs[tabname].runner.run(p, *p.script_args)
 
@@ -276,14 +351,16 @@ def generate_function(tabname, id_task: str, request: gr.Request, *args):
     if opts.samples_log_stdout:
         print(generation_info_js)
 
-    if opts.do_not_show_images:
-        processed.images = []
-
     # the files of this generation, not the last one of every tab as media.recall
     found = [(x.kind, x.path) for x in processed.media or [] if x.path is not None]
     latest[tabname] = (processed.job_timestamp, found)
 
-    return (processed.images + processed.extra_images, *players(found), generation_info_js, ui_common.plaintext_to_html(processed.info),
+    if opts.do_not_show_images:
+        processed.images = []
+        return ([], hidden(), hidden(), hidden(), generation_info_js, ui_common.plaintext_to_html(processed.info),
+                ui_common.plaintext_to_html(processed.comments, classname="comments"))
+
+    return (processed.images + processed.extra_images, *players(found), media_files_update(found), generation_info_js, ui_common.plaintext_to_html(processed.info),
             ui_common.plaintext_to_html(processed.comments, classname="comments"))
 
 

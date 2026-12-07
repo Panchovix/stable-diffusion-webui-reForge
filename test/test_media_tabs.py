@@ -159,7 +159,7 @@ def ui_checks(checks, demo):
         pasted.get("audio_family_bpm") == 90 and pasted.get("audio_family_keyscale") == "A minor" and pasted.get("audio_family_timesignature") == "2" and pasted.get("audio_family_generate_audio_codes") is True)
 
     res = ui_media_tabs.restore_progress("task(none)")
-    checks["restore progress: the fallback fills the video and audio outputs"] = len(res) == 6 and "Couldn't restore progress" in res[-1]
+    checks["restore progress: the fallback fills the video, audio, and download outputs"] = len(res) == 7 and "Couldn't restore progress" in res[-1]
 
 
 def generation_checks(checks):
@@ -274,14 +274,86 @@ def generation_checks(checks):
             and refused[("video", "Anima")].startswith("<div class='error'>The Video tab makes video"))
 
         sd_models.model_data.sd_model = stub("MiniMaxH3")
-        seen["media"] = [media.MediaResult("av", None, 24.0, path="/outputs/first.mp4"), media.MediaResult("av", None, 24.0, path="/outputs/second.mp4")]
-        tab, out = tab_p("video", dict(common))
-        seen.pop("media")
-        checks["outputs: the video of this generation goes to the player, with no audio player"] = out[1].get("value") == "/outputs/first.mp4" and out[1].get("visible") and not out[2].get("visible")
-        show = ui_media_tabs.selected_media("video")
-        picked = [show(out[3], index)[0].get("value") for index in (1, 0, -1)]
-        stale = show(json.dumps(dict(json.loads(out[3]), job_timestamp="0")), 1)[0]
-        checks["outputs: the player follows the item selected in the gallery of a batch, and stays for another generation"] = picked == ["/outputs/second.mp4", "/outputs/first.mp4", "/outputs/first.mp4"] and "value" not in stale
+        with tempfile.TemporaryDirectory() as media_dir:
+            v1 = os.path.join(media_dir, "first.mp4")
+            v2 = os.path.join(media_dir, "second.mp4")
+            a1 = os.path.join(media_dir, "track.flac")
+            for p_file in (v1, v2, a1):
+                with open(p_file, "wb") as f:
+                    f.write(b"media-" + os.path.basename(p_file).encode())
+
+            media.latest.key = ("keep", ["keep"])
+            media.latest.files = [("image", "keep.png")]
+
+            seen["media"] = [media.MediaResult("av", None, 24.0, path=v1), media.MediaResult("av", None, 24.0, path=v2)]
+            tab, out = tab_p("video", dict(common))
+            seen.pop("media")
+            checks["outputs: the video of this generation goes to the player, with download list and no global media.latest overwrite"] = (
+                out[1].get("value") == v1
+                and out[1].get("visible")
+                and not out[2].get("visible")
+                and out[3].get("value") == [v1, v2]
+                and out[3].get("visible")
+                and media.latest.key == ("keep", ["keep"])
+                and media.latest.files == [("image", "keep.png")]
+            )
+            show = ui_media_tabs.selected_media("video")
+            picked = [show(out[4], index)[0].get("value") for index in (1, 0, -1)]
+            stale = show(json.dumps(dict(json.loads(out[4]), job_timestamp="0")), 1)[0]
+            checks["outputs: the player follows the item selected in the gallery of a batch, and stays for another generation"] = picked == [v2, v1, v1] and "value" not in stale
+
+            sd_models.model_data.sd_model = stub("ACEStep15")
+            seen["media"] = [media.MediaResult("audio", None, None, path=a1)]
+            _, out_audio = tab_p("audio", dict(common))
+            seen.pop("media")
+            checks["outputs: consecutive video and audio tabs keep separate per-tab latest media lists"] = (
+                [p_file for _, p_file in ui_media_tabs.latest["video"][1]] == [v1, v2]
+                and [p_file for _, p_file in ui_media_tabs.latest["audio"][1]] == [a1]
+                and out_audio[3].get("value") == [a1]
+            )
+
+            save_dir = os.path.join(media_dir, "saved")
+            with mock.patch.dict(shared.opts.data, {"outdir_save": save_dir, "save_selected_only": False}):
+                dl_all, log_all = ui_media_tabs.save_media("video", out[4], False, 0)
+                dl_dup, _ = ui_media_tabs.save_media("video", out[4], True, 0)
+            with mock.patch.dict(shared.opts.data, {"outdir_save": save_dir, "save_selected_only": True}):
+                dl_sel, _ = ui_media_tabs.save_media("video", out[4], False, 1)
+            checks["outputs: save_media copies selected or all media without clobbering and builds zip when requested"] = (
+                dl_all.get("visible")
+                and len(dl_all.get("value", [])) == 2
+                and all(os.path.isfile(p_file) for p_file in dl_all["value"])
+                and os.path.basename(dl_all["value"][0]) == "first.mp4"
+                and "first.mp4" in log_all
+                and dl_dup.get("value")[0].endswith(".zip")
+                and os.path.isfile(dl_dup["value"][0])
+                and os.path.basename(dl_dup["value"][1]) == "first_1.mp4"
+                and [os.path.basename(p_file) for p_file in dl_sel.get("value", [])] == ["second_2.mp4"]
+            )
+
+            sd_models.model_data.sd_model = stub("MiniMaxH3")
+            with mock.patch.dict(shared.opts.data, {"do_not_show_images": True}):
+                seen["media"] = [media.MediaResult("av", None, 24.0, path=v1)]
+                _, hidden_out = tab_p("video", dict(common))
+                seen.pop("media")
+            checks["outputs: do_not_show_images hides gallery, players, and download list while keeping latest"] = (
+                hidden_out[0] == []
+                and not hidden_out[1].get("visible", True)
+                and not hidden_out[2].get("visible", True)
+                and not hidden_out[3].get("visible", True)
+            )
+
+            # samples_save=False still writes a temp file in native_pipeline.media when is_api is False
+            from modules_forge import native_pipeline
+            import numpy as np
+            np_p = types.SimpleNamespace(is_api=False, native_frames=[np.zeros((2, 8, 8, 3), dtype=np.uint8)], native_audio=None, fps=16.0)
+            res_tmp = native_pipeline.media(np_p, 0, "info", saved=None)
+            try:
+                tmp_ok = len(res_tmp) == 1 and res_tmp[0].path is not None and os.path.isfile(res_tmp[0].path)
+            finally:
+                for mr in res_tmp:
+                    if mr.path and os.path.isfile(mr.path):
+                        os.unlink(mr.path)
+            checks["outputs: samples_save=False saves temp media file on UI route"] = tmp_ok
     finally:
         api.process_images, processing.process_images = originals
         sd_models.model_data.sd_model = None
