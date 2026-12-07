@@ -13,7 +13,12 @@ from comfy.weight_adapter import WeightAdapterBase
 
 
 def is_model_loaded(model):
-    return any(model == m.model for m in current_loaded_models)
+    return any(
+        m.model is not None
+        and m.model.model is model.model
+        and getattr(model.model, 'current_weight_patches_uuid', None) == model.patches_uuid
+        for m in current_loaded_models
+    )
 
 
 class InpaintHead(torch.nn.Module):
@@ -126,17 +131,26 @@ class FooocusInpaintPatcher(ControlModelPatcher):
         if not_patched_count > 0:
             print(f"[Fooocus Patch Loader] Failed to load {not_patched_count} keys")
 
-        sigma_start = unet.get_model_object('model_sampling').percent_to_sigma(self.start_percent)
-        sigma_end = unet.get_model_object('model_sampling').percent_to_sigma(self.end_percent)
+        sigma_start = float(unet.get_model_object('model_sampling').percent_to_sigma(self.start_percent))
+        sigma_end = float(unet.get_model_object('model_sampling').percent_to_sigma(self.end_percent))
 
         def conditioning_modifier(model, x, timestep, uncond, cond, cond_scale, model_options, seed):
-            if timestep > sigma_start or timestep < sigma_end:
+            curr_sigma = float(timestep[0]) if isinstance(timestep, torch.Tensor) and timestep.ndim > 0 else float(timestep)
+            if curr_sigma > sigma_start or curr_sigma < sigma_end:
                 target_model = unet_original
-                model_options = copy.deepcopy(model_options)
+                model_options = dict(model_options)
                 if 'transformer_options' in model_options:
-                    if 'patches' in model_options['transformer_options']:
-                        if 'input_block_patch' in model_options['transformer_options']['patches']:
-                            del model_options['transformer_options']['patches']['input_block_patch']
+                    t_opts = dict(model_options['transformer_options'])
+                    if 'patches' in t_opts:
+                        patches = dict(t_opts['patches'])
+                        if 'input_block_patch' in patches:
+                            kept = [fn for fn in patches['input_block_patch'] if fn is not input_block_patch]
+                            if kept:
+                                patches['input_block_patch'] = kept
+                            else:
+                                patches.pop('input_block_patch', None)
+                        t_opts['patches'] = patches
+                    model_options['transformer_options'] = t_opts
             else:
                 target_model = unet
 

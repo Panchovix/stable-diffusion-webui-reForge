@@ -1,3 +1,4 @@
+import os
 import sys
 
 import PIL.Image
@@ -43,22 +44,24 @@ class UpscalerScuNET(modules.upscaler.Upscaler):
             print(f"ScuNET: Unable to load model from {selected_file}: {e}", file=sys.stderr)
             return img
 
-        img = upscaler_utils.upscale_2(
-            img,
-            model,
-            tile_size=shared.opts.SCUNET_tile,
-            tile_overlap=shared.opts.SCUNET_tile_overlap,
-            scale=1,  # ScuNET is a denoising model, not an upscaler
-            desc='ScuNET',
-        )
-        devices.torch_gc()
+        try:
+            img = upscaler_utils.upscale_2(
+                img,
+                model,
+                tile_size=shared.opts.SCUNET_tile,
+                tile_overlap=shared.opts.SCUNET_tile_overlap,
+                scale=1,  # ScuNET is a denoising model, not an upscaler
+                desc='ScuNET',
+            )
+        finally:
+            model.to(devices.cpu)
+            devices.torch_gc()
         return img
 
     def load_model(self, path: str):
         device = devices.get_device_for('scunet')
         if path.startswith("http"):
-            # TODO: this doesn't use `path` at all?
-            filename = modelloader.load_file_from_url(self.model_url, model_dir=self.model_download_path, file_name=f"{self.name}.pth")
+            filename = modelloader.load_file_from_url(path, model_dir=self.model_download_path, file_name=os.path.basename(path))
         else:
             filename = path
         return modelloader.load_spandrel_model(filename, device=device, expected_architecture='SCUNet')

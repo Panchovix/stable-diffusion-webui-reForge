@@ -36,11 +36,12 @@ class UpscalerSwinIR(Upscaler):
     def do_upscale(self, img: Image.Image, model_file: str) -> Image.Image:
         prepare_free_memory()
 
-        current_config = (model_file, shared.opts.SWIN_tile)
+        current_config = (model_file, shared.opts.SWIN_tile, bool(getattr(shared.opts, 'SWIN_torch_compile', False)))
 
         if self._cached_model_config == current_config:
             model = self._cached_model
         else:
+            self._cached_model = None
             try:
                 model = self.load_model(model_file)
             except Exception as e:
@@ -49,15 +50,19 @@ class UpscalerSwinIR(Upscaler):
             self._cached_model = model
             self._cached_model_config = current_config
 
-        img = upscaler_utils.upscale_2(
-            img,
-            model,
-            tile_size=shared.opts.SWIN_tile,
-            tile_overlap=shared.opts.SWIN_tile_overlap,
-            scale=model.scale,
-            desc="SwinIR",
-        )
-        devices.torch_gc()
+        model.to(self._get_device())
+        try:
+            img = upscaler_utils.upscale_2(
+                img,
+                model,
+                tile_size=shared.opts.SWIN_tile,
+                tile_overlap=shared.opts.SWIN_tile_overlap,
+                scale=model.scale,
+                desc="SwinIR",
+            )
+        finally:
+            model.to(devices.cpu)
+            devices.torch_gc()
         return img
 
     def load_model(self, path, scale=4):
@@ -72,7 +77,7 @@ class UpscalerSwinIR(Upscaler):
 
         model_descriptor = modelloader.load_spandrel_model(
             filename,
-            device=self._get_device(),
+            device=devices.cpu,
             prefer_half=(devices.dtype == torch.float16),
             expected_architecture="SwinIR",
         )

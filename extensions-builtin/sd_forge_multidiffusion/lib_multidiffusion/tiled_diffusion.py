@@ -376,8 +376,8 @@ class AbstractDiffusion:
                 if isinstance(control, T2IAdapter):
                     width, height = control.scale_image_to(PW, PH)
                     cns = common_upscale(control.cond_hint_original, width, height, control.upscale_algorithm, "center").float().to(device=device)
-                    if control.channels_in == 1 and control.cond_hint.shape[1] > 1:
-                        cns = torch.mean(control.cond_hint, 1, keepdim=True)
+                    if control.channels_in == 1 and cns.shape[1] > 1:
+                        cns = torch.mean(cns, 1, keepdim=True)
                 elif control.__class__.__name__ == 'ControlLLLiteAdvanced':
                     if getattr(control, 'sub_idxs', None) is not None and control.cond_hint_original.shape[0] >= control.full_latent_length:
                         cns = common_upscale(control.cond_hint_original[control.sub_idxs], PW, PH, control.upscale_algorithm, "center").to(dtype=dtype, device=device)
