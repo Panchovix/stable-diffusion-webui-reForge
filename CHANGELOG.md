@@ -273,6 +273,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * A native checkpoint without a text encoder inside, such as Stable Audio Open, loads its family's (`t5-base`) on Automatic instead of the first file listed, and an explicit one that does not fit gives a notice.
 * Zero-strength UNet LoRAs (`:0` or `unet=0`) no longer register patches on `unet.patches`, keeping quantized NVFP4 outputs bit-identical to unpatched runs while preserving TE-only patching.
 * Third-party script notices in `modules_forge/feature_gate.py` are now scoped per extension and model family so verified extensions no longer warn on Anima, MOSS-Image and Krea2.
+* Removed dead legacy modules (`sd_hijack_optimizations`, `sub_quadratic_attention`, `xlmr*`, `sd_hijack_{open_clip,unet,xlmr}`, `{mac,npu,xpu}_specific`, `uni_pc/sampler.py`, `sd_samplers_compvis.py`), PEP-420 shadowed annotator copies, unused vendored/root/template files, and dead helper functions.
+* Fixed duplicate `DAT_tile` and `dpm_solver_group` (`other_advanced_samplers_group`) keys in Settings and `--force-enable-xformers` guard in `modules/import_hook.py`.
 
 ### UI:
 * LoRA scanning no longer keeps embedded `ssmd_cover_images` in memory or `cache.json`, and Extra Networks refresh keeps sort/filter (#135).

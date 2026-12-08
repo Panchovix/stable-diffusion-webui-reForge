@@ -603,14 +603,6 @@ def on_before_ui(callback, *, name=None):
     add_callback(callback_map['callbacks_before_ui'], callback, name=name, category='before_ui')
 
 
-# def on_list_optimizers(callback, *, name=None):
-#     """register a function to be called when UI is making a list of cross attention optimization options.
-#     The function will be called with one argument, a list, and shall add objects of type modules.sd_hijack_optimizations.SdOptimization
-#     to it."""
-
-#     add_callback(callback_map['callbacks_list_optimizers'], callback, name=name, category='list_optimizers')
-
-
 def on_list_unets(callback, *, name=None):
     """register a function to be called when UI is making a list of alternative options for unet.
     The function will be called with one argument, a list, and shall add objects of type modules.sd_unet.SdUnetOption to it."""

@@ -1,5 +1,4 @@
 import collections
-import importlib
 import os
 import sys
 import threading
@@ -755,41 +754,6 @@ def load_model_weights(model, checkpoint_info: CheckpointInfo, state_dict, timer
     return
 
 
-def repair_config(sd_config, state_dict=None):
-    if not hasattr(sd_config.model.params, "use_ema"):
-        sd_config.model.params.use_ema = False
-
-    if hasattr(sd_config.model.params, 'unet_config'):
-        if shared.cmd_opts.no_half:
-            sd_config.model.params.unet_config.params.use_fp16 = False
-        elif shared.cmd_opts.upcast_sampling or shared.cmd_opts.precision == "half":
-            sd_config.model.params.unet_config.params.use_fp16 = True
-
-    if hasattr(sd_config.model.params, 'first_stage_config'):
-        if getattr(sd_config.model.params.first_stage_config.params.ddconfig, "attn_type", None) == "vanilla-xformers" and not shared.xformers_available:
-            sd_config.model.params.first_stage_config.params.ddconfig.attn_type = "vanilla"
-
-    # For UnCLIP-L, override the hardcoded karlo directory
-    if hasattr(sd_config.model.params, "noise_aug_config") and hasattr(sd_config.model.params.noise_aug_config.params, "clip_stats_path"):
-        karlo_path = os.path.join(paths.models_path, 'karlo')
-        sd_config.model.params.noise_aug_config.params.clip_stats_path = sd_config.model.params.noise_aug_config.params.clip_stats_path.replace("checkpoints/karlo_models", karlo_path)
-
-    # Do not use checkpoint for inference.
-    # This helps prevent extra performance overhead on checking parameters.
-    # The perf overhead is about 100ms/it on 4090 for SDXL.
-    if hasattr(sd_config.model.params, "network_config"):
-        sd_config.model.params.network_config.params.use_checkpoint = False
-    if hasattr(sd_config.model.params, "unet_config"):
-        sd_config.model.params.unet_config.params.use_checkpoint = False
-
-
-
-sd1_clip_weight = 'cond_stage_model.transformer.text_model.embeddings.token_embedding.weight'
-sd2_clip_weight = 'cond_stage_model.model.transformer.resblocks.0.attn.in_proj_weight'
-sdxl_clip_weight = 'conditioner.embedders.1.model.ln_final.weight'
-sdxl_refiner_clip_weight = 'conditioner.embedders.0.model.ln_final.weight'
-
-
 class SdModelData:
     def __init__(self):
         self.sd_model = None
@@ -893,74 +857,6 @@ def send_model_to_device(m):
 def send_model_to_trash(m):
     pass
 
-
-def instantiate_from_config(config, state_dict=None):
-    constructor = get_obj_from_str(config["target"])
-
-    params = {**config.get("params", {})}
-
-    if state_dict and "state_dict" in params and params["state_dict"] is None:
-        params["state_dict"] = state_dict
-
-    return constructor(**params)
-
-
-def get_obj_from_str(string, reload=False):
-    module, cls = string.rsplit(".", 1)
-    if reload:
-        module_imp = importlib.import_module(module)
-        importlib.reload(module_imp)
-    return getattr(importlib.import_module(module, package=None), cls)
-
-def clear_python_cache():
-    """Clear Python's internal module cache to reduce memory usage"""
-    # Clear module cache - can help with memory leaks
-    count = 0
-    for module_name in list(sys.modules.keys()):
-        # Don't remove essential modules
-        if module_name in ('sys', 'os', 'gc', 'torch', 'numpy'):
-            continue
-        # Don't remove main modules
-        if module_name.startswith('__main__') or module_name == '__main__':
-            continue
-        # Focus on model-related modules that might hold large tensors
-        if 'model' in module_name or 'unet' in module_name or 'vae' in module_name or 'tensor' in module_name:
-            try:
-                del sys.modules[module_name]
-                count += 1
-            except:
-                pass
-    
-    print(f"Cleared {count} modules from Python module cache")
-    return count
-
-def aggressive_memory_cleanup():
-    """Perform aggressive memory cleanup to address RAM leaks - safer approach"""
-    global checkpoints_loaded
-    
-    print("Performing aggressive memory cleanup...")
-    
-    # 1. Clear checkpoint cache
-    if len(checkpoints_loaded) > 0:
-        print(f"Clearing {len(checkpoints_loaded)} cached checkpoints from memory")
-        checkpoints_loaded.clear()
-    
-    # 2. Clear torch caches
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
-    
-    # 3. Run garbage collection
-    collected = gc.collect()
-    print(f"GC: collected {collected} objects")
-    
-    # 4. Get current memory usage for logging
-    import psutil
-    process = psutil.Process()
-    mem_info = process.memory_info()
-    print(f"Current memory usage: RSS={mem_info.rss/(1024*1024*1024):.2f} GB, VMS={mem_info.vms/(1024*1024*1024):.2f} GB")
-    
-    return f"Memory cleanup complete. Current usage: {mem_info.rss/(1024*1024*1024):.2f} GB"
 
 def load_settings_changed(model):
     """Why a loaded model no longer matches the settings a fresh load of it would read, None if it still does"""

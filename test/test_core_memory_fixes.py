@@ -23,8 +23,6 @@ def core_memory_checks():
         devices,
         processing,
         sd_hijack_clip,
-        sd_hijack_open_clip,
-        sd_hijack_xlmr,
         sd_models,
         sd_samplers_common,
         sd_samplers_kdiffusion_smea,
@@ -354,20 +352,8 @@ def core_memory_checks():
     out_vbar = sd_hijack_clip.embed_init_tokens(vbar_emb, ids)
     vbar_ok = out_vbar.shape == (3, 5) and vbar_emb.called_device == devices.device
 
-    # Delegate checks on open_clip & xlmr
-    fake_tok = types.SimpleNamespace(encode=lambda text: [1, 2])
-    open_clip_emb2 = object.__new__(sd_hijack_open_clip.FrozenOpenCLIPEmbedder2WithCustomWords)
-    open_clip_emb2.wrapped = types.SimpleNamespace(model=types.SimpleNamespace(token_embedding=wrapped_host))
-    xlmr_emb = object.__new__(sd_hijack_xlmr.FrozenXLMREmbedderWithCustomWords)
-    xlmr_emb.wrapped = types.SimpleNamespace(
-        roberta=types.SimpleNamespace(embeddings=types.SimpleNamespace(token_embedding=wrapped_host)),
-        tokenizer=lambda text, **kw: {"input_ids": ids},
-    )
-    with mock.patch.object(sd_hijack_open_clip, "tokenizer", fake_tok, create=True):
-        oc_out = open_clip_emb2.encode_embedding_init_text("hello", 2)
-    xl_out = xlmr_emb.encode_embedding_init_text("hello", 3)
-    checks["embed_init_tokens handles meta, host, and comfy_cast weights across hijack encoders"] = (
-        meta_ok and host_ok and vbar_ok and oc_out.shape == (2, 4) and xl_out.shape == (3, 4)
+    checks["embed_init_tokens handles meta, host, and comfy_cast weights"] = (
+        meta_ok and host_ok and vbar_ok
     )
 
     # 11. lora_hooks.prepare_registered_hooks + cleanup_registered_hooks + sample_processing refiner contract

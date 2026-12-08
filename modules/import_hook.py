@@ -1,7 +1,7 @@
 import sys
 
 # this will break any attempt to import xformers which will prevent stability diffusion repo from trying to use it
-if "--xformers" not in "".join(sys.argv):
+if "--xformers" not in "".join(sys.argv) and "--force-enable-xformers" not in "".join(sys.argv):
     sys.modules["xformers"] = None
 
 # Hack to fix a changed import in torchvision 0.17+, which otherwise breaks
