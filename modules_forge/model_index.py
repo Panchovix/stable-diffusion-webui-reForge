@@ -211,6 +211,20 @@ def detect(path, header, base):
         return {'role': 'upscaler', 'tool': 'hunyuan15_latent_upsampler', 'prefix': ''}
     if 'model.control_model.input_hint_block.0.weight' in sd or 'control_model.input_hint_block.0.weight' in sd:
         return {'role': 'model_patch', 'tool': 'supir', 'prefix': ''}
+    if 'layer.0.mlp.gate_proj.weight' in sd and 'layer.31.norm1.weight' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'dinov3_vith', 'prefix': ''}
+    if 'layer.23.attention.o_proj.bias' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'dinov3_large', 'prefix': ''}
+    if 'encoder.layer.39.layer_scale2.lambda1' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'dino2_giant', 'prefix': ''}
+    if 'encoder.layer.23.layer_scale2.lambda1' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'dino2_large', 'prefix': ''}
+    if 'vision_model.encoder.layers.47.layer_norm1.weight' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'clip_vision_g', 'prefix': ''}
+    if 'vision_model.encoder.layers.30.layer_norm1.weight' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'clip_vision_h', 'prefix': ''}
+    if 'vision_model.encoder.layers.22.layer_norm1.weight' in sd:
+        return {'role': 'clip_vision', 'vision_arch': 'clip_vision_l', 'prefix': ''}
     return {'role': 'unknown', 'prefix': None}
 
 

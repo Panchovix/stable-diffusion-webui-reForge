@@ -23,6 +23,7 @@ measure_symbol = '\U0001f4d0' # 📐
 movie_symbol = '\U0001f3ac' # 🎬
 paste_symbol = '\u2199\ufe0f' # ↙️
 sparkle_symbol = '\u2728' # ✨
+cube_symbol = '\U0001f4e6' # 📦
 
 
 def update_generation_info(generation_info, html_info, img_index):
@@ -232,7 +233,7 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                     res.save_zip = save_zip
 
                 if send_to is True:
-                    send_targets = ('img2img', 'inpaint', 'extras')
+                    send_targets = ('img2img', 'inpaint', 'extras', '3d')
                 elif send_to:
                     send_targets = tuple(send_to)
                 else:
@@ -243,6 +244,7 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                     'img2img': (image_symbol, "Send image and generation parameters to img2img tab."),
                     'inpaint': (painter_symbol, "Send image and generation parameters to img2img inpaint tab."),
                     'extras': (measure_symbol, "Send image and generation parameters to extras tab."),
+                    '3d': (cube_symbol, "Send image to 3D tab."),
                 }
                 buttons = {
                     target: ToolButton(button_specs[target][0], elem_id=f'{tabname}_send_to_{target}', tooltip=button_specs[target][1])

@@ -333,6 +333,8 @@ class Api:
         self.add_api_route("/sdapi/v1/vision/run", self.vision_run_api, methods=["POST"])
         self.add_api_route("/sdapi/v1/upscale/models", self.upscale_models_api, methods=["GET"])
         self.add_api_route("/sdapi/v1/upscale/run", self.upscale_run_api, methods=["POST"])
+        self.add_api_route("/sdapi/v1/3d/models", self.threed_models_api, methods=["GET"])
+        self.add_api_route("/sdapi/v1/3d/run", self.threed_run_api, methods=["POST"])
         self.add_api_route("/sdapi/v1/png-info", self.pnginfoapi, methods=["POST"], response_model=models.PNGInfoResponse)
         self.add_api_route("/sdapi/v1/progress", self.progressapi, methods=["GET"], response_model=models.ProgressResponse)
         self.add_api_route("/sdapi/v1/interrogate", self.interrogateapi, methods=["POST"])
@@ -963,6 +965,128 @@ class Api:
         return {
             "image": self._pil_b64_str(primary[0]),
             "video": video_out_b64,
+            "info": info,
+        }
+
+    def threed_models_api(self):
+        from modules_forge import three_d_tools
+
+        return three_d_tools.list_all_3d_models()
+
+    def threed_run_api(self, req: dict[str, Any] = Body(...)):
+        from modules_forge import three_d_tools
+
+        tool = str(req.get("tool") or "").strip().lower()
+        supported = ("hunyuan3d", "trellis2", "triposplat", "sv3d")
+        if tool not in supported:
+            raise HTTPException(status_code=422, detail=f"Unsupported 3D tool: {tool!r}")
+
+        image_b64 = req.get("image")
+        if not image_b64 or not isinstance(image_b64, str):
+            raise HTTPException(status_code=422, detail="Missing base64 'image' field")
+
+        img = decode_base64_to_image(image_b64)
+        mask_b64 = req.get("mask")
+        mask_img = decode_base64_to_image(mask_b64) if isinstance(mask_b64, str) and mask_b64 else None
+        raw_views = req.get("views")
+        views = {
+            side: decode_base64_to_image(val)
+            for side, val in raw_views.items()
+            if side in ("left", "back", "right") and isinstance(val, str) and val
+        } if isinstance(raw_views, dict) else None
+        model_path = req.get("model")
+        outdir = req.get("outdir")
+
+        try:
+            with self.queue_lock:
+                if tool == "hunyuan3d":
+                    out_path, raw_bytes, preview_pil, info = three_d_tools.run_hunyuan3d(
+                        img,
+                        model_path=model_path,
+                        vae_path=req.get("vae_path"),
+                        clip_vision_path=req.get("clip_vision_path"),
+                        views=views,
+                        latent_resolution=int(req.get("latent_resolution", 0)),
+                        octree_resolution=int(req.get("octree_resolution", 256)),
+                        num_chunks=int(req.get("num_chunks", 8000)),
+                        threshold=float(req.get("threshold", 0.6)),
+                        algorithm=str(req.get("algorithm", "surface net")),
+                        steps=int(req.get("steps", 30)),
+                        cfg=float(req.get("cfg", 5.5)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "simple")),
+                        seed=int(req.get("seed", 42)),
+                        auto_remove_bg=bool(req.get("auto_remove_bg", False)),
+                        outdir=outdir,
+                    )
+                    ext = "glb"
+                elif tool == "trellis2":
+                    out_path, raw_bytes, preview_pil, info = three_d_tools.run_trellis2(
+                        img,
+                        mask=mask_img,
+                        model_path=model_path,
+                        shape_vae_path=req.get("shape_vae_path"),
+                        texture_vae_path=req.get("texture_vae_path"),
+                        clip_vision_path=req.get("clip_vision_path"),
+                        resolution=int(req.get("resolution", 512)),
+                        generate_texture=bool(req.get("generate_texture", True)),
+                        steps=int(req.get("steps", 12)),
+                        cfg=float(req.get("cfg", 7.5)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "simple")),
+                        seed=int(req.get("seed", 42)),
+                        auto_remove_bg=bool(req.get("auto_remove_bg", True)),
+                        outdir=outdir,
+                    )
+                    ext = "glb"
+                elif tool == "triposplat":
+                    out_path, raw_bytes, preview_pil, info = three_d_tools.run_triposplat(
+                        img,
+                        mask=mask_img,
+                        model_path=model_path,
+                        vae_path=req.get("vae_path"),
+                        ref_vae_path=req.get("ref_vae_path"),
+                        clip_vision_path=req.get("clip_vision_path"),
+                        erode_radius=int(req.get("erode_radius", 1)),
+                        preprocess_size=int(req.get("preprocess_size", 1024)),
+                        num_gaussians=int(req.get("num_gaussians", 262144)),
+                        steps=int(req.get("steps", 20)),
+                        cfg=float(req.get("cfg", 5.0)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "simple")),
+                        seed=int(req.get("seed", 42)),
+                        auto_remove_bg=bool(req.get("auto_remove_bg", True)),
+                        outdir=outdir,
+                    )
+                    ext = "ply"
+                else:
+                    out_path, raw_bytes, preview_pil, info = three_d_tools.run_sv3d(
+                        img,
+                        model_path=model_path,
+                        width=int(req.get("width", 576)),
+                        height=int(req.get("height", 576)),
+                        video_frames=int(req.get("video_frames", 21)),
+                        elevation=float(req.get("elevation", 0.0)),
+                        min_cfg=float(req.get("min_cfg", 1.0)),
+                        fps=float(req.get("fps", 7.0)),
+                        steps=int(req.get("steps", 20)),
+                        cfg=float(req.get("cfg", 2.5)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "karras")),
+                        seed=int(req.get("seed", 42)),
+                        outdir=outdir,
+                    )
+                    ext = "mp4"
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "format": ext,
+            "file_path": out_path,
+            "data": base64.b64encode(raw_bytes).decode("ascii"),
+            "preview_image": self._pil_b64_str(preview_pil) if preview_pil is not None else None,
             "info": info,
         }
 

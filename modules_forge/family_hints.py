@@ -608,3 +608,21 @@ PID_LATENT_FORMATS = {
     'sdxl': 'SDXL',
     'qwenimage': 'Wan21',
 }
+
+# Supported 3D / multi-view model classes, VAE branches, and latent formats (kept inside family_hints).
+THREED_TOOLS = {
+    'hunyuan3d': ('Hunyuan3Dv2', 'Hunyuan3Dv2_1', 'Hunyuan3Dv2mini'),
+    'trellis2': ('Trellis2',),
+    'triposplat': ('TripoSplat',),
+    'sv3d': ('SV3D_u', 'SV3D_p'),
+}
+THREED_VAE_BRANCHES = {
+    'trellis2_shape': (604,),
+    'trellis2_texture': (609,),
+    'hunyuan3d_shape': (896,),
+    'triposplat_decoder': (1153,),
+}
+THREED_LATENT_FORMATS = {
+    'trellis2_shape': 'Trellis2ShapeSLAT',
+    'trellis2_texture': 'Trellis2TexSLAT',
+}

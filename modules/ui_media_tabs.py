@@ -400,7 +400,7 @@ def create_tab(tabname):
 
                 tab.extra_extensions_choices = _create_extra_extensions_ui(tabname)
 
-            output_panel = ui_common.create_output_panel(tabname, _tab_outdir(tabname), toprow, send_to=('txt2img', 'img2img', 'inpaint', 'extras') if tabname == 'video' else False)
+            output_panel = ui_common.create_output_panel(tabname, _tab_outdir(tabname), toprow, send_to=('txt2img', 'img2img', 'inpaint', 'extras', '3d') if tabname == 'video' else False)
             output_panel.generation_info_button.click(fn=selected_media(tabname), _js="function(x, y){ return [x, selected_gallery_index()] }", inputs=[output_panel.generation_info, output_panel.infotext],
                                                       outputs=[output_panel.video, output_panel.audio], show_progress=False)
             output_panel.save.click(

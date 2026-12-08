@@ -105,6 +105,12 @@ function switch_to_audio() {
     return Array.from(arguments);
 }
 
+function switch_to_3d() {
+    switch_to_tab('3d');
+
+    return Array.from(arguments);
+}
+
 function get_tab_index(tabId) {
     let buttons = gradioApp().getElementById(tabId).querySelector('div').querySelectorAll('button');
     for (let i = 0; i < buttons.length; i++) {

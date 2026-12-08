@@ -13,7 +13,7 @@ from PIL import Image, PngImagePlugin  # noqa: F401
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call, wrap_gradio_call, wrap_gradio_call_no_job # noqa: F401
 
 from modules import gradio_extensions, sd_schedulers  # noqa: F401
-from modules import sd_models, script_callbacks, ui_extensions, deepbooru, extra_networks, ui_common, ui_postprocessing, progress, ui_loadsave, shared_items, ui_settings, timer, sysinfo, ui_checkpoint_merger, scripts, sd_samplers, processing, ui_extra_networks, ui_toprow
+from modules import sd_models, script_callbacks, ui_extensions, deepbooru, extra_networks, ui_common, ui_postprocessing, ui_3d, progress, ui_loadsave, shared_items, ui_settings, timer, sysinfo, ui_checkpoint_merger, scripts, sd_samplers, processing, ui_extra_networks, ui_toprow
 from modules.ui_components import FormRow, FormGroup, ToolButton, FormHTML, InputAccordion, ResizeHandleRow
 from modules.paths import script_path
 from modules.ui_common import create_refresh_button
@@ -946,7 +946,7 @@ def create_ui():
                 generation_info = gr.Textbox(visible=False, elem_id="pnginfo_generation_info")
                 html2 = gr.HTML()
                 with gr.Row():
-                    buttons = parameters_copypaste.create_buttons(["txt2img", "img2img", "inpaint", "extras"])
+                    buttons = parameters_copypaste.create_buttons(["txt2img", "img2img", "inpaint", "extras", "3d"])
 
                 for tabname, button in buttons.items():
                     parameters_copypaste.register_paste_params_button(parameters_copypaste.ParamBinding(
@@ -983,6 +983,10 @@ def create_ui():
     # built last so the ids other tabs number by themselves (input-accordion-N) stay, shown after img2img
     media_interfaces = [(interface, modules.ui_media_tabs.LABELS[ifid], ifid) for interface, ifid in zip(modules.ui_media_tabs.create_ui(), scripts.MEDIA_TABS)]
     interfaces[2:2] = media_interfaces
+
+    threed_interface = ui_3d.create_ui()
+    extras_idx = next((idx for idx, (_iface, _lbl, ifid) in enumerate(interfaces) if ifid == "extras"), len(interfaces) - 1)
+    interfaces.insert(extras_idx + 1, (threed_interface, "3D", "3d"))
 
     shared.tab_names = []
     for _interface, label, _ifid in interfaces:
