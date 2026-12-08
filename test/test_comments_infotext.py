@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def comments_infotext_checks():
     import torch
-    from modules import extra_networks, images, processing, sd_models, sd_unet, shared, shared_items, styles as prompt_styles
+    from modules import extra_networks, images, processing, sd_models, shared, shared_items, styles as prompt_styles
     from modules.processing_scripts.comments import ScriptStripComments
     from modules_forge import sampling_link, torch_compile
 
@@ -113,7 +113,6 @@ def comments_infotext_checks():
                 mock.patch.object(sd_models, "reload_model_weights", lambda *a, **kw: sd_model), \
                 mock.patch.object(torch_compile, "reconcile", lambda *a, **kw: None), \
                 mock.patch.object(torch_compile, "new_batch", lambda *a, **kw: None), \
-                mock.patch.object(sd_unet, "apply_unet", lambda: None), \
                 mock.patch.object(extra_networks, "activate", lambda *a, **kw: None), \
                 mock.patch.object(processing, "apply_circular_forge", lambda *a, **kw: None), \
                 mock.patch.object(processing, "decode_latent_batch", lambda m, s, **kw: [torch.zeros((3, 64, 64)) for _ in range(s.shape[0])]), \

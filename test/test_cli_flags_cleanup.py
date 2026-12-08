@@ -72,6 +72,7 @@ def run_checks():
         "--administrator",
         "--no-half",
         "--enable-console-prompts",
+        "--hypernetwork-dir",
     ]
     removed_args_parser = [
         "--enable-cors-header",
@@ -108,6 +109,7 @@ def run_checks():
         registered == []
         and rejected == []
         and not hasattr(parser.parse_args([]), "no_half")
+        and not hasattr(parser.parse_args([]), "hypernetwork_dir")
         and not hasattr(cmd_args, "sd_default_config")
         and not hasattr(args_parser.args, "debug_mode")
         and not hasattr(args_parser.args, "is_windows_embedded_python")
@@ -127,7 +129,6 @@ def run_checks():
             "--lowram",
             "--textual-inversion-templates-dir", "/tmp/ti",
             "--no-download-sd-model",
-            "--hypernetwork-dir", "/tmp/hn",
             "--opt-split-attention",
         ],
     )

@@ -2,7 +2,6 @@
 // localization = {} -- the dict with translations is created by the backend
 
 var ignore_ids_for_localization = {
-    setting_sd_hypernetwork: 'OPTION',
     setting_sd_model_checkpoint: 'OPTION',
     modelmerger_primary_model_name: 'OPTION',
     modelmerger_secondary_model_name: 'OPTION',

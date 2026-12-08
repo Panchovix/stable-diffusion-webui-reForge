@@ -71,10 +71,8 @@ def startup_checks():
         scripts,
         sd_models,
         sd_samplers,
-        sd_unet,
         sd_vae,
         shared,
-        shared_items,
         textual_inversion,
         ui_extra_networks,
     )
@@ -92,25 +90,31 @@ def startup_checks():
             mock.patch.object(modelloader, "load_upscalers", noop), \
             mock.patch.object(sd_vae, "refresh_vae_list", noop), \
             mock.patch.object(textual_inversion.textual_inversion, "list_textual_inversion_templates", noop), \
-            mock.patch.object(sd_unet, "list_unets", noop), \
-            mock.patch.object(shared_items, "reload_hypernetworks", noop), \
             mock.patch.object(ui_extra_networks, "initialize", noop), \
             mock.patch.object(ui_extra_networks, "register_default_pages", noop), \
             mock.patch.object(extra_networks, "initialize", noop), \
             mock.patch.object(extra_networks, "register_default_extra_networks", noop), \
             mock.patch.object(main_thread, "run_detached", lambda fn, *a, **kw: queued.append(fn)):
         with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", True), \
+                mock.patch.dict(shared.opts.data, {"skip_load_model_at_start": False}), \
                 mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
             initialize.initialize_rest(reload_script_modules=False)
         skipped = list(queued)
         queued.clear()
         with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", False), \
+                mock.patch.dict(shared.opts.data, {"skip_load_model_at_start": True}), \
+                mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
+            initialize.initialize_rest(reload_script_modules=False)
+        opts_skipped = list(queued)
+        queued.clear()
+        with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", False), \
+                mock.patch.dict(shared.opts.data, {"skip_load_model_at_start": False}), \
                 mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
             initialize.initialize_rest(reload_script_modules=False)
         enqueued = list(queued)
 
-    checks["initialize_rest skips main_thread.run_detached(get_sd_model) when skip_load_model_at_start is True and enqueues it when False"] = (
-        skipped == [] and enqueued == [sd_models.model_data.get_sd_model]
+    checks["initialize_rest skips main_thread.run_detached(get_sd_model) when skip_load_model_at_start is True (cmd_opts or opts) and enqueues it when False"] = (
+        skipped == [] and opts_skipped == [] and enqueued == [sd_models.model_data.get_sd_model]
     )
     return checks
 

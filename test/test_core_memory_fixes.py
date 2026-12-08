@@ -1,10 +1,8 @@
-import io
 import os
 import subprocess
 import sys
 import tempfile
 import types
-from contextlib import redirect_stdout
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,7 +28,6 @@ def core_memory_checks():
         sd_vae,
         shared,
     )
-    from modules.hypernetworks import hypernetwork
     from modules.upscaler import UpscalerData
     from modules.upscaler_utils import upscale_with_offload
     from modules_forge import lora_hooks
@@ -242,26 +239,6 @@ def core_memory_checks():
     checks["Spandrel upscalers offload after upscale and track prefer_fp16_upscalers dynamically"] = (
         ok_offload and ok_err_offload and dyn_ok and cache_ok
     )
-
-    # 6. Hypernetwork skip loading & one-time notice
-    orig_warned = set(hypernetwork._warned_unsupported_hypernetworks)
-    orig_loaded_hn = list(shared.loaded_hypernetworks)
-    try:
-        hypernetwork._warned_unsupported_hypernetworks.clear()
-        shared.loaded_hypernetworks[:] = ["stale"]
-        buf = io.StringIO()
-        with mock.patch.object(hypernetwork, "load_hypernetwork", side_effect=AssertionError("must not load")), \
-                redirect_stdout(buf):
-            hypernetwork.load_hypernetworks(["hn_a", "None"], [1.0, 1.0])
-            hypernetwork.load_hypernetworks(["hn_a"], [0.5])
-        notices = [line for line in buf.getvalue().splitlines() if "hypernetworks are not applied" in line]
-        checks["load_hypernetworks clears active list, skips weight loading, and logs once"] = (
-            shared.loaded_hypernetworks == [] and len(notices) == 1
-        )
-    finally:
-        hypernetwork._warned_unsupported_hypernetworks.clear()
-        hypernetwork._warned_unsupported_hypernetworks.update(orig_warned)
-        shared.loaded_hypernetworks[:] = orig_loaded_hn
 
     # 7. Processing close() resets caches to 3-element lists
     orig_caches = (

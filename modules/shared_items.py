@@ -3,7 +3,6 @@ import sys
 
 from modules import script_callbacks, scripts, ui_components
 from modules.options import OptionHTML, OptionInfo
-from modules.shared_cmd_options import cmd_opts
 
 
 def realesrgan_models_names():
@@ -44,18 +43,6 @@ def refresh_vae_list():
 #     return ["Automatic"] + [x.title() for x in modules.sd_hijack.optimizers] + ["None"]
 
 
-def sd_unet_items():
-    import modules.sd_unet
-
-    return ["Automatic"] + [x.label for x in modules.sd_unet.unet_options] + ["None"]
-
-
-def refresh_unet_list():
-    import modules.sd_unet
-
-    modules.sd_unet.list_unets()
-
-
 def sd_text_encoder_items():
     import modules.sd_text_encoder
     from modules_forge import family_ui
@@ -89,13 +76,6 @@ def refresh_dit_checkpoints():
 def list_samplers():
     import modules.sd_samplers
     return modules.sd_samplers.all_samplers
-
-
-def reload_hypernetworks():
-    from modules.hypernetworks import hypernetwork
-    from modules import shared
-
-    shared.hypernetworks = hypernetwork.list_hypernetworks(cmd_opts.hypernetwork_dir)
 
 
 def get_infotext_names():
