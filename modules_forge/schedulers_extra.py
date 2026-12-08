@@ -41,7 +41,9 @@ def ddim_scheduler(model_sampling, steps):
     return torch.FloatTensor(sigs)
 
 
-def normal_scheduler(model_sampling, steps, sgm=False, floor=False):
+def normal_scheduler(model_sampling, steps, sgm=False, floor=False, reforge_normal_sgm=None):
+    if reforge_normal_sgm is not None:
+        sgm = bool(reforge_normal_sgm)
     s = model_sampling
     start = s.timestep(s.sigma_max)
     end = s.timestep(s.sigma_min)
@@ -77,7 +79,11 @@ def get_sigmas_kl_optimal(model_sampling, steps, device='cpu'):
     return sigmas.to(device)
 
 
-def beta_scheduler(model_sampling, steps, alpha=0.6, beta=0.6):
+def beta_scheduler(model_sampling, steps, alpha=0.6, beta=0.6, reforge_beta_dist_alpha=None, reforge_beta_dist_beta=None):
+    if reforge_beta_dist_alpha is not None:
+        alpha = reforge_beta_dist_alpha
+    if reforge_beta_dist_beta is not None:
+        beta = reforge_beta_dist_beta
     total_timesteps = (len(model_sampling.sigmas) - 1)
     ts = 1 - numpy.linspace(0, 1, steps, endpoint=False)
     ts = numpy.rint(scipy.stats.beta.ppf(ts, alpha, beta) * total_timesteps)

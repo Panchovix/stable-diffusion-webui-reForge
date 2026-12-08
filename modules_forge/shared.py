@@ -1,8 +1,9 @@
+import json
 import os
 import comfy.utils
 import argparse
 
-from modules.paths_internal import models_path
+from modules.paths_internal import data_path, models_path
 from pathlib import Path
 
 
@@ -20,8 +21,29 @@ parser.add_argument(
     help="Path to directory with annotator model directories",
     default=None,
 )
+parser.add_argument(
+    "--ui-settings-file",
+    type=str,
+    default=None,
+)
 
 cmd_opts = parser.parse_known_args()[0]
+
+
+def _read_control_net_modules_path(settings_file):
+    try:
+        with open(settings_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return None
+    if isinstance(data, dict):
+        value = data.get("control_net_modules_path")
+        if isinstance(value, str):
+            value = value.strip()
+            if value:
+                return value
+    return None
+
 
 if cmd_opts.controlnet_dir:
     controlnet_dir = str(cmd_opts.controlnet_dir)
@@ -29,7 +51,12 @@ else:
     controlnet_dir = os.path.join(models_path, 'ControlNet')
 os.makedirs(controlnet_dir, exist_ok=True)
 
-if cmd_opts.controlnet_preprocessor_models_dir:
+settings_file = cmd_opts.ui_settings_file or os.path.join(data_path, 'config.json')
+modules_path_override = _read_control_net_modules_path(settings_file)
+
+if modules_path_override:
+    preprocessor_dir = modules_path_override
+elif cmd_opts.controlnet_preprocessor_models_dir:
     preprocessor_dir = str(cmd_opts.controlnet_preprocessor_models_dir)
 else:
     preprocessor_dir = os.path.join(models_path, 'ControlNetPreprocessor')

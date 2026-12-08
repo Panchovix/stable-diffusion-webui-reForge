@@ -40,6 +40,8 @@ SAMPLERS = {
 }
 
 SCHEDULERS = {
+    'normal_scheduler': {'reforge_normal_sgm': OVERRIDE},
+    'beta_scheduler': {'reforge_beta_dist_alpha': OVERRIDE, 'reforge_beta_dist_beta': OVERRIDE},
     'get_sigmas_karras': {'reforge_karras_rho': OVERRIDE},
     'get_sigmas_exponential': {'reforge_exponential_shrink_factor': OVERRIDE},
     'get_sigmas_polyexponential': {'reforge_polyexponential_rho': OVERRIDE},

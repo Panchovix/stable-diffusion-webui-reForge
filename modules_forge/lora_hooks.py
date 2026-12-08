@@ -1,8 +1,9 @@
+from collections import OrderedDict
 from dataclasses import dataclass
-import functools
 import logging
 import os
 import re
+import threading
 from typing import Any, Optional
 import uuid
 
@@ -18,14 +19,63 @@ import comfy.utils
 logger = logging.getLogger(__name__)
 
 
-@functools.lru_cache(maxsize=16)
-def _cached_load_lora_state_dict(filename: str, mtime: float):
-    return comfy.utils.load_torch_file(filename, safe_load=True)
+_lora_state_dict_cache: OrderedDict[tuple[str, float], Any] = OrderedDict()
+_lora_cache_lock = threading.RLock()
+
+
+def _cache_limit() -> int:
+    from modules import shared
+
+    raw = getattr(getattr(shared, "opts", None), "lora_in_memory_limit", 5)
+    try:
+        limit = int(raw or 0)
+    except (TypeError, ValueError):
+        limit = 5
+    return max(0, limit)
+
+
+def _trim_lora_cache(limit: int):
+    if limit == 0:
+        _lora_state_dict_cache.clear()
+        return
+    while len(_lora_state_dict_cache) > limit:
+        _lora_state_dict_cache.popitem(last=False)
+
+
+def purge_lora_state_dict_cache():
+    with _lora_cache_lock:
+        _trim_lora_cache(_cache_limit())
+
+
+def load_lora_state_dict_cached(filename: str):
+    limit = _cache_limit()
+    if limit == 0:
+        with _lora_cache_lock:
+            _lora_state_dict_cache.clear()
+        return comfy.utils.load_torch_file(filename, safe_load=True)
+    mtime = os.path.getmtime(filename)
+    key = (filename, mtime)
+    with _lora_cache_lock:
+        if key in _lora_state_dict_cache:
+            _lora_state_dict_cache.move_to_end(key)
+            _trim_lora_cache(_cache_limit())
+            return _lora_state_dict_cache[key]
+    state_dict = comfy.utils.load_torch_file(filename, safe_load=True)
+    with _lora_cache_lock:
+        limit = _cache_limit()
+        if limit == 0:
+            _lora_state_dict_cache.clear()
+            return state_dict
+        for stale in [k for k in _lora_state_dict_cache if k[0] == filename and k != key]:
+            del _lora_state_dict_cache[stale]
+        _lora_state_dict_cache[key] = state_dict
+        _lora_state_dict_cache.move_to_end(key)
+        _trim_lora_cache(limit)
+    return state_dict
 
 
 def load_lora_state_dict(filename: str):
-    mtime = os.path.getmtime(filename)
-    return _cached_load_lora_state_dict(filename, mtime)
+    return load_lora_state_dict_cached(filename)
 
 
 @dataclass

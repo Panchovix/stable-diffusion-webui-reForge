@@ -26,7 +26,6 @@ from modules_forge.forge_canvas.canvas import ForgeCanvas
 from lib_controlnet.enums import (
     InputMode,
     HiResFixOption,
-    PuLIDMode,
     ControlNetUnionControlType,
 )
 

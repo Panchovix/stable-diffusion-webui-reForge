@@ -108,7 +108,7 @@ def runner_checks(checks, demo):
     checks["runners: the built-in scripts of the media tabs mark themselves with media_tabs, the table is for extensions"] = (
         all(x.media_tabs is not None for runner in runners.values() for x in runner.scripts) and set(scripts.MEDIA_SCRIPTS) == {"dynamic prompts v*"})
     checks["runners: scripts_video and scripts_audio take only the scripts of their tab"] = titles == {
-        "video": ["Comments", "ControlNet", "Family", "Sampler", "Seed"], "audio": ["Comments", "Family", "Sampler", "Seed"]}
+        "video": ["Comments", "ControlNet", "Extra options", "Family", "Sampler", "Seed"], "audio": ["Comments", "Extra options", "Family", "Sampler", "Seed"]}
     checks["runners: the scripts of a media tab are txt2img-like with the tab as tabname"] = all(
         x.tabname == tab and x.is_txt2img and not x.is_img2img for tab, runner in runners.items() for x in runner.scripts)
 

@@ -6,7 +6,6 @@ import re
 
 import lora_patches
 import oft_adapters
-import functools
 import network
 
 import torch
@@ -14,13 +13,11 @@ from typing import Union
 
 from modules import devices, shared, sd_models, errors, scripts
 import comfy.sd
-from comfy.utils import load_torch_file
-from modules_forge import unet_patcher
+from modules_forge import lora_hooks, unet_patcher
 
 
-@functools.lru_cache(maxsize=5)
 def load_lora_state_dict(filename):
-    return load_torch_file(filename, safe_load=True)
+    return lora_hooks.load_lora_state_dict_cached(filename)
 
 
 def convert_diffusers_name_to_compvis(key, is_sd2):
@@ -64,7 +61,7 @@ def load_network(name, network_on_disk):
 
 
 def purge_networks_from_memory():
-    pass
+    lora_hooks.purge_lora_state_dict_cache()
 
 
 def patch_count(forge_objects):
@@ -73,8 +70,6 @@ def patch_count(forge_objects):
 
 
 def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=None):
-    global lora_state_dict_cache
-
     current_sd = sd_models.model_data.get_sd_model()
     if current_sd is None:
         return
@@ -301,7 +296,6 @@ available_networks = {}
 available_network_aliases = {}
 loaded_networks = []
 loaded_bundle_embeddings = {}
-networks_in_memory = {}
 available_network_hash_lookup = {}
 forbidden_network_aliases = {}
 

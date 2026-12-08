@@ -335,13 +335,9 @@ def add_axis_options(xyz_grid):
     def identity(x):
         return x
  
-    def enable_script_control():
-        shared.opts.data["control_net_allow_script_control"] = True
-
     def apply_field(field):
         @debug_info
         def apply_field_(p, x, xs):
-            enable_script_control()
             setattr(p, field, x)
 
         return apply_field_

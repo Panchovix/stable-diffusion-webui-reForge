@@ -68,17 +68,40 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         else:
             sd_version = lora_on_disk.sd_version
 
+        loaded_family = getattr(shared.sd_model, "family", None)
+        lora_family = getattr(lora_on_disk, "family", None)
+        hidden = getattr(shared.opts, "lora_hide_unknown_for_versions", None) or ()
+
         if shared.opts.lora_show_all or not enable_filter or not shared.sd_model:
             pass
-        elif sd_version == network.SdVersion.Unknown:
-            model_version = network.SdVersion.SDXL if shared.sd_model.is_sdxl else network.SdVersion.SD2 if shared.sd_model.is_sd2 else network.SdVersion.SD1
-            if model_version.name in shared.opts.lora_hide_unknown_for_versions:
+        elif loaded_family is not None and getattr(loaded_family, "sampling_mode", None) == "native":
+            loaded_name = getattr(loaded_family, "name", None)
+            loaded_label = getattr(loaded_family, "label", None)
+            loaded_cls = getattr(loaded_family, "cls", None)
+            if lora_family:
+                candidates = {x.casefold() for x in (loaded_name, loaded_label, loaded_cls) if isinstance(x, str) and x}
+                if lora_family.casefold() not in candidates:
+                    return None
+            elif sd_version != network.SdVersion.Unknown:
                 return None
-        elif shared.sd_model.is_sdxl and sd_version != network.SdVersion.SDXL:
+            else:
+                hidden_keys = {str(h).casefold() for h in hidden if h}
+                family_keys = {x.casefold() for x in (loaded_name, loaded_label or loaded_name) if isinstance(x, str) and x}
+                if family_keys & hidden_keys:
+                    return None
+        elif lora_family and lora_family.casefold() not in ("sd1", "sd2", "sdxl", "sd15", "sd20", "sdxlrefiner"):
             return None
-        elif shared.sd_model.is_sd2 and sd_version != network.SdVersion.SD2:
+        elif sd_version == network.SdVersion.Unknown:
+            is_sdxl = getattr(shared.sd_model, "is_sdxl", False)
+            is_sd2 = getattr(shared.sd_model, "is_sd2", False)
+            model_version = network.SdVersion.SDXL if is_sdxl else network.SdVersion.SD2 if is_sd2 else network.SdVersion.SD1
+            if model_version.name.casefold() in {str(h).casefold() for h in hidden if h}:
+                return None
+        elif getattr(shared.sd_model, "is_sdxl", False) and sd_version != network.SdVersion.SDXL:
             return None
-        elif shared.sd_model.is_sd1 and sd_version != network.SdVersion.SD1:
+        elif getattr(shared.sd_model, "is_sd2", False) and sd_version != network.SdVersion.SD2:
+            return None
+        elif getattr(shared.sd_model, "is_sd1", False) and sd_version != network.SdVersion.SD1:
             return None
 
         return item

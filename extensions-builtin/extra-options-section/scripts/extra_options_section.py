@@ -7,6 +7,7 @@ from modules.ui_components import FormColumn
 
 class ExtraOptionsSection(scripts.Script):
     section = "extra_options"
+    media_tabs = ('video', 'audio')
 
     def __init__(self):
         self.comps = None
@@ -22,8 +23,16 @@ class ExtraOptionsSection(scripts.Script):
         self.comps = []
         self.setting_names = []
         self.infotext_fields = []
-        extra_options = shared.opts.extra_options_img2img if is_img2img else shared.opts.extra_options_txt2img
-        elem_id_tabname = "extra_options_" + ("img2img" if is_img2img else "txt2img")
+        tabname = getattr(self, "tabname", None) or ("img2img" if is_img2img else "txt2img")
+        if tabname == "video":
+            extra_options = getattr(shared.opts, "extra_options_video", []) or []
+        elif tabname == "audio":
+            extra_options = getattr(shared.opts, "extra_options_audio", []) or []
+        elif tabname == "img2img" or is_img2img:
+            extra_options = shared.opts.extra_options_img2img or []
+        else:
+            extra_options = shared.opts.extra_options_txt2img or []
+        elem_id_tabname = f"extra_options_{tabname}"
 
         mapping = {k: v for v, k in infotext_utils.infotext_to_setting_name_mapping}
 
@@ -72,10 +81,12 @@ class ExtraOptionsSection(scripts.Script):
 
 shared.options_templates.update(shared.options_section(('settings_in_ui', "Settings in UI", "ui"), {
     "settings_in_ui": shared.OptionHTML("""
-This page allows you to add some settings to the main interface of txt2img and img2img tabs.
+This page allows you to add some settings to the main interface of txt2img, img2img, Video, and Audio tabs.
 """),
     "extra_options_txt2img": shared.OptionInfo([], "Settings for txt2img", ui_components.DropdownMulti, lambda: {"choices": list(shared.opts.data_labels.keys())}).js("info", "settingsHintsShowQuicksettings").info("setting entries that also appear in txt2img interfaces").needs_reload_ui(),
     "extra_options_img2img": shared.OptionInfo([], "Settings for img2img", ui_components.DropdownMulti, lambda: {"choices": list(shared.opts.data_labels.keys())}).js("info", "settingsHintsShowQuicksettings").info("setting entries that also appear in img2img interfaces").needs_reload_ui(),
+    "extra_options_video": shared.OptionInfo([], "Settings for Video tab", ui_components.DropdownMulti, lambda: {"choices": list(shared.opts.data_labels.keys())}).js("info", "settingsHintsShowQuicksettings").info("setting entries that also appear in Video tab interfaces").needs_reload_ui(),
+    "extra_options_audio": shared.OptionInfo([], "Settings for Audio tab", ui_components.DropdownMulti, lambda: {"choices": list(shared.opts.data_labels.keys())}).js("info", "settingsHintsShowQuicksettings").info("setting entries that also appear in Audio tab interfaces").needs_reload_ui(),
     "extra_options_cols": shared.OptionInfo(1, "Number of columns for added settings", gr.Slider, {"step": 1, "minimum": 1, "maximum": 20}).info("displayed amount will depend on the actual browser window width").needs_reload_ui(),
     "extra_options_accordion": shared.OptionInfo(False, "Place added settings into an accordion").needs_reload_ui()
 }))
