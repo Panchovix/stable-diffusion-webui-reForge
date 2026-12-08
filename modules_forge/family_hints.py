@@ -354,7 +354,8 @@ HINTS = {
     'ZImagePixelSpace': {'label': 'Z-Image (pixel space)', 'roles': {'text_encoder': 'qwen_3_4b'}, 'smoke_verified': True},
     'Flux': {'label': 'Flux.1', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     'FluxSchnell': {'label': 'Flux.1 schnell', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
-    'FluxInpaint': {'label': 'Flux.1 Fill', 'roles': {'vae': 'ae'}, 'smoke_verified': False},
+    # smoke_verified on 6000_max (flux1-fill-dev, phases14-gpu-r2): InpaintModelConditioning border_mad=2.827 center_mad=87.822
+    'FluxInpaint': {'label': 'Flux.1 Fill', 'roles': {'vae': 'ae'}, 'smoke_verified': True},
     # defaults of the official Klein templates, mu = ln(16) from their alpha 16: the distilled Klein samples 16 steps without CFG, Klein base 50 with CFG 4
     # smoke window e5-f6-humo 04-dic: Klein int8 and bf16 bit-identical to the ComfyUI oracle
     'Flux3': {'label': 'Flux.3', 'defaults': {'steps': 16, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 2.772588722239781}, 'variants': {'base': {'match': 'klein-base', 'defaults': {'steps': 50, 'cfg': 4.0}}}, 'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'flux2-vae_small'}, 'smoke_verified': True},

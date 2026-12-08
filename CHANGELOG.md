@@ -6,6 +6,7 @@
 * Added media export settings (`video_codec` H.264/H.265, `video_crf`, `audio_format` FLAC/WAV/MP3, `media_save_preview_png`, `outdir_video_samples`, `outdir_audio_samples`, `extra_options_video`, `extra_options_audio`, `family_auto_apply_defaults`, and `video_upscaler_default`).
 * Recovered NaN/Inf detection (`devices.test_for_nans`) with `auto_vae_precision` / `auto_vae_precision_bfloat16` VAE retry across image, video, and audio decode paths, fixed SDXL `v-pred` detection and `cached_patcher_init`, and added `.safetensors` metadata detection and UI badge for SDXL `v-pred`/`ztsnr`/`Flow`.
 * Added DynamicThresholding `[DynThres]` X/Y/Z plot axes (#214) and expanded `Prompts from file or textbox` overrides (`--sampler_name`, `--scheduler`/`--schedule_type`, `--enable_hr`, `--hr_*`, booleans, styles) (#466).
+* Added native Flux.1 Fill (`FluxInpaint`) inpainting conditioning via `InpaintModelConditioning` (#322) and fixed DynamicVRAM VAE dtype and CPU offload switching (`vae_nan`, `sd_vae`, and API `CHECKPOINT_LOAD_OPTIONS`).
 
 Families other than SD1, SD2 and SDXL run natively on the ComfyUI backend, with separate files in `models/diffusion_models`, `models/text_encoders` and `models/VAE`.
 
