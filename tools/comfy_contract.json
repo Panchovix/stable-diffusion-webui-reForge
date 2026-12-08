@@ -1318,6 +1318,13 @@
    "source": "comfy_extras/nodes_wan.py",
    "symbol": "WanFunControlToVideo.execute"
   },
+  "wan.wan_image_to_video": {
+   "body_hash": "8a01adc8a8fc98e9be23d5e514710da4d0e4ce3b1e8e6fac384b39e4d1ef0cf8",
+   "commit": "026ed501",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_wan.py",
+   "symbol": "WanImageToVideo.execute"
+  },
   "wan_audio._compute_mel_spectrogram": {
    "body_hash": "55168ba4d5a257a8bbdf6b2b5ed8e3bd191b6d38cde079799402eb303de5316a",
    "commit": "026ed501",

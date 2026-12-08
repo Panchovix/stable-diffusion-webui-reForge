@@ -524,8 +524,8 @@ def _apply_hooks_to_native_cond(cond_list, specs: list[LoraHookSpec], height: in
     return comfy.hooks.combine_conditioning(parts)
 
 
-def apply_hooks_to_comfy_conds(p, positive, negative):
-    specs = getattr(p, "_lora_hook_specs", None) or []
+def apply_hooks_to_comfy_conds(p, positive, negative, specs=None):
+    specs = (getattr(p, "_lora_hook_specs", None) or []) if specs is None else list(specs)
     if not specs:
         return positive, negative
     h = max(8, int(getattr(p, "height", 512) or 512) // 8)

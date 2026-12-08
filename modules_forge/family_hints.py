@@ -144,6 +144,9 @@ RECIPES = {
         'keys': ('control_proj_in.weight', 'control_blocks.0.adaln_proj.linear.weight', 'control_blocks.0.after_proj.weight', 'control_blocks.0.before_proj.weight',
                  'control_blocks.0.attn.qkv_proj.weight', 'control_blocks.0.attn.q_norm.weight', 'control_blocks.0.mlp.fc1.weight'),
     },
+    'wan_i2v': {
+        'function': 'wan.wan_image_to_video', 'applies_to': 'video_cond', 'inputs': {'first_frame': 'start_image'}, 'infotext': 'Wan recipe',
+    },
     'wan_fun_control': {
         'function': 'wan.wan_fun_control_to_video', 'applies_to': 'video_cond', 'inputs': {'control_video': 'control_video', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe',
     },
@@ -406,9 +409,23 @@ HINTS = {
         'label': 'Wan 2.2 5B', 'variants': {'fun_control': {'match': 'fun_control', 'recipe': 'wan22_fun_control', 'defaults': {'steps': 50, 'cfg': 6.0}}},
         'recipes': ('wan22_fun_control',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan2.2_vae'}, 'smoke_verified': True,
     },
-    'WAN21_T2V': {'label': 'Wan 2.1 text to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
+    'WAN21_T2V': {
+        'label': 'Wan 2.1 text to video',
+        'recipes': ('wan_i2v',),
+        'dual_expert': {'boundary': 0.875},
+        'variants': {'i2v': {'match': 'i2v', 'defaults': {'recipes': {'wan_i2v': {}}}, 'dual_expert': {'boundary': 0.900}}},
+        'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'},
+        'smoke_verified': True,
+    },
     'WAN21_CausalAR_T2V': {'label': 'Wan 2.1 causal text to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
-    'WAN21_I2V': {'label': 'Wan 2.1 image to video', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False},
+    'WAN21_I2V': {
+        'label': 'Wan 2.1 image to video',
+        'defaults': {'recipes': {'wan_i2v': {}}},
+        'recipes': ('wan_i2v',),
+        'dual_expert': {'boundary': 0.900},
+        'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'},
+        'smoke_verified': False,
+    },
     # WanFunControlToVideo by default at the 16 fps of Wan 2.1, 50 steps of flow Euler at CFG 6 as the VideoX-Fun card
     'WAN21_FunControl2V': {
         'label': 'Wan Fun Control', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
@@ -422,11 +439,11 @@ HINTS = {
         'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_camera': {}}},
         'recipes': ('wan_camera',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
     },
-    # as Wan 2.1 Fun Camera. Only the low noise expert is supported: it samples the whole schedule alone, since the native
-    # path samples every stage on the same diffusion model and cannot run the high and low noise pair of the template
+    # as Wan 2.1 Fun Camera. Also supports dual-expert sampling with a matching high-noise/low-noise expert pair
     'WAN22_Camera': {
         'label': 'Wan 2.2 Fun Camera', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
         'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_camera': {}}},
+        'dual_expert': {'boundary': 0.875},
         'recipes': ('wan_camera',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
     },
     # wan_s2v by default with the wav2vec2 audio encoder, the 16 fps, 40 steps and CFG 4.5 of the Wan 2.2 S2V config,

@@ -133,6 +133,10 @@ FAMILY_FIELDS = [
     {"key": "easycache_start_percent", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "relative sampling position to start EasyCache/LazyCache"},
     {"key": "easycache_end_percent", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "relative sampling position to stop EasyCache/LazyCache"},
     {"key": "easycache_verbose", "type": Optional[bool], "default": None, "description": "whether to log verbose EasyCache/LazyCache information"},
+    {"key": "low_noise_expert", "type": Optional[str], "default": None, "description": "low-noise diffusion model expert for two-stage dual-expert sampling (checkpoint title, diffusion model filename, or path)"},
+    {"key": "expert_boundary", "type": Optional[Annotated[float, Field(ge=0.0, le=1.0)]], "default": None, "description": "boundary at which dual-expert sampling hands off from high-noise to low-noise expert"},
+    {"key": "expert_split", "type": Optional[Literal["sigma", "step"]], "default": None, "description": "how expert_boundary splits sampling: sigma crosses below boundary, step splits by fraction of steps"},
+    {"key": "low_noise_cfg", "type": Optional[Annotated[float, Field(ge=0.0)]], "default": None, "description": "CFG scale for the low-noise expert stage (null or 0 uses the request cfg_scale)"},
 ]
 
 StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(

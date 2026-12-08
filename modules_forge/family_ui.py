@@ -132,6 +132,7 @@ def role_choices(keys):
 REFERENCE_SLOTS = 3
 EXCLUDED_VIDEO_COND = frozenset({'wan_dancer'})
 VIDEO_COND_MODES = {
+    'wan_i2v': 'Image',
     'wan_fun_control': 'Control',
     'wan22_fun_control': 'Control',
     'wan_camera': 'Camera',

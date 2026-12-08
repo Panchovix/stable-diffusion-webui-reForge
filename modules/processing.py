@@ -194,6 +194,10 @@ class StableDiffusionProcessing:
     easycache_start_percent: float = None
     easycache_end_percent: float = None
     easycache_verbose: bool = None
+    low_noise_expert: str = None
+    expert_boundary: float = None
+    expert_split: str = None
+    low_noise_cfg: float = None
     mu_by_resolution: bool = None
     frames: int = None
     fps: float = None

@@ -397,3 +397,88 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
         if role in (family.roles or {}):
             parts[role] = optional_role(family, role)
     return parts
+
+
+def resolve_dual_expert(name):
+    from modules import sd_models
+    if not name or name in ('None', 'Automatic', 'auto'):
+        return None
+    info = sd_models.checkpoint_aliases.get(name)
+    if info is not None:
+        return info.filename
+    target_real = os.path.realpath(name) if os.path.exists(name) else None
+    for entry in model_index.index().values():
+        if entry.get('role') != 'diffusion_model':
+            continue
+        file_path = entry['file']
+        stem = os.path.splitext(os.path.basename(file_path))[0]
+        if name in (os.path.basename(file_path), stem, file_path) or (target_real is not None and os.path.realpath(file_path) == target_real):
+            return file_path
+    return name if os.path.isfile(name) else None
+
+
+def _dual_expert_signature(patcher):
+    cfg = patcher.model.model_config
+    unet_cfg = getattr(cfg, 'unet_config', None) or {}
+    return type(cfg), tuple(unet_cfg.get(k) for k in ('in_dim', 'out_dim', 'in_channels', 'out_channels'))
+
+
+def _reconcile_expert_compile(patcher, family, args):
+    from comfy.patcher_extension import WrappersMP
+    from modules_forge import torch_compile
+    if not torch_compile.wanted(family, args):
+        patcher.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+        return
+    if not torch_compile.capable(patcher):
+        return
+    wrapper = torch_compile.patcher_wrapper(patcher)
+    mode = torch_compile.effective_mode(args)
+    settings = torch_compile.settings_key(args, family)
+    if wrapper is None or wrapper.mode != mode or wrapper.settings != settings:
+        torch_compile.apply(patcher, args, family)
+    wrapper = torch_compile.patcher_wrapper(patcher)
+    if wrapper is not None:
+        wrapper.new_batch()
+
+
+def load_dual_expert(sd_model, name, family, selected_dtype):
+    from modules_forge import forge_loader, forge_memory, torch_compile
+
+    path = resolve_dual_expert(name)
+    if path is None:
+        raise ValueError(f'low_noise_expert {name!r} not found: put it in models/diffusion_models or choose one in Low-noise expert')
+    reject(path)
+    wanted = bool(torch_compile.wanted(family, forge_loader.args))
+    key = (os.path.realpath(path), os.stat(path).st_mtime_ns, selected_dtype, wanted)
+    cached = getattr(sd_model, '_dual_expert_cache', None)
+    if cached is not None and cached[0] == key:
+        base_low = cached[1]
+    else:
+        if cached is not None:
+            forge_memory.unload_patcher(cached[1])
+            sd_model._dual_expert_cache = None
+        if path.lower().endswith('.gguf'):
+            from modules_forge.gguf import require, reader
+            require(path)
+            sd, metadata = reader.load(path)
+        else:
+            sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
+        load_device = comfy.model_management.get_torch_device()
+        options = model_options(sd, metadata, selected_dtype, load_device, family, path)
+        dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(sd) and not wanted
+        ordinary = torch_compile.compiles(family, forge_loader.args, dynamic)
+        with torch.inference_mode(not ordinary):
+            base_low = load_diffusion_model(sd, metadata, path, options, classic=wanted)
+        ref = (getattr(sd_model, 'forge_objects_original', None) or sd_model.forge_objects).unet
+        expected_cls, expected_dims = _dual_expert_signature(ref)
+        actual_cls, actual_dims = _dual_expert_signature(base_low)
+        if actual_cls is not expected_cls or actual_dims != expected_dims:
+            forge_memory.unload_patcher(base_low)
+            raise ValueError(
+                f'Low-noise expert {os.path.basename(path)} ({actual_cls.__name__}, dims {actual_dims}) '
+                f'does not match {expected_cls.__name__} (dims {expected_dims})'
+            )
+        torch_compile.mark(base_low, ordinary and not base_low.is_dynamic())
+        sd_model._dual_expert_cache = (key, base_low)
+    _reconcile_expert_compile(base_low, family, forge_loader.args)
+    return path, base_low.clone()

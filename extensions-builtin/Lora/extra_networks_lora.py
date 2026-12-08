@@ -52,6 +52,9 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
 
         self.errors.clear()
         p._lora_hook_specs = []
+        p._low_expert_loras = []
+        p._low_expert_hook_specs = []
+        p._low_only_lora_names = []
 
         if additional != "None" and additional in networks.available_networks and not any(x for x in params_list if x.items[0] == additional):
             p.all_prompts = [x + f"<lora:{additional}:{shared.opts.extra_networks_default_multiplier}>" for x in p.all_prompts]
@@ -62,14 +65,22 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
         unet_multipliers = []
         dyn_dims = []
         hook_specs = []
+        low_hook_specs = []
         hooked_hashes = []
         hooked_te_filenames = set()
+        low_static_plan = []
+        low_only_filenames = set()
+        low_only_hashes = []
         zero_weight_names = set()
         schedules = {}
         is_hr_pass = getattr(p, "is_hr_pass", False)
         for params in params_list:
             assert params.items
             name = params.positional[0]
+            expert_raw = params.named.get("expert", "both")
+            expert = str(expert_raw).strip().lower()
+            if expert not in ("high", "low", "both"):
+                raise ValueError(f"LoRA {name}: expert must be 'high', 'low', or 'both', got {expert_raw!r}")
             # loractl and Forge Neo weights: a curve of the diffusion model goes through a hook, numbers stay static
             is_step = lora_hooks.has_step_weights(params)
             curve = None
@@ -80,8 +91,6 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
             is_hooked = curve is not None or any(k in params.named for k in _HOOK_KEYS)
 
             if not is_hooked:
-                names.append(name)
-
                 if is_step:
                     te_multiplier, unet_multiplier = step_te, step_unet
                 else:
@@ -94,9 +103,33 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                 dyn_dim = int(params.positional[3]) if len(params.positional) > 3 else None
                 dyn_dim = int(params.named["dyn"]) if "dyn" in params.named else dyn_dim
 
+                if expert == "low":
+                    net_on_disk = _resolve_network_on_disk(name)
+                    if net_on_disk is None:
+                        print(f"Networks not found: {name}")
+                        continue
+                    if not getattr(net_on_disk, "shorthash", None) and callable(getattr(net_on_disk, "read_hash", None)):
+                        net_on_disk.read_hash()
+                    if te_multiplier != 0.0:
+                        names.append(name)
+                        te_multipliers.append(te_multiplier)
+                        unet_multipliers.append(0.0)
+                        dyn_dims.append(dyn_dim)
+                        low_only_filenames.add(net_on_disk.filename)
+                    if unet_multiplier != 0.0:
+                        low_static_plan.append(("low", name, net_on_disk, unet_multiplier, dyn_dim))
+                        p._low_only_lora_names.append(name)
+                    elif te_multiplier == 0.0:
+                        zero_weight_names.add(name)
+                    low_only_hashes.append((name, net_on_disk.shorthash))
+                    continue
+
+                names.append(name)
                 te_multipliers.append(te_multiplier)
                 unet_multipliers.append(unet_multiplier)
                 dyn_dims.append(dyn_dim)
+                if expert == "both" and unet_multiplier != 0.0:
+                    low_static_plan.append(("both", name, None, unet_multiplier, dyn_dim))
                 if te_multiplier == 0.0 and unet_multiplier == 0.0:
                     zero_weight_names.add(name)
                 continue
@@ -154,6 +187,19 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                     native_pipeline.notice(p, msg)
                     if hasattr(p, "comment"):
                         p.comment(msg)
+
+            def make_hook_spec(group):
+                return lora_hooks.LoraHookSpec(
+                    name=name,
+                    filename=net_on_disk.filename,
+                    hook_group=group,
+                    mask_spec=mask_spec,
+                    mask_strength=mask_strength,
+                    set_cond_area=set_cond_area,
+                    apply_to_uncond=apply_to_uncond,
+                    subprompt_index=subprompt_index,
+                )
+
             hook_group = lora_hooks.build_lora_hook_group(
                 net_on_disk.filename,
                 strength_model=unet_multiplier,
@@ -162,29 +208,43 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                 curve=curve,
                 total_steps=sched_steps,
             )
-            hook_specs.append(
-                lora_hooks.LoraHookSpec(
-                    name=name,
-                    filename=net_on_disk.filename,
-                    hook_group=hook_group,
-                    mask_spec=mask_spec,
-                    mask_strength=mask_strength,
-                    set_cond_area=set_cond_area,
-                    apply_to_uncond=apply_to_uncond,
-                    subprompt_index=subprompt_index,
+            if expert in ("high", "both"):
+                hook_specs.append(make_hook_spec(hook_group))
+            if expert in ("low", "both"):
+                low_hg = hook_group if expert == "low" else lora_hooks.build_lora_hook_group(
+                    net_on_disk.filename,
+                    strength_model=unet_multiplier,
+                    strength_clip=0.0,
+                    keyframes=keyframes,
+                    curve=curve,
+                    total_steps=sched_steps,
                 )
-            )
+                low_hook_specs.append(make_hook_spec(low_hg))
+                if expert == "low":
+                    p._low_only_lora_names.append(name)
             hooked_hashes.append((name, net_on_disk.shorthash))
 
         networks.load_networks(names, te_multipliers, unet_multipliers, dyn_dims)
         if hook_specs:
             lora_hooks.attach_lora_hooks(p, hook_specs)
+        p._low_expert_hook_specs = low_hook_specs
+
+        by_name = {}
+        for item in networks.loaded_networks:
+            by_name.setdefault(item.mentioned_name, []).append(item.network_on_disk)
+        for _target, lname, net_disk, lmult, ldyn in low_static_plan:
+            if net_disk is None:
+                queue = by_name.get(lname)
+                net_disk = queue.pop(0) if queue else None
+            if net_disk is not None:
+                p._low_expert_loras.append((lname, net_disk.filename, lmult, ldyn, net_disk.shorthash))
 
         matched = getattr(shared.sd_model, "lora_matched_keys", {})
         unmatched = [
             item.mentioned_name for item in networks.loaded_networks
             if matched.get(item.network_on_disk.filename) == 0
             and item.network_on_disk.filename not in hooked_te_filenames
+            and item.network_on_disk.filename not in low_only_filenames
             and item.mentioned_name not in zero_weight_names
         ]
         if unmatched:
@@ -203,7 +263,7 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                 if item.network_on_disk.shorthash and item.mentioned_name:
                     p.lora_hashes[item.mentioned_name.translate(self.remove_symbols)] = item.network_on_disk.shorthash
 
-            for hname, shorthash in hooked_hashes:
+            for hname, shorthash in hooked_hashes + low_only_hashes:
                 if shorthash and hname:
                     p.lora_hashes[hname.translate(self.remove_symbols)] = shorthash
 

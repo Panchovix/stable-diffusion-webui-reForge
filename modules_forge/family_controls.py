@@ -111,6 +111,32 @@ def extra_roles(family):
     return [role for role in ROLES if role in ((family.roles or {}) if family is not None else {})]
 
 
+def dual_expert_spec(family, variant=None):
+    if family is None:
+        return None
+    spec = dict(getattr(family, 'dual_expert', None) or {})
+    v_spec = ((family.variants or {}).get(variant) or {}).get('dual_expert')
+    if v_spec:
+        spec.update(v_spec)
+    return spec or None
+
+
+def dual_expert_items(family=None, variant=None, current_filename=None):
+    from modules_forge import family_ui, model_index
+    family = family_ui.loaded_family() if family is None else family
+    if dual_expert_spec(family, variant) is None:
+        return ['None']
+    current = os.path.realpath(current_filename) if current_filename else None
+    names = {
+        os.path.basename(entry['file'])
+        for entry in model_index.index().values()
+        if entry.get('role') == 'diffusion_model'
+        and entry.get('cls') == family.cls
+        and (current is None or os.path.realpath(entry['file']) != current)
+    }
+    return ['None'] + sorted(names, key=shared.natural_sort_key)
+
+
 def role_entries(role):
     from modules_forge import family_ui, model_index, role_loader
     if INDEX_ROLES[role] == 'vae':
@@ -289,7 +315,9 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     from modules.ui_components import FormRow
     from modules_forge import family_hints, family_ui
 
-    c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, references=None, images=[], enhancer=None, enhance=None,
+    c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None,
+                              low_noise_expert=None, expert_split=None, expert_boundary=None, low_noise_cfg=None,
+                              references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
                               upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
                               generate_audio_codes=None, video_mode=None, video_mode_boxes={}, video_recipes=None, audio_recipes=None,
@@ -303,6 +331,12 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
             with FormRow():
                 c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
                 c.mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
+            with FormRow():
+                c.low_noise_expert = gr.Dropdown(label='Low-noise expert', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_low_noise_expert'))
+                c.expert_split = gr.Dropdown(label='Expert split', choices=['sigma', 'step'], value='sigma', visible=False, elem_id=elem_id('family_expert_split'))
+            with FormRow():
+                c.expert_boundary = gr.Slider(label='Expert boundary', minimum=0.0, maximum=1.0, step=0.005, value=0.875, visible=False, elem_id=elem_id('family_expert_boundary'))
+                c.low_noise_cfg = gr.Slider(label='Low-noise CFG (0 = same as CFG)', minimum=0.0, maximum=30.0, step=0.1, value=0.0, visible=False, elem_id=elem_id('family_low_noise_cfg'))
     if 'references' in sections:
         with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as c.references:
             with FormRow():
@@ -377,6 +411,10 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     fields = [
         (c.variant, 'Variant', 'variant'),
         (c.shift, lambda d: d.get('Shift', d.get('Mu')), 'shift'),
+        (c.low_noise_expert, lambda d: d.get('Low-noise expert', 'None'), 'low_noise_expert'),
+        (c.expert_split, lambda d: d.get('Expert split', 'sigma'), 'expert_split'),
+        (c.expert_boundary, 'Expert boundary', 'expert_boundary'),
+        (c.low_noise_cfg, lambda d: d.get('Low-noise CFG', 0.0), 'low_noise_cfg'),
         (c.frames, 'Frames', 'frames'),
         (c.fps, 'FPS', 'fps'),
         (c.upscaler, lambda d: d.get('Video upscaler', 'None'), 'video_upscaler'),
@@ -395,7 +433,8 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     if c.audio_recipes is not None:
         c.paste_fields += c.audio_recipes.paste_fields
     named = [(name, getattr(c, name)) for name in (
-        'variant', 'shift', 'mu_by_resolution', 'frames', 'fps', 'video_mode',
+        'variant', 'shift', 'mu_by_resolution', 'low_noise_expert', 'expert_split', 'expert_boundary', 'low_noise_cfg',
+        'frames', 'fps', 'video_mode',
         *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
     )]
     if c.video_recipes is not None:
@@ -498,6 +537,16 @@ def setup_values(p, values, checkpoint=None, controls=None):
         p.shift = values['shift']
     if 'mu_by_resolution' in values and mu_default(family, variant) is not None:
         p.mu_by_resolution = bool(values['mu_by_resolution'])
+    if dual_expert_spec(family, chosen) is not None and values.get('low_noise_expert') not in (None, '', 'None'):
+        p.low_noise_expert = values['low_noise_expert']
+        split = values.get('expert_split')
+        if split in ('sigma', 'step'):
+            p.expert_split = split
+        if values.get('expert_boundary') is not None:
+            p.expert_boundary = float(values['expert_boundary'])
+        low_cfg = values.get('low_noise_cfg')
+        if low_cfg is not None and float(low_cfg) > 0:
+            p.low_noise_cfg = float(low_cfg)
 
 
 def apply_defaults(variant, negative):
@@ -543,6 +592,13 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
     if controls.defaults is not None:
         controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[steps, cfg, negative, controls.shift], show_progress=False)
         controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+    if controls.variant is not None and controls.expert_boundary is not None:
+        def boundary_for_variant(variant):
+            model, family, _ = loaded()
+            spec = dual_expert_spec(family, _effective_variant(model, family, variant))
+            return gr.update(value=float(spec['boundary'])) if spec and 'boundary' in spec else gr.update()
+
+        controls.variant.change(fn=boundary_for_variant, inputs=[controls.variant], outputs=[controls.expert_boundary], show_progress=False)
     if controls.references is not None and controls.variant is not None:
         controls.variant.change(fn=references_visible, inputs=[controls.variant], outputs=[controls.references], show_progress=False)
     if controls.video is not None:
@@ -629,7 +685,9 @@ def outputs():
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         c = tab.controls
-        found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
+        found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution,
+                                c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
+                                tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
         found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music, *recipe_ui.output_components(c.audio_recipes)) if x is not None]
     return found
 
@@ -668,7 +726,11 @@ def refresh(previous, *values):
         if shown not in views:
             views[shown] = family_view(model, None, None)
         v, c = views[shown], tab.controls
-        put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift), label=label(v.family) if v.family is not None else 'Family'))
+        chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
+        if v.family is None or chosen_variant not in (v.family.variants or {}):
+            chosen_variant = v.variant
+        dual = dual_expert_spec(v.family, chosen_variant)
+        put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift or dual), label=label(v.family) if v.family is not None else 'Family'))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
         put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
@@ -677,6 +739,11 @@ def refresh(previous, *values):
         put(c.shift, gr.update(visible=v.shift is not None, label=v.shift or 'Shift', **({'value': sampling.shift} if fresh and v.shift is not None else {})))
         mu = mu_default(v.family, v.variant) if v.family is not None else None
         put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None else {})))
+        expert_choices = dual_expert_items(v.family, chosen_variant, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)) if dual is not None else ['None']
+        put(c.low_noise_expert, gr.update(visible=dual is not None, choices=expert_choices, **({'value': 'None'} if fresh else {})))
+        put(c.expert_split, gr.update(visible=dual is not None, **({'value': 'sigma'} if fresh else {})))
+        put(c.expert_boundary, gr.update(visible=dual is not None, **({'value': float(dual['boundary'])} if fresh and dual is not None and 'boundary' in dual else {})))
+        put(c.low_noise_cfg, gr.update(visible=dual is not None, **({'value': 0.0} if fresh else {})))
         step = v.family.size_multiple if v.family is not None and v.family.size_multiple else SIZE_STEP
         audio = v.family is not None and v.family.kind == 'audio'
         # an audio family takes no size: the gallery shows a waveform image of a fixed size
@@ -686,9 +753,6 @@ def refresh(previous, *values):
         put(c.audio, gr.update(visible=audio))
         put(c.music, gr.update(visible=audio and MUSIC_RECIPE in v.family.recipes))
         if c.audio_recipes is not None:
-            chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
-            if v.family is None or chosen_variant not in (v.family.variants or {}):
-                chosen_variant = v.variant
             out.update(recipe_ui.refresh_updates(c.audio_recipes, v.family if audio else None, chosen_variant, fresh=fresh))
         put(tab.seed_extra, gr.update(visible=True) if v.family is None else gr.update(visible=False, value=False))
         video = c.video is not None and v.family is not None and v.family.kind in VIDEO_KINDS
@@ -703,9 +767,6 @@ def refresh(previous, *values):
             out[c.fps] = gr.update(value=rate)
             out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')
         if c.video_mode is not None:
-            chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
-            if v.family is None or chosen_variant not in (v.family.variants or {}):
-                chosen_variant = v.variant
             chosen_mode = current.get(c.video_mode) if not fresh else None
             out.update(_video_mode_updates(c, v.family if video else None, chosen_variant, mode=chosen_mode, fresh=fresh))
         keep = v.family is None
@@ -763,4 +824,8 @@ def request_error(req):
     upscaler = getattr(req, 'video_upscaler', None)
     if upscaler not in (None, 'None') and not any(x.name == upscaler for x in shared.sd_upscalers):
         return f'video_upscaler {upscaler!r} is not an upscaler of this install: use a name from /sdapi/v1/upscalers'
+    from modules_forge import role_loader
+    expert = getattr(req, 'low_noise_expert', None)
+    if expert not in (None, '', 'None') and role_loader.resolve_dual_expert(expert) is None:
+        return f"low_noise_expert {expert!r} not found: put it in models/diffusion_models or use None"
     return None

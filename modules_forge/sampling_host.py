@@ -238,7 +238,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
 Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform", "guider"], defaults=[None, None])
 
 
-def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None):
+def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None, preview=None):
     import torch
     import comfy.nested_tensor
     from modules import shared
@@ -253,7 +253,7 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
             noise = comfy.nested_tensor.NestedTensor([torch.zeros_like(t) for t in latent.unbind()]) if latent.is_nested else torch.zeros_like(latent)
         latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, sampler=stage.sampler,
                                steps=len(stage.sigmas) - 1, sigmas=stage.sigmas, cfg=stage.cfg, denoise_mask=denoise_mask,
-                               noise=noise, callback=callback, guider=stage.guider, p=p)
+                               noise=noise, callback=callback, preview=preview, guider=stage.guider, p=p)
         if shared.state.interrupted or shared.state.skipped:
             break
     return latent

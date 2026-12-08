@@ -34,17 +34,21 @@ def install_cleanup_models_gc(mm=model_management):
     mm.cleanup_models_gc = cleanup_models_gc
 
 
-def unload_models_of(sd_model):
-    # restore the backups while the modules are whole, before the teardown
+def _collect_patcher_models(patcher, modules):
+    patcher = getattr(patcher, "patcher", patcher)
+    if isinstance(patcher, ModelPatcher):
+        modules.add(id(patcher.model))
+        delegate = getattr(patcher, "non_dynamic_delegate_model", None)
+        if delegate is not None:
+            modules.add(id(delegate[0]))
+
+
+def unload_patcher(patcher):
+    patcher = getattr(patcher, "patcher", patcher)
+    if not isinstance(patcher, ModelPatcher):
+        return
     modules = set()
-    for objects in (getattr(sd_model, name, None) for name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora")):
-        for obj in vars(objects).values() if objects is not None else ():
-            patcher = getattr(obj, "patcher", obj)
-            if isinstance(patcher, ModelPatcher):
-                modules.add(id(patcher.model))
-                delegate = getattr(patcher, "non_dynamic_delegate_model", None)
-                if delegate is not None:
-                    modules.add(id(delegate[0]))
+    _collect_patcher_models(patcher, modules)
     keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) not in modules]
     if len(keep) == len(model_management.current_loaded_models):
         return
@@ -53,6 +57,29 @@ def unload_models_of(sd_model):
             model_management.free_memory(1e30, device, keep)
     finally:
         drop_unloaded_models()
+
+
+def unload_models_of(sd_model):
+    # restore the backups while the modules are whole, before the teardown
+    modules = set()
+    for objects in (getattr(sd_model, name, None) for name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora")):
+        for obj in vars(objects).values() if objects is not None else ():
+            _collect_patcher_models(obj, modules)
+    cached = getattr(sd_model, "_dual_expert_cache", None)
+    if cached is not None:
+        _collect_patcher_models(cached[1], modules)
+    keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) not in modules]
+    if len(keep) == len(model_management.current_loaded_models):
+        if cached is not None:
+            sd_model._dual_expert_cache = None
+        return
+    try:
+        for device in model_management.get_all_torch_devices():
+            model_management.free_memory(1e30, device, keep)
+    finally:
+        drop_unloaded_models()
+        if cached is not None:
+            sd_model._dual_expert_cache = None
 
 
 def unload_delegate_of(root):

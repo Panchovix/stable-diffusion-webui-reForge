@@ -240,7 +240,8 @@ def run_checks():
         except Exception:
             return None
     checks["API: video_upscale_by from 1 to 8, the bound of ComfyUI's ImageScaleBy, while the UI slider goes to 4"] = (
-        (bound(1), bound(8), bound(0.5), bound(8.5)) == (1, 8, None, None) and (controls.inputs[7].label, controls.inputs[8].maximum) == ("Upscaler", 4.0))
+        (bound(1), bound(8), bound(0.5), bound(8.5)) == (1, 8, None, None)
+        and (controls.inputs[controls.names.index("upscaler")].label, controls.inputs[controls.names.index("upscale_by")].maximum) == ("Upscaler", 4.0))
     checks["Family script: the upscaler reaches p only for video families and when it is not None"] = (
         (video_p.video_upscaler, video_p.video_upscale_by, video_p.frames) == ("Lanczos", 1.5, 40) and (none_p.video_upscaler, none_p.video_upscale_by) == (None, None)
         and (image_p.video_upscaler, image_p.video_upscale_by) == (None, None))

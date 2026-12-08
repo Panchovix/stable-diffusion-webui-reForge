@@ -17,8 +17,5 @@ class ScriptFamily(scripts.ScriptBuiltinUI):
         return self.family.inputs
 
     def setup(self, p, *args):
-        if self.tabname in scripts.MEDIA_TABS:
-            # the family of the checkpoint p runs with, also when override_settings changes it
-            family_controls.setup_values(p, family_controls.values(self.family, args), family_controls.effective(p.override_settings), controls=self.family)
-        else:
-            family_controls.setup(p, *args)
+        # the family of the checkpoint p runs with, also when override_settings changes it
+        family_controls.setup_values(p, family_controls.values(self.family, args), family_controls.effective(p.override_settings), controls=self.family)

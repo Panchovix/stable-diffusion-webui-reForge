@@ -3028,6 +3028,7 @@ def run_checks():
     checks["the recipes of Wan, the clip vision loader and the audio encoder loader are in the contract that tools/recipes_check.py compares with the pin"] = (
         {k: (v["source"], v["symbol"], v["local_delta"] is None) for k, v in contract.items() if k.split(".")[0] in ("wan", "clip_vision", "audio_encoder") and v.get("kind") != "local"} == {
             "wan.wan_fun_control_to_video": ("comfy_extras/nodes_wan.py", "WanFunControlToVideo.execute", True), "wan.wan22_fun_control_to_video": ("comfy_extras/nodes_wan.py", "Wan22FunControlToVideo.execute", True),
+            "wan.wan_image_to_video": ("comfy_extras/nodes_wan.py", "WanImageToVideo.execute", True),
             "wan.trim_video_latent": ("comfy_extras/nodes_wan.py", "TrimVideoLatent.execute", True), "clip_vision.clip_vision_loader": ("nodes.py", "CLIPVisionLoader.load_clip", False),
             "audio_encoder.audio_encoder_loader": ("comfy_extras/nodes_audio_encoder.py", "AudioEncoderLoader.execute", False),
             "wan.wan_camera_image_to_video_node": ("comfy_extras/nodes_wan.py", "WanCameraImageToVideo.execute", True),

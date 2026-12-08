@@ -75,6 +75,7 @@ class Family:
     audio_decode: str = None
     negative_cond: str = None
     stages: dict = None
+    dual_expert: dict = None
     decode_tiled: dict = None
     defaults: dict = None
     variants: dict = None

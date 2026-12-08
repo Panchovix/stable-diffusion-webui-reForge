@@ -85,7 +85,10 @@ def resolution_mu(spec, width, height):
     return spec['mu_min'] + (spec['mu_max'] - spec['mu_min']) * (width * height / 256 - spec['x1']) / (spec['x2'] - spec['x1'])
 
 
-def shift(p, family, unet, variant=None):
+_UNSET = object()
+
+
+def shift(p, family, unet, variant=None, silent=False):
     import comfy.model_sampling
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
@@ -93,24 +96,29 @@ def shift(p, family, unet, variant=None):
     value, base = getattr(p, 'shift', None), unet.get_model_object('model_sampling')
     spec, wanted = family_controls.mu_default(family, variant), getattr(p, 'mu_by_resolution', None)
     if wanted and spec is None:
-        notice(p, f'{label(family)} takes no mu by resolution with this model: mu_by_resolution does not apply')
+        if not silent:
+            notice(p, f'{label(family)} takes no mu by resolution with this model: mu_by_resolution does not apply')
     elif spec is not None and wanted is not False:
         mu = resolution_mu(spec, p.width, p.height)
-        if value is not None and value not in (mu, getattr(base, 'shift', None)):
+        if not silent and value is not None and value not in (mu, getattr(base, 'shift', None)):
             notice(p, f'{label(family)} takes its mu from the image size, {mu:g} at {p.width}x{p.height}: the shift {value} does not apply')
         value = mu
     if value is None or value == getattr(base, 'shift', None):
         return unet
     if isinstance(base, comfy.model_sampling.ModelSamplingFlux):
-        p.extra_generation_params['Mu'] = value
+        if not silent:
+            p.extra_generation_params['Mu'] = value
         return model_advanced.model_sampling_flux(unet, value, value, p.width, p.height)
     if getattr(base, 'audio_shift', None) is not None:
-        p.extra_generation_params['Shift'] = value
+        if not silent:
+            p.extra_generation_params['Shift'] = value
         return call('shift_av', recipe('shift_av'), unet, value, base.audio_shift)
     if family_controls.shift_label(base) is not None:
-        p.extra_generation_params['Shift'] = value
+        if not silent:
+            p.extra_generation_params['Shift'] = value
         return model_advanced.model_sampling_sd3(unet, value, multiplier=base.multiplier)
-    notice(p, f'{label(family)} takes no shift: {value} does not apply')
+    if not silent:
+        notice(p, f'{label(family)} takes no shift: {value} does not apply')
     return unet
 
 
@@ -547,12 +555,13 @@ def active(p, family, applies_to):
             if args is not None and name in family.recipes and family_hints.RECIPES.get(name, {}).get('applies_to') == applies_to]
 
 
-def recipes(p, family, unet):
+def recipes(p, family, unet, silent=False):
     from modules_forge import easycache_option, family_hints
 
     selected = chosen(p, family)
     if selected.get('easycache') is not None and selected.get('lazycache') is not None:
-        notice(p, 'easycache and lazycache cannot run together: using easycache and skipping lazycache')
+        if not silent:
+            notice(p, 'easycache and lazycache cannot run together: using easycache and skipping lazycache')
         selected['lazycache'] = None
     for name, args in selected.items():
         if args is None:
@@ -560,10 +569,11 @@ def recipes(p, family, unet):
         spec = family_hints.RECIPES.get(name)
         function = recipe(name) if spec is not None and (name in family.recipes or spec.get('universal')) else None
         if function is None:
-            notice(p, f'{label(family)} has no recipe {name}: skipped')
+            if not silent:
+                notice(p, f'{label(family)} has no recipe {name}: skipped')
         elif spec['applies_to'] == 'unet':
             unet = call(name, function, unet, **args)
-            if 'infotext' in spec:
+            if not silent and 'infotext' in spec:
                 p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
     raw_recipes = getattr(p, 'recipes', None) or {}
     cache_active = any(selected.get(name) is not None for name in ('easycache', 'lazycache'))
@@ -789,9 +799,21 @@ VIDEO_FIELDS = ('control_video', 'pose_video', 'face_video', 'background_video',
 
 
 def video_cond(p, family):
+    from modules_forge import family_hints
+
     # the video conditioning recipe that runs: in a video from txt2img, as the video recipes
-    found = active(p, family, 'video_cond')[:1] if getattr(p, 'init_latent', None) is None else []
-    return found[0] if found and fit(p, family)[2] is not None else None
+    if getattr(p, 'init_latent', None) is not None:
+        return None
+    found = active(p, family, 'video_cond')[:1]
+    if found:
+        return found[0] if fit(p, family)[2] is not None else None
+    if getattr(p, 'first_frame', None) is not None and fit(p, family)[2] is not None:
+        picked = chosen(p, family)
+        for name in family.recipes:
+            spec = family_hints.RECIPES.get(name, {})
+            if spec.get('applies_to') == 'video_cond' and list(spec.get('inputs', {})) == ['first_frame'] and name not in picked:
+                return (name, recipe(name), {})
+    return None
 
 
 def cond_inputs(p, family):
@@ -992,6 +1014,9 @@ def infotext(p):
     for role, key in (('clip_vision', 'CLIP vision'), ('audio_encoder', 'Audio encoder')):
         if role in (family.roles or {}):
             out[key] = role_name(family, role)
+    dual_info = getattr(p, '_dual_expert_info', None)
+    if dual_info:
+        out.update(dual_info)
     return out
 
 
@@ -1016,7 +1041,7 @@ def role_name(family, role):
     return None if path is None else os.path.basename(path)
 
 
-def conditioned(p, family, positive, negative):
+def conditioned(p, family, positive, negative, hook_specs=_UNSET):
     import inspect
     from modules_forge import family_hints
 
@@ -1026,10 +1051,11 @@ def conditioned(p, family, positive, negative):
         given = {spec['duration']: getattr(p, 'native_duration', None)} if 'duration' in spec else {}
         positive, negative = call(name, function, positive, negative, **keywords(name, fixed, dict(given, **args)))
         p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
-    if getattr(p, '_lora_hook_specs', None):
+    specs = getattr(p, '_lora_hook_specs', None) if hook_specs is _UNSET else hook_specs
+    if specs:
         from modules_forge import lora_hooks
-        positive, negative = lora_hooks.apply_hooks_to_comfy_conds(p, positive, negative)
-    else:
+        positive, negative = lora_hooks.apply_hooks_to_comfy_conds(p, positive, negative, specs=specs)
+    elif hook_specs is _UNSET:
         import comfy.sampler_helpers
         if not any(comfy.sampler_helpers.cond_has_hooks(c) for c in (positive, negative) if c):
             from modules_forge import lora_hooks
@@ -1079,19 +1105,102 @@ def controlled(p, unet, positive, negative, rows=None, hires=False):
     return unet, positive, negative
 
 
-def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None):
-    from modules_forge import prompt_route, sampling_host, sampling_link
+def split_expert_sigmas(sigmas, boundary, split_mode='sigma'):
+    if split_mode not in ('sigma', 'step'):
+        raise ValueError(f"expert_split must be 'sigma' or 'step', got {split_mode!r}")
+    boundary = float(boundary)
+    if not (0.0 <= boundary <= 1.0):
+        raise ValueError(f'expert_boundary must be between 0.0 and 1.0, got {boundary}')
+    n_steps = len(sigmas) - 1
+    if n_steps <= 0:
+        return None, None, 0
+    if split_mode == 'step':
+        split_step = max(0, min(n_steps, int(round(n_steps * boundary))))
+    else:
+        split_step = next((i for i, s in enumerate(sigmas[:-1]) if float(s) <= boundary), n_steps)
+    sigmas_high = sigmas[:split_step + 1] if split_step > 0 else None
+    sigmas_low = sigmas[split_step:] if split_step < n_steps else None
+    return sigmas_high, sigmas_low, split_step
+
+
+def prepare_low_expert(p, family, variant=None):
+    import os
+    import types
+    from modules import shared
+    from modules_forge import family_controls, lora_hooks, role_loader
+
+    p._dual_expert_info = None
+    expert_name = getattr(p, 'low_noise_expert', None)
+    if not expert_name or expert_name == 'None':
+        for name in getattr(p, '_low_only_lora_names', None) or []:
+            notice(p, f'LoRA {name} targets expert=low, but no Low-noise expert is selected: skipped')
+        return None
+    spec = family_controls.dual_expert_spec(family, variant)
+    if spec is None:
+        raise ValueError(f'{label(family)} does not support dual-expert sampling')
+    boundary = float(spec['boundary'] if getattr(p, 'expert_boundary', None) is None else p.expert_boundary)
+    split_mode = getattr(p, 'expert_split', None) or 'sigma'
+    raw_low_cfg = getattr(p, 'low_noise_cfg', None)
+    low_cfg = float(raw_low_cfg) if raw_low_cfg is not None and float(raw_low_cfg) > 0 else p.cfg_scale
+    low_path, low_unet = role_loader.load_dual_expert(p.sd_model, expert_name, family, shared.opts.sd_unet_dtype)
+    cold_start(low_unet)
+    low_loras = getattr(p, '_low_expert_loras', None) or []
+    if low_loras:
+        import networks
+        for lname, filename, mult, _dyn, _shash in low_loras:
+            lora_sd = networks.load_lora_state_dict(filename)
+            before = networks.patch_count(types.SimpleNamespace(unet=low_unet, clip=None))
+            low_unet, _ = networks.load_lora_for_models(low_unet, None, lora_sd, mult, 0.0, filename=filename)
+            if networks.patch_count(types.SimpleNamespace(unet=low_unet, clip=None)) - before == 0:
+                notice(p, f'LoRA {lname} has no matching keys for Low-noise expert {os.path.basename(low_path)}: skipped')
+    low_hook_specs = getattr(p, '_low_expert_hook_specs', None) or []
+    if low_hook_specs:
+        low_unet = lora_hooks.install_on_unet(low_unet, low_hook_specs)
+    low_unet = shift(p, family, low_unet, variant, silent=True)
+    low_unet = recipes(p, family, low_unet, silent=True)
+    p._dual_expert_info = {
+        'Low-noise expert': os.path.basename(low_path),
+        'Expert boundary': boundary,
+        'Expert split': split_mode,
+        **({'Low-noise CFG': low_cfg} if raw_low_cfg is not None and float(raw_low_cfg) > 0 else {}),
+    }
+    return low_unet, boundary, split_mode, low_cfg
+
+
+def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None, dual=None):
+    from modules_forge import forge_memory, prompt_route, sampling_host, sampling_link
 
     sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
-    if len(scheduled[0]) > 1:
-        unet = composable(p, family, unet, scheduled[0], cfg)
-    positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
-    unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
-    return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
-                                       sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
-                                       guider=guider(p, family, positive, negative, cfg), p=p, downscale_ratio_temporal=temporal)
+    if dual is None:
+        if len(scheduled[0]) > 1:
+            unet = composable(p, family, unet, scheduled[0], cfg)
+        positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
+        unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
+        return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
+                                           sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
+                                           guider=guider(p, family, positive, negative, cfg), p=p, downscale_ratio_temporal=temporal)
+    low_unet, boundary, split_mode, low_cfg = dual
+    sigmas_high, sigmas_low, _ = split_expert_sigmas(sigmas, boundary, split_mode)
+    base_pos, base_neg = (prompt_route.flat(x) for x in scheduled)
+    stages = []
+    h_unet = unet
+    if sigmas_high is not None:
+        if len(scheduled[0]) > 1:
+            h_unet = composable(p, family, h_unet, scheduled[0], cfg)
+        h_pos, h_neg = conditioned(p, family, base_pos, base_neg)
+        h_unet, h_pos, h_neg = controlled(p, h_unet, h_pos, h_neg, rows, hires)
+        stages.append(sampling_host.Stage(h_unet, h_pos, h_neg, cfg, sampler, sigmas_high, None, guider(p, family, h_pos, h_neg, cfg)))
+    if sigmas_low is not None:
+        l_unet = low_unet
+        if len(scheduled[0]) > 1:
+            l_unet = composable(p, family, l_unet, scheduled[0], low_cfg)
+        l_pos, l_neg = conditioned(p, family, base_pos, base_neg, hook_specs=getattr(p, '_low_expert_hook_specs', None) or [])
+        l_unet, l_pos, l_neg = controlled(p, l_unet, l_pos, l_neg, rows, hires)
+        unload_high = (lambda lat, _h=h_unet: (forge_memory.unload_patcher(_h), lat)[1]) if sigmas_high is not None else None
+        stages.append(sampling_host.Stage(l_unet, l_pos, l_neg, low_cfg, sampler, sigmas_low, unload_high, guider(p, family, l_pos, l_neg, low_cfg)))
+    return sampling_host.sample_stages(stages, latent, seed=p.seeds[0], noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
 
 
 def stage_sigmas(p, family, count):
@@ -1221,15 +1330,15 @@ def sub_batch(p, unet, latent, group, temporal=None):
     return latent, comfy.sample.prepare_noise(latent, p.seeds[0], noise_inds=group)
 
 
-def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False, temporal=None):
+def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False, temporal=None, dual=None):
     import torch
 
     if len(groups) == 1:
-        return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires, temporal=temporal)
+        return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires, temporal=temporal, dual=dual)
     out = []
     for group, part in zip(groups, scheduled):
         sub, noise = sub_batch(p, unet, latent, group, temporal)
-        out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask, group, hires))
+        out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask, group, hires, dual=dual))
     return torch.cat(out)
 
 
@@ -1319,12 +1428,13 @@ def generate(p):
     if p.scripts is not None:
         p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
     unet = recipes(p, family, p.sd_model.forge_objects.unet)
+    dual = prepare_low_expert(p, family, variant)
     if family.stages is not None and init is None and size[2] is not None:
         samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
     else:
         samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
                          1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
-                         temporal=made_audio.get('downscale_ratio_temporal'))
+                         temporal=made_audio.get('downscale_ratio_temporal'), dual=dual)
     if hires_fix and not (shared.state.interrupted or shared.state.skipped):
         samples = hires(p, family, unet, objects, samples, variant)
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
