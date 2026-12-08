@@ -141,6 +141,9 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * YuE2 generates songs natively from a style and `lyrics` (ABC score in `abc`), without ABC planning or audio cover, `yue2_encode` cannot be turned off
 * YuE2 defaults to 32 steps, CFG 1, DPM2, SGM Uniform and 120 s
 * ACE-Step 1.0/1.5, MiniMax Music 3 and YuE2 infotext `Audio encode recipe` (ACE-Step 1.0 also `Audio CFG recipe`) pastes back into API `recipes`
+* Wan 2.2 14B generates natively (T2V and I2V via `wan_i2v` with `first_frame`) using dual-expert sampling (`Low-noise expert`, `Expert split` `sigma`/`step`, `Expert boundary`, `Low-noise CFG`) and unloads the high-noise expert between stages.
+* LoRAs accept `:expert=high|low|both` to route UNet patches to a single expert or both during dual-expert sampling.
+* Wan 2.2 14B matches ComfyUI bit for bit on GPU in single T2V, dual-expert sigma-handoff T2V, 4-step LightX2V dual T2V and 4-step LightX2V dual I2V.
 
 ### Video, audio and dependencies:
 * PyAV reads API reference images and first/last frames like ComfyUI, every frame of animated files, so JPEG, WebP and grayscale PNG now match (MOSS-Image edits too).
@@ -268,6 +271,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * torch.compile: extensions can request eager mode through `transformer_options["eager_reason"]`, recorded in infotext.
 * Hires fix on native families sets `p.is_hr_pass` during the hires pass so extensions can tell the passes apart.
 * A native checkpoint without a text encoder inside, such as Stable Audio Open, loads its family's (`t5-base`) on Automatic instead of the first file listed, and an explicit one that does not fit gives a notice.
+* Zero-strength UNet LoRAs (`:0` or `unet=0`) no longer register patches on `unet.patches`, keeping quantized NVFP4 outputs bit-identical to unpatched runs while preserving TE-only patching.
+* Third-party script notices in `modules_forge/feature_gate.py` are now scoped per extension and model family so verified extensions no longer warn on Anima, MOSS-Image and Krea2.
 
 ### UI:
 * LoRA scanning no longer keeps embedded `ssmd_cover_images` in memory or `cache.json`, and Extra Networks refresh keeps sort/filter (#135).
@@ -345,6 +350,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Improved row spacing and button alignment in the Presets editor tab (`style.css`, `presets_editor.py`).
 * Added WebP showcase and example galleries to `README.md` (`docs/showcase/`, `docs/examples/`).
 * Added per-tab extension opt-in for `Video` and `Audio` tabs (`More extensions (opt-in)` panel and `media_tab_extra_scripts_video` / `media_tab_extra_scripts_audio` options).
+* Added Send to (`img2img`, `inpaint`, `extras`) buttons under the Video tab gallery so generated still frames or video previews can be sent straight to image workflows.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

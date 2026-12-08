@@ -73,6 +73,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | LTX 2.5 | text to video with audio in one or two stages (`stage_sigmas` in the API), image to video with a first frame, first and last frame |
 | Krea2 | txt2img, hires fix, LoRA, style reference with up to three reference images |
 | Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
+| Wan 2.2 14B | text to video and image to video (`wan_i2v`), dual high/low noise expert handoff (`Low-noise expert`, `Expert boundary`, `Expert split`, `Low-noise CFG`), and per-expert `<lora:...:expert=high\|low\|both>` |
 | Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B |
 | Wan Fun Camera | text to video with a camera pose, a first frame and camera recipe parameters, Wan 2.1 and 2.2 |
 | Wan 2.2 S2V | speech to video from an audio, a reference image and optional control video |

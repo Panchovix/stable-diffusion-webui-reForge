@@ -84,8 +84,8 @@ How the classes without hints for every part load by role:
 | `Lumina2` | Lumina Image 2.0 and NewBie, image | loads, smoke-verified |
 | `WAN22_T2V` | Wan 2.2 5B, video, and Wan 2.2 Fun Control 5B as its `fun_control` variant | loads, smoke-verified |
 | `WAN21_CausalAR_T2V` | Wan 2.1 causal (frame by frame) text to video, video | loads, smoke-verified |
-| `WAN21_T2V` | Wan 2.1 and 2.2 14B text to video, video | loads, smoke-verified |
-| `WAN21_I2V` | Wan 2.1 and 2.2 14B image to video, video | loads, not verified |
+| `WAN21_T2V` | Wan 2.1 and 2.2 14B text to video and image to video (`i2v` variant via `wan_i2v`, dual high/low noise expert handoff), video | generates natively, verified against ComfyUI (Wan 2.2 14B T2V, dual-expert sigma/step LoRA, and I2V) |
+| `WAN21_I2V` | Wan 2.1 image to video (`wan_i2v`, dual high/low noise expert handoff), video | loads, dual-expert and `wan_i2v` wired (Wan 2.2 14B I2V detects as `WAN21_T2V` and is verified) |
 | `WAN21_FunControl2V` | Wan Fun Control, video from a control video and a first frame through its `wan_fun_control` recipe | generates natively, verified against ComfyUI |
 | `WAN21_Vace` | Wan VACE, video | loads, smoke-verified |
 | `WAN21_Camera` | Wan 2.1 Fun Camera, video from a camera pose and a first frame through its `wan_camera` recipe | generates natively, verified against ComfyUI |
