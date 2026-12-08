@@ -310,7 +310,7 @@ def tiled_upscale_2(
 
     if tile_size <= 0:
         logger.debug("Upscaling %s without tiling", img.shape)
-        return model(img)
+        return _run_upscaler_tensor(model, img)
 
     stride = tile_size - tile_overlap
     h_idx_list = list(range(0, h - tile_size, stride)) + [h - tile_size]
@@ -321,7 +321,7 @@ def tiled_upscale_2(
         h * scale,
         w * scale,
         device=device,
-        dtype=img.dtype,
+        dtype=torch.float32,
     )
     weights = torch.zeros_like(result)
     logger.debug("Upscaling %s to %s with tiles", img.shape, result.shape)
@@ -341,15 +341,15 @@ def tiled_upscale_2(
                     w_idx : w_idx + tile_size,
                 ].to(device=device)
 
-                out_patch = model(in_patch)
+                out_patch = _run_upscaler_tensor(model, in_patch)
 
                 result[
                     ...,
                     h_idx * scale : (h_idx + tile_size) * scale,
                     w_idx * scale : (w_idx + tile_size) * scale,
-                ].add_(out_patch)
+                ].add_(out_patch.to(device=device, dtype=result.dtype))
 
-                out_patch_mask = torch.ones_like(out_patch)
+                out_patch_mask = torch.ones(out_patch.shape, device=device, dtype=weights.dtype)
 
                 weights[
                     ...,

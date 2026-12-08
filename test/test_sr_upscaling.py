@@ -400,6 +400,57 @@ def run_checks() -> dict[str, bool]:
         with av.open(io.BytesIO(base64.b64decode(vid_resp["video"]))) as container:
             dec_frames = sum(1 for _ in container.decode(container.streams.video[0]))
 
+    from modules import sd_vae, upscaler_utils
+
+    class _Bf16FailFloatOk(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.ones(1, dtype=torch.bfloat16))
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            if self.weight.dtype == torch.bfloat16:
+                raise RuntimeError("expected scalar type Float but found BFloat16")
+            return x.repeat_interleave(2, dim=-2).repeat_interleave(2, dim=-1)
+
+    bf16_img = Image.new("RGB", (16, 16), (90, 120, 150))
+    m_tiled = _Bf16FailFloatOk().bfloat16()
+    out_tiled = upscaler_utils.upscale_2(bf16_img, m_tiled, tile_size=8, tile_overlap=2, scale=2, desc="test-bf16-tiled")
+    m_notile = _Bf16FailFloatOk().bfloat16()
+    out_notile = upscaler_utils.upscale_2(bf16_img, m_notile, tile_size=0, tile_overlap=0, scale=2, desc="test-bf16-notile")
+    checks["tiled_upscale_2 falls back from bfloat16 to float32 cleanly (tiled and untiled)"] = (
+        out_tiled.size == (32, 32) and m_tiled.weight.dtype == torch.float32
+        and out_notile.size == (32, 32) and m_notile.weight.dtype == torch.float32
+    )
+
+    flux_entries = {
+        "a": {"role": "vae", "file": "/m/VAE/sdxl_vae.safetensors", "path": "/m/VAE/sdxl_vae.safetensors"},
+        "b": {"role": "vae", "file": "/m/VAE/ming_image_vae_bf16.safetensors", "path": "/m/VAE/ming_image_vae_bf16.safetensors"},
+        "c": {"role": "vae", "file": "/m/VAE/flux2-vae_small.safetensors", "path": "/m/VAE/flux2-vae_small.safetensors"},
+        "d": {"role": "vae", "file": "/m/VAE/ae.safetensors", "path": "/m/TE/flux_vae.safetensors"},
+    }
+    only_4ch_entries = {k: flux_entries[k] for k in ("a", "b", "c")}
+    flux_tokens = ("ae.safetensors", "flux_vae", "flux1")
+    flux_exclude = ("flux2", "wan", "hunyuan", "seedvr", "relay", "qwen", "mochi", "ace", "ltx")
+    with mock.patch.object(sd_vae, "vae_dict", {
+        "sdxl_vae": "/m/VAE/sdxl_vae.safetensors",
+        "ming_image_vae_bf16": "/m/VAE/ming_image_vae_bf16.safetensors",
+        "ae": "/m/TE/flux_vae.safetensors",
+    }):
+        with mock.patch.object(model_index, "index", return_value=flux_entries):
+            picked_flux_vae = sr_tools._resolve_vae_path(tokens=flux_tokens, exclude=flux_exclude)
+        try:
+            with mock.patch.object(model_index, "index", return_value=only_4ch_entries), mock.patch.object(
+                sd_vae, "vae_dict", {"sdxl_vae": "/m/VAE/sdxl_vae.safetensors"}
+            ):
+                sr_tools._resolve_vae_path(tokens=flux_tokens, exclude=flux_exclude)
+                missing_flux_raised = False
+        except FileNotFoundError:
+            missing_flux_raised = True
+
+    checks["_resolve_vae_path matches exact filename ae.safetensors without matching *vae.safetensors"] = (
+        picked_flux_vae == "/m/TE/flux_vae.safetensors" and missing_flux_raised
+    )
+
     checks["REST API upscale_models_api and upscale_run_api handle images, MP4 round-trip, and 422"] = (
         set(cat_resp.keys()) == {"seedvr2", "sd_x4_upscaler", "relayvsr", "pid", "hunyuan15_sr", "hunyuan15_latent_upsampler", "supir"}
         and img_resp["video"] is None and len(img_resp["image"]) > 16

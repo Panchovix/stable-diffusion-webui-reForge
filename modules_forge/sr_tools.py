@@ -76,7 +76,7 @@ def _resolve_vae_path(requested: str | None = None, *, branches: tuple[int, ...]
         if entry.get("role") == "vae":
             fp = entry.get("path") or entry.get("file")
             if fp:
-                candidates.append((os.path.basename(fp), fp, entry.get("vae_branch")))
+                candidates.append((os.path.basename(entry.get("file") or fp), fp, entry.get("vae_branch")))
     for name, fp in sd_vae.vae_dict.items():
         if fp:
             candidates.append((name, fp, None))
@@ -85,7 +85,7 @@ def _resolve_vae_path(requested: str | None = None, *, branches: tuple[int, ...]
         req_low = requested.lower()
         for name, fp, _ in candidates:
             base = os.path.basename(fp)
-            if req_low in (name.lower(), base.lower(), os.path.splitext(base)[0].lower()):
+            if req_low in (name.lower(), os.path.basename(name).lower(), base.lower(), os.path.splitext(base)[0].lower()):
                 return fp
         raise FileNotFoundError(f"Requested VAE {requested!r} not found")
 
@@ -94,13 +94,21 @@ def _resolve_vae_path(requested: str | None = None, *, branches: tuple[int, ...]
             if br in branches:
                 return fp
 
+    exact_exts = (".safetensors", ".pt", ".pth", ".ckpt", ".bin")
     scored: list[tuple[int, str]] = []
     for name, fp, _ in candidates:
-        low = os.path.basename(fp).lower()
-        if any(ex in low for ex in exclude):
+        name_low = os.path.basename(name).lower()
+        base_low = os.path.basename(fp).lower()
+        if any(ex in name_low or ex in base_low for ex in exclude):
             continue
         for idx, tok in enumerate(tokens):
-            if tok in low:
+            tok_low = tok.lower()
+            matched = (
+                tok_low in (name_low, base_low)
+                if tok_low.endswith(exact_exts)
+                else (tok_low in name_low or tok_low in base_low)
+            )
+            if matched:
                 scored.append((idx, fp))
                 break
     scored.sort(key=lambda item: (item[0], item[1]))
