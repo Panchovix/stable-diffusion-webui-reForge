@@ -15,7 +15,7 @@ class UpscalerScuNET(modules.upscaler.Upscaler):
         self.model_name2 = "ScuNET PSNR"
         self.model_url = "https://github.com/cszn/KAIR/releases/download/v1.0/scunet_color_real_gan.pth"
         self.model_url2 = "https://github.com/cszn/KAIR/releases/download/v1.0/scunet_color_real_psnr.pth"
-        self.user_path = dirname
+        self.user_path = dirname or getattr(shared.cmd_opts, 'scunet_models_path', None)
         super().__init__()
         model_paths = self.find_models(ext_filter=[".pth", ".safetensors"])
         scalers = []

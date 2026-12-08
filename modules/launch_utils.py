@@ -23,7 +23,7 @@ from modules_forge.config import always_disabled_extensions
 
 
 args, _ = cmd_args.parser.parse_known_args()
-logging_config.setup_logging(args.loglevel)
+logging_config.setup_logging(args.loglevel or getattr(args, "verbose", None))
 
 python = sys.executable
 git = os.environ.get('GIT', "git")

@@ -5,7 +5,7 @@
 ####################################################################
 
 export install_dir="$HOME"
-export COMMANDLINE_ARGS="--skip-torch-cuda-test --upcast-sampling --no-half-vae"
+export COMMANDLINE_ARGS="--skip-torch-cuda-test --vae-in-fp32"
 export TORCH_COMMAND="pip install torch torchvision"
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 

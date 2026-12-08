@@ -34,7 +34,6 @@ FLAGS = [
     ("use_flash_attention", "--use-flash-attention"),
     ("disable_xformers", "--disable-xformers"),
     ("force_upcast_attention", "--force-upcast-attention"),
-    ("disable_attention_upcast", "--dont-upcast-attention"),
     ("dont_upcast_attention", "--dont-upcast-attention"),
     ("pytorch_deterministic", "--deterministic"),
     ("force_channels_last", "--force-channels-last"),
@@ -71,6 +70,7 @@ SUB_QUAD_HINT = ", the backend sizes the sub-quadratic attention chunks itself"
 IGNORED = {
     "always_normal_vram": "",
     "cuda_stream": "",
+    "device_id": ", use --cuda-device to select a CUDA GPU",
     "directml": ", use the main-pre-newbackend branch for DirectML",
     "disable_ipex_hijack": "",
     "disable_opt_split_attention": ", the default attention is already pytorch attention",
@@ -78,9 +78,14 @@ IGNORED = {
     "medvram": LOW_VRAM_HINT,
     "medvram_sdxl": LOW_VRAM_HINT,
     "nightly_builds": "",
+    "no_half_vae": ", use the --vae-in-fp32 flag or the VAE dtype setting instead",
+    "precision": ", use --all-in-fp32, --all-in-fp16, or the component dtype flags/settings instead",
     "sub_quad_q_chunk_size": SUB_QUAD_HINT,
     "sub_quad_kv_chunk_size": SUB_QUAD_HINT,
     "sub_quad_chunk_threshold": SUB_QUAD_HINT,
+    "upcast_sampling": ", precision upcasting is handled automatically by the ComfyUI backend",
+    "use_cpu": ", use --always-cpu to run on CPU",
+    "xformers_flash_attention": ", use --use-flash-attention or the Attention kernel setting instead",
 }
 
 
@@ -163,7 +168,7 @@ def enable_mslk_xformers(args, model_management):
 
 
 def console_log_level(args):
-    level = (getattr(args, "loglevel", None) or os.environ.get("SD_WEBUI_LOG_LEVEL") or "INFO").upper()
+    level = (getattr(args, "loglevel", None) or getattr(args, "verbose", None) or os.environ.get("SD_WEBUI_LOG_LEVEL") or "INFO").upper()
     return "WARNING" if level == "WARN" else level
 
 
@@ -275,6 +280,9 @@ def initialize():
     if args.cuda_device is not None:
         os.environ['CUDA_VISIBLE_DEVICES'] = str(args.cuda_device)
         print("Set device to:", args.cuda_device)
+
+    if getattr(args, "oneapi_device_selector", None) is not None:
+        os.environ["ONEAPI_DEVICE_SELECTOR"] = str(args.oneapi_device_selector)
 
     import torch
 

@@ -41,22 +41,11 @@ parser = argparse.ArgumentParser()
 #parser.add_argument("--tls-keyfile", type=str, help="Path to TLS (SSL) key file. Enables TLS, makes app accessible at https://... requires --tls-certfile to function")
 #parser.add_argument("--tls-certfile", type=str, help="Path to TLS (SSL) certificate file. Enables TLS, makes app accessible at https://... requires --tls-keyfile to function")
 
-parser.add_argument("--enable-cors-header", type=str, default=None, metavar="ORIGIN", nargs="?", const="*", help="Enable CORS (Cross-Origin Resource Sharing) with optional origin or allow all with default '*'.")
-parser.add_argument("--max-upload-size", type=float, default=100, help="Set the maximum upload size in MB.")
-
-parser.add_argument("--extra-model-paths-config", type=str, default=None, metavar="PATH", nargs='+', action='append', help="Load one or more extra_model_paths.yaml files.")
-parser.add_argument("--output-directory", type=str, default=None, help="Set the output directory.")
-parser.add_argument("--temp-directory", type=str, default=None)
-parser.add_argument("--input-directory", type=str, default=None)
-parser.add_argument("--auto-launch", action="store_true", help="Automatically launch in the default browser.")
-parser.add_argument("--disable-auto-launch", action="store_true", help="Disable auto launching the browser.")
 parser.add_argument("--cuda-device", type=int, default=None, metavar="DEVICE_ID", help="Set the id of the cuda device this instance will use.")
-
-parser.add_argument("--disable-attention-upcast", action="store_true", help="Disable all upcasting of attention. Should be unnecessary except for debugging.")
 
 parser.add_argument("--force-channels-last", action="store_true", help="Force channels last format when inferencing the models.")
 
-parser.add_argument("--directml", type=int, nargs="?", metavar="DIRECTML_DEVICE", const=-1, help="Use torch-directml.")
+parser.add_argument("--directml", type=int, nargs="?", metavar="DIRECTML_DEVICE", const=-1, help=argparse.SUPPRESS)
 
 parser.add_argument("--oneapi-device-selector", type=str, default=None, metavar="SELECTOR_STRING", help="Sets the oneAPI device(s) this instance will use.")
 
@@ -86,7 +75,7 @@ fpte_group.add_argument("--clip-in-fp16", action="store_true", help="Store text 
 fpte_group.add_argument("--clip-in-fp32", action="store_true", help="Store text encoder weights in fp32.")
 fpte_group.add_argument("--bf16-text-enc", action="store_true", help="Store text encoder weights in bf16.")
 
-parser.add_argument("--disable-ipex-hijack", action="store_true")
+parser.add_argument("--disable-ipex-hijack", action="store_true", help=argparse.SUPPRESS)
 
 parser.add_argument("--torch-compile", action='store_true', help="Enable torch.compile for potential speedups")
 parser.add_argument("--torch-compile-backend", type=str, default="inductor", choices=["inductor", "cudagraphs"], help="Backend for torch.compile. The cudagraphs backend is not used with sage attention")
@@ -115,14 +104,6 @@ class LatentPreviewMethod(enum.Enum):
     TAESD = "taesd"
 
 
-parser.add_argument("--preview-method", type=LatentPreviewMethod, default=LatentPreviewMethod.NoPreviews, help="Default preview method for sampler nodes.", action=EnumAction)
-
-parser.add_argument("--preview-size", type=int, default=512, help="Sets the maximum preview size for sampler nodes.")
-
-cache_group = parser.add_mutually_exclusive_group()
-cache_group.add_argument("--cache-classic", action="store_true", help="Use the old style (aggressive) caching.")
-cache_group.add_argument("--cache-lru", type=int, default=0, help="Use LRU caching with a maximum of N node results cached. May use more RAM/VRAM.")
-
 attn_group = parser.add_mutually_exclusive_group()
 attn_group.add_argument("--attention-split", action="store_true", help="Use the split cross attention optimization. Ignored when xformers is used.")
 attn_group.add_argument("--attention-quad", action="store_true", help="Use the sub-quadratic cross attention optimization . Ignored when xformers is used.")
@@ -141,7 +122,7 @@ parser.add_argument("--allow-fp16-accumulation", action="store_true", help="Enab
 vram_group = parser.add_mutually_exclusive_group()
 vram_group.add_argument("--always-gpu", action="store_true", help="Store and run everything (text encoders/CLIP models, etc... on the GPU).")
 vram_group.add_argument("--always-high-vram", action="store_true", help="By default models will be unloaded to CPU memory after being used. This option keeps them in GPU memory.")
-vram_group.add_argument("--always-normal-vram", action="store_true", help="Used to force normal vram use if lowvram gets automatically enabled.")
+vram_group.add_argument("--always-normal-vram", action="store_true", help=argparse.SUPPRESS)
 vram_group.add_argument("--always-low-vram", action="store_true", help="Split the unet in parts to use less vram.")
 vram_group.add_argument("--always-no-vram", action="store_true", help="When lowvram isn't enough.")
 vram_group.add_argument("--always-cpu", action="store_true", help="To use the CPU for everything (slow).")
@@ -160,8 +141,6 @@ parser.add_argument("--disable-nvml-pressure", action="store_true", help="Use CU
 parser.add_argument("--async-offload", action="store_true", help="Use async weight offloading with 2 streams. Enabled by default on Nvidia and AMD.")
 parser.add_argument("--disable-async-offload", action="store_true", help="Disable async weight offloading.")
 
-parser.add_argument("--default-hashing-function", type=str, choices=['md5', 'sha1', 'sha256', 'sha512'], default='sha256', help="Allows you to choose the hash function to use for duplicate filename / contents comparison. Default is sha256.")
-
 parser.add_argument("--always-offload-from-vram", action="store_true", help="Force reForge to agressively offload to regular ram instead of keeping models in vram when it can.")
 parser.add_argument("--pytorch-deterministic", action="store_true", help="Make pytorch use slower deterministic algorithms when it can. Note that this might not make images deterministic in all cases.")
 
@@ -175,27 +154,14 @@ parser.add_argument("--fast", nargs="*", type=PerformanceFeature, help="Enable s
 parser.add_argument("--mmap-torch-files", action="store_true", help="Use mmap when loading ckpt/pt files.")
 parser.add_argument("--disable-mmap", action="store_true", help="Don't use mmap when loading safetensors.")
 
-cm_group = parser.add_mutually_exclusive_group()
-cm_group.add_argument("--cuda-malloc", action="store_true", help="Enable cudaMallocAsync")
-cm_group.add_argument("--disable-cuda-malloc", action="store_true", help="Disable cudaMallocAsync.")
+parser.add_argument("--cuda-malloc", action="store_true", help="Enable cudaMallocAsync")
 
-parser.add_argument("--dont-print-server", action="store_true", help="Don't print server output.")
-parser.add_argument("--quick-test-for-ci", action="store_true", help="Quick test for CI.")
-parser.add_argument("--disable-server-log", action="store_true", help="Don't print server output.")
-parser.add_argument("--debug-mode", action="store_true", help="Enables more debug prints.")
-parser.add_argument("--is-windows-embedded-python", action="store_true", help="Windows standalone build: Enable convenient things that most people using the standalone windows build will probably enjoy (like auto opening the page on startup).")
-parser.add_argument("--disable-server-info", action="store_true", help="Disable saving prompt metadata in files.")
-parser.add_argument("--cuda-stream", action="store_true")
-parser.add_argument("--pin-shared-memory", action="store_true", help="Does nothing: pinned memory is enabled by default, --disable-pinned-memory disables it.")
+parser.add_argument("--cuda-stream", action="store_true", help=argparse.SUPPRESS)
+parser.add_argument("--pin-shared-memory", action="store_true", help=argparse.SUPPRESS)
 parser.add_argument("--disable-pinned-memory", action="store_true", help="Disable pinned memory use.")
-parser.add_argument("--nightly-builds", action="store_true", help="Use nightly PyTorch builds for compatible GPUs")
+parser.add_argument("--nightly-builds", action="store_true", help=argparse.SUPPRESS)
 
-parser.add_argument("--disable-metadata", action="store_true", help="Disable saving prompt metadata in files.")
-parser.add_argument("--disable-all-custom-nodes", action="store_true", help="Disable loading all custom nodes.")
-
-parser.add_argument("--multi-user", action="store_true", help="Enables per-user storage.")
-parser.add_argument("--verbose", default='INFO', const='DEBUG', nargs="?", choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'], help='Set the logging level')
-parser.add_argument("--log-stdout", action="store_true", help="Send normal process output to stdout instead of stderr (default).")
+parser.add_argument("--verbose", default=None, const='DEBUG', nargs="?", choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'], help='Set the logging level')
 
 def is_valid_directory(path: Optional[str]) -> Optional[str]:
     """Validate if the given path is a directory."""
@@ -207,13 +173,3 @@ def is_valid_directory(path: Optional[str]) -> Optional[str]:
     return path
 
 args = parser.parse_args([])
-
-if args.is_windows_embedded_python:
-    args.in_browser = True
-
-import logging
-logging_level = logging.INFO
-if args.debug_mode:
-    logging_level = logging.DEBUG
-    logging.basicConfig(format="%(message)s", level=logging_level)
-    

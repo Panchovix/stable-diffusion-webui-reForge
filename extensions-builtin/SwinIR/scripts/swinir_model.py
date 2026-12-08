@@ -20,7 +20,7 @@ class UpscalerSwinIR(Upscaler):
         self.name = "SwinIR"
         self.model_url = SWINIR_MODEL_URL
         self.model_name = "SwinIR 4x"
-        self.user_path = dirname
+        self.user_path = dirname or getattr(shared.cmd_opts, 'swinir_models_path', None)
         super().__init__()
         scalers = []
         model_files = self.find_models(ext_filter=[".pt", ".pth", ".safetensors"])

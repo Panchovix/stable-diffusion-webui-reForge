@@ -6,7 +6,7 @@ import PIL
 from PIL import Image
 
 import modules.shared
-from modules import modelloader, shared, devices
+from modules import modelloader, shared
 
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ class Upscaler:
         self.img = None
         self.output = None
         self.scale = 1
-        self.half = not modules.shared.cmd_opts.no_half
+        self.half = bool(getattr(shared.opts, 'prefer_fp16_upscalers', False))
         self.pre_pad = 0
         self.mod_scale = None
         self.model_download_path = None
@@ -60,10 +60,13 @@ class Upscaler:
         dest_w = int((img.width * scale) // 8 * 8)
         dest_h = int((img.height * scale) // 8 * 8)
 
-        if shared.opts.unload_sd_during_upscale: #is highly possible this doesn't work
-            shared.sd_model.to(devices.cpu)
-            devices.torch_gc()
-            logger.info("Stable Diffusion Model weights are being unloaded from VRAM to RAM prior to upscale")
+        if shared.opts.unload_sd_during_upscale:
+            import comfy.model_management as model_management
+            from modules_forge import forge_memory
+            model_management.unload_all_models()
+            forge_memory.drop_unloaded_models()
+            model_management.soft_empty_cache()
+            logger.info("Unloaded diffusion models from VRAM to RAM prior to upscale")
 
         for i in range(3):
             # Do not break the loop prior to do_upscale when img and dest are the same size.
@@ -87,10 +90,6 @@ class Upscaler:
 
         if img.width != dest_w or img.height != dest_h:
             img = img.resize((int(dest_w), int(dest_h)), resample=LANCZOS)
-
-        if shared.opts.unload_sd_during_upscale:
-            shared.sd_model.to(shared.device)
-            logger.info("Stable Diffusion Model weights are being reloaded from RAM to VRAM after upscale")
 
         return img
 
