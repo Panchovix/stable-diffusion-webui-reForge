@@ -336,6 +336,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * The Video tab adds a Mode selector (Text, Image, First & last frame, unlimited References, Control, Camera, Voice, and Animate), raw binary file inputs with previews, and generic recipe controls with infotext paste.
 * The Audio tab adds generic recipe accordions (`sa_conditioning`, `ace_encode`, `ace_tonemap`, `minimax_music_encode`, `yue2_encode`) with optional/required toggles, shared label isolation, and full infotext round-trip while keeping ACE-Step 1.5 musical controls intact.
 * Fixed Audio tab pruning in `family_controls._prune_unrendered`, `/sdapi/v1/options` checkpoint option ordering in `Api.set_config`, and incompatible `sd_vae` setting fallback on NativeModel checkpoints.
+* Extended `family_ui.latent_input()` to detect 1D audio and 3D video VAE safetensors headers so incompatible `sd_vae` settings fall back safely on classical SD1.5/SDXL checkpoints.
 * Updated `README.md` and `docs/model_families.md` for the Video and Audio tabs, modes, and recipe accordions.
 * Added reForge v2.0.0 release metadata (`forge_version.release`, footer link, and sysinfo `Release`) while preserving `f1`/`1.10.1` extension compatibility.
 * Added user-defined model and sampling presets (`presets.json`) with quick-apply bar and a Presets manager tab.

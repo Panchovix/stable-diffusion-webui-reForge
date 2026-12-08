@@ -31,6 +31,35 @@ def role_file(role, name):
     return next((entry['file'] for entry in entries(role) if name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])), None)
 
 
+_VAE_HEAD_MARKERS = (
+    (lambda h: 'decoder.conv_in_x_t.weight' in h and isinstance(h.get('decoder.conv_in.weight'), dict), lambda h: (h['decoder.conv_in.weight']['shape'][1], 5)),
+    (lambda h: 'decoder.layers.1.layers.0.beta' in h, lambda _h: (64, 3)),
+    (lambda h: 'dec_in_proj.weight' in h and 'decoder.model.0.weight_g' in h, lambda _h: (128, 3)),
+    (lambda h: 'pre_block.attn.zero_k_bias' in h, lambda _h: (32, 4)),
+    (lambda h: 'decoder.layers.3.transformers.0.pre_norm.alpha' in h, lambda _h: (256, 3)),
+    (lambda h: 'vocoder.backbone.channel_layers.0.0.bias' in h, lambda _h: (8, 4)),
+    (lambda h: 'vocoder.activation_post.downsample.lowpass.filter' in h, lambda _h: (20, 3)),
+    (lambda h: 'vocoder.resblocks.0.convs1.0.weight' in h or 'vocoder.vocoder.resblocks.0.convs1.0.weight' in h, lambda _h: (8, 4)),
+    (lambda h: 'decoder.unpatcher3d.wavelets' in h, lambda _h: (16, 5)),
+    (lambda h: 'decoder.up_blocks.0.res_blocks.0.conv1.conv.weight' in h, lambda _h: (128, 5)),
+    (lambda h: any(k in h for k in ('blocks.2.blocks.3.stack.5.weight', 'decoder.blocks.2.blocks.3.stack.5.weight', 'layers.4.layers.1.attn_block.attn.qkv.weight', 'encoder.layers.4.layers.1.attn_block.attn.qkv.weight')), lambda _h: (12, 5)),
+    (lambda h: 'decoder.transformer_blocks.0.scale1' in h or 'decoder.blocks.0.scale1' in h or 'encoder.down.5.block.0.nin_shortcut.weight' in h or ('blocks.0.scale1' in h and 'x_embedder.weight' in h), lambda _h: (24, 5)),
+    (lambda h: 'decoder.22.bias' in h and isinstance(h.get('decoder.1.weight'), dict), lambda h: (h['decoder.1.weight']['shape'][1], 5)),
+    (lambda h: 'decoder.up_blocks.2.upsamplers.0.upscale_conv.weight' in h, lambda _h: (16, 5)),
+    (lambda h: 'student.dconv_encoder.proj_out.weight' in h, lambda _h: (128, 4)),
+    (lambda h: 'geo_decoder.cross_attn_decoder.ln_1.bias' in h, lambda _h: (64, 3)),
+    (lambda h: 'lr_encoder.layers.0.weight' in h and 'condition_encoder.projection.weight' in h, lambda _h: (48, 5)),
+    (lambda h: any(k in h for k in ('backbone.1.0.block.0.1.num_batches_tracked', 'blocks.11.num_batches_tracked', 'encoder.backbone.1.0.block.0.1.num_batches_tracked')), lambda _h: (16, 4)),
+    (lambda h: 'pixel_space_vae' in h, lambda _h: (3, 4)),
+)
+
+
+def _header_conv_input(header, suffixes):
+    keys = sorted((key for key in header if key.endswith(suffixes) and isinstance(header.get(key), dict) and 'shape' in header[key]), key=len)
+    shape = header[keys[0]]['shape'] if keys else None
+    return (shape[1], len(shape)) if shape and len(shape) > 2 else None
+
+
 @functools.cache
 def latent_input(path, mtime):
     if not path.lower().endswith(('.safetensors', '.sft')):
@@ -38,9 +67,13 @@ def latent_input(path, mtime):
     with open(path, 'rb', buffering=0) as f:
         size = struct.unpack('<Q', model_index.read_exact(f, 8))[0]
         header = json.loads(model_index.read_exact(f, size))
-    keys = sorted((key for key in header if key.endswith(('decoder.conv_in.weight', 'decoder.conv1.weight'))), key=len)
-    shape = header[keys[0]]['shape'] if keys else None
-    return (shape[1], len(shape)) if shape and len(shape) > 2 else None
+    found = _header_conv_input(header, ('decoder.conv_in.weight', 'decoder.conv1.weight', 'decoder.conv_in.conv.weight', 'taesd_decoder.1.weight'))
+    if found is not None:
+        return found
+    for match, resolve in _VAE_HEAD_MARKERS:
+        if match(header):
+            return resolve(header)
+    return _header_conv_input(header, ('decoder.layers.0.weight_v', 'dec_in_proj.weight'))
 
 
 def vae_input(path, mtime=None):

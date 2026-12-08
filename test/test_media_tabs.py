@@ -1053,6 +1053,61 @@ def tabs1_bugfix_checks(checks):
     )
 
 
+def tabs2_bugfix_checks(checks):
+    import io
+    import struct
+    from contextlib import redirect_stdout
+    from modules_forge import families, family_ui
+    import comfy.supported_models
+
+    def write_header_sft(directory, name, tensors):
+        raw = json.dumps(tensors).encode("utf-8")
+        path = os.path.join(directory, name)
+        with open(path, "wb") as f:
+            f.write(struct.pack("<Q", len(raw)))
+            f.write(raw)
+        return path
+
+    sd15_stub = types.SimpleNamespace(latent_channels=4, sd_checkpoint_info=types.SimpleNamespace(title="sd15.safetensors"))
+    with tempfile.TemporaryDirectory() as td:
+        ace = write_header_sft(td, "ace_1.5_vae.safetensors", {
+            "decoder.layers.1.layers.0.beta": {"dtype": "F32", "shape": [1024], "data_offsets": [0, 0]},
+            "decoder.layers.0.weight_v": {"dtype": "F32", "shape": [2048, 64, 7], "data_offsets": [0, 0]},
+        })
+        h3_audio = write_header_sft(td, "minimax_h3_audio_vae.safetensors", {
+            "pre_block.attn.zero_k_bias": {"dtype": "F32", "shape": [1], "data_offsets": [0, 0]},
+            "dec_in_proj.weight": {"dtype": "F32", "shape": [2048, 32, 1], "data_offsets": [0, 0]},
+        })
+        ltx_vid = write_header_sft(td, "ltx-2.5-video-vae.safetensors", {
+            "decoder.conv_in_x_t.weight": {"dtype": "F32", "shape": [256, 48], "data_offsets": [0, 0]},
+            "decoder.conv_in.weight": {"dtype": "F32", "shape": [2048, 128], "data_offsets": [0, 0]},
+        })
+        hv_vid = write_header_sft(td, "hunyuan_video_vae.safetensors", {
+            "decoder.conv_in.conv.weight": {"dtype": "F32", "shape": [512, 16, 3, 3, 3], "data_offsets": [0, 0]},
+        })
+        sd_vae_file = write_header_sft(td, "sdxl_vae.safetensors", {
+            "decoder.conv_in.weight": {"dtype": "F32", "shape": [512, 4, 3, 3], "data_offsets": [0, 0]},
+        })
+
+        with redirect_stdout(io.StringIO()):
+            checks["bugfix: family_ui.latent_input detects 1D audio and 3D video VAEs and vae_fits rejects them on SD1.5/SDXL"] = (
+                family_ui.vae_input(ace) == (64, 3) and not family_ui.vae_fits(ace, sd15_stub)
+                and family_ui.vae_input(h3_audio) == (32, 4) and not family_ui.vae_fits(h3_audio, sd15_stub)
+                and family_ui.vae_input(ltx_vid) == (128, 5) and not family_ui.vae_fits(ltx_vid, sd15_stub)
+                and family_ui.vae_input(hv_vid) == (16, 5) and not family_ui.vae_fits(hv_vid, sd15_stub)
+                and family_ui.vae_input(sd_vae_file) == (4, 4) and family_ui.vae_fits(sd_vae_file, sd15_stub)
+            )
+
+    by_name = {cls.__name__: families.describe(cls) for cls in comfy.supported_models.models}
+    checks["video capabilities: WAN22_T2V exposes Text by default and Control in fun_control, while MiniMaxH3 fl2va and LTXAV expose Image"] = (
+        family_ui.video_capabilities(by_name["WAN22_T2V"])["modes"] == ("Text",)
+        and family_ui.video_capabilities(by_name["WAN22_T2V"], "fun_control")["modes"] == ("Text", "Control")
+        and family_ui.video_capabilities(by_name["MiniMaxH3"], "fl2va")["modes"] == ("Text", "Image", "First & last frame")
+        and family_ui.video_capabilities(by_name["MiniMaxH3"], "ref2va")["modes"] == ("Text", "References")
+        and family_ui.video_capabilities(by_name["LTXAV"], "distilled")["modes"] == ("Text", "Image", "First & last frame")
+    )
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -1065,6 +1120,7 @@ def run_checks():
     video_mode_checks(checks)
     audio_recipe_checks(checks)
     tabs1_bugfix_checks(checks)
+    tabs2_bugfix_checks(checks)
     model_selector_checks(checks, demo)
     generation_checks(checks)
 
