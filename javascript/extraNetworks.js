@@ -18,6 +18,7 @@ function toggleCss(key, css, enable) {
 function setupExtraNetworksForTab(tabname) {
     function registerPrompt(tabname, id) {
         var textarea = gradioApp().querySelector("#" + id + " > label > textarea");
+        if (!textarea) return;
 
         if (!activePromptTextarea[tabname]) {
             activePromptTextarea[tabname] = textarea;
@@ -169,13 +170,14 @@ function extraNetworksTabSelected(tabname, id, showPrompt, showNegativePrompt, t
 
 function applyExtraNetworkFilter(tabname_full) {
     var doFilter = function() {
+        var applyFunction = extraNetworksApplyFilter[tabname_full];
+        if (!applyFunction) {
+            return;
+        }
         gradioApp().querySelectorAll('#' + tabname_full + '_cards_html #' + tabname_full + '_controls').forEach(function(e) {
             e.remove();
         });
-        var applyFunction = extraNetworksApplyFilter[tabname_full];
-        if (applyFunction) {
-            applyFunction(true);
-        }
+        applyFunction(true);
     };
     setTimeout(doFilter, 1);
 }
@@ -620,14 +622,25 @@ function scheduleAfterScriptsCallbacks() {
 }
 
 onUiLoaded(function() {
-    var mutationObserver = new MutationObserver(function(m) {
+    function tryRunAfterScripts() {
         let existingSearchfields = gradioApp().querySelectorAll("[id$='_extra_search']").length;
-        let neededSearchfields = gradioApp().querySelectorAll("[id$='_extra_tabs'] > .tab-nav > button").length - 2;
+        let neededSearchfields = gradioApp().querySelectorAll("[id$='_extra_tabs'] .extra-page").length;
 
-        if (!executedAfterScripts && existingSearchfields >= neededSearchfields) {
-            mutationObserver.disconnect();
+        if (!executedAfterScripts && neededSearchfields > 0 && existingSearchfields >= neededSearchfields) {
             executedAfterScripts = true;
             scheduleAfterScriptsCallbacks();
+            return true;
+        }
+        return false;
+    }
+
+    if (tryRunAfterScripts()) {
+        return;
+    }
+
+    var mutationObserver = new MutationObserver(function() {
+        if (tryRunAfterScripts()) {
+            mutationObserver.disconnect();
         }
     });
     mutationObserver.observe(gradioApp(), {childList: true, subtree: true});
