@@ -438,7 +438,7 @@ HINTS = {
     'WAN21_FlowRVS': {
         'label': 'FlowRVS on Wan 2.1', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
         'defaults': {'steps': 4, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_flow_rvs': {}}},
-        'recipes': ('wan_flow_rvs',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan21_flow_rvs_mask_vae_bf16'}, 'smoke_verified': False,
+        'recipes': ('wan_flow_rvs',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan21_flow_rvs_mask_vae_bf16'}, 'smoke_verified': True,
     },
     'WAN21_Vace': {'label': 'Wan VACE', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     # the wan_camera recipe by default, with the frames, steps, CFG and sampler of Wan Fun Control

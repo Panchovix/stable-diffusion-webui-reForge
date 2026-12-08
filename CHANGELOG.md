@@ -1,5 +1,10 @@
 ## reForge: model families on the ComfyUI backend
 
+### Vision, depth, detection, segmentation, and FlowRVS:
+* Added native support for non-generative vision, geometry, detection, and segmentation tools (`BiRefNet`, `DepthAnything3`, `MoGe` v1/v2/v3, `LotusD`, `RT_DETR_v4`, `SAM3`/`SAM31`, and `SAM3DBody`) via `Extras` postprocessing accordions, ControlNet preprocessors (`depth_anything_3`, `depth_moge2`, `normal_moge2`, `depth_lotus`, `openpose_sam3d_body`, `normal_sam3d_body`, `depth_sam3d_body`), and `GET /sdapi/v1/vision/models` / `POST /sdapi/v1/vision/run` (#95).
+* Added folder roots and CLI flags `--geometry-estimation-dir`, `--detection-dir`, and `--background-removal-dir`, keeping non-generative weights filtered out of checkpoint/DiT selectors.
+* Enabled `WAN21_FlowRVS` (`FlowRVS on Wan 2.1`) in the Video tab using `wan21_flow_rvs_mask_vae_bf16` and input `control_video`.
+
 ### Settings, CLI cleanup, and media export:
 * Removed obsolete hypernetwork, `sd_unet`, dead CLI flags (keeping `--gfpgan-dir` and `--auto-launch` aliases, `--scunet-models-path`/`--swinir-models-path` wiring, `--verbose` loglevel, `--oneapi-device-selector`, and migration warnings for legacy flags), and 14 dead Settings while grouping classic-only SD1/SD2/SDXL options cleanly.
 * Added `fp8_e4m3fn_fast` (`sd_unet_dtype`), `sd_text_encoder_dtype`, `sd_vae_dtype`, `dynamic_vram`, `vram_headroom`, `fast_features`, `no_hashing`, `skip_load_model_at_start`, `upcast_attn`, unified `disable_mmap_load_safetensors`, `unload_sd_during_upscale`, `lora_in_memory_limit` LRU cache, ControlNet settings wiring, and `reForge Sampler Parameters` scheduler wiring.
