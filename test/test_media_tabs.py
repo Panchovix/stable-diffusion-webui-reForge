@@ -1150,6 +1150,107 @@ def token_length_checks(checks):
     )
 
 
+def opt_in_checks(checks, demo):
+    from modules import scripts, shared, ui_media_tabs
+
+    def make_class(name, title, tabs=None):
+        return type(
+            name,
+            (scripts.Script,),
+            {
+                "media_tabs": tabs,
+                "title": lambda self: title,
+                "show": lambda self, is_img2img: scripts.AlwaysVisible,
+            },
+        )
+
+    c_plain = make_class("PlainExt", "Custom Prompt Tool")
+    c_explicit_empty = make_class("ExplicitOff", "Refiner Style Blocker", ())
+    c_video_only = make_class("VideoOnly", "Video Helper", ("video",))
+    c_dyn = make_class("DynPrompts", "Dynamic Prompts v2.17.1")
+
+    s_plain = c_plain()
+    s_plain.infotext_fields = [("old", "x")]
+    s_plain.controls = ["old_ctrl"]
+    s_explicit = c_explicit_empty()
+    s_video_only = c_video_only()
+    s_dyn = c_dyn()
+    fake_txt2img = [s_plain, s_explicit, s_video_only, s_dyn]
+    fake_data = [scripts.ScriptClassData(type(x), f"{type(x).__name__}.py", "", type(x).__name__) for x in fake_txt2img]
+
+    checks["opt-in: settings options are registered"] = (
+        "media_tab_extra_scripts_video" in shared.opts.data_labels
+        and "media_tab_extra_scripts_audio" in shared.opts.data_labels
+    )
+
+    with mock.patch.dict(shared.opts.data, {
+        "media_tab_extra_scripts_video": ["custom prompt tool", "Refiner Style Blocker", "Uninstalled Extension"],
+        "media_tab_extra_scripts_audio": ["Custom Prompt Tool", "Video Helper"],
+    }), mock.patch.object(scripts.scripts_txt2img, "scripts", fake_txt2img):
+        checks["opt-in: choices exclude explicit media_tabs and MEDIA_SCRIPTS while keeping saved entries"] = (
+            scripts.media_opt_in_choices("video") == ["Custom Prompt Tool", "Uninstalled Extension"]
+            and scripts.media_opt_in_choices("audio") == ["Custom Prompt Tool"]
+        )
+        checks["opt-in: media_tabs respects user opt-in case-insensitively and preserves explicit media_tabs precedence"] = (
+            set(scripts.media_tabs(c_plain, s_plain)) == {"video", "audio"}
+            and scripts.media_tabs(c_explicit_empty, s_explicit) == ()
+            and scripts.media_tabs(c_video_only, s_video_only) == ("video",)
+            and set(scripts.media_tabs(c_dyn, s_dyn)) == {"video", "audio"}
+        )
+
+        by_cls = {type(x): x for x in fake_txt2img}
+        cloned = scripts.media_script(c_plain, "video", by_cls)
+        checks["opt-in: media_script clones opted-in extension cleanly without aliasing txt2img UI fields"] = (
+            cloned is not None
+            and cloned is not s_plain
+            and cloned.infotext_fields is None
+            and cloned.controls is None
+            and s_plain.infotext_fields == [("old", "x")]
+            and s_plain.controls == ["old_ctrl"]
+        )
+
+        with mock.patch.object(scripts, "scripts_data", fake_data):
+            video_runner = scripts.ScriptRunner()
+            video_runner.initialize_scripts(False, tabname="video")
+            audio_runner = scripts.ScriptRunner()
+            audio_runner.initialize_scripts(False, tabname="audio")
+            checks["opt-in: ScriptRunner loads opted-in txt2img scripts and still blocks explicit media_tabs overrides"] = (
+                [type(x).__name__ for x in video_runner.scripts] == ["PlainExt", "VideoOnly", "DynPrompts"]
+                and [type(x).__name__ for x in audio_runner.scripts] == ["PlainExt", "DynPrompts"]
+            )
+
+    config = demo.get_config_file()
+    elems = {c.get("props", {}).get("elem_id") for c in config["components"]}
+    checks["opt-in UI: accordion, checkbox group, save and apply buttons exist on both media tabs"] = {
+        f"{tab}_{suffix}"
+        for tab in ("video", "audio")
+        for suffix in (
+            "extra_extensions_accordion",
+            "extra_extensions_choices",
+            "extra_extensions_apply",
+            "extra_extensions_save",
+            "extra_extensions_status",
+        )
+    } <= elems
+
+    checks["opt-in UI: opt-in checkbox group stays outside tab.inputs generation args"] = all(
+        f"{tab}_extra_extensions_choices" not in {getattr(x, "elem_id", None) for x in ui_media_tabs.tabs[tab].inputs}
+        for tab in ("video", "audio")
+    )
+
+    with tempfile.NamedTemporaryFile("w+", suffix=".json") as tmp_cfg:
+        with mock.patch.object(shared, "config_filename", tmp_cfg.name), \
+             mock.patch.object(shared.cmd_opts, "freeze_settings", False), \
+             mock.patch.dict(shared.opts.data, {"media_tab_extra_scripts_video": []}):
+            status = ui_media_tabs._save_extra_extensions("video", ["  Custom Tool  ", "custom tool", "Other Tool"])
+            saved = json.loads(open(tmp_cfg.name, encoding="utf-8").read())
+            checks["opt-in UI: _save_extra_extensions normalizes deduplicated titles and persists config"] = (
+                "Saved 2 opt-in extension(s) for Video" in status
+                and shared.opts.data["media_tab_extra_scripts_video"] == ["Custom Tool", "Other Tool"]
+                and saved.get("media_tab_extra_scripts_video") == ["Custom Tool", "Other Tool"]
+            )
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -1166,6 +1267,7 @@ def run_checks():
     model_selector_checks(checks, demo)
     generation_checks(checks)
     token_length_checks(checks)
+    opt_in_checks(checks, demo)
 
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

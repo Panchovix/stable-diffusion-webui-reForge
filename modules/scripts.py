@@ -26,6 +26,12 @@ MEDIA_SCRIPTS = {
 lowercase title of their txt2img instance (fnmatch patterns). Such a script shows in a media tab as a copy of that
 instance, so its __init__ runs only for txt2img and img2img, as it expects."""
 
+MEDIA_OPT_IN_OPTIONS = {
+    'video': 'media_tab_extra_scripts_video',
+    'audio': 'media_tab_extra_scripts_audio',
+}
+"""Settings keys holding per-tab lists of txt2img script titles explicitly opted into the Video or Audio tab."""
+
 class MaskBlendArgs:
     def __init__(self, current_latent, nmask, init_latent, mask, blended_latent, denoiser=None, sigma=None):
         self.current_latent = current_latent
@@ -578,15 +584,85 @@ def wrap_call(func, filename, funcname, *args, default=None, **kwargs):
     return default
 
 
-def media_tabs(script_class, txt2img_script=None):
-    """The media tabs of a Script class, without making an instance: its media_tabs, or MEDIA_SCRIPTS by the title of its txt2img instance."""
+def _script_title_safe(script):
+    try:
+        return (script.title() or "").strip()
+    except Exception:
+        return ""
+
+
+def media_opt_in_titles(tabname):
+    """Normalized user opt-in script titles configured for tabname."""
+    key = MEDIA_OPT_IN_OPTIONS.get(tabname)
+    if not key:
+        return []
+    raw = shared.opts.data.get(key)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    seen = set()
+    titles = []
+    for item in raw:
+        title = str(item).strip() if item is not None else ""
+        low = title.lower()
+        if title and low not in seen:
+            seen.add(low)
+            titles.append(title)
+    return titles
+
+
+def media_opt_in_choices(tabname):
+    """Candidate txt2img script titles eligible for opt-in on tabname, plus unknown saved titles."""
+    if tabname not in MEDIA_TABS:
+        return []
+    by_lower = {}
+    blocked_lower = set()
+    source_scripts = getattr(scripts_txt2img, "scripts", None) or []
+    for script in source_scripts:
+        title = _script_title_safe(script)
+        if not title:
+            continue
+        low = title.lower()
+        if type(script).media_tabs is not None or tabname in media_tabs(type(script), script, include_opt_in=False):
+            blocked_lower.add(low)
+            continue
+        by_lower.setdefault(low, title)
+    for saved in media_opt_in_titles(tabname):
+        low = saved.lower()
+        if low not in blocked_lower:
+            by_lower.setdefault(low, saved)
+    return sorted(by_lower.values(), key=str.lower)
+
+
+def _clone_txt2img_script(source):
+    """Shallow-clone a txt2img script for a media tab without aliasing mutable UI component lists."""
+    if source is None:
+        return None
+    clone = copy.copy(source)
+    clone.infotext_fields = None
+    clone.paste_field_names = None
+    clone.controls = None
+    clone.group = None
+    clone.args_from = None
+    clone.args_to = None
+    return clone
+
+
+def media_tabs(script_class, txt2img_script=None, include_opt_in=True):
+    """The media tabs of a Script class, without making an instance: its media_tabs, MEDIA_SCRIPTS, or user opt-in."""
     tabs = script_class.media_tabs
     if tabs is not None:
         return (tabs,) if isinstance(tabs, str) else tuple(tabs)
     if txt2img_script is None:
         return ()
-    title = (txt2img_script.title() or "").lower()
-    return next((found for pattern, found in MEDIA_SCRIPTS.items() if fnmatch.fnmatchcase(title, pattern)), ())
+    title = (txt2img_script.title() or "").strip().lower()
+    if not title:
+        return ()
+    found = list(next((found for pattern, found in MEDIA_SCRIPTS.items() if fnmatch.fnmatchcase(title, pattern)), ()))
+    if include_opt_in:
+        for tab in MEDIA_TABS:
+            if tab not in found and any(saved.lower() == title for saved in media_opt_in_titles(tab)):
+                found.append(tab)
+    return tuple(found)
 
 
 def media_script(script_class, tabname, txt2img_scripts):
@@ -594,7 +670,7 @@ def media_script(script_class, tabname, txt2img_scripts):
     source = txt2img_scripts.get(script_class)
     if tabname not in media_tabs(script_class, source):
         return None
-    return script_class() if script_class.media_tabs is not None else copy.copy(source)
+    return script_class() if script_class.media_tabs is not None else _clone_txt2img_script(source)
 
 
 class ScriptRunner:
@@ -1060,7 +1136,7 @@ class ScriptRunner:
             for script_class in module.__dict__.values():
                 if type(script_class) == type and issubclass(script_class, Script):
                     source = next((x for x in scripts_txt2img.scripts if type(x) is script_class), None) if self.tabname in MEDIA_TABS and script_class.media_tabs is None else None
-                    self.scripts[si] = copy.copy(source) if source is not None else script_class()
+                    self.scripts[si] = _clone_txt2img_script(source) if source is not None else script_class()
                     self.scripts[si].filename = filename
                     self.scripts[si].args_from = args_from
                     self.scripts[si].args_to = args_to

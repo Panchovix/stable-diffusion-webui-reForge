@@ -343,6 +343,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Added user-defined model and sampling presets (`presets.json`) with quick-apply bar and a Presets manager tab.
 * Fixed prompt token counting (`sd_hijack.get_prompt_lengths`) for ComfyUI/audio tokenizers that include scalar or dict metadata (`MiniMax Music 3`, `YuE2`, `ACE-Step 1.5`).
 * Improved row spacing and button alignment in the Presets editor tab (`style.css`, `presets_editor.py`).
+* Added WebP showcase and example galleries to `README.md` (`docs/showcase/`, `docs/examples/`).
+* Added per-tab extension opt-in for `Video` and `Audio` tabs (`More extensions (opt-in)` panel and `media_tab_extra_scripts_video` / `media_tab_extra_scripts_audio` options).
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

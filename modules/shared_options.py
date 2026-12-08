@@ -8,6 +8,11 @@ from modules.options import options_section, OptionInfo, OptionHTML, categories
 from modules_forge import samplers_extra as k_diffusion_sampling
 from modules_forge import family_controls, user_presets
 
+
+def _media_opt_in_choices(tabname):
+    from modules import scripts
+    return scripts.media_opt_in_choices(tabname)
+
 options_templates = {}
 hide_dirs = shared.hide_dirs
 IMG2IMG_BATCH_ORDER_CHOICES = [
@@ -403,6 +408,8 @@ options_templates.update(options_section(('ui', "User interface", "ui"), {
     "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_text_encoder", "sd_vae", "CLIP_stop_at_last_layers"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": list(shared.opts.data_labels.keys())}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
     "ui_tab_order": OptionInfo([], "UI tab order", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
     "hidden_tabs": OptionInfo([], "Hidden UI tabs", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
+    "media_tab_extra_scripts_video": OptionInfo([], "Extra extensions enabled in Video tab", ui_components.DropdownMulti, lambda: {"choices": _media_opt_in_choices("video")}).info("Opt-in txt2img extensions shown in the Video tab. Extensions targeting image models may not work on video models.").needs_reload_ui(),
+    "media_tab_extra_scripts_audio": OptionInfo([], "Extra extensions enabled in Audio tab", ui_components.DropdownMulti, lambda: {"choices": _media_opt_in_choices("audio")}).info("Opt-in txt2img extensions shown in the Audio tab. Extensions targeting image models may not work on audio models.").needs_reload_ui(),
     "ui_reorder_list": OptionInfo([], "UI item order for txt2img/img2img tabs", ui_components.DropdownMulti, lambda: {"choices": list(shared_items.ui_reorder_categories())}).info("selected items appear first").needs_reload_ui(),
     "gradio_theme": OptionInfo("Default", "Gradio theme", ui_components.DropdownEditable, lambda: {"choices": ["Default"] + shared_gradio_themes.gradio_hf_hub_themes}).info("you can also manually enter any of themes from the <a href='https://huggingface.co/spaces/gradio/theme-gallery'>gallery</a>.").needs_reload_ui(),
     "gradio_themes_cache": OptionInfo(True, "Cache gradio themes locally").info("disable to update the selected Gradio theme"),

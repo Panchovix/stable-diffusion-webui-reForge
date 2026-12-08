@@ -1755,3 +1755,25 @@ body.resizing .resize-handle {
     min-height: 1.4em;
     padding: 0.15em 0.25em;
 }
+
+.media-opt-in-accordion {
+    margin-top: 0.35em;
+}
+
+.media-opt-in-note {
+    font-size: 0.9em;
+    color: var(--body-text-color-subdued, #9ca3af);
+    margin-bottom: 0.35em;
+}
+
+.media-opt-in-status {
+    font-size: 0.9em;
+    margin-top: 0.25em;
+}
+
+#video_extra_extensions_actions,
+#audio_extra_extensions_actions {
+    gap: 0.5rem;
+    align-items: center;
+    margin-top: 0.35em;
+}

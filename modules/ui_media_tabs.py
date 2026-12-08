@@ -182,6 +182,79 @@ def create_ui():
     return [None if LABELS[tabname] in shared.opts.hidden_tabs else create_tab(tabname) for tabname in scripts.MEDIA_TABS]
 
 
+def _save_extra_extensions(tabname, selected):
+    """Persist per-tab opt-in txt2img extension titles for Video or Audio."""
+    key = scripts.MEDIA_OPT_IN_OPTIONS.get(tabname)
+    if not key:
+        return ""
+    raw = selected if isinstance(selected, (list, tuple)) else []
+    seen = set()
+    cleaned = []
+    for item in raw:
+        title = str(item).strip() if item is not None else ""
+        low = title.lower()
+        if title and low not in seen:
+            seen.add(low)
+            cleaned.append(title)
+    if key in shared.opts.data_labels:
+        shared.opts.set(key, cleaned)
+    else:
+        shared.opts.data[key] = cleaned
+    if not shared.cmd_opts.freeze_settings:
+        shared.opts.save(shared.config_filename)
+    return f"<div class='media-opt-in-status'>Saved {len(cleaned)} opt-in extension(s) for {LABELS[tabname]}. Reload UI to apply.</div>"
+
+
+def _create_extra_extensions_ui(tabname):
+    choices = scripts.media_opt_in_choices(tabname)
+    saved_lower = {x.lower() for x in scripts.media_opt_in_titles(tabname)}
+    active = [x for x in choices if x.lower() in saved_lower]
+    acc_label = f"More extensions (opt-in: {len(active)} active)" if active else "More extensions (opt-in)"
+    with gr.Accordion(acc_label, open=False, elem_id=f"{tabname}_extra_extensions_accordion", elem_classes=["media-opt-in-accordion"]):
+        gr.HTML(
+            f"<div class='media-opt-in-note'>Only prompt or text extensions are likely to work reliably in {LABELS[tabname]}. "
+            "Image-specific extensions may do nothing or error. Applying reloads the UI.</div>",
+            elem_id=f"{tabname}_extra_extensions_note",
+        )
+        choices_cb = gr.CheckboxGroup(
+            label=f"Enable additional txt2img extensions in {LABELS[tabname]}",
+            choices=choices,
+            value=active,
+            visible=bool(choices),
+            interactive=True,
+            elem_id=f"{tabname}_extra_extensions_choices",
+        )
+        choices_cb.do_not_save_to_config = True
+        if not choices:
+            gr.HTML(
+                "<div class='media-opt-in-note'>No additional txt2img extensions are currently available to opt in.</div>",
+                elem_id=f"{tabname}_extra_extensions_empty",
+            )
+        with FormRow(elem_id=f"{tabname}_extra_extensions_actions", equal_height=False):
+            apply_btn = gr.Button("Apply & Reload UI", variant="primary", interactive=bool(choices), elem_id=f"{tabname}_extra_extensions_apply")
+            save_btn = gr.Button("Save only", variant="secondary", interactive=bool(choices), elem_id=f"{tabname}_extra_extensions_save")
+        status_html = gr.HTML("", elem_id=f"{tabname}_extra_extensions_status")
+
+        save_btn.click(
+            fn=lambda sel, t=tabname: _save_extra_extensions(t, sel),
+            inputs=[choices_cb],
+            outputs=[status_html],
+            show_progress=False,
+        )
+        apply_btn.click(
+            fn=lambda sel, t=tabname: _save_extra_extensions(t, sel),
+            inputs=[choices_cb],
+            outputs=[status_html],
+            show_progress=False,
+        ).then(
+            fn=shared.state.request_restart,
+            _js="restart_reload",
+            inputs=[],
+            outputs=[],
+        )
+    return choices_cb
+
+
 def bind_settings(demo, settings):
     """Connect per-tab model selectors and mismatch banners with global checkpoint settings."""
     def in_demo(comp):
@@ -319,6 +392,8 @@ def create_tab(tabname):
 
                     if category not in {"accordions"}:
                         runner.setup_ui_for_section(category)
+
+                tab.extra_extensions_choices = _create_extra_extensions_ui(tabname)
 
             output_panel = ui_common.create_output_panel(tabname, opts.outdir_txt2img_samples, toprow, send_to=False)
             output_panel.generation_info_button.click(fn=selected_media(tabname), _js="function(x, y){ return [x, selected_gallery_index()] }", inputs=[output_panel.generation_info, output_panel.infotext],
