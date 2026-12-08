@@ -432,6 +432,34 @@ def ui_gradio4_checks():
     if not checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"]:
         print("NODE STDERR:", node_res.stdout, node_res.stderr)
 
+    # 8. gradio_extensions skips callbacks on render=False shadow updates outside gr.Blocks
+    import gradio.context
+    from modules import script_callbacks
+
+    assert gradio.context.Context.root_block is None
+    with mock.patch.object(script_callbacks, "before_component_callback") as before_cb, \
+         mock.patch.object(script_callbacks, "after_component_callback") as after_cb:
+        gr.Textbox(elem_id="settings_json", render=False)
+        gr.Column(elem_id="shadow_col", render=False)
+        shadow_skipped = before_cb.call_count == 0 and after_cb.call_count == 0
+
+        with gr.Blocks():
+            before_cb.reset_mock()
+            after_cb.reset_mock()
+            tb = gr.Textbox(elem_id="settings_json")
+            col = gr.Column(elem_id="real_col")
+            with col:
+                pass
+            real_after_ids = [getattr(call.args[0], "elem_id", None) for call in after_cb.call_args_list]
+            real_triggered = (
+                before_cb.call_count >= 2
+                and getattr(tb, "elem_id", None) in real_after_ids
+                and getattr(col, "elem_id", None) in real_after_ids
+            )
+    checks["gradio_extensions skips callbacks on render=False shadow updates outside Blocks but fires inside Blocks"] = (
+        shadow_skipped and real_triggered
+    )
+
     return checks
 
 

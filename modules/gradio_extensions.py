@@ -6,6 +6,7 @@ from functools import wraps
 import gradio as gr
 import gradio.blocks
 import gradio.component_meta
+import gradio.context
 import gradio.events
 import gradio.networking
 import httpx
@@ -43,20 +44,23 @@ def add_classes_to_gradio_component(comp: gr.components.Component):
 
 def Component_init(self, *args, **kwargs):
     self.webui_tooltip = kwargs.pop("tooltip", None)
+    shadow = kwargs.get("render", True) is False and gradio.context.Context.root_block is None
 
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.before_component(self, **kwargs)
+    if not shadow:
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.before_component(self, **kwargs)
 
-    scripts.script_callbacks.before_component_callback(self, **kwargs)
+        scripts.script_callbacks.before_component_callback(self, **kwargs)
 
     res = original_Component_init(self, *args, **kwargs)
 
     add_classes_to_gradio_component(self)
 
-    scripts.script_callbacks.after_component_callback(self, **kwargs)
+    if not shadow:
+        scripts.script_callbacks.after_component_callback(self, **kwargs)
 
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.after_component(self, **kwargs)
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.after_component(self, **kwargs)
 
     return res
 
@@ -74,19 +78,23 @@ def Block_get_config(self):
 
 
 def BlockContext_init(self, *args, **kwargs):
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.before_component(self, **kwargs)
+    shadow = kwargs.get("render", True) is False and gradio.context.Context.root_block is None
 
-    scripts.script_callbacks.before_component_callback(self, **kwargs)
+    if not shadow:
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.before_component(self, **kwargs)
+
+        scripts.script_callbacks.before_component_callback(self, **kwargs)
 
     res = original_BlockContext_init(self, *args, **kwargs)
 
     add_classes_to_gradio_component(self)
 
-    scripts.script_callbacks.after_component_callback(self, **kwargs)
+    if not shadow:
+        scripts.script_callbacks.after_component_callback(self, **kwargs)
 
-    if scripts.scripts_current is not None:
-        scripts.scripts_current.after_component(self, **kwargs)
+        if scripts.scripts_current is not None:
+            scripts.scripts_current.after_component(self, **kwargs)
 
     return res
 
