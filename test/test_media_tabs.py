@@ -141,7 +141,18 @@ def ui_checks(checks, demo):
     checks["tabs: every event of the UI points to components that exist, the tabs have their toprow, outputs and Extra Networks"] = not missing and {
         f"{tab}_{x}" for tab in ("video", "audio") for x in ("generate", "prompt", "gallery", "video", "audio", "extra_tabs", "steps", "seed", "cfg_scale", "batch_count")} <= elems and {"tab_video", "tab_audio"} <= elems
     checks["tabs: the Video tab has a size, the Audio tab a batch size and no size"] = {"video_width", "video_height", "audio_batch_size"} <= elems and not {"audio_width", "audio_height", "video_batch_size"} & elems
-    checks["tabs: no send to buttons under the outputs of the media tabs"] = not any(x and x.startswith(("video_send_to", "audio_send_to")) for x in elems)
+    expected_video_send = {"video_send_to_txt2img", "video_send_to_img2img", "video_send_to_inpaint", "video_send_to_extras"}
+    comp_by_elem = {c.get("props", {}).get("elem_id"): c["id"] for c in config["components"] if c.get("props", {}).get("elem_id")}
+    deps_list = config["dependencies"]
+    video_send_wired = all(
+        elem in comp_by_elem
+        and any(d.get("targets") == [(comp_by_elem[elem], "click")] for d in deps_list)
+        and any(f"switch_to_{elem.removeprefix('video_send_to_')}" in (d.get("js") or "") for d in deps_list if d.get("trigger_after") is not None)
+        for elem in expected_video_send
+    )
+    checks["tabs: Video has Send to buttons (txt2img, img2img, inpaint, extras) wired with switch_to_*; Audio has none"] = (
+        expected_video_send <= elems and video_send_wired and not any(x and x.startswith("audio_send_to") for x in elems)
+    )
 
     video, audio = (scripts.scripts_video.script("Family").family, scripts.scripts_audio.script("Family").family)
     checks["Family in the Video tab: Family and Video only, first and last frame as files of bytes, Upscale by 1 to 8 as the API"] = (

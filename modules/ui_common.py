@@ -21,6 +21,7 @@ image_symbol = '\U0001f5bc\ufe0f' # 🖼️
 painter_symbol = '\U0001f3a8\ufe0f' # 🎨️
 measure_symbol = '\U0001f4d0' # 📐
 movie_symbol = '\U0001f3ac' # 🎬
+paste_symbol = '\u2199\ufe0f' # ↙️
 sparkle_symbol = '\u2728' # ✨
 
 
@@ -230,11 +231,23 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                     res.save = save
                     res.save_zip = save_zip
 
+                if send_to is True:
+                    send_targets = ('img2img', 'inpaint', 'extras')
+                elif send_to:
+                    send_targets = tuple(send_to)
+                else:
+                    send_targets = ()
+
+                button_specs = {
+                    'txt2img': (paste_symbol, "Send generation parameters to txt2media tab."),
+                    'img2img': (image_symbol, "Send image and generation parameters to img2img tab."),
+                    'inpaint': (painter_symbol, "Send image and generation parameters to img2img inpaint tab."),
+                    'extras': (measure_symbol, "Send image and generation parameters to extras tab."),
+                }
                 buttons = {
-                    'img2img': ToolButton(image_symbol, elem_id=f'{tabname}_send_to_img2img', tooltip="Send image and generation parameters to img2img tab."),
-                    'inpaint': ToolButton(painter_symbol, elem_id=f'{tabname}_send_to_inpaint', tooltip="Send image and generation parameters to img2img inpaint tab."),
-                    'extras': ToolButton(measure_symbol, elem_id=f'{tabname}_send_to_extras', tooltip="Send image and generation parameters to extras tab."),
-                } if send_to else {}
+                    target: ToolButton(button_specs[target][0], elem_id=f'{tabname}_send_to_{target}', tooltip=button_specs[target][1])
+                    for target in send_targets if target in button_specs
+                }
 
                 if tabname == 'txt2img':
                     res.button_upscale = ToolButton(sparkle_symbol, elem_id=f'{tabname}_upscale', tooltip="Create an upscaled version of the current image using hires fix settings.")
@@ -311,11 +324,23 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                 paste_field_names = modules.scripts.scripts_txt2img.paste_field_names
             elif tabname == "img2img":
                 paste_field_names = modules.scripts.scripts_img2img.paste_field_names
+            elif tabname == "video":
+                paste_field_names = list(modules.scripts.scripts_video.paste_field_names)
 
+            source_tabname = tabname if tabname in ("txt2img", "video") else None
             for paste_tabname, paste_button in buttons.items():
+                target_field_names = list(paste_field_names)
+                if tabname == "video":
+                    extra_names = ["CFG scale", "Sampler", "Schedule type", "Variant", "Shift"]
+                    if paste_tabname == "txt2img":
+                        extra_names += ["Size-1", "Size-2", "Frames", "FPS"]
+                    target_field_names = list(dict.fromkeys(target_field_names + extra_names))
                 parameters_copypaste.register_paste_params_button(parameters_copypaste.ParamBinding(
-                    paste_button=paste_button, tabname=paste_tabname, source_tabname="txt2img" if tabname == "txt2img" else None, source_image_component=res.gallery,
-                    paste_field_names=paste_field_names
+                    paste_button=paste_button,
+                    tabname=paste_tabname,
+                    source_tabname=source_tabname,
+                    source_image_component=None if paste_tabname == "txt2img" else res.gallery,
+                    paste_field_names=target_field_names,
                 ))
 
     return res
