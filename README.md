@@ -6,6 +6,20 @@ The name "Forge" is inspired from "Minecraft Forge". This project is aimed at be
 
 ReForge will have some work and is WIP to update to latest samplers, model supports and more.
 
+# Showcase
+
+| `txt2media` — Anima | `txt2media` — MOSS-Image |
+| :---: | :---: |
+| ![Anima in txt2media](docs/showcase/anima.webp) | ![MOSS-Image in txt2media](docs/showcase/moss.webp) |
+| `anima-base-v1.0` · 1024×1024 · Euler / Simple · 30 steps · CFG 4 | `moss_image_sft_bf16` · 1024×1024 · ER SDE / Simple · 25 steps · CFG 2.5 |
+
+| `Video` tab — MiniMax H3 | `Audio` tab — MiniMax Music 3 |
+| :---: | :---: |
+| ![MiniMax H3 in Video tab](docs/showcase/minimax_h3_video.webp) | ![MiniMax Music 3 in Audio tab](docs/showcase/minimax_music3_audio.webp) |
+| `minimax_h3_fl2va_pruned_bf16` · 768×448 · 39 frames @ 24 fps · DPM++ 2M · 20 steps · Shift 12 | `minimax_music3_dit_fp16` · 20 s FLAC + waveform · Euler / Simple · 30 steps · CFG 1.7 |
+
+More examples (`SDXL v-pred`, `SDXL Rectified Flow`, `Krea 2`, `MiniMax H3 Image`, Family accordions, Video HTML5 player, Audio controls, and Presets editor): [docs/examples/README.md](docs/examples/README.md).
+
 # Branches
 
 * main: Main branch. Since 12-07-26 it carries the new backend (ComfyUI backend, Gradio 4.40.0), merged from dev.
