@@ -212,6 +212,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Known issue: on Flux.1 or Flux2, setting the text encoder back to Automatic fails with `needs a text encoder`; pick a text encoder file or another checkpoint.
 
 ### Fixes and API:
+* A1111 ancestral and SDE samplers (`Euler a`, `DPM2 a`, `DPM++ 2S a`, `DPM++ SDE`, `DPM++ 2M SDE`, `DPM++ 3M SDE`, plus `Euler a Comfy`) now use ComfyUI `CONST`/Rectified-Flow-aware samplers when `model_sampling` is `CONST` (such as SDXL Rectified Flow via Advanced Model Sampling).
 * Fixed broken ControlNet preprocessors (pidinet, uniformer, normalbae, depth_anything_v2); insightface, mediapipe and others load on demand (#269).
 * Added ComfyUI EasyCache and LazyCache in Settings > Optimizations, with API fields and infotext, `Off` by default (#449).
 * `<lora:...>` takes `schedule=`, `start`, `end` and `mask` for per-step LoRA scheduling and spatial masking through ComfyUI hooks (#199).
@@ -354,6 +355,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Added WebP showcase and example galleries to `README.md` (`docs/showcase/`, `docs/examples/`).
 * Added per-tab extension opt-in for `Video` and `Audio` tabs (`More extensions (opt-in)` panel and `media_tab_extra_scripts_video` / `media_tab_extra_scripts_audio` options).
 * Added Send to (`img2img`, `inpaint`, `extras`) buttons under the Video tab gallery so generated still frames or video previews can be sent straight to image workflows.
+* Video tab `Frames` input now keeps `minimum=1` so families with frame offset > 1 (such as MiniMax H3) can generate 1-frame still images from the UI.
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 

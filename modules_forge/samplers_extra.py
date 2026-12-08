@@ -411,11 +411,13 @@ def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None,
 
 @torch.no_grad()
 def sample_euler_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None, euler_ancestral_og_eta=None, euler_ancestral_og_s_noise=None):
-    if hasattr(model, 'model_sampling') and isinstance(model.model_sampling, CONST):
-        return sample_euler_ancestral_RF(model, x, sigmas, extra_args, callback, disable, eta, s_noise, noise_sampler)
     """Ancestral sampling with Euler method steps."""
-    eta = euler_ancestral_og_eta
-    s_noise = euler_ancestral_og_s_noise
+    eta = 1.0 if euler_ancestral_og_eta is None else euler_ancestral_og_eta
+    s_noise = 1.0 if euler_ancestral_og_s_noise is None else euler_ancestral_og_s_noise
+    patcher = getattr(getattr(model, 'inner_model', None), 'model_patcher', None)
+    ms = patcher.get_model_object('model_sampling') if patcher is not None else getattr(model, 'model_sampling', None)
+    if isinstance(ms, CONST):
+        return sample_euler_ancestral_RF(model, x, sigmas, extra_args, callback, disable, eta, s_noise, noise_sampler)
 
     extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)

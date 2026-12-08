@@ -763,7 +763,7 @@ def refresh(previous, *values):
         if video:
             # every update of a gr.Number sends its step, 1 when it is not given
             rule, frames, rate = video_defaults(v.family)
-            out[c.frames] = gr.update(minimum=rule['offset'], step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh else {}))
+            out[c.frames] = gr.update(minimum=1, step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh else {}))
         if video and fresh:
             out[c.fps] = gr.update(value=rate)
             out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')

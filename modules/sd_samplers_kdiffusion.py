@@ -1,5 +1,8 @@
+import contextlib
 import torch
 import inspect
+import comfy.model_sampling
+from comfy.k_diffusion import sampling as comfy_sampling
 from modules import sd_samplers_common, sd_samplers_extra, sd_samplers_cfg_denoiser, sd_schedulers
 from modules.sd_samplers_cfg_denoiser import CFGDenoiser  # noqa: F401
 from modules.script_callbacks import ExtraNoiseParams, extra_noise_callback
@@ -71,6 +74,15 @@ sampler_extra_params.update({
 
 k_diffusion_samplers_map = {x.name: x for x in samplers_data_k_diffusion}
 k_diffusion_scheduler = {x.name: x.function for x in sd_schedulers.schedulers}
+
+_CONST_COMFY_SAMPLERS = {
+    'sample_euler_ancestral': 'sample_euler_ancestral_RF',
+    'sample_dpm_2_ancestral': 'sample_dpm_2_ancestral_RF',
+    'sample_dpmpp_2s_ancestral': 'sample_dpmpp_2s_ancestral_RF',
+    'sample_dpmpp_sde': 'sample_dpmpp_sde',
+    'sample_dpmpp_2m_sde': 'sample_dpmpp_2m_sde',
+    'sample_dpmpp_3m_sde': 'sample_dpmpp_3m_sde',
+}
 
 
 class CFGDenoiserKDiffusion(sd_samplers_cfg_denoiser.CFGDenoiser):
@@ -189,68 +201,86 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         return sigmas.cpu()
 
+    def _resolve_sampling_func(self, unet):
+        funcname = getattr(self, 'funcname', None)
+        if funcname in _CONST_COMFY_SAMPLERS and getattr(self.func, '__module__', '') == 'k_diff.k_diffusion.sampling':
+            model_sampling = unet.get_model_object('model_sampling')
+            if isinstance(model_sampling, comfy.model_sampling.CONST):
+                return getattr(comfy_sampling, _CONST_COMFY_SAMPLERS[funcname])
+        return self.func
+
+    @contextlib.contextmanager
+    def _sampling_func_for(self, unet):
+        orig_func = self.func
+        self.func = self._resolve_sampling_func(unet)
+        try:
+            yield
+        finally:
+            self.func = orig_func
+
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         unet = self.model_wrap.inner_model.forge_objects.unet
         sampling_prepare(unet, x=x)
         lazy_table(self.model_wrap)
 
-        self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
-        self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
+        with self._sampling_func_for(unet):
+            self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
+            self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
 
-        steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
+            steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
 
-        sigmas = self.get_sigmas(p, steps).to(x.device)
-        sigma_sched = sigmas[steps - t_enc - 1:]
+            sigmas = self.get_sigmas(p, steps).to(x.device)
+            sigma_sched = sigmas[steps - t_enc - 1:]
 
-        x = x.to(noise)
-        xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
+            x = x.to(noise)
+            xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
 
-        if opts.img2img_extra_noise > 0:
-            p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
-            extra_noise_params = ExtraNoiseParams(noise, x, xi)
-            extra_noise_callback(extra_noise_params)
-            noise = extra_noise_params.noise
-            xi += noise * opts.img2img_extra_noise
+            if opts.img2img_extra_noise > 0:
+                p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
+                extra_noise_params = ExtraNoiseParams(noise, x, xi)
+                extra_noise_callback(extra_noise_params)
+                noise = extra_noise_params.noise
+                xi += noise * opts.img2img_extra_noise
 
-        extra_params_kwargs = self.initialize(p)
-        parameters = inspect.signature(self.func).parameters
+            extra_params_kwargs = self.initialize(p)
+            parameters = inspect.signature(self.func).parameters
 
-        if 'sigma_min' in parameters:
-            ## last sigma is zero which isn't allowed by DPM Fast & Adaptive so taking value before last
-            extra_params_kwargs['sigma_min'] = sigma_sched[-2]
-        if 'sigma_max' in parameters:
-            extra_params_kwargs['sigma_max'] = sigma_sched[0]
-        if 'n' in parameters:
-            extra_params_kwargs['n'] = len(sigma_sched) - 1
-        if 'sigma_sched' in parameters:
-            extra_params_kwargs['sigma_sched'] = sigma_sched
-        if 'sigmas' in parameters:
-            extra_params_kwargs['sigmas'] = sigma_sched
+            if 'sigma_min' in parameters:
+                ## last sigma is zero which isn't allowed by DPM Fast & Adaptive so taking value before last
+                extra_params_kwargs['sigma_min'] = sigma_sched[-2]
+            if 'sigma_max' in parameters:
+                extra_params_kwargs['sigma_max'] = sigma_sched[0]
+            if 'n' in parameters:
+                extra_params_kwargs['n'] = len(sigma_sched) - 1
+            if 'sigma_sched' in parameters:
+                extra_params_kwargs['sigma_sched'] = sigma_sched
+            if 'sigmas' in parameters:
+                extra_params_kwargs['sigmas'] = sigma_sched
 
-        if self.config.options.get('brownian_noise', False):
-            noise_sampler = self.create_noise_sampler(x, sigmas, p)
-            extra_params_kwargs['noise_sampler'] = noise_sampler
+            if self.config.options.get('brownian_noise', False):
+                noise_sampler = self.create_noise_sampler(x, sigmas, p)
+                extra_params_kwargs['noise_sampler'] = noise_sampler
 
-        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
-            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+            if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
+                extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
 
-        if self.config.options.get('solver_type', None) == 'heun':
-            extra_params_kwargs['solver_type'] = 'heun'
+            if self.config.options.get('solver_type', None) == 'heun':
+                extra_params_kwargs['solver_type'] = 'heun'
 
-        self.model_wrap_cfg.init_latent = x
-        self.last_latent = x
-        self.sampler_extra_args = {
-            'cond': conditioning,
-            'image_cond': image_conditioning,
-            'uncond': unconditional_conditioning,
-            'cond_scale': p.cfg_scale,
-            's_min_uncond': self.s_min_uncond
-        }
+            self.model_wrap_cfg.init_latent = x
+            self.last_latent = x
+            self.sampler_extra_args = {
+                'cond': conditioning,
+                'image_cond': image_conditioning,
+                'uncond': unconditional_conditioning,
+                'cond_scale': p.cfg_scale,
+                's_min_uncond': self.s_min_uncond
+            }
 
-        try:
-            samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
-        finally:
-            sampling_cleanup(shared.sd_model.forge_objects.unet)
+            try:
+                samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
+            finally:
+                sampling_cleanup(shared.sd_model.forge_objects.unet)
 
         self.add_infotext(p)
 
@@ -261,55 +291,56 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         sampling_prepare(unet, x=x)
         lazy_table(self.model_wrap)
 
-        self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
-        self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
+        with self._sampling_func_for(unet):
+            self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
+            self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
 
-        steps = steps or p.steps
+            steps = steps or p.steps
 
-        sigmas = self.get_sigmas(p, steps).to(x.device)
+            sigmas = self.get_sigmas(p, steps).to(x.device)
 
-        if opts.sgm_noise_multiplier:
-            p.extra_generation_params["SGM noise multiplier"] = True
-            x = x * torch.sqrt(1.0 + sigmas[0] ** 2.0)
-        else:
-            x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
+            if opts.sgm_noise_multiplier:
+                p.extra_generation_params["SGM noise multiplier"] = True
+                x = x * torch.sqrt(1.0 + sigmas[0] ** 2.0)
+            else:
+                x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
 
-        extra_params_kwargs = self.initialize(p)
-        parameters = inspect.signature(self.func).parameters
+            extra_params_kwargs = self.initialize(p)
+            parameters = inspect.signature(self.func).parameters
 
-        if 'n' in parameters:
-            extra_params_kwargs['n'] = steps
+            if 'n' in parameters:
+                extra_params_kwargs['n'] = steps
 
-        if 'sigma_min' in parameters:
-            extra_params_kwargs['sigma_min'] = self.model_wrap.sigmas[0].item()
-            extra_params_kwargs['sigma_max'] = self.model_wrap.sigmas[-1].item()
+            if 'sigma_min' in parameters:
+                extra_params_kwargs['sigma_min'] = self.model_wrap.sigmas[0].item()
+                extra_params_kwargs['sigma_max'] = self.model_wrap.sigmas[-1].item()
 
-        if 'sigmas' in parameters:
-            extra_params_kwargs['sigmas'] = sigmas
+            if 'sigmas' in parameters:
+                extra_params_kwargs['sigmas'] = sigmas
 
-        if self.config.options.get('brownian_noise', False):
-            noise_sampler = self.create_noise_sampler(x, sigmas, p)
-            extra_params_kwargs['noise_sampler'] = noise_sampler
+            if self.config.options.get('brownian_noise', False):
+                noise_sampler = self.create_noise_sampler(x, sigmas, p)
+                extra_params_kwargs['noise_sampler'] = noise_sampler
 
-        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
-            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+            if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
+                extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
 
-        if self.config.options.get('solver_type', None) == 'heun':
-            extra_params_kwargs['solver_type'] = 'heun'
+            if self.config.options.get('solver_type', None) == 'heun':
+                extra_params_kwargs['solver_type'] = 'heun'
 
-        self.last_latent = x
-        self.sampler_extra_args = {
-            'cond': conditioning,
-            'image_cond': image_conditioning,
-            'uncond': unconditional_conditioning,
-            'cond_scale': p.cfg_scale,
-            's_min_uncond': self.s_min_uncond
-        }
+            self.last_latent = x
+            self.sampler_extra_args = {
+                'cond': conditioning,
+                'image_cond': image_conditioning,
+                'uncond': unconditional_conditioning,
+                'cond_scale': p.cfg_scale,
+                's_min_uncond': self.s_min_uncond
+            }
 
-        try:
-            samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
-        finally:
-            sampling_cleanup(shared.sd_model.forge_objects.unet)
+            try:
+                samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
+            finally:
+                sampling_cleanup(shared.sd_model.forge_objects.unet)
 
         self.add_infotext(p)
 

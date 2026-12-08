@@ -342,17 +342,20 @@ def output_checks(data, by_name, video, audio, text):
     tab = family_controls.tabs["txt2img"]
     values = [None] * len(family_controls.watched)
     states = {}
+    mins = {}
     for name in ("MiniMaxH3", "LTXAV", "Anima", "MOSSImage"):
         sd_models.model_data.sd_model = stub(name)
         out = family_controls.refresh(None, *values)
         again = family_controls.refresh(out[family_controls.memo.state], *values)[tab.controls.frames]
         states[name] = (out[tab.controls.video].get("visible"), out[tab.controls.frames].get("value"), out[tab.controls.fps].get("value"), family_controls.duration_text(20, 24),
                         out[tab.controls.frames].get("step"), again.get("step"), "value" in again)
+        mins[name] = (out[tab.controls.frames].get("minimum"), again.get("minimum"))
     sd_models.model_data.sd_model = None
     checks["Video accordion: shown with the defaults of the descriptor for video families, hidden for image families"] = (
         states["MiniMaxH3"][:3] == (True, 124, 24) and states["LTXAV"][:3] == (True, 121, media.FPS) and states["Anima"][0] is False and states["MOSSImage"][0] is False
         and states["MiniMaxH3"][3] == "<p>20 frames run as 22 (17k+5), 0.92 s</p>" and states["Anima"][3] == "")
     checks["Video accordion: the frames step of the rule also when the checkpoint did not change, the value only when it did"] = states["MiniMaxH3"][4:] == (17, 17, False) and states["LTXAV"][4:] == (8, 8, False)
+    checks["Video accordion: minimum stays 1 on video families so 1-frame still images can be submitted"] = mins["MiniMaxH3"] == (1, 1) and mins["LTXAV"] == (1, 1)
     sd_models.model_data.sd_model = stub("MiniMaxH3")
     still = family_controls.duration_text(1, 24)
     sd_models.model_data.sd_model = None
