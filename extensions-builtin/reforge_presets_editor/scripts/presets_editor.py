@@ -239,7 +239,7 @@ class PresetsEditorUI:
                     "Leave any field blank (`Unchanged`) to avoid overriding it when applying a preset."
                 )
 
-                with gr.Row(elem_id="reforge_presets_editor_header", variant="compact"):
+                with gr.Row(elem_id="reforge_presets_editor_header", equal_height=False):
                     self.select = gr.Dropdown(
                         label="Preset",
                         choices=preset_choices,
@@ -255,7 +255,7 @@ class PresetsEditorUI:
                     )
                     self.apply_btn = gr.Button("Apply to UI", variant="primary", elem_id="presets_editor_apply", scale=1)
 
-                with gr.Row(elem_id="reforge_presets_editor_actions", variant="compact"):
+                with gr.Row(elem_id="reforge_presets_editor_actions", equal_height=False):
                     self.name_box = gr.Textbox(
                         label="Preset Name",
                         placeholder="e.g. Anima, Illustrious, SDXL (blank uses selected)",
@@ -269,7 +269,7 @@ class PresetsEditorUI:
                     self.ren_btn = gr.Button("Rename", elem_id="presets_editor_rename", scale=1)
                     self.del_btn = gr.Button("Delete", variant="stop", elem_id="presets_editor_delete", scale=1)
 
-                with gr.Row(elem_id="reforge_presets_editor_capture", variant="compact"):
+                with gr.Row(elem_id="reforge_presets_editor_capture", equal_height=False):
                     self.capture_t2i_btn = gr.Button("Capture from txt2img", elem_id="presets_editor_capture_t2i")
                     self.capture_i2i_btn = gr.Button("Capture from img2img", elem_id="presets_editor_capture_i2i")
                     self.capture_models_btn = gr.Button("Capture current models", elem_id="presets_editor_capture_models")

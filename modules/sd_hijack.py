@@ -119,6 +119,17 @@ def undo_weighted_forward(sd_model):
         pass
 
 
+def _token_value_length(value):
+    """Return total token count for chunked or flat token sequences, skipping non-sequence metadata."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    if not value:
+        return 0
+    if all(isinstance(chunk, (list, tuple)) for chunk in value):
+        return sum(len(chunk) for chunk in value)
+    return len(value)
+
+
 class StableDiffusionModelHijack:
     fixes = None
     layers = None
@@ -158,7 +169,9 @@ class StableDiffusionModelHijack:
         if not hasattr(cond_stage_model, 'process_texts'):
             tokens = cond_stage_model.tokenize(text)
             name = getattr(getattr(cond_stage_model, 'cond_stage_model', None), 'clip_name', None)
-            return max(sum(map(len, chunks)) for chunks in ([tokens[name]] if name in tokens else tokens.values())), None
+            values = [tokens[name]] if name in tokens else tokens.values()
+            lengths = [n for n in (_token_value_length(v) for v in values) if n is not None]
+            return (max(lengths) if lengths else 0), None
         _, token_count = cond_stage_model.process_texts([text])
         return token_count, cond_stage_model.get_target_prompt_token_count(token_count)
 

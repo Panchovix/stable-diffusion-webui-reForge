@@ -1108,6 +1108,48 @@ def tabs2_bugfix_checks(checks):
     )
 
 
+def token_length_checks(checks):
+    from modules import sd_hijack
+
+    hijack = sd_hijack.StableDiffusionModelHijack()
+    make_clip = lambda payload, clip_name=None: type(
+        "TokStub",
+        (),
+        {
+            "cond_stage_model": type("Inner", (), {"clip_name": clip_name})(),
+            "tokenize": staticmethod(lambda _text, p=payload: p),
+        },
+    )()
+
+    checks["sd_hijack: token length standard chunked dict"] = (
+        hijack.get_prompt_lengths("a", make_clip({"l": [[(1, 1.0), (2, 1.0)]]})) == (2, None)
+    )
+    checks["sd_hijack: token length skips MiniMaxMusic3 scalar metadata"] = (
+        hijack.get_prompt_lengths(
+            "a",
+            make_clip({"minimax_music3": [[(10, 1.0), (11, 1.0), (12, 1.0)]], "seed": 12345, "max_audio_frames": 500, "cfg_scale": 1.7, "top_k": 50}),
+        )
+        == (3, None)
+    )
+    checks["sd_hijack: token length handles YuE2 flat token lists and scalar metadata"] = (
+        hijack.get_prompt_lengths(
+            "a",
+            make_clip({"prefix": [1, 2, 3, 4], "negative": [1, 2], "cot": "full", "seed": 0}),
+        )
+        == (4, None)
+    )
+    checks["sd_hijack: token length skips ACE-Step 1.5 nested dict lm_metadata"] = (
+        hijack.get_prompt_lengths(
+            "a",
+            make_clip({"qwen3_06b": [[(1, 1.0)] * 5], "lm_metadata": {"min_tokens": 100, "seed": 0}}),
+        )
+        == (5, None)
+    )
+    checks["sd_hijack: token length metadata-only dict returns 0"] = (
+        hijack.get_prompt_lengths("a", make_clip({"seed": 0})) == (0, None)
+    )
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -1123,6 +1165,7 @@ def run_checks():
     tabs2_bugfix_checks(checks)
     model_selector_checks(checks, demo)
     generation_checks(checks)
+    token_length_checks(checks)
 
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

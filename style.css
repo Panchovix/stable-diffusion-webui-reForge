@@ -1722,3 +1722,36 @@ body.resizing .resize-handle {
     align-self: center;
     padding: 0 0.5em;
 }
+
+#reforge_presets_editor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75em;
+    padding: 0.25em 0;
+}
+
+#reforge_presets_editor_header,
+#reforge_presets_editor_actions {
+    align-items: flex-end;
+    gap: 0.6em;
+}
+
+#reforge_presets_editor_capture {
+    gap: 0.6em;
+}
+
+#reforge_presets_editor_header > button,
+#reforge_presets_editor_actions > button {
+    min-height: 2.65em;
+    border-radius: var(--button-large-radius, 6px);
+}
+
+#reforge_presets_editor_capture > button {
+    min-height: 2.4em;
+    border-radius: var(--button-large-radius, 6px);
+}
+
+#presets_editor_status {
+    min-height: 1.4em;
+    padding: 0.15em 0.25em;
+}

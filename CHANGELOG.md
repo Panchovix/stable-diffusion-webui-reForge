@@ -341,6 +341,8 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Updated `README.md` and `docs/model_families.md` for the Video and Audio tabs, modes, and recipe accordions.
 * Added reForge v2.0.0 release metadata (`forge_version.release`, footer link, and sysinfo `Release`) while preserving `f1`/`1.10.1` extension compatibility.
 * Added user-defined model and sampling presets (`presets.json`) with quick-apply bar and a Presets manager tab.
+* Fixed prompt token counting (`sd_hijack.get_prompt_lengths`) for ComfyUI/audio tokenizers that include scalar or dict metadata (`MiniMax Music 3`, `YuE2`, `ACE-Step 1.5`).
+* Improved row spacing and button alignment in the Presets editor tab (`style.css`, `presets_editor.py`).
 
 ## reForge: sampling host, schedule linker, recipes and torch.compile
 
