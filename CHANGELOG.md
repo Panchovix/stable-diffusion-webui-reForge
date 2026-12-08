@@ -1,5 +1,9 @@
 ## reForge: model families on the ComfyUI backend
 
+### 3D asset and multi-view generation:
+* Added a standalone, extension-isolated `3D` tab (`tab_3d`, without `ScriptRunner`, `#3d_prompt`, or `#3d_extra_tabs`) with `gr.Model3D` interactive preview, send-to-3D buttons across txt2media, img2img, Video, Extras, and PNG Info, `Saving media` directory routing (`outdir_3d_samples`), and `GET /sdapi/v1/3d/models` / `POST /sdapi/v1/3d/run` API endpoints.
+* Implemented native 3D and multi-view engines (`Hunyuan3D` 2.0, 2.0-mini, and 2.1 single-view/multi-view shape meshes, `TRELLIS.2` structure/shape/cascade + vertex-painted PBR meshes, `TripoSplat` binary 3D Gaussian Splatting `.ply`, and `SV3D` 360-degree orbit `.mp4`), pure-PyTorch/NumPy Surface Nets and glTF 2.0 `.glb` serialization, and standalone `clip_vision` safetensors header detection (DINOv3, DINOv2, and CLIP Vision) in `model_index`.
+
 ### Upscaling and diffusion super-resolution:
 * Registered extension upscaler subclasses (`SwinIR`, `ScuNET`, and third-party `Upscaler` subclasses) in `modelloader.load_upscalers()` and added automatic `bfloat16` to `float32` fallback inside `upscaler_utils.tiled_upscale_2`.
 * Added native diffusion super-resolution engines (`SeedVR2` image and video with RGBA alpha preservation and `lab`/`wavelet`/`adain` color correction, `SD x4 Upscaler`, `PiD`, `WAN22 RelayVSR`, `HunyuanVideo 1.5 SR Distilled`, and `SUPIR`), `Extras` postprocessing accordions, `model_index` detection for `hunyuan15_latent_upsampler` and `supir`, and `GET /sdapi/v1/upscale/models` / `POST /sdapi/v1/upscale/run` endpoints.
