@@ -27,26 +27,96 @@ def _unload_patcher(patcher):
 
     if patcher is None:
         return
+    found = False
     for i in range(len(comfy.model_management.current_loaded_models) - 1, -1, -1):
         loaded = comfy.model_management.current_loaded_models[i]
         if getattr(loaded, "model", None) is patcher:
             loaded.model_unload()
             comfy.model_management.current_loaded_models.pop(i)
+            found = True
+    if not found and hasattr(patcher, "detach"):
+        is_dyn = bool(getattr(patcher, "is_dynamic", lambda: False)())
+        load_dev = getattr(patcher, "load_device", None)
+        unpatch_all = not (is_dyn and load_dev is not None and comfy.model_management.is_device_cpu(load_dev))
+        patcher.detach(unpatch_all=unpatch_all)
+
+
+_DYNAMIC_VBAR_ATTRS = ("_v", "_v_signature", "_v_weight", "_v_bias", "_v_block", "_v_relayout")
+
+
+def reset_dynamic_vbars(first_stage):
+    import comfy.model_management
+
+    if first_stage is None:
+        return
+    vbars = getattr(first_stage, "dynamic_vbars", None)
+    modules = list(first_stage.modules()) if hasattr(first_stage, "modules") else []
+    has_vbars = isinstance(vbars, dict) and bool(vbars)
+    has_v = any(hasattr(m, "_v") for m in modules)
+    if not has_vbars and not has_v:
+        return
+
+    try:
+        comfy.model_management.synchronize()
+    except Exception:
+        pass
+    cleanup_casts = getattr(comfy.model_management, "cleanup_vbar_casts", None)
+    if cleanup_casts is not None:
+        try:
+            cleanup_casts()
+        except Exception:
+            pass
+    try:
+        import comfy.model_prefetch
+        for fn_name in ("cleanup_prefetch_queues", "cleanup_malloc_graph"):
+            fn = getattr(comfy.model_prefetch, fn_name, None)
+            if fn is not None:
+                fn()
+    except Exception:
+        pass
+
+    if isinstance(vbars, dict):
+        for key in list(vbars.keys()):
+            vbar = vbars.pop(key, None)
+            if vbar is not None and hasattr(vbar, "close"):
+                vbar.close()
+
+    for m in modules:
+        for attr in _DYNAMIC_VBAR_ATTRS:
+            if hasattr(m, attr):
+                delattr(m, attr)
+
+
+def set_archived_model_dtype(first_stage, dtype):
+    if first_stage is None or dtype is None or not hasattr(first_stage, "named_modules"):
+        return
+    for _, module in first_stage.named_modules():
+        for param_name, param in module.named_parameters(recurse=False):
+            if getattr(param, "is_floating_point", lambda: False)():
+                setattr(module, f"{param_name}_comfy_model_dtype", dtype)
+        for buf_name, buf in module.named_buffers(recurse=False):
+            if getattr(buf, "is_floating_point", lambda: False)():
+                setattr(module, f"{buf_name}_comfy_model_dtype", dtype)
 
 
 def _cast_vae(vae, dtype):
     import comfy.model_management
 
-    vae.vae_dtype = dtype
     patcher = getattr(vae, "patcher", None)
     if patcher is not None:
         _unload_patcher(patcher)
+    vae.vae_dtype = dtype
     first_stage = getattr(vae, "first_stage_model", None)
     if first_stage is not None:
-        if hasattr(first_stage, "to"):
-            first_stage.to(dtype=dtype)
-        if patcher is not None and hasattr(first_stage, "named_modules"):
-            comfy.model_management.archive_model_dtypes(first_stage)
+        is_dynamic = bool(patcher is not None and getattr(patcher, "is_dynamic", lambda: False)())
+        if is_dynamic:
+            reset_dynamic_vbars(first_stage)
+            set_archived_model_dtype(first_stage, dtype)
+        else:
+            if hasattr(first_stage, "to"):
+                first_stage.to(dtype=dtype)
+            if patcher is not None and hasattr(first_stage, "named_modules"):
+                comfy.model_management.archive_model_dtypes(first_stage)
 
 
 def decode_with_nan_fallback(vae, decode_fn, *, label="vae"):

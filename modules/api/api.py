@@ -38,6 +38,8 @@ CHECKPOINT_LOAD_OPTIONS = frozenset((
     *processing.role_options,
     "sd_vae_overrides_per_model_preferences",
     "sd_unet_dtype",
+    "sd_text_encoder_dtype",
+    "sd_vae_dtype",
     "attention_kernel",
     "torch_compile",
 ))

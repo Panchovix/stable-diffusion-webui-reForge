@@ -428,26 +428,48 @@ def apply_vae_dtype(model=None):
     prev_dtype = getattr(forge_vae, "vae_dtype", None) if forge_vae is not None else None
     prev_device = getattr(forge_vae, "device", None) if forge_vae is not None else None
     changed = (target_dtype is not None and target_dtype != prev_dtype) or (eff_device is not None and eff_device != prev_device)
+    if not changed:
+        return forge_vae
 
-    if patcher is not None and changed:
+    if patcher is not None:
         vae_nan._unload_patcher(patcher)
+        vae_nan.reset_dynamic_vbars(first_stage)
+        if eff_device is not None and eff_device != prev_device:
+            import comfy.model_patcher
+            was_dynamic = bool(getattr(patcher, "is_dynamic", lambda: False)())
+            to_cpu = comfy.model_management.is_device_cpu(eff_device)
+            from_cpu = prev_device is not None and comfy.model_management.is_device_cpu(prev_device)
+            if first_stage is not None and ((was_dynamic and to_cpu) or (from_cpu and not to_cpu)):
+                patcher_cls = comfy.model_patcher.ModelPatcher if to_cpu else comfy.model_patcher.CoreModelPatcher
+                offload_dev = getattr(patcher, "offload_device", comfy.model_management.vae_offload_device())
+                fast_disk = getattr(patcher, "fast_disk", False)
+                patcher = patcher_cls(first_stage, load_device=eff_device, offload_device=offload_dev, fast_disk=fast_disk)
+                forge_vae.patcher = patcher
+                first_stage.current_patcher = patcher
+            else:
+                if hasattr(patcher, "load_device"):
+                    patcher.load_device = eff_device
+                if hasattr(patcher, "register_load_device"):
+                    patcher.register_load_device(eff_device)
 
     if forge_vae is not None:
         if target_dtype is not None:
             forge_vae.vae_dtype = target_dtype
         if eff_device is not None:
             forge_vae.device = eff_device
-            if patcher is not None and hasattr(patcher, "load_device"):
-                patcher.load_device = eff_device
 
+    is_dynamic = bool(patcher is not None and getattr(patcher, "is_dynamic", lambda: False)())
     if first_stage is not None:
-        if target_dtype is not None and hasattr(first_stage, "to"):
-            first_stage.to(dtype=target_dtype)
-        if eff_device is not None and hasattr(first_stage, "to"):
-            if opt_device is not None or (patcher is None and changed):
+        if is_dynamic:
+            if target_dtype is not None:
+                vae_nan.set_archived_model_dtype(first_stage, target_dtype)
+        else:
+            if target_dtype is not None and hasattr(first_stage, "to"):
+                first_stage.to(dtype=target_dtype)
+            if eff_device is not None and hasattr(first_stage, "to") and (opt_device is not None or patcher is None):
                 first_stage.to(device=eff_device)
-        if patcher is not None and target_dtype is not None and hasattr(first_stage, "named_modules"):
-            comfy.model_management.archive_model_dtypes(first_stage)
+            if patcher is not None and target_dtype is not None and hasattr(first_stage, "named_modules"):
+                comfy.model_management.archive_model_dtypes(first_stage)
 
     return forge_vae
 
@@ -474,6 +496,7 @@ def reload_vae_dtype():
                 if patcher is not None:
                     from modules_forge import vae_nan
                     vae_nan._unload_patcher(patcher)
+                    vae_nan.reset_dynamic_vbars(getattr(forge_vae, "first_stage_model", None))
                 reloaded = role_loader.load_vae(path, family)
                 _load_vae_dict(sd_model, reloaded)
                 if hasattr(sd_model, "load_settings"):

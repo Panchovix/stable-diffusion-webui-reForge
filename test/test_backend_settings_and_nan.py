@@ -425,6 +425,114 @@ def run_checks():
         and test_model.load_settings.get("sd_vae_dtype") == "fp32"
     )
 
+    # Dynamic VAE dtype/device switching clears dynamic_vbars & _v* attrs, sets archived dtypes
+    # without mutating CPU tensors in place, and crosses CPU boundary via ModelPatcher.
+    import comfy.model_patcher
+    from modules.api import api as api_mod
+
+    class FakeVbar:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeDynamicPatcher:
+        def __init__(self, device):
+            self.load_device = device
+            self.offload_device = torch.device("cpu")
+            self.fast_disk = False
+            self.detached = []
+
+        def is_dynamic(self):
+            return True
+
+        def detach(self, unpatch_all=True):
+            self.detached.append(unpatch_all)
+
+        def register_load_device(self, device):
+            self.load_device = device
+
+    def make_dynamic_vae():
+        mod = torch.nn.Linear(2, 2).to(dtype=torch.float16)
+        mod.dynamic_vbars = {torch.device("cuda:0"): FakeVbar()}
+        mod._v = ("vbar", 0, 16)
+        mod._v_signature = 1
+        mod._v_weight = mod.weight
+        mod._v_bias = mod.bias
+        mod._v_block = ("vbar", 0, 16)
+        mod._v_relayout = False
+        patcher = FakeDynamicPatcher(torch.device("cuda:0"))
+        v = types.SimpleNamespace(
+            vae_dtype=torch.float16,
+            device=torch.device("cuda:0"),
+            working_dtypes=[torch.float32, torch.bfloat16, torch.float16],
+            first_stage_model=mod,
+            patcher=patcher,
+        )
+        return v, mod, patcher, mod.dynamic_vbars[torch.device("cuda:0")]
+
+    dyn_vae_cast, dyn_mod_cast, dyn_patcher_cast, dyn_vbar_cast = make_dynamic_vae()
+    with mock.patch("comfy.model_management.synchronize", lambda: None), \
+            mock.patch("comfy.model_management.current_loaded_models", []):
+        vae_nan._cast_vae(dyn_vae_cast, torch.float32)
+
+    cast_v_attrs_cleared = all(not hasattr(dyn_mod_cast, a) for a in ("_v", "_v_signature", "_v_weight", "_v_bias", "_v_block", "_v_relayout"))
+    checks["vae_nan._cast_vae resets dynamic_vbars, archives dtype, preserves CPU weight dtype"] = (
+        dyn_vbar_cast.closed
+        and dyn_mod_cast.dynamic_vbars == {}
+        and dyn_patcher_cast.detached == [True]
+        and cast_v_attrs_cleared
+        and getattr(dyn_mod_cast, "weight_comfy_model_dtype", None) == torch.float32
+        and getattr(dyn_mod_cast, "bias_comfy_model_dtype", None) == torch.float32
+        and dyn_mod_cast.weight.dtype == torch.float16
+        and dyn_vae_cast.vae_dtype == torch.float32
+    )
+
+    dyn_vae_opt, dyn_mod_opt, dyn_patcher_opt, dyn_vbar_opt = make_dynamic_vae()
+    dyn_model_opt = types.SimpleNamespace(forge_objects=types.SimpleNamespace(vae=dyn_vae_opt), load_settings={})
+    with opt_overrides(sd_vae_dtype="fp32"), \
+            mock.patch("comfy.model_management.synchronize", lambda: None), \
+            mock.patch("comfy.model_management.current_loaded_models", []):
+        sd_vae.apply_vae_dtype(dyn_model_opt)
+
+    opt_v_attrs_cleared = all(not hasattr(dyn_mod_opt, a) for a in ("_v", "_v_signature", "_v_weight", "_v_bias", "_v_block", "_v_relayout"))
+    dyn_kept_cpu_fp16 = dyn_mod_opt.weight.dtype == torch.float16 and getattr(dyn_mod_opt, "weight_comfy_model_dtype", None) == torch.float32
+    with opt_overrides(sd_vae_dtype="cpu"), \
+            mock.patch("comfy.model_management.synchronize", lambda: None), \
+            mock.patch("comfy.model_management.current_loaded_models", []):
+        sd_vae.apply_vae_dtype(dyn_model_opt)
+
+    cpu_patcher_ok = (
+        isinstance(dyn_vae_opt.patcher, comfy.model_patcher.ModelPatcher)
+        and not dyn_vae_opt.patcher.is_dynamic()
+        and dyn_vae_opt.patcher.load_device == torch.device("cpu")
+        and dyn_vae_opt.device == torch.device("cpu")
+    )
+
+    with opt_overrides(sd_vae_dtype="Automatic"), \
+            mock.patch("comfy.model_management.synchronize", lambda: None), \
+            mock.patch("comfy.model_management.vae_device", lambda: torch.device("cuda:0")), \
+            mock.patch("comfy.model_patcher.CoreModelPatcher", lambda m, **kw: FakeDynamicPatcher(kw["load_device"])), \
+            mock.patch("comfy.model_management.current_loaded_models", []):
+        sd_vae.apply_vae_dtype(dyn_model_opt)
+
+    checks["sd_vae.apply_vae_dtype handles dynamic VAE fp32 cast and cpu boundary ModelPatcher replacement"] = (
+        dyn_vbar_opt.closed
+        and dyn_mod_opt.dynamic_vbars == {}
+        and dyn_patcher_opt.detached == [True, True]
+        and opt_v_attrs_cleared
+        and dyn_kept_cpu_fp16
+        and cpu_patcher_ok
+        and dyn_vae_opt.device == torch.device("cuda:0")
+        and isinstance(dyn_vae_opt.patcher, FakeDynamicPatcher)
+        and dyn_vae_opt.patcher.load_device == torch.device("cuda:0")
+    )
+    checks["CHECKPOINT_LOAD_OPTIONS includes sd_text_encoder_dtype and sd_vae_dtype"] = (
+        "sd_text_encoder_dtype" in api_mod.CHECKPOINT_LOAD_OPTIONS
+        and "sd_vae_dtype" in api_mod.CHECKPOINT_LOAD_OPTIONS
+    )
+
     # ------------------------------------------------------------------
     # 6. hashes.sha256 & no_hashing
     # ------------------------------------------------------------------
