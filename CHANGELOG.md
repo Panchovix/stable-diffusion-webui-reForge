@@ -213,6 +213,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 
 ### Fixes and API:
 * A1111 ancestral and SDE samplers (`Euler a`, `DPM2 a`, `DPM++ 2S a`, `DPM++ SDE`, `DPM++ 2M SDE`, `DPM++ 3M SDE`, plus `Euler a Comfy`) now use ComfyUI `CONST`/Rectified-Flow-aware samplers when `model_sampling` is `CONST` (such as SDXL Rectified Flow via Advanced Model Sampling).
+* Fixed SageAttention producing NaN/black images on SM89/90/120 (eager and torch.compile) when any V channel is all zero, such as SDXL with an empty negative prompt.
 * Fixed broken ControlNet preprocessors (pidinet, uniformer, normalbae, depth_anything_v2); insightface, mediapipe and others load on demand (#269).
 * Added ComfyUI EasyCache and LazyCache in Settings > Optimizations, with API fields and infotext, `Off` by default (#449).
 * `<lora:...>` takes `schedule=`, `start`, `end` and `mask` for per-step LoRA scheduling and spatial masking through ComfyUI hooks (#199).

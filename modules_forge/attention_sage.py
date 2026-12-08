@@ -62,8 +62,22 @@ def _log_kernel_error(e):
         logging.error("Error running sage attention: {}, using pytorch attention instead.".format(e))
 
 
+def _is_cuda(t: torch.Tensor) -> bool:
+    return t.device.type == "cuda"
+
+
+def _guard_zero_v(v: torch.Tensor, tensor_layout: str):
+    # per_channel_fp8 in sageattention (SM89/90/120) computes scale = max(|v|) / scale_max
+    # and divides v / scale, yielding 0/0 = NaN on channels that are all zero along seq_kv
+    # (for example SDXL cross-attention when force_zero_embeddings zeroes an empty negative prompt).
+    seq_dim = 1 if tensor_layout == "NHD" else 2
+    v_zero = (v == 0).all(dim=seq_dim, keepdim=True)
+    v_safe = torch.where(v_zero, v.new_ones(()), v)
+    return v_safe, v_zero
+
+
 def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
-    if q.device.type != "cuda" or kwargs.get("scale") is not None or kwargs.get("enable_gqa") or kwargs.get("low_precision_attention") is False:
+    if not _is_cuda(q) or kwargs.get("scale") is not None or kwargs.get("enable_gqa") or kwargs.get("low_precision_attention") is False:
         return comfy_attention.attention_pytorch(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
 
     if skip_reshape:
@@ -78,14 +92,16 @@ def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_
     if mask is not None or dim_head > 128 or q.dtype not in (torch.float16, torch.bfloat16):
         return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
 
+    v_safe, v_zero = _guard_zero_v(v, tensor_layout)
     if torch.compiler.is_compiling():
-        out = torch.ops.reforge.sageattn(q, k, v, tensor_layout)
+        out = torch.ops.reforge.sageattn(q, k, v_safe, tensor_layout)
     else:
         try:
-            out = _sage_kernel(q.device)(q, k, v, tensor_layout=tensor_layout, is_causal=False)
+            out = _sage_kernel(q.device)(q, k, v_safe, tensor_layout=tensor_layout, is_causal=False)
         except Exception as e:
             _log_kernel_error(e)
             return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
+    out = torch.where(v_zero, out.new_zeros(()), out)
     if tensor_layout == "HND":
         if not skip_output_reshape:
             out = out.transpose(1, 2).reshape(b, -1, heads * dim_head)
