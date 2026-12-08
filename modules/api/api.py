@@ -10,7 +10,7 @@ import gradio as gr
 import numpy as np
 from threading import Lock
 from io import BytesIO
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Body, Depends, FastAPI, Request, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.exceptions import HTTPException
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -329,6 +329,8 @@ class Api:
         self.add_api_route("/sdapi/v1/img2img", self.img2imgapi, methods=["POST"], response_model=models.ImageToImageResponse)
         self.add_api_route("/sdapi/v1/extra-single-image", self.extras_single_image_api, methods=["POST"], response_model=models.ExtrasSingleImageResponse)
         self.add_api_route("/sdapi/v1/extra-batch-images", self.extras_batch_images_api, methods=["POST"], response_model=models.ExtrasBatchImagesResponse)
+        self.add_api_route("/sdapi/v1/vision/models", self.vision_models_api, methods=["GET"])
+        self.add_api_route("/sdapi/v1/vision/run", self.vision_run_api, methods=["POST"])
         self.add_api_route("/sdapi/v1/png-info", self.pnginfoapi, methods=["POST"], response_model=models.PNGInfoResponse)
         self.add_api_route("/sdapi/v1/progress", self.progressapi, methods=["GET"], response_model=models.ProgressResponse)
         self.add_api_route("/sdapi/v1/interrogate", self.interrogateapi, methods=["POST"])
@@ -693,6 +695,119 @@ class Api:
             result = postprocessing.run_extras(extras_mode=1, image_folder=image_folder, image="", input_dir="", output_dir="", save_output=False, **reqDict)
 
         return models.ExtrasBatchImagesResponse(images=list(map(encode_pil_to_base64, result[0])), html_info=result[1])
+
+    def vision_models_api(self):
+        from modules_forge import vision_tools
+
+        tools = ("birefnet", "depth_anything_3", "moge", "lotus", "rtdetr", "sam3", "sam3d_body")
+        return {tool: [name for name, _ in vision_tools.list_tool_models(tool)] for tool in tools}
+
+    def vision_run_api(self, req: dict[str, Any] = Body(...)):
+        from modules_forge import sam3d_body_tools, vision_tools
+
+        tool = str(req.get("tool") or "").strip()
+        supported = ("birefnet", "depth_anything_3", "moge", "lotus", "rtdetr", "sam3", "sam3d_body")
+        if tool not in supported:
+            raise HTTPException(status_code=422, detail=f"Unsupported vision tool: {tool!r}")
+
+        image_b64 = req.get("image")
+        if not image_b64 or not isinstance(image_b64, str):
+            raise HTTPException(status_code=422, detail="Missing base64 'image' field")
+
+        img = decode_base64_to_image(image_b64)
+        model_path = req.get("model")
+        extra: list[Image.Image] = []
+
+        try:
+            with self.queue_lock:
+                if tool == "birefnet":
+                    primary, mask_pils, info = vision_tools.run_birefnet(
+                        [img],
+                        model_path=model_path,
+                        output_mode=str(req.get("output_mode", "rgba")),
+                    )
+                    if req.get("output_mode", "rgba") == "rgba" and req.get("also_save_mask"):
+                        extra = mask_pils
+                elif tool == "depth_anything_3":
+                    primary, info = vision_tools.run_depth_anything_3(
+                        [img],
+                        model_path=model_path,
+                        resolution=int(req.get("resolution", 504)),
+                        resize_method=str(req.get("resize_method", "upper_bound_resize")),
+                        output=str(req.get("output", "depth")),
+                        normalization=str(req.get("normalization", "v2_style")),
+                        apply_sky_clip=bool(req.get("apply_sky_clip", False)),
+                        colored=bool(req.get("colored", False)),
+                    )
+                elif tool == "moge":
+                    primary, info = vision_tools.run_moge(
+                        [img],
+                        model_path=model_path,
+                        resolution_level=int(req.get("resolution_level", 9)),
+                        fov_x_degrees=float(req.get("fov_x_degrees", 0.0)),
+                        output=str(req.get("output", "depth")),
+                        force_projection=bool(req.get("force_projection", True)),
+                        apply_mask=bool(req.get("apply_mask", True)),
+                    )
+                elif tool == "lotus":
+                    primary, info = vision_tools.run_lotus(
+                        [img],
+                        model_path=model_path,
+                        vae_path=req.get("vae_path"),
+                        resolution=int(req.get("resolution", 768)),
+                    )
+                elif tool == "rtdetr":
+                    primary, _, info = vision_tools.run_rtdetr(
+                        [img],
+                        model_path=model_path,
+                        threshold=float(req.get("threshold", 0.5)),
+                        class_name=str(req.get("class_name", "all")),
+                        max_detections=int(req.get("max_detections", 100)),
+                        draw=bool(req.get("draw", True)),
+                    )
+                elif tool == "sam3":
+                    primary, extra, _, info = vision_tools.run_sam3_detect(
+                        [img],
+                        model_path=model_path,
+                        prompt=str(req.get("prompt", "")),
+                        bboxes=req.get("bboxes"),
+                        positive_coords=req.get("positive_coords"),
+                        negative_coords=req.get("negative_coords"),
+                        threshold=float(req.get("threshold", 0.5)),
+                        refine_iterations=int(req.get("refine_iterations", 2)),
+                        individual_masks=bool(req.get("individual_masks", False)),
+                        output_mode=str(req.get("output_mode", "mask")),
+                        max_detections=int(req.get("max_detections", 10)),
+                    )
+                else:
+                    primary, info = sam3d_body_tools.run_sam3d_body(
+                        [img],
+                        model_path=model_path,
+                        bboxes=req.get("bboxes"),
+                        run_hand_refinement=bool(req.get("run_hand_refinement", True)),
+                        apply_face_expression=bool(req.get("apply_face_expression", False)),
+                        fov=float(req.get("fov", 0.0)),
+                        render_style=str(req.get("render_style", "mesh_default")),
+                        composite_background=bool(req.get("composite_background", False)),
+                    )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        def _b64_str(pil_img: Image.Image) -> str:
+            if pil_img.mode == "RGBA":
+                buf = BytesIO()
+                pil_img.save(buf, format="PNG", compress_level=4)
+                return base64.b64encode(buf.getvalue()).decode("ascii")
+            encoded = encode_pil_to_base64(pil_img)
+            return encoded.decode("ascii") if isinstance(encoded, bytes) else encoded
+
+        return {
+            "image": _b64_str(primary[0]),
+            "extra_images": [_b64_str(x) for x in extra],
+            "info": info,
+        }
 
     def pnginfoapi(self, req: models.PNGInfoRequest):
         image = decode_base64_to_image(req.image.strip())

@@ -439,6 +439,8 @@ def images(p, pixels):
     import torch
     from modules_forge import video_upscale
 
+    if pixels.ndim >= 4 and pixels.shape[-1] == 1:
+        pixels = pixels.expand(*pixels.shape[:-1], 3).contiguous()
     if pixels.ndim == 5 and pixels.shape[1] > 1:
         family = getattr(getattr(p, 'sd_model', None), 'family', None)
         p.native_frames, p.video_upscaled = video_upscale.videos(p, family, pixels, frames_uint8)
@@ -518,7 +520,8 @@ def recipe(name):
     if entry is None:
         return None
     module, _, function = entry['function'].partition('.')
-    return getattr(importlib.import_module(f'modules_forge.comfy_recipes.{module}'), function)
+    package = 'modules_forge' if entry.get('host') else 'modules_forge.comfy_recipes'
+    return getattr(importlib.import_module(f'{package}.{module}'), function)
 
 
 def call(name, function, *args, **kwargs):

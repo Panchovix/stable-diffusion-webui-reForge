@@ -41,6 +41,7 @@ CLIPTYPE = {
     'WAN22_Camera': 'WAN',
     'WAN22_S2V': 'WAN',
     'WAN21_HuMo': 'WAN',
+    'WAN21_FlowRVS': 'WAN',
     'WAN22_Animate': 'WAN',
     'WAN_Animate2': 'WAN',
     'WAN21_SCAIL': 'WAN',
@@ -169,6 +170,7 @@ RECIPES = {
     'wan_humo': {'function': 'wan_audio.wan_humo', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'reference_images': 'ref_image'}, 'infotext': 'Wan recipe'},
     # WanDancerEncodeAudio into WanDancerVideo: the node reads the audio itself, with no audio encoder
     'wan_dancer': {'function': 'wan_audio.wan_dancer', 'applies_to': 'video_cond', 'inputs': {'reference_audios': 'audio', 'first_frame': 'start_image'}, 'infotext': 'Wan recipe'},
+    'wan_flow_rvs': {'function': 'vision_tools.wan_flow_rvs_encode', 'host': True, 'applies_to': 'video_cond', 'inputs': {'control_video': 'control_video'}, 'infotext': 'Wan recipe'},
     # WanAnimateToVideo, WanAnimate2ToVideo and WanSCAILToVideo for one segment: the scalars of the node are arguments of
     # the recipe with the node defaults. Animate and Animate 2 return the latent frame of the reference as trim_latent
     'wan_animate': {
@@ -433,6 +435,11 @@ HINTS = {
         'defaults': {'steps': 50, 'cfg': 6.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_fun_control': {}}},
         'recipes': ('wan_fun_control',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': False,
     },
+    'WAN21_FlowRVS': {
+        'label': 'FlowRVS on Wan 2.1', 'frames_rule': {'step': 4, 'offset': 1, 'fps': 16},
+        'defaults': {'steps': 4, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'recipes': {'wan_flow_rvs': {}}},
+        'recipes': ('wan_flow_rvs',), 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan21_flow_rvs_mask_vae_bf16'}, 'smoke_verified': False,
+    },
     'WAN21_Vace': {'label': 'Wan VACE', 'roles': {'text_encoder': 'umt5_xxl_fp8_e4m3fn_scaled', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     # the wan_camera recipe by default, with the frames, steps, CFG and sampler of Wan Fun Control
     'WAN21_Camera': {
@@ -571,6 +578,13 @@ HINTS = {
     'SD_X4Upscaler': {'label': 'Stable Diffusion x4 upscaler', 'kind': 'other', 'rejected': 'image upscaler that needs a low resolution input image, which reForge does not load'},
     'WAN22_RelayVSR': {'label': 'RelayVSR on Wan 2.2', 'kind': 'other', 'rejected': 'video super-resolution model that needs an input video, which reForge does not load'},
     'HunyuanVideo15_SR_Distilled': {'label': 'HunyuanVideo 1.5 super-resolution', 'kind': 'other', 'rejected': 'video super-resolution model that needs the latent of a low resolution video, which reForge does not load'},
-    'WAN21_FlowRVS': {'label': 'FlowRVS on Wan 2.1', 'kind': 'other', 'rejected': 'video segmentation model with a mask VAE, which reForge does not load'},
     'PiD': {'label': 'PiD', 'kind': 'other', 'rejected': 'pixel diffusion decoder (it turns the latent of another model into a 4x image), which reForge does not load'},
+}
+
+# Supported non-generative vision model classes mapped by tool key so callers do not name model classes outside this file.
+VISION_TOOLS = {
+    'depth_anything_3': ('DepthAnything3',),
+    'lotus': ('LotusD',),
+    'rtdetr': ('RT_DETR_v4',),
+    'sam3': ('SAM3', 'SAM31'),
 }

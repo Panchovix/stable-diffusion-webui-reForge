@@ -31,8 +31,21 @@ FOLDERS = {
     'model_patch': ('model_patches',),
     'clip_vision': ('clip_vision',),
     'audio_encoder': ('audio_encoders',),
+    'geometry_estimation': ('geometry_estimation',),
+    'detection': ('detection',),
+    'background_removal': ('background_removal',),
 }
-FLAGS = {'checkpoint': 'ckpt_dir', 'diffusion_model': 'diffusion_models_dir', 'text_encoder': 'text_encoders_dir', 'vae': 'vae_dir', 'lora': 'lora_dir', 'model_patch': 'model_patches_dir'}
+FLAGS = {
+    'checkpoint': 'ckpt_dir',
+    'diffusion_model': 'diffusion_models_dir',
+    'text_encoder': 'text_encoders_dir',
+    'vae': 'vae_dir',
+    'lora': 'lora_dir',
+    'model_patch': 'model_patches_dir',
+    'geometry_estimation': 'geometry_estimation_dir',
+    'detection': 'detection_dir',
+    'background_removal': 'background_removal_dir',
+}
 LORA_KEYS = ('lora_up', 'lora_down', 'lora_A', 'lora_B', 'lora.up', 'lora.down', 'hada_w1', 'lokr_w1')
 
 
@@ -178,6 +191,22 @@ def detect(path, header, base):
 
     if any(mark in key for key in sd for mark in LORA_KEYS):
         return {'role': 'lora', 'prefix': None}
+    if 'bb.layers.1.blocks.0.attn.relative_position_index' in sd:
+        return {'role': 'background_removal', 'tool': 'birefnet', 'prefix': ''}
+    if (
+        ('scale_head.2.weight' in sd or 'points_head.projects.0.weight' in sd or 'head.projects.0.weight' in sd)
+        and any(
+            k in sd for k in (
+                'encoder.backbone.blocks.0.attn.qkv.weight',
+                'backbone.blocks.0.attn.qkv.weight',
+                'encoder.backbone.encoder.layer.0.attention.attention.query.weight',
+                'backbone.encoder.layer.0.attention.attention.query.weight',
+            )
+        )
+    ):
+        return {'role': 'geometry_estimation', 'tool': 'moge', 'prefix': ''}
+    if 'ray_cond_emb.norm.weight' in sd and 'ray_cond_emb_hand.conv.weight' in sd:
+        return {'role': 'detection', 'tool': 'sam3d_body', 'prefix': ''}
     return {'role': 'unknown', 'prefix': None}
 
 
