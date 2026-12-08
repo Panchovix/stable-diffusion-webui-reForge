@@ -45,7 +45,7 @@ def sha256(filename, title, use_addnet_hash=False):
     if sha256_value is not None:
         return sha256_value
 
-    if shared.cmd_opts.no_hashing:
+    if shared.cmd_opts.no_hashing or getattr(shared.opts, 'no_hashing', False):
         return None
 
     print(f"Calculating sha256 for {filename}: ", end='')

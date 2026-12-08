@@ -1,9 +1,11 @@
 import torch
 import contextlib
 import functools
+import math
 import os
 import json
 import collections
+import threading
 import comfy.utils
 from comfy import model_management
 
@@ -231,13 +233,242 @@ UNET_DTYPES = {
     'fp16': torch.float16,
     'bf16': torch.bfloat16,
     'fp8_e4m3fn': torch.float8_e4m3fn,
+    'fp8_e4m3fn_fast': torch.float8_e4m3fn,
     'fp8_e5m2': torch.float8_e5m2,
 }
+
+_TE_DTYPES = {
+    'fp32': torch.float32,
+    'fp16': torch.float16,
+    'bf16': torch.bfloat16,
+    'fp8_e4m3fn': torch.float8_e4m3fn,
+    'fp8_e5m2': torch.float8_e5m2,
+}
+_TE_ARG_FLAGS = {
+    'fp32': 'fp32_text_enc',
+    'fp16': 'fp16_text_enc',
+    'bf16': 'bf16_text_enc',
+    'fp8_e4m3fn': 'fp8_e4m3fn_text_enc',
+    'fp8_e5m2': 'fp8_e5m2_text_enc',
+}
+_VAE_DTYPES = {
+    'fp32': torch.float32,
+    'fp16': torch.float16,
+    'bf16': torch.bfloat16,
+}
+_VAE_ARG_FLAGS = {
+    'fp32': 'fp32_vae',
+    'fp16': 'fp16_vae',
+    'bf16': 'bf16_vae',
+    'cpu': 'cpu_vae',
+}
+_COMFY_LOAD_LOCK = threading.RLock()
+
+_V_PRED_MODEL_TYPES = (
+    ModelType.V_PREDICTION,
+    ModelType.V_PREDICTION_EDM,
+    ModelType.V_PREDICTION_CONTINUOUS,
+    ModelType.V_PREDICTION_DDPM,
+)
+_FLOW_MODEL_TYPES = (
+    ModelType.FLOW,
+    ModelType.FLOW_COSMOS,
+    ModelType.IMG_TO_IMG_FLOW,
+    ModelType.FLOW_AV,
+    ModelType.FLUX,
+)
 
 
 def unet_dtype_option():
     from modules import shared
     return getattr(shared.opts, 'sd_unet_dtype', 'Automatic')
+
+
+def text_encoder_dtype_option():
+    from modules import shared
+    return getattr(shared.opts, 'sd_text_encoder_dtype', 'Automatic')
+
+
+def vae_dtype_option():
+    from modules import shared
+    return getattr(shared.opts, 'sd_vae_dtype', 'Automatic')
+
+
+def resolve_te_dtype(selected):
+    return _TE_DTYPES.get(selected)
+
+
+def resolve_vae_dtype_and_device(selected):
+    if selected == 'cpu':
+        return (None, torch.device('cpu'))
+    return (_VAE_DTYPES.get(selected), None)
+
+
+@contextlib.contextmanager
+def comfy_load_overrides(fp8_fast=False, te_dtype_opt=None, vae_dtype_opt=None):
+    import comfy.cli_args
+
+    with _COMFY_LOAD_LOCK:
+        comfy_args = comfy.cli_args.args
+        saved_attrs = {}
+
+        if fp8_fast:
+            prev_fast = getattr(comfy_args, 'fast', None)
+            saved_attrs['fast'] = prev_fast
+            feat = comfy.cli_args.PerformanceFeature.Fp8MatrixMultiplication
+            if isinstance(prev_fast, set):
+                comfy_args.fast = set(prev_fast) | {feat}
+            elif isinstance(prev_fast, list):
+                comfy_args.fast = list(prev_fast) + ([] if feat in prev_fast else [feat])
+            else:
+                comfy_args.fast = {feat}
+
+        if te_dtype_opt is not None and te_dtype_opt != 'Automatic' and te_dtype_opt in _TE_ARG_FLAGS:
+            target = _TE_ARG_FLAGS[te_dtype_opt]
+            for flag in _TE_ARG_FLAGS.values():
+                saved_attrs[flag] = getattr(comfy_args, flag, False)
+                setattr(comfy_args, flag, flag == target)
+
+        if vae_dtype_opt is not None and vae_dtype_opt != 'Automatic' and vae_dtype_opt in _VAE_ARG_FLAGS:
+            target = _VAE_ARG_FLAGS[vae_dtype_opt]
+            for flag in _VAE_ARG_FLAGS.values():
+                saved_attrs[flag] = getattr(comfy_args, flag, False)
+                setattr(comfy_args, flag, flag == target)
+
+        try:
+            yield
+        finally:
+            for attr, value in saved_attrs.items():
+                setattr(comfy_args, attr, value)
+
+
+def _metadata_map(metadata):
+    raw = {}
+    if isinstance(metadata, dict):
+        nested = metadata.get('__metadata__')
+        if isinstance(nested, dict):
+            raw.update(nested)
+        for k, v in metadata.items():
+            if k != '__metadata__':
+                raw[k] = v
+    return {str(k).strip().lower(): v for k, v in raw.items()}
+
+
+def _parse_meta_bool(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return val != 0
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ('true', '1', 'yes', 'on'):
+            return True
+        if s in ('false', '0', 'no', 'none', 'off', ''):
+            return False
+    return None
+
+
+def _parse_meta_prediction(key, val):
+    if val is None:
+        return None
+    if key == 'ss_v_parameterization':
+        parsed = _parse_meta_bool(val)
+        if parsed is True:
+            return 'v'
+        if parsed is False:
+            return None
+    if isinstance(val, bool):
+        return None
+    s = str(val).strip().lower()
+    if s in ('false', '0', 'no', 'none', 'off', ''):
+        return None
+    if s in ('v', 'v_prediction', 'v-prediction', 'v_pred', 'vpred', 'true', '1'):
+        return 'v'
+    if s in ('flow', 'rf', 'rectified_flow', 'rectified-flow', 'const', 'flux'):
+        return 'flow'
+    if s in ('eps', 'epsilon', 'epsilon_prediction', 'epsilon-prediction'):
+        return 'eps'
+    return None
+
+
+def _parse_meta_float(val):
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, str) and val.strip().lower() in ('', 'none', 'null', 'nan', 'inf', '-inf'):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def detect_sampling_info(state_dict, metadata, unet_model=None, yaml_parameterization=None, family=None):
+    sd = state_dict or {}
+    meta = _metadata_map(metadata)
+    model_type = getattr(unet_model, 'model_type', None)
+
+    meta_pred = None
+    for key in ('modelspec.prediction_type', 'prediction_type', 'parameterization', 'ss_v_parameterization'):
+        if key in meta:
+            parsed = _parse_meta_prediction(key, meta[key])
+            if parsed is not None:
+                meta_pred = parsed
+                break
+
+    meta_ztsnr = False
+    ztsnr_from_meta = False
+    for key in ('ss_zero_terminal_snr', 'zero_terminal_snr', 'ztsnr'):
+        if key in meta:
+            parsed = _parse_meta_bool(meta[key])
+            if parsed is True:
+                meta_ztsnr = True
+                ztsnr_from_meta = True
+                break
+
+    shift = None
+    for key in ('ss_discrete_flow_shift', 'flow_shift', 'discrete_flow_shift', 'modelspec.shift'):
+        if key in meta:
+            parsed = _parse_meta_float(meta[key])
+            if parsed is not None:
+                shift = parsed
+                break
+
+    if yaml_parameterization in ('v', 'flow', 'eps'):
+        prediction = yaml_parameterization
+        source = 'yaml'
+    elif 'v_pred' in sd:
+        prediction = 'v'
+        source = 'state_dict'
+    elif model_type in _V_PRED_MODEL_TYPES:
+        prediction = 'v'
+        source = 'model_type'
+    elif model_type in _FLOW_MODEL_TYPES:
+        prediction = 'flow'
+        source = 'model_type'
+    elif meta_pred is not None:
+        prediction = meta_pred
+        source = 'metadata'
+    elif 'ztsnr' in sd:
+        prediction = 'eps'
+        source = 'state_dict'
+    elif ztsnr_from_meta or shift is not None:
+        prediction = 'eps'
+        source = 'metadata'
+    else:
+        prediction = 'eps'
+        source = 'model_type'
+
+    ztsnr = bool(('ztsnr' in sd) or meta_ztsnr)
+    is_classic = family is None or getattr(family, 'sampling_mode', 'a1111') != 'native'
+    advanced_needed = bool(is_classic and (prediction in ('v', 'flow') or ztsnr))
+    return {
+        'prediction': prediction,
+        'ztsnr': ztsnr,
+        'shift': shift,
+        'source': source,
+        'advanced_needed': advanced_needed,
+    }
 
 
 def check_quant_formats(sd, metadata, filename):
@@ -323,6 +554,8 @@ def guard_backend_kernel(unet):
 
 
 def apply_attention_override(unet):
+    from modules_forge import vae_nan
+    vae_nan.sync_upcast_attn()
     # per model, so the VAE and the text encoders keep the default attention
     if "optimized_attention_override" in unet.model_options.get("transformer_options", {}):
         return
@@ -361,7 +594,7 @@ def apply_attention_override(unet):
     guard_backend_kernel(unet)
 
 
-def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device):
+def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device, state_dict=None, metadata=None):
     unet = forge_objects.unet
     family = families.describe(unet.model.model_config, model=unet.model, clip=forge_objects.clip)
     for module in (unet.model, getattr(forge_objects.clip, 'cond_stage_model', None), getattr(forge_objects.vae, 'first_stage_model', None)):
@@ -374,16 +607,24 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     sd_model.sd_checkpoint_info = checkpoint_info
     sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device, native_roles(family, forge_objects, load_device))
     sd_model.attention_kernel = getattr(unet, 'attention_kernel', None)
+    effective_meta = metadata if metadata is not None else getattr(checkpoint_info, 'metadata', None)
+    sd_model.sampling_info = detect_sampling_info(state_dict, effective_meta, unet_model=unet.model, family=family)
     print(f"Weights format: {sd_model.weights_info['text']}")
     timer.record("forge native model")
     return sd_model
 
 
 def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
+    from modules_forge import vae_nan
+    vae_nan.sync_disable_mmap()
     sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
     sd = _comfy.convert_checkpoint(sd)
     opts = dict(model_options)
-    with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]):
+    with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]), comfy_load_overrides(
+        fp8_fast=bool(opts.get("fp8_optimizations", False)),
+        te_dtype_opt=text_encoder_dtype_option(),
+        vae_dtype_opt=vae_dtype_option(),
+    ):
         out = _comfy.load_state_dict_guess_config(
             sd,
             output_model=True,
@@ -402,7 +643,9 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
             cast_to_archived_model_dtypes(out[0].model)
             out[0].size = 0
             out[0].model_size()
-        if v_prediction:
+        if v_prediction == 'flow':
+            out[0].model.model_sampling = model_sampling(out[0].model.model_config, ModelType.FLOW)
+        elif v_prediction:
             out[0].model.model_sampling = model_sampling(out[0].model.model_config, ModelType.V_PREDICTION)
         return out[0]
 
@@ -432,11 +675,14 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
 
 @torch.no_grad()
 def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=None):
+    from modules_forge import vae_nan
+    vae_nan.sync_disable_mmap()
     family = role_loader.native_diffusion_model(checkpoint_info.filename)
     if family is not None:
         from modules import sd_text_encoder
         selected_dtype = unet_dtype_option()
-        parts = role_loader.load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype)
+        with comfy_load_overrides(fp8_fast=(selected_dtype == 'fp8_e4m3fn_fast')):
+            parts = role_loader.load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype)
         timer.record("forge load by role")
         encoder = parts['text_encoder']
         sd_text_encoder.current_text_encoder_option, sd_text_encoder.current_text_encoder = encoder.option, encoder
@@ -445,19 +691,27 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         forge_objects.latent_upscaler = parts.get('latent_upscaler')
         forge_objects.clip_vision = parts.get('clip_vision')
         forge_objects.audio_encoder = parts.get('audio_encoder')
-        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device, state_dict=state_dict, metadata=metadata)
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')
-        sd_model.load_settings = {'sd_unet_dtype': selected_dtype, 'sd_text_encoder': encoder.option.label, 'attention_kernel': attention_kernel.option(),
-                                  **torch_compile.load_settings(sd_model)}
+        sd_model.load_settings = {
+            'sd_unet_dtype': selected_dtype,
+            'sd_text_encoder': encoder.option.label,
+            'sd_text_encoder_dtype': text_encoder_dtype_option(),
+            'sd_vae_dtype': vae_dtype_option(),
+            'attention_kernel': attention_kernel.option(),
+            **torch_compile.load_settings(sd_model),
+        }
         return sd_model
     for key, name in UNSUPPORTED.items():
         if key in state_dict:
             raise RuntimeError(f'{name} checkpoints are not supported')
-    ztsnr = 'ztsnr' in state_dict
+    yaml_parameterization = find_parameterization(checkpoint_info)
+    pre_sampling_info = detect_sampling_info(state_dict, metadata, yaml_parameterization=yaml_parameterization)
+    ztsnr = pre_sampling_info['ztsnr']
     timer.record("forge solving config")
     
-    parameterization = find_parameterization(checkpoint_info)
+    parameterization = yaml_parameterization
     
     timer.record("forge instantiate config")
     
@@ -492,8 +746,14 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
     if dtype is not None:
         model_options["dtype"] = dtype
+        if selected_dtype == 'fp8_e4m3fn_fast':
+            model_options["fp8_optimizations"] = True
     compile_at_load = torch_compile.wanted(None, args)
-    with _comfy.cuda_device_context(load_device):
+    with _comfy.cuda_device_context(load_device), comfy_load_overrides(
+        fp8_fast=bool(model_options.get("fp8_optimizations", False)),
+        te_dtype_opt=text_encoder_dtype_option(),
+        vae_dtype_opt=vae_dtype_option(),
+    ):
         try:
             # Skip CLIP loading if we'll replace it anyway
             out = load_checkpoint(sd, metadata, model_options, not should_skip_clip, compile_at_load)
@@ -513,14 +773,21 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     family = families.describe(forge_objects.unet.model.model_config)
     if family.sampling_mode == 'native':
         forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info, family)
-        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device)
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device, state_dict=state_dict, metadata=metadata)
         # the text encoder loaded above is the one the model encodes with, apply_text_encoder must not unload it
         if hasattr(forge_objects, '_separate_te_loaded'):
             sd_model._separate_te_loaded = True
         return sd_model
     texts, sizes = family.texts, family.sizes
+    sampling_info = detect_sampling_info(
+        state_dict,
+        metadata,
+        unet_model=forge_objects.unet.model,
+        yaml_parameterization=yaml_parameterization,
+        family=family,
+    )
     if parameterization is None:
-        parameterization = 'v' if not sizes and forge_objects.unet.model.model_type == ModelType.V_PREDICTION else 'eps'
+        parameterization = 'v' if (sampling_info['prediction'] == 'v' or forge_objects.unet.model.model_type == ModelType.V_PREDICTION) else 'eps'
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
     if forge_objects.clip is None:
         raise RuntimeError(f'No text encoder for {checkpoint_info.filename}: the checkpoint has no CLIP weights and no separate text encoder was loaded')
@@ -537,8 +804,10 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     sd_model.first_stage_model = getattr(forge_objects.vae, 'first_stage_model', None)
     sd_model.model.diffusion_model = forge_objects.unet.model.diffusion_model
     sd_model.forge_objects = forge_objects
-    if not sizes and parameterization == 'v':
+    if parameterization == 'v':
         forge_objects.unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), True))
+    elif sampling_info['prediction'] == 'flow':
+        forge_objects.unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), 'flow'))
     sd_model.forge_objects_original = forge_objects.shallow_copy()
     sd_model.forge_objects_after_applying_lora = forge_objects.shallow_copy()
     
@@ -560,10 +829,16 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     sd_model_hash = checkpoint_info.calculate_shorthash()
     timer.record("calculate hash")
 
-    if getattr(sd_model, 'parameterization', None) == 'v':
+    if parameterization == 'v':
         sd_model.forge_objects.unet.model.model_sampling = model_sampling(sd_model.forge_objects.unet.model.model_config, ModelType.V_PREDICTION)
+    elif sampling_info['prediction'] == 'flow':
+        flow_sampling = model_sampling(sd_model.forge_objects.unet.model.model_config, ModelType.FLOW)
+        if sampling_info['shift'] is not None and hasattr(flow_sampling, 'set_parameters'):
+            flow_sampling.set_parameters(shift=sampling_info['shift'])
+        sd_model.forge_objects.unet.model.model_sampling = flow_sampling
     
-    sd_model.ztsnr = ztsnr
+    sd_model.ztsnr = sampling_info['ztsnr']
+    sd_model.sampling_info = sampling_info
     sd_model.weights_info = weights_info(forge_objects.unet.model, selected_dtype, load_device)
     sd_model.attention_kernel = getattr(forge_objects.unet, 'attention_kernel', None)
 
@@ -585,12 +860,14 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     @torch.inference_mode()
     def patched_decode_first_stage(x):
         from modules import sd_vae
-        sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
+        vae = sd_model.forge_objects.vae
+        sd_vae.apply_vae_reflective_padding(vae)
         sample = sd_model.forge_objects.unet.model.model_config.latent_format.process_out(x)
-        if forge_memory.VAE_ALWAYS_TILED:
-            sample = sd_model.forge_objects.vae.decode_tiled(sample, tile_x=forge_memory.VAE_DECODE_TILE_SIZE_X, tile_y=forge_memory.VAE_DECODE_TILE_SIZE_Y)
-        else:
-            sample = sd_model.forge_objects.vae.decode(sample)
+        def _decode():
+            if forge_memory.VAE_ALWAYS_TILED:
+                return vae.decode_tiled(sample, tile_x=forge_memory.VAE_DECODE_TILE_SIZE_X, tile_y=forge_memory.VAE_DECODE_TILE_SIZE_Y)
+            return vae.decode(sample)
+        sample = vae_nan.decode_with_nan_fallback(vae, _decode, label="vae")
         sample = sample.movedim(-1, 1) * 2.0 - 1.0
         return sample.to(x)
 
@@ -608,6 +885,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
 
     from modules import sd_vae
     sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
+    if vae_dtype_option() != 'Automatic':
+        sd_vae.apply_vae_dtype(sd_model)
 
     sd_model.ema_scope = lambda *args, **kwargs: contextlib.nullcontext()
     sd_model.get_first_stage_encoding = lambda x: x

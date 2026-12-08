@@ -326,9 +326,11 @@ def sample_processing(p, mode):
             sampling_link.patch_unet(p, is_refiner=True, hooks=False)
             yield Stage(p.sd_model.forge_objects.unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[switch:])
 
+    from modules_forge import vae_nan
     seed = None if p.seed is None else p.seeds[0]
     samples = sample_stages(stages(), latent, seed=seed, noise=noise, denoise_mask=mask, p=p)
-    images = p.sd_model.forge_objects.vae.decode(samples).movedim(-1, 1)
+    vae = p.sd_model.forge_objects.vae
+    images = vae_nan.decode_with_nan_fallback(vae, lambda: vae.decode(samples), label="vae").movedim(-1, 1)
     return DecodedSamples(images * 2.0 - 1.0 if mode == "nativo-ab" else images)
 
 

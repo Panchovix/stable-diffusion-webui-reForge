@@ -18,7 +18,7 @@ from skimage import exposure
 from typing import Any
 
 import modules.sd_hijack
-from modules import devices, prompt_parser, masking, sd_samplers, lowvram, infotext_utils, extra_networks, sd_vae_approx, scripts, sd_samplers_common, sd_unet, errors, rng, profiling
+from modules import devices, prompt_parser, masking, sd_samplers, lowvram, infotext_utils, extra_networks, sd_vae_approx, scripts, sd_samplers_common, errors, rng, profiling
 from modules.rng import slerp # noqa: F401
 from modules.sd_hijack import model_hijack
 from modules.sd_samplers_common import images_tensor_to_samples, decode_first_stage, approximation_indexes
@@ -36,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import args_parser, attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link, torch_compile
+from modules_forge import args_parser, attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link, torch_compile, vae_nan
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -171,7 +171,6 @@ class StableDiffusionProcessing:
     eta: float = None
     do_not_reload_embeddings: bool = False
     denoising_strength: float = None
-    ddim_discretize: str = None
     s_min_uncond: float = None
     s_churn: float = None
     s_tmax: float = None
@@ -680,7 +679,6 @@ class Processed:
         self.token_merging_ratio_hr = p.token_merging_ratio_hr
 
         self.eta = p.eta
-        self.ddim_discretize = p.ddim_discretize
         self.s_churn = p.s_churn
         self.s_tmin = p.s_tmin
         self.s_tmax = p.s_tmax
@@ -945,7 +943,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         if checkpoint is None:
             p.override_settings.pop('sd_model_checkpoint', None)
             # with --skip-load-model-at-start the first load waits for process_images_inner, a script that replaces it may not need a model
-            if sd_models.model_data.sd_model is not None or not cmd_opts.skip_load_model_at_start or p.override_settings:
+            if sd_models.model_data.sd_model is not None or not (cmd_opts.skip_load_model_at_start or getattr(opts, 'skip_load_model_at_start', False)) or p.override_settings:
                 sd_models.reload_model_weights_if_changed()
 
         # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
@@ -1065,7 +1063,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             if shared.opts.live_previews_enable and opts.show_progress_type == "Approx NN" and not native_pipeline.applies(p.sd_model):
                 sd_vae_approx.model()
 
-            sd_unet.apply_unet()
+            vae_nan.sync_upcast_attn()
 
         if state.job_count == -1:
             state.job_count = p.n_iter
@@ -1274,7 +1272,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     p.scripts.postprocess_image_after_composite(p, pp)
                     image = pp.image
 
-                if save_samples:
+                frames = getattr(p, 'native_frames', None) or []
+                sounds = getattr(p, 'native_audio', None) or []
+                has_media = i < len(frames) or i < len(sounds)
+                save_preview_png = save_samples and (not has_media or getattr(opts, 'media_save_preview_png', True))
+                if save_preview_png:
                     images.save_image(image, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p)
 
                 text = infotext(i)
@@ -1282,7 +1284,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 if opts.enable_pnginfo:
                     image.info["parameters"] = text
                 output_images.append(image)
-                media_results += native_pipeline.media(p, i, text, getattr(image, 'already_saved_as', None) if save_samples else None)
+                if save_samples:
+                    saved_arg = getattr(image, 'already_saved_as', None) if save_preview_png else f"{media.next_sample_stem(p, image, p.seeds[i], p.prompts[i])}.png"
+                else:
+                    saved_arg = None
+                media_results += native_pipeline.media(p, i, text, saved_arg)
 
                 if mask_for_overlay is not None:
                     if opts.return_mask or opts.save_mask:

@@ -353,16 +353,32 @@ def _load_vae_dict(model, vae_dict_1):
         print(f"VAE load: state_dict mismatch, rebuilding VAE wrapper ({type(e).__name__}: {e})")
         _rebuild_vae(model, forge_vae, vae_dict_1)
         return
+    apply_vae_dtype(model)
     apply_vae_reflective_padding(forge_vae if forge_vae is not None else target_first_stage)
 
 
 def _rebuild_vae(model, forge_vae, vae_dict_1):
     from comfy import sd as ldm_sd
+    from modules_forge import forge_loader
 
-    device = getattr(forge_vae, "device", None)
-    rebuilt = ldm_sd.VAE(sd=vae_dict_1, device=device)
+    vae_opt = forge_loader.vae_dtype_option()
+    dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
+    if opt_device is not None:
+        device = opt_device
+    elif getattr(forge_vae, "_cpu_dtype_override", False):
+        device = None
+    else:
+        device = getattr(forge_vae, "device", None)
+
+    vae_kwargs = {"sd": vae_dict_1, "device": device}
+    if dtype is not None:
+        vae_kwargs["dtype"] = dtype
+    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+        rebuilt = ldm_sd.VAE(**vae_kwargs)
     rebuilt.throw_exception_if_invalid()
     rebuilt.first_stage_model.requires_grad_(False)
+    if opt_device is not None:
+        rebuilt._cpu_dtype_override = True
 
     for holder_name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora"):
         holder = getattr(model, holder_name, None)
@@ -372,6 +388,102 @@ def _rebuild_vae(model, forge_vae, vae_dict_1):
     model.first_stage_model = rebuilt.first_stage_model
     apply_vae_reflective_padding(rebuilt)
     print("VAE load: rebuilt VAE wrapper is now active.")
+
+
+def apply_vae_dtype(model=None):
+    import comfy.model_management
+    from modules_forge import forge_loader, vae_nan
+
+    if model is None:
+        model = sd_models.model_data.sd_model
+    if model is None:
+        return None
+
+    forge_vae = getattr(getattr(model, "forge_objects", None), "vae", None)
+    first_stage = getattr(forge_vae, "first_stage_model", None) if forge_vae is not None else None
+    if first_stage is None:
+        first_stage = getattr(model, "first_stage_model", None)
+    if forge_vae is None and first_stage is None:
+        return None
+
+    vae_opt = forge_loader.vae_dtype_option()
+    target_dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
+
+    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+        if opt_device is not None:
+            eff_device = opt_device
+            if forge_vae is not None:
+                forge_vae._cpu_dtype_override = True
+        elif forge_vae is not None and getattr(forge_vae, "_cpu_dtype_override", False):
+            eff_device = comfy.model_management.vae_device()
+            forge_vae._cpu_dtype_override = False
+        else:
+            eff_device = getattr(forge_vae, "device", None)
+
+        if target_dtype is None and forge_vae is not None and hasattr(forge_vae, "working_dtypes"):
+            dev_for_dtype = eff_device or comfy.model_management.vae_device()
+            target_dtype = comfy.model_management.vae_dtype(dev_for_dtype, forge_vae.working_dtypes)
+
+    patcher = getattr(forge_vae, "patcher", None) if forge_vae is not None else None
+    prev_dtype = getattr(forge_vae, "vae_dtype", None) if forge_vae is not None else None
+    prev_device = getattr(forge_vae, "device", None) if forge_vae is not None else None
+    changed = (target_dtype is not None and target_dtype != prev_dtype) or (eff_device is not None and eff_device != prev_device)
+
+    if patcher is not None and changed:
+        vae_nan._unload_patcher(patcher)
+
+    if forge_vae is not None:
+        if target_dtype is not None:
+            forge_vae.vae_dtype = target_dtype
+        if eff_device is not None:
+            forge_vae.device = eff_device
+            if patcher is not None and hasattr(patcher, "load_device"):
+                patcher.load_device = eff_device
+
+    if first_stage is not None:
+        if target_dtype is not None and hasattr(first_stage, "to"):
+            first_stage.to(dtype=target_dtype)
+        if eff_device is not None and hasattr(first_stage, "to"):
+            if opt_device is not None or (patcher is None and changed):
+                first_stage.to(device=eff_device)
+        if patcher is not None and target_dtype is not None and hasattr(first_stage, "named_modules"):
+            comfy.model_management.archive_model_dtypes(first_stage)
+
+    return forge_vae
+
+
+def reload_vae_dtype():
+    from modules_forge import forge_loader, forge_model, role_loader
+
+    sd_model = sd_models.model_data.sd_model
+    if sd_model is None:
+        return None
+
+    if isinstance(sd_model, forge_model.NativeModel):
+        family = getattr(sd_model, "family", None)
+        if family is not None and not role_loader.pixel_space(family):
+            path = loaded_vae_file
+            if not path:
+                try:
+                    path = role_loader.vae_file(family, "vae", sd_model.sd_checkpoint_info)
+                except Exception:
+                    path = None
+            if path and os.path.isfile(path):
+                forge_vae = getattr(getattr(sd_model, "forge_objects", None), "vae", None)
+                patcher = getattr(forge_vae, "patcher", None) if forge_vae is not None else None
+                if patcher is not None:
+                    from modules_forge import vae_nan
+                    vae_nan._unload_patcher(patcher)
+                reloaded = role_loader.load_vae(path, family)
+                _load_vae_dict(sd_model, reloaded)
+                if hasattr(sd_model, "load_settings"):
+                    sd_model.load_settings["sd_vae_dtype"] = forge_loader.vae_dtype_option()
+                return sd_model
+
+    apply_vae_dtype(sd_model)
+    if hasattr(sd_model, "load_settings"):
+        sd_model.load_settings["sd_vae_dtype"] = forge_loader.vae_dtype_option()
+    return sd_model
 
 
 def _summarize_vae_first_stage(first_stage_model) -> str:

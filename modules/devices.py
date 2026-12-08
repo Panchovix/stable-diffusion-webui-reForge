@@ -103,8 +103,48 @@ class NansException(Exception):
     pass
 
 
+def is_finite(val, _seen=None):
+    if val is None:
+        return True
+    if getattr(val, "is_nested", False) and hasattr(val, "unbind"):
+        return all(is_finite(item, _seen) for item in val.unbind())
+    if isinstance(val, torch.Tensor):
+        if getattr(val, "is_meta", False):
+            return True
+        return bool(torch.isfinite(val).all())
+    if isinstance(val, (dict, list, tuple)) or hasattr(val, "samples") or (hasattr(val, "data") and not isinstance(val, (bytes, bytearray, memoryview, str))):
+        if _seen is None:
+            _seen = set()
+        obj_id = id(val)
+        if obj_id in _seen:
+            return True
+        _seen.add(obj_id)
+        try:
+            if isinstance(val, dict):
+                return all(is_finite(v, _seen) for v in val.values())
+            if isinstance(val, (list, tuple)):
+                return all(is_finite(v, _seen) for v in val)
+            if hasattr(val, "samples") and not is_finite(val.samples, _seen):
+                return False
+            if hasattr(val, "data") and not isinstance(val, (bytes, bytearray, memoryview, str)):
+                data = val.data
+                if data is not val and not is_finite(data, _seen):
+                    return False
+        finally:
+            _seen.discard(obj_id)
+    return True
+
+
 def test_for_nans(x, where):
-    return
+    from modules import shared
+
+    if getattr(shared.cmd_opts, "disable_nan_check", False):
+        return
+    if not is_finite(x):
+        raise NansException(
+            f"A tensor with NaNs or Infs was produced in {where}. "
+            "Use --disable-nan-check to bypass the check, enable upcast_attn for FP16 attention NaNs, or keep auto_vae_precision enabled."
+        )
 
 
 def first_time_calculation():

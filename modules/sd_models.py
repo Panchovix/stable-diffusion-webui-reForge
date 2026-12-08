@@ -11,7 +11,7 @@ from omegaconf import OmegaConf, ListConfig
 from urllib import request
 import gc
 
-from modules import paths, shared, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_unet, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
+from modules import paths, shared, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
 from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
@@ -410,9 +410,11 @@ def read_metadata_from_safetensors(filename):
 def read_state_dict(checkpoint_file, print_global_state=False, map_location=None):
     _, extension = os.path.splitext(checkpoint_file)
     if extension.lower() == ".safetensors":
+        from modules_forge import vae_nan
         device = map_location or shared.weight_load_location or devices.get_optimal_device_name()
+        vae_nan.sync_disable_mmap()
 
-        if not shared.opts.disable_mmap_load_safetensors:
+        if not (shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False)):
             pl_sd = safetensors.torch.load_file(checkpoint_file, device=device)
         else:
             pl_sd = safetensors.torch.load(open(checkpoint_file, 'rb').read())
@@ -664,10 +666,12 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
         res, metadata = reader.load(checkpoint_info.filename)
     elif checkpoint_info.is_safetensors:
         import safetensors.torch
+        from modules_forge import vae_nan
         # Load directly to the appropriate device
         device = shared.weight_load_location or model_management.get_torch_device()
+        vae_nan.sync_disable_mmap()
         
-        if shared.opts.disable_mmap_load_safetensors:
+        if shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False):
             with torch.no_grad():
                 data = open(checkpoint_info.filename, 'rb').read()
                 res = safetensors.torch.load(data)
@@ -766,7 +770,7 @@ class SdModelData:
 
     def get_sd_model(self):
         # --skip-load-model-at-start: reading shared.sd_model (startup, UI, extensions) does not load one, a generation does
-        if self.was_loaded_at_least_once or shared.cmd_opts.skip_load_model_at_start:
+        if self.was_loaded_at_least_once or shared.cmd_opts.skip_load_model_at_start or getattr(shared.opts, 'skip_load_model_at_start', False):
             return self.sd_model
 
         if self.sd_model is None:
@@ -883,6 +887,12 @@ def load_settings_changed(model):
             return None
     if recorded['sd_text_encoder'] != current:
         return f"it was loaded with text encoder {recorded['sd_text_encoder']}, the setting is now {current}"
+    te_dtype = forge_loader.text_encoder_dtype_option()
+    if recorded.get('sd_text_encoder_dtype', 'Automatic') != te_dtype:
+        return f"it was loaded with sd_text_encoder_dtype {recorded.get('sd_text_encoder_dtype', 'Automatic')}, the setting is now {te_dtype}"
+    vae_dtype = forge_loader.vae_dtype_option()
+    if recorded.get('sd_vae_dtype', 'Automatic') != vae_dtype:
+        return f"it was loaded with sd_vae_dtype {recorded.get('sd_vae_dtype', 'Automatic')}, the setting is now {vae_dtype}"
     return None
 
 
@@ -960,8 +970,14 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         sd_model.filename = checkpoint_info.filename
         if not hasattr(sd_model, 'load_settings'):
             # the A1111 path applies the text encoder setting after the load, in this function
-            sd_model.load_settings = {'sd_unet_dtype': sd_model.weights_info['selected'], 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'), 'attention_kernel': attention_kernel.option(),
-                                      **torch_compile.load_settings(sd_model)}
+            sd_model.load_settings = {
+                'sd_unet_dtype': sd_model.weights_info['selected'],
+                'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'),
+                'sd_text_encoder_dtype': forge_loader.text_encoder_dtype_option(),
+                'sd_vae_dtype': forge_loader.vae_dtype_option(),
+                'attention_kernel': attention_kernel.option(),
+                **torch_compile.load_settings(sd_model),
+            }
     finally:
         # Always clear state dict, even on failure
         if 'state_dict' in locals():

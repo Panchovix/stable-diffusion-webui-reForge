@@ -76,7 +76,10 @@ class NativeModel(ForgeModel):
 
     @torch.inference_mode()
     def decode_first_stage(self, x):
-        sample = self.forge_objects.vae.decode(self.forge_objects.unet.model.latent_format.process_out(x))
+        from modules_forge import vae_nan
+        vae = self.forge_objects.vae
+        latent = self.forge_objects.unet.model.latent_format.process_out(x)
+        sample = vae_nan.decode_with_nan_fallback(vae, lambda: vae.decode(latent), label="vae")
         sample = sample.reshape(-1, *sample.shape[-3:])
         return (sample.movedim(-1, 1) * 2.0 - 1.0).to(x)
 

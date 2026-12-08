@@ -107,10 +107,14 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
     dtype = unet_dtype(selected_dtype, sd, metadata, filename, family)
     if dtype is not None:
         options['dtype'] = dtype
+        if selected_dtype == 'fp8_e4m3fn_fast':
+            options['fp8_optimizations'] = True
     return options
 
 
 def _reload_role_diffusion_model(filename, options, disable_dynamic=False):
+    from modules_forge import vae_nan
+    vae_nan.sync_disable_mmap()
     sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
     with torch.inference_mode(False), torch.no_grad():
         patcher = load_diffusion_model(sd, metadata, filename, dict(options), classic=disable_dynamic)
@@ -126,7 +130,9 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
         options = dict(options, custom_operations=ops.GGMLOps)
         gguf_patcher.classic_notice()
-    with _comfy.cuda_device_context(options['load_device']):
+    with _comfy.cuda_device_context(options['load_device']), forge_loader.comfy_load_overrides(
+        fp8_fast=bool(options.get('fp8_optimizations', False)),
+    ):
         patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf or classic)
     if patcher is None:
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
@@ -175,8 +181,8 @@ def dequantized_formats(module):
 
 def load_text_encoders(paths, family, options=None):
     from modules import shared
-    from modules_forge import forge_clip, forge_loader
-    options = options or {}
+    from modules_forge import forge_clip, forge_loader, vae_nan
+    options = dict(options or {})
     # ComfyUI builds three files as SD3's text encoder and four as HiDream-I1's, whatever the type
     built = {3: 'SD3', 4: 'HIDREAM'}.get(len(paths))
     if built is not None and clip_type(family) != getattr(comfy.sd.CLIPType, built):
@@ -188,6 +194,7 @@ def load_text_encoders(paths, family, options=None):
         require(gguf_paths[0])
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
         options = dict(options, custom_operations=ops.GGMLOps, initial_device=options.get('initial_device', comfy.model_management.text_encoder_offload_device()))
+    vae_nan.sync_disable_mmap()
     for path in paths:
         reject(path)
         if path in gguf_paths:
@@ -208,7 +215,13 @@ def load_text_encoders(paths, family, options=None):
         state_dicts.append(sd)
     if gguf_paths:
         gguf_patcher.classic_notice()
-    clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(gguf_paths))
+    te_opt = forge_loader.text_encoder_dtype_option()
+    te_dtype = forge_loader.resolve_te_dtype(te_opt) if te_opt != 'Automatic' else None
+    override_te = te_opt if options.get('custom_operations') is None else None
+    if te_dtype is not None and options.get('custom_operations') is None:
+        options = dict(options, dtype=te_dtype)
+    with forge_loader.comfy_load_overrides(te_dtype_opt=override_te):
+        clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(gguf_paths))
     if gguf_paths:
         gguf_patcher.adopt(clip.patcher, clip.cond_stage_model, '+'.join(sorted(set(labels))))
     check_text_encoder(family, clip, paths)
@@ -273,13 +286,22 @@ def latent_stream(family):
 
 
 def load_vae(path, family=None):
-    from modules_forge import family_hints, forge_loader
+    from modules_forge import family_hints, forge_loader, vae_nan
     if path.lower().endswith('.gguf'):
         raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
     reject(path)
+    vae_nan.sync_disable_mmap()
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     forge_loader.check_quant_formats(sd, metadata, path)
-    vae = comfy.sd.VAE(sd=sd, metadata=metadata)
+    vae_opt = forge_loader.vae_dtype_option()
+    dtype, device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
+    vae_kwargs = {}
+    if dtype is not None:
+        vae_kwargs['dtype'] = dtype
+    if device is not None:
+        vae_kwargs['device'] = device
+    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+        vae = comfy.sd.VAE(sd=sd, metadata=metadata, **vae_kwargs)
     vae.throw_exception_if_invalid()
     if family is not None:
         channels, dimensions = latent_stream(family)
@@ -442,7 +464,7 @@ def _reconcile_expert_compile(patcher, family, args):
 
 
 def load_dual_expert(sd_model, name, family, selected_dtype):
-    from modules_forge import forge_loader, forge_memory, torch_compile
+    from modules_forge import forge_loader, forge_memory, torch_compile, vae_nan
 
     path = resolve_dual_expert(name)
     if path is None:
@@ -457,6 +479,7 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
         if cached is not None:
             forge_memory.unload_patcher(cached[1])
             sd_model._dual_expert_cache = None
+        vae_nan.sync_disable_mmap()
         if path.lower().endswith('.gguf'):
             from modules_forge.gguf import require, reader
             require(path)

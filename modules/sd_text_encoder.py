@@ -114,7 +114,18 @@ def _extract_sdxl_te_from_file(path, slot, full_sd=None):
     return out
 
 
+def _te_dtype_override():
+    from modules_forge import forge_loader
+
+    te_opt = forge_loader.text_encoder_dtype_option()
+    te_dtype = forge_loader.resolve_te_dtype(te_opt) if te_opt != "Automatic" else None
+    return te_dtype, forge_loader.comfy_load_overrides(te_dtype_opt=te_opt)
+
+
 def _load_sdxl_dual_clip(filenames, embedding_directory):
+    from modules_forge import vae_nan
+
+    vae_nan.sync_disable_mmap()
     metas = []
     for path in filenames:
         if path.lower().endswith(".safetensors"):
@@ -128,12 +139,17 @@ def _load_sdxl_dual_clip(filenames, embedding_directory):
         is_ckpt = any(k.startswith(("conditioner.embedders.0.", "conditioner.embedders.1.")) for k in keys)
         metas.append((path, keys, is_ckpt, full_sd))
 
+    te_dtype, override_ctx = _te_dtype_override()
+    te_kwargs = {"model_options": {"dtype": te_dtype}} if te_dtype is not None else {}
+
     if not any(m[2] for m in metas):
-        return comfy.sd.load_clip(
-            filenames,
-            embedding_directory=embedding_directory,
-            clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
-        )
+        with override_ctx:
+            return comfy.sd.load_clip(
+                filenames,
+                embedding_directory=embedding_directory,
+                clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+                **te_kwargs,
+            )
 
     slots = ["clip_l", "clip_g"]
     if metas[0][2] != metas[1][2]:
@@ -149,11 +165,13 @@ def _load_sdxl_dual_clip(filenames, embedding_directory):
         for (path, _, _, full_sd), slot in zip(metas, slots)
     ]
     del metas
-    return comfy.sd.load_text_encoder_state_dicts(
-        state_dicts=state_dicts,
-        embedding_directory=embedding_directory,
-        clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
-    )
+    with override_ctx:
+        return comfy.sd.load_text_encoder_state_dicts(
+            state_dicts=state_dicts,
+            embedding_directory=embedding_directory,
+            clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+            **te_kwargs,
+        )
 
 
 class CheckpointTextEncoder(SdTextEncoder):
@@ -170,7 +188,17 @@ class CheckpointTextEncoder(SdTextEncoder):
         elif len(filenames) == 2:
             self.clip_model = _load_sdxl_dual_clip(filenames, shared.cmd_opts.embeddings_dir)
         else:
-            self.clip_model = comfy.sd.load_clip(filenames, embedding_directory=shared.cmd_opts.embeddings_dir, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION)
+            from modules_forge import vae_nan
+            vae_nan.sync_disable_mmap()
+            te_dtype, override_ctx = _te_dtype_override()
+            te_kwargs = {"model_options": {"dtype": te_dtype}} if te_dtype is not None else {}
+            with override_ctx:
+                self.clip_model = comfy.sd.load_clip(
+                    filenames,
+                    embedding_directory=shared.cmd_opts.embeddings_dir,
+                    clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+                    **te_kwargs,
+                )
         from modules_forge import forge_clip
         forge_clip.install_dynamic_vbar_rounding(self.clip_model)
         timer.record("load standalone text encoder")
@@ -192,6 +220,8 @@ class CheckpointTextEncoder(SdTextEncoder):
                 role_loader.reject(self.te_info.filename)
                 raise RuntimeError(f"{os.path.basename(self.te_info.filename)}: GGUF text encoders load only with the model families sampled natively, an A1111 checkpoint needs a safetensors text encoder")
 
+            from modules_forge import vae_nan
+            vae_nan.sync_disable_mmap()
             # Load state dict from file
             state_dict, metadata = comfy.utils.load_torch_file(
                 self.te_info.filename, return_metadata=True
@@ -224,13 +254,17 @@ class CheckpointTextEncoder(SdTextEncoder):
             # Create CLIP model
             parameters = comfy.utils.calculate_parameters(clip_sd)
             embedding_directory = shared.cmd_opts.embeddings_dir
+            te_dtype, override_ctx = _te_dtype_override()
+            te_kwargs = {"model_options": {"dtype": te_dtype}} if te_dtype is not None else {}
             
-            clip = CLIP(
-                clip_target, 
-                embedding_directory=embedding_directory, 
-                tokenizer_data=clip_sd, 
-                parameters=parameters
-            )
+            with override_ctx:
+                clip = CLIP(
+                    clip_target, 
+                    embedding_directory=embedding_directory, 
+                    tokenizer_data=clip_sd, 
+                    parameters=parameters,
+                    **te_kwargs,
+                )
             
             # Load weights
             m, u = clip.load_sd(clip_sd, full_model=True)

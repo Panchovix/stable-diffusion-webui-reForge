@@ -337,13 +337,18 @@ def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, tempo
 
 def decode(vae, samples, tiled=None):
     from modules import sd_vae
-    from modules_forge import dynamic_vram
+    from modules_forge import dynamic_vram, vae_nan
 
     if getattr(vae, 'first_stage_model', None) is not None:
         sd_vae.apply_vae_reflective_padding(vae)
     latent = samples.unbind()[0] if samples.is_nested else samples
     try:
-        return decode_tiled(vae, latent, **tiled) if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1 else vae.decode(latent)
+        decode_fn = (
+            (lambda: decode_tiled(vae, latent, **tiled))
+            if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1
+            else (lambda: vae.decode(latent))
+        )
+        return vae_nan.decode_with_nan_fallback(vae, decode_fn, label="vae")
     finally:
         dynamic_vram.after_stage()
 
@@ -356,14 +361,18 @@ def decode_audio(p, family, objects, samples):
 
 
 def run_audio_decode(p, family, vae, samples):
-    from modules_forge import dynamic_vram
+    from modules_forge import dynamic_vram, vae_nan
     from modules_forge.comfy_recipes import audio
 
     function = audio.vae_decode_audio if family.audio_decode is None else recipe(family.audio_decode)
     if function is None:
         raise ValueError(f'{label(family)} decodes its audio with its {family.audio_decode} recipe, not available yet')
     try:
-        out = function(audio_vae=vae, samples={'samples': samples})
+        out = vae_nan.decode_with_nan_fallback(
+            vae,
+            lambda: function(audio_vae=vae, samples={'samples': samples}),
+            label="audio vae",
+        )
     finally:
         dynamic_vram.after_stage()
     p.native_audio, p.native_sample_rate = [x.float().cpu() for x in out['waveform']], out['sample_rate']

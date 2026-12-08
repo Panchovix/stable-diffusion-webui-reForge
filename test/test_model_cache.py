@@ -81,8 +81,8 @@ def cache_checks():
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'})
     checks['model cache: a checkpoint loaded with sd_unet_dtype fp16 while the setting is bf16 is torn down and loaded again (#504), the new model is first in the list'] = (
         result is not a and result.sd_checkpoint_info.title == 'a' and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')] and ('vae', 'a') not in seen
-        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'Automatic', 'torch_compile_capable': False,
-                                     'vae_file': '/models/VAE/sdxl_vae.safetensors'}
+        and result.load_settings == {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic', 'sd_text_encoder_dtype': 'Automatic', 'sd_vae_dtype': 'Automatic',
+                                     'attention_kernel': 'Automatic', 'torch_compile_capable': False, 'vae_file': '/models/VAE/sdxl_vae.safetensors'}
         and 'Reloading a: it was loaded with sd_unet_dtype fp16, the setting is now bf16' in printed)
 
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
@@ -90,6 +90,23 @@ def cache_checks():
     checks['model cache: an A1111 checkpoint loaded with another text encoder setting is torn down and loaded again, the new model is first in the list'] = (
         result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')]
         and 'Reloading a: it was loaded with text encoder Automatic, the setting is now TE: clip_l' in printed)
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', sd_text_encoder_dtype='fp32')
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'sd_text_encoder_dtype': 'bf16'})
+    checks['model cache: a checkpoint loaded with another sd_text_encoder_dtype is torn down and loaded again'] = (
+        result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')]
+        and 'Reloading a: it was loaded with sd_text_encoder_dtype fp32, the setting is now bf16' in printed)
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', sd_vae_dtype='fp16')
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'sd_vae_dtype': 'fp32'})
+    checks['model cache: a checkpoint loaded with another sd_vae_dtype is torn down and loaded again'] = (
+        result is not a and loaded == [result, b] and seen[:2] == [('teardown', 'a'), ('load', 'a')]
+        and 'Reloading a: it was loaded with sd_vae_dtype fp16, the setting is now fp32' in printed)
+
+    a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', sd_text_encoder_dtype='bf16', sd_vae_dtype='fp32')
+    result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'sd_text_encoder_dtype': 'bf16', 'sd_vae_dtype': 'fp32'})
+    checks['model cache: a checkpoint loaded with matching sd_text_encoder_dtype and sd_vae_dtype is reused'] = (
+        result is a and loaded == [a, b] and ('teardown', 'a') not in seen)
 
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', attention_kernel='Automatic')
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'Automatic', 'attention_kernel': 'sage'})
