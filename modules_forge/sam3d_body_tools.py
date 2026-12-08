@@ -92,6 +92,7 @@ def load_sam3d_body(path: str):
     )
 
 
+@torch.no_grad()
 def _apply_face_expressions(sam3d_patcher, mhr_pose_data: dict, image: torch.Tensor) -> dict:
     from comfy_extras.sam3d_body import face_expression as fx
     import comfy.model_management
@@ -245,6 +246,7 @@ def _pose_data_to_openpose_json(
     }
 
 
+@torch.no_grad()
 def run_sam3d_body(
     images,
     model_path: str | None = None,

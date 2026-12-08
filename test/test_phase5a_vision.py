@@ -260,6 +260,10 @@ def run_checks() -> dict[str, bool]:
     )
     fake_sam3d_patcher = types.SimpleNamespace(model=fake_sam3d_inner)
     fake_person = {"pred_keypoints_2d": np.zeros((70, 2), dtype=np.float32)}
+    def _mock_run_batched_frames(*args, **kwargs):
+        assert not torch.is_grad_enabled(), "run_sam3d_body must run under torch.no_grad()"
+        return [[fake_person]]
+
     with mock.patch.object(vision_tools, "resolve_tool_model", return_value="/tmp/sam3d.safetensors"), \
          mock.patch.object(vision_tools, "get_cached_tool_model", return_value=fake_sam3d_patcher), \
          mock.patch("comfy.model_management.load_models_gpu"), \
@@ -267,7 +271,7 @@ def run_checks() -> dict[str, bool]:
          mock.patch("comfy.model_management.intermediate_dtype", return_value=torch.float32), \
          mock.patch("comfy_extras.sam3d_body.utils.compute_canonical_colors", return_value=np.zeros((1, 3), dtype=np.float32)), \
          mock.patch("comfy_extras.sam3d_body.utils.compute_hand_vert_mask", return_value=np.zeros(1, dtype=bool)), \
-         mock.patch("comfy_extras.sam3d_body.utils.run_batched_frames", return_value=[[fake_person]]), \
+         mock.patch("comfy_extras.sam3d_body.utils.run_batched_frames", side_effect=_mock_run_batched_frames), \
          mock.patch("comfy_extras.sam3d_body.export.openpose_2d.render_pose_data_openpose", return_value=torch.ones(64, 64, 3)), \
          mock.patch("comfy_extras.sam3d_body.export.openpose_2d._pack_dwpose_134", return_value=(np.zeros((134, 2), dtype=np.float32), np.ones(134, dtype=np.float32))), \
          mock.patch("modules_forge.dynamic_vram.after_stage"):
