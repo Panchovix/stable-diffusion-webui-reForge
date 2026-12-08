@@ -279,6 +279,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Fixed duplicate `DAT_tile` and `dpm_solver_group` (`other_advanced_samplers_group`) keys in Settings and `--force-enable-xformers` guard in `modules/import_hook.py`.
 
 ### UI:
+* Renamed the checkpoint selector label from "Stable Diffusion checkpoint" to "Diffusion checkpoint".
 * Fixed Extra Networks search, sort, refresh controls and tree folder filtering disappearing after adding the Video and Audio tabs (#506).
 * LoRA scanning no longer keeps embedded `ssmd_cover_images` in memory or `cache.json`, and Extra Networks refresh keeps sort/filter (#135).
 * Added a `Process order` selector to the img2img `Batch` tab (`img2img_batch_process_order`): name, modified or creation time (#300).
