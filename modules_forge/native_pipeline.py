@@ -278,10 +278,27 @@ def noise_mask(mask):
 
 
 def init_latent(p, pixels, mask=None):
+    import torch
     import comfy.utils
 
+    p.native_inpaint_cond = None
     stop_audio(p.sd_model.family)
     latent = encode(p.sd_model.forge_objects.vae, pixels)
+    if getattr(p.sd_model.family, 'cls', None) == 'FluxInpaint' and mask is not None:
+        mask_t = noise_mask(mask)
+        mask_px = torch.nn.functional.interpolate(mask_t, size=(pixels.shape[2], pixels.shape[3]), mode='bilinear')
+        x = (pixels.shape[2] // 8) * 8
+        y = (pixels.shape[3] // 8) * 8
+        masked_px = pixels[:, :3].to(device='cpu', dtype=torch.float32).clone()
+        if masked_px.shape[2] != x or masked_px.shape[3] != y:
+            x_offset = (masked_px.shape[2] - x) // 2
+            y_offset = (masked_px.shape[3] - y) // 2
+            masked_px = masked_px[:, :, x_offset:x_offset + x, y_offset:y_offset + y]
+            mask_px = mask_px[:, :, x_offset:x_offset + x, y_offset:y_offset + y]
+        keep = 1.0 - mask_px.round()
+        masked_px = (masked_px - 0.5) * keep + 0.5
+        concat_latent = encode(p.sd_model.forge_objects.vae, masked_px)
+        p.native_inpaint_cond = {'concat_latent_image': concat_latent, 'concat_mask': mask_px}
     if p.resize_mode == 3:
         ratio = p.sd_model.family.latent['spatial']
         latent = comfy.utils.common_upscale(latent, p.width // ratio, p.height // ratio, 'bilinear', 'disabled')
@@ -1069,6 +1086,11 @@ def conditioned(p, family, positive, negative, hook_specs=_UNSET):
         if not any(comfy.sampler_helpers.cond_has_hooks(c) for c in (positive, negative) if c):
             from modules_forge import lora_hooks
             lora_hooks.release_unused_dynamic_delegate(p.sd_model)
+    inpaint_cond = getattr(p, 'native_inpaint_cond', None)
+    if inpaint_cond is not None:
+        import node_helpers
+        positive = node_helpers.conditioning_set_values(positive, inpaint_cond)
+        negative = node_helpers.conditioning_set_values(negative, inpaint_cond)
     return positive, negative
 
 
@@ -1395,6 +1417,8 @@ def generate(p):
 
     family = p.sd_model.family
     p.native_seconds = None
+    if getattr(p, 'init_latent', None) is None:
+        p.native_inpaint_cond = None
     stop_audio(family, txt2img=getattr(p, 'init_latent', None) is None)
     check(family, p.sampler_name, p.scheduler)
     if family.seed_required and p.seed is None:
