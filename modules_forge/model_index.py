@@ -207,6 +207,10 @@ def detect(path, header, base):
         return {'role': 'geometry_estimation', 'tool': 'moge', 'prefix': ''}
     if 'ray_cond_emb.norm.weight' in sd and 'ray_cond_emb_hand.conv.weight' in sd:
         return {'role': 'detection', 'tool': 'sam3d_body', 'prefix': ''}
+    if 'blocks.0.block.0.conv.weight' in sd or 'up.0.block.0.conv1.conv.weight' in sd:
+        return {'role': 'upscaler', 'tool': 'hunyuan15_latent_upsampler', 'prefix': ''}
+    if 'model.control_model.input_hint_block.0.weight' in sd or 'control_model.input_hint_block.0.weight' in sd:
+        return {'role': 'model_patch', 'tool': 'supir', 'prefix': ''}
     return {'role': 'unknown', 'prefix': None}
 
 

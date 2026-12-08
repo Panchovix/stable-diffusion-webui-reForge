@@ -588,3 +588,23 @@ VISION_TOOLS = {
     'rtdetr': ('RT_DETR_v4',),
     'sam3': ('SAM3', 'SAM31'),
 }
+
+# Supported non-generative super-resolution model classes, CLIP types, and PiD latent format names.
+SR_TOOLS = {
+    'seedvr2': ('SeedVR2',),
+    'sd_x4_upscaler': ('SD_X4Upscaler',),
+    'relayvsr': ('WAN22_RelayVSR',),
+    'pid': ('PiD',),
+    'hunyuan15_sr': ('HunyuanVideo15_SR_Distilled',),
+}
+SR_CLIPTYPES = {
+    'pid': 'PIXELDIT',
+    'hunyuan15_sr': 'HUNYUAN_VIDEO_15',
+}
+PID_LATENT_FORMATS = {
+    'flux_16': 'Flux',
+    'flux_128': 'Flux2',
+    'sd3': 'SD3',
+    'sdxl': 'SDXL',
+    'qwenimage': 'Wan21',
+}

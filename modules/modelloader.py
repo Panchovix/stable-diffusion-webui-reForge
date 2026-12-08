@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import logging
 import os
 from urllib.parse import urlparse
@@ -107,11 +108,31 @@ def load_upscalers():
         (UpscalerSpandrel, 'upscale_models_path'),
     ]
 
+    ext_cmd_opts = {
+        'UpscalerSwinIR': 'swinir_models_path',
+        'UpscalerScuNET': 'scunet_models_path',
+    }
+    seen_classes = {cls for cls, _ in upscaler_classes} | {UpscalerNone, UpscalerLanczos, UpscalerNearest}
+    discovered = []
+    stack = list(Upscaler.__subclasses__())
+    while stack:
+        sub = stack.pop(0)
+        stack.extend(sub.__subclasses__())
+        if sub not in seen_classes and sub not in discovered:
+            discovered.append(sub)
+    for cls in sorted(discovered, key=lambda c: c.__name__.lower()):
+        upscaler_classes.append((cls, ext_cmd_opts.get(cls.__name__, '')))
+
     all_scalers = []
     seen_names = set()
     for cls, cmd_opt_name in upscaler_classes:
-        commandline_model_path = getattr(shared.cmd_opts, cmd_opt_name, None)
-        upscaler = cls(commandline_model_path)
+        commandline_model_path = getattr(shared.cmd_opts, cmd_opt_name, None) if cmd_opt_name else None
+        try:
+            sig = inspect.signature(cls)
+            upscaler = cls(commandline_model_path) if len(sig.parameters) >= 1 else cls()
+        except Exception:
+            logger.warning("Failed to load upscaler %s", cls.__name__, exc_info=True)
+            continue
         upscaler.user_path = commandline_model_path
         upscaler.model_download_path = commandline_model_path or upscaler.model_path
         for scaler in upscaler.scalers:

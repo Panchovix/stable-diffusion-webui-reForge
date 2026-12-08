@@ -331,6 +331,8 @@ class Api:
         self.add_api_route("/sdapi/v1/extra-batch-images", self.extras_batch_images_api, methods=["POST"], response_model=models.ExtrasBatchImagesResponse)
         self.add_api_route("/sdapi/v1/vision/models", self.vision_models_api, methods=["GET"])
         self.add_api_route("/sdapi/v1/vision/run", self.vision_run_api, methods=["POST"])
+        self.add_api_route("/sdapi/v1/upscale/models", self.upscale_models_api, methods=["GET"])
+        self.add_api_route("/sdapi/v1/upscale/run", self.upscale_run_api, methods=["POST"])
         self.add_api_route("/sdapi/v1/png-info", self.pnginfoapi, methods=["POST"], response_model=models.PNGInfoResponse)
         self.add_api_route("/sdapi/v1/progress", self.progressapi, methods=["GET"], response_model=models.ProgressResponse)
         self.add_api_route("/sdapi/v1/interrogate", self.interrogateapi, methods=["POST"])
@@ -702,6 +704,15 @@ class Api:
         tools = ("birefnet", "depth_anything_3", "moge", "lotus", "rtdetr", "sam3", "sam3d_body")
         return {tool: [name for name, _ in vision_tools.list_tool_models(tool)] for tool in tools}
 
+    @staticmethod
+    def _pil_b64_str(pil_img: Image.Image) -> str:
+        if pil_img.mode == "RGBA":
+            buf = BytesIO()
+            pil_img.save(buf, format="PNG", compress_level=4)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+        encoded = encode_pil_to_base64(pil_img)
+        return encoded.decode("ascii") if isinstance(encoded, bytes) else encoded
+
     def vision_run_api(self, req: dict[str, Any] = Body(...)):
         from modules_forge import sam3d_body_tools, vision_tools
 
@@ -795,17 +806,163 @@ class Api:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        def _b64_str(pil_img: Image.Image) -> str:
-            if pil_img.mode == "RGBA":
-                buf = BytesIO()
-                pil_img.save(buf, format="PNG", compress_level=4)
-                return base64.b64encode(buf.getvalue()).decode("ascii")
-            encoded = encode_pil_to_base64(pil_img)
-            return encoded.decode("ascii") if isinstance(encoded, bytes) else encoded
+        return {
+            "image": self._pil_b64_str(primary[0]),
+            "extra_images": [self._pil_b64_str(x) for x in extra],
+            "info": info,
+        }
+
+    def upscale_models_api(self):
+        from modules_forge import sr_tools
+
+        tools = (
+            "seedvr2",
+            "sd_x4_upscaler",
+            "relayvsr",
+            "pid",
+            "hunyuan15_sr",
+            "hunyuan15_latent_upsampler",
+            "supir",
+        )
+        return {tool: [name for name, _ in sr_tools.list_sr_models(tool)] for tool in tools}
+
+    def upscale_run_api(self, req: dict[str, Any] = Body(...)):
+        import torch
+        from modules_forge import sr_tools
+
+        tool = str(req.get("tool") or "").strip()
+        supported = ("seedvr2", "sd_x4_upscaler", "relayvsr", "pid", "hunyuan15_sr", "supir")
+        if tool not in supported:
+            raise HTTPException(status_code=422, detail=f"Unsupported upscale tool: {tool!r}")
+
+        video_b64 = req.get("video")
+        image_b64 = req.get("image")
+        if video_b64:
+            if not isinstance(video_b64, str):
+                raise HTTPException(status_code=422, detail="Invalid 'video' field")
+            try:
+                raw_vid = base64.b64decode(video_b64.split(",", 1)[1] if video_b64.startswith("data:") else video_b64)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid base64 'video' payload") from exc
+            frames_in, fps = media.read_video(BytesIO(raw_vid))
+            src = frames_in
+            is_video = True
+        elif image_b64 and isinstance(image_b64, str):
+            src = [decode_base64_to_image(image_b64)]
+            fps = float(req.get("fps") or media.FPS)
+            is_video = False
+        else:
+            raise HTTPException(status_code=422, detail="Missing base64 'image' or 'video' field")
+
+        model_path = req.get("model")
+        out_tensor = None
+
+        try:
+            with self.queue_lock:
+                if tool == "seedvr2":
+                    primary, out_tensor, info = sr_tools.run_seedvr2(
+                        src,
+                        model_path=model_path,
+                        vae_path=req.get("vae_path"),
+                        scale=float(req.get("scale", 2.0)),
+                        max_resolution=int(req.get("max_resolution", 0)),
+                        color_correction=str(req.get("color_correction", "lab")),
+                        steps=int(req.get("steps", 1)),
+                        cfg=float(req.get("cfg", 1.0)),
+                        seed=int(req.get("seed", 42)),
+                    )
+                elif tool == "sd_x4_upscaler":
+                    primary, info = sr_tools.run_sd_x4_upscaler(
+                        src,
+                        model_path=model_path,
+                        prompt=str(req.get("prompt", "")),
+                        negative_prompt=str(req.get("negative_prompt", "")),
+                        scale_ratio=float(req.get("scale_ratio", 4.0)),
+                        noise_augmentation=float(req.get("noise_augmentation", 0.0)),
+                        steps=int(req.get("steps", 20)),
+                        cfg=float(req.get("cfg", 7.0)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "normal")),
+                        seed=int(req.get("seed", 42)),
+                    )
+                elif tool == "pid":
+                    primary, info = sr_tools.run_pid(
+                        src,
+                        model_path=model_path,
+                        vae_path=req.get("vae_path"),
+                        clip_path=req.get("clip_path"),
+                        prompt=str(req.get("prompt", "")),
+                        latent_format=str(req.get("latent_format", "flux")),
+                        degrade_sigma=float(req.get("degrade_sigma", 0.0)),
+                        steps=int(req.get("steps", 4)),
+                        cfg=float(req.get("cfg", 1.0)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "simple")),
+                        seed=int(req.get("seed", 42)),
+                    )
+                elif tool == "relayvsr":
+                    primary, out_tensor, info = sr_tools.run_relayvsr(
+                        src,
+                        model_path=model_path,
+                        vae_path=req.get("vae_path"),
+                        detail=float(req.get("detail", 1.0)),
+                        steps=int(req.get("steps", 1)),
+                        cfg=float(req.get("cfg", 1.0)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "simple")),
+                        seed=int(req.get("seed", 42)),
+                    )
+                elif tool == "hunyuan15_sr":
+                    primary, out_tensor, info = sr_tools.run_hunyuan15_sr(
+                        src,
+                        model_path=model_path,
+                        latent_upscaler_path=req.get("latent_upscaler_path"),
+                        vae_path=req.get("vae_path"),
+                        clip_paths=req.get("clip_paths"),
+                        prompt=str(req.get("prompt", "")),
+                        negative_prompt=str(req.get("negative_prompt", "")),
+                        width=int(req.get("width", 0)),
+                        height=int(req.get("height", 0)),
+                        scale=float(req.get("scale", 2.0)),
+                        noise_augmentation=float(req.get("noise_augmentation", 0.70)),
+                        steps=int(req.get("steps", 4)),
+                        cfg=float(req.get("cfg", 1.0)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "simple")),
+                        seed=int(req.get("seed", 42)),
+                    )
+                else:
+                    primary, info = sr_tools.run_supir(
+                        src,
+                        model_path=model_path,
+                        base_checkpoint=req.get("base_checkpoint"),
+                        prompt=str(req.get("prompt", "")),
+                        negative_prompt=str(req.get("negative_prompt", "lowres, blurry, ugly")),
+                        scale=float(req.get("scale", 2.0)),
+                        strength_start=float(req.get("strength_start", 1.0)),
+                        strength_end=float(req.get("strength_end", 1.0)),
+                        restore_cfg=float(req.get("restore_cfg", 4.0)),
+                        restore_cfg_s_tmin=float(req.get("restore_cfg_s_tmin", 0.05)),
+                        steps=int(req.get("steps", 20)),
+                        cfg=float(req.get("cfg", 5.0)),
+                        sampler_name=str(req.get("sampler_name", "euler")),
+                        scheduler=str(req.get("scheduler", "karras")),
+                        seed=int(req.get("seed", 42)),
+                    )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        video_out_b64 = None
+        if is_video and out_tensor is not None:
+            uint8_frames = (out_tensor.detach().cpu().float().clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).numpy()
+            mp4_bytes = media.encode(media.MediaResult(kind="video", frames=uint8_frames, fps=float(fps)))
+            video_out_b64 = base64.b64encode(mp4_bytes).decode("ascii")
 
         return {
-            "image": _b64_str(primary[0]),
-            "extra_images": [_b64_str(x) for x in extra],
+            "image": self._pil_b64_str(primary[0]),
+            "video": video_out_b64,
             "info": info,
         }
 
