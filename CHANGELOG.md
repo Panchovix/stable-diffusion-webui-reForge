@@ -20,6 +20,7 @@
 * Recovered NaN/Inf detection (`devices.test_for_nans`) with `auto_vae_precision` / `auto_vae_precision_bfloat16` VAE retry across image, video, and audio decode paths, fixed SDXL `v-pred` detection and `cached_patcher_init`, and added `.safetensors` metadata detection and UI badge for SDXL `v-pred`/`ztsnr`/`Flow`.
 * Added DynamicThresholding `[DynThres]` X/Y/Z plot axes (#214) and expanded `Prompts from file or textbox` overrides (`--sampler_name`, `--scheduler`/`--schedule_type`, `--enable_hr`, `--hr_*`, booleans, styles) (#466).
 * Added native Flux.1 Fill (`FluxInpaint`) inpainting conditioning via `InpaintModelConditioning` (#322) and fixed DynamicVRAM VAE dtype and CPU offload switching (`vae_nan`, `sd_vae`, and API `CHECKPOINT_LOAD_OPTIONS`).
+* Expanded the built-in `Refiner` accordion, REST API fields (`refiner_cfg_scale`, `refiner_sampler`, `refiner_scheduler`), infotext, `sampling_host`/`native_pipeline`/`KDiffusionSampler`, and `X/Y/Z plot` with mid-generation Refiner `CFG scale`, `Sampler`, and `Schedule type` switching without requiring a second checkpoint (#218).
 
 Families other than SD1, SD2 and SDXL run natively on the ComfyUI backend, with separate files in `models/diffusion_models`, `models/text_encoders` and `models/VAE`.
 
