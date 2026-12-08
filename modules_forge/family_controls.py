@@ -531,11 +531,12 @@ def setup_values(p, values, checkpoint=None, controls=None):
         _merge_recipes(p, recipe_ui.extract(controls.audio_recipes, values, family, chosen))
     if 'images' in values and family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *values['images'])
-    if variant in (family.variants or {}):
+    xyz_overrides = getattr(p, '_xyz_family_overrides', ())
+    if 'variant' not in xyz_overrides and variant in (family.variants or {}):
         p.variant = variant
-    if shift_label(sampling) is not None and values.get('shift'):
+    if 'shift' not in xyz_overrides and shift_label(sampling) is not None and values.get('shift'):
         p.shift = values['shift']
-    if 'mu_by_resolution' in values and mu_default(family, variant) is not None:
+    if 'mu_by_resolution' not in xyz_overrides and 'mu_by_resolution' in values and mu_default(family, variant) is not None:
         p.mu_by_resolution = bool(values['mu_by_resolution'])
     if dual_expert_spec(family, chosen) is not None and values.get('low_noise_expert') not in (None, '', 'None'):
         p.low_noise_expert = values['low_noise_expert']

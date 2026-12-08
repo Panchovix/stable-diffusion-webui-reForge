@@ -287,6 +287,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Added `Always show all embeddings on the Textual Inversion page` (`textual_inversion_show_all`) setting (#230).
 * LoRA Edit Metadata keeps the saved `Stable Diffusion version`, matches casing like `ponyXL` and adds `Pony7` (#424).
 * FreeU Integrated adds `Start step`/`End step` sliders, X/Y/Z plot axes and infotext restore (#362).
+* X/Y/Z plot adds native family axes (`Shift`, `Variant`, `Mu by resolution`, `Text Encoder`, `UNet dtype`, `Attention kernel`) with `family_controls` override protection, plus `(AMS)` Advanced Model Sampling axes.
 * The ControlNet Control Type filter sets `union_control_type` on Union units and keeps union models listed and selected when the type changes (#142, #257).
 * The UI runs on Gradio 4.40.0 with pydantic 2, the same versions as Forge Neo: install into a new venv (see `docs/advanced_install.md`).
 * The layout stays that of Gradio 3 with the same element ids, apart from the canvases, and sliders, margins and a few details are drawn by Gradio 4.

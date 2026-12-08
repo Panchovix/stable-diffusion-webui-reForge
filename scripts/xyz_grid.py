@@ -12,7 +12,7 @@ import gc
 import modules.scripts as scripts
 import gradio as gr
 
-from modules import images, sd_samplers, processing, sd_models, sd_vae, sd_schedulers, errors
+from modules import images, sd_samplers, processing, sd_models, sd_vae, sd_schedulers, shared_items, errors
 from modules.processing import process_images, Processed, StableDiffusionProcessingTxt2Img
 from modules.shared import opts, state
 import modules.shared as shared
@@ -31,6 +31,16 @@ AxisInfo = namedtuple('AxisInfo', ['axis', 'values'])
 def apply_field(field):
     def fun(p, x, xs):
         setattr(p, field, x)
+
+    return fun
+
+
+def apply_family_field(field, boolean: bool = False):
+    def fun(p, x, xs):
+        if boolean:
+            x = str(x).strip().lower() in ("true", "1", "yes", "on")
+        setattr(p, field, x)
+        p._xyz_family_overrides = set(getattr(p, "_xyz_family_overrides", ())) | {field}
 
     return fun
 
@@ -287,6 +297,12 @@ axis_options = [
     AxisOption("Refiner switch at", float, apply_field('refiner_switch_at')),
     AxisOption("RNG source", str, apply_override("randn_source"), choices=lambda: ["GPU", "CPU", "NV"]),
     AxisOption("Size", str, apply_size),
+    AxisOption("Shift", float, apply_family_field("shift")),
+    AxisOption("Variant", str, apply_family_field("variant")),
+    AxisOption("Mu by resolution", str, apply_family_field("mu_by_resolution", boolean=True), choices=boolean_choice(reverse=True)),
+    AxisOption("Text Encoder", str, apply_override("sd_text_encoder"), cost=0.8, choices=lambda: shared_items.sd_text_encoder_items()),
+    AxisOption("UNet dtype", str, apply_override("sd_unet_dtype"), cost=0.8, choices=lambda: list(shared.opts.data_labels['sd_unet_dtype'].component_args['choices'])),
+    AxisOption("Attention kernel", str, apply_override("attention_kernel"), cost=0.8, choices=lambda: list(shared.opts.data_labels['attention_kernel'].component_args['choices'])),
 ]
 
 
@@ -602,21 +618,6 @@ class Script(scripts.Script):
         return [x_type, x_values, x_values_dropdown, y_type, y_values, y_values_dropdown, z_type, z_values, z_values_dropdown, 
             draw_legend, draw_individual_labels, skip_grid, items_per_grid, include_lone_images, include_sub_grids, 
             no_fixed_seeds, vary_seeds_x, vary_seeds_y, vary_seeds_z, margin_size, csv_mode]
-    
-    def draw_label_on_image(image, text):
-        from PIL import ImageDraw, ImageFont
-        draw = ImageDraw.Draw(image)
-        # You might want to adjust font size and position
-        try:
-            font = ImageFont.truetype("arial.ttf", 20)
-        except:
-            font = ImageFont.load_default()
-        
-        # Draw text with background for better visibility
-        margin = 10
-        text_width, text_height = draw.textsize(text, font=font)
-        draw.rectangle([(margin, margin), (margin + text_width, margin + text_height)], fill='black')
-        draw.text((margin, margin), text, fill='white', font=font)
 
     def run(self, p, x_type, x_values, x_values_dropdown, y_type, y_values, y_values_dropdown, z_type, z_values, z_values_dropdown, 
         draw_legend, draw_individual_labels, skip_grid, items_per_grid, include_lone_images, include_sub_grids, 

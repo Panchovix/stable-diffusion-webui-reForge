@@ -1,8 +1,11 @@
 import logging
 import json
 import os
+import traceback
+from functools import partial
+from typing import Any
 import gradio as gr
-from modules import scripts, shared
+from modules import scripts, script_callbacks, shared
 from modules.shared import opts
 from modules_forge.comfy_recipes import model_advanced
 #checkpoint 1
@@ -191,7 +194,15 @@ class AdvancedModelSamplingScript(scripts.Script):
                 flux_max_shift, flux_base_shift, flux_width, flux_height, aura_flow_sampling)
 
     def process(self, p, *args):
-        p.advanced_model_sampling = (args[1], args[3]) if len(args) >= 16 and args[0] else None
+        xyz = getattr(p, "_ams_xyz", {})
+        enabled = len(args) >= 16 and bool(args[0])
+        if "enabled" in xyz:
+            enabled = str(xyz["enabled"]).strip().lower() in ("true", "1", "yes", "on")
+        mode = xyz.get("sampling_mode", args[1] if len(args) >= 16 else self.sampling_mode)
+        zsnr = args[3] if len(args) >= 16 else self.discrete_zsnr
+        if "discrete_zsnr" in xyz:
+            zsnr = str(xyz["discrete_zsnr"]).strip().lower() in ("true", "1", "yes", "on")
+        p.advanced_model_sampling = (mode, zsnr) if enabled else None
 
     def process_before_every_sampling(self, p, *args, **kwargs):
         if len(args) >= 16:
@@ -204,6 +215,29 @@ class AdvancedModelSamplingScript(scripts.Script):
         else:
             logging.warning("Not enough arguments provided to process_before_every_sampling")
             return
+
+        xyz = getattr(p, "_ams_xyz", {})
+        if "enabled" in xyz:
+            self.enabled = str(xyz["enabled"]).strip().lower() in ("true", "1", "yes", "on")
+        if "sampling_mode" in xyz:
+            self.sampling_mode = xyz["sampling_mode"]
+        if "discrete_sampling" in xyz:
+            self.discrete_sampling = xyz["discrete_sampling"]
+        if "discrete_zsnr" in xyz:
+            self.discrete_zsnr = str(xyz["discrete_zsnr"]).strip().lower() in ("true", "1", "yes", "on")
+        if "continuous_edm_sampling" in xyz:
+            self.continuous_edm_sampling = xyz["continuous_edm_sampling"]
+        for attr in (
+            "continuous_edm_sigma_max",
+            "continuous_edm_sigma_min",
+            "continuous_v_sigma_max",
+            "continuous_v_sigma_min",
+            "stable_cascade_shift",
+            "sd3_shift",
+            "aura_flow_shift",
+        ):
+            if attr in xyz:
+                setattr(self, attr, float(xyz[attr]))
 
         if not self.enabled:
             return
@@ -263,3 +297,68 @@ class AdvancedModelSamplingScript(scripts.Script):
         logging.debug(f"Advanced Model Sampling: Enabled: {self.enabled}, Mode: {self.sampling_mode}")
 
         return
+
+
+def set_xyz_value(p, x: Any, xs: Any, *, field: str):
+    p._ams_xyz = {**getattr(p, "_ams_xyz", {}), field: x}
+
+
+def make_axis_on_xyz_grid():
+    xyz_grid = None
+    for script in scripts.scripts_data:
+        if script.script_class.__module__ == "xyz_grid.py":
+            xyz_grid = script.module
+            break
+
+    if xyz_grid is None:
+        return
+
+    axis = [
+        xyz_grid.AxisOption(
+            "(AMS) Enabled",
+            str,
+            partial(set_xyz_value, field="enabled"),
+            choices=lambda: ["True", "False"],
+        ),
+        xyz_grid.AxisOption(
+            "(AMS) Sampling Mode",
+            str,
+            partial(set_xyz_value, field="sampling_mode"),
+            choices=lambda: list(VALID_SAMPLING_MODES),
+        ),
+        xyz_grid.AxisOption(
+            "(AMS) SD3 Shift",
+            float,
+            partial(set_xyz_value, field="sd3_shift"),
+        ),
+        xyz_grid.AxisOption(
+            "(AMS) Aura Flow Shift",
+            float,
+            partial(set_xyz_value, field="aura_flow_shift"),
+        ),
+        xyz_grid.AxisOption(
+            "(AMS) Discrete Sampling",
+            str,
+            partial(set_xyz_value, field="discrete_sampling"),
+            choices=lambda: ["eps", "v_prediction", "lcm", "x0", "img_to_img", "img_to_img_flow"],
+        ),
+        xyz_grid.AxisOption(
+            "(AMS) Discrete Zero SNR",
+            str,
+            partial(set_xyz_value, field="discrete_zsnr"),
+            choices=lambda: ["True", "False"],
+        ),
+    ]
+
+    if not any(x.label.startswith("(AMS)") for x in xyz_grid.axis_options):
+        xyz_grid.axis_options.extend(axis)
+
+
+def on_before_ui():
+    try:
+        make_axis_on_xyz_grid()
+    except Exception:
+        logging.error(f"[-] Advanced Model Sampling: xyz_grid error:\n{traceback.format_exc()}")
+
+
+script_callbacks.on_before_ui(on_before_ui)
