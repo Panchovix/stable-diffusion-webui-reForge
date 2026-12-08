@@ -223,11 +223,43 @@ def configure_opts_onchange():
     startup_timer.record("opts onchange")
 
 
+_NO_GZIP_EXTS = (
+    ".ply",
+    ".splat",
+    ".glb",
+    ".gltf",
+    ".stl",
+    ".obj",
+    ".mp4",
+    ".flac",
+    ".wav",
+    ".mp3",
+)
+
+
+def _should_skip_gzip(scope):
+    if scope.get("type") != "http":
+        return False
+    from urllib.parse import unquote
+
+    path = unquote(scope.get("path") or "").lower()
+    return path.endswith(_NO_GZIP_EXTS)
+
+
 def setup_middleware(app):
     from starlette.middleware.gzip import GZipMiddleware
 
+    class _MediaSafeGZipMiddleware(GZipMiddleware):
+        """Bypass gzip for binary 3D/media assets so Content-Length stays exact."""
+
+        async def __call__(self, scope, receive, send):
+            if _should_skip_gzip(scope):
+                await self.app(scope, receive, send)
+                return
+            await super().__call__(scope, receive, send)
+
     app.middleware_stack = None  # reset current middleware to allow modifying user provided list
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    app.add_middleware(_MediaSafeGZipMiddleware, minimum_size=1000)
     configure_cors_middleware(app)
     app.build_middleware_stack()  # rebuild middleware stack on-the-fly
 

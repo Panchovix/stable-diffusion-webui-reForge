@@ -365,6 +365,45 @@ def run_checks() -> dict[str, bool]:
         and r_mp4["format"] == "mp4" and base64.b64decode(r_mp4["data"]) == b"ftypmp42"
         and bad_tool and missing_img and missing_w
     )
+
+    from fastapi import FastAPI
+    from fastapi.responses import Response
+    from starlette.testclient import TestClient
+    from modules import initialize_util
+
+    mw_app = FastAPI()
+    ply_bytes = b"ply\n" + (b"x" * 2048)
+    splat_bytes = b"SPLAT" + (b"z" * 2048)
+    json_bytes = b'{"ok": "' + (b"y" * 2048) + b'"}'
+
+    @mw_app.get("/file={file_path:path}")
+    def _serve_file(file_path: str):
+        payload = splat_bytes if file_path.endswith(".splat") else ply_bytes
+        return Response(content=payload, media_type="application/octet-stream")
+
+    @mw_app.get("/large.json")
+    def _serve_json():
+        return Response(content=json_bytes, media_type="application/json")
+
+    with mock.patch.object(initialize_util, "configure_cors_middleware"):
+        initialize_util.setup_middleware(mw_app)
+
+    mw_client = TestClient(mw_app)
+    r_ply_asset = mw_client.get("/file=/tmp/sample%20mesh.ply", headers={"Accept-Encoding": "gzip"})
+    r_splat_asset = mw_client.get("/file=/tmp/sample.splat", headers={"Accept-Encoding": "gzip"})
+    r_json_asset = mw_client.get("/large.json", headers={"Accept-Encoding": "gzip"})
+    checks["GZipMiddleware bypasses binary 3D/media files preserving exact Content-Length while compressing JSON"] = (
+        r_ply_asset.status_code == 200
+        and "content-encoding" not in r_ply_asset.headers
+        and int(r_ply_asset.headers["content-length"]) == len(ply_bytes)
+        and r_ply_asset.content == ply_bytes
+        and r_splat_asset.status_code == 200
+        and "content-encoding" not in r_splat_asset.headers
+        and int(r_splat_asset.headers["content-length"]) == len(splat_bytes)
+        and r_splat_asset.content == splat_bytes
+        and r_json_asset.status_code == 200
+        and r_json_asset.headers.get("content-encoding") == "gzip"
+    )
     return checks
 
 
