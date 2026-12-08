@@ -48,28 +48,28 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbat
 
 # Model families
 
-Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations. In the UI, the main generation tab is labeled `txt2media` (the API endpoint remains `txt2img`).
+Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations. In the UI, the main generation tab is labeled `txt2media` (the API endpoint remains `txt2img`), and dedicated `Video` and `Audio` tabs provide filtered model selection, video conditioning modes, and audio recipe panels.
 
 | Family | What works |
 |---|---|
 | MOSS-Image | txt2img, img2img, inpaint, hires fix, LoRA, prompt enhancer, edit with up to three reference images |
 | Anima | txt2img, img2img, inpaint, hires fix, LoRA, emphasis, prompt editing, alternation |
-| MiniMax H3 | text to video with audio, first and last frame, reference to video |
+| MiniMax H3 | text to video with audio, first and last frame, reference to video (with unlimited image, video and audio references in the Video tab) |
 | MiniMax H3 Image | txt2img |
-| LTX 2.5 | text to video with audio in one or two stages, image to video with a first frame, first and last frame |
+| LTX 2.5 | text to video with audio in one or two stages (`stage_sigmas` in the API), image to video with a first frame, first and last frame |
 | Krea2 | txt2img, hires fix, LoRA, style reference with up to three reference images |
 | Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
-| Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B (API) |
-| Wan Fun Camera | text to video with a camera pose and a first frame, Wan 2.1 and 2.2 (API) |
-| Wan 2.2 S2V | speech to video from an audio and a reference image (API) |
-| HuMo | video from text, a reference image and audio (API) |
-| Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video and a character mask (API) |
-| SCAIL and SCAIL 2 | character animation from a pose video and a reference image (API) |
-| Stable Audio Open and 3 | text to audio and music, duration from the request, LCM and the DPM++ SDE samplers as in ComfyUI |
-| ACE-Step 1.0 | text to music from tags and lyrics, lyrics strength and the tonemap on or off (API) |
-| ACE-Step 1.5 | text to music from tags and lyrics, batches, bpm, time signature, language, key and audio codes (API) |
-| MiniMax Music 3 | text to music from a caption and lyrics, the text encoder sets the length |
-| YuE2 | text to music from a style and lyrics, the language model sets the length |
+| Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B |
+| Wan Fun Camera | text to video with a camera pose, a first frame and camera recipe parameters, Wan 2.1 and 2.2 |
+| Wan 2.2 S2V | speech to video from an audio, a reference image and optional control video |
+| HuMo | video from text, a reference image and audio |
+| Wan Animate and Animate 2 | character animation from a reference image, a pose video, a face video, a background video and a character mask |
+| SCAIL and SCAIL 2 | character animation from a pose video and a reference image |
+| Stable Audio Open and 3 | text to audio and music, duration from the request, `sa_conditioning`, LCM and the DPM++ SDE samplers as in ComfyUI |
+| ACE-Step 1.0 | text to music from tags and lyrics, lyrics strength and the tonemap on or off |
+| ACE-Step 1.5 | text to music from tags and lyrics, batches, bpm, time signature, language, key and audio codes (LM sampling parameters in API `recipes`) |
+| MiniMax Music 3 | text to music from a caption and lyrics, recipe parameters, the text encoder sets the length |
+| YuE2 | text to music from a style and lyrics, recipe parameters, the language model sets the length |
 
 Files by role, variants, recipes, what is verified and the limits: [docs/model_families.md](docs/model_families.md). The other model classes the backend knows: [docs/supported_models.md](docs/supported_models.md).
 
