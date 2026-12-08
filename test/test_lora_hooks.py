@@ -1718,6 +1718,31 @@ def run_checks():
             and torch.equal(nat_neg_1, neg_first)
         )
 
+        # F4a: zero-strength UNet LoRA leaves model.patches untouched
+        zero_base, zero_patcher = make_toy_base_model()
+        clip_called = []
+        clip_patcher = comfy.model_patcher.ModelPatcher(
+            torch.nn.Module(), torch.device("cpu"), torch.device("cpu")
+        )
+        fake_clip = types.SimpleNamespace(
+            cond_stage_model=torch.nn.Module(),
+            patcher=clip_patcher,
+            clone=lambda: types.SimpleNamespace(
+                patcher=clip_patcher,
+                add_patches=lambda loaded, strength: clip_called.append(strength) or (),
+            ),
+        )
+        fake_lora_sd = {"lora_unet_proj.lora_down.weight": torch.eye(4).view(4, 4, 1, 1), "lora_unet_proj.lora_up.weight": torch.eye(4).view(4, 4, 1, 1)}
+        out_m_te_only, out_c_te_only = networks.load_lora_for_models(zero_patcher, fake_clip, fake_lora_sd, 0.0, 1.0, filename=lora_pos_path)
+        out_m_noop, out_c_noop = networks.load_lora_for_models(zero_patcher, fake_clip, fake_lora_sd, 0.0, 0.0, filename=lora_pos_path)
+        checks["F4a: load_lora_for_models with strength_model=0 leaves unet.patches empty while patching clip"] = (
+            out_m_te_only is zero_patcher
+            and zero_patcher.patches == {}
+            and clip_called == [1.0]
+            and out_m_noop is zero_patcher
+            and out_c_noop is fake_clip
+        )
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

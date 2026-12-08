@@ -248,6 +248,12 @@ def run_checks():
     checks["gate: ControlNet units pass the gate as they are, the extension decides each one on a native family"] = p.script_args == tuple(units) and lines == [] and p.extra_generation_params == {}
     p, lines = gated(anima, [(ThirdParty, "PAG", [False]), (Builtin, "plain", [True])], tome=0.3)
     checks["gate: third-party scripts with process hooks are named on an unverified family, ToMe is skipped"] = lines == ["Notice: ToMe has no effect on Anima: it needs UNet blocks. Skipped", "Notice: Anima is not verified with third-party scripts, they run on it as they are: PAG"] and p.extra_generation_params == {"No effect on this family": "ToMe"}
+    p_verified, lines_verified = gated(anima, [(ThirdParty, "Forge Couple", [True]), (ThirdParty, "LoRA Block Weight", [True]), (ThirdParty, "Regional Prompter", [True]), (ThirdParty, "ADetailer", [True]), (ThirdParty, "Dynamic Prompts v2.17.1", [True])])
+    p_mixed, lines_mixed = gated(moss_loaded, [(ThirdParty, "LoRA Block Weight", [True]), (ThirdParty, "Forge Couple", [True])])
+    checks["gate: verified third-party scripts omit notice on verified families while unverified combinations still warn"] = (
+        lines_verified == []
+        and lines_mixed == ["Notice: MOSS-Image is not verified with third-party scripts, they run on it as they are: Forge Couple"]
+    )
 
     import comfy.model_sampling
 

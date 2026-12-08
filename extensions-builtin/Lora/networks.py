@@ -40,15 +40,20 @@ class BundledTIHash(str):
 
 
 def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None):
+    if strength_model == 0 and strength_clip == 0:
+        return model, clip
+    in_model = model if strength_model != 0 else None
+    in_clip = clip if strength_clip != 0 else None
     # comfy takes no file name: the new patch tuples get it as their 6th element, which comfy does not read
     oft_adapters.install_oft_adapters()
-    patchers = (model, getattr(clip, 'patcher', None))
+    patchers = (in_model, getattr(in_clip, 'patcher', None))
     before = [unet_patcher.patch_counts(patcher) if patcher is not None else {} for patcher in patchers]
-    model, clip = comfy.sd.load_lora_for_models(model, clip, lora, strength_model, strength_clip)
-    for patcher, counts in zip((model, getattr(clip, 'patcher', None)), before):
-        oft_adapters.sanitize_oft_boft_patches(patcher)
-        unet_patcher.tag_patches(patcher, counts, filename)
-    return model, clip
+    out_model, out_clip = comfy.sd.load_lora_for_models(in_model, in_clip, lora, strength_model, strength_clip)
+    for patcher, counts in zip((out_model, getattr(out_clip, 'patcher', None)), before):
+        if patcher is not None:
+            oft_adapters.sanitize_oft_boft_patches(patcher)
+            unet_patcher.tag_patches(patcher, counts, filename)
+    return (out_model if strength_model != 0 else model), (out_clip if strength_clip != 0 else clip)
 
 
 def load_network(name, network_on_disk):

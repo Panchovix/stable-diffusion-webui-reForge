@@ -64,6 +64,7 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
         hook_specs = []
         hooked_hashes = []
         hooked_te_filenames = set()
+        zero_weight_names = set()
         schedules = {}
         is_hr_pass = getattr(p, "is_hr_pass", False)
         for params in params_list:
@@ -96,6 +97,8 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                 te_multipliers.append(te_multiplier)
                 unet_multipliers.append(unet_multiplier)
                 dyn_dims.append(dyn_dim)
+                if te_multiplier == 0.0 and unet_multiplier == 0.0:
+                    zero_weight_names.add(name)
                 continue
 
             net_on_disk = _resolve_network_on_disk(name)
@@ -178,7 +181,12 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
             lora_hooks.attach_lora_hooks(p, hook_specs)
 
         matched = getattr(shared.sd_model, "lora_matched_keys", {})
-        unmatched = [item.mentioned_name for item in networks.loaded_networks if matched.get(item.network_on_disk.filename) == 0 and item.network_on_disk.filename not in hooked_te_filenames]
+        unmatched = [
+            item.mentioned_name for item in networks.loaded_networks
+            if matched.get(item.network_on_disk.filename) == 0
+            and item.network_on_disk.filename not in hooked_te_filenames
+            and item.mentioned_name not in zero_weight_names
+        ]
         if unmatched:
             from modules_forge import families, native_pipeline
             family = getattr(shared.sd_model, "family", None) or families.describe(shared.sd_model.forge_objects.unet.model.model_config)

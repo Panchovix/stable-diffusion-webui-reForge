@@ -24,6 +24,28 @@ GATES = {
 
 HOOKS = ('process', 'before_process_batch', 'process_batch', 'process_before_every_sampling', 'post_sample')
 
+VERIFIED_THIRD_PARTY = (
+    ('forge couple*', frozenset({'Anima'})),
+    ('regional prompter*', frozenset({'Anima', 'MOSSImage', 'Krea2'})),
+    ('differential regional prompter*', frozenset({'Anima', 'MOSSImage', 'Krea2'})),
+    ('lora block weight*', frozenset({'Anima', 'MOSSImage', 'Krea2', 'Flux', 'FluxSchnell', 'Flux2'})),
+    ('adetailer*', frozenset({'Anima', 'MOSSImage'})),
+    ('dynamic prompts v*', '*'),
+)
+
+
+def is_verified_script(title, family):
+    import fnmatch
+
+    if getattr(family, 'verified', False):
+        return True
+    low = (title or '').strip().lower()
+    name = getattr(family, 'name', None)
+    for pattern, targets in VERIFIED_THIRD_PARTY:
+        if fnmatch.fnmatchcase(low, pattern):
+            return targets == '*' or name in targets
+    return False
+
 
 def switched_on(args, enabled):
     return [i for i in enabled if i < len(args) and args[i]]
@@ -101,7 +123,9 @@ def apply(p, alwayson):
     if skipped:
         p.extra_generation_params['No effect on this family'] = ', '.join(skipped)
     if others and not family.verified:
-        native_pipeline.notice(p, f"{label} is not verified with third-party scripts, they run on it as they are: {', '.join(others)}")
+        unverified = [title for title in others if not is_verified_script(title, family)]
+        if unverified:
+            native_pipeline.notice(p, f"{label} is not verified with third-party scripts, they run on it as they are: {', '.join(unverified)}")
 
 
 def check_video(p, family):
