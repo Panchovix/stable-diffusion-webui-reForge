@@ -7,8 +7,9 @@ What each status means:
 - **A1111 path**: SD1, SD2 and SDXL checkpoints and their variants run on the classic A1111 path. `modules_forge/families.py` picks it for subclasses of `SD15`, `SDXL` and `SDXLRefiner` and for `SD20` itself, so other classes built on SD2 (unCLIP, the x4 upscaler, Lotus) are not on it.
 - **generates natively, verified against ComfyUI**: the families in the README table. They have defaults, variants and recipes in `modules_forge/family_hints.py`, and the cases listed in `CHANGELOG.md` are identical to ComfyUI. A family without them also counts as verified when its outputs match ComfyUI with the text encoder and VAE picked by hand (Flux.2).
 - **loads, not verified**: the backend detects them from the weights. reForge lists their diffusion models as checkpoints (setting "List diffusion models as checkpoints", on by default), loads them from one checkpoint or by role (diffusion model, text encoder and VAE) and samples them on the same native path as the verified families, without family defaults, variants or recipes, except `WAN22_WanDancer`, whose recipe gives the same output as ComfyUI with the test case and whose defaults and output are not verified. Nothing checks the result. A separate text encoder loads with the text encoder type `modules_forge/family_hints.py` names for the class (its `CLIPTYPE` table, which covers every image class whose text encoder ComfyUI picks by type) or with ComfyUI's default type, and the hints of the image classes name the label, the kind when the latent format says video for an image model, and the text encoder and VAE files the Automatic choice takes. The load can still stop with an error or the images can be wrong. Video models get the Video accordion with the frame rule of their latent format, and the video comes out as an mp4 by the same path as the verified families, without audio and without verification.
-- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role (as a checkpoint for HiDream-O1, which has no separate parts) at a tiny size and with few steps (a short video for video models, and for audio models, before their pipeline existed, the stop before sampling), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. The smoke windows ran on 3 and 4 December: 32 image classes and 11 video classes have the flag and show the status `loads, smoke-verified` in the table below.
-- **not supported**: img2img and inpaint of the audio models. The six audio families, Stable Audio Open, Stable Audio 3, ACE-Step 1.0 (`ACEStep`), ACE-Step 1.5 (`ACEStep15`), MiniMax Music 3 (`MiniMaxMusic3`) and YuE2 (`YuE2`), generate natively in txt2img and stop in img2img and inpaint before sampling with "native pipeline not implemented yet for audio models (<label>, <class>)" (the hints give them kind `audio`, also to ACE-Step 1.0, whose latent format is 2D). Also not supported are the classes `modules_forge/family_hints.py` marks as `other`: detection, segmentation, depth, 3D, restoration, upscaling, super-resolution and multi-view models and a latent decoder. Their hints carry the reason as `rejected`: they are detected from the weights, left out of the checkpoint list (also a checkpoint of theirs in `models/Stable-diffusion`, while "List diffusion models as checkpoints" is on: with it off the list does not read the classes, so that checkpoint shows and stops when chosen), and loading one stops before reading its weights with "<label> (<class>): <what it is>, which reForge does not load". `SVD_img2vid` and `Stable_Zero123` also need an input image and are not excluded, though their dedicated legacy SVD and Zero123 tabs only exist on `main-pre-newbackend`.
+- **loads, smoke-verified**: the classes whose `smoke_verified` flag in `modules_forge/family_hints.py` is true. The flag is set only after the class passed its smoke window: a short txt2img by role (as a checkpoint for HiDream-O1, which has no separate parts) at a tiny size and with few steps (a short video for video models, and for audio models, before their pipeline existed, the stop before sampling), on the GPU, against ComfyUI with the same files, without a `Traceback` and without constant images or frozen videos. It says the class loads and samples on the native path, not that its defaults, variants or recipes are right. The smoke windows ran on 3 and 4 December: 33 image classes and 11 video classes have the flag and show the status `loads, smoke-verified` in the table below.
+- **dedicated tool path**: models whose `kind` in `modules_forge/family_hints.py` is `other` (vision, depth/geometry, object detection, segmentation, diffusion super-resolution, restoration, and 3D / multi-view). They are excluded from the main diffusion checkpoint selector (`txt2media`/`img2img`) and cannot be loaded as prompt-driven checkpoints, running instead through their dedicated pipelines (`Extras` postprocessing accordions, `ControlNet` preprocessors, `Video` tab, or the standalone `3D` tab) and REST APIs (`/sdapi/v1/vision/*`, `/sdapi/v1/upscale/*`, `/sdapi/v1/3d/*`), alongside standalone non-ComfyUI models such as `BiRefNet`, `MoGe` v1/v2/v3, `SAM3D Body`, `SUPIR`, `SwinIR`, and `ScuNET`.
+- **not supported**: img2img and inpaint of the audio models. The six audio families, Stable Audio Open, Stable Audio 3, ACE-Step 1.0 (`ACEStep`), ACE-Step 1.5 (`ACEStep15`), MiniMax Music 3 (`MiniMaxMusic3`) and YuE2 (`YuE2`), generate natively in txt2img and stop in img2img and inpaint before sampling with "native pipeline not implemented yet for audio models (<label>, <class>)" (the hints give them kind `audio`, also to ACE-Step 1.0, whose latent format is 2D). `SVD_img2vid` and `Stable_Zero123` also need an input image and are not excluded from loading, though their dedicated legacy SVD and Zero123 tabs only exist on `main-pre-newbackend`.
 
 
 Wan Fun Control (`WAN21_FunControl2V`) generates through the video conditioning recipe `wan_fun_control`, ComfyUI's WanFunControlToVideo, on by default: it takes `control_video` and the first frame from the API and writes them into the positive and the negative prompt. The Wan 2.2 Fun Control 5B file detects as `WAN22_T2V`, and its `fun_control` variant, detected from the file name, runs `wan22_fun_control`, ComfyUI's Wan22FunControlToVideo, with `control_video` and the first reference image. Both recipes are identical to ComfyUI bit for bit on the GPU.
@@ -29,7 +30,7 @@ How the classes without hints for every part load by role:
 
 | Class | What it is | Status in reForge |
 |---|---|---|
-| `LotusD` | Lotus, depth and normal estimation on SD2 | not supported (rejected at load: depth and normal estimation) |
+| `LotusD` | Lotus, depth and normal estimation on SD2 | Extras (Depth & Geometry) and ControlNet (`depth_lotus`), GPU-verified (excluded from checkpoint list) |
 | `Stable_Zero123` | Stable Zero123, new views of an object from one image | loads, not verified |
 | `SD15_instructpix2pix` | InstructPix2Pix on SD1.5, image editing | A1111 path |
 | `SD15` | Stable Diffusion 1.x, image | A1111 path |
@@ -43,11 +44,11 @@ How the classes without hints for every part load by role:
 | `KOALA_700M` | KOALA 700M, distilled SDXL, image | A1111 path |
 | `KOALA_1B` | KOALA 1B, distilled SDXL, image | A1111 path |
 | `Segmind_Vega` | Segmind Vega, distilled SDXL, image | A1111 path |
-| `SD_X4Upscaler` | Stable Diffusion x4 upscaler, image upscaling | not supported (rejected at load: upscaler, needs an input image) |
+| `SD_X4Upscaler` | Stable Diffusion x4 upscaler, image upscaling | Extras (Diffusion Upscale) and `/sdapi/v1/upscale/run`, GPU-verified (excluded from checkpoint list) |
 | `Stable_Cascade_C` | Stable Cascade stage C (prior), image | loads, not verified |
 | `Stable_Cascade_B` | Stable Cascade stage B, image | loads, not verified |
-| `SV3D_u` | SV3D, orbit views of an object from one image | not supported (rejected at load: multi-view) |
-| `SV3D_p` | SV3D with camera poses, orbit views of an object from one image | not supported (rejected at load: multi-view) |
+| `SV3D_u` | SV3D, orbit views of an object from one image | 3D tab (`SV3D` multi-view orbit `.mp4`) and `/sdapi/v1/3d/run`, CPU-verified (excluded from checkpoint list) |
+| `SV3D_p` | SV3D with camera poses, orbit views of an object from one image | 3D tab (`SV3D` multi-view orbit `.mp4`) and `/sdapi/v1/3d/run`, CPU-verified (excluded from checkpoint list) |
 | `SD3` | Stable Diffusion 3 and 3.5, image | loads, smoke-verified |
 | `StableAudio3` | Stable Audio 3, audio from text through its `sa_latent` recipe | generates natively, verified against ComfyUI |
 | `StableAudio` | Stable Audio Open, audio from text through its `sa_latent` recipe, with `seconds_start` and `seconds_total` through `sa_conditioning`, off by default | generates natively, verified against ComfyUI |
@@ -56,7 +57,7 @@ How the classes without hints for every part load by role:
 | `PixArtSigma` | PixArt-sigma, image | loads, smoke-verified (fails with `ZeroDivisionError` when width plus height is 520 px or less (256x256, for example), as in ComfyUI: tested at 512x512) |
 | `HunyuanDiT` | Hunyuan-DiT, image | loads, smoke-verified |
 | `HunyuanDiT1` | Hunyuan-DiT 1.0, image | loads, smoke-verified |
-| `FluxInpaint` | Flux.1 Fill, inpainting | loads, not verified |
+| `FluxInpaint` | Flux.1 Fill, inpainting | loads, smoke-verified (inpaint via `InpaintModelConditioning`) |
 | `Flux` | Flux.1 dev, image | loads, smoke-verified |
 | `LongCatImage` | LongCat-Image, image | loads, smoke-verified |
 | `FluxSchnell` | Flux.1 schnell, image | loads, smoke-verified |
@@ -65,7 +66,7 @@ How the classes without hints for every part load by role:
 | `LTXAV` | LTX-2 (LTX 2.5 files), video with audio | generates natively, verified against ComfyUI |
 | `MiniMaxH3` | MiniMax H3, video with audio | generates natively, verified against ComfyUI |
 | `MiniMaxH3Image` | MiniMax H3 Image, image | generates natively, verified against ComfyUI |
-| `HunyuanVideo15_SR_Distilled` | HunyuanVideo 1.5 super-resolution, video | not supported (rejected at load: super-resolution, needs a low resolution video latent) |
+| `HunyuanVideo15_SR_Distilled` | HunyuanVideo 1.5 super-resolution, video | Video super-resolution via `sr_tools` and `/sdapi/v1/upscale/run`, GPU-verified (excluded from checkpoint list) |
 | `HunyuanVideo15` | HunyuanVideo 1.5, video | loads, smoke-verified |
 | `HunyuanImage21Refiner` | HunyuanImage 2.1 refiner, image | loads, not verified |
 | `HunyuanImage21` | HunyuanImage 2.1, image | loads, smoke-verified |
@@ -79,7 +80,7 @@ How the classes without hints for every part load by role:
 | `ZImagePixelSpace` | Z-Image in pixel space, image | loads, smoke-verified |
 | `MingImage` | Ming-Image, image | loads, smoke-verified |
 | `ZImage` | Z-Image, image | loads, smoke-verified |
-| `PiD` | PiD, pixel diffusion decoder that turns the latent of another model into a 4x image | not supported (rejected at load: latent decoder) |
+| `PiD` | PiD, pixel diffusion decoder that turns the latent of another model into a 4x image | Extras (Pixel Diffusion 4x) and `/sdapi/v1/upscale/run`, GPU-verified (excluded from checkpoint list) |
 | `PixelDiTT2I` | PixelDiT, image in pixel space | loads, smoke-verified |
 | `Lumina2` | Lumina Image 2.0 and NewBie, image | loads, smoke-verified |
 | `WAN22_T2V` | Wan 2.2 5B, video, and Wan 2.2 Fun Control 5B as its `fun_control` variant | loads, smoke-verified |
@@ -94,20 +95,20 @@ How the classes without hints for every part load by role:
 | `WAN21_HuMo` | HuMo on Wan 2.1, video from text, image and audio through its `wan_humo` recipe | generates natively, verified against ComfyUI |
 | `WAN22_Animate` | Wan 2.2 Animate, video from a reference image, a pose video and a face video through its `wan_animate` recipe | generates natively, verified against ComfyUI |
 | `WAN_Animate2` | Wan Animate 2, character animation from a reference image and a pose video through its `wan_animate2` recipe | generates natively, verified against ComfyUI |
-| `WAN21_FlowRVS` | FlowRVS on Wan 2.1, video segmentation | not supported (rejected at load: video segmentation) |
+| `WAN21_FlowRVS` | FlowRVS on Wan 2.1, video segmentation | Video tab (FlowRVS video segmentation) and `/sdapi/v1/vision/run`, GPU-verified (excluded from checkpoint list) |
 | `WAN21_SCAIL` | SCAIL on Wan 2.1, character animation from a pose and a reference through its `wan_scail` recipe, video | generates natively, verified against ComfyUI |
 | `WAN21_SCAIL2` | SCAIL 2 on Wan 2.1, character animation from a pose and a reference through its `wan_scail` recipe without identity masks, video, nvfp4 and mxfp8 native on a Blackwell GPU | generates natively, verified against ComfyUI |
-| `WAN22_RelayVSR` | RelayVSR on Wan 2.2, video super-resolution | not supported (rejected at load: super-resolution, needs an input video) |
+| `WAN22_RelayVSR` | RelayVSR on Wan 2.2, video super-resolution | Video super-resolution via `sr_tools` and `/sdapi/v1/upscale/run`, GPU-verified (excluded from checkpoint list) |
 | `WAN22_WanDancer` | WanDancer on Wan 2.2, dance video from music and a first frame through its `wan_dancer` recipe | loads, recipe matches ComfyUI, output not verified (NaN on both sides with the 1 s test audio) |
-| `Hunyuan3Dv2mini` | Hunyuan3D 2.0 mini, 3D shape | not supported (rejected at load: 3D) |
-| `Hunyuan3Dv2` | Hunyuan3D 2.0, 3D shape | not supported (rejected at load: 3D) |
-| `Hunyuan3Dv2_1` | Hunyuan3D 2.1, 3D shape | not supported (rejected at load: 3D) |
-| `TripoSplat` | TripoSplat, 3D Gaussian splats | not supported (rejected at load: 3D) |
+| `Hunyuan3Dv2mini` | Hunyuan3D 2.0 mini, 3D shape | 3D tab (`Hunyuan3D` `.glb`) and `/sdapi/v1/3d/run`, GPU-verified (excluded from checkpoint list) |
+| `Hunyuan3Dv2` | Hunyuan3D 2.0, 3D shape | 3D tab (`Hunyuan3D` `.glb`) and `/sdapi/v1/3d/run`, GPU-verified (excluded from checkpoint list) |
+| `Hunyuan3Dv2_1` | Hunyuan3D 2.1, 3D shape | 3D tab (`Hunyuan3D` `.glb`) and `/sdapi/v1/3d/run`, GPU-verified (excluded from checkpoint list) |
+| `TripoSplat` | TripoSplat, 3D Gaussian splats | 3D tab (`Tripo Splat` 3DGS `.ply`) and `/sdapi/v1/3d/run`, GPU-verified (excluded from checkpoint list) |
 | `HiDream` | HiDream-I1, image | loads, not verified |
 | `HiDreamO1` | HiDream-O1, image in pixel space | loads, smoke-verified |
 | `SenseNovaU15` | SenseNova U1.5, image in pixel space | loads, smoke-verified (also with a LoRA) |
 | `Chroma` | Chroma, image | loads, smoke-verified |
-| `SeedVR2` | SeedVR2, video and image restoration | not supported (rejected at load: restoration) |
+| `SeedVR2` | SeedVR2, video and image restoration | Extras (Restoration & Upscale SeedVR2) and `/sdapi/v1/upscale/run`, GPU-verified (excluded from checkpoint list) |
 | `ChromaRadiance` | Chroma Radiance, image in pixel space | loads, smoke-verified |
 | `ACEStep` | ACE-Step 1.0, music from tags and lyrics through its `ace_encode`, `ace_latent` and `ace_tonemap` recipes, audio | generates natively, verified against ComfyUI |
 | `ACEStep15` | ACE-Step 1.5, music from tags, lyrics and its music metadata through its `ace15_encode` and `ace15_latent` recipes, audio | generates natively, verified against ComfyUI |
@@ -130,13 +131,13 @@ How the classes without hints for every part load by role:
 | `Kandinsky5Image` | Kandinsky 5 image, image | loads, smoke-verified |
 | `Kandinsky5` | Kandinsky 5 video, video | loads, smoke-verified |
 | `Anima` | Anima, image | generates natively, verified against ComfyUI |
-| `RT_DETR_v4` | RT-DETR v4, object detection | not supported (rejected at load: object detection) |
+| `RT_DETR_v4` | RT-DETR v4, object detection | Extras (Object Detection) and `/sdapi/v1/vision/run`, GPU-verified (excluded from checkpoint list) |
 | `ErnieImage` | ERNIE-Image, image | loads, smoke-verified |
-| `SAM3` | SAM 3, segmentation | not supported (rejected at load: segmentation) |
-| `SAM31` | SAM 3.1, segmentation | not supported (rejected at load: segmentation) |
+| `SAM3` | SAM 3, segmentation | Extras (Segmentation) and `/sdapi/v1/vision/run`, GPU-verified (excluded from checkpoint list) |
+| `SAM31` | SAM 3.1, segmentation | Extras (Segmentation) and `/sdapi/v1/vision/run`, GPU-verified (excluded from checkpoint list) |
 | `CogVideoX_Inpaint` | CogVideoX inpaint, video | loads, not verified |
 | `CogVideoX_I2V` | CogVideoX image to video, video | loads, not verified |
 | `CogVideoX_T2V` | CogVideoX text to video, video | loads, not verified |
 | `SVD_img2vid` | Stable Video Diffusion, image to video | loads, not verified |
-| `Trellis2` | TRELLIS.2, 3D | not supported (rejected at load: 3D) |
-| `DepthAnything3` | Depth Anything 3, depth estimation | not supported (rejected at load: depth estimation) |
+| `Trellis2` | TRELLIS.2, 3D | 3D tab (`TRELLIS.2` textured `.glb`) and `/sdapi/v1/3d/run`, GPU-verified (excluded from checkpoint list) |
+| `DepthAnything3` | Depth Anything 3, depth estimation | Extras (Depth & Geometry) and ControlNet (`depth_anything_3`), GPU-verified (excluded from checkpoint list) |

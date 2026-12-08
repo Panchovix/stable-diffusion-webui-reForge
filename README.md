@@ -67,7 +67,7 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbat
 
 # Model families
 
-Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations. In the UI, the main generation tab is labeled `txt2media` (the API endpoint remains `txt2img`), and dedicated `Video` and `Audio` tabs provide filtered model selection, video conditioning modes, and audio recipe panels.
+Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model families below. They sample with ComfyUI's samplers, schedulers and node bodies from `comfy/`, and for the cases listed in `CHANGELOG.md` the images are identical, bit for bit, to ComfyUI at the commit in `comfy_upstream.txt`. `AND` follows the A1111 formula and differs from ComfyUI only by the order of the floating point operations. In the UI, the main generation tab is labeled `txt2media` (the API endpoint remains `txt2img`), dedicated `Video` and `Audio` tabs provide filtered model selection, video conditioning modes, and audio recipe panels, a standalone `3D` tab runs `Hunyuan3D`, `TRELLIS.2`, `Tripo Splat`, and `SV3D` with interactive `gr.Model3D` preview, and `Extras` / `ControlNet` host native vision, depth/geometry, object detection, segmentation, and diffusion super-resolution pipelines.
 
 | Family | What works |
 |---|---|
@@ -95,7 +95,7 @@ Files by role, variants, recipes, what is verified and the limits: [docs/model_f
 
 # reForge-comfy backend
 
-reForge backend removes all WebUI's codes related to resource management and reworked everything. All previous CMD flags like `medvram, lowvram, medvram-sdxl, precision full, no half, no half vae, attention_xxx, upcast unet`, ... are all **REMOVED**. Adding these flags will not cause error but they will not do anything to the backend now (`--no-half` only keeps the upscalers in fp32, and `--lowvram`, `--medvram` and `--medvram-sdxl` print a warning).
+reForge backend removes all WebUI's codes related to resource management and reworked everything. Previous A1111 CMD flags (`--lowvram`, `--medvram`, `--medvram-sdxl`, `--precision`, `--no-half-vae`, `--upcast-sampling`, `--device-id`, `--use-cpu`, `--xformers-flash-attention`) are removed from the backend and kept only as no-op migration warnings pointing to their active ComfyUI-backed equivalents (`--no-half` only keeps classic upscalers in fp32).
 
 Without any cmd flag, reForge can run SDXL with 4GB vram and SD1.5 with 2GB vram.
 
@@ -135,7 +135,7 @@ Some extra flags that can help with performance or save VRAM, or more, depending
         Use PyTorch's scaled dot product attention.
     --force-upcast-attention
         Force enable attention upcasting.
-    --disable-attention-upcast
+    --dont-upcast-attention
         Disable all upcasting of attention. Should be unnecessary except for debugging.
 
 (performance)
@@ -244,35 +244,28 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --nightly-builds
     --lowvram, --medvram, --medvram-sdxl (A1111 flags, dynamic VRAM already offloads what does not fit)
     --pin-shared-memory (pinned memory is on by default)
+    --no-half-vae (use --vae-in-fp32 or the VAE dtype setting)
+    --precision (use --all-in-fp32, --all-in-fp16, or component dtype flags/settings)
+    --upcast-sampling (precision upcasting is handled automatically by the ComfyUI backend)
+    --device-id (use --cuda-device to select a CUDA GPU)
+    --use-cpu (use --always-cpu to run on CPU)
+    --xformers-flash-attention (use --use-flash-attention or the Attention kernel setting)
 
-# Ported extensions
+# Ported and built-in extensions
 
-These are forks of A1111 and Forge Neo extensions with a `reforge` branch that makes them work on reForge, also on the native model families where it applies.
+These are forks of A1111 and Forge Neo extensions updated to work on reForge and native model families, along with extensions built directly into the core codebase.
 
-| Fork | Original extension | What it covers |
+| Fork / Built-in | Original extension | What it covers |
 |---|---|---|
 | [ADetailer-reForge](https://github.com/Panchovix/ADetailer-reForge) | [ADetailer Neo](https://github.com/Haoming02/ADetailer-Neo) by Haoming02, a rewrite of [ADetailer](https://github.com/Bing-su/adetailer) by Bing-su | ADetailer Neo on reForge, with detector classes for every YOLO model and the API arguments of Bing-su's ADetailer. It also repaints Anima and MOSS Image through the native inpaint |
 | [sdwebui-nai-api-reforge](https://github.com/Panchovix/sdwebui-nai-api-reforge) | [sdwebui-nai-api](https://github.com/Metachs/sdwebui-nai-api) by Metachs | NovelAI generation through its API with the newer NovelAI models (V4 and V5), references that work on Gradio 4 and through the API, and the key kept out of `config.json` |
 | [sd-forge-couple-reforge](https://github.com/Panchovix/sd-forge-couple-reforge) | [sd-forge-couple](https://github.com/Haoming02/sd-forge-couple) by Haoming02 | Forge Couple on SD1.5 and SDXL as before, and on Anima through the native path (Basic, Mask and Advanced modes, hires fix) |
 | [sd-webui-lora-block-weight-reforge](https://github.com/Panchovix/sd-webui-lora-block-weight-reforge) | [sd-webui-lora-block-weight](https://github.com/hako-mikan/sd-webui-lora-block-weight) by hako-mikan | LoRA block weights on SD1.5, SD2 and SDXL as before, and on the native families Anima, MOSS Image, Krea2 and Flux |
 | [sd-webui-regional-prompter-reforge](https://github.com/Panchovix/sd-webui-regional-prompter-reforge) | [sd-webui-regional-prompter](https://github.com/hako-mikan/sd-webui-regional-prompter) by hako-mikan | Regional Prompter on SD1.5 and SDXL as before, and its Attention and Latent modes on Anima, MOSS Image and Krea2 |
+| [sd-webui-prompt-format](https://github.com/Panchovix/sd-webui-prompt-format/tree/feat/video-audio-tabs) | [sd-webui-prompt-format](https://github.com/Haoming02/sd-webui-prompt-format) by Haoming02 | Adds `Video` and `Audio` tab prompt fields and generate buttons (`feat/video-audio-tabs` branch, upstream [PR #20](https://github.com/Haoming02/sd-webui-prompt-format/pull/20)) |
+| [Stable-Diffusion-Webui-Civitai-Helper](https://github.com/Panchovix/Stable-Diffusion-Webui-Civitai-Helper/tree/feat/video-audio-tabs) | [Stable-Diffusion-Webui-Civitai-Helper](https://github.com/zixaphir/Stable-Diffusion-Webui-Civitai-Helper) by zixaphir | Adds `Video` and `Audio` tab support for trigger words, preview prompts, and lazy Extra Networks containers (`feat/video-audio-tabs` branch, upstream [PR #158](https://github.com/zixaphir/Stable-Diffusion-Webui-Civitai-Helper/pull/158)) |
+| Built-in (`LoRA Control`) | [sd-webui-loractl](https://github.com/cheald/sd-webui-loractl) by cheald (preliminary Forge work by @1rre) | Dynamic LoRA step schedules built in (`<lora:name:0@0,1@1>` and `<lora:name:[0@0,1@1]>`), also on native families ([docs/extensions_contract.md](docs/extensions_contract.md#lora-step-schedules)). Disable external `sd_webui_loractl_reforge_y` if installed |
 
-The default branch of each fork is `reforge`, so `git clone` and the install from URL of the Extensions tab take the reForge version. If the original extension is installed, disable it in Extensions.
+The default branch of each `-reforge` fork is `reforge`, so `git clone` and install from URL in Extensions pick the reForge version automatically; for `sd-webui-prompt-format` and `Stable-Diffusion-Webui-Civitai-Helper`, checkout or install the `feat/video-audio-tabs` branch while the upstream PRs are open (built-in features require no installation). If an original unported extension is already installed alongside its fork, disable it in Extensions.
 
 The extensions verified on reForge, with their commits and the families they were checked on, are listed in [docs/extensions_contract.md](docs/extensions_contract.md#verified-extensions).
-
-# Lora ctl (Control)
-
-loractl is now built in: the weight of a LoRA can follow the sampling steps with the syntax of loractl (`<lora:name:0@0,1@1>`) and with the one of Forge Neo (`<lora:name:[0@0,1@1]>`), also on the native families. See the "LoRA step schedules" section of [docs/extensions_contract.md](docs/extensions_contract.md#lora-step-schedules).
-
-The external extension `sd_webui_loractl_reforge_y` is no longer needed. If it is installed, disable it in Extensions: once its Dynamic Lora Weights are enabled it takes the `loractl` alias until a restart, and `<loractl:...>` tags stop reaching the built-in.
-
-This wouldn't be possible to do without the original ones!
-
-Huge credits to cheald for Lora ctl (Control). Link for the former reforge extension is: https://github.com/Panchovix/sd_webui_loractl_reforge_y.git
-
-Many thanks to @1rre for his work for preliminary working version for lora control!
-
-You can see how to use them on their respective repos
-
-https://github.com/cheald/sd-webui-loractl
