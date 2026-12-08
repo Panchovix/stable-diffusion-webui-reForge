@@ -1,15 +1,19 @@
 import dataclasses
 import io
+import logging
 import math
 import os
 import tempfile
 import types
 from fractions import Fraction
 
+logger = logging.getLogger(__name__)
+
 # frames per second when neither the request nor the family hints set one
 FPS = 24.0
 BT709_NCL = 1
 LAYOUTS = {1: 'mono', 2: 'stereo', 6: '5.1'}
+AUDIO_MIMES = {'flac': 'audio/flac', 'wav': 'audio/wav', 'mp3': 'audio/mpeg'}
 EIGHT_BIT = ('yuvj420p', 'yuvj422p', 'yuvj444p', 'rgb24', 'rgba', 'pal8')
 FLOAT_PLANES = ('gbrpf16le', 'gbrpf16be', 'gbrapf16le', 'gbrapf16be', 'grayf16le', 'grayf16be', 'gbrpf32le', 'gbrpf32be', 'gbrapf32le', 'gbrapf32be', 'grayf32le', 'grayf32be')
 # the waveform image a sample of an audio model shows in the gallery: width, height, background and line
@@ -31,8 +35,58 @@ class MediaResult:
     path: str = None
 
 
+def video_codec():
+    from modules import shared
+
+    return 'h265' if getattr(shared.opts, 'video_codec', 'h264') == 'h265' else 'h264'
+
+
+def video_crf():
+    from modules import shared
+
+    try:
+        return max(0, min(51, int(getattr(shared.opts, 'video_crf', 18))))
+    except (TypeError, ValueError):
+        return 18
+
+
+def audio_format():
+    from modules import shared
+
+    fmt = getattr(shared.opts, 'audio_format', 'flac')
+    return fmt if fmt in ('wav', 'mp3', 'flac') else 'flac'
+
+
+def _pick_encoder(*names):
+    import av
+
+    available = getattr(av.codec, 'codecs_available', None)
+    for name in names:
+        if available is not None and name not in available:
+            continue
+        try:
+            av.Codec(name, 'w')
+            return name
+        except Exception:
+            continue
+    return None
+
+
+def _seek_pos(file):
+    if not isinstance(file, (str, os.PathLike)) and hasattr(file, 'seek') and hasattr(file, 'tell'):
+        return file.tell()
+    return None
+
+
+def _reset_buffer(file, pos):
+    if pos is not None:
+        file.seek(pos)
+        if hasattr(file, 'truncate'):
+            file.truncate(pos)
+
+
 def mime(result):
-    return 'audio/flac' if result.kind == 'audio' else 'video/mp4'
+    return AUDIO_MIMES[audio_writer()[0]] if result.kind == 'audio' else 'video/mp4'
 
 
 def color(target):
@@ -53,21 +107,26 @@ def pcm(audio):
     return audio.float().cpu().contiguous().numpy()
 
 
-def mp4(result, file, infotext=None):
+def _write_mp4(result, file, infotext, codec_name, crf):
     import av
     import numpy
 
-    # VideoFromComponents.save_to of the pin with the CreateVideo and SaveVideo defaults: h264 at crf 18 in 8-bit yuv420p, sRGB, aac
-    options = {'movflags': 'use_metadata_tags+faststart' if isinstance(file, str) else 'use_metadata_tags'}
+    # VideoFromComponents.save_to of the pin with the CreateVideo and SaveVideo defaults: 8-bit yuv420p, sRGB, aac
+    options = {'movflags': 'use_metadata_tags+faststart' if isinstance(file, (str, os.PathLike)) else 'use_metadata_tags'}
     with av.open(file, mode='w', format='mp4', options=options) as output:
         if infotext:
             output.metadata['comment'] = infotext
         frames = result.frames
         frame_rate = Fraction(round(Fraction(float(result.fps)) * 1000), 1000)
-        video = output.add_stream('h264', rate=frame_rate)
+        video = output.add_stream(codec_name, rate=frame_rate)
         video.width, video.height = frames.shape[2], frames.shape[1]
         video.pix_fmt = 'yuv420p'
-        video.options = {'crf': '18'}
+        if codec_name in ('hevc', 'libx265'):
+            try:
+                video.codec_tag = 'hvc1'
+            except Exception:
+                pass
+        video.options = {'crf': str(crf)}
         color(video.codec_context)
         audio = None
         if result.audio is not None:
@@ -88,6 +147,23 @@ def mp4(result, file, infotext=None):
             output.mux(audio.encode(None))
 
 
+def mp4(result, file, infotext=None):
+    crf = video_crf()
+    if video_codec() == 'h265':
+        hevc = _pick_encoder('hevc', 'libx265')
+        if hevc is None:
+            logger.warning("H.265/HEVC encoder unavailable; falling back to h264.")
+        else:
+            pos = _seek_pos(file)
+            try:
+                _write_mp4(result, file, infotext, hevc, crf)
+                return
+            except Exception as err:
+                logger.warning("H.265/HEVC encoding failed (%s); falling back to h264.", err)
+                _reset_buffer(file, pos)
+    _write_mp4(result, file, infotext, 'h264', crf)
+
+
 def flac(result, file, infotext=None):
     import av
     import numpy
@@ -104,6 +180,71 @@ def flac(result, file, infotext=None):
         frame.pts = 0
         output.mux(stream.encode(frame))
         output.mux(stream.encode(None))
+
+
+def wav(result, file, infotext=None):
+    import av
+    import numpy
+
+    waveform = pcm(result.audio)
+    layout = 'mono' if waveform.shape[0] == 1 else 'stereo'
+    rate = int(result.sample_rate)
+    clipped = numpy.clip(waveform, -1.0, 1.0)
+    samples = numpy.ascontiguousarray((clipped * 32767.0).round().astype(numpy.int16).T).reshape(1, -1)
+    with av.open(file, mode='w', format='wav') as output:
+        if infotext:
+            output.metadata['comment'] = infotext
+        stream = output.add_stream('pcm_s16le', rate=rate, layout=layout)
+        frame = av.AudioFrame.from_ndarray(samples, format='s16', layout=layout)
+        frame.sample_rate = rate
+        frame.pts = 0
+        output.mux(stream.encode(frame))
+        output.mux(stream.encode(None))
+
+
+def _write_mp3(result, file, infotext=None):
+    import av
+    import numpy
+
+    codec_name = _pick_encoder('libmp3lame', 'mp3')
+    if codec_name is None:
+        raise RuntimeError("MP3 encoder is unavailable")
+    waveform = pcm(result.audio)
+    layout = 'mono' if waveform.shape[0] == 1 else 'stereo'
+    rate = int(result.sample_rate)
+    with av.open(file, mode='w', format='mp3') as output:
+        if infotext:
+            output.metadata['comment'] = infotext
+        stream = output.add_stream(codec_name, rate=rate, layout=layout)
+        frame = av.AudioFrame.from_ndarray(numpy.ascontiguousarray(waveform, dtype=numpy.float32), format='fltp', layout=layout)
+        frame.sample_rate = rate
+        frame.pts = 0
+        output.mux(stream.encode(frame))
+        output.mux(stream.encode(None))
+
+
+def mp3(result, file, infotext=None):
+    pos = _seek_pos(file)
+    try:
+        _write_mp3(result, file, infotext)
+        return 'mp3'
+    except Exception as err:
+        logger.warning("MP3 encoding failed (%s); falling back to flac.", err)
+        _reset_buffer(file, pos)
+        flac(result, file, infotext)
+        return 'flac'
+
+
+def audio_writer(fmt=None):
+    chosen = audio_format() if fmt is None else fmt
+    if chosen == 'wav':
+        return ('wav', wav)
+    if chosen == 'mp3':
+        if _pick_encoder('libmp3lame', 'mp3') is not None:
+            return ('mp3', mp3)
+        logger.warning("MP3 encoder unavailable; falling back to flac.")
+        return ('flac', flac)
+    return ('flac', flac)
 
 
 def waveform_image(audio):
@@ -128,18 +269,82 @@ def waveform_image(audio):
 
 def encode(result):
     buffer = io.BytesIO()
-    (flac if result.kind == 'audio' else mp4)(result, buffer, result.infotext)
+    writer = audio_writer()[1] if result.kind == 'audio' else mp4
+    writer(result, buffer, result.infotext)
     return buffer.getvalue()
 
 
 def extension(result):
-    return '.flac' if result.kind == 'audio' else '.mp4'
+    return f'.{audio_writer()[0]}' if result.kind == 'audio' else '.mp4'
 
 
 def save(result, path):
-    (flac if result.kind == 'audio' else mp4)(result, path, result.infotext)
-    result.path = path
-    return path
+    stem, _ = os.path.splitext(path)
+    if result.kind == 'audio':
+        fmt, writer = audio_writer()
+        target = f'{stem}.{fmt}'
+        actual = writer(result, target, result.infotext)
+        if isinstance(actual, str) and actual != fmt:
+            actual_path = f'{stem}.{actual}'
+            if os.path.exists(target) and target != actual_path:
+                os.replace(target, actual_path)
+            target = actual_path
+        result.path = target
+        return target
+    actual_path = f'{stem}.mp4'
+    mp4(result, actual_path, result.infotext)
+    result.path = actual_path
+    return actual_path
+
+
+def _truncate_stem(path, filename, ext_len):
+    fullfn_without_extension = os.path.join(path, filename)
+    if hasattr(os, 'statvfs'):
+        max_name_len = os.statvfs(path).f_namemax
+        limit = max_name_len - max(4, ext_len)
+        if len(path) + 1 < limit:
+            return fullfn_without_extension[:limit]
+        return os.path.join(path, filename[:max(1, limit)])
+    return fullfn_without_extension
+
+
+def next_sample_stem(p, image, seed, prompt, ext=''):
+    from modules import images, shared
+
+    opts = shared.opts
+    path = getattr(p, 'outpath_samples', None) or opts.outdir_samples or opts.outdir_txt2img_samples
+    namegen = images.FilenameGenerator(p, seed, prompt, image, basename="")
+    if opts.save_to_dirs:
+        dirname = namegen.apply(opts.directories_filename_pattern or "[prompt_words]").lstrip(' ').rstrip('\\ /')
+        path = os.path.join(path, dirname)
+    os.makedirs(path, exist_ok=True)
+
+    if seed is None:
+        file_decoration = ""
+    elif opts.save_to_dirs:
+        file_decoration = opts.samples_filename_pattern or "[seed]"
+    else:
+        file_decoration = opts.samples_filename_pattern or "[seed]-[prompt_spaces]"
+
+    file_decoration = namegen.apply(file_decoration)
+    add_number = opts.save_images_add_number or file_decoration == ''
+    if file_decoration != "" and add_number:
+        file_decoration = f"-{file_decoration}"
+
+    ext_norm = (f'.{ext}' if ext and not ext.startswith('.') else ext) or ''
+    exts = tuple(dict.fromkeys(e for e in ('.png', '.mp4', '.flac', '.wav', '.mp3', ext_norm) if e))
+    ext_len = max(4, len(ext_norm)) if ext_norm else max(4, *(len(e) for e in exts))
+
+    if add_number:
+        basecount = images.get_next_sequence_number(path, "")
+        stem = None
+        for i in range(500):
+            fn = f"{basecount + i:05}"
+            stem = _truncate_stem(path, f"{fn}{file_decoration}", ext_len)
+            if not any(os.path.exists(f"{stem}{e}") for e in exts):
+                break
+        return stem
+    return _truncate_stem(path, file_decoration, ext_len)
 
 
 def temp_file(result):

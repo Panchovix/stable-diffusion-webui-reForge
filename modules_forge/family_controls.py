@@ -4,7 +4,7 @@ import types
 import gradio as gr
 
 from modules import shared
-from modules_forge import media, recipe_ui
+from modules_forge import media, recipe_ui, video_upscale
 
 ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler', 'clip_vision': 'sd_clip_vision', 'audio_encoder': 'sd_audio_encoder'}
 INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler', 'clip_vision': 'clip_vision', 'audio_encoder': 'audio_encoder'}
@@ -391,7 +391,8 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                     c.first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
                     c.last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
             with FormRow():
-                c.upscaler = gr.Dropdown(label='Upscaler', choices=['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']], value='None', elem_id=elem_id('family_video_upscaler'))
+                upscaler_choices = ['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']]
+                c.upscaler = gr.Dropdown(label='Upscaler', choices=upscaler_choices, value=video_upscale.default_name(upscaler_choices), elem_id=elem_id('family_video_upscaler'))
                 c.upscale_by = gr.Slider(label='Upscale by', minimum=1.0, maximum=8.0 if media_tab else 4.0, step=0.05, value=2.0, elem_id=elem_id('family_video_upscale_by'))
     # audio_duration, since duration is the length text of the Video accordion
     if 'audio' in sections:
@@ -587,9 +588,11 @@ def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_sche
 def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, cfg, negative, seed_extra=None, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
     # kinds: the family kinds the tab is for, None for all of them
     from modules.call_queue import wrap_queued_call
-    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler, scheduler=scheduler, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra, kinds=kinds)
+    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler, scheduler=scheduler, steps=steps, cfg=cfg, negative=negative, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra, kinds=kinds)
     tabs[tabname] = tab
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler, controls.variant, controls.video_mode) if x is not None)
+    if tab.negative is not None and tab.negative not in watched:
+        watched.append(tab.negative)
     if controls.defaults is not None:
         controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[steps, cfg, negative, controls.shift], show_progress=False)
         controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
@@ -688,7 +691,8 @@ def outputs():
         c = tab.controls
         found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution,
                                 c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
-                                tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler) if x is not None]
+                                tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler,
+                                getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)) if x is not None]
         found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music, *recipe_ui.output_components(c.audio_recipes)) if x is not None]
     return found
 
@@ -731,13 +735,25 @@ def refresh(previous, *values):
         if v.family is None or chosen_variant not in (v.family.variants or {}):
             chosen_variant = v.variant
         dual = dual_expert_spec(v.family, chosen_variant)
+        auto_apply = bool(getattr(shared.opts, 'family_auto_apply_defaults', False)) and fresh and previous is not None and v.family is not None
+        defaults = family_defaults(v.family, chosen_variant) if auto_apply else {}
+        tab_steps, tab_cfg, tab_negative = getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)
+        if auto_apply:
+            put(tab_steps, gr.update(value=defaults['steps']) if 'steps' in defaults else gr.update())
+            put(tab_cfg, gr.update(value=defaults['cfg']) if 'cfg' in defaults else gr.update())
+            put(tab_negative, gr.update(value=defaults['negative']) if defaults.get('negative') and not (current.get(tab_negative) or '').strip() else gr.update())
+        else:
+            put(tab_steps, gr.update())
+            put(tab_cfg, gr.update())
+            put(tab_negative, gr.update())
         put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift or dual), label=label(v.family) if v.family is not None else 'Family'))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
         put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
         put(c.variant, gr.update(visible=bool(v.variants), choices=['None', *v.variants], **({'value': v.variant} if fresh else {})))
         put(c.defaults, gr.update(visible=v.family is not None))
-        put(c.shift, gr.update(visible=v.shift is not None, label=v.shift or 'Shift', **({'value': sampling.shift} if fresh and v.shift is not None else {})))
+        shift_val = defaults['shift'] if (auto_apply and 'shift' in defaults) else (sampling.shift if v.shift is not None else None)
+        put(c.shift, gr.update(visible=v.shift is not None, label=v.shift or 'Shift', **({'value': shift_val} if fresh and v.shift is not None else {})))
         mu = mu_default(v.family, v.variant) if v.family is not None else None
         put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None else {})))
         expert_choices = dual_expert_items(v.family, chosen_variant, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)) if dual is not None else ['None']

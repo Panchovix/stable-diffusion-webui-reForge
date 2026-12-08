@@ -11,6 +11,15 @@ FACTOR = 2.0
 RESIZE_ONLY = ('Lanczos', 'Nearest')
 
 
+def default_name(choices=None):
+    from modules import shared
+
+    name = getattr(shared.opts, 'video_upscaler_default', 'None') or 'None'
+    if choices is not None and name not in choices:
+        return 'None'
+    return name
+
+
 def requested(p):
     name, factor = getattr(p, 'video_upscaler', None), getattr(p, 'video_upscale_by', None)
     if not name or name == 'None':

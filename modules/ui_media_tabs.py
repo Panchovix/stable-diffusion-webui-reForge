@@ -23,6 +23,11 @@ tabs = {}
 latest = {}
 
 
+def _tab_outdir(tabname):
+    key = 'outdir_video_samples' if tabname == 'video' else 'outdir_audio_samples'
+    return getattr(opts, key, '') or opts.outdir_txt2img_samples
+
+
 def batch_sliders(tabname):
     batch_count = gr.Slider(minimum=1, step=1, label='Batch count', value=1, elem_id=f"{tabname}_batch_count")
     # the video recipes make one video per batch
@@ -395,7 +400,7 @@ def create_tab(tabname):
 
                 tab.extra_extensions_choices = _create_extra_extensions_ui(tabname)
 
-            output_panel = ui_common.create_output_panel(tabname, opts.outdir_txt2img_samples, toprow, send_to=('txt2img', 'img2img', 'inpaint', 'extras') if tabname == 'video' else False)
+            output_panel = ui_common.create_output_panel(tabname, _tab_outdir(tabname), toprow, send_to=('txt2img', 'img2img', 'inpaint', 'extras') if tabname == 'video' else False)
             output_panel.generation_info_button.click(fn=selected_media(tabname), _js="function(x, y){ return [x, selected_gallery_index()] }", inputs=[output_panel.generation_info, output_panel.infotext],
                                                       outputs=[output_panel.video, output_panel.audio], show_progress=False)
             output_panel.save.click(
@@ -515,7 +520,7 @@ def create_processing(tabname, request, *args):
 
     p = processing.StableDiffusionProcessingTxt2Img(
         sd_model=shared.sd_model,
-        outpath_samples=opts.outdir_samples or opts.outdir_txt2img_samples,
+        outpath_samples=opts.outdir_samples or _tab_outdir(tabname),
         outpath_grids=opts.outdir_grids or opts.outdir_txt2img_grids,
         **base,
     )
