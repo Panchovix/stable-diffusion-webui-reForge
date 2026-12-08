@@ -18,6 +18,11 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 | ![MiniMax H3 in Video tab](docs/showcase/minimax_h3_video.webp) | ![MiniMax Music 3 in Audio tab](docs/showcase/minimax_music3_audio.webp) |
 | `minimax_h3_fl2va_pruned_bf16` · 768×448 · 39 frames @ 24 fps · DPM++ 2M · 20 steps · Shift 12 | `minimax_music3_dit_fp16` · 20 s FLAC + waveform · Euler / Simple · 30 steps · CFG 1.7 |
 
+| `Extras` tab — Depth & Geometry | `3D` tab — Hunyuan3D |
+| :---: | :---: |
+| ![Depth & Geometry in Extras tab](docs/showcase/extras_depth_geometry.webp) | ![Hunyuan3D in 3D tab](docs/showcase/hunyuan3d_3d.webp) |
+| `depth_anything_3_mono_large` · Depth Anything 3 · `depth_colored` · Resolution 504 | `hunyuan3d-dit-v2-mini_fp16` · Surface Nets · Octree 128 · 15 steps · CFG 5.5 |
+
 More examples (`SDXL v-pred`, `SDXL Rectified Flow`, `Krea 2`, `MiniMax H3 Image`, Family accordions, Video HTML5 player, Audio controls, and Presets editor): [docs/examples/README.md](docs/examples/README.md).
 
 # Branches
