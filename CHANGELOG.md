@@ -1,5 +1,12 @@
 ## reForge: model families on the ComfyUI backend
 
+### Settings, CLI cleanup, and media export:
+* Removed obsolete hypernetwork, `sd_unet`, dead CLI flags (keeping `--gfpgan-dir` and `--auto-launch` aliases, `--scunet-models-path`/`--swinir-models-path` wiring, `--verbose` loglevel, `--oneapi-device-selector`, and migration warnings for legacy flags), and 14 dead Settings while grouping classic-only SD1/SD2/SDXL options cleanly.
+* Added `fp8_e4m3fn_fast` (`sd_unet_dtype`), `sd_text_encoder_dtype`, `sd_vae_dtype`, `dynamic_vram`, `vram_headroom`, `fast_features`, `no_hashing`, `skip_load_model_at_start`, `upcast_attn`, unified `disable_mmap_load_safetensors`, `unload_sd_during_upscale`, `lora_in_memory_limit` LRU cache, ControlNet settings wiring, and `reForge Sampler Parameters` scheduler wiring.
+* Added media export settings (`video_codec` H.264/H.265, `video_crf`, `audio_format` FLAC/WAV/MP3, `media_save_preview_png`, `outdir_video_samples`, `outdir_audio_samples`, `extra_options_video`, `extra_options_audio`, `family_auto_apply_defaults`, and `video_upscaler_default`).
+* Recovered NaN/Inf detection (`devices.test_for_nans`) with `auto_vae_precision` / `auto_vae_precision_bfloat16` VAE retry across image, video, and audio decode paths, fixed SDXL `v-pred` detection and `cached_patcher_init`, and added `.safetensors` metadata detection and UI badge for SDXL `v-pred`/`ztsnr`/`Flow`.
+* Added DynamicThresholding `[DynThres]` X/Y/Z plot axes (#214) and expanded `Prompts from file or textbox` overrides (`--sampler_name`, `--scheduler`/`--schedule_type`, `--enable_hr`, `--hr_*`, booleans, styles) (#466).
+
 Families other than SD1, SD2 and SDXL run natively on the ComfyUI backend, with separate files in `models/diffusion_models`, `models/text_encoders` and `models/VAE`.
 
 Native family batches take their noise from one seed (infotext adds `Noise index`), and extensions that do not fit are skipped as `No effect on this family`.

@@ -30,6 +30,8 @@ restricted_opts = {
     "outdir_samples",
     "outdir_txt2img_samples",
     "outdir_img2img_samples",
+    "outdir_video_samples",
+    "outdir_audio_samples",
     "outdir_extras_samples",
     "outdir_grids",
     "outdir_txt2img_grids",
@@ -39,8 +41,8 @@ restricted_opts = {
     "clean_temp_dir_at_start",
 }
 
-categories.register_category("saving", "Saving images")
-categories.register_category("sd", "Stable Diffusion")
+categories.register_category("saving", "Saving media")
+categories.register_category("sd", "Models & Sampling")
 categories.register_category("ui", "User Interface")
 categories.register_category("system", "System")
 categories.register_category("postprocessing", "Postprocessing")
@@ -76,7 +78,6 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
     "img_max_size_mp": OptionInfo(200, "Maximum image size", gr.Number).info("in megapixels"),
 
     "use_original_name_batch": OptionInfo(True, "Use original name for output filename during batch process in extras tab"),
-    "use_upscaler_name_as_suffix": OptionInfo(False, "Use upscaler name as filename suffix in the extras tab"),
     "save_selected_only": OptionInfo(True, "When using 'Save' button, only save a single selected image"),
     "save_write_log_csv": OptionInfo(True, "Write log.csv when saving images using 'Save' button"),
     "save_init_img": OptionInfo(False, "Save init images when using img2img"),
@@ -90,10 +91,19 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
     "notification_volume": OptionInfo(100, "Notification sound volume", gr.Slider, {"minimum": 0, "maximum": 100, "step": 1}).info("in %"),
 }))
 
+options_templates.update(options_section(('saving-media', "Saving video / audio", "saving"), {
+    "video_codec": OptionInfo("h264", "Video codec", gr.Radio, {"choices": ["h264", "h265"]}).info("codec for saved MP4 videos; h265 falls back to h264 if HEVC encoding is unavailable"),
+    "video_crf": OptionInfo(18, "Video CRF quality", gr.Slider, {"minimum": 0, "maximum": 51, "step": 1}).info("Constant Rate Factor for MP4 encoding (lower = higher quality and larger file, default 18)"),
+    "audio_format": OptionInfo("flac", "Audio output format", gr.Radio, {"choices": ["flac", "wav", "mp3"]}).info("format for saved audio files; mp3 falls back to flac if the MP3 encoder is unavailable"),
+    "media_save_preview_png": OptionInfo(True, "Save companion preview PNG alongside video/audio").info("when disabled, video and audio generations save only the media file without writing a companion PNG"),
+}))
+
 options_templates.update(options_section(('saving-paths', "Paths for saving", "saving"), {
-    "outdir_samples": OptionInfo("", "Output directory for images; if empty, defaults to three directories below", component_args=hide_dirs),
-    "outdir_txt2img_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'txt2img-images')), 'Output directory for txt2img images', component_args=hide_dirs),
+    "outdir_samples": OptionInfo("", "Output directory for images; if empty, defaults to directories below", component_args=hide_dirs),
+    "outdir_txt2img_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'txt2img-images')), 'Output directory for txt2img / txt2media images', component_args=hide_dirs),
     "outdir_img2img_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'img2img-images')), 'Output directory for img2img images', component_args=hide_dirs),
+    "outdir_video_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'video')), 'Output directory for Video tab media', component_args=hide_dirs),
+    "outdir_audio_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'audio')), 'Output directory for Audio tab media', component_args=hide_dirs),
     "outdir_extras_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'extras-images')), 'Output directory for images from extras tab', component_args=hide_dirs),
     "outdir_grids": OptionInfo("", "Output directory for grids; if empty, defaults to two directories below", component_args=hide_dirs),
     "outdir_txt2img_grids": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'txt2img-grids')), 'Output directory for txt2img grids', component_args=hide_dirs),
@@ -138,6 +148,7 @@ options_templates.update(options_section(('upscaling', "Upscaling", "postprocess
     "realesrgan_enabled_models": OptionInfo(["R-ESRGAN 4x+", "R-ESRGAN 4x+ Anime6B"], "Select which Real-ESRGAN models to show in the web UI.", gr.CheckboxGroup, lambda: {"choices": shared_items.realesrgan_models_names()}),
     "dat_enabled_models": OptionInfo(["DAT x2", "DAT x3", "DAT x4"], "Select which DAT models to show in the web UI.", gr.CheckboxGroup, lambda: {"choices": shared_items.dat_models_names()}),
     "upscaler_for_img2img": OptionInfo(None, "Upscaler for img2img", gr.Dropdown, lambda: {"choices": [x.name for x in shared.sd_upscalers]}),
+    "video_upscaler_default": OptionInfo("None", "Default video upscaler", gr.Dropdown, lambda: {"choices": ["None"] + [x.name for x in shared.sd_upscalers if x.name != "None"]}).info("initial upscaler selected in the Video tab Family/Video accordion; does not override API requests"),
     "set_scale_by_when_changing_upscaler": OptionInfo(False, "Automatically set the Scale by factor based on the name of the selected Upscaler."),
     "prefer_fp16_upscalers": OptionInfo(False, "Prefer to load Upscaler in half precision").info("increase speed; reduce quality; will try <b>fp16</b>, then <b>bf16</b>, then fall back to <b>fp32</b> if not supported").needs_restart(),
 }))
@@ -159,8 +170,9 @@ options_templates.update(options_section(('system', "System", "system"), {
     "multiple_tqdm": OptionInfo(True, "Add a second progress bar to the console that shows progress for an entire job."),
     "enable_upscale_progressbar": OptionInfo(True, "Show a progress bar in the console for tiled upscaling."),
     "list_hidden_files": OptionInfo(True, "Load models/files in hidden directories").info("directory is hidden if its name starts with \".\""),
-    "disable_mmap_load_safetensors": OptionInfo(False, "Disable memmapping for loading .safetensors files.").info("fixes very slow loading speed in some cases"),
-    "hide_ldm_prints": OptionInfo(True, "Prevent Stability-AI's ldm/sgm modules from printing noise to console."),
+    "disable_mmap_load_safetensors": OptionInfo(False, "Disable memmapping for loading .safetensors files.").info("fixes very slow loading speed in some cases; unified with --disable-mmap"),
+    "no_hashing": OptionInfo(False, "Skip SHA256 hashing of checkpoints and LoRAs").info("equivalent to --no-hashing; already cached hashes continue to work"),
+    "skip_load_model_at_start": OptionInfo(False, "Skip loading initial model at startup").info("defers model loading until generation or explicit model selection; equivalent to --skip-load-model-at-start").needs_restart(),
     "dump_stacks_on_signal": OptionInfo(False, "Print stack traces before exiting the program with ctrl+c."),
     "concurrent_git_fetch_limit": OptionInfo(16, "Number of simultaneous extension update checks ", gr.Slider, {"step": 1, "minimum": 1, "maximum": 100}).info("reduce extension update check time"),
 }))
@@ -187,35 +199,21 @@ options_templates.update(options_section(('API', "API", "system"), {
     "api_useragent": OptionInfo("", "User agent for requests", restrict_api=True),
 }))
 
-options_templates.update(options_section(('sd', "Stable Diffusion", "sd"), {
+options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "sd_model_checkpoint": OptionInfo(None, "Diffusion checkpoint", gr.Dropdown, lambda: {"choices": shared_items.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short), "allow_custom_value": True}, refresh=shared_items.refresh_checkpoints, infotext='Model hash'),
+    "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
-    "sd_checkpoints_keep_in_cpu": OptionInfo(True, "Only keep one model on device").info("will keep models other than the currently used one in RAM rather than VRAM"),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),
     "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", gr.Dropdown, lambda: {"choices": shared_items.sd_text_encoder_items(), "allow_custom_value": True}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model: Automatic = use one with same filename as checkpoint; None = use Text Encoder from checkpoint"),
+    "family_auto_apply_defaults": OptionInfo(False, "Auto-apply family defaults when switching native model").info("when enabled, switching to a different native checkpoint updates steps, CFG, shift, and empty negative prompt automatically"),
     "enable_quantization": OptionInfo(False, "Enable quantization in K samplers for sharper and cleaner results. This may change existing seeds").needs_reload_ui(),
     "emphasis": OptionInfo("Original", "Emphasis mode", gr.Radio, lambda: {"choices": [x.name for x in sd_emphasis.options]}, infotext="Emphasis").info("makes it possible to make model to pay (more:1.1) or (less:0.9) attention to text when you use the syntax in prompt; " + sd_emphasis.get_options_descriptions()),
-    "enable_batch_seeds": OptionInfo(True, "Make K-diffusion samplers produce same images in a batch as when making a single image"),
     "comma_padding_backtrack": OptionInfo(20, "Prompt word wrap length limit", gr.Slider, {"minimum": 0, "maximum": 74, "step": 1}).info("in tokens - for texts shorter than specified, if they don't fit into 75 token limit, move them to the next 75 token chunk"),
-    "sdxl_clip_l_skip": OptionInfo(False, "Clip skip SDXL", gr.Checkbox).info("Enable Clip skip for the secondary clip model in sdxl. Has no effect on SD 1.5 or SD 2.0/2.1."),
     "CLIP_stop_at_last_layers": OptionInfo(1, "Clip skip", gr.Slider, {"minimum": 1, "maximum": 12, "step": 1}, infotext="Clip skip").link("wiki", "https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/Features#clip-skip").info("ignore last layers of CLIP network; 1 ignores none, 2 ignores one layer"),
-    "dynamic_clip_skip_enabled": OptionInfo(False, "Dynamic clip skip ramp", gr.Checkbox).info("Start sampling with a higher clip skip and decrease by 1 each step until reaching 2."),
-    "dynamic_clip_skip_start": OptionInfo(4, "Dynamic clip skip: starting clip skip", gr.Slider, {"minimum": 2, "maximum": 12, "step": 1}).info("Only used when dynamic clip skip ramp is enabled; will clamp to model minimum and 2+."),
-    "dynamic_clip_skip_use_schedule": OptionInfo(False, "Dynamic clip skip: use custom schedule", gr.Checkbox).info("Use a custom per-step clip skip schedule instead of the default ramp."),
-    "dynamic_clip_skip_schedule_values": OptionInfo("", "Dynamic clip skip: schedule (comma-separated)", component_args={"placeholder": "e.g. 9,7,4,3,3,3,2"}).info("Numbers are clip-skip values per step; if steps exceed the list, the last value repeats."),
     "upcast_attn": OptionInfo(False, "Upcast cross attention layer to float32"),
     "randn_source": OptionInfo("GPU", "Random number generator source.", gr.Radio, {"choices": ["GPU", "CPU", "NV"]}, infotext="RNG").info("changes seeds drastically; use CPU to produce the same picture across different videocard vendors; use NV to produce same picture as on NVidia videocards"),
     "tiling": OptionInfo(False, "Tiling", infotext='Tiling').info("produce a tileable picture"),
-    "hires_fix_refiner_pass": OptionInfo("second pass", "Hires fix: which pass to enable refiner for", gr.Radio, {"choices": ["first pass", "second pass", "both passes"]}, infotext="Hires refiner"),
-    "cond_stage_model_device_compatibility_check": OptionInfo(False, "Perform device compatibility check for conditional stage model. Enables broader hardware compatibility by falling back to CPU if GPU doesn't support required data types. May improve stability on some systems, but can significantly slow down model loading and potentially impact generation speed.", gr.Checkbox, {"interactive": True}),
     "reflective_padding_vae_sd": OptionInfo("Disabled", "Enables or disables reflective vae padding, for models/VAEs like MS-LC-EQ-D-VR VAE", gr.Radio, {"choices": ["Disabled", "Enabled"]}, infotext="reflective vae padding"),
-}))
-
-options_templates.update(options_section(('sdxl', "Stable Diffusion XL", "sd"), {
-    "sdxl_crop_top": OptionInfo(0, "crop top coordinate"),
-    "sdxl_crop_left": OptionInfo(0, "crop left coordinate"),
-    "sdxl_refiner_low_aesthetic_score": OptionInfo(2.5, "SDXL low aesthetic score", gr.Number).info("used for refiner model negative prompt"),
-    "sdxl_refiner_high_aesthetic_score": OptionInfo(6.0, "SDXL high aesthetic score", gr.Number).info("used for refiner model prompt"),
 }))
 
 options_templates.update(options_section(('vae', "VAE", "sd"), {
@@ -234,11 +232,24 @@ For img2img, VAE is used to process user's input image before the sampling, and 
     "sd_vae_overrides_per_model_preferences": OptionInfo(True, "Selected VAE overrides per-model preferences").info("you can set per-model VAE either by editing user metadata for checkpoints, or by making the VAE have same name as checkpoint"),
     "auto_vae_precision_bfloat16": OptionInfo(False, "Automatically convert VAE to bfloat16").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image; if enabled, overrides the option below"),
     "auto_vae_precision": OptionInfo(True, "Automatically revert VAE to 32-bit floats").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image"),
-    "sd_vae_encode_method": OptionInfo("Full", "VAE type for encode", gr.Radio, {"choices": ["Full", "TAESD"]}, infotext='VAE Encoder').info("method to encode image to latent (use in img2img, hires-fix or inpaint mask)"),
-    "sd_vae_decode_method": OptionInfo("Full", "VAE type for decode", gr.Radio, {"choices": ["Full", "TAESD"]}, infotext='VAE Decoder').info("method to decode latent to image"),
 }))
 
-options_templates.update(options_section(('epsilon_scaling', "Epsilon Scaling", "sd"), {
+options_templates.update(options_section(('classic-sd', "Classic SD1 / SD2 / SDXL", "sd"), {
+    "sdxl_clip_l_skip": OptionInfo(False, "Clip skip SDXL", gr.Checkbox).info("Enable Clip skip for the secondary clip model in sdxl. Has no effect on SD 1.5 or SD 2.0/2.1."),
+    "dynamic_clip_skip_enabled": OptionInfo(False, "Dynamic clip skip ramp", gr.Checkbox).info("Start sampling with a higher clip skip and decrease by 1 each step until reaching 2."),
+    "dynamic_clip_skip_start": OptionInfo(4, "Dynamic clip skip: starting clip skip", gr.Slider, {"minimum": 2, "maximum": 12, "step": 1}).info("Only used when dynamic clip skip ramp is enabled; will clamp to model minimum and 2+."),
+    "dynamic_clip_skip_use_schedule": OptionInfo(False, "Dynamic clip skip: use custom schedule", gr.Checkbox).info("Use a custom per-step clip skip schedule instead of the default ramp."),
+    "dynamic_clip_skip_schedule_values": OptionInfo("", "Dynamic clip skip: schedule (comma-separated)", component_args={"placeholder": "e.g. 9,7,4,3,3,3,2"}).info("Numbers are clip-skip values per step; if steps exceed the list, the last value repeats."),
+    "hires_fix_refiner_pass": OptionInfo("second pass", "Hires fix: which pass to enable refiner for", gr.Radio, {"choices": ["first pass", "second pass", "both passes"]}, infotext="Hires refiner"),
+    "sdxl_crop_top": OptionInfo(0, "crop top coordinate"),
+    "sdxl_crop_left": OptionInfo(0, "crop left coordinate"),
+    "sdxl_refiner_low_aesthetic_score": OptionInfo(2.5, "SDXL low aesthetic score", gr.Number).info("used for refiner model negative prompt"),
+    "sdxl_refiner_high_aesthetic_score": OptionInfo(6.0, "SDXL high aesthetic score", gr.Number).info("used for refiner model prompt"),
+    "token_merging_ratio": OptionInfo(0.0, "Token merging ratio", gr.Slider, {"minimum": 0.0, "maximum": 0.9, "step": 0.1}, infotext='Token merging ratio').link("PR", "https://github.com/AUTOMATIC1111/stable-diffusion-webui/pull/9256").info("0=disable, higher=faster"),
+    "token_merging_ratio_img2img": OptionInfo(0.0, "Token merging ratio for img2img", gr.Slider, {"minimum": 0.0, "maximum": 0.9, "step": 0.1}).info("only applies if non-zero and overrides above"),
+    "token_merging_ratio_hr": OptionInfo(0.0, "Token merging ratio for high-res pass", gr.Slider, {"minimum": 0.0, "maximum": 0.9, "step": 0.1}, infotext='Token merging ratio hr').info("only applies if non-zero and overrides above"),
+    "sd_vae_encode_method": OptionInfo("Full", "VAE type for encode", gr.Radio, {"choices": ["Full", "TAESD"]}, infotext='VAE Encoder').info("method to encode image to latent (use in img2img, hires-fix or inpaint mask)"),
+    "sd_vae_decode_method": OptionInfo("Full", "VAE type for decode", gr.Radio, {"choices": ["Full", "TAESD"]}, infotext='VAE Decoder').info("method to decode latent to image"),
     "epsilon_scaling_enabled": OptionInfo(False, "Enable epsilon scaling").info("Scale the guided prediction to mitigate exposure bias during sampling."),
     "epsilon_scaling_factor": OptionInfo(1.005, "Epsilon scaling factor", gr.Slider, {"minimum": 0.5, "maximum": 1.5, "step": 0.001}).info("Noise scaling multiplier from 'Elucidating the Exposure Bias in Diffusion Models'."),
 }))
@@ -268,9 +279,6 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     # "cross_attention_optimization": OptionInfo("Automatic", "Cross attention optimization", gr.Dropdown, lambda: {"choices": shared_items.cross_attention_optimizations()}),
     "s_min_uncond": OptionInfo(0.0, "Negative Guidance minimum sigma", gr.Slider, {"minimum": 0.0, "maximum": 15.0, "step": 0.01}, infotext='NGMS').link("PR", "https://github.com/AUTOMATIC1111/stable-diffusion-webui/pull/9177").info("skip negative prompt for some steps when the image is almost ready; 0=disable, higher=faster"),
     "s_min_uncond_all": OptionInfo(False, "Negative Guidance minimum sigma all steps", infotext='NGMS all steps').info("By default, NGMS above skips every other step; this makes it skip all steps"),
-    "token_merging_ratio": OptionInfo(0.0, "Token merging ratio", gr.Slider, {"minimum": 0.0, "maximum": 0.9, "step": 0.1}, infotext='Token merging ratio').link("PR", "https://github.com/AUTOMATIC1111/stable-diffusion-webui/pull/9256").info("0=disable, higher=faster"),
-    "token_merging_ratio_img2img": OptionInfo(0.0, "Token merging ratio for img2img", gr.Slider, {"minimum": 0.0, "maximum": 0.9, "step": 0.1}).info("only applies if non-zero and overrides above"),
-    "token_merging_ratio_hr": OptionInfo(0.0, "Token merging ratio for high-res pass", gr.Slider, {"minimum": 0.0, "maximum": 0.9, "step": 0.1}, infotext='Token merging ratio hr').info("only applies if non-zero and overrides above"),
     "easycache_mode": OptionInfo("Off", "EasyCache mode", gr.Radio, {"choices": ["Off", "EasyCache", "LazyCache"]}, infotext="EasyCache mode").info("step caching recipe for native DiT/video models and SD1.5/SDXL; Off leaves sampling untouched"),
     "easycache_reuse_threshold": OptionInfo(0.2, "EasyCache reuse threshold", gr.Slider, {"minimum": 0.0, "maximum": 3.0, "step": 0.01}, infotext="EasyCache reuse threshold").info("threshold for reusing cached denoising steps"),
     "easycache_start_percent": OptionInfo(0.15, "EasyCache start percent", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.01}, infotext="EasyCache start percent").info("relative sampling position to start caching"),
@@ -279,8 +287,12 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "pad_cond_uncond": OptionInfo(False, "Pad prompt/negative prompt", infotext='Pad conds').info("improves performance when prompt and negative prompt have different lengths; changes seeds"),
     "pad_cond_uncond_v0": OptionInfo(False, "Pad prompt/negative prompt (v0)", infotext='Pad conds v0').info("alternative implementation for the above; used prior to 1.6.0 for DDIM sampler; overrides the above if set; WARNING: truncates negative prompt if it's too long; changes seeds"),
     "persistent_cond_cache": OptionInfo(True, "Persistent cond cache").info("do not recalculate conds from prompts if prompts have not changed since previous calculation"),
-    "batch_cond_uncond": OptionInfo(True, "Batch cond/uncond").info("do both conditional and unconditional denoising in one batch; uses a bit more VRAM during sampling, but improves speed; previously this was controlled by --always-batch-cond-uncond commandline argument"),
-    "sd_unet_dtype": OptionInfo("Automatic", "Diffusion model dtype", gr.Radio, {"choices": ["Automatic", "fp16", "bf16", "fp8_e4m3fn", "fp8_e5m2"]}).info("storage dtype of the diffusion model weights; Automatic follows the checkpoint and the command line flags; quantized files keep their format and a dtype the model does not support falls back to one it does, with a notice; the format of each part goes to the infotext as Weights format; changing it reloads the model"),
+    "sd_unet_dtype": OptionInfo("Automatic", "Diffusion model dtype", gr.Radio, {"choices": ["Automatic", "fp16", "bf16", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"]}).info("storage dtype of the diffusion model weights; fp8_e4m3fn_fast enables fp8 optimizations / fast matrix multiplication; Automatic follows the checkpoint and the command line flags; quantized files keep their format and a dtype the model does not support falls back to one it does, with a notice; the format of each part goes to the infotext as Weights format; changing it reloads the model"),
+    "sd_text_encoder_dtype": OptionInfo("Automatic", "Text Encoder dtype", gr.Dropdown, {"choices": ["Automatic", "fp32", "fp16", "bf16", "fp8_e4m3fn", "fp8_e5m2"]}).info("dtype override when loading text encoders; Automatic follows the model family and command line flags; changing it reloads the active model"),
+    "sd_vae_dtype": OptionInfo("Automatic", "VAE dtype / device", gr.Dropdown, {"choices": ["Automatic", "fp32", "fp16", "bf16", "cpu"]}).info("precision or CPU offload for the VAE; Automatic follows the backend and command line flags; applies dynamically to active VAE"),
+    "dynamic_vram": OptionInfo("Automatic", "Dynamic VRAM", gr.Radio, {"choices": ["Automatic", "Enabled", "Disabled"]}).info("startup default when no command line VRAM flag is passed").needs_restart(),
+    "vram_headroom": OptionInfo(0.0, "Dynamic VRAM extra headroom (GB)", gr.Slider, {"minimum": 0.0, "maximum": 16.0, "step": 0.25}).info("0 = Automatic (CLI default); extra VRAM kept free by Dynamic VRAM when --vram-headroom is not passed").needs_restart(),
+    "fast_features": OptionInfo([], "Comfy backend fast features", gr.CheckboxGroup, {"choices": ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune"]}).info("startup --fast features applied when --fast is not passed on the command line").needs_restart(),
     "attention_kernel": OptionInfo("Automatic", "Attention kernel", gr.Radio, {"choices": ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3"]}).info("kernel of the attention of the diffusion model (UNet or DiT), the VAE and the text encoders keep the default; Automatic follows the command line flags; a kernel that is not installed (xformers also needs --xformers) falls back to Automatic with a notice; the kernel in use goes to the infotext as Attention when it is not the backend default; changing it reloads the model"),
     "torch_compile": OptionInfo("Command line", "torch.compile", gr.Radio, {"choices": ["Command line", "on", "off"]}).info("compiles the diffusion model from the next generation; Command line follows --torch-compile; off and a new mode apply without reloading; on reloads the model once when it was loaded without compile support (dynamic VRAM or eager weights), loading it without dynamic VRAM"),
     "torch_compile_mode": OptionInfo("Command line", "torch.compile mode", gr.Radio, {"choices": ["Command line", "default", "lite", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"]}).info("mode of the inductor backend, applied at the next generation without reloading; Command line follows --torch-compile-mode; default compiles with Triton kernels; lite keeps most ops eager and skips the inductor passes, closest to eager, little speedup; reduce-overhead is default with CUDA graphs; max-autotune benchmarks kernel configurations (minutes on the first compile) with CUDA graphs; max-autotune-no-cudagraphs is that without graphs; CUDA graphs run only with the CUDA graphs setting (or the flag) on and never with sage attention; the first generation with a new mode compiles it"),
@@ -292,7 +304,7 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "torch_compile_eager": OptionInfo(False, "Run the compiled model eager for this generation").info("the compiled diffusion model runs its eager code while this is on, without recompiling; useful to compare or to work around a compile error; no reload"),
 }))
 
-options_templates.update(options_section(('compatibility', "Compatibility", "sd"), {
+options_templates.update(options_section(('compatibility', "Compatibility (Classic SD1 / SD2 / SDXL)", "sd"), {
     "auto_backcompat": OptionInfo(True, "Automatic backward compatibility").info("automatically enable options for backwards compatibility when importing generation parameters from infotext that has program version."),
     "use_old_emphasis_implementation": OptionInfo(False, "Use old emphasis implementation. Can be useful to reproduce old seeds."),
     "use_old_karras_scheduler_sigmas": OptionInfo(False, "Use old karras scheduler sigmas (0.1 to 10)."),
@@ -307,7 +319,6 @@ options_templates.update(options_section(('compatibility', "Compatibility", "sd"
 }))
 
 options_templates.update(options_section(('interrogate', "Interrogate"), {
-    "interrogate_keep_models_in_memory": OptionInfo(False, "Keep models in VRAM"),
     "interrogate_return_ranks": OptionInfo(False, "Include ranks of model tags matches in results.").info("booru only"),
     "interrogate_clip_num_beams": OptionInfo(1, "BLIP: num_beams", gr.Slider, {"minimum": 1, "maximum": 16, "step": 1}),
     "interrogate_clip_min_length": OptionInfo(24, "BLIP: minimum description length", gr.Slider, {"minimum": 1, "maximum": 128, "step": 1}),
@@ -448,7 +459,6 @@ options_templates.update(options_section(('ui', "Live previews", "ui"), {
     "show_progress_grid": OptionInfo(True, "Show previews of all images generated in a batch as a grid"),
     "show_progress_every_n_steps": OptionInfo(10, "Live preview display period", gr.Slider, {"minimum": -1, "maximum": 32, "step": 1}).info("in sampling steps - show new live preview image every N sampling steps; -1 = only show after completion of batch"),
     "show_progress_type": OptionInfo("Approx NN", "Live preview method", gr.Radio, {"choices": ["Approx NN", "Approx cheap", "TAESD"]}).info("Approx NN: fast preview; TAESD = high-quality preview; Approx cheap = fastest but low-quality preview"),
-    "live_preview_content": OptionInfo("Prompt", "Live preview subject", gr.Radio, {"choices": ["Combined", "Prompt", "Negative prompt"]}),
     "live_preview_refresh_period": OptionInfo(1000, "Progressbar and preview update period").info("in milliseconds"),
     "live_preview_fast_interrupt": OptionInfo(False, "Return image with chosen live preview method on interrupt").info("makes interrupts faster"),
     "js_live_preview_in_modal_lightbox": OptionInfo(False, "Show Live preview in full page image viewer"),
@@ -458,7 +468,6 @@ options_templates.update(options_section(('ui', "Live previews", "ui"), {
 options_templates.update(options_section(('sampler-params', "Sampler parameters", "sd"), {
     "hide_samplers": OptionInfo([], "Hide samplers in user interface", gr.CheckboxGroup, lambda: {"choices": [x.name for x in shared_items.list_samplers()]}).needs_reload_ui(),
     "eta_ddim": OptionInfo(0.0, "Eta for DDIM", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.01}, infotext='Eta DDIM').info("noise multiplier; higher = more unpredictable results"),
-    "ddim_discretize": OptionInfo('uniform', "img2img DDIM discretize", gr.Radio, {"choices": ['uniform', 'quad']}),
     "eta_ancestral": OptionInfo(1.0, "Eta for k-diffusion samplers", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.01}, infotext='Eta').info("noise multiplier; applies to ancestral samplers (Euler a, DPM++ 2S a) and SDE samplers"),
     's_churn': OptionInfo(0.0, "sigma churn", gr.Slider, {"minimum": 0.0, "maximum": 100.0, "step": 0.01}, infotext='Sigma churn').info('amount of stochasticity; only applies to Euler, Heun, and DPM2'),
     's_tmin':  OptionInfo(0.0, "sigma tmin",  gr.Slider, {"minimum": 0.0, "maximum": 10.0, "step": 0.01}, infotext='Sigma tmin').info('enable stochasticity; start value of the sigma range; only applies to Euler, Heun, and DPM2'),
@@ -756,7 +765,7 @@ options_templates.update(options_section(('sampler-params', "reForge Sampler Par
     "euler_ancestral_dy_cfg_pp_s_extra_steps": OptionInfo(True, "Euler Ancestral DY CFG++ - extra steps", gr.Checkbox, {}, infotext='Euler Ancestral DY CFG++ extra steps').info('Whether to use extra steps in sampling'),
 
     # DPM++ 2M DY CFG++ Parameters
-    "dpmpp_2m_dy_cfg_pp_group": OptionHTML("<br><h3>Euler Ancestral DY CFG++ Settings</h3>"),
+    "dpmpp_2m_dy_cfg_pp_group": OptionHTML("<br><h3>DPM++ 2M DY CFG++ Settings</h3>"),
     "dpmpp_2m_dy_cfg_pp_s_noise": OptionInfo(1.0, "DPM++ 2M DY CFG++ - s_noise", gr.Slider, {"minimum": -1.0, "maximum": 2.0, "step": 0.1}, infotext='DPM++ 2M DY CFG++ s_noise').info('Default = 1.0; noise scaling factor'),
     "dpmpp_2m_dy_cfg_pp_s_dy_pow": OptionInfo(-1.0, "DPM++ 2M DY CFG++ - dynamic power", gr.Slider, {"minimum": -2.0, "maximum": 5.0, "step": 0.1}, infotext='DPM++ 2M DY CFG++ dynamic power').info('Default = -1.0; power for dynamic thresholding'),
     "dpmpp_2m_dy_cfg_pp_s_extra_steps": OptionInfo(True, "DPM++ 2M DY CFG++ - extra steps", gr.Checkbox, {}, infotext='DPM++ 2M DY CFG++ extra steps').info('Whether to use extra steps in sampling'),
@@ -796,9 +805,7 @@ options_templates.update(options_section(('sampler-params', "reForge Sampler Par
     "ode_custom_atol": OptionInfo(-4.0, "ODE Custom - log absolute tolerance", gr.Slider, {"minimum": -7, "maximum": 0, "step": 0.1}, infotext='ODE Custom atol').info('Default = -4.0; log10 of absolute tolerance for adaptive ODE solvers'),
     "ode_custom_max_steps": OptionInfo(250, "ODE Custom - max steps", gr.Slider, {"minimum": 1, "maximum": 500, "step": 1}, infotext='ODE Custom max steps').info('Default = 250; maximum number of steps for ODE solver'),
 
-    "dpm_fast_options": OptionHTML("<br><h3>DPM/DPM2 options</h3>"),
-    "dpm_fast_s_noise": OptionInfo(1.0, "DPM Fast s_noise", gr.Slider, {"minimum": 0.0, "maximum": 2.0, "step": 0.01}),
-    "dpm_adaptive_s_noise": OptionInfo(1.0, "DPM Adaptive s_noise", gr.Slider, {"minimum": 0.0, "maximum": 2.0, "step": 0.01}),
+    "dpm_fast_options": OptionHTML("<br><h3>DPM2 options</h3>"),
     "dpm2_ancestral_s_noise": OptionInfo(1.0, "DPM2 Ancestral s_noise", gr.Slider, {"minimum": 0.0, "maximum": 2.0, "step": 0.01}),
 
     }))
@@ -852,5 +859,4 @@ options_templates.update(options_section((None, "Hidden options"), {
     "restore_config_state_file": OptionInfo("", "Config state file to restore from, under 'config-states/' folder"),
     "sd_checkpoint_hash": OptionInfo("", "SHA256 hash of the current checkpoint"),
     "sampling_host_mode": OptionInfo("a1111", "Sampling host mode", gr.Radio, {"choices": ["a1111", "nativo", "nativo-ab"]}),
-    "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
 }))

@@ -691,7 +691,13 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         forge_objects.latent_upscaler = parts.get('latent_upscaler')
         forge_objects.clip_vision = parts.get('clip_vision')
         forge_objects.audio_encoder = parts.get('audio_encoder')
-        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device, state_dict=state_dict, metadata=metadata)
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
+        sd_model.sampling_info = detect_sampling_info(
+            state_dict,
+            metadata if metadata is not None else getattr(checkpoint_info, 'metadata', None),
+            unet_model=forge_objects.unet.model,
+            family=getattr(sd_model, 'family', family),
+        )
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')
         sd_model.load_settings = {
@@ -773,7 +779,13 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     family = families.describe(forge_objects.unet.model.model_config)
     if family.sampling_mode == 'native':
         forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info, family)
-        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device, state_dict=state_dict, metadata=metadata)
+        sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_device)
+        sd_model.sampling_info = detect_sampling_info(
+            state_dict,
+            metadata if metadata is not None else getattr(checkpoint_info, 'metadata', None),
+            unet_model=forge_objects.unet.model,
+            family=getattr(sd_model, 'family', family),
+        )
         # the text encoder loaded above is the one the model encodes with, apply_text_encoder must not unload it
         if hasattr(forge_objects, '_separate_te_loaded'):
             sd_model._separate_te_loaded = True

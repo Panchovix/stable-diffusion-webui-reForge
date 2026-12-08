@@ -52,10 +52,7 @@ def walk_files(path, allowed_extensions=None):
 
 
 def ldm_print(*args, **kwargs):
-    if shared.opts.hide_ldm_prints:
-        return
-
-    print(*args, **kwargs)
+    return
 
 
 def truncate_path(target_path, base_path=cwd):

@@ -201,12 +201,19 @@ def reload_model_for_compile_change():
 def configure_opts_onchange():
     from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack
     from modules.call_queue import wrap_queued_call
-    from modules_forge import main_thread
+    from modules_forge import main_thread, vae_nan
+
+    vae_nan.sync_disable_mmap()
+    vae_nan.sync_upcast_attn()
 
     shared.opts.onchange("sd_model_checkpoint", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights)), call=False)
     shared.opts.onchange("sd_vae", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_weights)), call=False)
     shared.opts.onchange("sd_vae_overrides_per_model_preferences", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_weights)), call=False)
     shared.opts.onchange("sd_text_encoder", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_text_encoder_change)), call=False)
+    shared.opts.onchange("sd_text_encoder_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("sd_vae_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_dtype)), call=False)
+    shared.opts.onchange("disable_mmap_load_safetensors", lambda: vae_nan.sync_disable_mmap(), call=False)
+    shared.opts.onchange("upcast_attn", lambda: vae_nan.sync_upcast_attn(), call=False)
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
     shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)

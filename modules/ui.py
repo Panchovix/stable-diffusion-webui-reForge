@@ -262,6 +262,34 @@ def create_override_settings_dropdown(tabname, row):
     return dropdown
 
 
+def sampling_info_html():
+    model = sd_models.model_data.sd_model
+    info = getattr(model, "sampling_info", None) if model is not None else None
+    if not isinstance(info, dict) or not info.get("advanced_needed"):
+        return gr.update(value="", visible=False)
+    pred = info.get("prediction", "eps")
+    parts = []
+    if pred == "v":
+        parts.append("v-prediction")
+    elif pred == "flow":
+        parts.append("Flow")
+    if info.get("ztsnr"):
+        parts.append("Zero Terminal SNR")
+    if info.get("shift") is not None:
+        parts.append(f"shift {info['shift']:g}")
+    if not parts:
+        return gr.update(value="", visible=False)
+    source = html.escape(str(info.get("source") or "detected"))
+    summary = html.escape(", ".join(parts))
+    markup = (
+        f"<div class='sd-sampling-info' style='padding:4px 8px;margin:4px 0;'>"
+        f"<strong>Detected sampling ({source}):</strong> {summary} "
+        f"&mdash; adjust or override in <em>Forge / Model Sampling (Advanced)</em> if needed."
+        f"</div>"
+    )
+    return gr.update(value=markup, visible=True)
+
+
 def create_ui():
     import modules.img2img
     import modules.txt2img
@@ -971,6 +999,7 @@ def create_ui():
         settings.add_quicksettings()
         if "Settings" in shared.opts.hidden_tabs:
             settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
+        sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
         user_presets.create_quick_bar()
 
@@ -1007,6 +1036,9 @@ def create_ui():
         if getattr(image_cfg_scale, '_id', None) in demo.blocks:
             settings.text_settings.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
             demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
+        if getattr(sampling_info_box, '_id', None) in demo.blocks:
+            settings.text_settings.change(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
+            demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:

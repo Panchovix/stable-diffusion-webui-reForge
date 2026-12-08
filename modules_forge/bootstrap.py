@@ -1,5 +1,7 @@
 import importlib
+import json
 import logging
+import math
 import os
 import sys
 
@@ -122,7 +124,7 @@ def translate(args, cpu):
     for name, flag in VALUE_FLAGS:
         if getattr(args, name) is not None:
             argv.append([flag, str(getattr(args, name))])
-    fast = None if args.fast is None else [feature.value for feature in args.fast] or list(FAST_DEFAULT)
+    fast = None if args.fast is None else [getattr(feature, "value", str(feature)) for feature in args.fast] or list(FAST_DEFAULT)
     if args.allow_fp16_accumulation:
         fast = fast or []
         if "fp16_accumulation" not in fast:
@@ -265,13 +267,69 @@ def parse_comfy_args(argv_groups):
         comfy.options.enable_args_parsing(False)
 
 
+def apply_startup_settings(args):
+    settings_file = getattr(args, "ui_settings_file", None) or "config.json"
+    if not os.path.isfile(settings_file):
+        return args
+    try:
+        with open(settings_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return args
+    if not isinstance(data, dict):
+        return args
+
+    cli_vram = any(
+        bool(getattr(args, attr, False))
+        for attr in (
+            "enable_dynamic_vram",
+            "disable_dynamic_vram",
+            "always_gpu",
+            "always_high_vram",
+            "always_low_vram",
+            "always_no_vram",
+            "always_cpu",
+        )
+    )
+    if not cli_vram:
+        dyn = data.get("dynamic_vram")
+        if dyn == "Enabled":
+            args.enable_dynamic_vram = True
+        elif dyn == "Disabled":
+            args.disable_dynamic_vram = True
+
+    if getattr(args, "vram_headroom", None) is None:
+        headroom = data.get("vram_headroom")
+        if isinstance(headroom, (int, float)) and not isinstance(headroom, bool) and math.isfinite(headroom) and float(headroom) > 0:
+            args.vram_headroom = float(headroom)
+
+    if getattr(args, "fast", None) is None:
+        raw_fast = data.get("fast_features")
+        if isinstance(raw_fast, list) and raw_fast:
+            from modules_forge import args_parser
+
+            valid_vals = {"fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune"}
+            enum_map = {e.value: e for e in args_parser.PerformanceFeature}
+            chosen = []
+            seen = set()
+            for item in raw_fast:
+                val = str(item).strip()
+                if val in valid_vals and val not in seen:
+                    seen.add(val)
+                    chosen.append(enum_map.get(val, val))
+            if chosen:
+                args.fast = chosen
+
+    return args
+
+
 def initialize():
     # adds the A1111 flags to the parser and COMMANDLINE_ARGS to sys.argv, as launch.py does before webui.py
     import modules.cmd_args  # noqa: F401
     from modules_forge import args_parser
 
     args_parser.args, _ = args_parser.parser.parse_known_args()
-    args = args_parser.args
+    args = apply_startup_settings(args_parser.args)
 
     if args.cuda_malloc:
         from modules_forge.cuda_malloc import try_cuda_malloc
