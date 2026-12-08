@@ -181,6 +181,9 @@ class StableDiffusionProcessing:
     sampler_index: int = None
     refiner_checkpoint: str = None
     refiner_switch_at: float = None
+    refiner_cfg_scale: float = None
+    refiner_sampler: str = None
+    refiner_scheduler: str = None
     token_merging_ratio = 0
     token_merging_ratio_hr = 0
     disable_extra_networks: bool = False

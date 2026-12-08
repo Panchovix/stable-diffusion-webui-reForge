@@ -182,7 +182,67 @@ def replace_torchsde_browinan():
 replace_torchsde_browinan()
 
 
+def get_refiner_overrides(p):
+    """Return normalized (cfg_scale, sampler, scheduler) overrides for refiner stage."""
+    raw_cfg = getattr(p, "refiner_cfg_scale", None)
+    try:
+        ref_cfg = float(raw_cfg) if raw_cfg not in (None, "", 0, 0.0) else None
+    except (TypeError, ValueError):
+        ref_cfg = None
+    if ref_cfg is not None and ref_cfg <= 0:
+        ref_cfg = None
+    raw_sampler = getattr(p, "refiner_sampler", None)
+    ref_sampler = None if raw_sampler in (None, "", "None", "none", "Use same sampler") else raw_sampler
+    raw_sched = getattr(p, "refiner_scheduler", None)
+    ref_scheduler = None if raw_sched in (None, "", "None", "none", "Use same scheduler") else raw_sched
+    return ref_cfg, ref_sampler, ref_scheduler
+
+
+def refiner_allowed_for_pass(p):
+    """Return True if refiner should run during the current pass (respecting hires fix setting)."""
+    if getattr(p, "enable_hr", False):
+        is_second_pass = getattr(p, "is_hr_pass", False)
+        hr_pass = getattr(opts, "hires_fix_refiner_pass", "second pass")
+        if hr_pass == "first pass" and is_second_pass:
+            return False
+        if hr_pass == "second pass" and not is_second_pass:
+            return False
+        if hr_pass != "second pass":
+            p.extra_generation_params["Hires refiner"] = hr_pass
+    return True
+
+
+def align_refiner_sigmas(sigmas_alt_tail, sigma_mid):
+    """Rescale tail of an alternate scheduler's sigma schedule to start seamlessly at sigma_mid."""
+    if len(sigmas_alt_tail) <= 2 or float(sigmas_alt_tail[0]) <= 0:
+        out = sigmas_alt_tail.clone()
+        out[0] = sigma_mid
+        return out
+    ratio = sigma_mid / sigmas_alt_tail[0]
+    out = sigmas_alt_tail * ratio
+    out[0] = sigma_mid
+    out[-1] = sigmas_alt_tail[-1]
+    return out
+
+
+def record_refiner_params(p, *, switch_at=None, ckpt_info=None, cfg=None, sampler=None, scheduler=None):
+    """Record active refiner settings into extra_generation_params for infotext."""
+    if ckpt_info is not None:
+        p.extra_generation_params['Refiner'] = ckpt_info.short_title
+    if switch_at is not None and any(x is not None for x in (ckpt_info, cfg, sampler, scheduler)):
+        p.extra_generation_params['Refiner switch at'] = switch_at
+    if cfg is not None:
+        p.extra_generation_params['Refiner CFG scale'] = cfg
+    if sampler is not None:
+        p.extra_generation_params['Refiner sampler'] = sampler
+    if scheduler is not None:
+        p.extra_generation_params['Refiner schedule type'] = scheduler
+
+
 def apply_refiner(cfg_denoiser, x, sigma=None):
+    if getattr(cfg_denoiser, "_refiner_stage_done", False):
+        return False
+
     if opts.refiner_switch_by_sample_steps or sigma is None:
         completed_ratio = cfg_denoiser.step / cfg_denoiser.total_steps
     else:
@@ -197,24 +257,27 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
         completed_ratio = (999 - timestep) / 1000
     refiner_switch_at = cfg_denoiser.p.refiner_switch_at
     refiner_checkpoint_info = cfg_denoiser.p.refiner_checkpoint_info
+    refiner_cfg, _, _ = get_refiner_overrides(cfg_denoiser.p)
+
+    need_ckpt = refiner_checkpoint_info is not None and shared.sd_model.sd_checkpoint_info != refiner_checkpoint_info
+    need_cfg = refiner_cfg is not None and not getattr(cfg_denoiser, "_refiner_cfg_applied", False)
 
     if refiner_switch_at is not None and completed_ratio < refiner_switch_at:
         return False
 
-    if refiner_checkpoint_info is None or shared.sd_model.sd_checkpoint_info == refiner_checkpoint_info:
+    if not need_ckpt and not need_cfg:
         return False
 
-    if getattr(cfg_denoiser.p, "enable_hr", False):
-        is_second_pass = cfg_denoiser.p.is_hr_pass
+    if not refiner_allowed_for_pass(cfg_denoiser.p):
+        return False
 
-        if opts.hires_fix_refiner_pass == "first pass" and is_second_pass:
-            return False
+    if need_cfg:
+        cfg_denoiser._refiner_cfg_applied = True
+        cfg_denoiser._refiner_cfg_scale = refiner_cfg
+        record_refiner_params(cfg_denoiser.p, switch_at=refiner_switch_at, cfg=refiner_cfg)
 
-        if opts.hires_fix_refiner_pass == "second pass" and not is_second_pass:
-            return False
-
-        if opts.hires_fix_refiner_pass != "second pass":
-            cfg_denoiser.p.extra_generation_params['Hires refiner'] = opts.hires_fix_refiner_pass
+    if not need_ckpt:
+        return False
 
     cfg_denoiser.p.extra_generation_params['Refiner'] = refiner_checkpoint_info.short_title
     cfg_denoiser.p.extra_generation_params['Refiner switch at'] = refiner_switch_at

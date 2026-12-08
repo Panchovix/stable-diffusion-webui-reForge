@@ -3,7 +3,7 @@ import torch
 import inspect
 import comfy.model_sampling
 from comfy.k_diffusion import sampling as comfy_sampling
-from modules import sd_samplers_common, sd_samplers_extra, sd_samplers_cfg_denoiser, sd_schedulers
+from modules import sd_samplers, sd_samplers_common, sd_samplers_extra, sd_samplers_cfg_denoiser, sd_schedulers
 from modules.sd_samplers_cfg_denoiser import CFGDenoiser  # noqa: F401
 from modules.script_callbacks import ExtraNoiseParams, extra_noise_callback
 import modules.sd_samplers_kdiffusion_smea as sd_samplers_kdiffusion_smea
@@ -218,6 +218,170 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         finally:
             self.func = orig_func
 
+    def _build_kdiffusion_kwargs(self, sampler_obj, p, x, sigmas_bounds, sigmas_run, *, is_img2img=False):
+        extra_params_kwargs = sampler_obj.initialize(p)
+        parameters = inspect.signature(sampler_obj.func).parameters
+
+        if 'sigma_min' in parameters:
+            if is_img2img:
+                extra_params_kwargs['sigma_min'] = sigmas_bounds[-2] if len(sigmas_bounds) >= 2 else sigmas_run[-1]
+            else:
+                extra_params_kwargs['sigma_min'] = sampler_obj.model_wrap.sigmas[0].item()
+        if 'sigma_max' in parameters:
+            if is_img2img:
+                extra_params_kwargs['sigma_max'] = sigmas_bounds[0]
+            else:
+                extra_params_kwargs['sigma_max'] = sampler_obj.model_wrap.sigmas[-1].item()
+        if 'n' in parameters:
+            extra_params_kwargs['n'] = len(sigmas_run) - 1
+        if 'sigma_sched' in parameters:
+            extra_params_kwargs['sigma_sched'] = sigmas_run
+        if 'sigmas' in parameters:
+            extra_params_kwargs['sigmas'] = sigmas_run
+
+        if sampler_obj.config is not None and sampler_obj.config.options.get('brownian_noise', False):
+            extra_params_kwargs['noise_sampler'] = sampler_obj.create_noise_sampler(x, sigmas_bounds, p)
+
+        if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and sampler_obj.func.__module__ == 'comfy.k_diffusion.sampling':
+            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+
+        if sampler_obj.config is not None and sampler_obj.config.options.get('solver_type', None) == 'heun':
+            extra_params_kwargs['solver_type'] = 'heun'
+
+        return extra_params_kwargs
+
+    def _run_with_refiner_split(self, p, unet, x_in, sigmas_bounds, sigmas_run, full_steps, img2img_offset, conditioning, unconditional_conditioning, image_conditioning, init_latent_for_cfg, *, is_img2img=False):
+        ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
+        if ref_sampler is None and ref_scheduler is None:
+            return None
+        if not sd_samplers_common.refiner_allowed_for_pass(p):
+            return None
+        steps_n = len(sigmas_run) - 1
+        if steps_n < 2:
+            return None
+        params_1 = inspect.signature(self.func).parameters
+        if 'sigmas' not in params_1 and 'sigma_sched' not in params_1:
+            return None
+
+        switch_at = getattr(p, "refiner_switch_at", None)
+        switch = next((i for i in range(steps_n) if switch_at is None or i / steps_n >= switch_at), steps_n)
+        if switch >= steps_n:
+            return None
+
+        def resolve_stage2_sigmas(s2):
+            if ref_scheduler is None:
+                return sigmas_run[switch:]
+            orig_sched = p.hr_scheduler if getattr(p, "is_hr_pass", False) else p.scheduler
+            had_sched_lbl = "Schedule type" in p.extra_generation_params
+            orig_sched_lbl = p.extra_generation_params.get("Schedule type")
+            had_hr_lbl = "Hires schedule type" in p.extra_generation_params
+            orig_hr_lbl = p.extra_generation_params.get("Hires schedule type")
+            try:
+                if getattr(p, "is_hr_pass", False):
+                    p.hr_scheduler = ref_scheduler
+                else:
+                    p.scheduler = ref_scheduler
+                alt_all = s2.get_sigmas(p, full_steps).to(x_in.device)
+            finally:
+                if getattr(p, "is_hr_pass", False):
+                    p.hr_scheduler = orig_sched
+                else:
+                    p.scheduler = orig_sched
+                if had_sched_lbl:
+                    p.extra_generation_params["Schedule type"] = orig_sched_lbl
+                else:
+                    p.extra_generation_params.pop("Schedule type", None)
+                if had_hr_lbl:
+                    p.extra_generation_params["Hires schedule type"] = orig_hr_lbl
+                else:
+                    p.extra_generation_params.pop("Hires schedule type", None)
+            alt_sched = alt_all[img2img_offset:]
+            alt_tail = alt_sched[switch:]
+            if len(alt_tail) < 2:
+                return sigmas_run[switch:]
+            return sd_samplers_common.align_refiner_sigmas(alt_tail, sigmas_run[switch])
+
+        def run_staged():
+            base_cfg = p.cfg_scale
+            self.model_wrap_cfg._refiner_stage_done = True
+            self.model_wrap_cfg._refiner_cfg_scale = None
+            self.model_wrap_cfg.init_latent = init_latent_for_cfg
+            if switch > 0:
+                sigmas_1 = sigmas_run[:switch + 1]
+                kwargs_1 = self._build_kdiffusion_kwargs(self, p, x_in, sigmas_bounds, sigmas_1, is_img2img=is_img2img)
+                self.last_latent = x_in
+                self.sampler_extra_args = {
+                    'cond': conditioning,
+                    'image_cond': image_conditioning,
+                    'uncond': unconditional_conditioning,
+                    'cond_scale': base_cfg,
+                    's_min_uncond': self.s_min_uncond,
+                }
+                x_mid = sampling_host.sample_a1111(self, unet, x_in, sigmas_1, kwargs_1, seed=p.seeds[0])
+                if shared.state.interrupted or shared.state.skipped:
+                    return x_mid
+            else:
+                x_mid = x_in
+
+            ckpt_info = getattr(p, "refiner_checkpoint_info", None)
+            need_ckpt = ckpt_info is not None and shared.sd_model.sd_checkpoint_info != ckpt_info
+            cond2, uncond2 = conditioning, unconditional_conditioning
+            if need_ckpt:
+                self.model_wrap_cfg._refiner_stage_done = False
+                self.model_wrap_cfg.step = 1
+                self.model_wrap_cfg.total_steps = 1
+                if sd_samplers_common.apply_refiner(self.model_wrap_cfg, x_mid, sigma=None):
+                    cond2 = self.sampler_extra_args['cond']
+                    uncond2 = self.sampler_extra_args['uncond']
+                self.model_wrap_cfg._refiner_stage_done = True
+
+            unet2 = shared.sd_model.forge_objects.unet
+            s2 = sd_samplers.create_sampler(ref_sampler, shared.sd_model, scheduler=ref_scheduler or p.scheduler) if ref_sampler is not None else self
+            if s2 is not self:
+                sampling_prepare(unet2, x=x_mid)
+            with s2._sampling_func_for(unet2):
+                s2.model_wrap_cfg._refiner_stage_done = True
+                s2.model_wrap_cfg._refiner_cfg_scale = ref_cfg
+                sigmas_2 = resolve_stage2_sigmas(s2)
+                bounds_2 = sigmas_2 if is_img2img and ref_scheduler is not None else sigmas_bounds
+                kwargs_2 = self._build_kdiffusion_kwargs(s2, p, x_mid, bounds_2, sigmas_2, is_img2img=is_img2img)
+                params_2 = inspect.signature(s2.func).parameters
+                if 'sigma_max' in params_2 and 'sigmas' not in params_2 and 'sigma_sched' not in params_2:
+                    kwargs_2['sigma_max'] = float(sigmas_run[switch])
+                s2.model_wrap_cfg.step = switch
+                s2.model_wrap_cfg.steps = steps_n
+                s2.model_wrap_cfg.total_steps = steps_n
+                s2.model_wrap_cfg.init_latent = init_latent_for_cfg
+                s2.model_wrap_cfg.mask = self.model_wrap_cfg.mask
+                s2.model_wrap_cfg.nmask = self.model_wrap_cfg.nmask
+                s2.last_latent = x_mid
+                s2.sampler_extra_args = {
+                    'cond': cond2,
+                    'image_cond': image_conditioning,
+                    'uncond': uncond2,
+                    'cond_scale': ref_cfg if ref_cfg is not None else base_cfg,
+                    's_min_uncond': s2.s_min_uncond,
+                }
+                sd_samplers_common.record_refiner_params(
+                    p,
+                    switch_at=switch_at,
+                    ckpt_info=ckpt_info if need_ckpt else None,
+                    cfg=ref_cfg,
+                    sampler=ref_sampler,
+                    scheduler=ref_scheduler,
+                )
+                orig_cb = s2.callback_state
+                if switch > 0:
+                    s2.callback_state = lambda d: orig_cb(dict(d, i=d['i'] + switch))
+                try:
+                    return sampling_host.sample_a1111(s2, unet2, x_mid, sigmas_2, kwargs_2, seed=p.seeds[0])
+                finally:
+                    s2.callback_state = orig_cb
+
+        self.p = p
+        self.model_wrap_cfg.p = p
+        return self.launch_sampling(steps_n, run_staged)
+
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         unet = self.model_wrap.inner_model.forge_objects.unet
         sampling_prepare(unet, x=x)
@@ -230,7 +394,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
 
             sigmas = self.get_sigmas(p, steps).to(x.device)
-            sigma_sched = sigmas[steps - t_enc - 1:]
+            img2img_offset = steps - t_enc - 1
+            sigma_sched = sigmas[img2img_offset:]
 
             x = x.to(noise)
             xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
@@ -242,43 +407,23 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                 noise = extra_noise_params.noise
                 xi += noise * opts.img2img_extra_noise
 
-            extra_params_kwargs = self.initialize(p)
-            parameters = inspect.signature(self.func).parameters
-
-            if 'sigma_min' in parameters:
-                ## last sigma is zero which isn't allowed by DPM Fast & Adaptive so taking value before last
-                extra_params_kwargs['sigma_min'] = sigma_sched[-2]
-            if 'sigma_max' in parameters:
-                extra_params_kwargs['sigma_max'] = sigma_sched[0]
-            if 'n' in parameters:
-                extra_params_kwargs['n'] = len(sigma_sched) - 1
-            if 'sigma_sched' in parameters:
-                extra_params_kwargs['sigma_sched'] = sigma_sched
-            if 'sigmas' in parameters:
-                extra_params_kwargs['sigmas'] = sigma_sched
-
-            if self.config.options.get('brownian_noise', False):
-                noise_sampler = self.create_noise_sampler(x, sigmas, p)
-                extra_params_kwargs['noise_sampler'] = noise_sampler
-
-            if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
-                extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
-
-            if self.config.options.get('solver_type', None) == 'heun':
-                extra_params_kwargs['solver_type'] = 'heun'
-
-            self.model_wrap_cfg.init_latent = x
-            self.last_latent = x
-            self.sampler_extra_args = {
-                'cond': conditioning,
-                'image_cond': image_conditioning,
-                'uncond': unconditional_conditioning,
-                'cond_scale': p.cfg_scale,
-                's_min_uncond': self.s_min_uncond
-            }
-
             try:
-                samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
+                samples = self._run_with_refiner_split(
+                    p, unet, xi, sigmas, sigma_sched, steps, img2img_offset,
+                    conditioning, unconditional_conditioning, image_conditioning, x, is_img2img=True,
+                )
+                if samples is None:
+                    extra_params_kwargs = self._build_kdiffusion_kwargs(self, p, x, sigmas, sigma_sched, is_img2img=True)
+                    self.model_wrap_cfg.init_latent = x
+                    self.last_latent = x
+                    self.sampler_extra_args = {
+                        'cond': conditioning,
+                        'image_cond': image_conditioning,
+                        'uncond': unconditional_conditioning,
+                        'cond_scale': p.cfg_scale,
+                        's_min_uncond': self.s_min_uncond
+                    }
+                    samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
             finally:
                 sampling_cleanup(shared.sd_model.forge_objects.unet)
 
@@ -305,40 +450,22 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             else:
                 x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
 
-            extra_params_kwargs = self.initialize(p)
-            parameters = inspect.signature(self.func).parameters
-
-            if 'n' in parameters:
-                extra_params_kwargs['n'] = steps
-
-            if 'sigma_min' in parameters:
-                extra_params_kwargs['sigma_min'] = self.model_wrap.sigmas[0].item()
-                extra_params_kwargs['sigma_max'] = self.model_wrap.sigmas[-1].item()
-
-            if 'sigmas' in parameters:
-                extra_params_kwargs['sigmas'] = sigmas
-
-            if self.config.options.get('brownian_noise', False):
-                noise_sampler = self.create_noise_sampler(x, sigmas, p)
-                extra_params_kwargs['noise_sampler'] = noise_sampler
-
-            if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and self.func.__module__ == 'comfy.k_diffusion.sampling':
-                extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
-
-            if self.config.options.get('solver_type', None) == 'heun':
-                extra_params_kwargs['solver_type'] = 'heun'
-
-            self.last_latent = x
-            self.sampler_extra_args = {
-                'cond': conditioning,
-                'image_cond': image_conditioning,
-                'uncond': unconditional_conditioning,
-                'cond_scale': p.cfg_scale,
-                's_min_uncond': self.s_min_uncond
-            }
-
             try:
-                samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
+                samples = self._run_with_refiner_split(
+                    p, unet, x, sigmas, sigmas, steps, 0,
+                    conditioning, unconditional_conditioning, image_conditioning, None, is_img2img=False,
+                )
+                if samples is None:
+                    extra_params_kwargs = self._build_kdiffusion_kwargs(self, p, x, sigmas, sigmas, is_img2img=False)
+                    self.last_latent = x
+                    self.sampler_extra_args = {
+                        'cond': conditioning,
+                        'image_cond': image_conditioning,
+                        'uncond': unconditional_conditioning,
+                        'cond_scale': p.cfg_scale,
+                        's_min_uncond': self.s_min_uncond
+                    }
+                    samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
             finally:
                 sampling_cleanup(shared.sd_model.forge_objects.unet)
 

@@ -302,29 +302,89 @@ def sample_processing(p, mode):
         sigmas = a1111.get_sigmas(p, p.steps)
         sampler = comfy.samplers.KSAMPLER(a1111.func, extra_options=a1111.initialize(p))
 
+    from modules import sd_samplers_common
+    ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
+    need_ckpt = p.refiner_checkpoint_info is not None and p.refiner_checkpoint_info != p.sd_model.sd_checkpoint_info
+    need_stage2 = (need_ckpt or ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p)
+
     steps = len(sigmas) - 1
     switch = steps
-    if p.refiner_checkpoint_info is not None and p.refiner_checkpoint_info != p.sd_model.sd_checkpoint_info:
-        switch = next((i for i in range(steps) if p.refiner_switch_at is None or i / steps >= p.refiner_switch_at), steps)
+    if need_stage2:
+        switch_at = getattr(p, "refiner_switch_at", None)
+        switch = next((i for i in range(steps) if switch_at is None or i / steps >= switch_at), steps)
 
     def stages():
         if switch > 0:
             yield Stage(unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[:switch + 1])
         if switch < steps:
-            p.extra_generation_params["Refiner"] = p.refiner_checkpoint_info.short_title
-            p.extra_generation_params["Refiner switch at"] = p.refiner_switch_at
-            with sd_models.SkipWritingToConfig():
-                sd_models.reload_model_weights(info=p.refiner_checkpoint_info)
-            from modules_forge import args_parser, torch_compile
-            torch_compile.reconcile(p.sd_model, args_parser.args)
-            torch_compile.new_batch(p.sd_model)
-            if not p.disable_extra_networks:
-                extra_networks.activate(p, p.extra_network_data)
-            if mode == "nativo-ab":
-                p.setup_conds()
-            p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
-            sampling_link.patch_unet(p, is_refiner=True, hooks=False)
-            yield Stage(p.sd_model.forge_objects.unet, *conds(p.sd_model.forge_objects.clip), p.cfg_scale, sampler, sigmas[switch:])
+            if need_ckpt:
+                p.extra_generation_params["Refiner"] = p.refiner_checkpoint_info.short_title
+                p.extra_generation_params["Refiner switch at"] = getattr(p, "refiner_switch_at", None)
+                with sd_models.SkipWritingToConfig():
+                    sd_models.reload_model_weights(info=p.refiner_checkpoint_info)
+                from modules_forge import args_parser, torch_compile
+                torch_compile.reconcile(p.sd_model, args_parser.args)
+                torch_compile.new_batch(p.sd_model)
+                if not p.disable_extra_networks:
+                    extra_networks.activate(p, p.extra_network_data)
+                if mode == "nativo-ab":
+                    p.setup_conds()
+                p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
+                sampling_link.patch_unet(p, is_refiner=True, hooks=False)
+
+            unet2 = p.sd_model.forge_objects.unet
+            cfg2 = ref_cfg if ref_cfg is not None else p.cfg_scale
+            if mode == "nativo":
+                sampler2_name = (
+                    next(
+                        (funcname.removeprefix("sample_") + ("_" + options["solver_type"] if "solver_type" in options else "")
+                         for label, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
+                         if label == ref_sampler and isinstance(funcname, str)),
+                        ref_sampler,
+                    )
+                    if ref_sampler is not None
+                    else sampler
+                )
+                sampler2 = sampler2_name
+                if ref_scheduler is not None:
+                    sched2 = sd_schedulers.schedulers_map[ref_scheduler].name
+                    sched2 = {"automatic": "normal", "ddim": "ddim_uniform"}.get(sched2, sched2)
+                    sigmas_alt = sampling_link.native_sigmas(unet2.get_model_object("model_sampling"), sched2, p.steps, denoise, sampler=sampler2_name)
+                    sigmas2 = sd_samplers_common.align_refiner_sigmas(sigmas_alt[switch:], sigmas[switch])
+                else:
+                    sigmas2 = sigmas[switch:]
+            else:
+                if ref_sampler is not None or ref_scheduler is not None:
+                    a1111_2 = sd_samplers.create_sampler(ref_sampler or p.sampler_name, p.sd_model)
+                    a1111_2.scheduler_name = ref_scheduler or p.scheduler
+                    sampler2 = comfy.samplers.KSAMPLER(a1111_2.func, extra_options=a1111_2.initialize(p))
+                    if ref_scheduler is not None:
+                        orig_sched = p.scheduler
+                        orig_sched_label = p.extra_generation_params.get("Schedule type")
+                        try:
+                            p.scheduler = ref_scheduler
+                            sigmas_alt = a1111_2.get_sigmas(p, p.steps)
+                        finally:
+                            p.scheduler = orig_sched
+                            if orig_sched_label is None:
+                                p.extra_generation_params.pop("Schedule type", None)
+                            else:
+                                p.extra_generation_params["Schedule type"] = orig_sched_label
+                        sigmas2 = sd_samplers_common.align_refiner_sigmas(sigmas_alt[switch:], sigmas[switch])
+                    else:
+                        sigmas2 = sigmas[switch:]
+                else:
+                    sampler2, sigmas2 = sampler, sigmas[switch:]
+
+            sd_samplers_common.record_refiner_params(
+                p,
+                switch_at=getattr(p, "refiner_switch_at", None),
+                ckpt_info=p.refiner_checkpoint_info if need_ckpt else None,
+                cfg=ref_cfg,
+                sampler=ref_sampler,
+                scheduler=ref_scheduler,
+            )
+            yield Stage(unet2, *conds(p.sd_model.forge_objects.clip), cfg2, sampler2, sigmas2)
 
     from modules_forge import vae_nan
     seed = None if p.seed is None else p.seeds[0]

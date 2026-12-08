@@ -1202,12 +1202,40 @@ def prepare_low_expert(p, family, variant=None):
 
 
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None, dual=None):
+    from modules import sd_samplers_common
     from modules_forge import forge_memory, prompt_route, sampling_host, sampling_link
 
     sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
     if dual is None:
+        ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
+        if (ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p) and len(sigmas) > 2:
+            steps_n = len(sigmas) - 1
+            switch_at = getattr(p, "refiner_switch_at", None)
+            switch = next((i for i in range(steps_n) if switch_at is None or i / steps_n >= switch_at), steps_n)
+            if switch < steps_n:
+                stages = []
+                cfg2 = ref_cfg if ref_cfg is not None else cfg
+                if len(scheduled[0]) > 1:
+                    unet1 = composable(p, family, unet, scheduled[0], cfg)
+                    unet2 = composable(p, family, unet, scheduled[0], cfg2) if cfg2 != cfg else unet1
+                else:
+                    unet1 = unet2 = unet
+                pos1, neg1 = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
+                unet1, pos1, neg1 = controlled(p, unet1, pos1, neg1, rows, hires)
+                if switch > 0:
+                    stages.append(sampling_host.Stage(unet1, pos1, neg1, cfg, sampler, sigmas[:switch + 1], None, guider(p, family, pos1, neg1, cfg)))
+                sampler2 = sampler_name(ref_sampler) if ref_sampler is not None else sampler
+                if ref_scheduler is not None:
+                    sigmas_alt = sampling_link.native_sigmas(unet2.get_model_object("model_sampling"), scheduler_name(ref_scheduler), steps, denoise, sampler=sampler2)
+                    sigmas2 = sd_samplers_common.align_refiner_sigmas(sigmas_alt[switch:], sigmas[switch])
+                else:
+                    sigmas2 = sigmas[switch:]
+                unet2, pos2, neg2 = controlled(p, unet2, pos1, neg1, rows, hires) if unet2 is not unet1 else (unet1, pos1, neg1)
+                stages.append(sampling_host.Stage(unet2, pos2, neg2, cfg2, sampler2, sigmas2, None, guider(p, family, pos2, neg2, cfg2)))
+                sd_samplers_common.record_refiner_params(p, switch_at=switch_at, cfg=ref_cfg, sampler=ref_sampler, scheduler=ref_scheduler)
+                return sampling_host.sample_stages(stages, latent, seed=p.seeds[0], noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
         if len(scheduled[0]) > 1:
             unet = composable(p, family, unet, scheduled[0], cfg)
         positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
@@ -1443,6 +1471,10 @@ def generate(p):
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
         if getattr(p, 'firstpass_image', None) is not None:
             pending(f'hires fix of a finished image ({label(family)})')
+    from modules import sd_samplers_common
+    _, ref_sampler_chk, ref_scheduler_chk = sd_samplers_common.get_refiner_overrides(p)
+    if ref_sampler_chk is not None or ref_scheduler_chk is not None:
+        check(family, ref_sampler_chk or p.sampler_name, ref_scheduler_chk or p.scheduler)
     feature_gate.check_video(p, family)
     enhance(p, family)
     objects = p.sd_model.forge_objects

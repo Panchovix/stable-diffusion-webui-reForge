@@ -60,6 +60,9 @@ class CFGDenoiser(torch.nn.Module):
         self.need_last_noise_uncond = False
         self.last_noise_uncond = None
         self.sample_sigmas = None
+        self._refiner_cfg_scale = None
+        self._refiner_cfg_applied = False
+        self._refiner_stage_done = False
 
     @property
     def inner_model(self):
@@ -188,6 +191,9 @@ class CFGDenoiser(torch.nn.Module):
 
         if self.p.is_hr_pass == True:
             cond_scale = self.p.hr_cfg
+        refiner_cfg_override = getattr(self, "_refiner_cfg_scale", None)
+        if refiner_cfg_override is not None:
+            cond_scale = refiner_cfg_override
         s_min_uncond = getattr(shared.opts, 's_min_uncond', 0.0)
         if s_min_uncond > 0 and sigma[0] < s_min_uncond and not is_edit_model:
             if self.step % 2 == 0 or shared.opts.s_min_uncond_all:
