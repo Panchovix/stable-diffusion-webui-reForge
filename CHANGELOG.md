@@ -1,5 +1,9 @@
 ## reForge: model families on the ComfyUI backend
 
+### Upscaling and diffusion super-resolution:
+* Registered extension upscaler subclasses (`SwinIR`, `ScuNET`, and third-party `Upscaler` subclasses) in `modelloader.load_upscalers()` and added automatic `bfloat16` to `float32` fallback inside `upscaler_utils.tiled_upscale_2`.
+* Added native diffusion super-resolution engines (`SeedVR2` image and video with RGBA alpha preservation and `lab`/`wavelet`/`adain` color correction, `SD x4 Upscaler`, `PiD`, `WAN22 RelayVSR`, `HunyuanVideo 1.5 SR Distilled`, and `SUPIR`), `Extras` postprocessing accordions, `model_index` detection for `hunyuan15_latent_upsampler` and `supir`, and `GET /sdapi/v1/upscale/models` / `POST /sdapi/v1/upscale/run` endpoints.
+
 ### Vision, depth, detection, segmentation, and FlowRVS:
 * Added native support for non-generative vision, geometry, detection, and segmentation tools (`BiRefNet`, `DepthAnything3`, `MoGe` v1/v2/v3, `LotusD`, `RT_DETR_v4`, `SAM3`/`SAM31`, and `SAM3DBody`) via `Extras` postprocessing accordions, ControlNet preprocessors (`depth_anything_3`, `depth_moge2`, `normal_moge2`, `depth_lotus`, `openpose_sam3d_body`, `normal_sam3d_body`, `depth_sam3d_body`), and `GET /sdapi/v1/vision/models` / `POST /sdapi/v1/vision/run` (#95).
 * Added folder roots and CLI flags `--geometry-estimation-dir`, `--detection-dir`, and `--background-removal-dir`, keeping non-generative weights filtered out of checkpoint/DiT selectors.
