@@ -410,7 +410,8 @@ def ui_gradio4_checks():
         "copy_event.then(" in ui_src
         and ui_src.count('elem_id="img2img_column_size"') == 1
         and ".then(fn=lambda: None" not in en_src
-        and css_src.count("#txt2img_generate, #img2img_generate {") == 1
+        and css_src.count("#txt2img_generate, #img2img_generate, #video_generate, #audio_generate {") == 1
+        and "#txt2img_generate, #img2img_generate {" not in css_src
         and "overflow: overlay" not in css_src
     )
 

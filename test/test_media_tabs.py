@@ -888,6 +888,171 @@ def audio_recipe_checks(checks):
     )
 
 
+def tabs1_bugfix_checks(checks):
+    import contextlib
+    import io
+    import types
+    from unittest import mock
+
+    import gradio as gr
+    from modules import sd_models, sd_vae, shared
+    from modules.api import api
+    from modules_forge import family_controls, forge_model, role_loader
+
+    # 1. _tab_rendered / _prune_unrendered preserves width=None tabs (e.g. Audio) when anchored components are in root.blocks
+    family_controls.reset()
+    with gr.Blocks(analytics_enabled=False) as root:
+        sampler = gr.Dropdown(label="Sampler")
+        audio_acc = gr.Accordion("Audio", visible=False)
+    unrendered_comp = gr.Dropdown(label="Hidden")
+    family_controls.tabs["audio_keep"] = types.SimpleNamespace(
+        width=None, sampler=sampler, controls=types.SimpleNamespace(accordion=None, audio=audio_acc, video=None),
+    )
+    family_controls.tabs["audio_drop"] = types.SimpleNamespace(
+        width=None, sampler=unrendered_comp, controls=types.SimpleNamespace(accordion=None, audio=None, video=None),
+    )
+    with gr.context.Context.root_block if False else mock.patch.object(gr.context.Context, "root_block", root):
+        family_controls._prune_unrendered()
+    kept_keys = set(family_controls.tabs.keys())
+    family_controls.reset()
+    checks["bugfix: _prune_unrendered keeps width=None tab when rendered and drops genuinely unrendered tabs"] = kept_keys == {"audio_keep"}
+
+    # 2. api.set_config applies CHECKPOINT_LOAD_OPTIONS before sd_model_checkpoint (no intermediate callbacks) and rolls back on failure
+    ckpt_a = types.SimpleNamespace(filename="/tmp/ckpt_a.safetensors", title="ckpt_a")
+    ckpt_b = types.SimpleNamespace(filename="/tmp/ckpt_b.safetensors", title="ckpt_b")
+    recorded_calls = []
+
+    fake_data = {
+        "sd_model_checkpoint": "ckpt_a",
+        "sd_text_encoder": "TE: gemma",
+        "sd_vae": "ltx_vae.safetensors",
+        "sd_audio_vae": "ltx_audio_vae.safetensors",
+    }
+
+    def fake_set(k, v, is_api=False, run_callbacks=True):
+        recorded_calls.append((k, v, is_api, run_callbacks))
+        if k == "sd_model_checkpoint" and v == "ckpt_fail":
+            raise RuntimeError("boom loading ckpt_fail")
+        shared.opts.data[k] = v
+        return True
+
+    fake_labels = {
+        k: types.SimpleNamespace(do_not_save=False, restrict_api=False)
+        for k in ("sd_model_checkpoint", "sd_text_encoder", "sd_vae", "sd_audio_vae", "sd_latent_upscaler", "show_progress_in_title")
+    }
+    aliases = {"ckpt_a": ckpt_a, "ckpt_b": ckpt_b, "ckpt_fail": types.SimpleNamespace(filename="/tmp/ckpt_fail.safetensors", title="ckpt_fail")}
+    loaded_dummy = types.SimpleNamespace(sd_checkpoint_info=ckpt_a)
+    api_inst = types.SimpleNamespace()
+
+    with mock.patch.dict(shared.opts.data, fake_data, clear=False), \
+         mock.patch.object(shared.opts, "data_labels", fake_labels), \
+         mock.patch.object(shared.opts, "set", side_effect=fake_set), \
+         mock.patch.object(shared.opts, "save"), \
+         mock.patch.object(sd_models, "checkpoint_aliases", aliases), \
+         mock.patch.object(sd_models.model_data, "sd_model", loaded_dummy), \
+         mock.patch.object(family_controls, "role_error", return_value=None):
+        shared.opts.data.pop("sd_latent_upscaler", None)
+        api.Api.set_config(api_inst, {
+            "sd_model_checkpoint": "ckpt_b",
+            "show_progress_in_title": False,
+            "sd_text_encoder": "TE: qwen",
+            "sd_vae": "h3_video_vae.safetensors",
+            "sd_audio_vae": "h3_audio_vae.safetensors",
+        })
+        rollback_caught = False
+        try:
+            api.Api.set_config(api_inst, {
+                "sd_model_checkpoint": "ckpt_fail",
+                "sd_vae": "Automatic",
+                "sd_audio_vae": "wrong_audio_vae.safetensors",
+                "sd_latent_upscaler": "tmp_up",
+            })
+        except RuntimeError:
+            rollback_caught = True
+        rolled_back_state = (
+            shared.opts.data.get("sd_vae"),
+            shared.opts.data.get("sd_audio_vae"),
+            "sd_latent_upscaler" in shared.opts.data,
+        )
+
+    order_keys = [c[0] for c in recorded_calls[:5]]
+    order_cbs = [c[3] for c in recorded_calls[:5]]
+    checks["bugfix: Api.set_config orders role options with run_callbacks=False before checkpoint and rolls back on failure"] = (
+        set(order_keys[:3]) == {"sd_text_encoder", "sd_vae", "sd_audio_vae"}
+        and order_cbs[:3] == [False, False, False]
+        and order_keys[3] == "sd_model_checkpoint"
+        and order_cbs[3] is True
+        and order_keys[4] == "show_progress_in_title"
+        and order_cbs[4] is True
+        and rollback_caught
+        and rolled_back_state == ("h3_video_vae.safetensors", "h3_audio_vae.safetensors", False)
+    )
+
+    # 3. sd_vae.load_vae NativeModel mismatch fallback: embedded VAE preserved, role fallback loaded, explicit args still raise
+    class DummyNativeModel(forge_model.NativeModel):
+        def __init__(self, family, vae):
+            self.family = family
+            self.sd_checkpoint_info = types.SimpleNamespace(title="dummy_audio")
+            self.forge_objects = types.SimpleNamespace(vae=vae)
+            self.forge_objects_original = types.SimpleNamespace(vae=vae)
+            self.forge_objects_after_applying_lora = types.SimpleNamespace(vae=vae)
+            self.first_stage_model = vae.first_stage_model
+
+    embedded_vae = types.SimpleNamespace(first_stage_model="embedded_fs")
+    fallback_vae = types.SimpleNamespace(first_stage_model="fallback_fs")
+    fam_embedded = types.SimpleNamespace(name="StableAudio", label="Stable Audio Open", roles={})
+    fam_with_fallback = types.SimpleNamespace(name="ACEStep15", label="ACE-Step 1.5", roles={"vae": "ace_1.5_vae"})
+
+    m_embedded = DummyNativeModel(fam_embedded, embedded_vae)
+    m_fallback = DummyNativeModel(fam_with_fallback, embedded_vae)
+    m_no_vae = DummyNativeModel(fam_embedded, types.SimpleNamespace(first_stage_model=None))
+    m_no_vae.forge_objects.vae = None
+
+    def fake_role_load_vae(path, family=None):
+        if "bad" in path:
+            raise RuntimeError("The VAE bad.safetensors makes latents with 24 channels in 3 dimensions, but Stable Audio Open uses 64 channels in 1 dimensions")
+        return fallback_vae
+
+    orig_base, orig_loaded = sd_vae.base_vae, sd_vae.loaded_vae_file
+    buf = io.StringIO()
+    try:
+        sd_vae.base_vae = None
+        sd_vae.loaded_vae_file = None
+        with mock.patch.object(role_loader, "load_vae", side_effect=fake_role_load_vae), \
+             mock.patch.object(sd_vae, "apply_vae_reflective_padding"), \
+             mock.patch.object(sd_vae, "find_vae", side_effect=lambda name: "/tmp/ace_1.5_vae.safetensors" if name else None), \
+             contextlib.redirect_stdout(buf):
+            sd_vae.load_vae(m_embedded, "/tmp/bad.safetensors", "specified in settings")
+            embedded_preserved = m_embedded.forge_objects.vae is embedded_vae and sd_vae.loaded_vae_file is None
+
+            sd_vae.load_vae(m_fallback, "/tmp/bad.safetensors", "specified in settings")
+            fallback_loaded = m_fallback.forge_objects.vae is fallback_vae
+
+            explicit_raised = False
+            try:
+                sd_vae.load_vae(m_embedded, "/tmp/bad.safetensors", "from commandline argument")
+            except RuntimeError:
+                explicit_raised = True
+
+            empty_raised = False
+            try:
+                sd_vae.load_vae(m_no_vae, "/tmp/bad.safetensors", "specified in settings")
+            except RuntimeError:
+                empty_raised = True
+    finally:
+        sd_vae.base_vae, sd_vae.loaded_vae_file = orig_base, orig_loaded
+
+    notice_text = buf.getvalue()
+    checks["bugfix: sd_vae.load_vae NativeModel falls back cleanly to role/embedded VAE when setting does not fit"] = (
+        embedded_preserved
+        and fallback_loaded
+        and explicit_raised
+        and empty_raised
+        and "Using the checkpoint VAE instead" in notice_text
+        and "Loading ace_1.5_vae.safetensors instead" in notice_text
+    )
+
+
 def run_checks():
     from modules import scripts, ui
 
@@ -899,6 +1064,7 @@ def run_checks():
     ui_checks(checks, demo)
     video_mode_checks(checks)
     audio_recipe_checks(checks)
+    tabs1_bugfix_checks(checks)
     model_selector_checks(checks, demo)
     generation_checks(checks)
 

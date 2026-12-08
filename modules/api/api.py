@@ -19,7 +19,7 @@ from fastapi.encoders import jsonable_encoder
 from secrets import compare_digest
 
 import modules.shared as shared
-from modules import sd_samplers, deepbooru, sd_hijack, images, scripts, ui, postprocessing, errors, restart, shared_items, script_callbacks, infotext_utils, sd_models, sd_schedulers
+from modules import sd_samplers, deepbooru, sd_hijack, images, scripts, ui, postprocessing, processing, errors, restart, shared_items, script_callbacks, infotext_utils, sd_models, sd_schedulers
 from modules.api import models
 from modules.shared import opts
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img, process_images
@@ -33,6 +33,15 @@ import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
 from modules_forge import family_controls, media
+
+CHECKPOINT_LOAD_OPTIONS = frozenset((
+    *processing.role_options,
+    "sd_vae_overrides_per_model_preferences",
+    "sd_unet_dtype",
+    "attention_kernel",
+    "torch_compile",
+))
+
 
 def field_type(model, name):
     """The type a field of an API model holds, without Optional, constraints or the list or dict around it, as pydantic 1 gave it."""
@@ -787,8 +796,44 @@ class Api:
         if checkpoint_name is not None and checkpoint_name not in sd_models.checkpoint_aliases:
             raise RuntimeError(f"model {checkpoint_name!r} not found")
 
-        for k, v in req.items():
-            shared.opts.set(k, v, is_api=True)
+        ckpt_opt = shared.opts.data_labels.get("sd_model_checkpoint")
+        target_info = sd_models.checkpoint_aliases.get(checkpoint_name) if checkpoint_name is not None else None
+        current_info = getattr(sd_models.model_data.sd_model, "sd_checkpoint_info", None)
+        checkpoint_switching = (
+            checkpoint_name is not None
+            and checkpoint_name != shared.opts.data.get("sd_model_checkpoint")
+            and ckpt_opt is not None
+            and not ckpt_opt.do_not_save
+            and not ckpt_opt.restrict_api
+            and (
+                current_info is None
+                or target_info is None
+                or getattr(target_info, "filename", None) != getattr(current_info, "filename", None)
+            )
+        )
+        if checkpoint_switching:
+            pre_applied = []
+            for k, v in req.items():
+                if k in CHECKPOINT_LOAD_OPTIONS:
+                    had_key = k in shared.opts.data
+                    old_val = shared.opts.data.get(k)
+                    if shared.opts.set(k, v, is_api=True, run_callbacks=False):
+                        pre_applied.append((k, had_key, old_val))
+            try:
+                shared.opts.set("sd_model_checkpoint", checkpoint_name, is_api=True, run_callbacks=True)
+            except Exception:
+                for k, had_key, old_val in reversed(pre_applied):
+                    if had_key:
+                        shared.opts.data[k] = old_val
+                    else:
+                        shared.opts.data.pop(k, None)
+                raise
+            for k, v in req.items():
+                if k != "sd_model_checkpoint" and k not in CHECKPOINT_LOAD_OPTIONS:
+                    shared.opts.set(k, v, is_api=True)
+        else:
+            for k, v in req.items():
+                shared.opts.set(k, v, is_api=True)
 
         shared.opts.save(shared.config_filename)
         return

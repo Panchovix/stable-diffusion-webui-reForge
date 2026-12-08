@@ -252,12 +252,31 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     if vae_file and not isinstance(model, forge_model.NativeModel) and not family_ui.vae_fits(vae_file, model):
         vae_file = None
 
-    if vae_file:
-        if isinstance(model, forge_model.NativeModel):
+    if vae_file and isinstance(model, forge_model.NativeModel):
+        try:
+            loaded_vae = role_loader.load_vae(vae_file, model.family)
+        except RuntimeError as e:
+            if 'makes latents with' not in str(e) or vae_source != 'specified in settings':
+                raise
+            family = model.family
+            fam_name = (family.label or family.name) if family is not None else getattr(getattr(model, 'sd_checkpoint_info', None), 'title', 'checkpoint')
+            fallback = find_vae((family.roles or {}).get('vae')) if family is not None else None
+            if fallback is not None and os.path.realpath(fallback) != os.path.realpath(vae_file):
+                print(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value")
+                vae_file = fallback
+                loaded_vae = role_loader.load_vae(fallback, family)
+            elif getattr(getattr(model, 'forge_objects', None), 'vae', None) is not None:
+                print(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Using the checkpoint VAE instead, the setting keeps its value")
+                vae_file = None
+                loaded_vae = None
+            else:
+                raise
+        if loaded_vae is not None:
             print(f"Loading VAE weights {vae_source} by role: {vae_file}")
             store_base_vae(model)
-            _load_vae_dict(model, role_loader.load_vae(vae_file, model.family))
-        elif cache_enabled and vae_file in checkpoints_loaded:
+            _load_vae_dict(model, loaded_vae)
+    elif vae_file:
+        if cache_enabled and vae_file in checkpoints_loaded:
             # use vae checkpoint cache
             print(f"Loading VAE weights {vae_source}: cached {get_filename(vae_file)}")
             store_base_vae(model)
@@ -275,6 +294,7 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
                 # cache newly loaded vae
                 checkpoints_loaded[vae_file] = vae_dict_1.copy()
 
+    if vae_file:
         # clean up cache if limit is reached
         if cache_enabled:
             while len(checkpoints_loaded) > shared.opts.sd_vae_checkpoint_cache + 1: # we need to count the current model

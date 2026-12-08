@@ -602,13 +602,19 @@ def model_parts(settings):
     memo.state = gr.State(None)
 
 
+def _tab_rendered(tab, root):
+    c = tab.controls
+    anchor = next((x for x in (tab.width, tab.sampler, c.accordion, c.audio, c.video) if x is not None), None)
+    return getattr(anchor, '_id', None) in root.blocks
+
+
 def _prune_unrendered():
     root = gr.context.Context.root_block
     if root is None:
         return
     for key in [k for k, comp in clip_options.items() if getattr(comp, '_id', None) not in root.blocks]:
         del clip_options[key]
-    for name in [n for n, tab in tabs.items() if getattr(tab.width if tab.width is not None else (tab.sampler or tab.controls.accordion), '_id', None) not in root.blocks]:
+    for name in [n for n, tab in tabs.items() if not _tab_rendered(tab, root)]:
         del tabs[name]
     watched[:] = [comp for comp in watched if getattr(comp, '_id', None) in root.blocks]
 
