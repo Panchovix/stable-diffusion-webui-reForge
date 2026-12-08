@@ -1,10 +1,34 @@
+from functools import partial
+
 import gradio as gr
 
-from modules import scripts
+from modules import script_callbacks, scripts
 from lib_dynamic_thresholding.dynthres import DynamicThresholdingComfyNode, DynamicThresholdingSimpleComfyNode
 
 opDynamicThresholdingNode = DynamicThresholdingComfyNode().patch
 opDynamicThresholdingSimpleNode = DynamicThresholdingSimpleComfyNode().patch
+
+_ADVANCED_ONLY_FIELDS = frozenset({
+    "mimic_mode",
+    "mimic_scale_min",
+    "cfg_mode",
+    "cfg_scale_min",
+    "sched_val",
+    "separate_feature_channels",
+    "scaling_startpoint",
+    "variability_measure",
+    "interpolate_phi",
+})
+
+
+def _parse_bool(value):
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("true", "1", "yes", "on")
+
+
+def _set_xyz_value(p, x, xs, *, field):
+    p._dynthres_xyz = {**(getattr(p, "_dynthres_xyz", None) or {}), field: x}
 
 # Mode descriptions for tooltips
 MODE_DESCRIPTIONS = {
@@ -165,12 +189,63 @@ class DynamicThresholdingForForge(scripts.Script):
         # This will be called before every sampling.
         # If you use highres fix, this will be called twice.
 
-        enabled, simple_mode, mimic_scale, threshold_percentile, mimic_mode, mimic_scale_min, cfg_mode, \
-            cfg_scale_min, sched_val, separate_feature_channels, scaling_startpoint, variability_measure, \
-            interpolate_phi = script_args
+        (
+            enabled,
+            simple_mode,
+            mimic_scale,
+            threshold_percentile,
+            mimic_mode,
+            mimic_scale_min,
+            cfg_mode,
+            cfg_scale_min,
+            sched_val,
+            separate_feature_channels,
+            scaling_startpoint,
+            variability_measure,
+            interpolate_phi,
+        ) = script_args
+
+        params = {
+            "enabled": enabled,
+            "simple_mode": simple_mode,
+            "mimic_scale": mimic_scale,
+            "threshold_percentile": threshold_percentile,
+            "mimic_mode": mimic_mode,
+            "mimic_scale_min": mimic_scale_min,
+            "cfg_mode": cfg_mode,
+            "cfg_scale_min": cfg_scale_min,
+            "sched_val": sched_val,
+            "separate_feature_channels": separate_feature_channels,
+            "scaling_startpoint": scaling_startpoint,
+            "variability_measure": variability_measure,
+            "interpolate_phi": interpolate_phi,
+        }
+
+        xyz = getattr(p, "_dynthres_xyz", None) or {}
+        if xyz:
+            params.update(xyz)
+            if "enabled" not in xyz and any(k != "enabled" for k in xyz):
+                params["enabled"] = True
+            if "simple_mode" not in xyz and any(k in _ADVANCED_ONLY_FIELDS for k in xyz):
+                params["simple_mode"] = False
+
+        enabled = _parse_bool(params["enabled"])
+        simple_mode = _parse_bool(params["simple_mode"])
 
         if not enabled:
             return
+
+        mimic_scale = float(params["mimic_scale"])
+        threshold_percentile = float(params["threshold_percentile"])
+        mimic_mode = params["mimic_mode"]
+        mimic_scale_min = float(params["mimic_scale_min"])
+        cfg_mode = params["cfg_mode"]
+        cfg_scale_min = float(params["cfg_scale_min"])
+        sched_val = float(params["sched_val"])
+        separate_feature_channels = params["separate_feature_channels"]
+        scaling_startpoint = params["scaling_startpoint"]
+        variability_measure = params["variability_measure"]
+        interpolate_phi = float(params["interpolate_phi"])
 
         unet = p.sd_model.forge_objects.unet
 
@@ -206,4 +281,98 @@ class DynamicThresholdingForForge(scripts.Script):
             ))
 
         return
-    
+
+
+def _register_xyz_axes():
+    xyz_grid = None
+    for script in scripts.scripts_data:
+        script_cls = getattr(script, "script_class", None)
+        if script_cls is not None and script_cls.__module__ == "xyz_grid.py":
+            xyz_grid = script.module
+            break
+
+    if xyz_grid is None:
+        return
+
+    if any(opt.label.startswith("[DynThres] ") for opt in xyz_grid.axis_options):
+        return
+
+    axes = [
+        xyz_grid.AxisOption(
+            "[DynThres] Enabled",
+            str,
+            partial(_set_xyz_value, field="enabled"),
+            choices=lambda: ["True", "False"],
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Simple Mode",
+            str,
+            partial(_set_xyz_value, field="simple_mode"),
+            choices=lambda: ["True", "False"],
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Mimic Scale",
+            float,
+            partial(_set_xyz_value, field="mimic_scale"),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Threshold Percentile",
+            float,
+            partial(_set_xyz_value, field="threshold_percentile"),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Mimic Mode",
+            str,
+            partial(_set_xyz_value, field="mimic_mode"),
+            choices=lambda: list(MODE_DESCRIPTIONS.keys()),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Mimic Scale Min",
+            float,
+            partial(_set_xyz_value, field="mimic_scale_min"),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] CFG Mode",
+            str,
+            partial(_set_xyz_value, field="cfg_mode"),
+            choices=lambda: list(MODE_DESCRIPTIONS.keys()),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] CFG Scale Min",
+            float,
+            partial(_set_xyz_value, field="cfg_scale_min"),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Schedule Value",
+            float,
+            partial(_set_xyz_value, field="sched_val"),
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Separate Feature Channels",
+            str,
+            partial(_set_xyz_value, field="separate_feature_channels"),
+            choices=lambda: ["enable", "disable"],
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Scaling Startpoint",
+            str,
+            partial(_set_xyz_value, field="scaling_startpoint"),
+            choices=lambda: ["MEAN", "ZERO"],
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Variability Measure",
+            str,
+            partial(_set_xyz_value, field="variability_measure"),
+            choices=lambda: ["AD", "STD"],
+        ),
+        xyz_grid.AxisOption(
+            "[DynThres] Interpolate Phi",
+            float,
+            partial(_set_xyz_value, field="interpolate_phi"),
+        ),
+    ]
+
+    xyz_grid.axis_options.extend(axes)
+
+
+script_callbacks.on_before_ui(_register_xyz_axes)
