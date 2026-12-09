@@ -1,7 +1,7 @@
 # https://github.com/mcmonkeyprojects/sd-dynamic-thresholding
 
 import comfy.model_sampling
-from lib_dynamic_thresholding.dynthres_core import DynThresh
+from lib_cfg_guidance.dynthres_core import DynThresh
 
 
 def _normalized_step(model_sampling, sigma, max_steps=1000):

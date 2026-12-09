@@ -41,7 +41,7 @@ def _make_dummy_patcher(sampling_cls=None):
         def __init__(self):
             super().__init__()
             self.model_sampling = ms
-            self.model_config = types.SimpleNamespace(unet_config={"model_channels": 320})
+            self.model_config = types.SimpleNamespace(unet_config={"model_channels": 320}, sampling_settings={})
             self.latent_format = types.SimpleNamespace(process_in=lambda x: x, process_out=lambda x: x)
 
     return comfy.model_patcher.ModelPatcher(
@@ -209,10 +209,10 @@ def test_classic_unet_tweaks_consolidation():
 def test_apg_flow_and_guidance_limiter():
     import comfy.model_sampling
 
-    ext_root = os.path.join(ROOT, "extensions-builtin", "reForge-APGIsYourCFG")
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance")
     mod = _load_module(
         "test_nodes_apg",
-        os.path.join(ext_root, "APGIsYourCFG", "nodes_APGImYourCFGNow.py"),
+        os.path.join(ext_root, "lib_cfg_guidance", "nodes_APGImYourCFGNow.py"),
         extra_sys_path=ext_root,
     )
     req = mod.APG_ImYourCFGNow.INPUT_TYPES()["required"]
@@ -261,10 +261,10 @@ def test_apg_flow_and_guidance_limiter():
 def test_dynamic_thresholding_flow_bf16():
     import comfy.model_sampling
 
-    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_dynamic_thresholding")
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance")
     mod = _load_module(
         "test_dynthres_node",
-        os.path.join(ext_root, "lib_dynamic_thresholding", "dynthres.py"),
+        os.path.join(ext_root, "lib_cfg_guidance", "dynthres.py"),
         extra_sys_path=ext_root,
     )
     dummy = _make_dummy_patcher()
@@ -290,16 +290,18 @@ def test_dynamic_thresholding_flow_bf16():
 def test_dit_guidance_slg_and_nag():
     import comfy.model_sampling
 
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance")
     mod = _load_module(
         "test_forge_dit_guidance",
-        os.path.join(ROOT, "extensions-builtin", "sd_forge_dit_guidance", "scripts", "forge_dit_guidance.py"),
+        os.path.join(ext_root, "scripts", "cfg_guidance.py"),
+        extra_sys_path=ext_root,
     )
-    script = mod.DitGuidanceForForge()
-    assert script.title() == "DiT Guidance (SLG & NAG)"
-    assert script.sorting_priority == 15.2
+    script = mod.CfgGuidanceForForge()
+    assert script.title() == "CFG & Guidance"
+    assert script.sorting_priority == 15
     with gr.Blocks():
         controls = script.ui()
-    assert len(controls) == 14
+    assert len(controls) == 56
     assert len(script.infotext_fields) == 14
 
     # Full SLG patches post_cfg_function, Simple patches unet wrapper / blocks
@@ -335,6 +337,98 @@ def test_dit_guidance_slg_and_nag():
     assert torch.equal(out_outside, raw), "NAG sigma gate must skip outside [start_percent, end_percent]"
 
 
+def test_cfg_guidance_consolidation_and_api_aliases():
+    from fastapi import HTTPException
+    from modules.api.api import ALWAYSON_SCRIPT_ALIASES, Api
+    from modules_forge import feature_gate
+
+    removed = (
+        "mahiro_reforge",
+        "reForge-RescaleCFG",
+        "reForge-APGIsYourCFG",
+        "sd_forge_dynamic_thresholding",
+        "sd_forge_dit_guidance",
+        "reForge-advanced_model_sampling",
+    )
+    for ext in removed:
+        assert not os.path.exists(os.path.join(ROOT, "extensions-builtin", ext)), f"Old extension still present: {ext}"
+
+    gate = feature_gate.GATES["CFG & Guidance"]
+    assert gate.enabled == (39,) and gate.mode == 40
+
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance")
+    mod = _load_module("test_cfg_guidance_full", os.path.join(ext_root, "scripts", "cfg_guidance.py"), extra_sys_path=ext_root)
+    script = mod.CfgGuidanceForForge()
+    with gr.Blocks():
+        controls = script.ui()
+    assert len(controls) == 56
+    assert isinstance(controls[39], gr.Checkbox)
+    assert isinstance(controls[40], gr.Radio)
+
+    defaults = [c.value for c in controls]
+    # Disabled run is a no-op
+    base_unet = _make_dummy_patcher()
+    p_off = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base_unet)), extra_generation_params={})
+    script.process_before_every_sampling(p_off, *defaults)
+    assert p_off.sd_model.forge_objects.unet is base_unet
+    assert p_off.extra_generation_params == {}
+
+    # Mahiro + Alternative RescaleCFG + APG + NAG + AMS apply cleanly through consolidated script
+    active = list(defaults)
+    active[0] = True
+    active[1] = True
+    active[2] = "Alternative"
+    active[3] = 0.65
+    active[4] = True
+    active[33] = True
+    active[39] = True
+    active[40] = "SD3"
+    active[49] = 3.5
+    p_on = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base_unet)), extra_generation_params={})
+    script.process(p_on, *active)
+    script.process_before_every_sampling(p_on, *active)
+    assert p_on.advanced_model_sampling == ("SD3", True)
+    assert p_on.extra_generation_params["mahiro_cfg_enabled"] is True
+    assert p_on.extra_generation_params["rescale_cfg_version"] == "Alternative"
+    assert p_on.extra_generation_params["apgisyourcfg_enabled"] is True
+    assert p_on.extra_generation_params["nag_enabled"] is True
+    assert p_on.extra_generation_params["sd3_shift"] == 3.5
+
+    # API backward-compat aliases map legacy script names into consolidated argument slices
+    classic_script = types.SimpleNamespace(title=lambda: "Classic UNet Tweaks", alwayson=True, args_from=1, args_to=49)
+    cfg_script = types.SimpleNamespace(title=lambda: "CFG & Guidance", alwayson=True, args_from=49, args_to=105)
+    runner = types.SimpleNamespace(scripts=[classic_script, cfg_script])
+    api_inst = object.__new__(Api)
+    default_args = [0] + [False] * 48 + list(defaults)
+    req = types.SimpleNamespace(
+        script_args=[],
+        alwayson_scripts={
+            "FreeU Integrated": {"args": [True, 1.25]},
+            "Mahiro CFG for reForge": {"args": [True]},
+            "RescaleCFG for reForge": {"args": [True, "Alternative", 0.5]},
+            '"APG\'s now your CFG" and Guidance Limiter for reForge': {"args": [True]},
+            "DynamicThresholding (CFG-Fix) Integrated": {"args": [True, True]},
+            "DiT Guidance (SLG & NAG)": {"args": [True]},
+            "Advanced Model Sampling for reForge": {"args": [True, "Aura Flow"]},
+        },
+    )
+    resolved = api_inst.init_script_args(req, default_args, None, 0, runner)
+    assert resolved[1] is True and resolved[2] == 1.25
+    assert resolved[49 + 0] is True
+    assert resolved[49 + 1:49 + 4] == [True, "Alternative", 0.5]
+    assert resolved[49 + 4] is True
+    assert resolved[49 + 12:49 + 14] == [True, True]
+    assert resolved[49 + 25] is True
+    assert resolved[49 + 39:49 + 41] == [True, "Aura Flow"]
+    assert len(ALWAYSON_SCRIPT_ALIASES) == 11
+
+    try:
+        api_inst.init_script_args(types.SimpleNamespace(script_args=[], alwayson_scripts={"NonExistentScript": {"args": []}}), default_args, None, 0, runner)
+        raise AssertionError("Unknown alwayson script must raise HTTPException")
+    except HTTPException as exc:
+        assert exc.status_code == 422
+
+
 def main():
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
     with tempfile.TemporaryDirectory() as data:
@@ -351,6 +445,7 @@ def main():
             test_apg_flow_and_guidance_limiter,
             test_dynamic_thresholding_flow_bf16,
             test_dit_guidance_slg_and_nag,
+            test_cfg_guidance_consolidation_and_api_aliases,
         ]
         for fn in tests:
             fn()

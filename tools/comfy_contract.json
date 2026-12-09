@@ -1900,94 +1900,84 @@
   ],
   "nofam_exceptions": [
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
     "text": "VALID_SAMPLING_MODES = (\"Discrete\", \"Continuous EDM\", \"Continuous V\", \"Stable Cascade\", \"SD3\", \"Aura Flow\", \"Flux\")"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                # Avoid re-applying that stale value for SD3/Aura Flow; prefer current defaults in that case."
+    "text": "                if mode_name in (\"SD3\", \"Aura Flow\") and abs(coerced - 2.0) < 1e-9:"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                if mode_name in (\"SD3\", \"Aura Flow\") and abs(coerced_legacy_value - 2.0) < 1e-9:"
+    "text": "            tabname, initial_mode, \"SD3\", \"Shift (SD3)\", \"Shift\", self.sd3_shift"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            tabname, initial_mode, \"SD3\","
+    "text": "                    with gr.Group(visible=(initial_mode == \"SD3\")) as sd3_group:"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            \"Shift (SD3)\", \"Shift\", self.sd3_shift"
+    "text": "                        ams_sd3_shift = gr.Slider(label=\"Shift (SD3)\", minimum=0.0, maximum=100.0, step=0.01, value=sd3_shift_value)"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            with gr.Group(visible=(initial_mode == \"SD3\")) as sd3_group:"
+    "text": "                    with gr.Group(visible=(initial_mode == \"Flux\")) as flux_group:"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                sd3_shift = gr.Slider(label=\"Shift (SD3)\", minimum=0.0, maximum=100.0, step=0.01, value=sd3_shift_value)"
+    "text": "                            gr.update(visible=(mode == \"SD3\")),"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            with gr.Group(visible=(initial_mode == \"Flux\")) as flux_group:"
+    "text": "                            gr.update(visible=(mode == \"Flux\")),"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                    gr.update(visible=(mode == \"SD3\")),"
+    "text": "        elif sampling_mode == \"SD3\":"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "                    gr.update(visible=(mode == \"Flux\"))"
+    "text": "        elif sampling_mode == \"Flux\":"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "        elif self.sampling_mode == \"SD3\":"
+    "text": "            \"sd3_shift\": vals[\"sd3_shift\"] if sampling_mode == \"SD3\" else None,"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            logging.info(f\"[Advanced Sampling Debug] Applying SD3 sampling with shift={self.sd3_shift}\")"
+    "text": "            \"flux_max_shift\": flux_max_shift if sampling_mode == \"Flux\" else None,"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "        elif self.sampling_mode == \"Flux\":"
+    "text": "            \"flux_base_shift\": flux_base_shift if sampling_mode == \"Flux\" else None,"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            \"sd3_shift\": self.sd3_shift if self.sampling_mode == \"SD3\" else None,"
+    "text": "            \"flux_width\": flux_width if sampling_mode == \"Flux\" else None,"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            \"flux_max_shift\": self.flux_max_shift if self.sampling_mode == \"Flux\" else None,"
+    "text": "            \"flux_height\": flux_height if sampling_mode == \"Flux\" else None,"
    },
    {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
+    "path": "extensions-builtin/sd_forge_cfg_guidance/scripts/cfg_guidance.py",
     "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            \"flux_base_shift\": self.flux_base_shift if self.sampling_mode == \"Flux\" else None,"
-   },
-   {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
-    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            \"flux_width\": self.flux_width if self.sampling_mode == \"Flux\" else None,"
-   },
-   {
-    "path": "extensions-builtin/reForge-advanced_model_sampling/scripts/advanced_model_sampling_script.py",
-    "reason": "Advanced Model Sampling: names of its sampling modes, which patch model_sampling on any model and select no family",
-    "text": "            \"flux_height\": self.flux_height if self.sampling_mode == \"Flux\" else None,"
+    "text": "            xyz_grid.AxisOption(\"(AMS) SD3 Shift\", float, partial(_set_ams_xyz, field=\"sd3_shift\")),"
    },
    {
     "path": "modules/sd_models.py",

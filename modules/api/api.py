@@ -44,6 +44,20 @@ CHECKPOINT_LOAD_OPTIONS = frozenset((
     "torch_compile",
 ))
 
+ALWAYSON_SCRIPT_ALIASES = {
+    "mahiro cfg for reforge": ("CFG & Guidance", 0, 1),
+    "rescalecfg for reforge": ("CFG & Guidance", 1, 3),
+    '"apg\'s now your cfg" and guidance limiter for reforge': ("CFG & Guidance", 4, 8),
+    "dynamicthresholding (cfg-fix) integrated": ("CFG & Guidance", 12, 13),
+    "dit guidance (slg & nag)": ("CFG & Guidance", 25, 14),
+    "advanced model sampling for reforge": ("CFG & Guidance", 39, 17),
+    "freeu integrated": ("Classic UNet Tweaks", 0, 7),
+    "selfattentionguidance integrated": ("Classic UNet Tweaks", 7, 3),
+    "hypertile integrated": ("Classic UNet Tweaks", 10, 5),
+    "kohya hrfix integrated": ("Classic UNet Tweaks", 15, 8),
+    "latentmodifier integrated": ("Classic UNet Tweaks", 23, 25),
+}
+
 
 def field_type(model, name):
     """The type a field of an API model holds, without Optional, constraints or the list or dict around it, as pydantic 1 gave it."""
@@ -446,7 +460,16 @@ class Api:
         # Now check for always on scripts
         if request.alwayson_scripts:
             for alwayson_script_name in request.alwayson_scripts.keys():
-                alwayson_script = self.get_script(alwayson_script_name, script_runner)
+                arg_offset = 0
+                max_arg_len = None
+                try:
+                    alwayson_script = self.get_script(alwayson_script_name, script_runner)
+                except HTTPException:
+                    alias = ALWAYSON_SCRIPT_ALIASES.get(str(alwayson_script_name).strip().lower())
+                    if alias is None:
+                        raise HTTPException(status_code=422, detail=f"always on script {alwayson_script_name} not found")
+                    target_title, arg_offset, max_arg_len = alias
+                    alwayson_script = self.get_script(target_title, script_runner)
                 if alwayson_script is None:
                     raise HTTPException(status_code=422, detail=f"always on script {alwayson_script_name} not found")
                 # Selectable script in always on script param check
@@ -454,9 +477,13 @@ class Api:
                     raise HTTPException(status_code=422, detail="Cannot have a selectable script in the always on scripts params")
                 # always on script with no arg should always run so you don't really need to add them to the requests
                 if "args" in request.alwayson_scripts[alwayson_script_name]:
+                    incoming = request.alwayson_scripts[alwayson_script_name]["args"]
+                    span = alwayson_script.args_to - (alwayson_script.args_from + arg_offset)
+                    if max_arg_len is not None:
+                        span = min(span, max_arg_len)
                     # min between arg length in scriptrunner and arg length in the request
-                    for idx in range(0, min((alwayson_script.args_to - alwayson_script.args_from), len(request.alwayson_scripts[alwayson_script_name]["args"]))):
-                        script_args[alwayson_script.args_from + idx] = request.alwayson_scripts[alwayson_script_name]["args"][idx]
+                    for idx in range(0, min(max(span, 0), len(incoming))):
+                        script_args[alwayson_script.args_from + arg_offset + idx] = incoming[idx]
         return script_args
 
     def apply_infotext(self, request, tabname, *, script_runner=None, mentioned_script_args=None):

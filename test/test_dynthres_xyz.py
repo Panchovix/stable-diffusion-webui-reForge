@@ -7,7 +7,7 @@ import tempfile
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DYNTHRES_DIR = os.path.join(ROOT, "extensions-builtin", "sd_forge_dynamic_thresholding")
+DYNTHRES_DIR = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance")
 
 
 def load_module(name, *rel_parts):
@@ -33,14 +33,14 @@ def run_checks():
     dyn_mod = load_module(
         "forge_dynthres_tested",
         "extensions-builtin",
-        "sd_forge_dynamic_thresholding",
+        "sd_forge_cfg_guidance",
         "scripts",
-        "forge_dynamic_thresholding.py",
+        "cfg_guidance.py",
     )
 
     # 1. Callback registration & idempotent axis creation
     cb_list = script_callbacks.callback_map.get("callbacks_before_ui", [])
-    cb_registered = any(getattr(cb, "callback", None) is dyn_mod._register_xyz_axes for cb in cb_list)
+    cb_registered = any(getattr(cb, "callback", None) is dyn_mod.on_before_ui for cb in cb_list)
 
     fake_script_entry = types.SimpleNamespace(
         script_class=type("DummyXYZ", (), {"__module__": "xyz_grid.py"}),
@@ -124,7 +124,7 @@ def run_checks():
 
     dummy_inner = DummyInnerModel()
     base_unet = UnetPatcher(dummy_inner, torch.device("cpu"), torch.device("cpu"))
-    script_inst = dyn_mod.DynamicThresholdingForForge()
+    script_inst = dyn_mod.CfgGuidanceForForge()
     base_args = (False, True, 7.0, 1.0, "Constant", 0.0, "Constant", 0.0, 1.0, "enable", "MEAN", "AD", 1.0)
 
     def make_p():
@@ -136,7 +136,7 @@ def run_checks():
     # 4. Disabled with no XYZ overrides stays a no-op
     p_off = make_p()
     orig_unet = p_off.sd_model.forge_objects.unet
-    script_inst.process_before_every_sampling(p_off, *base_args)
+    script_inst.apply_dynamic_thresholding(p_off, *base_args)
     checks["disabled without XYZ overrides is a no-op"] = (
         p_off.sd_model.forge_objects.unet is orig_unet
         and p_off.extra_generation_params == {}
@@ -145,7 +145,7 @@ def run_checks():
     # 5. Implicit enable when another axis is set and enabled is omitted
     p_imp_en = make_p()
     dyn_axes["[DynThres] Mimic Scale"].apply(p_imp_en, 11.5, [11.5])
-    script_inst.process_before_every_sampling(p_imp_en, *base_args)
+    script_inst.apply_dynamic_thresholding(p_imp_en, *base_args)
     checks["non-enabled XYZ override implicitly enables DynThres in simple mode"] = (
         p_imp_en.extra_generation_params.get("dynthres_enabled") is True
         and p_imp_en.extra_generation_params.get("dynthres_simple_mode") is True
@@ -158,7 +158,7 @@ def run_checks():
     p_exp_off = make_p()
     dyn_axes["[DynThres] Enabled"].apply(p_exp_off, "False", ["False"])
     dyn_axes["[DynThres] Mimic Scale"].apply(p_exp_off, 11.5, [11.5])
-    script_inst.process_before_every_sampling(p_exp_off, *base_args)
+    script_inst.apply_dynamic_thresholding(p_exp_off, *base_args)
     checks["explicit Enabled=False suppresses implicit enable"] = (
         p_exp_off.extra_generation_params == {}
         and "sampler_cfg_function" not in p_exp_off.sd_model.forge_objects.unet.model_options
@@ -175,7 +175,7 @@ def run_checks():
     dyn_axes["[DynThres] Scaling Startpoint"].apply(p_adv, "ZERO", ["ZERO"])
     dyn_axes["[DynThres] Variability Measure"].apply(p_adv, "STD", ["STD"])
     dyn_axes["[DynThres] Interpolate Phi"].apply(p_adv, 0.75, [0.75])
-    script_inst.process_before_every_sampling(p_adv, *base_args)
+    script_inst.apply_dynamic_thresholding(p_adv, *base_args)
 
     cfg_fn = p_adv.sd_model.forge_objects.unet.model_options.get("sampler_cfg_function")
     cfg_fn_ok = False
@@ -213,25 +213,26 @@ def run_checks():
     p_exp_simple = make_p()
     dyn_axes["[DynThres] Simple Mode"].apply(p_exp_simple, "True", ["True"])
     dyn_axes["[DynThres] Mimic Mode"].apply(p_exp_simple, "Cosine Down", ["Cosine Down"])
-    script_inst.process_before_every_sampling(p_exp_simple, *base_args)
+    script_inst.apply_dynamic_thresholding(p_exp_simple, *base_args)
     checks["explicit Simple Mode=True stays in simple mode despite advanced axis"] = (
         p_exp_simple.extra_generation_params.get("dynthres_enabled") is True
         and p_exp_simple.extra_generation_params.get("dynthres_simple_mode") is True
         and "dynthres_mimic_mode" not in p_exp_simple.extra_generation_params
     )
 
-    # 9. UI returns 13 components and repeated hires pass stays idempotent on _dynthres_xyz
+    # 9. UI returns 56 total / 13 DynThres components and repeated hires pass stays idempotent on _dynthres_xyz
     import gradio as gr
     with gr.Blocks():
         ui_components = script_inst.ui()
     p_hr = make_p()
     dyn_axes["[DynThres] Threshold Percentile"].apply(p_hr, 0.9, [0.9])
-    script_inst.process_before_every_sampling(p_hr, *base_args)
+    script_inst.apply_dynamic_thresholding(p_hr, *base_args)
     first_params = dict(p_hr.extra_generation_params)
     p_hr.sd_model.forge_objects.unet = base_unet.clone()
-    script_inst.process_before_every_sampling(p_hr, *base_args)
-    checks["UI has 13 components and repeated sampling passes preserve overrides"] = (
-        len(ui_components) == 13
+    script_inst.apply_dynamic_thresholding(p_hr, *base_args)
+    checks["UI has 13 DynThres components and repeated sampling passes preserve overrides"] = (
+        len(ui_components) == 56
+        and len(ui_components[12:25]) == 13
         and p_hr.extra_generation_params == first_params
         and p_hr._dynthres_xyz == {"threshold_percentile": 0.9}
     )

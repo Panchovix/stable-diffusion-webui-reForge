@@ -12,6 +12,7 @@ CAPS = {
 
 GATES = {
     'Classic UNet Tweaks': Gate('Classic UNet Tweaks', ('unet_blocks',), (0, 7, 10, 15, 23, 27, 32, 40, 46)),
+    'CFG & Guidance': Gate('Advanced Model Sampling', ('model_sampling',), (39,), mode=40),
     'FreeU Integrated': Gate('FreeU', ('unet_blocks',), (0,)),
     'SelfAttentionGuidance Integrated': Gate('SAG', ('unet_blocks',), (0,)),
     'HyperTile Integrated': Gate('HyperTile', ('unet_blocks',), (0,)),

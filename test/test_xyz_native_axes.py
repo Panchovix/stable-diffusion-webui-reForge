@@ -91,9 +91,9 @@ def run_checks():
     ams_mod = load_module(
         "ams_script_tested",
         "extensions-builtin",
-        "reForge-advanced_model_sampling",
+        "sd_forge_cfg_guidance",
         "scripts",
-        "advanced_model_sampling_script.py",
+        "cfg_guidance.py",
     )
     fake_script_entry = types.SimpleNamespace(
         script_class=type("DummyXYZ", (), {"__module__": "xyz_grid.py"}),
@@ -137,7 +137,7 @@ def run_checks():
 
     dummy_inner = DummyInnerModel()
     base_unet = UnetPatcher(dummy_inner, torch.device("cpu"), torch.device("cpu"))
-    script_inst = ams_mod.AdvancedModelSamplingScript()
+    script_inst = ams_mod.CfgGuidanceForForge()
 
     p_ams_a = types.SimpleNamespace(
         sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base_unet.clone())),
@@ -150,15 +150,15 @@ def run_checks():
     ams_axes["(AMS) Enabled"].apply(p_ams_a, "True", ["True"])
     ams_axes["(AMS) Sampling Mode"].apply(p_ams_a, "SD3", ["SD3"])
     ams_axes["(AMS) SD3 Shift"].apply(p_ams_a, 3.25, [3.25])
-    script_inst.process(p_ams_a, *base_ams_args)
-    script_inst.process_before_every_sampling(p_ams_a, *base_ams_args)
+    script_inst.process_ams(p_ams_a, *base_ams_args)
+    script_inst.apply_ams(p_ams_a, *base_ams_args)
 
     ams_enabled_set = p_ams_a.advanced_model_sampling
     sd3_shift_set = p_ams_a.extra_generation_params.get("sd3_shift")
 
     # Ensure p_ams_b was unaffected by p_ams_a overrides
-    script_inst.process(p_ams_b, *base_ams_args)
-    script_inst.process_before_every_sampling(p_ams_b, *base_ams_args)
+    script_inst.process_ams(p_ams_b, *base_ams_args)
+    script_inst.apply_ams(p_ams_b, *base_ams_args)
 
     checks["AMS XYZ axes override process() and process_before_every_sampling() per cell"] = (
         ams_enabled_set == ("SD3", False)

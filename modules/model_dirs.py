@@ -164,6 +164,42 @@ def extra_dirs_for_role(role: str) -> list[str]:
     ])
 
 
+def extra_model_roots() -> list[str]:
+    """Return unique existing parent directories derived from configured extra model directories."""
+    raw_dirs: list[str] = []
+    for flag in ROLE_FLAGS.values():
+        raw_dirs.extend(cmd_dir_list(flag))
+    for opt in ROLE_EXTRA_OPTS.values():
+        raw_dirs.extend(extra_setting_dirs(opt))
+    raw_dirs.extend(extra_setting_dirs("control_net_models_path"))
+
+    parents: list[str] = []
+    for d in raw_dirs:
+        norm = os.path.normpath(d)
+        parent = os.path.dirname(norm)
+        if parent and parent != os.path.dirname(parent) and os.path.isdir(parent):
+            parents.append(parent)
+    return dedupe_real(parents)
+
+
+def extension_model_dirs(*subdirs: str, extra_opt: str | None = None, roles: Sequence[str] = ()) -> list[str]:
+    """Discover existing model directories for an extension across local models_path, extra_opt, sibling roots, and roles."""
+    from modules import shared
+
+    local_base = getattr(shared, "models_path", None) or paths_internal.models_path
+    candidates: list[str] = []
+    for sub in subdirs:
+        candidates.append(os.path.join(local_base, sub))
+    if extra_opt:
+        candidates.extend(extra_setting_dirs(extra_opt))
+    for root in extra_model_roots():
+        for sub in subdirs:
+            candidates.append(os.path.join(root, sub))
+    for role in roles:
+        candidates.extend(extra_dirs_for_role(role))
+    return [p for p in dedupe_real(candidates) if os.path.isdir(p)]
+
+
 def matching_root(abspath: str, roots: Sequence[str | None]) -> str | None:
     """Return the deepest candidate root containing `abspath`, safe across sibling prefixes and drives."""
     target = os.path.abspath(abspath)

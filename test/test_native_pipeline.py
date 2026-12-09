@@ -1659,7 +1659,8 @@ def run_checks():
         qwen21_unet == "unet+qwen21_fun" and qwen21_called == [("unet", qwen21_loaded, "vae", [1, 32, 32, 3], 0.7, 0.1, 0.9, None, None)])
 
     import ast as pyast
-    ams_script = pyast.parse(open(os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py")).read())
+    ams_path = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance", "scripts", "cfg_guidance.py")
+    ams_script = pyast.parse(open(ams_path).read())
     radios = {kw.value.value: [e.value for e in node.args[0].elts] for node in pyast.walk(ams_script)
               if isinstance(node, pyast.Call) and getattr(node.func, "attr", None) == "Radio" and node.args and isinstance(node.args[0], pyast.List) for kw in node.keywords if kw.arg == "label"}
     ui_return = next(n for n in pyast.walk(next(n for n in pyast.walk(ams_script) if isinstance(n, pyast.FunctionDef) and n.name == "ui")) if isinstance(n, pyast.Return))
@@ -1672,15 +1673,15 @@ def run_checks():
         radios["Discrete Sampling Type"] == ["eps", "v_prediction", "lcm", "x0", "img_to_img", "img_to_img_flow"] and sorted(radios["Discrete Sampling Type"]) == sorted(handled("model_sampling_discrete"))
         and radios["Continuous EDM Sampling Type"] == ["v_prediction", "edm_playground_v2.5", "eps", "edm", "cosmos_rflow"] and sorted(radios["Continuous EDM Sampling Type"]) == sorted(handled("model_sampling_continuous_edm"))
         and radios["Aura Flow Sampling Type"] == ["flow"] + handled("model_sampling_sd3")
-        and isinstance(ui_return.value, pyast.Tuple) and len(ui_return.value.elts) == 17 and ui_return.value.elts[15].id == "flux_height" and ui_return.value.elts[16].id == "aura_flow_sampling")
-    spec = importlib.util.spec_from_file_location("ams_script", os.path.join(ROOT, "extensions-builtin", "reForge-advanced_model_sampling", "scripts", "advanced_model_sampling_script.py"))
+        and isinstance(ui_return.value, pyast.Tuple) and len(ui_return.value.elts) == 56 and ui_return.value.elts[54].id == "ams_flux_height" and ui_return.value.elts[55].id == "ams_aura_flow_sampling")
+    spec = importlib.util.spec_from_file_location("cfg_guidance_ams", ams_path)
     ams_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ams_module)
-    ams = ams_module.AdvancedModelSamplingScript()
+    ams = ams_module.CfgGuidanceForForge()
 
     def aura_sampling(*extra):
         p = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=cpu_unet("Krea2", comfy.model_base.ModelType.FLUX))), extra_generation_params={})
-        ams.process_before_every_sampling(p, True, "Aura Flow", "eps", False, "v_prediction", 120.0, 0.002, 500.0, 0.03, 2.0, 4.5, 1.73, 1.15, 0.5, 1024, 1024, *extra)
+        ams.apply_ams(p, True, "Aura Flow", "eps", False, "v_prediction", 120.0, 0.002, 500.0, 0.03, 2.0, 4.5, 1.73, 1.15, 0.5, 1024, 1024, *extra)
         sampling = p.sd_model.forge_objects.unet.get_model_object("model_sampling")
         return isinstance(sampling, comfy.model_sampling.IMG_TO_IMG_VELOCITY), isinstance(sampling, comfy.model_sampling.CONST), sampling.multiplier, p.extra_generation_params.get("aura_flow_sampling")
     checks["AM1: Aura Flow samples img_to_img_velocity from the 17th argument with it in the infotext, flow without it or with flow, and a request of 16 arguments after one of 17 is flow again"] = (

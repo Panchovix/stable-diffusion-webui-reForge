@@ -150,6 +150,22 @@ def run_all_checks(data):
                 role_dirs_ok = False
     checks["extra_dirs_for_role resolves configured directories for all 7 auxiliary roles"] = role_dirs_ok
 
+    hdd_root = os.path.join(data, "hdd_models_root")
+    hdd_diff = os.path.join(hdd_root, "diffusion_models")
+    hdd_drama = os.path.join(hdd_root, "drama3")
+    hdd_custom = os.path.join(data, "custom_drama_weights")
+    for d in (hdd_diff, hdd_drama, hdd_custom):
+        os.makedirs(d, exist_ok=True)
+    with mock.patch.dict(shared.opts.data, {"extra_diffusion_models_dirs": hdd_diff, "drama3_extra_model_dirs": hdd_custom}):
+        roots_found = [os.path.realpath(p) for p in model_dirs.extra_model_roots()]
+        ext_dirs_found = [os.path.realpath(p) for p in model_dirs.extension_model_dirs("drama3", "diffusion_models", extra_opt="drama3_extra_model_dirs", roles=("diffusion_model",))]
+    checks["extra_model_roots and extension_model_dirs discover sibling extension folders and custom dirs"] = (
+        os.path.realpath(hdd_root) in roots_found
+        and os.path.realpath(hdd_custom) in ext_dirs_found
+        and os.path.realpath(hdd_drama) in ext_dirs_found
+        and os.path.realpath(hdd_diff) in ext_dirs_found
+    )
+
     # 3. Multi-root discovery for Checkpoints, VAE, LoRA, TE + collisions + previews + missing dir safety
     disk1 = os.path.join(data, "disk1")
     disk2 = os.path.join(data, "disk2")
