@@ -139,9 +139,11 @@ def conds(p, clip, prompt, negative, steps, variant=None):
         notice(p, f'{label(family)} takes the zeroed prompt as its negative: the negative prompt is ignored')
         no_effect(p, 'Negative prompt')
     encoder = references(p, family) or audio_encoder(p, family, variant)
+    vid_encoder = video(p, family)
+    pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None))
     try:
-        positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, video(p, family) or image_recipe(p, family) or encoder)
-        scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, encoder)]]
+        positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, pos_dual or vid_encoder or image_recipe(p, family) or encoder)
+        scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, neg_dual or encoder)]]
     finally:
         dynamic_vram.after_stage()
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
@@ -821,6 +823,19 @@ def audio_encoder(p, family, variant=None):
             p.native_seconds = float(seconds)
         return out
     return encoder
+
+
+def dual_encoder(p, family, objects):
+    if 'anima_qwen35' not in (family.recipes or ()):
+        return None, None
+    selected = chosen(p, family)
+    function = recipe('anima_qwen35')
+    if function is None:
+        return None, None
+    if 'anima_qwen35' in selected:
+        arg = False if selected['anima_qwen35'] is None else selected['anima_qwen35']
+        return call('anima_qwen35', function, p, objects, arg)
+    return call('anima_qwen35', function, p, objects, None)
 
 
 # typed fields of the API that only a video conditioning recipe takes

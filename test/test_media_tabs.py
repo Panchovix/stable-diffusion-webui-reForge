@@ -27,8 +27,8 @@ def family_checks(checks):
 
     txt2img = scripts.scripts_txt2img.script("Family").family
     kinds = [type(x).__name__ for x in txt2img.inputs]
-    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Image", "Image", "Image"]
-    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics"]
+    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Dropdown", "Slider", "Checkbox", "Slider", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Image", "Image", "Image"]
+    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", None, None, None, None, "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics"]
 
     made = {}
     with gr.Blocks():

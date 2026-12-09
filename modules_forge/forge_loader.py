@@ -678,6 +678,9 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     from modules_forge import vae_nan
     vae_nan.sync_disable_mmap()
     family = role_loader.native_diffusion_model(checkpoint_info.filename)
+    if family is None or 'anima_qwen35' not in (getattr(family, 'recipes', None) or ()):
+        from modules_forge import anima38b
+        anima38b.clear_cache()
     if family is not None:
         from modules import sd_text_encoder
         selected_dtype = unet_dtype_option()

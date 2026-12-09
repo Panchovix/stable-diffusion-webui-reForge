@@ -1213,7 +1213,7 @@ def run_checks():
         all(found[name] == (name, {"patch": name}, [name], "model_patch") for name in patch_keys) and model_index.control_patch({"lllite_unet_input_blocks_4_1_x": None}) is None
         and model_index.FOLDERS["model_patch"] == ("model_patches",) and model_index.FLAGS["model_patch"] == "model_patches_dir")
     checks["CN3: Anima takes the LLLite patch, MiniMax H3 the Fun one and not its image class, Z-Image the Fun ControlNet recipe of ZImageFunControlnet"] = (
-        family["Anima"].recipes == ("lllite",) and "h3_fun" in family["MiniMaxH3"].recipes and "h3_fun" not in family["MiniMaxH3Image"].recipes
+        "lllite" in family["Anima"].recipes and "h3_fun" in family["MiniMaxH3"].recipes and "h3_fun" not in family["MiniMaxH3Image"].recipes
         and families.describe(by_name["ZImage"]).recipes == ("fun_control",)
         and {k: family_hints.RECIPES[k]["function"] for k in patch_keys} == {"lllite": "model_patch.anima_lllite_apply", "fun_control": "model_patch.diffsynth_controlnet", "h3_fun": "minimax_h3.minimax_h3_fun_controlnet_apply"})
 

@@ -123,8 +123,11 @@ def _reload_role_diffusion_model(filename, options, disable_dynamic=False):
 
 
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
-    from modules_forge import forge_loader
+    from modules_forge import anima38b, forge_loader
     forge_loader.check_quant_formats(sd, metadata, filename)
+    v2_bundle = None
+    if anima38b.is_v2_bundle(sd, metadata):
+        sd, v2_bundle = anima38b.split_v2_bundle(sd, metadata)
     is_gguf = gguf_state_dict(sd)
     if is_gguf:
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
@@ -136,6 +139,8 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf or classic)
     if patcher is None:
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
+    if v2_bundle is not None:
+        anima38b.attach_v2_bundle(patcher, v2_bundle, metadata, filename)
     if is_gguf:
         gguf_patcher.adopt(patcher, patcher.model.diffusion_model, reader.label(metadata or {}, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
     if classic and not is_gguf:

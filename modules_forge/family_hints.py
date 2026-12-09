@@ -210,6 +210,7 @@ RECIPES = {
     # YuE2GenerateMusic with the prompt as style, which returns the seconds the latent takes, and EmptyYuE2LatentAudio
     'yue2_latent': {'function': 'yue2.empty_yue2_latent_audio', 'applies_to': 'audio_latent'},
     'yue2_encode': {'function': 'yue2.yue2_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe', 'required': True, 'choices': {'mode': ('full', 'melody')}},
+    'anima_qwen35': {'function': 'anima38b.configure', 'host': True, 'applies_to': 'dual_encode', 'value': 'strength', 'infotext': 'Anima connector'},
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -233,8 +234,7 @@ HINTS = {
         'defaults': {'steps': 30, 'cfg': 4.0, 'sampler': 'euler', 'scheduler': 'simple'},
         'variants': {'turbo': {'match': 'turbo', 'defaults': {'steps': 8, 'cfg': 1.0}}},
         'roles': {'text_encoder': 'qwen_3_06b_base', 'vae': 'qwen_image_vae'},
-        'forbidden': {'net.anima_v2_connector.': 'Anima 3.8B (anima_v2_connector) is not supported yet'},
-        'recipes': ('lllite',),
+        'recipes': ('lllite', 'anima_qwen35'),
         'compile_verified': True,
         'verified': False,
     },

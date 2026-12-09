@@ -18,7 +18,7 @@ VIDEO_MODE_FIELDS = (
     'control_video', 'camera_pose',
     'pose_video', 'face_video', 'background_video', 'character_mask',
 )
-SECTIONS = ('family', 'references', 'enhancer', 'video', 'audio')
+SECTIONS = ('family', 'dual_connector', 'references', 'enhancer', 'video', 'audio')
 # the controls of the Video and Audio tabs, which take the kinds of family each makes
 TAB_SECTIONS = {'video': ('family', 'video'), 'audio': ('family', 'audio', 'music', 'audio_recipes')}
 TAB_KINDS = {'video': VIDEO_KINDS, 'audio': ('audio',)}
@@ -317,6 +317,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
 
     c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None,
                               low_noise_expert=None, expert_split=None, expert_boundary=None, low_noise_cfg=None,
+                              dual_connector=None, dual_connector_strength=None, dual_connector_negative=None, dual_connector_neg_strength=None,
                               references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
                               upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
@@ -337,6 +338,13 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
             with FormRow():
                 c.expert_boundary = gr.Slider(label='Expert boundary', minimum=0.0, maximum=1.0, step=0.005, value=0.875, visible=False, elem_id=elem_id('family_expert_boundary'))
                 c.low_noise_cfg = gr.Slider(label='Low-noise CFG (0 = same as CFG)', minimum=0.0, maximum=30.0, step=0.1, value=0.0, visible=False, elem_id=elem_id('family_low_noise_cfg'))
+            if 'dual_connector' in sections:
+                with FormRow():
+                    c.dual_connector = gr.Dropdown(label='Semantic connector', choices=['Off'], value='Off', visible=False, allow_custom_value=True, elem_id=elem_id('family_dual_connector'))
+                    c.dual_connector_strength = gr.Slider(label='Connector strength', minimum=0.0, maximum=2.0, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_dual_connector_strength'))
+                with FormRow():
+                    c.dual_connector_negative = gr.Checkbox(label='Connector on negative', value=False, visible=False, elem_id=elem_id('family_dual_connector_negative'))
+                    c.dual_connector_neg_strength = gr.Slider(label='Negative connector strength', minimum=0.0, maximum=2.0, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_dual_connector_neg_strength'))
     if 'references' in sections:
         with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as c.references:
             with FormRow():
@@ -416,6 +424,10 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
         (c.expert_split, lambda d: d.get('Expert split', 'sigma'), 'expert_split'),
         (c.expert_boundary, 'Expert boundary', 'expert_boundary'),
         (c.low_noise_cfg, lambda d: d.get('Low-noise CFG', 0.0), 'low_noise_cfg'),
+        (c.dual_connector, lambda d: ('Automatic' if d['Anima connector'] == 'Semantic Connector v2' else d['Anima connector']) if 'Anima connector' in d else None, None),
+        (c.dual_connector_strength, lambda d: float(d['Anima connector strength']) if 'Anima connector strength' in d else (1.0 if 'Anima connector' in d else None), None),
+        (c.dual_connector_negative, lambda d: True if 'Anima negative connector' in d else (False if 'Anima connector' in d else None), None),
+        (c.dual_connector_neg_strength, lambda d: float(d['Anima negative connector']) if 'Anima negative connector' in d else (1.0 if 'Anima connector' in d else None), None),
         (c.frames, 'Frames', 'frames'),
         (c.fps, 'FPS', 'fps'),
         (c.upscaler, lambda d: d.get('Video upscaler', 'None'), 'video_upscaler'),
@@ -435,6 +447,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
         c.paste_fields += c.audio_recipes.paste_fields
     named = [(name, getattr(c, name)) for name in (
         'variant', 'shift', 'mu_by_resolution', 'low_noise_expert', 'expert_split', 'expert_boundary', 'low_noise_cfg',
+        'dual_connector', 'dual_connector_strength', 'dual_connector_negative', 'dual_connector_neg_strength',
         'frames', 'fps', 'video_mode',
         *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
     )]
@@ -487,11 +500,41 @@ def setup(p, variant, shift, mu_by_resolution, frames, fps, first_frame, last_fr
                          upscale_by=upscale_by, audio_duration=audio_duration, lyrics=lyrics, images=images))
 
 
+def _apply_dual_connector(p, values, model=None):
+    from modules_forge import anima38b
+
+    adapter = values.get('dual_connector') or 'Off'
+    strength = 1.0 if values.get('dual_connector_strength') is None else float(values['dual_connector_strength'])
+    neg = bool(values.get('dual_connector_negative'))
+    neg_strength = 1.0 if values.get('dual_connector_neg_strength') is None else float(values['dual_connector_neg_strength'])
+    unet = getattr(getattr(model, 'forge_objects', None), 'unet', None)
+    bundled = anima38b.has_bundled_v2(unet)
+    existing = dict(getattr(p, 'recipes', None) or {})
+    if 'anima_qwen35' in existing:
+        return
+    if adapter == 'Off':
+        if bundled:
+            p.recipes = dict(existing, anima_qwen35=False)
+        return
+    if adapter == 'Automatic':
+        if strength == 1.0 and not neg and neg_strength == 1.0:
+            return
+        cfg = {'strength': strength}
+    else:
+        cfg = {'adapter': adapter, 'strength': strength}
+    if neg:
+        cfg['negative'] = True
+        if neg_strength != 1.0:
+            cfg['negative_strength'] = neg_strength
+    p.recipes = dict(existing, anima_qwen35=cfg)
+
+
 def setup_values(p, values, checkpoint=None, controls=None):
     """The values the Family script has, by name: a tab without some of the controls leaves those fields of p as they are.
     checkpoint: what effective gives for p, the loaded model when None."""
 
     from modules_forge import family_ui
+    model = None
     if checkpoint is None:
         model, family, sampling = loaded()
         checkpoint = getattr(model, 'sd_checkpoint_info', None), family, sampling
@@ -549,6 +592,8 @@ def setup_values(p, values, checkpoint=None, controls=None):
         low_cfg = values.get('low_noise_cfg')
         if low_cfg is not None and float(low_cfg) > 0:
             p.low_noise_cfg = float(low_cfg)
+    if 'anima_qwen35' in (family.recipes or ()) and 'dual_connector' in values:
+        _apply_dual_connector(p, values, model)
 
 
 def apply_defaults(variant, negative):
@@ -691,6 +736,7 @@ def outputs():
         c = tab.controls
         found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution,
                                 c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
+                                c.dual_connector, c.dual_connector_strength, c.dual_connector_negative, c.dual_connector_neg_strength,
                                 tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler,
                                 getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)) if x is not None]
         found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music, *recipe_ui.output_components(c.audio_recipes)) if x is not None]
@@ -702,6 +748,19 @@ def family_view(model, family, sampling):
     variants = list((family.variants or {}) if family is not None else {})
     return types.SimpleNamespace(family=family, choices=choices, preferred=preferred_sampler(family, choices), shift=shift_label(sampling) if family is not None else None,
                                  variants=variants, variant=detect_variant(family, model.sd_checkpoint_info.filename) if variants else 'None')
+
+
+def _dual_connector_state(model, family):
+    if family is None or 'anima_qwen35' not in (family.recipes or ()):
+        return False, ['Off'], 'Off'
+    from modules_forge import anima38b
+    unet = getattr(getattr(model, 'forge_objects', None), 'unet', None)
+    bundled = anima38b.has_bundled_v2(unet)
+    adapters = list(anima38b.find_adapters().keys())
+    if not bundled and not adapters:
+        return False, ['Off'], 'Off'
+    choices = (['Automatic', 'Off'] if bundled else ['Off']) + adapters
+    return True, choices, ('Automatic' if bundled else 'Off')
 
 
 def refresh(previous, *values):
@@ -735,6 +794,7 @@ def refresh(previous, *values):
         if v.family is None or chosen_variant not in (v.family.variants or {}):
             chosen_variant = v.variant
         dual = dual_expert_spec(v.family, chosen_variant)
+        conn_visible, conn_choices, conn_default = _dual_connector_state(model, v.family)
         auto_apply = bool(getattr(shared.opts, 'family_auto_apply_defaults', False)) and fresh and previous is not None and v.family is not None
         defaults = family_defaults(v.family, chosen_variant) if auto_apply else {}
         tab_steps, tab_cfg, tab_negative = getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)
@@ -746,7 +806,7 @@ def refresh(previous, *values):
             put(tab_steps, gr.update())
             put(tab_cfg, gr.update())
             put(tab_negative, gr.update())
-        put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift or dual), label=label(v.family) if v.family is not None else 'Family'))
+        put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift or dual or conn_visible), label=label(v.family) if v.family is not None else 'Family'))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
         put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
@@ -761,6 +821,10 @@ def refresh(previous, *values):
         put(c.expert_split, gr.update(visible=dual is not None, **({'value': 'sigma'} if fresh else {})))
         put(c.expert_boundary, gr.update(visible=dual is not None, **({'value': float(dual['boundary'])} if fresh and dual is not None and 'boundary' in dual else {})))
         put(c.low_noise_cfg, gr.update(visible=dual is not None, **({'value': 0.0} if fresh else {})))
+        put(c.dual_connector, gr.update(visible=conn_visible, choices=conn_choices, **({'value': conn_default} if fresh else {})))
+        put(c.dual_connector_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
+        put(c.dual_connector_negative, gr.update(visible=conn_visible, **({'value': False} if fresh else {})))
+        put(c.dual_connector_neg_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
         step = v.family.size_multiple if v.family is not None and v.family.size_multiple else SIZE_STEP
         audio = v.family is not None and v.family.kind == 'audio'
         # an audio family takes no size: the gallery shows a waveform image of a fixed size
