@@ -419,6 +419,12 @@ def ui_gradio4_checks():
     )
 
     # 7. Node --check & VM execution on JS files
+    webui_src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+    from modules import shared
+    checks["webui.py passes show_api=False and quicksettings_list defaults cleanly"] = (
+        "show_api=False" in webui_src
+        and shared.opts.data_labels["quicksettings_list"].default == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"]
+    )
     js_paths = [
         os.path.join(ROOT, "script.js"),
         os.path.join(ROOT, "javascript", "ui.js"),
@@ -426,10 +432,12 @@ def ui_gradio4_checks():
         os.path.join(ROOT, "extensions-builtin", "mobile", "javascript", "mobile.js"),
     ]
     dd_js = os.path.join(ROOT, "javascript", "dropdown_options.js")
-    for p in js_paths + [dd_js]:
+    db_js = os.path.join(ROOT, "javascript", "input_debounce.js")
+    for p in js_paths + [dd_js, db_js]:
         res_chk = subprocess.run(["node", "--check", p], capture_output=True, text=True)
         assert res_chk.returncode == 0, f"node --check failed for {p}: {res_chk.stderr}"
     checks["javascript/dropdown_options.js exists and passes node --check"] = os.path.isfile(dd_js)
+    checks["javascript/input_debounce.js exists and passes node --check"] = os.path.isfile(db_js)
     node_res = subprocess.run(["node", "-e", NODE_JS_HARNESS, *js_paths], capture_output=True, text=True)
     checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"] = (
         node_res.returncode == 0 and node_res.stdout.strip().splitlines()[-1:] == ["NODE_OK"]

@@ -741,6 +741,9 @@ def bind_demo(demo, settings):
     model_keys = [k for k in ("sd_model_checkpoint", "sd_text_encoder", "sd_vae") if _in_demo(demo, settings.component_dict.get(k))]
     model_comps = [settings.component_dict[k] for k in model_keys]
     text_settings_comp = settings.text_settings if _in_demo(demo, settings.text_settings) else None
+    model_rev_comp = getattr(settings, "model_revision", None)
+    if not _in_demo(demo, model_rev_comp):
+        model_rev_comp = None
 
     tab_targets = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items()]
     prompt_targets = [(tabname, field, comp) for tabname, field, comp in tab_targets if field in ("prompt", "negative_prompt")]
@@ -768,8 +771,11 @@ def bind_demo(demo, settings):
         if not preset_name or preset_name == NONE_CHOICE:
             apply_preset(NONE_CHOICE, apply_opts=True)
             out_models = [gr.update() for _ in model_keys]
-            extra = ([gr.update()] if text_settings_comp is not None else [])
-            return [*out_models, *extra]
+            if text_settings_comp is not None:
+                out_models.append(gr.update())
+            if model_rev_comp is not None:
+                out_models.append(gr.update())
+            return out_models
 
         res = apply_preset(preset_name, apply_opts=True, save_config=not getattr(shared.cmd_opts, "freeze_settings", False))
         out_models = []
@@ -781,6 +787,8 @@ def bind_demo(demo, settings):
 
         if text_settings_comp is not None:
             out_models.append(shared.opts.dumpjson() if res["opts_changed"] else gr.update())
+        if model_rev_comp is not None:
+            out_models.append(settings.next_model_revision() if res["opts_changed"] else gr.update())
         return out_models
 
     def apply_controls_step(preset_name, *prompt_vals):
@@ -809,7 +817,11 @@ def bind_demo(demo, settings):
         return [*updates, _format_status(msg, is_error=bool(res["warnings"]))]
 
     def wire_apply(trigger_event, name_input, status_outputs, sync_extra=()):
-        model_outputs = [*model_comps, *([text_settings_comp] if text_settings_comp is not None else [])]
+        model_outputs = [
+            *model_comps,
+            *([text_settings_comp] if text_settings_comp is not None else []),
+            *([model_rev_comp] if model_rev_comp is not None else []),
+        ]
         step1_outputs = [*model_outputs, *sync_dropdowns]
 
         def run_step1(preset_name):

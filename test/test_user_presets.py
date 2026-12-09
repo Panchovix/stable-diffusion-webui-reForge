@@ -25,9 +25,8 @@ def run_checks():
         and getattr(shared.opts, "reForge_preset", None) == "None"
         and shared.opts.data_labels["quicksettings_list"].default == [
             "sd_model_checkpoint",
-            "sd_text_encoder",
             "sd_vae",
-            "CLIP_stop_at_last_layers",
+            "sd_text_encoder",
         ]
     )
 

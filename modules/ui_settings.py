@@ -79,9 +79,30 @@ class UiSettings:
     quicksettings_list = None
     quicksettings_names = None
     text_settings = None
+    model_revision = None
+    _last_model_state = None
+    _model_rev = 0
     show_all_pages = None
     show_one_page = None
     search_input = None
+
+    def _current_model_state(self):
+        m = sd_models.model_data.sd_model
+        info = getattr(m, "sd_checkpoint_info", None)
+        return (
+            id(m) if m is not None else None,
+            getattr(info, "filename", None),
+            opts.data.get("sd_model_checkpoint"),
+            opts.data.get("dit_checkpoints", opts.get_default("dit_checkpoints")),
+        )
+
+    def next_model_revision(self):
+        state = self._current_model_state()
+        if state == self._last_model_state:
+            return gr.update()
+        self._last_model_state = state
+        self._model_rev += 1
+        return str(self._model_rev)
 
     def run_settings(self, *args):
         changed = []
@@ -266,6 +287,7 @@ class UiSettings:
 
                 self.search_input = gr.Textbox(value="", elem_id="settings_search", max_lines=1, placeholder="Search...", show_label=False)
 
+                self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
                 self.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
 
             def call_func_and_return_text(func, text):
@@ -386,16 +408,21 @@ class UiSettings:
         def in_demo(comp):
             return comp is not None and getattr(comp, "_id", None) in demo.blocks
 
+        self._last_model_state = self._current_model_state()
+
+        if not in_demo(self.model_revision):
+            self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
         if not in_demo(self.text_settings):
             self.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
 
         if in_demo(self.submit) and in_demo(self.result):
             self.submit.click(
-                fn=wrap_gradio_call_no_job(lambda *args: self.run_settings(*args), extra_outputs=[gr.update()]),
+                fn=wrap_gradio_call_no_job(lambda *args: (*self.run_settings(*args), self.next_model_revision()), extra_outputs=[gr.update(), gr.update()]),
                 inputs=self.components,
-                outputs=[self.text_settings, self.result],
+                outputs=[self.text_settings, self.result, self.model_revision],
             )
 
+        model_refresh_keys = {"sd_model_checkpoint", "dit_checkpoints"}
         for _i, k, _item in self.quicksettings_list:
             component = self.component_dict.get(k)
             if not in_demo(component):
@@ -409,23 +436,32 @@ class UiSettings:
             else:
                 methods = [component.change]
 
+            triggers_model = k in model_refresh_keys
             for method in methods:
-                method(
-                    fn=lambda value, k=k: self.run_settings_single(value, key=k),
-                    inputs=[component],
-                    outputs=[component, self.text_settings],
-                    show_progress=info.refresh is not None,
-                )
+                if triggers_model:
+                    method(
+                        fn=lambda value, k=k: (*self.run_settings_single(value, key=k), self.next_model_revision()),
+                        inputs=[component],
+                        outputs=[component, self.text_settings, self.model_revision],
+                        show_progress=info.refresh is not None,
+                    )
+                else:
+                    method(
+                        fn=lambda value, k=k: self.run_settings_single(value, key=k),
+                        inputs=[component],
+                        outputs=[component, self.text_settings],
+                        show_progress=info.refresh is not None,
+                    )
 
         ckpt_comp = self.component_dict.get('sd_model_checkpoint')
         if in_demo(ckpt_comp):
             dummy_comp = self.dummy_component if in_demo(self.dummy_component) else gr.Textbox(visible=False)
             button_set_checkpoint = gr.Button('Change checkpoint', elem_id='change_checkpoint', visible=False)
             button_set_checkpoint.click(
-                fn=lambda value, _: self.run_settings_single(value, key='sd_model_checkpoint'),
+                fn=lambda value, _: (*self.run_settings_single(value, key='sd_model_checkpoint'), self.next_model_revision()),
                 _js="function(v){ var res = desiredCheckpointName; desiredCheckpointName = ''; return [res || v, null]; }",
                 inputs=[ckpt_comp, dummy_comp],
-                outputs=[ckpt_comp, self.text_settings],
+                outputs=[ckpt_comp, self.text_settings, self.model_revision],
             )
 
         component_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]

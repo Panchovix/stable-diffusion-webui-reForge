@@ -120,8 +120,11 @@ def run_checks():
     real_has_json = any(
         c.get("props", {}).get("elem_id") == "settings_json" for c in real_cfg["components"]
     )
+    real_has_rev = any(
+        c.get("props", {}).get("elem_id") == "model_revision_token" for c in real_cfg["components"]
+    )
     checks["real ui.create_ui() with hidden Settings and Checkpoint Merger compiles with missing == [] and #settings_json"] = (
-        real_missing == [] and real_has_json
+        real_missing == [] and real_has_json and real_has_rev
     )
 
     from modules_forge import family_controls

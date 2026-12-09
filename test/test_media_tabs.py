@@ -579,13 +579,19 @@ def model_selector_checks(checks, demo):
     video_tab = ui_media_tabs.tabs["video"]
     audio_tab = ui_media_tabs.tabs["audio"]
     video_id = video_tab.model_dropdown._id
-    settings_json_id = next(c["id"] for c in demo.get_config_file()["components"] if c.get("props", {}).get("elem_id") == "settings_json")
+    cfg = demo.get_config_file()
+    trigger_id = next(
+        (c["id"] for c in cfg["components"] if c.get("props", {}).get("elem_id") == "model_revision_token"),
+        None,
+    )
+    if trigger_id is None:
+        trigger_id = next(c["id"] for c in cfg["components"] if c.get("props", {}).get("elem_id") == "settings_json")
 
-    deps = demo.get_config_file()["dependencies"]
+    deps = cfg["dependencies"]
     select_dep = next(d for d in deps if any(t[0] == video_id and t[1] == "input" for t in d.get("targets", [])))
     sync_dep = next(
         d for d in deps
-        if any(t[0] == settings_json_id and t[1] == "change" for t in d.get("targets", []))
+        if any(t[0] == trigger_id and t[1] == "change" for t in d.get("targets", []))
         and video_id in d.get("outputs", [])
         and audio_tab.model_banner._id in d.get("outputs", [])
     )

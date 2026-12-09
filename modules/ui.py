@@ -1002,6 +1002,7 @@ def create_ui():
     with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion", head=canvas_head) as demo:
         settings.add_quicksettings()
         if "Settings" in shared.opts.hidden_tabs:
+            settings.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
             settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
         sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
@@ -1037,19 +1038,20 @@ def create_ui():
         gr.HTML(footer, elem_id="footer")
 
         settings.add_functionality(demo)
+        model_trigger = settings.model_revision if getattr(settings.model_revision, '_id', None) in demo.blocks else settings.text_settings
 
         update_image_cfg_scale_visibility = lambda: gr.update(visible=shared.sd_model and shared.sd_model.cond_stage_key == "edit")
         if getattr(image_cfg_scale, '_id', None) in demo.blocks:
-            settings.text_settings.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
+            model_trigger.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
             demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
         if getattr(sampling_info_box, '_id', None) in demo.blocks:
-            settings.text_settings.change(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
+            model_trigger.change(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
             demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:
-            settings.text_settings.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
-        settings.text_settings.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
+            model_trigger.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
+        model_trigger.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
         demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
         modules.ui_media_tabs.bind_settings(demo, settings)
         user_presets.bind_demo(demo, settings)

@@ -122,6 +122,7 @@ def webui_worker():
 
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,
+            show_api=False,
             server_name=initialize_util.gradio_server_name(),
             server_port=cmd_opts.port,
             ssl_keyfile=cmd_opts.tls_keyfile,

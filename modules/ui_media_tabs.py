@@ -271,6 +271,9 @@ def bind_settings(demo, settings):
 
     ckpt_comp = settings.component_dict.get('sd_model_checkpoint')
     has_ckpt = in_demo(ckpt_comp)
+    model_rev_comp = getattr(settings, 'model_revision', None)
+    has_rev = in_demo(model_rev_comp)
+    model_trigger = model_rev_comp if has_rev else settings.text_settings
     sync_outputs = [t.model_dropdown for t in active] + [t.model_banner for t in active]
 
     def sync_models():
@@ -285,27 +288,30 @@ def bind_settings(demo, settings):
             banners.append(model_banner_update(tab.tabname, info, family))
         return dropdowns + banners
 
+    select_outputs = ([ckpt_comp] if has_ckpt else []) + [settings.text_settings] + ([model_rev_comp] if has_rev else [])
+
     for tab in active:
         def select_model(value):
             if not value:
-                return (gr.skip(), gr.skip()) if has_ckpt else gr.skip()
+                return tuple(gr.skip() for _ in select_outputs) if len(select_outputs) > 1 else gr.skip()
             picked = sd_models.get_closet_checkpoint_match(value)
             loaded_info = getattr(sd_models.model_data.sd_model, 'sd_checkpoint_info', None)
             current = sd_models.get_closet_checkpoint_match(shared.opts.sd_model_checkpoint)
             if picked is not None and current is not None and loaded_info is not None and picked.title == current.title == loaded_info.title:
-                return (gr.skip(), gr.skip()) if has_ckpt else gr.skip()
+                return tuple(gr.skip() for _ in select_outputs) if len(select_outputs) > 1 else gr.skip()
             ckpt_val, text_json = settings.run_settings_single(value, key='sd_model_checkpoint')
-            return (ckpt_val, text_json) if has_ckpt else text_json
+            vals = ([ckpt_val] if has_ckpt else []) + [text_json] + ([settings.next_model_revision()] if has_rev else [])
+            return vals[0] if len(vals) == 1 else tuple(vals)
 
         # .input only: programmatic updates from sync_models must never re-trigger checkpoint loading
         tab.model_dropdown.input(
             fn=select_model,
             inputs=[tab.model_dropdown],
-            outputs=[ckpt_comp, settings.text_settings] if has_ckpt else [settings.text_settings],
+            outputs=select_outputs,
             show_progress=True,
         )
 
-    settings.text_settings.change(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
+    model_trigger.change(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
     demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
 
 

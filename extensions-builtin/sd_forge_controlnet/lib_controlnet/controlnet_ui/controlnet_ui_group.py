@@ -170,6 +170,7 @@ class ControlNetUiGroup(object):
     # All ControlNetUiGroup instances created.
     all_ui_groups: List["ControlNetUiGroup"] = []
     settings_json: Optional[gr.components.Component] = None
+    model_revision_trigger: Optional[gr.components.Component] = None
 
     @property
     def media(self) -> bool:
@@ -804,6 +805,46 @@ class ControlNetUiGroup(object):
             show_progress=False,
         )
 
+    @staticmethod
+    def _active_model_trigger():
+        import gradio.context
+        root = gradio.context.Context.root_block
+        blocks = getattr(root, "blocks", None)
+        rev = ControlNetUiGroup.model_revision_trigger
+        if rev is not None and (blocks is None or getattr(rev, "_id", None) in blocks):
+            return rev
+        return ControlNetUiGroup.settings_json
+
+    @staticmethod
+    def register_all_model_changed(groups, trigger):
+        pending = [g for g in groups if not getattr(g, "_model_changed_registered", False)]
+        if not pending or trigger is None:
+            return
+        if len(pending) == 1 and hasattr(pending[0], "register_model_changed"):
+            pending[0].register_model_changed(trigger)
+            pending[0]._model_changed_registered = True
+            return
+        inputs = []
+        outputs = []
+        for g in pending:
+            inputs.extend([g.type_filter, g.module])
+            outputs.extend([g.model, g.control_mode])
+            g._model_changed_registered = True
+
+        def all_models_changed(*args):
+            out = []
+            for i in range(0, len(args), 2):
+                m_upd, cm_upd = ControlNetUiGroup.model_changed(args[i], args[i + 1])
+                out.extend([m_upd, cm_upd])
+            return tuple(out)
+
+        trigger.change(
+            all_models_changed,
+            inputs=inputs,
+            outputs=outputs,
+            show_progress=False,
+        )
+
     def register_build_sliders(self):
         def build_sliders(module: str, pp: bool):
 
@@ -1316,6 +1357,7 @@ class ControlNetUiGroup(object):
         ControlNetUiGroup.a1111_context = A1111Context()
         ControlNetUiGroup.all_ui_groups = []
         ControlNetUiGroup.settings_json = None
+        ControlNetUiGroup.model_revision_trigger = None
 
     @staticmethod
     def try_register_all_callbacks():
@@ -1341,6 +1383,9 @@ class ControlNetUiGroup(object):
             ControlNetUiGroup.register_input_mode_sync(
                 [g for g in groups if not g.is_img2img]
             )
+            trigger = ControlNetUiGroup._active_model_trigger()
+            if trigger is not None:
+                ControlNetUiGroup.register_all_model_changed(groups, trigger)
             logger.info("ControlNet UI callback registered.")
 
         # the units of a media tab, built after img2img, once that tab has its own components
@@ -1354,9 +1399,9 @@ class ControlNetUiGroup(object):
             ):
                 for ui_group in groups:
                     ui_group.register_callbacks()
-                    # settings_json is made before the media tabs; with Settings hidden, the one made after them registers every unit
-                    if ControlNetUiGroup.settings_json is not None and "Settings" not in shared.opts.hidden_tabs:
-                        ui_group.register_model_changed(ControlNetUiGroup.settings_json)
+                trigger = ControlNetUiGroup._active_model_trigger()
+                if trigger is not None:
+                    ControlNetUiGroup.register_all_model_changed(groups, trigger)
                 ControlNetUiGroup.register_input_mode_sync(groups)
                 logger.info(f"ControlNet UI callback registered for the {tabname} tab.")
 
@@ -1369,7 +1414,11 @@ class ControlNetUiGroup(object):
 
         ControlNetUiGroup.a1111_context.set_component(component)
         ControlNetUiGroup.try_register_all_callbacks()
-        if getattr(component, "elem_id", None) == "settings_json":
+        elem_id = getattr(component, "elem_id", None)
+        if elem_id == "model_revision_token":
+            ControlNetUiGroup.model_revision_trigger = component
+            ControlNetUiGroup.register_all_model_changed(ControlNetUiGroup.all_ui_groups, component)
+        elif elem_id == "settings_json":
             ControlNetUiGroup.settings_json = component
-            for ui_group in ControlNetUiGroup.all_ui_groups:
-                ui_group.register_model_changed(component)
+            if ControlNetUiGroup._active_model_trigger() is component:
+                ControlNetUiGroup.register_all_model_changed(ControlNetUiGroup.all_ui_groups, component)
