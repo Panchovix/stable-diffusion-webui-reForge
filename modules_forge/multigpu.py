@@ -554,8 +554,8 @@ def apply_component_devices(sd_model) -> bool:
     changed = False
     is_native = isinstance(sd_model, forge_model.NativeModel)
     try:
-        with torch.inference_mode(False), torch.no_grad():
-            if need_unet:
+        if need_unet:
+            with forge_memory.match_inference_mode(cur_unet):
                 forge_memory.unload_patcher(cur_unet)
                 new_unet = select_model_device(
                     cur_unet,
@@ -578,7 +578,8 @@ def apply_component_devices(sd_model) -> bool:
                 )
                 changed = True
 
-            if need_te:
+        if need_te:
+            with forge_memory.match_inference_mode(cur_clip):
                 forge_memory.unload_patcher(cur_clip.patcher)
                 new_clip = select_clip_device(
                     cur_clip,
@@ -591,7 +592,8 @@ def apply_component_devices(sd_model) -> bool:
                     forge_loader.rebuild_classic_clip_wrappers(sd_model)
                 changed = True
 
-            if need_vae:
+        if need_vae:
+            with forge_memory.match_inference_mode(cur_vae):
                 forge_memory.unload_patcher(cur_vae.patcher)
                 new_vae = select_vae_device(
                     cur_vae,
@@ -604,7 +606,8 @@ def apply_component_devices(sd_model) -> bool:
                 sd_vae.apply_vae_reflective_padding(new_vae)
                 changed = True
 
-            if need_audio_vae:
+        if need_audio_vae:
+            with forge_memory.match_inference_mode(cur_audio_vae):
                 forge_memory.unload_patcher(cur_audio_vae.patcher)
                 new_audio_vae = select_vae_device(
                     cur_audio_vae,

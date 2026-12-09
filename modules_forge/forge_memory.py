@@ -1,3 +1,4 @@
+import contextlib
 import functools
 
 import torch
@@ -26,9 +27,12 @@ def _unwrap_module(target):
     cur = target
     while cur is not None and id(cur) not in seen and not hasattr(cur, "parameters"):
         seen.add(id(cur))
-        next_obj = getattr(cur, "first_stage_model", None)
-        if next_obj is None:
-            next_obj = getattr(cur, "model", None)
+        next_obj = None
+        for attr in ("first_stage_model", "cond_stage_model", "model", "patcher"):
+            cand = getattr(cur, attr, None)
+            if cand is not None:
+                next_obj = cand
+                break
         cur = next_obj
     return cur if hasattr(cur, "parameters") else None
 
@@ -46,17 +50,23 @@ def module_is_inference(target) -> bool:
     return has_params
 
 
-def _has_ordinary_params(targets) -> bool:
+def _expand_targets(targets):
     if targets is None:
-        return False
+        return []
     items = list(targets) if isinstance(targets, (list, tuple, set)) else [targets]
     expanded = []
     for item in items:
+        if item is None:
+            continue
         expanded.append(item)
-        patcher = getattr(item, "model", item) if not isinstance(item, ModelPatcher) else item
+        patcher = item if isinstance(item, ModelPatcher) else (getattr(item, "patcher", None) or getattr(item, "model", item))
         if hasattr(patcher, "model_patches_models"):
             expanded.extend(patcher.model_patches_models())
-    for item in expanded:
+    return expanded
+
+
+def _has_ordinary_params(targets) -> bool:
+    for item in _expand_targets(targets):
         mod = _unwrap_module(item)
         if mod is not None:
             for param in mod.parameters():
@@ -65,17 +75,80 @@ def _has_ordinary_params(targets) -> bool:
     return False
 
 
+def _all_ordinary(targets) -> bool:
+    expanded = _expand_targets(targets)
+    if not expanded:
+        return False
+    has_ordinary = False
+    for item in expanded:
+        if module_is_inference(item):
+            return False
+        if _has_ordinary_params(item):
+            has_ordinary = True
+    return has_ordinary
+
+
+def _all_inference(targets) -> bool:
+    expanded = _expand_targets(targets)
+    if not expanded:
+        return False
+    return all(module_is_inference(item) for item in expanded)
+
+
+@contextlib.contextmanager
+def match_inference_mode(target):
+    """Run inside torch.inference_mode matching target's own parameter mode."""
+    if module_is_inference(target):
+        if torch.is_inference_mode_enabled():
+            yield
+        else:
+            with torch.inference_mode(True):
+                yield
+    elif _has_ordinary_params(target):
+        if torch.is_inference_mode_enabled():
+            with torch.inference_mode(False), torch.no_grad():
+                yield
+        else:
+            with torch.no_grad():
+                yield
+    else:
+        yield
+
+
 def install_model_management_guards(mm=model_management):
-    """Match ComfyUI model-management inference mode when moving ordinary weights."""
+    """Match ComfyUI model-management inference mode to each model's own weights."""
+    for attr in ("free_memory", "unload_all_models"):
+        orig_attr = f"_orig_{attr}"
+        fn = getattr(mm, attr, None)
+        if getattr(fn, "_reforge_non_inference_guard", False) and hasattr(mm, orig_attr):
+            setattr(mm, attr, getattr(mm, orig_attr))
+
+    loaded_cls = getattr(mm, "LoadedModel", None)
+    if loaded_cls is not None:
+        for attr in ("model_load", "model_unload", "model_use_more_vram"):
+            fn = getattr(loaded_cls, attr, None)
+            if fn is None or getattr(fn, "_reforge_inference_guard", False):
+                continue
+            orig_attr = f"_orig_{attr}"
+            if not hasattr(loaded_cls, orig_attr):
+                setattr(loaded_cls, orig_attr, fn)
+            orig = getattr(loaded_cls, orig_attr)
+
+            @functools.wraps(orig)
+            def wrapped_loaded(self, *args, _orig=orig, **kwargs):
+                with match_inference_mode(getattr(self, "model", None)):
+                    return _orig(self, *args, **kwargs)
+
+            wrapped_loaded._reforge_inference_guard = True
+            setattr(loaded_cls, attr, wrapped_loaded)
+
     specs = (
         ("load_models_gpu", lambda args, kwargs: args[0] if args else kwargs.get("models")),
         ("load_model_gpu", lambda args, kwargs: args[0] if args else kwargs.get("model")),
-        ("free_memory", lambda _args, _kwargs: mm.current_loaded_models),
-        ("unload_all_models", lambda _args, _kwargs: mm.current_loaded_models),
     )
     for attr, getter in specs:
         fn = getattr(mm, attr, None)
-        if fn is None or getattr(fn, "_reforge_non_inference_guard", False):
+        if fn is None or getattr(fn, "_reforge_inference_guard", False):
             continue
         orig_attr = f"_orig_{attr}"
         if not hasattr(mm, orig_attr):
@@ -84,12 +157,19 @@ def install_model_management_guards(mm=model_management):
 
         @functools.wraps(orig)
         def wrapped(*args, _orig=orig, _getter=getter, **kwargs):
-            if torch.is_inference_mode_enabled() and _has_ordinary_params(_getter(args, kwargs)):
-                with torch.inference_mode(False), torch.no_grad():
+            targets = _getter(args, kwargs)
+            if _all_ordinary(targets):
+                if torch.is_inference_mode_enabled():
+                    with torch.inference_mode(False), torch.no_grad():
+                        return _orig(*args, **kwargs)
+                with torch.no_grad():
+                    return _orig(*args, **kwargs)
+            if _all_inference(targets) and not torch.is_inference_mode_enabled():
+                with torch.inference_mode(True):
                     return _orig(*args, **kwargs)
             return _orig(*args, **kwargs)
 
-        wrapped._reforge_non_inference_guard = True
+        wrapped._reforge_inference_guard = True
         setattr(mm, attr, wrapped)
 
 

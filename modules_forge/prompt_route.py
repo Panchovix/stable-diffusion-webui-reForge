@@ -49,8 +49,8 @@ def text(route, prompt):
 
 
 def encode(clip, route, prompt):
-    import torch
-    with torch.inference_mode(False), torch.no_grad():
+    from modules_forge import forge_memory
+    with forge_memory.match_inference_mode(clip):
         return clip.encode_from_tokens_scheduled(clip.tokenize(text(route, prompt)))
 
 

@@ -716,22 +716,27 @@ def check_quantized_offload_under_inference_mode():
     seen_inf = {}
 
     class FakeClip:
+        def __init__(self, mod):
+            self.cond_stage_model = mod
+
         def tokenize(self, text):
             return {"g": [[(1, 1.0)]]}
 
         def encode_from_tokens_scheduled(self, tokens):
             seen_inf["encode"] = torch.is_inference_mode_enabled()
-            qmod.to("cpu")
+            self.cond_stage_model.to("cpu")
             return [[torch.zeros((1, 2)), {}]]
 
     with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):
         with torch.inference_mode():
             comfy.model_management.load_models_gpu([qpatcher])
-            prompt_route.encode(FakeClip(), "literal", "test")
+            prompt_route.encode(FakeClip(qmod), "literal", "test")
             assert qpatcher.to_calls >= 1
             assert seen_inf.get("encode") is False
 
             comfy.model_management.load_models_gpu([qpatcher_inf])
+            prompt_route.encode(FakeClip(qmod_inf), "literal", "test")
+            assert seen_inf.get("encode") is True
             assert qmod_inf.weight.is_inference() is True
             qmod_inf.to("cpu")
 
@@ -868,6 +873,101 @@ def check_apply_component_devices_reapplies_attention():
     assert sd_model.attention_kernel == "pytorch"
 
 
+def check_inference_mode_preserves_classic_and_ordinary_models():
+    import torch.nn.functional as F
+    import comfy.model_management
+    import comfy.model_patcher
+    import comfy.ops
+    import comfy.quant_ops
+    from modules_forge import forge_memory, native_pipeline, sampling_host
+
+    forge_memory.install_cleanup_models_gc()
+
+    class MovingPatcher(comfy.model_patcher.ModelPatcher):
+        def __init__(self, model, load_dtype, unload_dtype):
+            super().__init__(model, torch.device("cpu"), torch.device("cpu"))
+            self._load_dtype = load_dtype
+            self._unload_dtype = unload_dtype
+
+        def partially_load(self, device_to, extra_memory=0, force_patch_weights=False):
+            if self._load_dtype is not None:
+                self.model.to(device=device_to, dtype=self._load_dtype)
+            return super().partially_load(device_to, extra_memory, force_patch_weights=force_patch_weights)
+
+        def detach(self, unpatch_all=True):
+            if self._unload_dtype is not None:
+                self.model.to(dtype=self._unload_dtype)
+            else:
+                self.model.to("cpu")
+            return super().detach(unpatch_all=unpatch_all)
+
+    class QuantModule(torch.nn.Module):
+        def __init__(self, qt):
+            super().__init__()
+            self.weight = torch.nn.Parameter(qt, requires_grad=False)
+
+        def _apply(self, fn, recurse=True):
+            return comfy.ops._quantized_apply(self, fn, recurse)
+
+    class FakeVAE:
+        def __init__(self, conv, patcher):
+            self.first_stage_model = conv
+            self.patcher = patcher
+
+        def decode(self, latent):
+            comfy.model_management.load_models_gpu([self.patcher])
+            w = self.first_stage_model.weight[:, :, -1:, :, :]
+            return F.conv3d(latent.to(dtype=w.dtype), w)
+
+    with torch.inference_mode(True):
+        lin_inf = torch.nn.Linear(4, 4)
+        conv_inf = torch.nn.Conv3d(2, 2, (2, 1, 1))
+    with torch.inference_mode(False):
+        qt = comfy.quant_ops.QuantizedTensor.from_float(torch.randn(4, 4, dtype=torch.bfloat16), "TensorCoreFP8Layout")
+        qmod_ord = QuantModule(qt)
+
+    lin_patcher = MovingPatcher(lin_inf, torch.bfloat16, torch.float32)
+    conv_patcher = MovingPatcher(conv_inf, torch.bfloat16, torch.float32)
+    q_patcher = MovingPatcher(qmod_ord, None, None)
+
+    def _fake_executor(model, noise_shape, conds, **kwargs):
+        comfy.model_management.load_models_gpu([model])
+        return model.model, conds, []
+
+    try:
+        # 1. native_prepare_sampling on an inference Linear preserves is_inference and F.linear
+        for caller_inf in (False, True):
+            with torch.inference_mode(caller_inf):
+                sampling_host.native_prepare_sampling(_fake_executor, lin_patcher, [1, 4, 8, 8], {}, model_options={})
+            assert lin_inf.weight.is_inference() is True
+            for fwd_inf in (False, True):
+                with torch.inference_mode(fwd_inf), torch.no_grad():
+                    out = F.linear(torch.randn(2, 4, dtype=lin_inf.weight.dtype), lin_inf.weight, lin_inf.bias)
+                    assert out.shape == (2, 4)
+
+        # 2. native_pipeline.decode on an inference Conv3d VAE succeeds under both caller modes
+        fake_vae = FakeVAE(conv_inf, conv_patcher)
+        for caller_inf in (True, False):
+            with torch.inference_mode(caller_inf):
+                decoded = native_pipeline.decode(fake_vae, torch.randn(1, 2, 2, 2, 2))
+            assert conv_inf.weight.is_inference() is True
+            assert decoded.shape[1] == 2
+
+        # 3. Simultaneous ordinary QuantizedTensor + inference Linear unload under inference_mode(True)
+        with torch.inference_mode(True):
+            comfy.model_management.load_models_gpu([q_patcher])
+            comfy.model_management.load_models_gpu([lin_patcher])
+            comfy.model_management.unload_all_models()
+        assert qmod_ord.weight.is_inference() is False
+        assert lin_inf.weight.is_inference() is True
+        with torch.inference_mode(True):
+            out = F.linear(torch.randn(2, 4, dtype=lin_inf.weight.dtype), lin_inf.weight, lin_inf.bias)
+            assert out.shape == (2, 4)
+    finally:
+        with torch.inference_mode(False), torch.no_grad():
+            comfy.model_management.current_loaded_models.clear()
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -886,6 +986,7 @@ CHECKS = [
     check_quantized_offload_under_inference_mode,
     check_release_dynamic_pins_and_component_unload,
     check_apply_component_devices_reapplies_attention,
+    check_inference_mode_preserves_classic_and_ordinary_models,
 ]
 
 

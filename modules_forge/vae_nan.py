@@ -34,12 +34,14 @@ def _unload_patcher(patcher):
             loaded.model_unload()
             comfy.model_management.current_loaded_models.pop(i)
             found = True
+    from modules_forge import forge_memory
+
     if not found and hasattr(patcher, "detach"):
         is_dyn = bool(getattr(patcher, "is_dynamic", lambda: False)())
         load_dev = getattr(patcher, "load_device", None)
         unpatch_all = not (is_dyn and load_dev is not None and comfy.model_management.is_device_cpu(load_dev))
-        patcher.detach(unpatch_all=unpatch_all)
-    from modules_forge import forge_memory
+        with forge_memory.match_inference_mode(patcher):
+            patcher.detach(unpatch_all=unpatch_all)
     forge_memory.release_dynamic_pins(patcher)
 
 
