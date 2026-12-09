@@ -384,6 +384,9 @@ def resolve_text_encoder(preset):
             return opt.label
 
     if opts_list and ("+" in target):
+        resolved = sd_text_encoder.resolve_multi_te_options(target)
+        if resolved:
+            return " + ".join(opt.label for opt in resolved)
         matched = sd_text_encoder.get_text_encoder_option(target)
         if matched is not None:
             return matched.label
@@ -777,11 +780,12 @@ def bind_demo(demo, settings):
                 out_models.append(gr.update())
             return out_models
 
+        from modules import ui_settings
         res = apply_preset(preset_name, apply_opts=True, save_config=not getattr(shared.cmd_opts, "freeze_settings", False))
         out_models = []
         for k in model_keys:
             if k in res["opts_changed"]:
-                out_models.append(gr.update(value=res["opts_changed"][k]))
+                out_models.append(ui_settings.get_value_for_setting(k))
             else:
                 out_models.append(gr.update())
 

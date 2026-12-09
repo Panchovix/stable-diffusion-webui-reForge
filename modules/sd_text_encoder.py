@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import torch
 
-from modules import script_callbacks, shared, paths
+from modules import model_dirs, script_callbacks, shared, paths
 from modules.timer import Timer
 import comfy.utils
 import comfy.model_detection
@@ -404,12 +404,8 @@ def list_text_encoders():
     text_encoder_options.clear()
     
     # Look in the same directory as checkpoints and dedicated text encoder directory
-    checkpoint_dirs = []
-    
-    if shared.cmd_opts.ckpt_dir:
-        checkpoint_dirs.append(shared.cmd_opts.ckpt_dir)
-    else:
-        checkpoint_dirs.append(os.path.join(paths.models_path, "Stable-diffusion"))
+    cli_ckpts = model_dirs.cmd_dir_list("ckpt_dir")
+    checkpoint_dirs = list(cli_ckpts) if cli_ckpts else [os.path.join(paths.models_path, "Stable-diffusion")]
     
     # Add dedicated text encoder directory
     te_dir = os.path.join(paths.models_path, "text_encoders")
@@ -418,9 +414,9 @@ def list_text_encoders():
             os.makedirs(te_dir, exist_ok=True)
         except Exception:
             pass  # Ignore if we can't create the directory
-    checkpoint_dirs.append(te_dir)
-    checkpoint_dirs += [x for x in shared.cmd_opts.text_encoders_dir or [] if os.path.realpath(x) not in map(os.path.realpath, checkpoint_dirs)]
+    checkpoint_dirs = model_dirs.dedupe_real([*checkpoint_dirs, *model_dirs.extra_setting_dirs("extra_ckpt_dirs"), te_dir, *model_dirs.text_encoders_dirs()])
     
+    seen_files = set()
     for checkpoint_dir in checkpoint_dirs:
         if not os.path.exists(checkpoint_dir):
             continue
@@ -429,8 +425,12 @@ def list_text_encoders():
         for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
             if not os.path.isfile(full_path):
                 continue
+            real_path = os.path.realpath(full_path)
+            if real_path in seen_files:
+                continue
             if full_path.lower().endswith('.gguf') and not gguf_text_encoder(full_path):
                 continue
+            seen_files.add(real_path)
                 
             # Extract model name from filename for matching  
             filename = os.path.basename(full_path)
@@ -453,13 +453,7 @@ def list_text_encoders():
             option = CheckpointTextEncoderOption(te_info)
             text_encoder_options.append(option)
     
-    te_roots = []
-    seen_roots = set()
-    for root in [te_dir] + list(shared.cmd_opts.text_encoders_dir or []):
-        real_root = os.path.realpath(root)
-        if real_root not in seen_roots:
-            seen_roots.add(real_root)
-            te_roots.append(root)
+    te_roots = model_dirs.dedupe_real([te_dir, *model_dirs.text_encoders_dirs()])
 
     part_exts = ('.safetensors', '.ckpt', '.pth', '.bin')
     for root in te_roots:
@@ -492,7 +486,137 @@ def _resolve_single_te_option(token):
     return None
 
 
-def get_text_encoder_option(option=None):
+def _split_resolve_multi_te(raw_parts, glue, max_parts=4):
+    n = len(raw_parts)
+    if n < 2:
+        return None
+    memo = {}
+
+    def search(start, parts_left):
+        state = (start, parts_left)
+        if state in memo:
+            return memo[state]
+        if parts_left == 1:
+            opt = _resolve_single_te_option(glue.join(raw_parts[start:]))
+            res = [opt] if opt is not None else None
+            memo[state] = res
+            return res
+        for end in range(start + 1, n - parts_left + 2):
+            head = _resolve_single_te_option(glue.join(raw_parts[start:end]))
+            if head is None:
+                continue
+            tail = search(end, parts_left - 1)
+            if tail is not None:
+                res = [head, *tail]
+                memo[state] = res
+                return res
+        memo[state] = None
+        return None
+
+    for k in range(min(max_parts, n), 1, -1):
+        found = search(0, k)
+        if found is not None:
+            return found
+    return None
+
+
+def resolve_multi_te_options(option, max_parts=4):
+    """Resolve a 2-to-4 part delimited Text Encoder string into individual options."""
+    if not isinstance(option, str):
+        return None
+    text = option.strip()
+    if not text or text in ("Automatic", "None"):
+        return None
+    if " + " in text:
+        found = _split_resolve_multi_te(text.split(" + "), " + ", max_parts=max_parts)
+        if found is not None:
+            return found
+    if "+" in text:
+        return _split_resolve_multi_te(text.split("+"), "+", max_parts=max_parts)
+    return None
+
+
+def _is_bundle_te_label(label):
+    opt = next((x for x in text_encoder_options if x.label == label), None)
+    info = getattr(opt, "te_info", None) if opt is not None else None
+    filenames = getattr(info, "filenames", None) if info is not None else None
+    return bool(filenames and len(filenames) > 1)
+
+
+def _label_te_model(label):
+    opt = _resolve_single_te_option(label)
+    info = getattr(opt, "te_info", None) if opt is not None else None
+    if info is None or not info.filename or not os.path.isfile(info.filename):
+        return None
+    from modules_forge import model_index
+    entry = model_index.scan(info.filename)
+    return entry.get("te_model") if entry.get("role") == "text_encoder" else None
+
+
+def to_ui_value(value):
+    """Encode stored `sd_text_encoder` string option into DropdownMulti chip list."""
+    if value is None or value == "" or value == []:
+        return ["Automatic"]
+    if isinstance(value, (list, tuple)):
+        tokens = list(dict.fromkeys(str(x).strip() for x in value if x is not None and str(x).strip()))
+        if not tokens:
+            return ["Automatic"]
+        if len(tokens) > 1:
+            return tokens[:4]
+        value = tokens[0]
+    s = str(value).strip()
+    if not s or s in ("Automatic", "None"):
+        return [s or "Automatic"]
+    if any(x.label == s for x in text_encoder_options):
+        return [s]
+    if " + " in s or "+" in s:
+        resolved = resolve_multi_te_options(s)
+        if resolved:
+            return [opt.label for opt in resolved]
+        if " + " in s:
+            parts = [p.strip() for p in s.split(" + ") if p.strip()]
+            if parts:
+                return parts[:4]
+    return [s]
+
+
+def from_ui_value(value, previous=None):
+    """Normalize DropdownMulti chip list into canonical string stored in `opts.sd_text_encoder`."""
+    if value is None:
+        return "Automatic"
+    raw_items = [value] if isinstance(value, str) else [str(x).strip() for x in value if x is not None and str(x).strip()]
+    items = list(dict.fromkeys(raw_items))
+    if not items:
+        return "Automatic"
+
+    prev_items = to_ui_value(previous) if previous is not None else []
+    prev_set = set(prev_items)
+    added = [x for x in items if x not in prev_set]
+
+    added_sentinels = [x for x in added if x in ("Automatic", "None")]
+    if added_sentinels:
+        return added_sentinels[-1]
+    if any(x in ("Automatic", "None") for x in items):
+        items = [x for x in items if x not in ("Automatic", "None")]
+        if not items:
+            return "Automatic"
+
+    added_bundles = [x for x in added if _is_bundle_te_label(x)]
+    if added_bundles:
+        return added_bundles[-1]
+    if any(not _is_bundle_te_label(x) for x in items):
+        items = [x for x in items if not _is_bundle_te_label(x)]
+
+    if len(items) > 1 and len(added) == 1:
+        new_model = _label_te_model(added[0])
+        if new_model is not None:
+            items = [x for x in items if x == added[0] or _label_te_model(x) != new_model]
+
+    items = items[:4]
+    return items[0] if len(items) == 1 else " + ".join(items)
+
+
+def get_text_encoder_option(option=None, family=None):
     """Get text encoder option by name or automatic selection"""
     option = option or getattr(shared.opts, 'sd_text_encoder', 'Automatic')
     
@@ -515,24 +639,28 @@ def get_text_encoder_option(option=None):
     if found is not None:
         return found
     if " + " in option or "+" in option:
-        from modules_forge import family_ui
-        sep = " + " if " + " in option else "+"
-        raw_parts = option.split(sep)
-        for idx in range(1, len(raw_parts)):
-            opt_l = _resolve_single_te_option(sep.join(raw_parts[:idx]))
-            opt_g = _resolve_single_te_option(sep.join(raw_parts[idx:]))
-            if opt_l is not None and opt_g is not None:
-                pair = CheckpointTextEncoderOption(
-                    TextEncoderInfo(
-                        filename=opt_l.te_info.filename,
-                        title=f"TE: {opt_l.model_name} + {opt_g.model_name} (L+G)",
-                        model_name=f"{opt_l.model_name}+{opt_g.model_name}",
-                        filenames=[opt_l.te_info.filename, opt_g.te_info.filename],
-                    )
+        from modules_forge import family_ui, model_index
+        resolved = resolve_multi_te_options(option)
+        if resolved:
+            tag_label = FOLDER_PARTS.get(len(resolved), f"{len(resolved)} TEs")
+            combo = CheckpointTextEncoderOption(
+                TextEncoderInfo(
+                    filename=resolved[0].te_info.filename,
+                    title=f"TE: {' + '.join(opt.model_name for opt in resolved)} ({tag_label})",
+                    model_name="+".join(opt.model_name for opt in resolved),
+                    filenames=[opt.te_info.filename for opt in resolved],
                 )
-                if family_ui.text_encoder_fits(pair):
-                    return pair
-                break
+            )
+            if family is not None:
+                return combo
+            if len(resolved) == 2 and family_ui.text_encoder_fits(combo):
+                return combo
+            if all(
+                (entry := model_index.scan(opt.te_info.filename)).get("role") == "text_encoder"
+                and entry.get("te_model") is not None
+                for opt in resolved
+            ):
+                return combo
     return None
 
 def apply_text_encoder(option=None):

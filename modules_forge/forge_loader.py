@@ -54,7 +54,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 if raw_te is not None and family is None and not family_ui.text_encoder_fits(raw_te):
                     print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
                     return forge_objects
-                matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option)
+                matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option, family=family)
                 if matching_te and family is not None:
                     try:
                         matching_te = role_loader.text_encoder_option(family, checkpoint_info, fallback=False)
@@ -97,7 +97,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 else:
                     selected_option = matching_options[0]
             else:
-                selected_option = sd_text_encoder.get_text_encoder_option(text_encoder_option)
+                selected_option = sd_text_encoder.get_text_encoder_option(text_encoder_option, family=family)
                 if selected_option is None:
                     raise RuntimeError(f"Text encoder '{text_encoder_option}' not found and checkpoint CLIP was not loaded")
         

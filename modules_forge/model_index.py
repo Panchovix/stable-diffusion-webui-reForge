@@ -50,12 +50,12 @@ LORA_KEYS = ('lora_up', 'lora_down', 'lora_A', 'lora_B', 'lora.up', 'lora.down',
 
 
 def roots(roles=None):
+    from modules import model_dirs
     found = {}
     for role, folders in FOLDERS.items():
         if roles is not None and role not in roles:
             continue
-        flag = getattr(shared.cmd_opts, FLAGS.get(role, ''), None)
-        extra = flag if isinstance(flag, list) else [flag] if flag else []
+        extra = model_dirs.extra_dirs_for_role(role)
         for root in [os.path.join(paths.models_path, folder) for folder in folders] + extra:
             if os.path.isdir(root):
                 found.setdefault(os.path.realpath(root), root)

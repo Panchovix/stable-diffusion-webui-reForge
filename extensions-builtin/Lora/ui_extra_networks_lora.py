@@ -14,6 +14,7 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
 
     def refresh(self):
         networks.list_available_networks()
+        ui_extra_networks.refresh_allowed_dirs()
 
     def create_item(self, name, index=None, enable_filter=True):
         lora_on_disk = networks.available_networks.get(name)
@@ -115,7 +116,8 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
                 yield item
 
     def allowed_directories_for_previews(self):
-        return [shared.cmd_opts.lora_dir, shared.cmd_opts.lyco_dir_backcompat]
+        from modules import model_dirs
+        return model_dirs.dedupe_real([*model_dirs.lora_dirs(), shared.cmd_opts.lyco_dir_backcompat])
 
     def create_user_metadata_editor(self, ui, tabname):
         return LoraUserMetadataEditor(ui, tabname, self)

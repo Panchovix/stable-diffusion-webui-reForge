@@ -448,6 +448,22 @@ div.toprow-compact-tools{
     min-width: 24em !important;
 }
 
+#quicksettings #setting_sd_text_encoder .wrap-inner{
+    flex-wrap: wrap;
+    gap: 0.25em;
+    min-height: 2.2em;
+}
+
+#quicksettings #setting_sd_text_encoder .token{
+    max-width: 100%;
+    padding: 0.15em 0.45em;
+}
+
+#quicksettings #setting_sd_text_encoder .token > span{
+    white-space: normal;
+    word-break: break-word;
+}
+
 #settings{
     display: block;
 }

@@ -17,14 +17,14 @@ import spandrel
 logger = logging.getLogger(__name__)
 
 
-def load_models(model_path: str, model_url: str = None, command_path: str = None, ext_filter=None, download_name=None, ext_blacklist=None, hash_prefix=None) -> list:
+def load_models(model_path: str, model_url: str = None, command_path: str | list[str] | tuple[str, ...] | None = None, ext_filter=None, download_name=None, ext_blacklist=None, hash_prefix=None) -> list:
     """
     A one-and done loader to try finding the desired models in specified directories.
 
     @param download_name: Specify to download from model_url immediately.
     @param model_url: If no other models are found, this will be downloaded on upscale.
     @param model_path: The location to store/find models in.
-    @param command_path: A command-line argument to search for models in first.
+    @param command_path: Command-line directory path or sequence of paths to search first.
     @param ext_filter: An optional list of filename extensions to filter by
     @param hash_prefix: the expected sha256 of the model_url
     @return: A list of paths containing the desired model(s)
@@ -33,17 +33,30 @@ def load_models(model_path: str, model_url: str = None, command_path: str = None
 
     try:
         places = []
+        seen_places = set()
 
-        if command_path is not None and command_path != model_path:
-            pretrained_path = os.path.join(command_path, 'experiments/pretrained_models')
+        def _add_place(path):
+            if not path:
+                return
+            real = os.path.realpath(path)
+            if real not in seen_places:
+                seen_places.add(real)
+                places.append(path)
+
+        cmd_paths = list(command_path) if isinstance(command_path, (list, tuple)) else ([command_path] if command_path is not None else [])
+        for cpath in cmd_paths:
+            if not cpath or cpath == model_path:
+                continue
+            pretrained_path = os.path.join(cpath, 'experiments/pretrained_models')
             if os.path.exists(pretrained_path):
                 print(f"Appending path: {pretrained_path}")
-                places.append(pretrained_path)
-            elif os.path.exists(command_path):
-                places.append(command_path)
+                _add_place(pretrained_path)
+            elif os.path.exists(cpath):
+                _add_place(cpath)
 
-        places.append(model_path)
+        _add_place(model_path)
 
+        seen_files = set()
         for place in places:
             for full_path in shared.walk_files(place, allowed_extensions=ext_filter):
                 if os.path.islink(full_path) and not os.path.exists(full_path):
@@ -51,7 +64,9 @@ def load_models(model_path: str, model_url: str = None, command_path: str = None
                     continue
                 if ext_blacklist is not None and any(full_path.endswith(x) for x in ext_blacklist):
                     continue
-                if full_path not in output:
+                real_file = os.path.realpath(full_path)
+                if real_file not in seen_files:
+                    seen_files.add(real_file)
                     output.append(full_path)
 
         if model_url is not None and len(output) == 0:

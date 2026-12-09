@@ -182,7 +182,11 @@ def reload_model_for_text_encoder_change():
     """Special function to handle text encoder changes that forces model reload"""
     from modules import sd_models
     from modules_forge import role_loader
-    if sd_models.model_data.sd_model is None or role_loader.text_encoder_loaded(sd_models.model_data.sd_model):
+    model = sd_models.model_data.sd_model
+    if model is None or role_loader.text_encoder_loaded(model):
+        return
+    if role_loader.is_incomplete_multi_te_selection(model):
+        print("Notice: Waiting for the remaining Text Encoder file(s) before reloading the model")
         return
     print("Text encoder setting changed - forcing model reload to apply new text encoder")
     # Force model reload by clearing any cached state and reloading

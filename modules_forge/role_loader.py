@@ -267,15 +267,79 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
 
 
 def role_roots(role):
-    from modules import paths, shared
-    flag = getattr(shared.cmd_opts, model_index.FLAGS.get(role, ''), None)
-    extra = flag if isinstance(flag, list) else [flag] if flag else []
-    return [os.path.realpath(root) for root in [os.path.join(paths.models_path, folder) for folder in model_index.FOLDERS[role]] + extra]
+    from modules import model_dirs, paths
+    extra = model_dirs.extra_dirs_for_role(role)
+    seen = {}
+    for root in [os.path.join(paths.models_path, folder) for folder in model_index.FOLDERS[role]] + extra:
+        seen.setdefault(os.path.realpath(root), None)
+    return list(seen.keys())
 
 
 def te_model(option):
     info = getattr(option, 'te_info', None)
     return model_index.scan(info.filename).get('te_model') if info is not None else None
+
+
+def te_models(option):
+    """Return sorted tuple of detected TE architectures across single or multi-file options."""
+    info = getattr(option, 'te_info', None)
+    if info is None:
+        return ()
+    filenames = getattr(info, 'filenames', None)
+    if filenames and len(filenames) > 1:
+        found = [model_index.scan(path).get('te_model') for path in filenames]
+        return tuple(sorted(m for m in found if m))
+    found_single = te_model(option)
+    return (found_single,) if found_single else ()
+
+
+_MULTI_TE_CLIP_TYPES = frozenset({
+    'FLUX', 'SD3', 'HIDREAM', 'HUNYUAN_DIT', 'HUNYUAN_VIDEO',
+    'HUNYUAN_IMAGE', 'HUNYUAN_VIDEO_15', 'KANDINSKY5', 'KANDINSKY5_IMAGE', 'NEWBIE',
+})
+
+
+def is_incomplete_multi_te_selection(sd_model):
+    """True while selecting loose TE parts sequentially before a multi-TE model has enough files."""
+    from modules import sd_text_encoder, shared
+    from modules_forge import family_ui
+
+    if sd_model is None:
+        return False
+    selected = getattr(shared.opts, 'sd_text_encoder', None) or 'Automatic'
+    if selected in ('Automatic', 'None'):
+        return False
+
+    family = getattr(sd_model, 'family', None)
+    if family is None:
+        if not getattr(sd_model, 'is_sdxl', False):
+            return False
+        option = next((x for x in sd_text_encoder.text_encoder_options if x.label == selected), None)
+        if option is None or getattr(getattr(option, 'te_info', None), 'filenames', None):
+            return False
+        entry = model_index.scan(option.te_info.filename)
+        return entry.get('role') == 'text_encoder' and entry.get('te_model') in ('CLIP_L', 'CLIP_G')
+
+    option = next((x for x in sd_text_encoder.text_encoder_options if x.label == selected), None) or sd_text_encoder.get_text_encoder_option(selected, family=family)
+    if option is None:
+        return False
+    option_files = getattr(getattr(option, 'te_info', None), 'filenames', None) or ([option.te_info.filename] if getattr(option, 'te_info', None) else [])
+    if len(option_files) != 1:
+        return False
+    found_models = te_models(option)
+    if not found_models:
+        return False
+    loaded = sd_text_encoder.current_text_encoder_option
+    loaded_models = te_models(loaded) if loaded is not None else ()
+    if len(loaded_models) > 1:
+        return set(found_models) <= set(loaded_models)
+    ct = getattr(family, 'clip_type', None)
+    if ct in _MULTI_TE_CLIP_TYPES:
+        if ct == 'FLUX' and str((getattr(family, 'roles', None) or {}).get('text_encoder', '')).startswith('qwen'):
+            return False
+        allowed = family_ui.MULTI_TE_COMPONENT_SETS.get(ct)
+        return allowed is None or set(found_models) <= allowed
+    return False
 
 
 def text_encoder_option(family, checkpoint_info, fallback=True):
@@ -286,14 +350,15 @@ def text_encoder_option(family, checkpoint_info, fallback=True):
     preferred = (getattr(family, 'roles', None) or {}).get('text_encoder')
     automatic = next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
     if selected not in ('Automatic', 'None'):
-        # an SDXL pair (TE: A + TE: B) is not in the list, it resolves as the SDXL load resolves it
-        option = next((x for x in options if x.label == selected), None) or sd_text_encoder.get_text_encoder_option(selected)
+        option = next((x for x in options if x.label == selected), None) or sd_text_encoder.get_text_encoder_option(selected, family=family)
         if option is None:
             raise RuntimeError(f"Text encoder '{selected}' not found: put {selected.removeprefix('TE: ')}.safetensors in models/text_encoders or choose another one in the Text Encoder setting")
-        reference = te_model(automatic) if automatic is not None else None
-        found = te_model(option)
-        if reference is None or found == reference:
+        ref_models = te_models(automatic) if automatic is not None else ()
+        found_models = te_models(option)
+        if not ref_models or found_models == ref_models or (len(ref_models) > 1 and found_models and len(found_models) >= 2 and set(found_models) <= set(ref_models)):
             return option
+        reference = ref_models[0] if len(ref_models) == 1 else '+'.join(ref_models)
+        found = found_models[0] if len(found_models) == 1 else ('+'.join(found_models) if found_models else None)
         reason = f"sd_text_encoder {selected} is {f'a {found}' if found else 'not a'} text encoder, but {family.label or family.name} uses {reference} ({automatic.label})"
         if not fallback:
             raise RuntimeError(reason)
@@ -310,7 +375,14 @@ def text_encoder_loaded(model):
     info = getattr(model, 'sd_checkpoint_info', None)
     family = native_diffusion_model(info.filename) if info is not None and any(x is model for x in sd_models.model_data.loaded_sd_models) else None
     loaded = sd_text_encoder.current_text_encoder_option
-    return family is not None and loaded is not None and text_encoder_option(family, info, fallback=False).label == loaded.label
+    if family is None or loaded is None:
+        return False
+    target = text_encoder_option(family, info, fallback=False)
+    target_files = getattr(target.te_info, 'filenames', None) or ([target.te_info.filename] if getattr(target, 'te_info', None) else [])
+    loaded_files = getattr(loaded.te_info, 'filenames', None) or ([loaded.te_info.filename] if getattr(loaded, 'te_info', None) else [])
+    if target_files and loaded_files:
+        return sorted(os.path.realpath(p) for p in target_files) == sorted(os.path.realpath(p) for p in loaded_files)
+    return target.label == loaded.label
 
 
 def latent_stream(family):

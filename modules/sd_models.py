@@ -11,7 +11,7 @@ from omegaconf import OmegaConf, ListConfig
 from urllib import request
 import gc
 
-from modules import paths, shared, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
+from modules import paths, shared, model_dirs, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
 from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
@@ -139,19 +139,11 @@ class CheckpointInfo:
     def __init__(self, filename):
         self.filename = filename
         abspath = os.path.abspath(filename)
-        abs_ckpt_dir = os.path.abspath(shared.cmd_opts.ckpt_dir) if shared.cmd_opts.ckpt_dir is not None else None
 
         self.is_safetensors = os.path.splitext(filename)[1].lower() == ".safetensors"
 
-        if abs_ckpt_dir and abspath.startswith(abs_ckpt_dir):
-            name = abspath.replace(abs_ckpt_dir, '')
-        elif abspath.startswith(model_path):
-            name = abspath.replace(model_path, '')
-        else:
-            name = os.path.basename(filename)
-
-        if name.startswith("\\") or name.startswith("/"):
-            name = name[1:]
+        rel = model_dirs.relpath_from_roots(abspath, [*model_dirs.ckpt_extra_dirs(), model_path])
+        name = rel if rel is not None else os.path.basename(filename)
 
         def read_metadata():
             metadata = read_metadata_from_safetensors(filename)
@@ -166,20 +158,22 @@ class CheckpointInfo:
             except Exception as e:
                 errors.display(e, f"reading metadata for {filename}")
 
-        self.name = name
-        self.name_for_extra = os.path.splitext(os.path.basename(filename))[0]
-        self.model_name = os.path.splitext(name.replace("/", "_").replace("\\", "_"))[0]
         self.hash = model_hash(filename)
-
         self.sha256 = hashes.sha256_from_cache(self.filename, f"checkpoint/{name}")
         self.shorthash = self.sha256[0:10] if self.sha256 else None
+        self.apply_display_name(name)
 
+    def apply_display_name(self, name):
+        self.name = name
+        self.name_for_extra = os.path.splitext(os.path.basename(self.filename))[0]
+        self.model_name = os.path.splitext(name.replace("/", "_").replace("\\", "_"))[0]
         self.title = name if self.shorthash is None else f'{name} [{self.shorthash}]'
         self.short_title = self.name_for_extra if self.shorthash is None else f'{self.name_for_extra} [{self.shorthash}]'
-
         self.ids = [self.hash, self.model_name, self.title, name, self.name_for_extra, f'{name} [{self.hash}]']
         if self.shorthash:
             self.ids += [self.shorthash, self.sha256, f'{self.name} [{self.shorthash}]', f'{self.name_for_extra} [{self.shorthash}]']
+        if getattr(self, 'family', None) is not None:
+            family_ui.tag(self)
 
     def register(self):
         checkpoints_list[self.title] = self
@@ -241,13 +235,42 @@ def list_models():
     else:
         model_url = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
 
-    model_list = modelloader.load_models(model_path=model_path, model_url=model_url, command_path=shared.cmd_opts.ckpt_dir, ext_filter=[".ckpt", ".safetensors"], download_name="NoobAI-XL-v1.1.safetensors", ext_blacklist=[".vae.ckpt", ".vae.safetensors"])
+    ckpt_dirs = model_dirs.ckpt_extra_dirs()
+    model_list = modelloader.load_models(model_path=model_path, model_url=model_url, command_path=ckpt_dirs, ext_filter=[".ckpt", ".safetensors"], download_name="NoobAI-XL-v1.1.safetensors", ext_blacklist=[".vae.ckpt", ".vae.safetensors"])
+
+    seen_real = set()
+
+    def _register_ckpt(filename, family=None):
+        real = os.path.realpath(filename)
+        if real in seen_real:
+            return None
+        seen_real.add(real)
+        checkpoint_info = CheckpointInfo(filename)
+        if family is not None:
+            checkpoint_info.family = family
+            family_ui.tag(checkpoint_info)
+        if checkpoint_info.title in checkpoints_list:
+            existing_real = os.path.realpath(checkpoints_list[checkpoint_info.title].filename)
+            if existing_real == real:
+                return None
+            root = model_dirs.matching_root(os.path.abspath(filename), [*ckpt_dirs, model_path, *model_dirs.diffusion_models_dirs()])
+            tag_name = os.path.basename(os.path.normpath(root)) if root else os.path.basename(os.path.dirname(os.path.abspath(filename)))
+            if tag_name and not checkpoint_info.name.startswith((f"{tag_name}/", f"{tag_name}\\")):
+                base_name = f"{tag_name}/{checkpoint_info.name}"
+            else:
+                base_name = f"{os.path.basename(os.path.dirname(os.path.abspath(filename)))}/{checkpoint_info.name}"
+            checkpoint_info.apply_display_name(base_name)
+            idx = 2
+            while checkpoint_info.title in checkpoints_list:
+                checkpoint_info.apply_display_name(f"{base_name}#{idx}")
+                idx += 1
+        checkpoint_info.register()
+        return checkpoint_info
 
     if os.path.exists(cmd_ckpt):
-        checkpoint_info = CheckpointInfo(cmd_ckpt)
-        checkpoint_info.register()
-
-        shared.opts.data['sd_model_checkpoint'] = checkpoint_info.title
+        checkpoint_info = _register_ckpt(cmd_ckpt)
+        if checkpoint_info is not None:
+            shared.opts.data['sd_model_checkpoint'] = checkpoint_info.title
     elif cmd_ckpt is not None and cmd_ckpt != shared.default_sd_model_file:
         print(f"Checkpoint in --ckpt argument not found (Possible it was moved to {model_path}: {cmd_ckpt}", file=sys.stderr)
 
@@ -260,19 +283,14 @@ def list_models():
         model_list = [filename for filename in model_list if os.path.realpath(filename) not in rejected]
 
     for filename in model_list:
-        checkpoint_info = CheckpointInfo(filename)
-        checkpoint_info.register()
+        _register_ckpt(filename)
 
     if shared.opts.dit_checkpoints:
         listed = {os.path.realpath(info.filename) for info in checkpoints_list.values()}
         for entry in model_index.diffusion_models(entries):
             if entry['path'] in listed:
                 continue
-            checkpoint_info = CheckpointInfo(entry['file'])
-            checkpoint_info.family = model_index.family(entry)
-            family_ui.tag(checkpoint_info)
-            if checkpoint_info.title not in checkpoints_list:
-                checkpoint_info.register()
+            _register_ckpt(entry['file'], family=model_index.family(entry))
 
 
 re_strip_checksum = re.compile(r"\s*\[[^]]+]\s*$")
@@ -326,8 +344,8 @@ def select_checkpoint():
         if shared.cmd_opts.ckpt is not None:
             error_message += f"\n - file {os.path.abspath(shared.cmd_opts.ckpt)}"
         error_message += f"\n - directory {model_path}"
-        if shared.cmd_opts.ckpt_dir is not None:
-            error_message += f"\n - directory {os.path.abspath(shared.cmd_opts.ckpt_dir)}"
+        for ckpt_dir in model_dirs.ckpt_extra_dirs():
+            error_message += f"\n - directory {os.path.abspath(ckpt_dir)}"
         error_message += "Can't run without a checkpoint. Find and place a .ckpt or .safetensors file into any of those locations."
         raise FileNotFoundError(error_message)
 

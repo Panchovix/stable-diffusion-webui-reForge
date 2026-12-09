@@ -40,6 +40,11 @@ restricted_opts = {
     "outdir_init_images",
     "temp_dir",
     "clean_temp_dir_at_start",
+    "extra_ckpt_dirs",
+    "extra_diffusion_models_dirs",
+    "extra_text_encoders_dirs",
+    "extra_vae_dirs",
+    "extra_lora_dirs",
 }
 
 categories.register_category("saving", "Saving media")
@@ -206,7 +211,7 @@ options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),
-    "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", gr.Dropdown, lambda: {"choices": shared_items.sd_text_encoder_items(), "allow_custom_value": True}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model: Automatic = use one with same filename as checkpoint; None = use Text Encoder from checkpoint"),
+    "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", ui_components.DropdownMulti, lambda: {"choices": shared_items.sd_text_encoder_items(), "allow_custom_value": False, "max_choices": 4}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model(s): Automatic = match checkpoint; None = built-in only; select 1 or up to 4 loose TE files to combine them"),
     "family_auto_apply_defaults": OptionInfo(False, "Auto-apply family defaults when switching native model").info("when enabled, switching to a different native checkpoint updates steps, CFG, shift, and empty negative prompt automatically"),
     "enable_quantization": OptionInfo(False, "Enable quantization in K samplers for sharper and cleaner results. This may change existing seeds").needs_reload_ui(),
     "emphasis": OptionInfo("Original", "Emphasis mode", gr.Radio, lambda: {"choices": [x.name for x in sd_emphasis.options]}, infotext="Emphasis").info("makes it possible to make model to pay (more:1.1) or (less:0.9) attention to text when you use the syntax in prompt; " + sd_emphasis.get_options_descriptions()),
@@ -234,6 +239,14 @@ For img2img, VAE is used to process user's input image before the sampling, and 
     "sd_vae_overrides_per_model_preferences": OptionInfo(True, "Selected VAE overrides per-model preferences").info("you can set per-model VAE either by editing user metadata for checkpoints, or by making the VAE have same name as checkpoint"),
     "auto_vae_precision_bfloat16": OptionInfo(False, "Automatically convert VAE to bfloat16").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image; if enabled, overrides the option below"),
     "auto_vae_precision": OptionInfo(True, "Automatically revert VAE to 32-bit floats").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image"),
+}))
+
+options_templates.update(options_section(('model-paths', "Extra model directories", "sd"), {
+    "extra_ckpt_dirs": OptionInfo("", "Additional checkpoints directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_ckpt_dirs).info("one folder per line, scanned in addition to models/Stable-diffusion and --ckpt-dir"),
+    "extra_diffusion_models_dirs": OptionInfo("", "Additional diffusion models directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_diffusion_dirs).info("one folder per line, scanned in addition to models/diffusion_models, models/unet and --diffusion-models-dir"),
+    "extra_text_encoders_dirs": OptionInfo("", "Additional text encoder directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_te_dirs).info("one folder per line, scanned in addition to models/text_encoders and --text-encoders-dir"),
+    "extra_vae_dirs": OptionInfo("", "Additional VAE directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_vae_dirs).info("one folder per line, scanned in addition to models/VAE and --vae-dir"),
+    "extra_lora_dirs": OptionInfo("", "Additional LoRA directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_lora_dirs).info("one folder per line, scanned in addition to models/Lora and --lora-dir"),
 }))
 
 options_templates.update(options_section(('classic-sd', "Classic SD1 / SD2 / SDXL", "sd"), {

@@ -11,7 +11,7 @@ import network
 import torch
 from typing import Union
 
-from modules import devices, shared, sd_models, errors, scripts
+from modules import devices, model_dirs, shared, sd_models, errors, scripts
 import comfy.sd
 from modules_forge import lora_hooks, unet_patcher
 
@@ -215,14 +215,29 @@ def network_MultiheadAttention_load_state_dict(self, *args, **kwargs):
 
 
 def process_network_files(names: list[str] | None = None):
-    candidates = list(shared.walk_files(shared.cmd_opts.lora_dir, allowed_extensions=[".pt", ".ckpt", ".safetensors"]))
-    for filename in candidates:
+    seen_files = set()
+    candidates = []
+    for root in model_dirs.lora_dirs():
+        if not os.path.isdir(root):
+            continue
+        for filename in shared.walk_files(root, allowed_extensions=[".pt", ".ckpt", ".safetensors"]):
+            real = os.path.realpath(filename)
+            if real in seen_files:
+                continue
+            seen_files.add(real)
+            candidates.append((root, filename))
+    for root, filename in candidates:
         if os.path.isdir(filename):
             continue
         name = os.path.splitext(os.path.basename(filename))[0]
         # if names is provided, only load networks with names in the list
         if names and name not in names:
             continue
+        if name in available_networks and os.path.realpath(available_networks[name].filename) != os.path.realpath(filename):
+            rel = model_dirs.relpath_from_roots(os.path.abspath(filename), [root])
+            root_tag = os.path.basename(os.path.normpath(root)) or "extra"
+            alt = os.path.splitext(f"{root_tag}/{rel or os.path.basename(filename)}")[0]
+            name = alt if alt not in available_networks else f"{alt}_{len(available_networks)}"
         try:
             entry = network.NetworkOnDisk(name, filename)
         except OSError:  # should catch FileNotFoundError and PermissionError etc.
@@ -249,7 +264,11 @@ def list_available_networks():
     available_network_hash_lookup.clear()
     forbidden_network_aliases.update({"none": 1, "Addams": 1})
 
-    os.makedirs(shared.cmd_opts.lora_dir, exist_ok=True)
+    if shared.cmd_opts.lora_dir:
+        try:
+            os.makedirs(shared.cmd_opts.lora_dir, exist_ok=True)
+        except OSError:
+            pass
 
     process_network_files()
 

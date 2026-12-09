@@ -102,15 +102,50 @@ def text_encoder_fits(option):
     return found is None or found.startswith('CLIP_')
 
 
+MULTI_TE_COMPONENT_SETS = {
+    'SD3': frozenset({'CLIP_L', 'CLIP_G', 'T5_XXL'}),
+    'HIDREAM': frozenset({'CLIP_L', 'CLIP_G', 'T5_XXL', 'LLAMA3_8'}),
+    'FLUX': frozenset({'CLIP_L', 'T5_XXL'}),
+    'HUNYUAN_VIDEO': frozenset({'CLIP_L', 'LLAMA3_8'}),
+    'HUNYUAN_IMAGE': frozenset({'QWEN25_7B', 'BYT5_SMALL_GLYPH'}),
+    'HUNYUAN_VIDEO_15': frozenset({'QWEN25_7B', 'BYT5_SMALL_GLYPH'}),
+    'KANDINSKY5': frozenset({'CLIP_L', 'QWEN25_7B'}),
+    'KANDINSKY5_IMAGE': frozenset({'CLIP_L', 'QWEN25_7B'}),
+    'NEWBIE': frozenset({'GEMMA_3_4B', 'GEMMA_3_4B_VISION', 'JINA_CLIP_2'}),
+    'ACE': frozenset({'QWEN3_4B', 'QWEN3_2B', 'QWEN3_06B'}),
+}
+
+
 def text_encoder_items():
     from modules import sd_text_encoder
     family, loaded = loaded_family(), sd_text_encoder.current_text_encoder_option
     if family is None:
         return None
     models = {entry['path']: entry.get('te_model') for entry in entries('text_encoder')}
-    found = [(option, models.get(os.path.realpath(option.te_info.filename))) for option in sd_text_encoder.text_encoder_options if getattr(option, 'te_info', None)]
-    reference = next((model for option, model in found if option is loaded), None)
-    return ['Automatic'] + list(dict.fromkeys(option.label for option, model in found if model is not None and reference in (None, model)))
+
+    def option_models(option):
+        info = getattr(option, 'te_info', None)
+        if info is None:
+            return set()
+        paths = getattr(info, 'filenames', None) or ([info.filename] if info.filename else [])
+        return {models.get(os.path.realpath(p)) for p in paths} - {None}
+
+    found = [(option, option_models(option)) for option in sd_text_encoder.text_encoder_options if getattr(option, 'te_info', None)]
+    ref_models = next((opt_models for option, opt_models in found if option is loaded), set())
+    if not ref_models and loaded is not None:
+        ref_models = option_models(loaded)
+
+    allowed = set(ref_models)
+    ct = getattr(family, 'clip_type', None)
+    multi = MULTI_TE_COMPONENT_SETS.get(ct)
+    if multi is not None:
+        is_qwen_flux = ct == 'FLUX' and str((getattr(family, 'roles', None) or {}).get('text_encoder', '')).startswith('qwen')
+        if not is_qwen_flux and (not ref_models or ref_models <= multi):
+            allowed = set(multi)
+
+    return ['Automatic'] + list(dict.fromkeys(
+        option.label for option, opt_models in found if opt_models and (not allowed or opt_models <= allowed)
+    ))
 
 
 def vae_items():

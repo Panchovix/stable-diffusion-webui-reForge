@@ -9,8 +9,23 @@ from modules.ui_gradio_extensions import reload_javascript
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
+def to_ui_value(key, value):
+    if key == "sd_text_encoder":
+        from modules import sd_text_encoder
+        return sd_text_encoder.to_ui_value(value)
+    return value
+
+
+def from_ui_value(key, value):
+    if key == "sd_text_encoder":
+        from modules import sd_text_encoder
+        previous = opts.data.get(key, opts.data_labels[key].default)
+        return sd_text_encoder.from_ui_value(value, previous=previous)
+    return value
+
+
 def get_value_for_setting(key):
-    value = getattr(opts, key)
+    value = to_ui_value(key, getattr(opts, key))
 
     info = opts.data_labels[key]
     args = info.component_args() if callable(info.component_args) else info.component_args or {}
@@ -21,7 +36,8 @@ def get_value_for_setting(key):
 
 def create_setting_component(key, is_quicksettings=False):
     def fun():
-        return opts.data[key] if key in opts.data else opts.data_labels[key].default
+        raw = opts.data[key] if key in opts.data else opts.data_labels[key].default
+        return to_ui_value(key, raw)
 
     info = opts.data_labels[key]
     t = type(info.default)
@@ -94,6 +110,7 @@ class UiSettings:
             getattr(info, "filename", None),
             opts.data.get("sd_model_checkpoint"),
             opts.data.get("dit_checkpoints", opts.get_default("dit_checkpoints")),
+            tuple(opts.data.get(k, "") for k in ("extra_ckpt_dirs", "extra_diffusion_models_dirs", "extra_text_encoders_dirs", "extra_vae_dirs")),
         )
 
     def next_model_revision(self):
@@ -109,6 +126,7 @@ class UiSettings:
         pending = []
 
         for key, value, comp in zip(opts.data_labels.keys(), args, self.components):
+            value = from_ui_value(key, value)
             assert comp == self.dummy_component or opts.same_type(value, opts.data_labels[key].default), f"Bad value for setting {key}: {value}; expecting {type(opts.data_labels[key].default).__name__}"
             if comp == self.dummy_component:
                 continue
@@ -170,11 +188,12 @@ class UiSettings:
         return opts.dumpjson(), f'{len(changed)} settings changed{": " if changed else ""}{", ".join(changed)}.'
 
     def run_settings_single(self, value, key):
+        value = from_ui_value(key, value)
         if not opts.same_type(value, opts.data_labels[key].default):
             return gr.update(visible=True), opts.dumpjson()
 
         if value is None or not opts.set(key, value):
-            return gr.update(value=getattr(opts, key)), opts.dumpjson()
+            return gr.update(value=to_ui_value(key, getattr(opts, key))), opts.dumpjson()
 
         opts.save(shared.config_filename)
 

@@ -45,9 +45,14 @@ def refresh_vae_list():
 
 def sd_text_encoder_items():
     import modules.sd_text_encoder
+    from modules import shared
     from modules_forge import family_ui
 
-    return family_ui.text_encoder_items() or ["Automatic"] + [x.label for x in modules.sd_text_encoder.text_encoder_options] + ["None"]
+    base = family_ui.text_encoder_items() or ["Automatic"] + [x.label for x in modules.sd_text_encoder.text_encoder_options] + ["None"]
+    opts_obj = getattr(shared, "opts", None)
+    current = getattr(opts_obj, "sd_text_encoder", None) if opts_obj is not None else None
+    active_tokens = modules.sd_text_encoder.to_ui_value(current) if current else []
+    return list(dict.fromkeys([*base, *[t for t in active_tokens if t and t not in base]]))
 
 
 def refresh_text_encoder_list():
@@ -70,6 +75,36 @@ def refresh_dit_checkpoints():
     import modules.ui_extra_networks
 
     refresh_checkpoints()
+    modules.ui_extra_networks.refresh_allowed_dirs()
+
+
+def refresh_extra_ckpt_dirs():
+    import modules.ui_extra_networks
+
+    refresh_checkpoints()
+    refresh_vae_list()
+    refresh_text_encoder_list()
+    modules.ui_extra_networks.refresh_allowed_dirs()
+
+
+def refresh_extra_diffusion_dirs():
+    refresh_dit_checkpoints()
+
+
+def refresh_extra_te_dirs():
+    refresh_text_encoder_list()
+
+
+def refresh_extra_vae_dirs():
+    refresh_vae_list()
+
+
+def refresh_extra_lora_dirs():
+    import modules.ui_extra_networks
+
+    networks_mod = sys.modules.get("networks")
+    if networks_mod is not None and hasattr(networks_mod, "list_available_networks"):
+        networks_mod.list_available_networks()
     modules.ui_extra_networks.refresh_allowed_dirs()
 
 

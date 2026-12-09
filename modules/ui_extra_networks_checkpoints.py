@@ -46,7 +46,8 @@ class ExtraNetworksPageCheckpoints(ui_extra_networks.ExtraNetworksPage):
                 yield item
 
     def allowed_directories_for_previews(self):
-        dirs = [v for v in [shared.cmd_opts.ckpt_dir, sd_models.model_path] if v is not None]
+        from modules import model_dirs
+        dirs = model_dirs.dedupe_real([*model_dirs.ckpt_extra_dirs(), sd_models.model_path])
         if shared.opts.dit_checkpoints:
             from modules_forge import model_index
             known = {os.path.realpath(v) for v in dirs}

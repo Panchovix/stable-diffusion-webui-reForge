@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import torch
 
-from modules import paths, shared, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
+from modules import paths, shared, model_dirs, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
 from comfy import diffusers_convert
 from modules_forge import family_ui
 
@@ -117,36 +117,37 @@ def get_filename(filepath):
 def refresh_vae_list():
     vae_dict.clear()
 
-    paths = [
-        os.path.join(sd_models.model_path, '**/*.vae.ckpt'),
-        os.path.join(sd_models.model_path, '**/*.vae.pt'),
-        os.path.join(sd_models.model_path, '**/*.vae.safetensors'),
-        os.path.join(vae_path, '**/*.ckpt'),
-        os.path.join(vae_path, '**/*.pt'),
-        os.path.join(vae_path, '**/*.safetensors'),
+    ckpt_roots = [d for d in model_dirs.ckpt_extra_dirs() if os.path.isdir(d)]
+    vae_roots = [d for d in model_dirs.vae_dirs() if os.path.isdir(d)]
+
+    root_patterns = [
+        (sd_models.model_path, ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')),
+        (vae_path, ('**/*.ckpt', '**/*.pt', '**/*.safetensors')),
     ]
+    for ckpt_root in ckpt_roots:
+        root_patterns.append((ckpt_root, ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')))
+    for extra_vae_root in vae_roots:
+        root_patterns.append((extra_vae_root, ('**/*.ckpt', '**/*.pt', '**/*.safetensors')))
 
-    if shared.cmd_opts.ckpt_dir is not None and os.path.isdir(shared.cmd_opts.ckpt_dir):
-        paths += [
-            os.path.join(shared.cmd_opts.ckpt_dir, '**/*.vae.ckpt'),
-            os.path.join(shared.cmd_opts.ckpt_dir, '**/*.vae.pt'),
-            os.path.join(shared.cmd_opts.ckpt_dir, '**/*.vae.safetensors'),
-        ]
-
-    if shared.cmd_opts.vae_dir is not None and os.path.isdir(shared.cmd_opts.vae_dir):
-        paths += [
-            os.path.join(shared.cmd_opts.vae_dir, '**/*.ckpt'),
-            os.path.join(shared.cmd_opts.vae_dir, '**/*.pt'),
-            os.path.join(shared.cmd_opts.vae_dir, '**/*.safetensors'),
-        ]
-
-    candidates = []
-    for path in paths:
-        candidates += glob.iglob(path, recursive=True)
-
-    for filepath in candidates:
-        name = get_filename(filepath)
-        vae_dict[name] = filepath
+    seen_real = set()
+    for root, patterns in root_patterns:
+        candidates = []
+        for pattern in patterns:
+            candidates += glob.iglob(os.path.join(root, pattern), recursive=True)
+        for filepath in sorted(candidates):
+            real = os.path.realpath(filepath)
+            if real in seen_real:
+                continue
+            seen_real.add(real)
+            name = get_filename(filepath)
+            if name in vae_dict:
+                root_tag = os.path.basename(os.path.normpath(root)) or "extra"
+                rel = model_dirs.relpath_from_roots(os.path.abspath(filepath), [root])
+                alt = f"{root_tag}/{rel or name}"
+                if alt in vae_dict:
+                    alt = f"{root_tag}/{len(vae_dict)}_{name}"
+                name = alt
+            vae_dict[name] = filepath
 
     vae_dict.update(dict(sorted(vae_dict.items(), key=lambda item: shared.natural_sort_key(item[0]))))
 

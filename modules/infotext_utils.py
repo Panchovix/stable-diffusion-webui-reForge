@@ -426,13 +426,9 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
         if encoder is not None:
             res["Text encoder"] = encoder.label
         elif "+" in te_value:
-            raw_parts = te_value.split("+")
-            for idx in range(1, len(raw_parts)):
-                left = sd_text_encoder._resolve_single_te_option("+".join(raw_parts[:idx]))
-                right = sd_text_encoder._resolve_single_te_option("+".join(raw_parts[idx:]))
-                if left is not None and right is not None:
-                    res["Text encoder"] = f"{left.label} + {right.label}"
-                    break
+            resolved = sd_text_encoder.resolve_multi_te_options(te_value)
+            if resolved:
+                res["Text encoder"] = " + ".join(x.label for x in resolved)
 
     prompt_attention = prompt_parser.parse_prompt_attention(prompt)
     prompt_attention += prompt_parser.parse_prompt_attention(negative_prompt)
