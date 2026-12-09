@@ -642,6 +642,7 @@ def references(p, family):
     import inspect
     from modules_forge import prompt_route
 
+    p._reference_pixels = None
     images = getattr(p, 'reference_images', None) or []
     encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
     takes_latent = any('latent' in inspect.signature(function).parameters for _, function, _ in cond)
@@ -651,6 +652,7 @@ def references(p, family):
             notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
         return None
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
+    p._reference_pixels = pixels
     vae = p.sd_model.forge_objects.vae
     if takes_latent and getattr(vae, 'first_stage_model', None) is not None:
         from modules import sd_vae
@@ -996,10 +998,23 @@ def enhanced_info(key):
 
 
 def enhance(p, family):
+    import inspect
     from modules_forge import family_ui
 
     for name, function, args in active(p, family, 'prompt')[:1]:
-        done = {x: family_ui.enhance_prompt(x, p.sd_model, **args) for x in dict.fromkeys(p.prompts) if x.strip() not in family_ui.enhanced}
+        params = inspect.signature(function).parameters
+        extra = {}
+        if 'width' in params and 'width' not in args and getattr(p, 'width', None) is not None:
+            extra['width'] = p.width
+        if 'height' in params and 'height' not in args and getattr(p, 'height', None) is not None:
+            extra['height'] = p.height
+        if 'seed' in params and 'seed' not in args:
+            seeds = getattr(p, 'seeds', None)
+            extra['seed'] = seeds[0] if seeds else getattr(p, 'seed', 0)
+        if 'images' in params and 'images' not in args and getattr(p, 'reference_images', None):
+            extra['reference_images'] = p.reference_images
+        call_args = dict(args, **extra)
+        done = {x: family_ui.enhance_prompt(x, p.sd_model, **call_args) for x in dict.fromkeys(p.prompts) if x.strip() not in family_ui.enhanced}
         for key in ('prompts', 'hr_prompts', 'all_prompts', 'all_hr_prompts'):
             if getattr(p, key, None):
                 setattr(p, key, [rewrite(x, done) for x in getattr(p, key)])
@@ -1220,11 +1235,40 @@ def prepare_low_expert(p, family, variant=None):
     return low_unet, boundary, split_mode, low_cfg
 
 
+def sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=1.0, hires=False):
+    import inspect
+    from modules_forge import family_hints, sampling_link
+
+    found = active(p, family, 'sigmas')[:1]
+    if found and getattr(family, 'stages', None) is None:
+        name, function, args = found[0]
+        takes = inspect.signature(function).parameters
+        if 'steps' in takes or 'sigmas' in takes:
+            fixed = {}
+            if 'steps' in takes:
+                fixed['steps'] = steps if denoise >= 1.0 or denoise <= 0.0 else max(steps, int(round(steps / denoise)))
+            if 'width' in takes:
+                spatial = (getattr(family, 'latent', None) or {}).get('spatial')
+                fixed['width'] = latent.shape[-1] * spatial if spatial and latent.ndim >= 4 else p.width
+            if 'height' in takes:
+                spatial = (getattr(family, 'latent', None) or {}).get('spatial')
+                fixed['height'] = latent.shape[-2] * spatial if spatial and latent.ndim >= 4 else p.height
+            if 'latent' in takes:
+                fixed['latent'] = latent
+            sigmas = call(name, function, **keywords(name, fixed, args))
+            if denoise < 1.0 and 'steps' in takes and len(sigmas) > steps + 1:
+                sigmas = sigmas[-(steps + 1):]
+            if not hires:
+                p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
+            return sigmas
+    return sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
+
+
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None, dual=None):
     from modules import sd_samplers_common
     from modules_forge import forge_memory, prompt_route, sampling_host, sampling_link
 
-    sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
+    sigmas = sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=denoise, hires=hires)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
     if dual is None:
@@ -1459,6 +1503,29 @@ def cold_start(unet):
         clear()
 
 
+def post_decode(p, family, pixels):
+    import inspect
+    import torch
+    from modules_forge import family_hints
+
+    for name, function, args in active(p, family, 'post_decode'):
+        spec = family_hints.RECIPES[name]
+        takes = inspect.signature(function).parameters
+        fixed = {}
+        if 'reference' in takes:
+            refs = getattr(p, '_reference_pixels', None)
+            if not refs and getattr(p, 'reference_images', None):
+                refs = [read_input('reference_images[0]', picture, p.reference_images[0])]
+            if not refs:
+                continue
+            fixed['reference'] = refs[0]
+        if 'mask' in takes and 'mask' not in args and getattr(p, 'image_mask', None) is not None:
+            fixed['mask'] = p.image_mask if isinstance(p.image_mask, torch.Tensor) else mask_frames(p.image_mask)
+        pixels = call(name, function, pixels, **keywords(name, fixed, args))
+        p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
+    return pixels
+
+
 def generate(p):
     import torch
     from modules import shared
@@ -1467,6 +1534,7 @@ def generate(p):
 
     family = p.sd_model.family
     p.native_seconds = None
+    p._reference_pixels = None
     if getattr(p, 'init_latent', None) is None:
         p.native_inpaint_cond = None
     stop_audio(family, txt2img=getattr(p, 'init_latent', None) is None)
@@ -1530,6 +1598,7 @@ def generate(p):
     if audio:
         return DecodedSamples(waves(p, family, objects, samples))
     pixels = decode(objects.vae, samples, family.decode_tiled) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1], family.decode_tiled) for g in groups])
+    pixels = post_decode(p, family, pixels)
     out = DecodedSamples(images(p, pixels))
     if getattr(p, 'native_frames', None):
         decode_audio(p, family, objects, samples)

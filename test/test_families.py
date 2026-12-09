@@ -38,7 +38,7 @@ def run_checks():
         print("rejected ", name, family.rejected)
 
     checks = {}
-    checks["112 registered classes, SDXL_flux2 among them"] = len(models) == 112 and "SDXL_flux2" in by_name
+    checks["114 registered classes, Ideogram46, Direct3DV3 and SDXL_flux2 among them"] = len(models) == 114 and {"Ideogram46", "Direct3DV3", "SDXL_flux2"} <= set(by_name)
     checks["every class gives a descriptor or a rejection with its reason, without an exception"] = not failed and len(described) + len(rejected) == len(models) and all(f.name == f.cls == n for n, f in {**described, **rejected}.items())
     bare = {n for n, cls in by_name.items() if cls.latent_format is comfy.latent_formats.LatentFormat}
     checks["rejected: the classes whose latent format is the bare LatentFormat and the kind other classes, all with a reason from the hints"] = set(rejected) == bare | {n for n, h in family_hints.HINTS.items() if h.get("kind") == "other"} and all("rejected" in family_hints.HINTS.get(n, {}) for n in bare)

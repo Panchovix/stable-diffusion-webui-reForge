@@ -58,6 +58,20 @@ def excluded_params(name, function=None, spec=None):
         for key in ('seconds', 'batch_size'):
             if key in params:
                 excluded.add(key)
+    elif applies_to == 'sigmas':
+        for key in ('steps', 'width', 'height', 'latent', 'sigmas'):
+            if key in params:
+                excluded.add(key)
+    elif applies_to == 'post_decode':
+        excluded.update(params[:1])
+        for key in ('reference', 'mask'):
+            if key in params:
+                excluded.add(key)
+    elif applies_to == 'prompt':
+        excluded.update(params[:2])
+        for key in ('images', 'width', 'height'):
+            if key in params:
+                excluded.add(key)
     elif applies_to in ('encode', 'cond', 'video', 'image', 'frame', 'guide'):
         excluded.update(params[:1])
         for key in ('vae', 'prompt', 'width', 'height', 'length', 'latent', 'image'):

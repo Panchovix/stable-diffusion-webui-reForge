@@ -617,10 +617,23 @@ def clip_option(key, family):
     return gr.update(label=f'{info.label} (does not apply to {label(family)})', interactive=False)
 
 
-def enhance(prompt, max_length, seed):
+def enhance(prompt, max_length, seed, width=None, height=None, *images):
+    import inspect
     from modules_forge import family_ui, native_pipeline
+    family = loaded()[1]
+    name = family_ui.prompt_recipe_name(family)
+    fn = native_pipeline.recipe(name) if name is not None else None
+    params = inspect.signature(fn).parameters if fn is not None else {}
+    extra = {}
+    if 'width' in params and width is not None:
+        extra['width'] = int(width)
+    if 'height' in params and height is not None:
+        extra['height'] = int(height)
+    refs = [img for img in images if img is not None]
+    if 'images' in params and refs:
+        extra['reference_images'] = refs
     text = native_pipeline.untag(prompt)
-    return native_pipeline.rewrite(prompt, {text: family_ui.enhance_prompt(text, max_length=int(max_length), seed=int(seed))})
+    return native_pipeline.rewrite(prompt, {text: family_ui.enhance_prompt(text, max_length=int(max_length), seed=int(seed), **extra)})
 
 
 def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
@@ -676,7 +689,10 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
 
             controls.variant.change(fn=on_video_variant_change, inputs=[controls.variant], outputs=variant_outputs, show_progress=False)
     if prompt is not None and controls.enhancer is not None:
-        controls.enhance.click(fn=wrap_queued_call(enhance), inputs=[prompt, controls.max_length, controls.enhance_seed], outputs=[prompt], show_progress=False)
+        enhance_inputs = [prompt, controls.max_length, controls.enhance_seed]
+        if width is not None and height is not None:
+            enhance_inputs.extend([width, height, *controls.images])
+        controls.enhance.click(fn=wrap_queued_call(enhance), inputs=enhance_inputs, outputs=[prompt], show_progress=False)
 
 
 def mu_visible(variant):

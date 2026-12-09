@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "58273d2439ecefee61d35f13da213f08113678e8",
-  "describe": "v0.47.0-51-g58273d24"
+  "commit": "56af7a5960fbd0220b6d37826e726fc77c0698db",
+  "describe": "v0.47.0-67-g56af7a596"
  },
  "flags": [
   "--async-offload",
@@ -444,6 +444,62 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_hypertile.py",
    "symbol": "random_divisor"
+  },
+  "ideogram4._logit_normal_schedule": {
+   "body_hash": "38c67cf0670b31eab155068579903ec02f981b0ba725d83a2e6835c612100eb4",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "_logit_normal_schedule"
+  },
+  "ideogram4.ideogram46_magic_prompt": {
+   "body_hash": "74c2ba1503e2394444fbcfbfb6faa9b01f4f048834f62b20da473b038fa4b45d",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "Ideogram46MagicPrompt.execute"
+  },
+  "ideogram4.ideogram46_snapback": {
+   "body_hash": "d7bf103505a301184886ef31282af1b832a851736b3df37494790bc40f71fb01",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "Ideogram46Snapback.execute"
+  },
+  "ideogram4.ideogram4_scheduler": {
+   "body_hash": "393f56fbb26dd237c2bf3582f5a113b0fe8f9ad31e353cb68ab68f67ef459cd6",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "Ideogram4Scheduler.execute"
+  },
+  "ideogram4.ideogram4_sigmas": {
+   "body_hash": "3625b43e120e2804e994edba0d1e318035826a8a31d7521b9044015191cc21e7",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "ideogram4_sigmas"
+  },
+  "ideogram4.magic_prompt_aspect_ratio": {
+   "body_hash": "7b7aee03144f12f427f482b09319db00279bfa516d415804feaf9a96525fb887",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "magic_prompt_aspect_ratio"
+  },
+  "ideogram4.magic_prompt_reference": {
+   "body_hash": "2f400ca7247aa8203b9de93b7b4339a562718a75fefd1ab3d897610bb561718c",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "magic_prompt_reference"
+  },
+  "ideogram4.snapback": {
+   "body_hash": "5adfc8058bbbb4201f384054fd6747de3e360012f744a3f183d6e5a421ffebfa",
+   "commit": "56af7a59",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_ideogram4.py",
+   "symbol": "snapback"
   },
   "lt._append_guide_attention_entry": {
    "body_hash": "33f1aaf498685c146c04e18ec69beddfd37add611a7e93d656b93fe2277f9623",
@@ -1684,6 +1740,7 @@
    "CogVideoX",
    "CogVideoX1_5",
    "Cosmos1CV8x8x8",
+   "Direct3DV3",
    "Flux",
    "Flux2",
    "HiDreamO1Pixel",
@@ -1694,6 +1751,7 @@
    "HunyuanImage21Refiner",
    "HunyuanVideo",
    "HunyuanVideo15",
+   "Ideogram46",
    "LTXAV",
    "LTXV",
    "LatentFormat",
@@ -1741,6 +1799,7 @@
    "CosmosT2IPredict2",
    "CosmosT2V",
    "DepthAnything3",
+   "Direct3DV3",
    "ErnieImage",
    "Fibo2",
    "Flux",
@@ -1764,6 +1823,7 @@
    "HunyuanVideoI2V",
    "HunyuanVideoSkyreelsI2V",
    "Ideogram4",
+   "Ideogram46",
    "JoyImage",
    "KOALA_1B",
    "KOALA_700M",

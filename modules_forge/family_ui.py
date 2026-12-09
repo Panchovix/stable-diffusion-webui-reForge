@@ -292,10 +292,63 @@ def set_reference_images(p, *images):
 enhanced = {}
 
 
-def has_enhancer(family=None):
+def prompt_recipe_name(family=None):
     from modules_forge import family_hints
     family = loaded_family() if family is None else family
-    return family is not None and any(family_hints.RECIPES.get(name, {}).get('applies_to') == 'prompt' for name in family.recipes)
+    if family is None:
+        return None
+    return next((x for x in getattr(family, 'recipes', ()) if family_hints.RECIPES.get(x, {}).get('applies_to') == 'prompt'), None)
+
+
+def has_enhancer(family=None):
+    return prompt_recipe_name(family) is not None
+
+
+def _find_prompt_lora(match):
+    import os
+    from modules import model_dirs, shared
+
+    candidates = []
+    token = match.lower()
+    for root in model_dirs.lora_dirs():
+        if not os.path.isdir(root):
+            continue
+        for path in shared.walk_files(root, allowed_extensions=['.safetensors', '.pt', '.ckpt']):
+            if token in os.path.basename(path).lower():
+                candidates.append(path)
+    candidates.sort(key=lambda p: (0 if 'ideogram' in os.path.basename(p).lower() or '4.6' in os.path.basename(p).lower() else 1, os.path.basename(p).lower()))
+    return candidates[0] if candidates else None
+
+
+def _resolve_prompt_lora(lora, default_match=None):
+    import os
+    from modules import model_dirs, shared
+
+    if lora in (False, 'none', 'None'):
+        return None
+    if not lora or lora == 'auto':
+        return _find_prompt_lora(default_match) if default_match else None
+    if os.path.isfile(lora):
+        return lora
+    needle = str(lora).lower()
+    stem = os.path.splitext(needle)[0]
+    for root in model_dirs.lora_dirs():
+        if not os.path.isdir(root):
+            continue
+        for path in shared.walk_files(root, allowed_extensions=['.safetensors', '.pt', '.ckpt']):
+            base = os.path.basename(path).lower()
+            if base == needle or os.path.splitext(base)[0] == stem:
+                return path
+    raise FileNotFoundError(f"Prompt enhancer LoRA {lora!r} was not found in LoRA directories")
+
+
+def _clip_with_prompt_lora(clip, lora_path, strength=1.0):
+    import comfy.sd
+    from modules_forge import lora_hooks
+
+    lora_sd = lora_hooks.load_lora_state_dict_cached(lora_path)
+    _, patched = comfy.sd.load_lora_for_models(None, clip, lora_sd, 0.0, float(strength))
+    return patched
 
 
 def enhancer_options(max_length=512, seed=0, sampling='on', temperature=0.7, top_k=64, top_p=0.95, min_p=0.05, repetition_penalty=1.05, presence_penalty=0.0, **options):
@@ -307,20 +360,48 @@ def enhancer_options(max_length=512, seed=0, sampling='on', temperature=0.7, top
 
 
 def enhance_prompt(prompt, sd_model=None, **args):
+    import inspect
+    import os
     import torch
     from modules import sd_models
     from modules_forge import family_hints, native_pipeline
     sd_model = sd_models.model_data.sd_model if sd_model is None else sd_model
     family = getattr(sd_model, 'family', None)
-    name = next((x for x in getattr(family, 'recipes', ()) if family_hints.RECIPES.get(x, {}).get('applies_to') == 'prompt'), None)
+    name = prompt_recipe_name(family)
     if name is None:
         raise ValueError(f"{native_pipeline.label(family) if family is not None else 'The loaded model'} has no prompt enhancer")
-    options = enhancer_options(**args)
+    fn = native_pipeline.recipe(name)
+    spec = family_hints.RECIPES.get(name, {})
+    params = inspect.signature(fn).parameters
     objects = getattr(sd_model, 'forge_objects_original', None) or sd_model.forge_objects
+    clip = objects.clip
+    extra_args = dict(args)
+    lora_arg = extra_args.pop('lora', 'auto' if 'lora_match' in spec else None) if ('lora' in extra_args or 'lora_match' in spec) else None
+    lora_strength = extra_args.pop('lora_strength', 1.0) if ('lora_strength' in extra_args or lora_arg is not None) else 1.0
+    if lora_arg is not None and float(lora_strength) != 0.0:
+        lora_path = _resolve_prompt_lora(lora_arg, spec.get('lora_match'))
+        if lora_path is not None:
+            clip = _clip_with_prompt_lora(clip, lora_path, lora_strength)
+            print(f"Prompt recipe {name}: applied LoRA {os.path.basename(lora_path)} (strength {float(lora_strength):g}) to cloned text encoder")
+        elif spec.get('lora_match') and lora_arg in (None, 'auto'):
+            print(f"Notice: prompt recipe {name}: no matching LoRA ({spec['lora_match']}) found in LoRA directories, running on the base text encoder")
+    if 'sampling_mode' in params:
+        options = enhancer_options(**extra_args)
+    else:
+        if 'reference_images' in extra_args:
+            refs = extra_args.pop('reference_images') or []
+            if 'images' in params and 'images' not in extra_args and refs:
+                extra_args['images'] = {f'image_{i:03d}': native_pipeline.read_input(f'reference_images[{i}]', native_pipeline.picture, x) for i, x in enumerate(refs)}
+        options = dict(extra_args)
+        if 'seed' in params and 'seed' not in options:
+            options['seed'] = 0
     with torch.inference_mode():
-        text, _ = native_pipeline.call(name, native_pipeline.recipe(name), objects.clip, prompt, **options)
+        result = native_pipeline.call(name, fn, clip, prompt, **options)
+    text = result[0] if isinstance(result, tuple) else result
     if not text:
         return prompt
-    mode = options['sampling_mode']
-    enhanced[text] = {'Prompt enhancer': f"seed {mode['seed']}, max length {options['max_length']}" if 'seed' in mode else f"no sampling, max length {options['max_length']}", 'Original prompt': prompt}
+    mode = options.get('sampling_mode') or {}
+    max_len = options.get('max_length') if options.get('max_length') is not None else params['max_length'].default
+    seed_val = mode['seed'] if 'seed' in mode else options.get('seed')
+    enhanced[text] = {'Prompt enhancer': f"seed {seed_val}, max length {max_len}" if seed_val is not None else f"no sampling, max length {max_len}", 'Original prompt': prompt}
     return text
