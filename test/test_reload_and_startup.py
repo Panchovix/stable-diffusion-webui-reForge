@@ -229,6 +229,113 @@ def reload_if_changed_checks():
     return checks
 
 
+def settings_reload_checks():
+    from modules import initialize_util, options, sd_models, sd_vae, shared, ui_settings
+
+    checks = {}
+
+    # 1. Options.set compares absent keys against option.default and cleans up on onchange failure
+    opts_obj = options.Options({}, set())
+    opts_obj.add_option("test_def", options.OptionInfo("Automatic", "Test Default"))
+    opts_obj.data.clear()
+    cb_calls = []
+    opts_obj.onchange("test_def", lambda: cb_calls.append("called"), call=False)
+    same_default_ret = opts_obj.set("test_def", "Automatic")
+    same_default_clean = "test_def" not in opts_obj.data and cb_calls == []
+
+    def boom():
+        raise RuntimeError("boom")
+
+    opts_obj.onchange("test_def", boom, call=False)
+    failed_ret = opts_obj.set("test_def", "Custom")
+    failed_clean = failed_ret is False and "test_def" not in opts_obj.data
+    checks["Options.set treats absent keys as option.default and pops them cleanly if onchange fails"] = (
+        same_default_ret is False and same_default_clean and failed_clean
+    )
+
+    # 2. initialize_util helpers skip reloads when sd_model is None, keep sd_model_checkpoint loading
+    model_reloads = []
+    vae_reloads = []
+    loaded_flag = [False]
+    with mock.patch.object(sd_models.model_data, "sd_model", None), \
+            mock.patch.object(sd_models, "reload_model_weights", side_effect=lambda *a, **kw: model_reloads.append((a, kw))), \
+            mock.patch.object(sd_vae, "reload_vae_weights", side_effect=lambda *a, **kw: vae_reloads.append((a, kw))), \
+            mock.patch("modules_forge.role_loader.text_encoder_loaded", side_effect=lambda m: loaded_flag[0]):
+        initialize_util.reload_loaded_model_weights()
+        initialize_util.reload_loaded_vae_weights()
+        initialize_util.reload_model_for_text_encoder_change()
+        no_model_skips = model_reloads == [] and vae_reloads == []
+
+    dummy_model = types.SimpleNamespace(name="dummy")
+    with mock.patch.object(sd_models.model_data, "sd_model", dummy_model), \
+            mock.patch.object(sd_models, "reload_model_weights", side_effect=lambda *a, **kw: model_reloads.append((a, kw))), \
+            mock.patch.object(sd_vae, "reload_vae_weights", side_effect=lambda *a, **kw: vae_reloads.append((a, kw))), \
+            mock.patch("modules_forge.role_loader.text_encoder_loaded", side_effect=lambda m: loaded_flag[0]):
+        initialize_util.reload_loaded_model_weights()
+        initialize_util.reload_loaded_vae_weights()
+        initialize_util.reload_model_for_text_encoder_change()
+        with_model_runs = len(model_reloads) == 2 and len(vae_reloads) == 1
+    checks["initialize_util reload helpers are no-ops when sd_model is None and reload when a model is loaded"] = (
+        no_model_skips and with_model_runs
+    )
+
+    # 3. UiSettings.run_settings coalesces multiple reload callbacks in one Apply settings click
+    fake_ui = ui_settings.UiSettings()
+    fake_ui.dummy_component = object()
+    keys = list(shared.opts.data_labels.keys())
+    fake_ui.components = [object() if k in ("sd_unet_dtype", "sd_text_encoder_dtype", "attention_kernel", "sd_model_checkpoint", "sd_vae") else fake_ui.dummy_component for k in keys]
+
+    reload_calls = []
+    fake_data = dict(shared.opts.data)
+    fake_data["sd_unet_dtype"] = "Automatic"
+    fake_data["sd_text_encoder_dtype"] = "Automatic"
+    fake_data["attention_kernel"] = "Automatic"
+    fake_data["sd_vae"] = "Automatic"
+    fake_data["sd_model_checkpoint"] = "a.safetensors"
+
+    def make_cb(name):
+        return lambda: reload_calls.append((name, shared.opts.data.get("sd_unet_dtype"), shared.opts.data.get("attention_kernel")))
+
+    with mock.patch.dict(shared.opts.data, fake_data, clear=True), \
+            mock.patch.object(shared.opts, "save", lambda fn: None), \
+            mock.patch.object(shared.opts.data_labels["sd_unet_dtype"], "onchange", make_cb("unet_dtype")), \
+            mock.patch.object(shared.opts.data_labels["sd_text_encoder_dtype"], "onchange", make_cb("te_dtype")), \
+            mock.patch.object(shared.opts.data_labels["attention_kernel"], "onchange", make_cb("attn")), \
+            mock.patch.object(shared.opts.data_labels["sd_model_checkpoint"], "onchange", make_cb("ckpt")), \
+            mock.patch.object(shared.opts.data_labels["sd_vae"], "onchange", make_cb("vae")):
+        args1 = [
+            "fp16" if k == "sd_unet_dtype"
+            else "bf16" if k == "sd_text_encoder_dtype"
+            else "pytorch" if k == "attention_kernel"
+            else fake_data.get(k, shared.opts.data_labels[k].default)
+            for k in keys
+        ]
+        _, msg1 = fake_ui.run_settings(*args1)
+        calls1 = list(reload_calls)
+
+        reload_calls.clear()
+        args2 = [
+            "fp32" if k == "sd_unet_dtype"
+            else "b.safetensors" if k == "sd_model_checkpoint"
+            else "none" if k == "sd_vae"
+            else shared.opts.data.get(k, shared.opts.data_labels[k].default)
+            for k in keys
+        ]
+        _, msg2 = fake_ui.run_settings(*args2)
+        calls2 = list(reload_calls)
+
+    checks["UiSettings.run_settings coalesces multi-setting reloads into a single reload callback"] = (
+        len(calls1) == 1
+        and calls1[0] == ("unet_dtype", "fp16", "pytorch")
+        and "3 settings changed" in msg1
+        and len(calls2) == 2
+        and ("ckpt", "fp32", "pytorch") in calls2
+        and ("vae", "fp32", "pytorch") in calls2
+        and "3 settings changed" in msg2
+    )
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -238,7 +345,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**reload_checks(), **startup_checks(), **reload_if_changed_checks()}
+        checks = {**reload_checks(), **startup_checks(), **reload_if_changed_checks(), **settings_reload_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

@@ -78,14 +78,21 @@ div.compact{
 
 .gradio-dropdown ul.options{
     z-index: 3000;
-    min-width: fit-content;
-    max-width: inherit;
+    min-width: max-content !important;
+    max-width: calc(100vw - 2rem) !important;
+    white-space: nowrap;
+}
+
+.gradio-dropdown ul.options li.item {
+    width: auto !important;
+    min-width: 100% !important;
+    padding-right: 1.5em;
     white-space: nowrap;
 }
 
 @media (pointer:fine) {
     .gradio-dropdown ul.options li.item {
-        padding: 0.05em 0;
+        padding: 0.05em 1.5em 0.05em 0.25em;
     }
 }
 

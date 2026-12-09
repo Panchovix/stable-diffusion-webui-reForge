@@ -182,11 +182,25 @@ def reload_model_for_text_encoder_change():
     """Special function to handle text encoder changes that forces model reload"""
     from modules import sd_models
     from modules_forge import role_loader
-    if role_loader.text_encoder_loaded(sd_models.model_data.sd_model):
+    if sd_models.model_data.sd_model is None or role_loader.text_encoder_loaded(sd_models.model_data.sd_model):
         return
     print("Text encoder setting changed - forcing model reload to apply new text encoder")
     # Force model reload by clearing any cached state and reloading
     return sd_models.reload_model_weights(forced_reload=True)
+
+def reload_loaded_model_weights():
+    """Reload the active model when a load-time setting changes; no-op when no model is loaded."""
+    from modules import sd_models
+    if sd_models.model_data.sd_model is None:
+        return None
+    return sd_models.reload_model_weights(forced_reload=True)
+
+def reload_loaded_vae_weights():
+    """Reload the active model's VAE when the VAE setting changes; no-op when no model is loaded."""
+    from modules import sd_models, sd_vae
+    if sd_models.model_data.sd_model is None:
+        return None
+    return sd_vae.reload_vae_weights()
 
 def reload_model_for_compile_change():
     """Reloads the active model once when torch.compile turns on and it was loaded without compile support, the next generation applies the rest"""
@@ -207,18 +221,18 @@ def configure_opts_onchange():
     vae_nan.sync_upcast_attn()
 
     shared.opts.onchange("sd_model_checkpoint", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights)), call=False)
-    shared.opts.onchange("sd_vae", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_weights)), call=False)
-    shared.opts.onchange("sd_vae_overrides_per_model_preferences", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_weights)), call=False)
+    shared.opts.onchange("sd_vae", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_vae_weights)), call=False)
+    shared.opts.onchange("sd_vae_overrides_per_model_preferences", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_vae_weights)), call=False)
     shared.opts.onchange("sd_text_encoder", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_text_encoder_change)), call=False)
-    shared.opts.onchange("sd_text_encoder_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("sd_text_encoder_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_model_weights)), call=False)
     shared.opts.onchange("sd_vae_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_dtype)), call=False)
     shared.opts.onchange("disable_mmap_load_safetensors", lambda: vae_nan.sync_disable_mmap(), call=False)
     shared.opts.onchange("upcast_attn", lambda: vae_nan.sync_upcast_attn(), call=False)
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
     shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
-    shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
-    shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
+    shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_model_weights)), call=False)
+    shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_model_weights)), call=False)
     shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
     shared.opts.onchange("sd_primary_gpu", wrap_queued_call(lambda: main_thread.run_and_wait_result(multigpu.on_primary_device_change)), call=False)
     for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):

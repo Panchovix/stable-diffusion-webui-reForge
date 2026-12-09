@@ -413,6 +413,9 @@ def ui_gradio4_checks():
         and css_src.count("#txt2img_generate, #img2img_generate, #video_generate, #audio_generate {") == 1
         and "#txt2img_generate, #img2img_generate {" not in css_src
         and "overflow: overlay" not in css_src
+        and "min-width: max-content !important;" in css_src
+        and "max-width: calc(100vw - 2rem) !important;" in css_src
+        and "width: auto !important;" in css_src
     )
 
     # 7. Node --check & VM execution on JS files
@@ -422,9 +425,11 @@ def ui_gradio4_checks():
         os.path.join(ROOT, "javascript", "aspectRatioOverlay.js"),
         os.path.join(ROOT, "extensions-builtin", "mobile", "javascript", "mobile.js"),
     ]
-    for p in js_paths:
+    dd_js = os.path.join(ROOT, "javascript", "dropdown_options.js")
+    for p in js_paths + [dd_js]:
         res_chk = subprocess.run(["node", "--check", p], capture_output=True, text=True)
         assert res_chk.returncode == 0, f"node --check failed for {p}: {res_chk.stderr}"
+    checks["javascript/dropdown_options.js exists and passes node --check"] = os.path.isfile(dd_js)
     node_res = subprocess.run(["node", "-e", NODE_JS_HARNESS, *js_paths], capture_output=True, text=True)
     checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"] = (
         node_res.returncode == 0 and node_res.stdout.strip().splitlines()[-1:] == ["NODE_OK"]

@@ -1,6 +1,6 @@
 import gradio as gr
 
-from modules import ui_common, shared, script_callbacks, scripts, sd_models, sysinfo, timer, shared_items
+from modules import errors, ui_common, shared, script_callbacks, scripts, sd_models, sysinfo, timer, shared_items
 from modules.call_queue import wrap_gradio_call_no_job
 from modules.options import options_section
 from modules.shared import opts
@@ -58,6 +58,17 @@ def create_setting_component(key, is_quicksettings=False):
     return res
 
 
+_COALESCED_RELOAD_KEYS = (
+    "sd_model_checkpoint",
+    "sd_text_encoder",
+    "sd_text_encoder_dtype",
+    "sd_unet_dtype",
+    "attention_kernel",
+    "torch_compile",
+)
+_FULL_MODEL_RELOAD_KEYS = ("sd_unet_dtype", "sd_text_encoder_dtype", "attention_kernel")
+
+
 class UiSettings:
     submit = None
     result = None
@@ -74,16 +85,62 @@ class UiSettings:
 
     def run_settings(self, *args):
         changed = []
+        pending = []
 
         for key, value, comp in zip(opts.data_labels.keys(), args, self.components):
             assert comp == self.dummy_component or opts.same_type(value, opts.data_labels[key].default), f"Bad value for setting {key}: {value}; expecting {type(opts.data_labels[key].default).__name__}"
-
-        for key, value, comp in zip(opts.data_labels.keys(), args, self.components):
             if comp == self.dummy_component:
                 continue
+            option = opts.data_labels[key]
+            if not option.do_not_save and opts.data.get(key, option.default) != value:
+                pending.append((key, value))
 
-            if opts.set(key, value):
-                changed.append(key)
+        reload_pending = [(k, v) for k, v in pending if k in _COALESCED_RELOAD_KEYS]
+        if len(reload_pending) <= 1:
+            for key, value in pending:
+                if opts.set(key, value):
+                    changed.append(key)
+        else:
+            rollback = []
+            reload_set = set(_COALESCED_RELOAD_KEYS)
+            for key, value in reload_pending:
+                existed = key in opts.data
+                oldval = opts.data.get(key, opts.data_labels[key].default)
+                if opts.set(key, value, run_callbacks=False):
+                    rollback.append((key, existed, oldval))
+                    changed.append(key)
+
+            for key, value in pending:
+                if key not in reload_set and opts.set(key, value):
+                    changed.append(key)
+
+            changed_reload = {k for k, _, _ in rollback}
+            callback_keys = []
+            if "sd_model_checkpoint" in changed_reload:
+                callback_keys = ["sd_model_checkpoint"]
+            else:
+                full_match = next((k for k in _FULL_MODEL_RELOAD_KEYS if k in changed_reload), None)
+                if full_match is not None:
+                    callback_keys = [full_match]
+                else:
+                    callback_keys = [k for k in ("sd_text_encoder", "torch_compile") if k in changed_reload]
+
+            for cb_key in callback_keys:
+                cb = opts.data_labels[cb_key].onchange
+                if cb is None:
+                    continue
+                try:
+                    cb()
+                except Exception as e:
+                    errors.display(e, f"changing setting {cb_key}")
+                    for r_key, r_existed, r_old in reversed(rollback):
+                        if r_existed:
+                            opts.data[r_key] = r_old
+                        else:
+                            opts.data.pop(r_key, None)
+                        if r_key in changed:
+                            changed.remove(r_key)
+                    break
 
         try:
             opts.save(shared.config_filename)
