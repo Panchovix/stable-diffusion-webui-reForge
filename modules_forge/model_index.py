@@ -191,7 +191,7 @@ def detect(path, header, base):
 
     if any(mark in key for key in sd for mark in LORA_KEYS):
         return {'role': 'lora', 'prefix': None}
-    if 'bb.layers.1.blocks.0.attn.relative_position_index' in sd:
+    if 'bb.layers.1.blocks.0.attn.relative_position_index' in sd or 'decoder.pyramid_necks.0.weight' in sd:
         return {'role': 'background_removal', 'tool': 'birefnet', 'prefix': ''}
     if (
         ('scale_head.2.weight' in sd or 'points_head.projects.0.weight' in sd or 'head.projects.0.weight' in sd)

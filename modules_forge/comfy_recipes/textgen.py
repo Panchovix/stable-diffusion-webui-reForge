@@ -1,5 +1,5 @@
-# Recipes from ComfyUI comfy_extras/nodes_textgen.py at 026ed501 (_generate_text and TextGenerateV2, lines 12-140, and
-# TextGenerateLTX2Prompt, lines 297-343, with the LTX2 system prompts it uses, copied as they are). Each recipe is the
+# Recipes from ComfyUI comfy_extras/nodes_textgen.py (_generate_text and TextGenerateV2 pinned to 58273d24 without
+# node/model_state/dynprompt layer, and TextGenerateLTX2Prompt at 026ed501 with LTX2 system prompts). Each recipe is
 # node method named above it without the node layer: it takes the text encoder and returns the generated text and the
 # reasoning. Nothing goes to server.PromptServer: the generated ids are decoded once, with no progress text.
 # tools/comfy_contract.json keeps the hash of every upstream body.

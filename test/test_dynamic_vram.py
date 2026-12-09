@@ -376,9 +376,12 @@ def stage_checks():
     checks = {}
 
     @contextlib.contextmanager
-    def node_end(aimdo, headroom=0, available=64 * 1024 ** 3, loglevel=None):
+    def node_end(aimdo, headroom=0, available=64 * 1024 ** 3, loglevel=None, dyn_models=()):
         calls = []
         record = lambda name: (lambda *a, **kw: calls.append((name, *a)) or 0)
+        def _loaded():
+            calls.append(("loaded_models",))
+            return list(dyn_models)
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(comfy.memory_management, "aimdo_enabled", aimdo))
             stack.enter_context(mock.patch.object(comfy.memory_management, "RAM_CACHE_HEADROOM", headroom))
@@ -386,26 +389,30 @@ def stage_checks():
             stack.enter_context(mock.patch.object(args_parser, "args", types.SimpleNamespace(loglevel=loglevel)))
             stack.enter_context(mock.patch.dict(os.environ, {"SD_WEBUI_LOG_LEVEL": ""}))
             for module, name in ((comfy_aimdo.control, "analyze"), (comfy.model_prefetch, "cleanup_prefetch_queues"), (comfy.model_management, "reset_cast_buffers"),
-                                 (comfy_aimdo.model_vbar, "vbars_reset_watermark_limits"), (comfy.model_management, "free_pins"),
-                                 (comfy.model_management, "cleanup_models_gc"), (comfy.memory_management, "set_ram_cache_release_state"),
-                                 (comfy.model_management, "unload_all_models")):
+                                 (comfy_aimdo.model_vbar, "vbars_reset_watermark_limits"), (comfy.model_management, "cleanup_ephemeral_models"),
+                                 (comfy.model_management, "free_pins"), (comfy.model_management, "cleanup_models_gc"),
+                                 (comfy.memory_management, "set_ram_cache_release_state"), (comfy.model_management, "unload_all_models")):
                 stack.enter_context(mock.patch.object(module, name, record(name)))
+            stack.enter_context(mock.patch.object(comfy.model_management, "loaded_models", _loaded))
             yield calls
 
+    dyn_pin = {"cuda:0": {"active": True}}
+    dyn_dummy = types.SimpleNamespace(is_dynamic=lambda: True, load_device="cuda:0", model=types.SimpleNamespace(dynamic_pins=dyn_pin))
     with node_end(False) as calls:
         dynamic_vram.after_stage()
-    checks["after_stage without dynamic VRAM does nothing"] = calls == []
-    with node_end(True) as calls:
+    checks["after_stage without dynamic VRAM only cleans up ephemeral models"] = calls == [("cleanup_ephemeral_models",)]
+    with node_end(True, dyn_models=[dyn_dummy]) as calls:
         dynamic_vram.after_stage()
     with node_end(True, loglevel="DEBUG") as debug:
         dynamic_vram.after_stage()
-    checks["after_stage with dynamic VRAM: cleanup_prefetch_queues, reset_cast_buffers and vbars_reset_watermark_limits in the order of execution.py, analyze first only at DEBUG"] = (
-        calls == [("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("vbars_reset_watermark_limits",)]
-        and debug == [("analyze",), ("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("vbars_reset_watermark_limits",)])
+    checks["after_stage with dynamic VRAM: cleanup_prefetch_queues, reset_cast_buffers, deactivates dynamic pins, vbars_reset_watermark_limits, cleanup_ephemeral_models"] = (
+        calls == [("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("loaded_models",), ("vbars_reset_watermark_limits",), ("cleanup_ephemeral_models",)]
+        and debug == [("analyze",), ("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("loaded_models",), ("vbars_reset_watermark_limits",), ("cleanup_ephemeral_models",)]
+        and dyn_pin["cuda:0"]["active"] is False)
     with node_end(True, headroom=10 * 1024 ** 3, available=4 * 1024 ** 3) as pressure:
         dynamic_vram.after_stage()
     checks["after_stage frees pins by the RAM shortfall under the headroom of the generation plus 512 MB, as the executor of the pin"] = (
-        pressure[-1] == ("free_pins", 6 * 1024 ** 3 + 512 * 1024 ** 2) and len(pressure) == 4)
+        pressure[-1] == ("free_pins", 6 * 1024 ** 3 + 512 * 1024 ** 2) and len(pressure) == 6)
 
     class Tracker:
         made = []
@@ -413,9 +420,6 @@ def stage_checks():
         def __init__(self):
             self.log = []
             Tracker.made.append(self)
-
-        def start(self):
-            self.log.append("start")
 
         def add(self, outputs):
             self.log.append(("add", outputs))
@@ -443,9 +447,9 @@ def stage_checks():
             except ValueError:
                 raised = True
     checks["generation without dynamic VRAM tracks nothing and sets nothing"] = off == [] and Tracker.made[:1] == [inside]
-    checks["generation with dynamic VRAM: PromptModelTracker start, the RAM headroom of the pin cache during the generation and 0 after, cleanup_models_gc, the models added, a nested generation inside the outer one"] = (
+    checks["generation with dynamic VRAM: PromptModelTracker add/end, the RAM headroom of the pin cache during the generation and 0 after, cleanup_models_gc, a nested generation inside the outer one"] = (
         on == [("set_ram_cache_release_state", None, headroom), ("cleanup_models_gc",), ("set_ram_cache_release_state", None, 0)]
-        and inside.log == ["start", ("add", ["unet", "clip", "vae", "audio_vae"]), "end"] and nested is inside and dynamic_vram.tracker is None and len(Tracker.made) == 2)
+        and inside.log == [("add", ["unet", "clip", "vae", "audio_vae"]), "end"] and nested is inside and dynamic_vram.tracker is None and len(Tracker.made) == 2)
     checks["generation that fails runs the end of a stage once and keeps the error"] = raised and [c[0] for c in failed].count("reset_cast_buffers") == 1 and dynamic_vram.tracker is None
     with mock.patch.object(comfy.model_patcher, "PromptModelTracker", Tracker), mock.patch.object(comfy.model_management, "DISABLE_SMART_MEMORY", True):
         with node_end(False) as no_smart_off:

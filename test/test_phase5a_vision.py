@@ -73,24 +73,28 @@ def run_checks() -> dict[str, bool]:
 
     with tempfile.TemporaryDirectory() as td:
         birefnet_p = os.path.join(td, "background_removal", "birefnet_test.safetensors")
+        birefnet_v2_p = os.path.join(td, "background_removal", "birefnet_v2_test.safetensors")
         moge_v1_p = os.path.join(td, "geometry_estimation", "moge_v1_test.safetensors")
         moge_v2_p = os.path.join(td, "geometry_estimation", "moge_v2_test.safetensors")
         moge_v3_p = os.path.join(td, "geometry_estimation", "moge_v3_test.safetensors")
         sam3d_p = os.path.join(td, "detection", "sam3d_body_test.safetensors")
 
         _write_safetensors(birefnet_p, {"bb.layers.1.blocks.0.attn.relative_position_index": [1, 49, 49]})
+        _write_safetensors(birefnet_v2_p, {"decoder.pyramid_necks.0.weight": [64, 64, 1, 1]})
         _write_safetensors(moge_v1_p, {"head.projects.0.weight": [1, 1], "backbone.blocks.0.attn.qkv.weight": [3, 1]})
         _write_safetensors(moge_v2_p, {"points_head.projects.0.weight": [1, 1], "encoder.backbone.blocks.0.attn.qkv.weight": [3, 1]})
         _write_safetensors(moge_v3_p, {"scale_head.2.weight": [1, 1], "backbone.encoder.layer.0.attention.attention.query.weight": [1, 1]})
         _write_safetensors(sam3d_p, {"ray_cond_emb.norm.weight": [1], "ray_cond_emb_hand.conv.weight": [1, 1, 1, 1]})
 
         s_biref = model_index.scan(birefnet_p)
+        s_biref_v2 = model_index.scan(birefnet_v2_p)
         s_m1 = model_index.scan(moge_v1_p)
         s_m2 = model_index.scan(moge_v2_p)
         s_m3 = model_index.scan(moge_v3_p)
         s_s3d = model_index.scan(sam3d_p)
-        checks["model_index.scan detects birefnet, moge v1/v2/v3, and sam3d_body"] = (
+        checks["model_index.scan detects birefnet, birefnet_v2, moge v1/v2/v3, and sam3d_body"] = (
             s_biref.get("role") == "background_removal" and s_biref.get("tool") == "birefnet"
+            and s_biref_v2.get("role") == "background_removal" and s_biref_v2.get("tool") == "birefnet"
             and all(s.get("role") == "geometry_estimation" and s.get("tool") == "moge" for s in (s_m1, s_m2, s_m3))
             and s_s3d.get("role") == "detection" and s_s3d.get("tool") == "sam3d_body"
         )

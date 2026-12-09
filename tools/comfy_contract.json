@@ -72,7 +72,7 @@
   "comfy.sampler_helpers._prepare_sampling": "0b3d898aa44db36a00fe818a4b2e0a5033f61bfe89f478a5e534529cb7077b45",
   "comfy.sampler_helpers.prepare_model_patcher": "aa02c52899ed46f22b4d5bc19941bc13b7dfbb838f81ff585915b93e4a72e5d7",
   "comfy.sampler_helpers.prepare_sampling": "22d7ff05c510bf66f3e3def139a793b8b1ed3ededd5f56a9bacf6a64e7730537",
-  "comfy.samplers.CFGGuider.inner_sample": "7d6bd2b2962f34843827d635059e11b8b061846c26e263916ecb491a3d669ca0",
+  "comfy.samplers.CFGGuider.inner_sample": "c2603125ab580af55fb6bcca7c7e1e40bff33d194ef4260de1ffa5f405a025d2",
   "comfy.samplers.CFGGuider.outer_sample": "d7c7591a30e9d2109601e6babe528143c291fc5d3deab941ff4fc8e4d3f7c7c1",
   "comfy.samplers.CFGGuider.predict_noise": "35ed440a186960abb86f9ee81277cb03f4f3b6c0e786bf851554f0996ee37b5c",
   "comfy.samplers.CFGGuider.sample": "7aade8310df7f6f2df07af6c59bfb4fe9033ac2a8818c384ce38dd7f2edea120",
@@ -81,11 +81,11 @@
   "comfy.samplers.KSampler.sample": "abbe8777d2312f94c97686ff80b4f324fd651334bcf19a5625b5c1b066cdad72",
   "comfy.samplers.KSampler.set_steps": "295b4aeaee55cac34930f2dd106b7ad40540e8301d99f168ea1c54d8236dc1ae",
   "comfy.samplers.Sampler.max_denoise": "b7d77b0456c3c516f37bf5f38b36693a8fbbd23c1f26cf111e60d36fc478dbe0",
-  "comfy.samplers._calc_cond_batch": "896c0685a58034d8c70652ae4adff8bf75ddc804f0c6c11ef1b043444c26a1ff",
+  "comfy.samplers._calc_cond_batch": "59eb9bf3260269c08866f345e30e58d0f512b48f0909c79fb6f058ec408971e0",
   "comfy.samplers.calc_cond_batch": "f42edaea3d4111107cf9817fa8239812f4bef243855ac233724beb89be479609",
   "comfy.samplers.calculate_sigmas": "76fc50b0637150a0d4c551c838bda2e3edf1a561815b4b5a3730756c490e1e01",
   "comfy.samplers.cfg_function": "dc6e5b26dd4c0caca997ee6a6b7a6299a8ed232a2d0fca0c80d19f59087b3d66",
-  "comfy.samplers.get_area_and_mult": "dbe1d73fc788ef886bbcd63f2eabe528981fde66b5eb5b07da56b630197a94da",
+  "comfy.samplers.get_area_and_mult": "90f8df45186e45965705074742445d91d4d77c0bb421ed0758e883f0fb754fb2",
   "comfy.samplers.process_conds": "b19fda51daab716f688169d6f1c4b8b8c4e138344aa3c34bfa4cdbf051331142",
   "comfy.samplers.sampling_function": "b3208bf0c3a8c0670e0bd45e3dc3e1c0c6879106afb42fbc6d88e11f3c9fbd08",
   "comfy.sd.VAE.__init__": "0b3fd15f5c3a81467c505de6ee43b09f72af743a44ab8a1aa332acc5077f55db",
@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
-  "describe": "v0.46.0-64-g026ed501"
+  "commit": "58273d2439ecefee61d35f13da213f08113678e8",
+  "describe": "v0.47.0-51-g58273d24"
  },
  "flags": [
   "--async-offload",
@@ -1189,11 +1189,11 @@
    "symbol": "TextGenerateLTX2Prompt.execute"
   },
   "textgen.text_generate_v2": {
-   "body_hash": "dea334caa5407fe383689547e696c78bb1d5eb5dc17350a3167a236dfd0e9941",
-   "commit": "026ed501",
+   "body_hash": "91fec87949401276eba2c7700ea40c8529416016862333a361e29e8775d2ff39",
+   "commit": "58273d24",
    "local_delta": {
     "hash": "3ac8684387d423f47e11093d92492a3aa615b594e99dda5c5b6b4f438658edea",
-    "note": "no node layer: node_id is None instead of the hidden unique_id, _generate_text does not use it"
+    "note": "no node/model_state/dynprompt layer: node_id is None and single-turn uses CLIP.generate ephemeral state"
    },
    "source": "comfy_extras/nodes_textgen.py",
    "symbol": "TextGenerateV2.execute"

@@ -6,21 +6,26 @@ tracker = None
 def after_stage():
     # execution.py of the pin after each node: the finally of execute(), then the RAM pressure check of the executor
     import comfy.memory_management
+    import comfy.model_management
 
+    if comfy.memory_management.aimdo_enabled:
+        import comfy.model_prefetch
+        import comfy.system_memory
+        import comfy_aimdo.control
+        import comfy_aimdo.model_vbar
+        from modules_forge import args_parser, bootstrap
+
+        if bootstrap.console_log_level(args_parser.args) == "DEBUG":
+            comfy_aimdo.control.analyze()
+        comfy.model_prefetch.cleanup_prefetch_queues()
+        comfy.model_management.reset_cast_buffers()
+        for model in comfy.model_management.loaded_models():
+            if model is not None and model.is_dynamic():
+                model.model.dynamic_pins[model.load_device]["active"] = False
+        comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
+    comfy.model_management.cleanup_ephemeral_models()
     if not comfy.memory_management.aimdo_enabled:
         return
-    import comfy.model_management
-    import comfy.model_prefetch
-    import comfy.system_memory
-    import comfy_aimdo.control
-    import comfy_aimdo.model_vbar
-    from modules_forge import args_parser, bootstrap
-
-    if bootstrap.console_log_level(args_parser.args) == "DEBUG":
-        comfy_aimdo.control.analyze()
-    comfy.model_prefetch.cleanup_prefetch_queues()
-    comfy.model_management.reset_cast_buffers()
-    comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
 
     ram_shortfall = comfy.memory_management.RAM_CACHE_HEADROOM - comfy.system_memory.virtual_memory_available()
     if comfy.model_management.should_free_pins_for_ram_pressure(ram_shortfall):
@@ -40,7 +45,6 @@ def generation():
     import comfy.model_patcher
 
     tracker = comfy.model_patcher.PromptModelTracker()
-    tracker.start()
     ram_headroom = min(10.0, max(2.0, comfy.model_management.total_ram * 0.10 / 1024.0))
     comfy.memory_management.set_ram_cache_release_state(None, int(ram_headroom * (1024 ** 3)))
     comfy.model_management.cleanup_models_gc()
