@@ -1,0 +1,368 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+import gradio as gr
+import torch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+def _load_module(name, path, extra_sys_path=None):
+    if extra_sys_path and extra_sys_path not in sys.path:
+        sys.path.insert(0, extra_sys_path)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _make_dummy_patcher(sampling_cls=None):
+    import comfy.model_patcher
+    import comfy.model_sampling
+
+    if sampling_cls is None:
+        sampling_cls = type("FlowCONST", (comfy.model_sampling.ModelSamplingDiscreteFlow, comfy.model_sampling.CONST), {})
+    ms = sampling_cls()
+    if isinstance(ms, comfy.model_sampling.ModelSamplingDiscreteFlow):
+        ms.set_parameters(shift=3.0, multiplier=1.0)
+    elif isinstance(ms, comfy.model_sampling.CONST):
+        ms.sigma_min = 0.0
+        ms.sigma_max = 1.0
+
+    class _DummyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model_sampling = ms
+            self.model_config = types.SimpleNamespace(unet_config={"model_channels": 320})
+            self.latent_format = types.SimpleNamespace(process_in=lambda x: x, process_out=lambda x: x)
+
+    return comfy.model_patcher.ModelPatcher(
+        _DummyModel(),
+        load_device=torch.device("cpu"),
+        offload_device=torch.device("cpu"),
+    )
+
+
+def test_torch_compile_builtin_and_hidden_settings():
+    from modules import scripts, shared, shared_options
+
+    keys = (
+        "torch_compile",
+        "torch_compile_mode",
+        "torch_compile_backend",
+        "torch_compile_cudagraphs",
+        "torch_compile_static",
+        "torch_compile_emulate_precision_casts",
+        "torch_compile_options",
+        "torch_compile_eager",
+    )
+    for k in keys:
+        info = shared_options.options_templates[k]
+        assert info.section == (None, "Hidden options"), f"{k} section={info.section}"
+
+    mod = _load_module(
+        "test_forge_torch_compile",
+        os.path.join(ROOT, "extensions-builtin", "sd_forge_torch_compile", "scripts", "forge_torch_compile.py"),
+    )
+    script = mod.TorchCompileForForge()
+    assert script.sorting_priority == 18
+    assert script.title() == "torch.compile"
+    assert script.show(False) is scripts.AlwaysVisible
+
+    with gr.Blocks():
+        controls = script.ui()
+    assert len(controls) == 8
+
+    snapshot = {k: getattr(shared.opts, k) for k in keys}
+    try:
+        script._last_synced = script._read_opts_tuple()
+        with mock.patch("modules.initialize_util.reload_model_for_compile_change") as reload_mock:
+            # No-op when values match
+            script.process(None, *script._last_synced)
+            assert reload_mock.call_count == 0
+
+            # Delta changing torch_compile triggers reload and updates only that key
+            new_vals = list(script._last_synced)
+            new_vals[0] = "on" if new_vals[0] != "on" else "off"
+            new_vals[7] = not bool(new_vals[7])
+            script.process(None, *new_vals)
+            assert getattr(shared.opts, "torch_compile") == new_vals[0]
+            assert getattr(shared.opts, "torch_compile_eager") == new_vals[7]
+            assert reload_mock.call_count == 1
+    finally:
+        for k, v in snapshot.items():
+            shared.opts.set(k, v, run_callbacks=False)
+
+
+def test_sampler_and_scheduler_param_selectors():
+    from modules import shared_options
+
+    sched_sel = shared_options.options_templates["scheduler_params_selector"]
+    assert sched_sel.section == ("scheduler-params", "Scheduler parameters")
+    assert sched_sel.category_id == "sd"
+    assert sched_sel.do_not_save is True
+    reforge_sel = shared_options.options_templates["reforge_sampler_params_selector"]
+    assert reforge_sel.section == ("reforge-sampler-params", "reForge Sampler Parameters")
+    assert reforge_sel.category_id == "sd"
+    assert reforge_sel.do_not_save is True
+
+    # Ensure Custom Sampler Parameters, Scheduler parameters, and reForge Sampler Parameters stay distinct
+    sections_seen = set()
+    sched_keys = set()
+    reforge_keys = set()
+    for key, info in shared_options.options_templates.items():
+        sec_id = info.section[0]
+        if sec_id:
+            sections_seen.add(sec_id)
+        if sec_id == "scheduler-params" and key != "scheduler_params_selector":
+            sched_keys.add(key)
+        elif sec_id == "reforge-sampler-params" and key != "reforge_sampler_params_selector":
+            reforge_keys.add(key)
+
+    assert {"custom-sampler-params", "scheduler-params", "reforge-sampler-params"} <= sections_seen
+
+    mapped_sched = {k for group in shared_options.SCHEDULER_PARAM_GROUPS.values() for k in group}
+    mapped_reforge = {k for group in shared_options.REFORGE_SAMPLER_PARAM_GROUPS.values() for k in group}
+    assert mapped_sched == sched_keys, f"Scheduler map mismatch: extra={mapped_sched - sched_keys}, missing={sched_keys - mapped_sched}"
+    assert mapped_reforge == reforge_keys, f"reForge sampler map mismatch: extra={mapped_reforge - reforge_keys}, missing={reforge_keys - mapped_reforge}"
+
+    from modules import scripts
+    from modules.ui_settings import UiSettings
+
+    settings_ui = UiSettings()
+    dummy_scripts = types.SimpleNamespace(callback_names=[], scripts=[])
+    with gr.Blocks():
+        dummy_comp = gr.Textbox()
+    with mock.patch.object(scripts, "scripts_txt2img", dummy_scripts), \
+         mock.patch.object(scripts, "scripts_img2img", dummy_scripts), \
+         mock.patch.object(scripts, "scripts_postproc", dummy_scripts):
+        settings_ui.create_ui(loadsave=types.SimpleNamespace(create_ui=lambda: None), dummy_component=dummy_comp)
+    assert "scheduler_params_selector" in settings_ui.component_dict
+    assert "reforge_sampler_params_selector" in settings_ui.component_dict
+    assert "torch_compile" not in settings_ui.component_dict
+    assert any(
+        "reforge_settings_param_groups" in str(getattr(c, "value", ""))
+        for c in settings_ui.interface.blocks.values()
+    )
+
+    # Verify JSON mapping payload shape
+    raw_groups = json.dumps({
+        "setting_scheduler_params_selector": shared_options.SCHEDULER_PARAM_GROUPS,
+        "setting_reforge_sampler_params_selector": shared_options.REFORGE_SAMPLER_PARAM_GROUPS,
+    })
+    parsed = json.loads(raw_groups)
+    assert "Karras" in parsed["setting_scheduler_params_selector"]
+    assert "Euler" in parsed["setting_reforge_sampler_params_selector"]
+
+
+def test_classic_unet_tweaks_consolidation():
+    import comfy.model_sampling
+    from modules_forge import feature_gate
+
+    removed = (
+        "sd_forge_freeu",
+        "sd_forge_sag",
+        "sd_forge_hypertile",
+        "sd_forge_kohya_hrfix",
+        "sd_forge_latent_modifier",
+    )
+    for ext in removed:
+        assert not os.path.exists(os.path.join(ROOT, "extensions-builtin", ext)), f"Old extension still present: {ext}"
+
+    assert feature_gate.GATES["Classic UNet Tweaks"].enabled == (0, 7, 10, 15, 23, 27, 32, 40, 46)
+    assert '"APG\'s now your CFG" and Guidance Limiter for reForge' not in feature_gate.GATES
+    assert "DynamicThresholding (CFG-Fix) Integrated" not in feature_gate.GATES
+
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_classic_unet_tweaks")
+    mod = _load_module(
+        "test_classic_unet_tweaks",
+        os.path.join(ext_root, "scripts", "classic_unet_tweaks.py"),
+        extra_sys_path=ext_root,
+    )
+    script = mod.ClassicUnetTweaksForForge()
+    assert script.title() == "Classic UNet Tweaks"
+    with gr.Blocks():
+        controls = script.ui()
+    assert len(controls) == 48
+    for idx in feature_gate.GATES["Classic UNet Tweaks"].enabled:
+        assert isinstance(controls[idx], gr.Checkbox), f"Index {idx} is not a Checkbox"
+
+    discrete_cls = type("DiscreteEPS", (comfy.model_sampling.ModelSamplingDiscrete, comfy.model_sampling.EPS), {})
+    p = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=_make_dummy_patcher(discrete_cls))),
+        extra_generation_params={},
+    )
+    script.apply_freeu(p, True, 1.1, 1.2, 0.9, 0.2, 0.1, 0.8)
+    assert p.extra_generation_params["freeu_enabled"] is True
+    assert p.extra_generation_params["freeu_start"] == 0.1
+    assert p.extra_generation_params["freeu_end"] == 0.8
+
+
+def test_apg_flow_and_guidance_limiter():
+    import comfy.model_sampling
+
+    ext_root = os.path.join(ROOT, "extensions-builtin", "reForge-APGIsYourCFG")
+    mod = _load_module(
+        "test_nodes_apg",
+        os.path.join(ext_root, "APGIsYourCFG", "nodes_APGImYourCFGNow.py"),
+        extra_sys_path=ext_root,
+    )
+    req = mod.APG_ImYourCFGNow.INPUT_TYPES()["required"]
+    assert req["momentum"][1]["default"] == 0.0
+    assert req["adaptive_momentum"][1]["default"] == 0.0
+    assert req["norm_threshold"][1]["default"] == 5.0
+    assert req["eta"][1]["default"] == 1.0
+
+    dummy = _make_dummy_patcher()
+    (patched,) = mod.APG_ImYourCFGNow().patch(dummy, momentum=0.0, adaptive_momentum=0.0, norm_threshold=0.0, eta=1.0)
+    pre_cfg = patched.model_options["sampler_pre_cfg_function"][0]
+
+    for shape in ((1, 16, 8, 8), (1, 16, 3, 8, 8)):
+        for dtype, tol in ((torch.float32, 1e-5), (torch.bfloat16, 0.2)):
+            torch.manual_seed(0)
+            cond = torch.randn(shape, dtype=dtype)
+            uncond = torch.randn(shape, dtype=dtype)
+            cond_scale = 4.5
+            out = pre_cfg({
+                "conds_out": [cond, uncond],
+                "sigma": torch.tensor([0.5]),
+                "cond_scale": cond_scale,
+                "model": patched.model,
+            })
+            cfg_reconstructed = uncond + (out[0] - uncond) * cond_scale
+            expected_cfg = uncond + (cond - uncond) * cond_scale
+            assert torch.allclose(cfg_reconstructed.float(), expected_cfg.float(), atol=tol), f"CFG mismatch for shape {shape}, dtype={dtype}"
+
+    # Guidance limiter bypasses guidance outside [guidance_sigma_end, guidance_sigma_start]
+    (limited,) = mod.APG_ImYourCFGNow().patch(
+        dummy,
+        momentum=-0.5,
+        norm_threshold=2.0,
+        eta=0.2,
+        guidance_limiter=True,
+        guidance_sigma_start=0.7,
+        guidance_sigma_end=0.2,
+    )
+    lim_fn = limited.model_options["sampler_pre_cfg_function"][0]
+    c = torch.ones((1, 4, 4, 4))
+    u = torch.zeros((1, 4, 4, 4))
+    bypassed = lim_fn({"conds_out": [c, u], "sigma": torch.tensor([0.9]), "cond_scale": 5.0, "model": limited.model})
+    assert torch.allclose(bypassed[0], u + (c - u) / 5.0)
+
+
+def test_dynamic_thresholding_flow_bf16():
+    import comfy.model_sampling
+
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_dynamic_thresholding")
+    mod = _load_module(
+        "test_dynthres_node",
+        os.path.join(ext_root, "lib_dynamic_thresholding", "dynthres.py"),
+        extra_sys_path=ext_root,
+    )
+    dummy = _make_dummy_patcher()
+    (full_patched,) = mod.DynamicThresholdingComfyNode().patch(
+        dummy, 7.0, 0.99, "Half Cosine Up", 1.0, "Half Cosine Down", 1.0, 1.0, "enable", "MEAN", "STD", 0.5
+    )
+    (simple_patched,) = mod.DynamicThresholdingSimpleComfyNode().patch(dummy, 7.0, 0.99)
+
+    torch.manual_seed(42)
+    x_in = torch.randn((1, 16, 16, 16), dtype=torch.bfloat16)
+    cond = torch.randn((1, 16, 16, 16), dtype=torch.bfloat16) * 8.0
+    uncond = torch.randn((1, 16, 16, 16), dtype=torch.bfloat16) * 2.0
+
+    for name, fn in (
+        ("full", full_patched.model_options["sampler_cfg_function"]),
+        ("simple", simple_patched.model_options["sampler_cfg_function"]),
+    ):
+        res = fn({"input": x_in, "cond": cond, "uncond": uncond, "cond_scale": 9.0, "sigma": torch.tensor([0.6]), "model": dummy.model})
+        assert torch.isfinite(res).all(), f"Non-finite output from {name} DynThresh"
+        assert res.dtype == torch.bfloat16 or res.is_floating_point()
+
+
+def test_dit_guidance_slg_and_nag():
+    import comfy.model_sampling
+
+    mod = _load_module(
+        "test_forge_dit_guidance",
+        os.path.join(ROOT, "extensions-builtin", "sd_forge_dit_guidance", "scripts", "forge_dit_guidance.py"),
+    )
+    script = mod.DitGuidanceForForge()
+    assert script.title() == "DiT Guidance (SLG & NAG)"
+    assert script.sorting_priority == 15.2
+    with gr.Blocks():
+        controls = script.ui()
+    assert len(controls) == 14
+    assert len(script.infotext_fields) == 14
+
+    # Full SLG patches post_cfg_function, Simple patches unet wrapper / blocks
+    base = _make_dummy_patcher()
+    full_slg = mod.apply_skip_layer_guidance_dit(base, double_layers="7, 8", single_layers="3", mode="Full (CFG+SLG)")
+    assert "sampler_post_cfg_function" in full_slg.model_options
+
+    simple_slg = mod.apply_skip_layer_guidance_dit(base, double_layers="7, 8", single_layers="3", mode="Simple (Uncond only)")
+    assert simple_slg.model_options != base.model_options
+
+    # NAG Guidance: cfg1 optimization disabled, img_slice honored, no input mutation, sigma gate respected
+    nag = mod.apply_nag_guidance(base, nag_scale=5.0, nag_alpha=0.5, nag_tau=1.5, start_percent=0.0, end_percent=1.0)
+    assert nag.model_options.get("disable_cfg1_optimization") is True
+    nag_fn = nag.model_options["transformer_options"]["patches"]["attn1_output_patch"][0]
+
+    raw = torch.tensor([
+        [[1.0, -2.0], [0.5, 0.5], [10.0, 10.0]],
+        [[-1.0, 2.0], [-0.5, 0.5], [10.0, 10.0]],
+    ])
+    raw_copy = raw.clone()
+    out_plain = nag_fn(raw, {"cond_or_uncond": [0, 1]})
+    assert torch.equal(raw, raw_copy), "NAG must not mutate input tensor in place"
+    assert not torch.equal(out_plain[0], raw[0]), "Positive branch must be guided"
+    assert torch.equal(out_plain[1], raw[1]), "Negative branch untouched when img_slice is None"
+
+    out_sliced = nag_fn(raw, {"cond_or_uncond": [0, 1], "img_slice": (0, 2)})
+    assert torch.equal(out_sliced[0, :2], out_sliced[1, :2]), "Both branches receive guided image slice when img_slice is set"
+    assert torch.equal(out_sliced[:, 2:], raw[:, 2:]), "Text tokens outside img_slice remain untouched"
+
+    nag_gated = mod.apply_nag_guidance(base, nag_scale=5.0, nag_alpha=0.5, nag_tau=1.5, start_percent=0.2, end_percent=0.5)
+    nag_gated_fn = nag_gated.model_options["transformer_options"]["patches"]["attn1_output_patch"][0]
+    out_outside = nag_gated_fn(raw, {"cond_or_uncond": [0, 1], "sigmas": torch.tensor([0.95])})
+    assert torch.equal(out_outside, raw), "NAG sigma gate must skip outside [start_percent, end_percent]"
+
+
+def main():
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [sys.argv[0], "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data]
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+
+        tests = [
+            test_torch_compile_builtin_and_hidden_settings,
+            test_sampler_and_scheduler_param_selectors,
+            test_classic_unet_tweaks_consolidation,
+            test_apg_flow_and_guidance_limiter,
+            test_dynamic_thresholding_flow_bf16,
+            test_dit_guidance_slg_and_nag,
+        ]
+        for fn in tests:
+            fn()
+            print(f"PASS {fn.__name__}")
+    print("OK")
+    return 0
+
+
+def test_block3_wave_a():
+    proc = subprocess.run([sys.executable, "-I", "-B", __file__], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())

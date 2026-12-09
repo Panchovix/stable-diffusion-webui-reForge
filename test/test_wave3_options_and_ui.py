@@ -136,7 +136,8 @@ def wave3_checks():
         and section_labels.get("sd_vae_encode_method") == "Classic SD1 / SD2 / SDXL"
         and section_labels.get("auto_backcompat") == "Compatibility (Classic SD1 / SD2 / SDXL)"
         and opts_map["outdir_txt2img_samples"].label == "Output directory for txt2img / txt2media images"
-        and "DPM++ 2M DY CFG++ Settings" in opts_map["dpmpp_2m_dy_cfg_pp_group"].default
+        and "DPM++ 2M DY CFG++" in shared_options.REFORGE_SAMPLER_PARAM_GROUPS
+        and "reforge_sampler_params_selector" in opts_map
     )
 
     # 4. New options & restricted_opts

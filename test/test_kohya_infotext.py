@@ -9,8 +9,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def load_kohya_module():
-    path = os.path.join(ROOT, "extensions-builtin", "sd_forge_kohya_hrfix", "scripts", "kohya_hrfix.py")
-    spec = importlib.util.spec_from_file_location("kohya_hrfix", path)
+    path = os.path.join(ROOT, "extensions-builtin", "sd_forge_classic_unet_tweaks", "scripts", "classic_unet_tweaks.py")
+    spec = importlib.util.spec_from_file_location("classic_unet_tweaks", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -21,9 +21,10 @@ def kohya_infotext_checks():
     from modules import infotext_utils
 
     mod = load_kohya_module()
-    script = mod.KohyaHRFixForForge()
+    script = mod.ClassicUnetTweaksForForge()
     with gr.Blocks():
-        components = script.ui()
+        all_components = script.ui()
+    components = all_components[15:23]
 
     infotext = (
         "masterpiece, best quality\n"
@@ -40,7 +41,7 @@ def kohya_infotext_checks():
     params = infotext_utils.parse_generation_parameters(infotext, skip_fields=[])
 
     restored = {}
-    for output, key in script.infotext_fields:
+    for output, key in script.kohya_infotext_fields:
         raw_val = key(params) if callable(key) else params.get(key)
         valtype = type(output.value)
         if valtype == bool and raw_val == "False":
@@ -54,8 +55,8 @@ def kohya_infotext_checks():
 
     checks = {}
     checks["infotext_fields covers all 8 UI controls and restores all 8 kohya_hrfix_* types and values"] = (
-        len(script.infotext_fields) == len(components) == 8
-        and [comp for comp, _ in script.infotext_fields] == list(components)
+        len(script.kohya_infotext_fields) == len(components) == 8
+        and [comp for comp, _ in script.kohya_infotext_fields] == list(components)
         and restored == {
             "Enabled": True,
             "Block Number": 4,
@@ -72,7 +73,7 @@ def kohya_infotext_checks():
         "prompt\nSteps: 20, Sampler: Euler a, CFG scale: 7, Seed: 1, Size: 512x512",
         skip_fields=[],
     )
-    enabled_key = script.infotext_fields[0][1]
+    enabled_key = script.kohya_infotext_fields[0][1]
     checks["enabled infotext lambda returns False when kohya_hrfix_enabled is absent"] = (
         enabled_key(missing_params) is False
     )

@@ -1,5 +1,15 @@
-from comfy.model_patcher import ModelPatcher
 import torch
+import comfy.model_sampling
+
+
+def project(v0: torch.Tensor, v1: torch.Tensor):
+    dtype = v0.dtype
+    dims = tuple(range(1, v1.ndim)) or (-1,)
+    v1_norm = torch.nn.functional.normalize(v1.float(), dim=dims)
+    v0_f = v0.float()
+    v0_parallel = (v0_f * v1_norm).sum(dim=dims, keepdim=True) * v1_norm
+    v0_orthogonal = v0_f - v0_parallel
+    return v0_parallel.to(dtype), v0_orthogonal.to(dtype)
 
 
 class MomentumBuffer:
@@ -8,20 +18,21 @@ class MomentumBuffer:
         self.running_average = 0
 
     def update(self, update_value: torch.Tensor):
-        new_average = self.momentum * self.running_average
-        self.running_average = update_value + new_average
+        if not torch.is_tensor(self.running_average):
+            self.running_average = update_value
+        else:
+            self.running_average = update_value + self.momentum * self.running_average
 
 
-def project(
-    v0: torch.Tensor,
-    v1: torch.Tensor,
-):
-    dtype = v0.dtype
-    # v0, v1 = v0.double(), v1.double()
-    v1 = torch.nn.functional.normalize(v1, dim=[-1, -2, -3])
-    v0_parallel = (v0 * v1).sum(dim=[-1, -2, -3], keepdim=True) * v1
-    v0_orthogonal = v0 - v0_parallel
-    return v0_parallel.to(dtype), v0_orthogonal.to(dtype)
+def _sigma_progress(model_sampling, sigma: torch.Tensor) -> float:
+    sigma_val = float(sigma[0].item()) if torch.is_tensor(sigma) else float(sigma)
+    if isinstance(model_sampling, comfy.model_sampling.CONST):
+        s_min = float(getattr(model_sampling, "sigma_min", 0.0))
+        s_max = float(getattr(model_sampling, "sigma_max", 1.0))
+        span = max(s_max - s_min, 1e-8)
+        return max(0.0, min(1.0, 1.0 - (sigma_val - s_min) / span))
+    t = float(model_sampling.timestep(sigma)[0].item())
+    return max(0.0, min(1.0, (999.0 - t) / 999.0))
 
 
 def normalized_guidance(
@@ -37,15 +48,13 @@ def normalized_guidance(
         momentum_buffer.update(diff)
         diff = momentum_buffer.running_average
     if norm_threshold > 0:
-        ones = torch.ones_like(diff)
-        diff_norm = diff.norm(p=2, dim=[-1, -2, -3], keepdim=True)
-        scale_factor = torch.minimum(ones, norm_threshold / diff_norm)
+        dims = tuple(range(1, diff.ndim)) or (-1,)
+        diff_norm = diff.float().norm(p=2, dim=dims, keepdim=True).clamp_min(1e-8)
+        scale_factor = torch.minimum(torch.ones_like(diff_norm), norm_threshold / diff_norm).to(diff.dtype)
         diff = diff * scale_factor
     diff_parallel, diff_orthogonal = project(diff, pred_cond)
     normalized_update = diff_orthogonal + eta * diff_parallel
-    pred_guided = pred_cond + (guidance_scale - 1) * normalized_update
-
-    return pred_guided
+    return pred_cond + (guidance_scale - 1.0) * normalized_update
 
 
 class APG_ImYourCFGNow:
@@ -54,130 +63,108 @@ class APG_ImYourCFGNow:
         return {
             "required": {
                 "model": ("MODEL",),
-                "momentum": (
-                    "FLOAT",
-                    {
-                        "default": 0.5,
-                        "min": -1.5,
-                        "max": 1.0,
-                        "step": 0.01,
-                        "round": 0.001,
-                    },
-                ),
-                "adaptive_momentum": (
-                    "FLOAT",
-                    {
-                        "default": 0.180,
-                        "min": 0.0,
-                        "max": 1.0,
-                        "step": 0.001,
-                        "round": 0.001,
-                    },
-                ),
-                "norm_threshold": (
-                    "FLOAT",
-                    {
-                        "default": 15.0,
-                        "min": 0.0,
-                        "max": 50.0,
-                        "step": 0.05,
-                        "round": 0.01,
-                    },
-                ),
-                "eta": (
-                    "FLOAT",
-                    {
-                        "default": 1.0,
-                        "min": 0.0,
-                        "max": 1.0,
-                        "step": 0.1,
-                        "round": 0.01,
-                    },
-                ),
+                "momentum": ("FLOAT", {"default": 0.0, "min": -5.0, "max": 1.0, "step": 0.01, "round": 0.001}),
+                "adaptive_momentum": ("FLOAT", {"default": 0.0, "min": -2.5, "max": 2.5, "step": 0.001, "round": 0.001}),
+                "norm_threshold": ("FLOAT", {"default": 5.0, "min": 0.0, "max": 50.0, "step": 0.1, "round": 0.01}),
+                "eta": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01, "round": 0.01}),
                 "guidance_limiter": ("BOOLEAN", {"default": False}),
                 "guidance_sigma_start": ("FLOAT", {"default": 5.42, "min": -1.0, "max": 10000.0, "step": 0.01, "round": False}),
                 "guidance_sigma_end": ("FLOAT", {"default": 0.28, "min": -1.0, "max": 10000.0, "step": 0.01, "round": False}),
-                "print_data": (
-                    "BOOLEAN",
-                    {
-                        "default": False,
-                    },
-                ),
+                "print_data": ("BOOLEAN", {"default": False}),
             },
         }
 
     RETURN_TYPES = ("MODEL",)
     FUNCTION = "patch"
-
-    CATEGORY = "model_patches/unet"
+    CATEGORY = "model/sampling/custom"
 
     def patch(
         self,
-        model: ModelPatcher,
-        momentum: float = 0.5,
-        adaptive_momentum: float = 0.180,
-        norm_threshold: float = 15.0,
+        model,
+        momentum: float = 0.0,
+        adaptive_momentum: float = 0.0,
+        norm_threshold: float = 5.0,
         eta: float = 1.0,
         guidance_limiter: bool = False,
         guidance_sigma_start: float = 5.42,
         guidance_sigma_end: float = 0.28,
-        print_data=False,
-        extras=[],
+        print_data: bool = False,
+        apply_apg: bool = True,
     ):
-        momentum_buffer = MomentumBuffer(momentum)
-        extras = [momentum_buffer, momentum, adaptive_momentum]
+        running_avg = 0
+        prev_sigma = None
 
-        def apg_function(args):
-            cond = args["cond"]
-            uncond = args["uncond"]
+        def pre_cfg_function(args):
+            nonlocal running_avg, prev_sigma
+
+            conds_out = args["conds_out"]
+            if len(conds_out) == 1:
+                return conds_out
+
+            cond = conds_out[0]
+            uncond = conds_out[1]
             sigma = args["sigma"]
-            model = args["model"]
-            cond_scale = args["cond_scale"]
+            sigma_val = float(sigma[0].item()) if torch.is_tensor(sigma) else float(sigma[0])
+            cond_scale = float(args["cond_scale"])
 
             if guidance_limiter:
-                if (guidance_sigma_start >= 0 and sigma[0] >  guidance_sigma_start) or \
-                   (guidance_sigma_end   >= 0 and sigma[0] <= guidance_sigma_end):
+                if (guidance_sigma_start >= 0 and sigma_val > guidance_sigma_start) or (
+                    guidance_sigma_end >= 0 and sigma_val <= guidance_sigma_end
+                ):
                     if print_data:
-                        print(f" guidance limiter active (sigma: {sigma[0]})")
-                    return uncond + (cond - uncond)
+                        print(f" guidance limiter active (sigma: {sigma_val})")
+                    if abs(cond_scale) > 1e-6:
+                        bypass_cond = uncond + (cond - uncond) / cond_scale
+                    else:
+                        bypass_cond = uncond
+                    return [bypass_cond, uncond] + list(conds_out[2:])
 
-            momentum_buffer = extras[0]
-            momentum = extras[1]
-            adaptive_momentum = extras[2]
-
-            t = model.model_sampling.timestep(sigma)[0].item()
+            if not apply_apg:
+                return conds_out
 
             if (
-                torch.is_tensor(momentum_buffer.running_average)
-                and (cond.shape[3] != momentum_buffer.running_average.shape[3])
-            ) or t == 999:
-                momentum_buffer = MomentumBuffer(momentum)
-                extras[0] = momentum_buffer
+                prev_sigma is not None and sigma_val > prev_sigma
+            ) or (
+                torch.is_tensor(running_avg) and running_avg.shape != cond.shape
+            ):
+                running_avg = 0
+            prev_sigma = sigma_val
+
+            guidance = cond - uncond
+
+            eff_momentum = momentum
+            if momentum != 0 and adaptive_momentum > 0:
+                progress = _sigma_progress(args["model"].model_sampling, sigma) * 1000.0
+                if momentum < 0:
+                    eff_momentum = min(0.0, momentum + (-momentum) * (adaptive_momentum ** 4) * progress)
+                else:
+                    eff_momentum = max(0.0, momentum - momentum * (adaptive_momentum ** 4) * progress)
+
+            if eff_momentum != 0:
+                if not torch.is_tensor(running_avg):
+                    running_avg = guidance
+                else:
+                    running_avg = eff_momentum * running_avg + guidance
+                guidance = running_avg
+
+            if norm_threshold > 0:
+                dims = tuple(range(1, guidance.ndim)) or (-1,)
+                guidance_norm = guidance.float().norm(p=2, dim=dims, keepdim=True).clamp_min(1e-8)
+                scale = torch.minimum(torch.ones_like(guidance_norm), norm_threshold / guidance_norm).to(guidance.dtype)
+                guidance = guidance * scale
+
+            guidance_parallel, guidance_orthogonal = project(guidance, cond)
+            modified_guidance = guidance_orthogonal + eta * guidance_parallel
+
+            if abs(cond_scale) > 1e-6:
+                modified_cond = uncond + ((cond - uncond) + (cond_scale - 1.0) * modified_guidance) / cond_scale
             else:
-                signal_scale = momentum
-                if adaptive_momentum > 0:
-                    if momentum < 0:
-                        signal_scale += -momentum * (adaptive_momentum**4) * (1000 - t)
-                        if signal_scale > 0:
-                            signal_scale = 0
-                    else:
-                        signal_scale -= momentum * (adaptive_momentum**4) * (1000 - t)
-                        if signal_scale < 0:
-                            signal_scale = 0
+                modified_cond = uncond + modified_guidance
 
-                momentum_buffer.momentum = signal_scale
-
-            if print_data:
-                print(" momentum: ", momentum_buffer.momentum, " t: ", t)
-
-            return normalized_guidance(
-                cond, uncond, cond_scale, momentum_buffer, eta, norm_threshold
-            )
+            return [modified_cond, uncond] + list(conds_out[2:])
 
         m = model.clone()
-        m.set_model_sampler_cfg_function(apg_function, extras==extras)
-        m.model_options["disable_cfg1_optimization"] = False
-
+        m.set_model_sampler_pre_cfg_function(pre_cfg_function)
         return (m,)
 
 

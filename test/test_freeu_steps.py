@@ -13,8 +13,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def load_freeu_module():
-    path = os.path.join(ROOT, "extensions-builtin", "sd_forge_freeu", "scripts", "forge_freeu.py")
-    spec = importlib.util.spec_from_file_location("forge_freeu", path)
+    path = os.path.join(ROOT, "extensions-builtin", "sd_forge_classic_unet_tweaks", "scripts", "classic_unet_tweaks.py")
+    spec = importlib.util.spec_from_file_location("classic_unet_tweaks", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -45,17 +45,19 @@ def make_dummy_p():
 
 def run_checks():
     mod = load_freeu_module()
-    script = mod.FreeUForForge()
+    script = mod.ClassicUnetTweaksForForge()
     checks = {}
 
     # 1. UI components + infotext_fields
     with gr.Blocks():
-        components = script.ui()
-    checks["ui returns 7 components and registers infotext_fields for paste restoration"] = (
-        len(components) == 7
+        all_components = script.ui()
+    components = all_components[:7]
+    checks["ui returns 7 FreeU components in consolidated Classic UNet Tweaks and registers infotext_fields"] = (
+        len(all_components) == 48
+        and len(components) == 7
         and components[5].label == "Start step"
         and components[6].label == "End step"
-        and len(script.infotext_fields) == 7
+        and len(script.freeu_infotext_fields) == 7
     )
 
     # Verify infotext paste lambdas for defaults and explicit step values
@@ -63,17 +65,17 @@ def run_checks():
     parsed_new = dict(parsed_old, freeu_start="0.25", freeu_end="0.75")
     parsed_off = {"Steps": "20"}
     checks["infotext_fields restore freeu_start/freeu_end defaults and explicit values cleanly"] = (
-        script.infotext_fields[0][1](parsed_old) is True
-        and script.infotext_fields[0][1](parsed_off) is False
-        and script.infotext_fields[5][1](parsed_old) == 0.0
-        and script.infotext_fields[6][1](parsed_old) == 1.0
-        and script.infotext_fields[5][1](parsed_new) == 0.25
-        and script.infotext_fields[6][1](parsed_new) == 0.75
+        script.freeu_infotext_fields[0][1](parsed_old) is True
+        and script.freeu_infotext_fields[0][1](parsed_off) is False
+        and script.freeu_infotext_fields[5][1](parsed_old) == 0.0
+        and script.freeu_infotext_fields[6][1](parsed_old) == 1.0
+        and script.freeu_infotext_fields[5][1](parsed_new) == 0.25
+        and script.freeu_infotext_fields[6][1](parsed_new) == 0.75
     )
 
     # 2. Backward-compatible 5-arg invocation omits freeu_start/freeu_end from infotext
     p5 = make_dummy_p()
-    script.process_before_every_sampling(p5, True, 1.5, 1.4, 0.9, 0.8)
+    script.apply_freeu(p5, True, 1.5, 1.4, 0.9, 0.8)
     checks["5-arg backward compat applies patch and omits freeu_start/freeu_end at defaults"] = (
         "output_block_patch" in p5.sd_model.forge_objects.unet.model_options.get("transformer_options", {}).get("patches", {})
         and p5.extra_generation_params == {
@@ -88,7 +90,7 @@ def run_checks():
     # 3. 7-arg sigma gating: active inside [sigma_end, sigma_start], pass-through outside
     p7 = make_dummy_p()
     ms = p7.sd_model.forge_objects.unet.get_model_object("model_sampling")
-    script.process_before_every_sampling(p7, True, 1.5, 1.4, 0.9, 0.8, 0.25, 0.75)
+    script.apply_freeu(p7, True, 1.5, 1.4, 0.9, 0.8, 0.25, 0.75)
     patch_fn = p7.sd_model.forge_objects.unet.model_options["transformer_options"]["patches"]["output_block_patch"][-1]
 
     sigma_high = float(ms.percent_to_sigma(0.10))
@@ -114,7 +116,7 @@ def run_checks():
     # 4. freeu_start >= freeu_end is a no-op
     p_noop = make_dummy_p()
     orig_unet = p_noop.sd_model.forge_objects.unet
-    script.process_before_every_sampling(p_noop, True, 1.5, 1.4, 0.9, 0.8, 0.6, 0.6)
+    script.apply_freeu(p_noop, True, 1.5, 1.4, 0.9, 0.8, 0.6, 0.6)
     checks["freeu_start >= freeu_end skips patching and infotext"] = (
         p_noop.sd_model.forge_objects.unet is orig_unet
         and p_noop.extra_generation_params == {}
@@ -124,7 +126,7 @@ def run_checks():
     p_xyz = make_dummy_p()
     mod.set_value(p_xyz, 0.2, None, field="freeu_start")
     mod.set_value(p_xyz, 0.8, None, field="freeu_end")
-    script.process_before_every_sampling(p_xyz, True, 1.5, 1.4, 0.9, 0.8, 0.0, 1.0)
+    script.apply_freeu(p_xyz, True, 1.5, 1.4, 0.9, 0.8, 0.0, 1.0)
     checks["xyz overrides apply freeu_start and freeu_end"] = (
         p_xyz.extra_generation_params.get("freeu_start") == 0.2
         and p_xyz.extra_generation_params.get("freeu_end") == 0.8

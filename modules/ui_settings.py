@@ -1,3 +1,5 @@
+import html
+import json
 import gradio as gr
 
 from modules import errors, ui_common, shared, script_callbacks, scripts, sd_models, sysinfo, timer, shared_items
@@ -308,6 +310,13 @@ class UiSettings:
 
                 self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
                 self.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
+
+            from modules import shared_options
+            param_groups_payload = json.dumps({
+                "setting_scheduler_params_selector": shared_options.SCHEDULER_PARAM_GROUPS,
+                "setting_reforge_sampler_params_selector": shared_options.REFORGE_SAMPLER_PARAM_GROUPS,
+            })
+            gr.HTML(f'<div id="reforge_settings_param_groups" style="display:none" data-groups="{html.escape(param_groups_payload, quote=True)}"></div>')
 
             def call_func_and_return_text(func, text):
                 def handler():

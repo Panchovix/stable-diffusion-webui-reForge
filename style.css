@@ -468,6 +468,10 @@ div.toprow-compact-tools{
     display: block;
 }
 
+#settings:not(.settings-searching) .settings-group-hidden{
+    display: none !important;
+}
+
 #settings > div{
     border: none;
     margin-left: 10em;

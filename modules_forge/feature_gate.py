@@ -11,14 +11,13 @@ CAPS = {
 }
 
 GATES = {
+    'Classic UNet Tweaks': Gate('Classic UNet Tweaks', ('unet_blocks',), (0, 7, 10, 15, 23, 27, 32, 40, 46)),
     'FreeU Integrated': Gate('FreeU', ('unet_blocks',), (0,)),
     'SelfAttentionGuidance Integrated': Gate('SAG', ('unet_blocks',), (0,)),
     'HyperTile Integrated': Gate('HyperTile', ('unet_blocks',), (0,)),
     'Kohya HRFix Integrated': Gate('Kohya HRFix', ('unet_blocks',), (0,)),
     'MultiDiffusion Integrated': Gate('MultiDiffusion', ('latent_4d',), (0,)),
     'LatentModifier Integrated': Gate('Latent Modifier', ('latent_4d', 'discrete_timesteps'), (0, 4, 9, 17, 23)),
-    'DynamicThresholding (CFG-Fix) Integrated': Gate('Dynamic Thresholding', ('discrete_timesteps',), (0,)),
-    '"APG\'s now your CFG" and Guidance Limiter for reForge': Gate('APG', ('discrete_timesteps',), (0, 5)),
     'Advanced Model Sampling for reForge': Gate('Advanced Model Sampling', ('model_sampling',), (0,), mode=1),
 }
 

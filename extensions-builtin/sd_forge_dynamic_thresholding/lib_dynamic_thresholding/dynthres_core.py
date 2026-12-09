@@ -88,18 +88,18 @@ class DynThresh:
         if self.sep_feat_channels:
             if self.variability_measure == 'STD':
                 mim_scaleref = mim_centered.std(dim=2).unsqueeze(2)
-                cfg_scaleref = cfg_centered.std(dim=2).unsqueeze(2)
+                cfg_scaleref = cfg_centered.std(dim=2).unsqueeze(2).clamp_min(1e-8)
             else: # 'AD'
                 mim_scaleref = mim_centered.abs().max(dim=2).values.unsqueeze(2)
-                cfg_scaleref = torch.quantile(cfg_centered.abs(), self.threshold_percentile, dim=2).unsqueeze(2)
+                cfg_scaleref = torch.quantile(cfg_centered.abs().float(), self.threshold_percentile, dim=2).unsqueeze(2).to(cfg_centered.dtype).clamp_min(1e-8)
 
         else:
             if self.variability_measure == 'STD':
                 mim_scaleref = mim_centered.std()
-                cfg_scaleref = cfg_centered.std()
+                cfg_scaleref = cfg_centered.std().clamp_min(1e-8)
             else: # 'AD'
                 mim_scaleref = mim_centered.abs().max()
-                cfg_scaleref = torch.quantile(cfg_centered.abs(), self.threshold_percentile)
+                cfg_scaleref = torch.quantile(cfg_centered.abs().float(), self.threshold_percentile).to(cfg_centered.dtype).clamp_min(1e-8)
 
         if self.scaling_startpoint == 'ZERO':
             scaling_factor = mim_scaleref / cfg_scaleref
@@ -110,7 +110,7 @@ class DynThresh:
                 cfg_renormalized = (cfg_centered / cfg_scaleref) * mim_scaleref
             else: # 'AD'
                 ### Get the maximum value of all datapoints (with an optional threshold percentile on the uncond)
-                max_scaleref = torch.maximum(mim_scaleref, cfg_scaleref)
+                max_scaleref = torch.maximum(mim_scaleref, cfg_scaleref).clamp_min(1e-8)
                 ### Clamp to the max
                 cfg_clamped = cfg_centered.clamp(-max_scaleref, max_scaleref)
                 ### Now shrink from the max to normalize and grow to the mimic scale (instead of the CFG scale)
@@ -123,6 +123,7 @@ class DynThresh:
 
         if self.interpolate_phi != 1.0:
             actual_res = actual_res * self.interpolate_phi + cfg_target * (1.0 - self.interpolate_phi)
+        actual_res = actual_res.to(uncond.dtype)
 
         if self.experiment_mode == 1:
             num = actual_res.cpu().numpy()
