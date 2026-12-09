@@ -146,13 +146,7 @@ def role_entries(role):
 
 
 def role_items(role):
-    from modules_forge import family_ui
-    family, found = family_ui.loaded_family(), role_entries(role)
-    preferred = (family.roles or {}).get(role) if family is not None else None
-    if INDEX_ROLES[role] == 'vae' and preferred is not None:
-        signature = {entry['path']: (entry.get('vae_branch'), family_ui.vae_input(entry['file'], entry['mtime'])) for entry in found}
-        reference = next((signature[entry['path']] for entry in found if os.path.splitext(os.path.basename(entry['file']))[0] == preferred), None)
-        found = [entry for entry in found if reference is None or signature[entry['path']] == reference]
+    found = role_entries(role)
     return ['Automatic'] + sorted({os.path.basename(entry['file']) for entry in found}, key=shared.natural_sort_key)
 
 
@@ -182,8 +176,12 @@ def preferred_sampler(family, choices):
 
 def pick(value, choices, preferred, extra=(), keep=False):
     choices = [*extra, *choices]
-    if keep or value in choices or not choices:
+    if not choices:
         return gr.update(choices=choices)
+    if value in choices:
+        return gr.update(choices=choices, value=value)
+    if keep and value:
+        return gr.update(choices=[*choices, value], value=value)
     return gr.update(choices=choices, value=preferred if preferred in choices else choices[0])
 
 

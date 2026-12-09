@@ -326,10 +326,17 @@ def run_all_checks(data):
         finally:
             sd_text_encoder.current_text_encoder_option = saved_opt
 
-        checks["family_ui exposes component + bundle TEs for multi-TE families while keeping Flux2 Klein Qwen-only"] = (
-            flux_items is not None and "TE: clip_l" in flux_items and "TE: t5xxl_fp8" in flux_items and "TE: qwen3_4b" not in flux_items
-            and sd3_items is not None and bundle_label in sd3_items and "TE: clip_g" in sd3_items
-            and klein_items is not None and "TE: qwen3_4b" in klein_items and "TE: t5xxl_fp8" not in klein_items
+        checks["family_ui keeps text_encoder_items unrestricted across all discovered TEs and bundles"] = (
+            flux_items is not None
+            and "TE: clip_l" in flux_items
+            and "TE: t5xxl_fp8" in flux_items
+            and "TE: qwen3_4b" in flux_items
+            and sd3_items is not None
+            and bundle_label in sd3_items
+            and "TE: clip_g" in sd3_items
+            and klein_items is not None
+            and "TE: qwen3_4b" in klein_items
+            and "TE: t5xxl_fp8" in klein_items
         )
 
         with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "TE: t5xxl_fp8 + TE: clip_l"}):

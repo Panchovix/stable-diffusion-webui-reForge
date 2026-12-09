@@ -103,6 +103,9 @@ def initialize_rest(*, reload_script_modules=False):
     initialize_util.restore_config_state_file()
     startup_timer.record("restore config state file")
 
+    from modules_forge import user_presets
+    user_presets.ensure_starter_presets(only_if_missing_file=True)
+
     from modules import shared, upscaler, scripts
     if cmd_opts.ui_debug_mode:
         shared.sd_upscalers = upscaler.UpscalerLanczos().scalers

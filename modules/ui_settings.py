@@ -110,6 +110,8 @@ class UiSettings:
         return (
             id(m) if m is not None else None,
             getattr(info, "filename", None),
+            getattr(m, "attention_kernel", None),
+            opts.data.get("attention_kernel"),
             opts.data.get("sd_model_checkpoint"),
             opts.data.get("dit_checkpoints", opts.get_default("dit_checkpoints")),
             tuple(opts.data.get(k, "") for k in ("extra_ckpt_dirs", "extra_diffusion_models_dirs", "extra_text_encoders_dirs", "extra_vae_dirs")),
@@ -450,7 +452,7 @@ class UiSettings:
                 outputs=[self.text_settings, self.result, self.model_revision],
             )
 
-        model_refresh_keys = {"sd_model_checkpoint", "dit_checkpoints"}
+        model_refresh_keys = {"sd_model_checkpoint", "dit_checkpoints", "attention_kernel"}
         for _i, k, _item in self.quicksettings_list:
             component = self.component_dict.get(k)
             if not in_demo(component):

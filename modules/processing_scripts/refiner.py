@@ -28,8 +28,8 @@ class ScriptRefiner(scripts.ScriptBuiltinUI):
                 refiner_switch_at = gr.Slider(value=0.8, label="Switch at", minimum=0.01, maximum=1.0, step=0.01, elem_id=self.elem_id("switch_at"), tooltip="fraction of sampling steps when the switch to refiner should happen; 1=never, 0.5=switch in the middle of generation")
 
             with gr.Row():
-                refiner_sampler = gr.Dropdown(label='Sampler', elem_id=self.elem_id("sampler"), choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler", allow_custom_value=True)
-                refiner_scheduler = gr.Dropdown(label='Schedule type', elem_id=self.elem_id("scheduler"), choices=["Use same scheduler"] + [x.label for x in sd_schedulers.schedulers], value="Use same scheduler", allow_custom_value=True)
+                refiner_sampler = gr.Dropdown(label='Sampler', elem_id=self.elem_id("sampler"), choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler", allow_custom_value=False)
+                refiner_scheduler = gr.Dropdown(label='Schedule type', elem_id=self.elem_id("scheduler"), choices=["Use same scheduler"] + [x.label for x in sd_schedulers.schedulers], value="Use same scheduler", allow_custom_value=False)
                 refiner_cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.5, value=0.0, label="CFG Scale", elem_id=self.elem_id("cfg_scale"), tooltip="CFG scale after switching to refiner; 0 keeps the base CFG scale")
 
         def lookup_checkpoint(title):

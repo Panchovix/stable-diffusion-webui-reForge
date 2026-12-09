@@ -80,11 +80,23 @@ def vae_input(path, mtime=None):
     return model_index.attempt(latent_input, path, os.stat(path).st_mtime_ns if mtime is None else mtime)
 
 
+def notify_warning(message):
+    print(message)
+    try:
+        import gradio as gr
+        from gradio.context import LocalContext
+
+        if LocalContext.request.get(None) is not None:
+            gr.Warning(message)
+    except Exception:
+        pass
+
+
 def vae_fits(path, model):
     found = vae_input(path)
     if found is None or found == (model.latent_channels, 4):
         return True
-    print(f"Notice: sd_vae {os.path.basename(path)} makes latents with {found[0]} channels in {found[1] - 2} dimensions, but {model.sd_checkpoint_info.title} uses {model.latent_channels} channels in 2 dimensions. Using the checkpoint VAE instead, the setting keeps its value")
+    notify_warning(f"Notice: sd_vae {os.path.basename(path)} makes latents with {found[0]} channels in {found[1] - 2} dimensions, but {model.sd_checkpoint_info.title} uses {model.latent_channels} channels in 2 dimensions. Using the checkpoint VAE instead, the setting keeps its value")
     return False
 
 
@@ -118,45 +130,21 @@ MULTI_TE_COMPONENT_SETS = {
 
 def text_encoder_items():
     from modules import sd_text_encoder
-    family, loaded = loaded_family(), sd_text_encoder.current_text_encoder_option
-    if family is None:
+    if loaded_family() is None:
         return None
-    models = {entry['path']: entry.get('te_model') for entry in entries('text_encoder')}
-
-    def option_models(option):
-        info = getattr(option, 'te_info', None)
-        if info is None:
-            return set()
-        paths = getattr(info, 'filenames', None) or ([info.filename] if info.filename else [])
-        return {models.get(os.path.realpath(p)) for p in paths} - {None}
-
-    found = [(option, option_models(option)) for option in sd_text_encoder.text_encoder_options if getattr(option, 'te_info', None)]
-    ref_models = next((opt_models for option, opt_models in found if option is loaded), set())
-    if not ref_models and loaded is not None:
-        ref_models = option_models(loaded)
-
-    allowed = set(ref_models)
-    ct = getattr(family, 'clip_type', None)
-    multi = MULTI_TE_COMPONENT_SETS.get(ct)
-    if multi is not None:
-        is_qwen_flux = ct == 'FLUX' and str((getattr(family, 'roles', None) or {}).get('text_encoder', '')).startswith('qwen')
-        if not is_qwen_flux and (not ref_models or ref_models <= multi):
-            allowed = set(multi)
-
     return ['Automatic'] + list(dict.fromkeys(
-        option.label for option, opt_models in found if opt_models and (not allowed or opt_models <= allowed)
-    ))
+        option.label for option in sd_text_encoder.text_encoder_options if getattr(option, 'te_info', None)
+    )) + ['None']
 
 
 def vae_items():
-    family = loaded_family()
-    if family is None:
+    from modules import sd_vae
+    if loaded_family() is None:
         return None
-    found = entries('vae')
-    signature = {entry['path']: (entry.get('vae_branch'), vae_input(entry['file'], entry['mtime'])) for entry in found}
-    preferred = next((entry['path'] for entry in found if os.path.splitext(os.path.basename(entry['file']))[0] == (family.roles or {}).get('vae')), None)
-    names = {os.path.basename(entry['file']) for entry in found if preferred is None or signature[entry['path']] == signature[preferred]}
-    return ['Automatic'] + sorted(names, key=shared.natural_sort_key)
+    names = set(sd_vae.vae_dict.keys())
+    for entry in entries('vae'):
+        names.add(os.path.basename(entry['file']))
+    return ['Automatic', 'None'] + sorted(names, key=shared.natural_sort_key)
 
 
 def role_choices(keys):

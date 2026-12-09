@@ -52,14 +52,14 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 # User explicitly selected a specific TE
                 raw_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
                 if raw_te is not None and family is None and not family_ui.text_encoder_fits(raw_te):
-                    print(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
+                    family_ui.notify_warning(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
                     return forge_objects
                 matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option, family=family)
                 if matching_te and family is not None:
                     try:
                         matching_te = role_loader.text_encoder_option(family, checkpoint_info, fallback=False)
                     except RuntimeError as e:
-                        print(f"Notice: {e}. Using the checkpoint text encoder instead, the setting keeps its value")
+                        family_ui.notify_warning(f"Notice: {e}. Using the checkpoint text encoder instead, the setting keeps its value")
                         return forge_objects
                 if matching_te:
                     # Check if the selected TE is the same as the checkpoint
@@ -106,9 +106,40 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
         
         # Load the separate text encoder
         print(f"Loading separate text encoder: {selected_option.label}")
-        separate_te = selected_option.create_text_encoder(family) if family is not None else selected_option.create_text_encoder()
-        separate_te.option = selected_option  # Add option reference
-        separate_te._load_clip_from_checkpoint()  # Force load
+        try:
+            separate_te = selected_option.create_text_encoder(family) if family is not None else selected_option.create_text_encoder()
+            separate_te.option = selected_option  # Add option reference
+            separate_te._load_clip_from_checkpoint()  # Force load
+        except Exception as e:
+            if text_encoder_option not in ('Automatic', 'None'):
+                if original_clip is not None:
+                    family_ui.notify_warning(f"Notice: sd_text_encoder {text_encoder_option} failed ({e}). Using the checkpoint text encoder instead, the setting keeps its value")
+                    return forge_objects
+                if family is not None:
+                    automatic = role_loader.automatic_text_encoder_option(family, checkpoint_info)
+                    if automatic is not None and automatic.label != selected_option.label:
+                        family_ui.notify_warning(f"Notice: sd_text_encoder {text_encoder_option} failed ({e}). Loading {automatic.label} instead, the setting keeps its value")
+                        try:
+                            selected_option = automatic
+                            separate_te = selected_option.create_text_encoder(family)
+                            separate_te.option = selected_option
+                            separate_te._load_clip_from_checkpoint()
+                        except Exception as fe:
+                            msg = f"Error: selected sd_text_encoder {text_encoder_option} failed ({e}). Automatic fallback ({automatic.label}) also failed: {fe}"
+                            print(msg)
+                            raise RuntimeError(msg) from fe
+                    else:
+                        msg = f"Error: selected sd_text_encoder {text_encoder_option} failed ({e}). Automatic fallback also failed: missing compatible text encoder for {family.label or family.name}."
+                        print(msg)
+                        raise RuntimeError(msg) from e
+                else:
+                    msg = f"Error: selected sd_text_encoder {text_encoder_option} failed ({e}) and checkpoint CLIP was not loaded."
+                    print(msg)
+                    raise RuntimeError(msg) from e
+            else:
+                msg = f"Error: Automatic text encoder load failed: {e}"
+                print(msg)
+                raise RuntimeError(msg) from e
         
         # Replace the CLIP in forge_objects
         if separate_te.clip_model is not None:

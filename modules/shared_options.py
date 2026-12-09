@@ -9,6 +9,11 @@ from modules_forge import samplers_extra as k_diffusion_sampling
 from modules_forge import family_controls, multigpu, user_presets
 
 
+def _attention_kernel_status_html():
+    from modules_forge import attention_kernel
+    return attention_kernel.status_html()
+
+
 def _media_opt_in_choices(tabname):
     from modules import scripts
     return scripts.media_opt_in_choices(tabname)
@@ -323,6 +328,7 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "vram_headroom": OptionInfo(0.0, "Dynamic VRAM extra headroom (GB)", gr.Slider, {"minimum": 0.0, "maximum": 16.0, "step": 0.25}).info("0 = Automatic (CLI default); extra VRAM kept free by Dynamic VRAM when --vram-headroom is not passed").needs_restart(),
     "fast_features": OptionInfo([], "Comfy backend fast features", gr.CheckboxGroup, {"choices": ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune"]}).info("startup --fast features applied when --fast is not passed on the command line").needs_restart(),
     "attention_kernel": OptionInfo("Automatic", "Attention kernel", gr.Radio, {"choices": ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck"]}).info("kernel of the attention of the diffusion model (UNet or DiT), the VAE and the text encoders keep the default; Automatic follows the command line flags; a kernel that is not installed (xformers also needs --xformers) falls back to Automatic with a notice; the kernel in use goes to the infotext as Attention when it is not the backend default; changing it reloads the model"),
+    "attention_kernel_status": OptionHTML(_attention_kernel_status_html),
 }))
 
 options_templates.update(options_section(multigpu.settings_section(), {

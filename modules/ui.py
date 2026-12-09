@@ -374,8 +374,8 @@ def create_ui():
                                     hr_checkpoint_name = gr.Dropdown(label='Checkpoint', elem_id="hr_checkpoint", choices=["Use same checkpoint"] + modules.sd_models.checkpoint_tiles(use_short=True), value="Use same checkpoint", allow_custom_value=True)
                                     create_refresh_button(hr_checkpoint_name, modules.sd_models.list_models, lambda: {"choices": ["Use same checkpoint"] + modules.sd_models.checkpoint_tiles(use_short=True)}, "hr_checkpoint_refresh")
 
-                                    hr_sampler_name = gr.Dropdown(label='Hires sampling method', elem_id="hr_sampler", choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler", allow_custom_value=True)
-                                    hr_scheduler = gr.Dropdown(label='Hires schedule type', elem_id="hr_scheduler", choices=["Use same scheduler"] + [x.label for x in sd_schedulers.schedulers], value="Use same scheduler", allow_custom_value=True)
+                                    hr_sampler_name = gr.Dropdown(label='Hires sampling method', elem_id="hr_sampler", choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler", allow_custom_value=False)
+                                    hr_scheduler = gr.Dropdown(label='Hires schedule type', elem_id="hr_scheduler", choices=["Use same scheduler"] + [x.label for x in sd_schedulers.schedulers], value="Use same scheduler", allow_custom_value=False)
 
                                 with FormRow(elem_id="txt2img_hires_fix_row4", variant="compact", visible=opts.hires_fix_show_prompts) as hr_prompts_container:
                                     with gr.Column(scale=80):
@@ -1048,6 +1048,15 @@ def create_ui():
         if getattr(sampling_info_box, '_id', None) in demo.blocks:
             model_trigger.change(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
             demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], queue=False, show_progress=False)
+
+        attn_status_comp = settings.component_dict.get("attention_kernel_status")
+        if getattr(attn_status_comp, '_id', None) in demo.blocks:
+            def refresh_attention_status():
+                from modules_forge import attention_kernel
+                return attention_kernel.status_html()
+
+            model_trigger.change(fn=refresh_attention_status, inputs=[], outputs=[attn_status_comp], show_progress=False)
+            demo.load(fn=refresh_attention_status, inputs=[], outputs=[attn_status_comp], queue=False, show_progress=False)
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:

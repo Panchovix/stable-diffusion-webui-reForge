@@ -673,6 +673,10 @@ def apply_text_encoder(option=None):
     if new_option is not None and sd_model is not None and getattr(sd_model, "family", None) is None:
         from modules_forge import family_ui
         if not family_ui.text_encoder_fits(new_option):
+            family_ui.notify_warning(
+                f"Notice: sd_text_encoder {new_option.label} is not a CLIP text encoder for this checkpoint. "
+                "Using checkpoint/Automatic text encoder instead, the setting keeps its value"
+            )
             new_option = None
     if new_option == current_text_encoder_option:
         return

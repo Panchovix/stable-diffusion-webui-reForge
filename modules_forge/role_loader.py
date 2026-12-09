@@ -183,11 +183,14 @@ def expected_text_encoders(family):
     return () if expected is None else (expected,) if isinstance(expected, str) else tuple(expected)
 
 
-def check_text_encoder(family, clip, paths):
+def check_text_encoder(family, clip, paths, strict=False):
     found = module_name(type(clip.cond_stage_model))
     expected = expected_text_encoders(family)
     if expected and found not in expected:
-        print(f"Warning: the text encoder {', '.join(os.path.basename(p) for p in paths)} loads as {found}, but {family.label or family.name} expects {' or '.join(expected)}")
+        msg = f"the text encoder {', '.join(os.path.basename(p) for p in paths)} loads as {found}, but {family.label or family.name} expects {' or '.join(expected)}"
+        if strict:
+            raise RuntimeError(msg)
+        print(f"Warning: {msg}")
     return found
 
 
@@ -342,32 +345,63 @@ def is_incomplete_multi_te_selection(sd_model):
     return False
 
 
+def automatic_text_encoder_option(family, checkpoint_info):
+    from modules import sd_text_encoder
+    options = sd_text_encoder.text_encoder_options
+    roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
+    preferred = (getattr(family, 'roles', None) or {}).get('text_encoder')
+    return next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
+
+
+def _missing_te_reason(family):
+    preferred = (getattr(family, 'roles', None) or {}).get('text_encoder')
+    needed = f'{preferred}.safetensors' if preferred else 'a text encoder'
+    return f'{family.label or family.name} needs a text encoder: put {needed} in models/text_encoders or choose one in the Text Encoder setting'
+
+
 def text_encoder_option(family, checkpoint_info, fallback=True):
     from modules import sd_text_encoder, shared
+    from modules_forge import family_ui
     options = sd_text_encoder.text_encoder_options
     selected = getattr(shared.opts, 'sd_text_encoder', None) or 'Automatic'
     roots = tuple(os.path.join(root, '') for root in role_roots('text_encoder'))
-    preferred = (getattr(family, 'roles', None) or {}).get('text_encoder')
-    automatic = next((x for name in (checkpoint_info.model_name, preferred) for x in options if name and x.model_name == name and os.path.join(os.path.realpath(os.path.dirname(x.te_info.filename)), '').startswith(roots)), None)
+    automatic = automatic_text_encoder_option(family, checkpoint_info)
     if selected not in ('Automatic', 'None'):
         option = next((x for x in options if x.label == selected), None) or sd_text_encoder.get_text_encoder_option(selected, family=family)
         if option is None:
-            raise RuntimeError(f"Text encoder '{selected}' not found: put {selected.removeprefix('TE: ')}.safetensors in models/text_encoders or choose another one in the Text Encoder setting")
+            err = f"Text encoder '{selected}' not found: put {selected.removeprefix('TE: ')}.safetensors in models/text_encoders or choose another one in the Text Encoder setting"
+            if fallback and automatic is not None:
+                family_ui.notify_warning(f"Notice: {err}. Loading {automatic.label} instead, the setting keeps its value")
+                return automatic
+            if automatic is None:
+                combined = f"Error: {err}. Automatic fallback also failed: {_missing_te_reason(family)}"
+                print(combined)
+                raise RuntimeError(combined)
+            raise RuntimeError(err)
+        info = getattr(option, 'te_info', None)
+        opt_paths = getattr(info, 'filenames', None) or ([info.filename] if getattr(info, 'filename', None) else [])
+        in_te_roots = bool(opt_paths) and all(os.path.join(os.path.realpath(os.path.dirname(p)), '').startswith(roots) for p in opt_paths)
         ref_models = te_models(automatic) if automatic is not None else ()
         found_models = te_models(option)
+        if not found_models and in_te_roots:
+            return option
         if not ref_models or found_models == ref_models or (len(ref_models) > 1 and found_models and len(found_models) >= 2 and set(found_models) <= set(ref_models)):
             return option
-        reference = ref_models[0] if len(ref_models) == 1 else '+'.join(ref_models)
         found = found_models[0] if len(found_models) == 1 else ('+'.join(found_models) if found_models else None)
+        if automatic is None:
+            desc = f'a {found} text encoder' if found else 'not a compatible text encoder'
+            msg = f"Error: sd_text_encoder {selected} is {desc} for {family.label or family.name}. Automatic fallback also failed: {_missing_te_reason(family)}"
+            print(msg)
+            raise RuntimeError(msg)
+        reference = ref_models[0] if len(ref_models) == 1 else '+'.join(ref_models)
         reason = f"sd_text_encoder {selected} is {f'a {found}' if found else 'not a'} text encoder, but {family.label or family.name} uses {reference} ({automatic.label})"
         if not fallback:
             raise RuntimeError(reason)
-        print(f'Notice: {reason}. Loading {automatic.label} instead, the setting keeps its value')
+        family_ui.notify_warning(f'Notice: {reason}. Loading {automatic.label} instead, the setting keeps its value')
         return automatic
     if automatic is not None:
         return automatic
-    needed = f'{preferred}.safetensors' if preferred else 'a text encoder'
-    raise RuntimeError(f'{family.label or family.name} needs a text encoder: put {needed} in models/text_encoders or choose one in the Text Encoder setting')
+    raise RuntimeError(_missing_te_reason(family))
 
 
 def text_encoder_loaded(model):
@@ -497,8 +531,8 @@ def optional_role(family, role):
 
 @torch.inference_mode()
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
-    from modules import sd_vae
-    from modules_forge import forge_loader, multigpu, torch_compile
+    from modules import sd_vae, shared
+    from modules_forge import family_ui, forge_loader, multigpu, torch_compile
     load_device = multigpu.resolve_unet_device()
     options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
     # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
@@ -510,25 +544,69 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     with torch.inference_mode(not (ordinary or force_cpu_classic)), torch.no_grad():
         parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options, classic=classic)}
     torch_compile.mark(parts['diffusion_model'], ordinary and not parts['diffusion_model'].is_dynamic())
+
+    selected_te = getattr(shared.opts, 'sd_text_encoder', 'Automatic') or 'Automatic'
     option = text_encoder_option(family, checkpoint_info)
-    encoder = option.create_text_encoder(family)
-    encoder.option = option
-    encoder._load_clip_from_checkpoint()
+    try:
+        encoder = option.create_text_encoder(family)
+        encoder.option = option
+        encoder._load_clip_from_checkpoint()
+        if selected_te not in ('Automatic', 'None') and option.label == selected_te and getattr(encoder, 'clip_model', None) is not None and getattr(option, 'te_info', None) is not None:
+            te_paths = getattr(option.te_info, 'filenames', None) or ([option.te_info.filename] if getattr(option.te_info, 'filename', None) else [])
+            if te_paths:
+                check_text_encoder(family, encoder.clip_model, te_paths, strict=True)
+    except Exception as e:
+        automatic = automatic_text_encoder_option(family, checkpoint_info) if selected_te not in ('Automatic', 'None') else None
+        if automatic is not None and automatic.label != option.label:
+            family_ui.notify_warning(f"Notice: sd_text_encoder {selected_te} failed for {family.label or family.name}: {e}. Loading {automatic.label} instead, the setting keeps its value")
+            try:
+                encoder = automatic.create_text_encoder(family)
+                encoder.option = automatic
+                encoder._load_clip_from_checkpoint()
+            except Exception as fe:
+                msg = f"Error: selected sd_text_encoder {selected_te} failed for {family.label or family.name}: {e}. Automatic fallback ({automatic.label}) also failed: {fe}"
+                print(msg)
+                raise RuntimeError(msg) from fe
+        elif selected_te not in ('Automatic', 'None'):
+            msg = f"Error: selected sd_text_encoder {selected_te} failed for {family.label or family.name}: {e}. Automatic fallback also failed: {_missing_te_reason(family)}"
+            print(msg)
+            raise RuntimeError(msg) from e
+        else:
+            msg = f"Error: Automatic text encoder load failed for {family.label or family.name}: {e}"
+            print(msg)
+            raise RuntimeError(msg) from e
     parts['text_encoder'] = encoder
+
     if pixel_space(family):
         # the pixel_space choice of ComfyUI's VAELoader: the family samples RGB pixels and has no VAE file
         parts['vae'] = comfy.sd.VAE(sd={'pixel_space_vae': torch.tensor(1.0)})
         print(f'{family.label or family.name} samples in pixel space: no VAE file is loaded')
     else:
+        selected_vae = getattr(shared.opts, 'sd_vae', 'Automatic') or 'Automatic'
+        explicit_vae = selected_vae not in ('Automatic', 'auto', 'None')
         path = vae_file(family, 'vae', checkpoint_info)
         try:
             parts['vae'] = load_vae(path, family)
         except Exception as e:
-            fallback = sd_vae.find_vae((family.roles or {}).get('vae'))
-            if fallback is None or os.path.realpath(fallback) == os.path.realpath(path):
-                raise
-            print(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
-            parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
+            preferred_vae = (family.roles or {}).get('vae')
+            fallback = sd_vae.find_vae(preferred_vae)
+            if fallback is not None and os.path.realpath(fallback) != os.path.realpath(path):
+                family_ui.notify_warning(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
+                try:
+                    parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
+                except Exception as fe:
+                    msg = f'Error: selected sd_vae {os.path.basename(path)} failed for {family.label or family.name}: {e}. Automatic fallback ({os.path.basename(fallback)}) also failed: {fe}'
+                    print(msg)
+                    raise RuntimeError(msg) from fe
+            elif explicit_vae:
+                needed = f'{preferred_vae}.safetensors' if preferred_vae else 'a compatible VAE'
+                msg = f'Error: selected sd_vae {os.path.basename(path)} failed for {family.label or family.name}: {e}. Automatic fallback also failed: missing {needed} in models/VAE or models/vae.'
+                print(msg)
+                raise RuntimeError(msg) from e
+            else:
+                msg = f'Error: Automatic VAE load failed for {family.label or family.name} ({os.path.basename(path)}): {e}'
+                print(msg)
+                raise RuntimeError(msg) from e
         print(f'Loaded VAE {os.path.basename(path)} by role')
     if 'audio_vae' in (family.roles or {}):
         parts['audio_vae'] = load_vae(vae_file(family, 'audio_vae', checkpoint_info))

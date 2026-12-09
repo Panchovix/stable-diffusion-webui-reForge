@@ -141,3 +141,40 @@ def infotext(sd_model):
     # the backend default stays out, so references recorded with it do not change
     name = getattr(sd_model, "attention_kernel", None)
     return None if name in (None, global_name()) else name
+
+
+def effective_default_name():
+    from modules_forge import args_parser
+    args = getattr(args_parser, "args", None)
+    if getattr(args, "use_sage_attention3", False):
+        return "sage3"
+    if getattr(args, "use_sage_attention", False):
+        return "sage"
+    if getattr(args, "use_ck_attention", False):
+        return "ck"
+    return global_name()
+
+
+def active_info(sd_model=None):
+    if sd_model is None:
+        from modules import sd_models
+        sd_model = getattr(getattr(sd_models, "model_data", None), "sd_model", None)
+    selected = option()
+    active = getattr(sd_model, "attention_kernel", None) if sd_model is not None else None
+    if active:
+        return active, f"active on loaded model, setting: {selected}"
+    if selected != "Automatic":
+        return selected, "selected setting, no model loaded yet"
+    return effective_default_name(), "default for Automatic, no model loaded yet"
+
+
+def status_html(sd_model=None):
+    import html
+    active, source_desc = active_info(sd_model)
+    return (
+        f'<div class="attention-kernel-status" style="padding:4px 8px;margin:2px 0;">'
+        f'<strong>Active attention kernel:</strong> <code>{html.escape(str(active))}</code> '
+        f'({html.escape(source_desc)}; changing it reloads the active model on the go without restarting the server, '
+        f'except <code>xformers</code> which requires <code>--xformers</code> at startup)'
+        f'</div>'
+    )

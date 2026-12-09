@@ -258,44 +258,62 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     if vae_file and isinstance(model, forge_model.NativeModel):
         try:
             loaded_vae = role_loader.load_vae(vae_file, model.family)
-        except RuntimeError as e:
-            if 'makes latents with' not in str(e) or vae_source != 'specified in settings':
+        except Exception as e:
+            if vae_source != 'specified in settings':
+                print(f"Error: Automatic VAE load failed ({os.path.basename(vae_file)}): {e}")
                 raise
             family = model.family
             fam_name = (family.label or family.name) if family is not None else getattr(getattr(model, 'sd_checkpoint_info', None), 'title', 'checkpoint')
-            fallback = find_vae((family.roles or {}).get('vae')) if family is not None else None
+            preferred_vae = (family.roles or {}).get('vae') if family is not None else None
+            fallback = find_vae(preferred_vae) if family is not None else None
             if fallback is not None and os.path.realpath(fallback) != os.path.realpath(vae_file):
-                print(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value")
-                vae_file = fallback
-                loaded_vae = role_loader.load_vae(fallback, family)
+                family_ui.notify_warning(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value")
+                try:
+                    loaded_vae = role_loader.load_vae(fallback, family)
+                    vae_file = fallback
+                except Exception as fe:
+                    msg = f"Error: selected sd_vae {os.path.basename(vae_file)} failed for {fam_name}: {e}. Automatic fallback ({os.path.basename(fallback)}) also failed: {fe}"
+                    print(msg)
+                    raise RuntimeError(msg) from fe
             elif getattr(getattr(model, 'forge_objects', None), 'vae', None) is not None:
-                print(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Using the checkpoint VAE instead, the setting keeps its value")
+                family_ui.notify_warning(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Using the checkpoint VAE instead, the setting keeps its value")
                 vae_file = None
                 loaded_vae = None
             else:
-                raise
+                needed = f"{preferred_vae}.safetensors" if preferred_vae else "a compatible VAE"
+                msg = f"Error: selected sd_vae {os.path.basename(vae_file)} failed for {fam_name}: {e}. Automatic fallback also failed: missing {needed} in models/VAE or models/vae."
+                print(msg)
+                raise RuntimeError(msg) from e
         if loaded_vae is not None:
             print(f"Loading VAE weights {vae_source} by role: {vae_file}")
             store_base_vae(model)
             _load_vae_dict(model, loaded_vae)
     elif vae_file:
-        if cache_enabled and vae_file in checkpoints_loaded:
-            # use vae checkpoint cache
-            print(f"Loading VAE weights {vae_source}: cached {get_filename(vae_file)}")
-            store_base_vae(model)
-            vae_dict_1 = _normalize_vae_state_dict(checkpoints_loaded[vae_file], source=f"cache:{vae_file}")
-            _load_vae_dict(model, vae_dict_1, source_file=vae_file)
-        else:
-            assert os.path.isfile(vae_file), f"VAE {vae_source} doesn't exist: {vae_file}"
-            print(f"Loading VAE weights {vae_source}: {vae_file}")
-            store_base_vae(model)
+        try:
+            if cache_enabled and vae_file in checkpoints_loaded:
+                # use vae checkpoint cache
+                print(f"Loading VAE weights {vae_source}: cached {get_filename(vae_file)}")
+                store_base_vae(model)
+                vae_dict_1 = _normalize_vae_state_dict(checkpoints_loaded[vae_file], source=f"cache:{vae_file}")
+                _load_vae_dict(model, vae_dict_1, source_file=vae_file)
+            else:
+                assert os.path.isfile(vae_file), f"VAE {vae_source} doesn't exist: {vae_file}"
+                print(f"Loading VAE weights {vae_source}: {vae_file}")
+                store_base_vae(model)
 
-            vae_dict_1 = load_vae_dict(vae_file, map_location=shared.weight_load_location)
-            _load_vae_dict(model, vae_dict_1, source_file=vae_file)
+                vae_dict_1 = load_vae_dict(vae_file, map_location=shared.weight_load_location)
+                _load_vae_dict(model, vae_dict_1, source_file=vae_file)
 
-            if cache_enabled:
-                # cache newly loaded vae
-                checkpoints_loaded[vae_file] = vae_dict_1.copy()
+                if cache_enabled:
+                    # cache newly loaded vae
+                    checkpoints_loaded[vae_file] = vae_dict_1.copy()
+        except Exception as e:
+            if vae_source != 'specified in settings':
+                print(f"Error: VAE {vae_file} failed to load: {e}")
+                raise
+            family_ui.notify_warning(f"Notice: sd_vae {os.path.basename(vae_file)} failed to load ({e}). Using checkpoint/Automatic VAE instead, the setting keeps its value")
+            restore_base_vae(model)
+            vae_file = None
 
     if vae_file:
         # clean up cache if limit is reached
