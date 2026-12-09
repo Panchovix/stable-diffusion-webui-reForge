@@ -799,6 +799,11 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
         "" if p.get("hr_scale") is None else str(p.get("hr_scale")),
         "" if p.get("hr_second_pass_steps") is None else str(p.get("hr_second_pass_steps")),
         "" if p.get("hr_cfg") is None else str(p.get("hr_cfg")),
+        "" if p.get("prompt_prefix") is None else str(p.get("prompt_prefix")),
+        gr.update(
+            value="" if p.get("negative_prompt_prefix") is None else str(p.get("negative_prompt_prefix")),
+            visible=_preset_accepts_negative(p.get("checkpoint") or "", p.get("cfg_scale")),
+        ),
         _inline_summary_html(p, name),
     ]
 
@@ -836,11 +841,72 @@ _INLINE_MANAGED_KEYS = (
     "checkpoint", "sd_text_encoder", "text_encoders", "sd_vae",
     "sampler_name", "scheduler", "steps", "cfg_scale", "shift", "denoising_strength",
     "width", "height", "batch_size", "enable_hr", "hr_upscaler", "hr_scale",
-    "hr_second_pass_steps", "hr_cfg",
+    "hr_second_pass_steps", "hr_cfg", "prompt_prefix", "negative_prompt_prefix",
 )
 
 
-def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg):
+def _resolve_preset_family(checkpoint_name=None):
+    """Resolve native model family metadata for a preset checkpoint without loading weights."""
+    clean = (checkpoint_name or "").strip()
+    if not clean or clean == NONE_CHOICE:
+        return None
+    try:
+        from modules import sd_models
+        from modules_forge import family_controls
+
+        resolved = resolve_checkpoint(clean) or clean
+        info = sd_models.checkpoint_aliases.get(resolved) or sd_models.checkpoint_aliases.get(clean)
+        if info is not None:
+            return family_controls.checkpoint_family(info)
+    except Exception:
+        pass
+    try:
+        from modules_forge import family_hints
+
+        low = os.path.basename(clean).lower()
+        stem = os.path.splitext(low)[0]
+        clean_low = clean.lower()
+        for cls_name, spec in family_hints.HINTS.items():
+            label = (spec.get("label") or "").lower()
+            if cls_name.lower() in (clean_low, low, stem) or (label and label in (clean_low, low, stem)):
+                fields = {"name": cls_name, "variants": None, "defaults": None, "negative_cond": None}
+                fields.update(spec)
+                return types.SimpleNamespace(**fields)
+    except Exception:
+        pass
+    return None
+
+
+def _preset_accepts_negative(checkpoint_name=None, cfg_raw=None):
+    """Return False when the preset model zeroes negative conditioning or uses CFG <= 1.0."""
+    fam = _resolve_preset_family(checkpoint_name)
+    if fam is not None and getattr(fam, "negative_cond", None) == "zero":
+        return False
+
+    cfg_str = "" if cfg_raw is None else str(cfg_raw).strip()
+    if cfg_str:
+        try:
+            cfg_val = _parse_float(cfg_str, minimum=0.0)
+            if cfg_val is not None:
+                return cfg_val > 1.0
+        except ValueError:
+            pass
+
+    if fam is not None:
+        try:
+            from modules_forge import family_controls
+
+            variant = family_controls.detect_variant(fam, checkpoint_name)
+            defaults = family_controls.family_defaults(fam, variant)
+            default_cfg = _parse_float(defaults.get("cfg"), minimum=0.0)
+            if default_cfg is not None:
+                return default_cfg > 1.0
+        except Exception:
+            pass
+    return True
+
+
+def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg, prompt_prefix="", negative_prompt_prefix=""):
     payload = dict(existing or {})
     for key in _INLINE_MANAGED_KEYS:
         payload.pop(key, None)
@@ -869,6 +935,13 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
             payload["text_encoders"] = [part.strip() for part in te_text.split(",") if part.strip()]
         else:
             payload["sd_text_encoder"] = te_text
+    pos_prefix = "" if prompt_prefix is None else str(prompt_prefix)
+    if pos_prefix.strip():
+        payload["prompt_prefix"] = pos_prefix
+    if _preset_accepts_negative(checkpoint, cfg_scale):
+        neg_prefix = "" if negative_prompt_prefix is None else str(negative_prompt_prefix)
+        if neg_prefix.strip():
+            payload["negative_prompt_prefix"] = neg_prefix
     if hr_mode == "Enabled":
         payload["enable_hr"] = True
     elif hr_mode == "Disabled":
@@ -929,8 +1002,8 @@ def create_quick_bar():
         active_tab = gr.Textbox(value="txt2img", visible=False, elem_id="reforge_preset_active_tab")
 
     ckpts, tes, vaes, samplers, schedulers, upscalers = _inline_choice_lists()
-    inline_open = gr.State(False)
-    with gr.Group(visible=False, elem_id="reforge_preset_inline_editor") as inline_group:
+    with gr.Group(visible=False, elem_id="reforge_preset_inline_editor", elem_classes=["popup-dialog", "preset-editor-popup"]) as inline_group:
+        inline_title = gr.HTML('<div class="preset-popup-title">Edit Preset</div>', elem_id="reforge_preset_inline_title")
         with ui_components.FormRow(elem_id="reforge_preset_inline_header", variant="compact"):
             inline_name = gr.Textbox(
                 label="Preset name",
@@ -970,6 +1043,22 @@ def create_quick_bar():
             inline_hr_cfg = gr.Textbox(label="HR CFG", max_lines=1, scale=1, elem_id="reforge_preset_inline_hr_cfg")
             inline_clear_hires_btn = gr.Button("Clear Hires", size="sm", scale=0, min_width=95, elem_id="reforge_preset_inline_clear_hires")
 
+        with ui_components.FormRow(elem_id="reforge_preset_inline_prompts", elem_classes=["preset-popup-prompts"], variant="compact"):
+            inline_prompt = gr.Textbox(
+                label="Prompt prefix (optional)",
+                placeholder="Optional positive prompt prefix",
+                lines=2,
+                scale=1,
+                elem_id="reforge_preset_inline_prompt",
+            )
+            inline_neg_prompt = gr.Textbox(
+                label="Negative prompt prefix (optional)",
+                placeholder="Optional negative prompt prefix",
+                lines=2,
+                scale=1,
+                elem_id="reforge_preset_inline_neg_prompt",
+            )
+
         with ui_components.FormRow(elem_id="reforge_preset_inline_footer", variant="compact"):
             inline_summary = gr.HTML(value=_inline_summary_html(get_preset(current), current), elem_id="reforge_preset_inline_summary")
             inline_clear_prompts_btn = gr.Button("Clear prompts", size="sm", scale=0, min_width=110, elem_id="reforge_preset_inline_clear_prompts")
@@ -993,11 +1082,13 @@ def create_quick_bar():
         inline_hr_scale,
         inline_hr_steps,
         inline_hr_cfg,
+        inline_prompt,
+        inline_neg_prompt,
         inline_summary,
     ]
     for comp in (
         dropdown, refresh_btn, apply_btn, edit_btn, save_name, save_btn, active_tab,
-        inline_group, inline_save_btn, inline_save_apply_btn, inline_delete_btn,
+        inline_group, inline_title, inline_save_btn, inline_save_apply_btn, inline_delete_btn,
         inline_starters_btn, inline_close_btn, inline_clear_models_btn,
         inline_clear_hires_btn, inline_clear_prompts_btn, *inline_fields,
     ):
@@ -1013,9 +1104,13 @@ def create_quick_bar():
         save_btn=save_btn,
         status=status,
         active_tab=active_tab,
-        inline_open=inline_open,
         inline_group=inline_group,
+        inline_title=inline_title,
         inline_name=inline_name,
+        inline_checkpoint=inline_checkpoint,
+        inline_cfg=inline_cfg,
+        inline_prompt=inline_prompt,
+        inline_neg_prompt=inline_neg_prompt,
         inline_save_btn=inline_save_btn,
         inline_save_apply_btn=inline_save_apply_btn,
         inline_delete_btn=inline_delete_btn,
@@ -1259,39 +1354,61 @@ def bind_demo(demo, settings):
             inline_fields = quickbar.inline_fields
             inline_edit_inputs = inline_fields[:-1]
 
-            def toggle_inline_editor(selected_name, is_open):
-                next_open = not bool(is_open)
-                if not next_open:
-                    return [False, gr.update(visible=False), *[gr.update() for _ in inline_fields]]
-                clean = (selected_name or "").strip()
-                preset = get_preset(clean)
-                return [True, gr.update(visible=True), *_inline_values_from_preset(preset, clean, with_choices=True)]
-
-            quickbar.edit_btn.click(
-                fn=toggle_inline_editor,
-                inputs=[quickbar.dropdown, quickbar.inline_open],
-                outputs=[quickbar.inline_open, quickbar.inline_group, *inline_fields],
-                show_progress=False,
+            close_popup_js = "function(){ if (typeof closePopup === 'function') closePopup(); }"
+            open_popup_js = (
+                "function(){"
+                " if (typeof popupId === 'function') popupId('reforge_preset_inline_editor');"
+                " var el = document.getElementById('reforge_preset_inline_editor') || (typeof gradioApp === 'function' ? gradioApp().getElementById('reforge_preset_inline_editor') : null);"
+                " if (el) el.classList.remove('hidden');"
+                "}"
             )
 
-            def sync_inline_on_select(selected_name, is_open):
-                if not bool(is_open):
-                    return [gr.update() for _ in inline_fields]
+            def open_inline_editor(selected_name):
+                clean = (selected_name or "").strip()
+                preset = get_preset(clean)
+                return [gr.update(visible=True), *_inline_values_from_preset(preset, clean, with_choices=True)]
+
+            open_dep = quickbar.edit_btn.click(
+                fn=open_inline_editor,
+                inputs=[quickbar.dropdown],
+                outputs=[quickbar.inline_group, *inline_fields],
+                show_progress=False,
+            )
+            open_dep.then(fn=None, _js=open_popup_js, inputs=[], outputs=[], show_progress=False)
+
+            def sync_inline_on_select(selected_name):
                 clean = (selected_name or "").strip()
                 preset = get_preset(clean)
                 return _inline_values_from_preset(preset, clean, with_choices=True)
 
             quickbar.dropdown.change(
                 fn=sync_inline_on_select,
-                inputs=[quickbar.dropdown, quickbar.inline_open],
+                inputs=[quickbar.dropdown],
                 outputs=inline_fields,
                 show_progress=False,
             )
 
+            def sync_neg_prompt_visibility(ckpt_name, cfg_raw):
+                return gr.update(visible=_preset_accepts_negative(ckpt_name, cfg_raw))
+
+            quickbar.inline_checkpoint.change(
+                fn=sync_neg_prompt_visibility,
+                inputs=[quickbar.inline_checkpoint, quickbar.inline_cfg],
+                outputs=[quickbar.inline_neg_prompt],
+                show_progress=False,
+            )
+            quickbar.inline_cfg.change(
+                fn=sync_neg_prompt_visibility,
+                inputs=[quickbar.inline_checkpoint, quickbar.inline_cfg],
+                outputs=[quickbar.inline_neg_prompt],
+                show_progress=False,
+            )
+
             quickbar.inline_close_btn.click(
-                fn=lambda: [False, gr.update(visible=False)],
+                fn=None,
+                _js=close_popup_js,
                 inputs=[],
-                outputs=[quickbar.inline_open, quickbar.inline_group],
+                outputs=[],
                 show_progress=False,
             )
 
@@ -1309,28 +1426,10 @@ def bind_demo(demo, settings):
                 show_progress=False,
             )
 
-            def clear_prompts_from_preset(selected_name, typed_name):
-                target = (typed_name or "").strip() or (selected_name or "").strip()
-                if not target or target == NONE_CHOICE:
-                    return [gr.update(), *[_format_status("Select or name a preset first.", is_error=True) for _ in status_targets]]
-                existing = get_preset(target)
-                if existing is None:
-                    return [_inline_summary_html(None, target), *[_format_status("No prompt fields set in unsaved preset.") for _ in status_targets]]
-                removed = []
-                for pk in ("prompt_prefix", "negative_prompt_prefix"):
-                    if pk in existing:
-                        existing.pop(pk, None)
-                        removed.append(pk)
-                if not removed:
-                    return [_inline_summary_html(existing, target), *[_format_status(f"Preset '{target}' has no prompt fields.") for _ in status_targets]]
-                saved = upsert_preset(target, existing)
-                msg = _format_status(f"Cleared prompt fields from '{target}'")
-                return [_inline_summary_html(saved, target), *[msg for _ in status_targets]]
-
             quickbar.inline_clear_prompts_btn.click(
-                fn=clear_prompts_from_preset,
-                inputs=[quickbar.dropdown, quickbar.inline_name],
-                outputs=[quickbar.inline_summary, *status_targets],
+                fn=lambda: ["", ""],
+                inputs=[],
+                outputs=inline_fields[18:20],
                 show_progress=False,
             )
 
@@ -1351,12 +1450,13 @@ def bind_demo(demo, settings):
                 ]
 
             inline_save_outputs = [*sync_dropdowns, *inline_fields, *status_targets]
-            quickbar.inline_save_btn.click(
+            save_dep = quickbar.inline_save_btn.click(
                 fn=save_inline_preset,
                 inputs=[quickbar.dropdown, *inline_edit_inputs],
                 outputs=inline_save_outputs,
                 show_progress=False,
             )
+            save_dep.then(fn=None, _js=close_popup_js, inputs=[], outputs=[], show_progress=False)
 
             save_apply_dep = quickbar.inline_save_apply_btn.click(
                 fn=save_inline_preset,
@@ -1364,7 +1464,8 @@ def bind_demo(demo, settings):
                 outputs=inline_save_outputs,
                 show_progress=False,
             )
-            wire_apply(save_apply_dep.then, quickbar.dropdown, status_targets)
+            save_apply_close_dep = save_apply_dep.then(fn=None, _js=close_popup_js, inputs=[], outputs=[], show_progress=False)
+            wire_apply(save_apply_close_dep.then, quickbar.dropdown, status_targets)
 
             def delete_inline_preset(selected_name, typed_name):
                 target = (selected_name or "").strip()

@@ -1181,6 +1181,23 @@ div.gradio-group.popup-dialog > div:last-child, .popup-dialog > div:last-child{
     margin-top: 1em;
 }
 
+div.gradio-group.popup-dialog.preset-editor-popup, .popup-dialog.preset-editor-popup {
+    width: min(72em, 92vw);
+    max-width: 92vw;
+    max-height: 86vh;
+    overflow-y: auto;
+}
+
+.preset-popup-title {
+    font-size: 1.15em;
+    font-weight: 600;
+    margin-bottom: 0.6em;
+}
+
+.preset-editor-popup ul.options {
+    z-index: 1050 !important;
+}
+
 div.block.input-accordion{
 
 }

@@ -243,46 +243,143 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
         assert name in loaded
         assert "prompt_prefix" not in loaded[name] and "negative_prompt_prefix" not in loaded[name]
 
-    # Inline editor UI components and wired Gradio callbacks
+    # Modal preset editor UI components, negative visibility, prompts, and wired Gradio callbacks
     qb = user_presets.quickbar
+    assert not hasattr(qb, "inline_open")
+    assert "popup-dialog" in getattr(qb.inline_group, "elem_classes", [])
+    assert "preset-editor-popup" in getattr(qb.inline_group, "elem_classes", [])
     elem_ids = {comp.elem_id for comp in demo.blocks.values() if getattr(comp, "elem_id", None)}
     for eid in (
         "reforge_preset_edit_btn",
         "reforge_preset_inline_editor",
+        "reforge_preset_inline_title",
         "reforge_preset_inline_name",
         "reforge_preset_inline_save",
         "reforge_preset_inline_save_apply",
         "reforge_preset_inline_delete",
         "reforge_preset_inline_starters",
         "reforge_preset_inline_close",
+        "reforge_preset_inline_prompt",
+        "reforge_preset_inline_neg_prompt",
     ):
         assert eid in elem_ids, f"missing {eid}"
+
+    # Model negative prompt capability checks (including mocked alias + family_hints metadata)
+    assert user_presets._preset_accepts_negative("", "") is True
+    assert user_presets._preset_accepts_negative("", "4.0") is True
+    assert user_presets._preset_accepts_negative("", "2.5") is True
+    assert user_presets._preset_accepts_negative("", "6.0") is True
+    assert user_presets._preset_accepts_negative("", "1.0") is False
+    assert user_presets._preset_accepts_negative("Krea2", "") is False
+    assert user_presets._preset_accepts_negative("MiniMaxH3Image", "") is False
+    assert user_presets._preset_accepts_negative("ACE-Step", "5.0") is False
+    assert user_presets._preset_accepts_negative("ACEStep15", "5.0") is False
+
+    from modules import sd_models
+    from modules_forge import family_controls
+
+    fake_ckpt_title = "mock_ace_step.safetensors"
+    old_alias = sd_models.checkpoint_aliases.get(fake_ckpt_title)
+    old_ckpt_family = family_controls.checkpoint_family
+    fake_info = types.SimpleNamespace(title=fake_ckpt_title, model_name="mock_ace_step", filename="/tmp/mock_ace_step.safetensors", name=fake_ckpt_title)
+    try:
+        sd_models.checkpoint_aliases[fake_ckpt_title] = fake_info
+        family_controls.checkpoint_family = lambda info: types.SimpleNamespace(name="ACEStep", negative_cond="zero", defaults={"cfg": 5.0}, variants={})
+        assert user_presets._preset_accepts_negative(fake_ckpt_title, "5.0") is False
+        family_controls.checkpoint_family = lambda info: types.SimpleNamespace(name="Anima", negative_cond=None, defaults={"cfg": 4.0}, variants={})
+        assert user_presets._preset_accepts_negative(fake_ckpt_title, "") is True
+    finally:
+        family_controls.checkpoint_family = old_ckpt_family
+        if old_alias is None:
+            sd_models.checkpoint_aliases.pop(fake_ckpt_title, None)
+        else:
+            sd_models.checkpoint_aliases[fake_ckpt_title] = old_alias
 
     deps = demo.config["dependencies"]
     toggle_dep = [d for d in deps if qb.edit_btn._id in [t[0] for t in d.get("targets", [])]]
     save_dep = [d for d in deps if qb.inline_save_btn._id in [t[0] for t in d.get("targets", [])]]
+    save_apply_dep = [d for d in deps if qb.inline_save_apply_btn._id in [t[0] for t in d.get("targets", [])]]
     del_dep = [d for d in deps if qb.inline_delete_btn._id in [t[0] for t in d.get("targets", [])]]
     starters_dep = [d for d in deps if qb.inline_starters_btn._id in [t[0] for t in d.get("targets", [])]]
-    assert len(toggle_dep) == 1 and len(save_dep) == 1 and len(del_dep) == 1 and len(starters_dep) == 1
+    close_dep = [d for d in deps if qb.inline_close_btn._id in [t[0] for t in d.get("targets", [])]]
+    clear_prompts_dep = [d for d in deps if qb.inline_clear_prompts_btn._id in [t[0] for t in d.get("targets", [])]]
+    ckpt_vis_dep = [d for d in deps if qb.inline_checkpoint._id in [t[0] for t in d.get("targets", [])]]
+    cfg_vis_dep = [d for d in deps if qb.inline_cfg._id in [t[0] for t in d.get("targets", [])]]
+    assert len(toggle_dep) == 1 and len(save_dep) == 1 and len(save_apply_dep) == 1
+    assert len(del_dep) == 1 and len(starters_dep) == 1 and len(close_dep) == 1 and len(clear_prompts_dep) == 1
+    assert len(ckpt_vis_dep) == 1 and len(cfg_vis_dep) == 1
 
-    # Invoke inline starters -> toggle -> save (drop steps) -> delete on live temp data_dir
+    open_then = deps[deps.index(toggle_dep[0]) + 1]
+    save_then = deps[deps.index(save_dep[0]) + 1]
+    save_apply_then = deps[deps.index(save_apply_dep[0]) + 1]
+    assert open_then["targets"] == [(None, "then")] and open_then["backend_fn"] is False
+    assert "popupId('reforge_preset_inline_editor')" in (open_then.get("js") or "")
+    assert len(close_dep) == 1 and close_dep[0]["backend_fn"] is False and "closePopup" in (close_dep[0].get("js") or "")
+    assert save_then["targets"] == [(None, "then")] and save_then["backend_fn"] is False and "closePopup" in (save_then.get("js") or "")
+    assert save_apply_then["targets"] == [(None, "then")] and save_apply_then["backend_fn"] is False and "closePopup" in (save_apply_then.get("js") or "")
+
+    # Live negative visibility callbacks
+    assert demo.fns[cfg_vis_dep[0]["id"]].fn("", "4.0")["visible"] is True
+    assert demo.fns[cfg_vis_dep[0]["id"]].fn("", "1.0")["visible"] is False
+    assert demo.fns[ckpt_vis_dep[0]["id"]].fn("ACE-Step", "5.0")["visible"] is False
+
+    # Invoke inline starters -> ensure no prompts on starters -> open Anima vs Krea2
     res_starters = demo.fns[starters_dep[0]["id"]].fn()
     assert len(res_starters) == len(starters_dep[0]["outputs"])
-    assert "Krea2" in user_presets.list_preset_choices()
+    for starter_name in ("Anima", "Krea2", "MiniMax H3", "MOSS", "SDXL"):
+        sp = user_presets.get_preset(starter_name)
+        assert sp is not None, f"missing starter {starter_name}"
+        assert "prompt_prefix" not in sp and "negative_prompt_prefix" not in sp
 
-    res_open = demo.fns[toggle_dep[0]["id"]].fn("Krea2", False)
-    assert res_open[0] is True and res_open[1]["visible"] is True
+    res_anima = demo.fns[toggle_dep[0]["id"]].fn("Anima")
+    assert res_anima[0]["visible"] is True
+    assert res_anima[19] == ""
+    assert res_anima[20]["value"] == "" and res_anima[20]["visible"] is True
 
-    # form_vals: name, ckpt, te, vae, sampler, scheduler, steps, cfg, shift, denoise, w, h, batch, hr_mode, hr_up, hr_scale, hr_steps, hr_cfg
-    form_args = ["CustomNoSteps", "", "", "", "Euler", "Simple", "", "4.5", "3.0", "", "1024", "1024", "", "Unchanged", "", "", "", ""]
+    res_krea = demo.fns[toggle_dep[0]["id"]].fn("Krea2")
+    assert res_krea[0]["visible"] is True
+    assert res_krea[19] == ""
+    assert res_krea[20]["value"] == "" and res_krea[20]["visible"] is False
+
+    # form_vals: name, ckpt, te, vae, sampler, scheduler, steps, cfg, shift, denoise, w, h, batch, hr_mode, hr_up, hr_scale, hr_steps, hr_cfg, prompt, neg_prompt
+    form_args = ["CustomNoSteps", "", "", "", "Euler", "Simple", "", "4.5", "3.0", "", "1024", "1024", "", "Unchanged", "", "", "", "", "1girl", "lowres"]
     res_save = demo.fns[save_dep[0]["id"]].fn("Krea2", *form_args)
     assert len(res_save) == len(save_dep[0]["outputs"])
     saved = user_presets.get_preset("CustomNoSteps")
-    assert saved == {"sampler_name": "Euler", "scheduler": "Simple", "cfg_scale": 4.5, "shift": 3.0, "width": 1024, "height": 1024}
+    assert saved == {
+        "sampler_name": "Euler",
+        "scheduler": "Simple",
+        "cfg_scale": 4.5,
+        "shift": 3.0,
+        "width": 1024,
+        "height": 1024,
+        "prompt_prefix": "1girl",
+        "negative_prompt_prefix": "lowres",
+    }
+
+    res_reopen = demo.fns[toggle_dep[0]["id"]].fn("CustomNoSteps")
+    assert res_reopen[19] == "1girl"
+    assert res_reopen[20]["value"] == "lowres" and res_reopen[20]["visible"] is True
+    assert demo.fns[clear_prompts_dep[0]["id"]].fn() == ["", ""]
+
+    # CFG=1.0 omits negative_prompt_prefix even if passed in form args
+    form_no_neg = ["CustomNoNeg", "", "", "", "Euler", "Simple", "", "1.0", "", "", "1024", "1024", "", "Unchanged", "", "", "", "", "1girl", "should_omit"]
+    demo.fns[save_dep[0]["id"]].fn("CustomNoNeg", *form_no_neg)
+    saved_no_neg = user_presets.get_preset("CustomNoNeg")
+    assert saved_no_neg == {
+        "sampler_name": "Euler",
+        "scheduler": "Simple",
+        "cfg_scale": 1.0,
+        "width": 1024,
+        "height": 1024,
+        "prompt_prefix": "1girl",
+    }
 
     res_del = demo.fns[del_dep[0]["id"]].fn("CustomNoSteps", "CustomNoSteps")
     assert len(res_del) == len(del_dep[0]["outputs"])
     assert user_presets.get_preset("CustomNoSteps") is None
+    demo.fns[del_dep[0]["id"]].fn("CustomNoNeg", "CustomNoNeg")
+    assert user_presets.get_preset("CustomNoNeg") is None
 
 
 def main():
