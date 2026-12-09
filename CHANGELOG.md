@@ -40,7 +40,7 @@ Native family batches take their noise from one seed (infotext adds `Noise index
 * Anima defaults: 30 steps, CFG 4, Euler, Simple, sides multiple of 16, `turbo` variant (file name, Variant list or `variant`) Family defaults 8 steps, CFG 1.
 * Anima supports A1111 emphasis, prompt editing, alternation and weighted `AND`, `BREAK` passes as text and the infotext adds `Prompt editing: sigma`.
 * Anima is bit identical to ComfyUI in txt2img (Euler, Euler a, er_sde), turbo, batch of two, emphasis and img2img, inpaint pastes the original back outside the mask.
-* Anima 3.8B (`anima_v2_connector`) is not supported yet and stops at load with a message.
+* Anima 3.8B runs natively with bundled Semantic Connector v2 auto-activation (plus standalone v1/v2 adapters in `models/text_encoders`) using auxiliary `qwen35_4b.safetensors`, UI `Semantic connector` / strength / negative controls inside `Family`, and `recipes.anima_qwen35`.
 * MiniMax H3 generates video with audio natively as `[MiniMaxH3]` (text, first and last frame, 1 frame still, reference to video), audio VAE in `sd_audio_vae`.
 * MiniMax H3 defaults: 20 steps, CFG 1, res_multistep, Simple, 24 fps, 124 frames (17k+5 rule), sides multiple of 32, other values round up with a notice.
 * MiniMax H3 variant comes from the file name (`ref2va` for reference to video, `fl2va` or neither for the rest) or the Variant list and `variant`.
