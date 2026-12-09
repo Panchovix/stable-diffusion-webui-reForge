@@ -64,7 +64,7 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbat
 - `ldm_patched.*` is kept only as a compatibility alias for third-party extensions (`modules_forge/compat/ldm_patched_alias.py`). It returns the same `comfy` module objects, logs a warning once per module and will be removed.
 - What third-party extensions read to recognize reForge, the A1111 hooks each sampling route fires and the file name LoRA patches carry: [docs/extensions_contract.md](docs/extensions_contract.md).
 - The backend is synced with ComfyUI from the repository side, in periodic reviews. How, and the few runtime patches reForge applies on the `comfy` namespace: [docs/backend_sync.md](docs/backend_sync.md).
-- MultiGPU device placement (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`), CFG Split (`multigpu_cfg_split`), and runtime Primary GPU switching (`sd_primary_gpu`) are shown in the UI and Settings on Gradio 4.40.0 only when two or more GPUs are visible (`--default-device` picks the primary GPU without hiding the rest; single-GPU systems and single-index `--cuda-device` keep those controls hidden).
+- MultiGPU / Offloading / Devices controls on Gradio 4.40.0 keep CPU offloading (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`) active whenever at least one GPU is visible (the collapsible `Offloading / MultiGPU / Devices` top bar is hidden by default via `multigpu_show_bar=False`, can be enabled in Settings, and has a persistent `Hide bar` button), while 2+-GPU controls (`sd_primary_gpu`, `multigpu_cfg_split`) only appear when two or more GPUs are visible (`--default-device` picks the primary GPU without hiding the rest; `--always-cpu` / 0-GPU launches hide the section completely).
 
 # Model families
 

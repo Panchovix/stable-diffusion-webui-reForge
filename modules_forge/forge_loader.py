@@ -294,6 +294,13 @@ def vae_dtype_option():
     return getattr(shared.opts, 'sd_vae_dtype', 'Automatic')
 
 
+def effective_vae_dtype_option(vae_device=None, vae_opt=None):
+    opt = vae_dtype_option() if vae_opt is None else vae_opt
+    if opt == 'Automatic' and getattr(vae_device, 'type', None) == 'cpu':
+        return 'cpu'
+    return opt
+
+
 def resolve_te_dtype(selected):
     return _TE_DTYPES.get(selected)
 
@@ -684,7 +691,7 @@ def _reload_checkpoint_vae(filename, vae_device=None, disable_dynamic=False):
     opts = {"load_device": vae_device} if vae_device is not None else {}
     with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
         te_dtype_opt=text_encoder_dtype_option(),
-        vae_dtype_opt=vae_dtype_option(),
+        vae_dtype_opt=effective_vae_dtype_option(vae_device),
     ):
         sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
         sd = _comfy.convert_checkpoint(sd)
@@ -733,9 +740,9 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
     from modules_forge import multigpu
     te_opts = dict(te_model_options or {})
     unet_load_dev = model_options.get("load_device")
-    is_multigpu = multigpu.is_available()
-    is_cpu = is_multigpu and getattr(unet_load_dev, "type", None) == "cpu"
-    separate_vae = is_multigpu and (
+    has_gpu = multigpu.has_gpu()
+    is_cpu = has_gpu and getattr(unet_load_dev, "type", None) == "cpu"
+    separate_vae = has_gpu and (
         (vae_device is not None and vae_device != unet_load_dev)
         or (vae_device is None and unet_load_dev is not None and unet_load_dev != model_management.get_torch_device())
     )
@@ -888,7 +895,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     with _comfy.cuda_device_context(load_device), comfy_load_overrides(
         fp8_fast=bool(model_options.get("fp8_optimizations", False)),
         te_dtype_opt=text_encoder_dtype_option(),
-        vae_dtype_opt=vae_dtype_option(),
+        vae_dtype_opt=effective_vae_dtype_option(vae_device),
     ):
         try:
             # Skip CLIP loading if we'll replace it anyway

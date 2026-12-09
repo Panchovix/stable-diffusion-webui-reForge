@@ -16,13 +16,22 @@ import comfy.multigpu
 
 logger = logging.getLogger(__name__)
 
+_quick_bar_accordion = None
 _quick_bar_status = None
+_quick_bar_hide_btn = None
+
+BAR_TITLE = "Offloading / MultiGPU / Devices"
 
 OPTION_KEYS = (
     "sd_primary_gpu",
     "sd_unet_device",
     "sd_text_encoder_device",
     "sd_vae_device",
+    "multigpu_cfg_split",
+)
+
+MULTIGPU_ONLY_KEYS = (
+    "sd_primary_gpu",
     "multigpu_cfg_split",
 )
 
@@ -34,6 +43,11 @@ def visible_gpu_devices() -> list[torch.device]:
     """Return all currently visible non-CPU compute devices (CUDA/ROCm/XPU/NPU/MLU)."""
     devices = comfy.model_management.get_all_torch_devices(exclude_current=False)
     return [d for d in devices if getattr(d, "type", None) not in ("cpu", None)]
+
+
+def has_gpu() -> bool:
+    """Return True when at least one non-CPU GPU device is visible."""
+    return len(visible_gpu_devices()) >= 1
 
 
 def is_available() -> bool:
@@ -199,26 +213,35 @@ def cfg_split_max_gpus(p=None) -> int:
 
 
 def settings_section():
-    """Hide MultiGPU settings cleanly when only 0 or 1 GPU is visible."""
+    """Show Offloading / MultiGPU / Devices section whenever at least 1 GPU is visible."""
+    if has_gpu():
+        return ("multigpu", BAR_TITLE, "sd")
+    return (None, BAR_TITLE, "sd")
+
+
+def multigpu_only_settings_section():
+    """Show 2+-GPU-only options (Primary GPU, CFG Split) only when 2+ GPUs are visible."""
     if is_available():
-        return ("multigpu", "MultiGPU / Devices", "sd")
-    return (None, "MultiGPU / Devices", "sd")
+        return ("multigpu", BAR_TITLE, "sd")
+    return (None, BAR_TITLE, "sd")
 
 
 def gpu_summary_html() -> str:
     """Render compact HTML summary of visible GPUs and active primary device."""
     gpus = visible_gpu_devices()
-    if len(gpus) < 2:
+    if not gpus:
         return ""
     primary = active_primary_device()
+    multi = len(gpus) >= 2
+    heading = f"Visible GPUs ({len(gpus)}):" if multi else "Visible GPU (1):"
     items = []
     for idx, dev in enumerate(gpus):
         label = html.escape(device_choice_label(idx, dev))
-        badge = " <b>[Primary]</b>" if dev == primary else ""
+        badge = " <b>[Primary]</b>" if (multi and dev == primary) else ""
         items.append(f"<li><code>{label}</code>{badge}</li>")
     return (
         "<div class='settings-info'>"
-        f"<strong>Visible GPUs ({len(gpus)}):</strong>"
+        f"<strong>{heading}</strong>"
         f"<ul style='margin: 0.25em 0 0.5em 1.25em;'>{''.join(items)}</ul>"
         "</div>"
     )
@@ -227,7 +250,7 @@ def gpu_summary_html() -> str:
 def resolve_unet_device() -> torch.device:
     """Return effective initial load device for diffusion models."""
     default = active_primary_device()
-    if not is_available():
+    if not has_gpu():
         return default
     from modules import shared
 
@@ -237,7 +260,7 @@ def resolve_unet_device() -> torch.device:
 
 def resolve_text_encoder_device() -> torch.device | None:
     """Return effective initial load device override for text encoders, or None for default."""
-    if not is_available():
+    if not has_gpu():
         return None
     from modules import shared
 
@@ -246,7 +269,7 @@ def resolve_text_encoder_device() -> torch.device | None:
 
 def resolve_vae_device() -> torch.device | None:
     """Return effective initial load device override for VAEs, or None for default/CPU-VAE."""
-    if not is_available():
+    if not has_gpu():
         return None
     from modules import shared
 
@@ -254,7 +277,7 @@ def resolve_vae_device() -> torch.device | None:
         return None
     if getattr(comfy.cli_args.args, "cpu_vae", False):
         return None
-    return resolve_device(getattr(shared.opts, "sd_vae_device", "Default"), allow_cpu=False)
+    return resolve_device(getattr(shared.opts, "sd_vae_device", "Default"), allow_cpu=True)
 
 
 # ---------------------------------------------------------------------------
@@ -365,25 +388,42 @@ def select_clip_device(clip, device_opt="default", *, base_load_override=None, b
 
 
 def select_vae_device(vae, device_opt="default", *, base_load_override=None, base_offload_override=None):
-    """Return a copied VAE wrapper routed to *device_opt* (CPU disallowed)."""
+    """Return a copied VAE wrapper routed to *device_opt* (supports CPU offload)."""
     if vae is None or getattr(vae, "patcher", None) is None:
         return vae
     vae = copy.copy(vae)
     vae.patcher = vae.patcher.clone()
-    resolved = resolve_device(device_opt, allow_cpu=False)
+    resolved = resolve_device(device_opt, allow_cpu=True)
     if resolved is None and normalize_device_option(device_opt) != "default":
         return vae
     if not hasattr(vae, "_select_base_device"):
         vae._select_base_device = base_load_override if base_load_override is not None else vae.device
+    if not hasattr(vae, "_select_base_dtype"):
+        vae._select_base_dtype = getattr(vae, "vae_dtype", None)
     offload = base_offload_override if base_offload_override is not None else comfy.model_management.vae_offload_device()
+    target_offload = torch.device("cpu") if (resolved is not None and resolved.type == "cpu") else offload
     vae.patcher = _apply_patcher_device(
         vae.patcher,
         resolved,
         base_load_override=base_load_override if base_load_override is not None else vae._select_base_device,
-        base_offload_override=offload,
+        base_offload_override=target_offload,
     )
     vae.first_stage_model = vae.patcher.model
     vae.device = vae.patcher.load_device if vae.patcher.load_device is not None else (vae._select_base_device if resolved is None else resolved)
+    if getattr(vae.device, "type", None) == "cpu":
+        cpu_dtype = comfy.model_management.vae_dtype(torch.device("cpu"), getattr(vae, "working_dtypes", [torch.float32]))
+        if getattr(vae, "vae_dtype", None) != cpu_dtype:
+            vae.vae_dtype = cpu_dtype
+            if vae.first_stage_model is not None and not vae.patcher.is_dynamic() and hasattr(vae.first_stage_model, "to"):
+                with torch.no_grad():
+                    vae.first_stage_model.to(device=torch.device("cpu"), dtype=cpu_dtype)
+    else:
+        base_dtype = getattr(vae, "_select_base_dtype", None)
+        if base_dtype is not None and getattr(vae, "vae_dtype", None) != base_dtype:
+            vae.vae_dtype = base_dtype
+            if vae.first_stage_model is not None and not vae.patcher.is_dynamic() and hasattr(vae.first_stage_model, "to"):
+                with torch.no_grad():
+                    vae.first_stage_model.to(dtype=base_dtype)
     return vae
 
 
@@ -449,7 +489,7 @@ def _needs_retarget(patcher, target_device):
 
 def apply_component_devices(sd_model) -> bool:
     """Reconcile sd_model component devices (UNet, TE, VAE) with current Settings."""
-    if sd_model is None or not is_available():
+    if sd_model is None or not has_gpu():
         return False
 
     from modules import sd_models, sd_vae, shared
@@ -471,7 +511,7 @@ def apply_component_devices(sd_model) -> bool:
         or getattr(comfy.cli_args.args, "cpu_vae", False)
         or getattr(getattr(orig, "vae", None), "_cpu_dtype_override", False)
     )
-    target_vae = None if cpu_vae_active else (resolve_device(vae_opt, allow_cpu=False) or comfy.model_management.vae_device())
+    target_vae = None if cpu_vae_active else (resolve_device(vae_opt, allow_cpu=True) or comfy.model_management.vae_device())
 
     cur_unet = getattr(orig, "unet", None)
     cur_clip = getattr(orig, "clip", None)
@@ -589,7 +629,7 @@ def apply_cfg_split(p, unet):
 
 def infotext_devices(sd_model) -> dict[str, str]:
     """Return non-default per-component device overrides for generation infotext."""
-    if not is_available():
+    if not has_gpu():
         return {}
     from modules import shared
 
@@ -597,7 +637,7 @@ def infotext_devices(sd_model) -> dict[str, str]:
     pairs = (
         ("Model device", "sd_unet_device", True),
         ("Text encoder device", "sd_text_encoder_device", True),
-        ("VAE device", "sd_vae_device", False),
+        ("VAE device", "sd_vae_device", True),
     )
     for label, key, allow_cpu in pairs:
         raw = getattr(shared.opts, key, "Default")
@@ -611,8 +651,8 @@ def infotext_devices(sd_model) -> dict[str, str]:
 
 
 def load_settings() -> dict[str, str]:
-    """Return MultiGPU load-setting fields only when MultiGPU is active."""
-    if not is_available():
+    """Return device/offloading load-setting fields whenever >= 1 GPU is visible."""
+    if not has_gpu():
         return {}
     from modules import shared
 
@@ -625,21 +665,34 @@ def load_settings() -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Conditional Top-Bar Accordion (only created when >= 2 GPUs are visible)
+# Conditional Top-Bar Accordion (created when >= 1 GPU is visible)
 # ---------------------------------------------------------------------------
 
 
 def create_quick_bar(settings) -> None:
-    """Create the collapsible top MultiGPU bar when 2+ GPUs are visible."""
-    global _quick_bar_status
-    if not is_available():
+    """Create the collapsible top Offloading / MultiGPU / Devices bar when >= 1 GPU is visible."""
+    global _quick_bar_accordion, _quick_bar_status, _quick_bar_hide_btn
+    _quick_bar_accordion = None
+    _quick_bar_status = None
+    _quick_bar_hide_btn = None
+    if not has_gpu():
         return
     import gradio as gr
     from modules import shared
     from modules.ui_components import FormRow
 
-    with gr.Accordion("MultiGPU / Devices", open=False, elem_id="multigpu_bar"):
-        _quick_bar_status = gr.HTML(value=gpu_summary_html, elem_id="multigpu_bar_status")
+    show_bar = bool(getattr(shared.opts, "multigpu_show_bar", False))
+    with gr.Accordion(BAR_TITLE, open=False, visible=show_bar, elem_id="multigpu_bar") as bar:
+        _quick_bar_accordion = bar
+        with gr.Row(elem_id="multigpu_bar_header"):
+            _quick_bar_status = gr.HTML(value=gpu_summary_html, elem_id="multigpu_bar_status", scale=8)
+            _quick_bar_hide_btn = gr.Button(
+                "Hide bar",
+                size="sm",
+                scale=0,
+                min_width=95,
+                elem_id="multigpu_bar_hide",
+            )
         with FormRow():
             for key in OPTION_KEYS:
                 if key in settings.quicksettings_names:
@@ -670,23 +723,59 @@ def create_quick_bar(settings) -> None:
 
 
 def bind_demo(demo, settings) -> None:
-    """Refresh MultiGPU GPU summary status HTML on load and setting changes."""
-    if not is_available():
+    """Refresh status HTML, sync top-bar visibility, and wire Hide bar on load and changes."""
+    if not has_gpu():
         return
-    outputs = []
+    import gradio as gr
+    from modules import shared
+
+    status_outputs = []
     if _quick_bar_status is not None and getattr(_quick_bar_status, "_id", None) in demo.blocks:
-        outputs.append(_quick_bar_status)
+        status_outputs.append(_quick_bar_status)
     settings_status = settings.component_dict.get("multigpu_status")
     if settings_status is not None and getattr(settings_status, "_id", None) in demo.blocks:
-        outputs.append(settings_status)
-    if not outputs:
-        return
+        status_outputs.append(settings_status)
 
-    def _refresh_status():
-        val = gpu_summary_html()
-        if len(outputs) == 1:
-            return val
-        return tuple(val for _ in outputs)
+    bar_in_demo = _quick_bar_accordion is not None and getattr(_quick_bar_accordion, "_id", None) in demo.blocks
+    hide_btn_in_demo = _quick_bar_hide_btn is not None and getattr(_quick_bar_hide_btn, "_id", None) in demo.blocks
+    show_cb = settings.component_dict.get("multigpu_show_bar")
+    show_cb_in_demo = show_cb is not None and getattr(show_cb, "_id", None) in demo.blocks
+    text_settings_in_demo = getattr(getattr(settings, "text_settings", None), "_id", None) in demo.blocks
 
-    settings.text_settings.change(fn=_refresh_status, inputs=[], outputs=outputs, show_progress=False)
-    demo.load(fn=_refresh_status, inputs=[], outputs=outputs, show_progress=False)
+    refresh_outputs = list(status_outputs) + ([_quick_bar_accordion] if bar_in_demo else [])
+    if refresh_outputs:
+        def _refresh_ui():
+            html_val = gpu_summary_html()
+            vals = [html_val for _ in status_outputs]
+            if bar_in_demo:
+                vals.append(gr.update(visible=bool(getattr(shared.opts, "multigpu_show_bar", False))))
+            return vals[0] if len(vals) == 1 else tuple(vals)
+
+        if text_settings_in_demo:
+            settings.text_settings.change(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, show_progress=False)
+        demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, show_progress=False)
+
+    if hide_btn_in_demo and bar_in_demo:
+        hide_outputs = [_quick_bar_accordion]
+        if text_settings_in_demo:
+            hide_outputs.append(settings.text_settings)
+        if show_cb_in_demo:
+            hide_outputs.append(show_cb)
+
+        def _hide_bar():
+            if not shared.cmd_opts.freeze_settings:
+                shared.opts.set("multigpu_show_bar", False)
+                shared.opts.save(shared.config_filename)
+            vals = [gr.update(visible=False)]
+            if text_settings_in_demo:
+                vals.append(shared.opts.dumpjson())
+            if show_cb_in_demo:
+                vals.append(False)
+            return vals[0] if len(vals) == 1 else tuple(vals)
+
+        _quick_bar_hide_btn.click(
+            fn=_hide_bar,
+            inputs=[],
+            outputs=hide_outputs,
+            show_progress=False,
+        )

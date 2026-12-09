@@ -308,10 +308,17 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
 
 options_templates.update(options_section(multigpu.settings_section(), {
     "multigpu_status": OptionHTML(multigpu.gpu_summary_html()),
+    "multigpu_show_bar": OptionInfo(False, "Show Offloading / MultiGPU / Devices bar at top of UI").info("collapsible quick bar above the tabs (hidden by default); enable here to display it and click Hide bar inside it anytime to hide it permanently"),
+}))
+options_templates.update(options_section(multigpu.multigpu_only_settings_section(), {
     "sd_primary_gpu": OptionInfo("Default", "Primary GPU", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=False, include_default=True), "allow_custom_value": True}).info("Active primary GPU for sampling and default component placement; changing it unloads VRAM and reloads the active checkpoint; Default follows --default-device or gpu:0"),
-    "sd_unet_device": OptionInfo("Default", "Diffusion model device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for diffusion checkpoint (UNet/DiT); Default follows Primary GPU"),
-    "sd_text_encoder_device": OptionInfo("Default", "Text Encoder device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for text encoder(s); Default follows Primary GPU"),
-    "sd_vae_device": OptionInfo("Default", "VAE device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=False, include_default=True), "allow_custom_value": True}).info("GPU for VAE; Default follows Primary GPU (use VAE dtype / device = cpu for CPU VAE)"),
+}))
+options_templates.update(options_section(multigpu.settings_section(), {
+    "sd_unet_device": OptionInfo("Default", "Diffusion model device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for diffusion checkpoint (UNet/DiT), including CPU offloading; Default follows Primary GPU"),
+    "sd_text_encoder_device": OptionInfo("Default", "Text Encoder device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for text encoder(s), including CPU offloading; Default follows Primary GPU"),
+    "sd_vae_device": OptionInfo("Default", "VAE device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for VAE, including CPU offloading; Default follows Primary GPU"),
+}))
+options_templates.update(options_section(multigpu.multigpu_only_settings_section(), {
     "multigpu_cfg_split": OptionInfo("Off", "MultiGPU CFG Split", gr.Dropdown, lambda: {"choices": multigpu.cfg_split_choices(), "allow_custom_value": True}).info("Parallelize CFG > 1 / batch / AND conditioning across multiple GPUs using deepclones (requires enough VRAM per GPU)"),
 }))
 

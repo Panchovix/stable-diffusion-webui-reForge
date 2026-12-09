@@ -136,7 +136,7 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
     is_gguf = gguf_state_dict(sd)
     opts = dict(options)
     load_dev = opts['load_device']
-    is_cpu = multigpu.is_available() and getattr(load_dev, 'type', None) == 'cpu'
+    is_cpu = multigpu.has_gpu() and getattr(load_dev, 'type', None) == 'cpu'
     if is_cpu:
         opts['offload_device'] = load_dev
     if is_gguf:
@@ -251,7 +251,7 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
     override_te = te_opt if options.get('custom_operations') is None else None
     if te_dtype is not None and options.get('custom_operations') is None:
         options = dict(options, dtype=te_dtype)
-    te_is_cpu = multigpu.is_available() and getattr(options.get('load_device'), 'type', None) == 'cpu'
+    te_is_cpu = multigpu.has_gpu() and getattr(options.get('load_device'), 'type', None) == 'cpu'
     with forge_loader.comfy_load_overrides(te_dtype_opt=override_te):
         clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(disable_dynamic or gguf_paths or te_is_cpu))
     if gguf_paths:
@@ -344,7 +344,7 @@ def load_vae(path, family=None):
         vae_kwargs['dtype'] = dtype
     if device is not None:
         vae_kwargs['device'] = device
-    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+    with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
         vae = comfy.sd.VAE(sd=sd, metadata=metadata, **vae_kwargs)
     vae.throw_exception_if_invalid()
     if family is not None:
@@ -431,7 +431,7 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
     # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
     # torch.compile does not compile a dynamically loaded model, so with compile on the family loads classic, as GGUF weights do
-    force_cpu_classic = multigpu.is_available() and getattr(load_device, 'type', None) == 'cpu'
+    force_cpu_classic = multigpu.has_gpu() and getattr(load_device, 'type', None) == 'cpu'
     classic = torch_compile.wanted(family, forge_loader.args) or force_cpu_classic
     dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict) and not classic
     ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
@@ -535,7 +535,7 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
         else:
             sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
         options = model_options(sd, metadata, selected_dtype, load_device, family, path)
-        force_cpu_classic = multigpu.is_available() and getattr(load_device, 'type', None) == 'cpu'
+        force_cpu_classic = multigpu.has_gpu() and getattr(load_device, 'type', None) == 'cpu'
         classic = wanted or force_cpu_classic
         dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(sd) and not classic
         ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic

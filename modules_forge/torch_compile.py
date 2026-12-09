@@ -342,7 +342,7 @@ def apply(unet, cmd_args, family=None):
         if option() == "on":
             dynamic_notice(cmd_args)
         return
-    if multigpu.is_available() and getattr(getattr(unet, "load_device", None), "type", None) == "cpu":
+    if multigpu.has_gpu() and getattr(getattr(unet, "load_device", None), "type", None) == "cpu":
         logging.warning("torch.compile: diffusion model is placed on CPU, running eager without torch.compile")
         return
     # the kernel forge_loader.apply_attention_override recorded on this model, a per-model override or the backend one

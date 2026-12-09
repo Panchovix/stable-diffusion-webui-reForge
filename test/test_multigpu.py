@@ -169,19 +169,34 @@ def check_normalize_and_resolve_device():
 def check_visibility_hiding_and_settings_section():
     from modules_forge import multigpu
 
-    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[]):
+        assert multigpu.has_gpu() is False
         assert multigpu.is_available() is False
         assert multigpu.settings_section()[0] is None
+        assert multigpu.multigpu_only_settings_section()[0] is None
         assert multigpu.gpu_summary_html() == ""
         assert multigpu.infotext_devices(None) == {}
 
-    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0), torch.device("cuda", 1)]):
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):
+        assert multigpu.has_gpu() is True
+        assert multigpu.is_available() is False
+        assert multigpu.settings_section() == ("multigpu", "Offloading / MultiGPU / Devices", "sd")
+        assert multigpu.multigpu_only_settings_section()[0] is None
+        summary1 = multigpu.gpu_summary_html()
+        assert "Visible GPU (1):" in summary1 and "[Primary]" not in summary1
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0), torch.device("cuda", 1)]), \
+         mock.patch.object(multigpu, "_ACTIVE_PRIMARY_DEVICE", torch.device("cuda", 0)):
+        assert multigpu.has_gpu() is True
         assert multigpu.is_available() is True
-        assert multigpu.settings_section()[0] == "multigpu"
+        assert multigpu.settings_section() == ("multigpu", "Offloading / MultiGPU / Devices", "sd")
+        assert multigpu.multigpu_only_settings_section() == ("multigpu", "Offloading / MultiGPU / Devices", "sd")
+        summary2 = multigpu.gpu_summary_html()
+        assert "Visible GPUs (2):" in summary2 and "[Primary]" in summary2
 
 
 def check_shared_options_and_ui_settings_conditional_subprocess():
-    code_1gpu = r"""
+    code_0gpu = r"""
 import sys, tempfile, types
 from unittest import mock
 sys.path.insert(0, __ROOT__)
@@ -195,18 +210,56 @@ with tempfile.TemporaryDirectory() as data:
     from modules import shared, shared_options, ui_settings
     import gradio as gr
 
+    assert not multigpu.has_gpu()
     assert not multigpu.is_available()
-    for k in multigpu.OPTION_KEYS:
+    for k in multigpu.OPTION_KEYS + ("multigpu_status", "multigpu_show_bar"):
         assert shared.opts.data_labels[k].section[0] is None, k
-    assert "sd_primary_gpu" not in shared.opts.data_labels["quicksettings_list"].component_args()["choices"]
+    assert "sd_unet_device" not in shared.opts.data_labels["quicksettings_list"].component_args()["choices"]
 
     s = ui_settings.UiSettings()
-    with mock.patch.dict(shared.opts.data, {"quicksettings_list": ["sd_model_checkpoint", "sd_primary_gpu"]}), \
+    with mock.patch.dict(shared.opts.data, {"quicksettings_list": ["sd_model_checkpoint", "sd_unet_device", "sd_primary_gpu"]}), \
          mock.patch("modules.shared_items.callbacks_order_settings", return_value={}), \
          mock.patch("modules.ui_settings.create_setting_component", lambda k: f"COMP:{k}"):
         s.create_ui(types.SimpleNamespace(create_ui=lambda: None), gr.State())
     assert [k for _, k, _ in s.quicksettings_list] == ["sd_model_checkpoint"]
-    for k in multigpu.OPTION_KEYS:
+    for k in multigpu.OPTION_KEYS + ("multigpu_status", "multigpu_show_bar"):
+        assert k not in s.component_dict
+""".replace("__ROOT__", repr(ROOT))
+    res0 = subprocess.run([sys.executable, "-I", "-B", "-c", code_0gpu], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert res0.returncode == 0, res0.stdout + "\n" + res0.stderr
+
+    code_1gpu = r"""
+import sys, tempfile, types, torch
+from unittest import mock
+sys.path.insert(0, __ROOT__)
+with tempfile.TemporaryDirectory() as data:
+    sys.argv = ["webui", "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data]
+    from modules_forge import bootstrap
+    bootstrap.initialize()
+    import comfy.model_management
+    comfy.model_management.get_all_torch_devices = lambda exclude_current=False: [torch.device("cuda", 0)]
+    from modules import shared_init
+    shared_init.initialize()
+    from modules_forge import multigpu
+    from modules import shared, shared_options, ui_settings
+    import gradio as gr
+
+    assert multigpu.has_gpu()
+    assert not multigpu.is_available()
+    for k in ("multigpu_status", "multigpu_show_bar", "sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
+        assert shared.opts.data_labels[k].section == ("multigpu", "Offloading / MultiGPU / Devices"), k
+    for k in multigpu.MULTIGPU_ONLY_KEYS:
+        assert shared.opts.data_labels[k].section[0] is None, k
+    qchoices = shared.opts.data_labels["quicksettings_list"].component_args()["choices"]
+    assert "sd_unet_device" in qchoices and "sd_primary_gpu" not in qchoices
+
+    s = ui_settings.UiSettings()
+    with mock.patch.dict(shared.opts.data, {"quicksettings_list": ["sd_model_checkpoint", "sd_unet_device", "sd_primary_gpu"]}), \
+         mock.patch("modules.shared_items.callbacks_order_settings", return_value={}), \
+         mock.patch("modules.ui_settings.create_setting_component", lambda k: f"COMP:{k}"):
+        s.create_ui(types.SimpleNamespace(create_ui=lambda: None), gr.State())
+    assert [k for _, k, _ in s.quicksettings_list] == ["sd_model_checkpoint", "sd_unet_device"]
+    for k in multigpu.MULTIGPU_ONLY_KEYS:
         assert k not in s.component_dict
 """.replace("__ROOT__", repr(ROOT))
     res1 = subprocess.run([sys.executable, "-I", "-B", "-c", code_1gpu], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
@@ -226,9 +279,9 @@ with tempfile.TemporaryDirectory() as data:
     from modules_forge import multigpu
     from modules import shared
 
-    assert multigpu.is_available()
-    for k in multigpu.OPTION_KEYS:
-        assert shared.opts.data_labels[k].section[0] == "multigpu", k
+    assert multigpu.has_gpu() and multigpu.is_available()
+    for k in multigpu.OPTION_KEYS + ("multigpu_status", "multigpu_show_bar"):
+        assert shared.opts.data_labels[k].section == ("multigpu", "Offloading / MultiGPU / Devices"), k
     qchoices = shared.opts.data_labels["quicksettings_list"].component_args()["choices"]
     for k in multigpu.OPTION_KEYS:
         assert k in qchoices, k
@@ -270,9 +323,21 @@ def check_select_device_helpers_and_collision_pruning():
         assert moved_clip.cond_stage_model is moved_clip.patcher.model
 
         vae_patcher = _fake_patcher("cuda:0")
-        vae = types.SimpleNamespace(patcher=vae_patcher, first_stage_model=vae_patcher.model, device=torch.device("cuda", 0))
+        vae_mod = torch.nn.Linear(2, 2, dtype=torch.float16)
+        vae_patcher.model = vae_mod
+        vae = types.SimpleNamespace(
+            patcher=vae_patcher,
+            first_stage_model=vae_mod,
+            device=torch.device("cuda", 0),
+            vae_dtype=torch.float16,
+            working_dtypes=[torch.float32],
+        )
         cpu_vae = multigpu.select_vae_device(vae, "CPU")
-        assert cpu_vae.device == torch.device("cuda", 0)
+        assert cpu_vae.device == torch.device("cpu")
+        assert cpu_vae.patcher.load_device == torch.device("cpu")
+        exp_cpu_dtype = comfy.model_management.vae_dtype(torch.device("cpu"), [torch.float32])
+        assert cpu_vae.vae_dtype == exp_cpu_dtype
+        assert cpu_vae.first_stage_model.weight.dtype == exp_cpu_dtype
         gpu_vae = multigpu.select_vae_device(vae, "gpu:1")
         assert gpu_vae.device == torch.device("cuda", 1)
         assert gpu_vae.first_stage_model is gpu_vae.patcher.model
@@ -557,6 +622,63 @@ def check_reload_factories_under_inference_mode():
                 assert patcher is not None and not any(param.requires_grad for param in patcher.model.parameters())
 
 
+def check_quick_bar_hide_and_show_option():
+    import gradio as gr
+    from modules import shared
+    from modules_forge import multigpu
+
+    assert getattr(shared.opts, "multigpu_show_bar", None) is False
+    saved_calls = []
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):
+        with gr.Blocks() as demo:
+            dummy_text = gr.Textbox(visible=False)
+            show_cb = gr.Checkbox(value=False)
+            status_comp = gr.HTML("")
+            settings = types.SimpleNamespace(
+                quicksettings_names={},
+                text_settings=dummy_text,
+                component_dict={"multigpu_status": status_comp, "multigpu_show_bar": show_cb},
+                run_settings_single=lambda v, key=None: (v, "{}"),
+            )
+            multigpu.create_quick_bar(settings)
+            assert multigpu._quick_bar_accordion is not None
+            assert multigpu._quick_bar_accordion.visible is False
+            assert multigpu._quick_bar_hide_btn is not None
+            assert multigpu._quick_bar_hide_btn.value == "Hide bar"
+
+        try:
+            shared.opts.set("multigpu_show_bar", True)
+            with gr.Blocks() as demo2:
+                dummy_text2 = gr.Textbox(visible=False)
+                show_cb2 = gr.Checkbox(value=True)
+                status_comp2 = gr.HTML("")
+                settings2 = types.SimpleNamespace(
+                    quicksettings_names={},
+                    text_settings=dummy_text2,
+                    component_dict={"multigpu_status": status_comp2, "multigpu_show_bar": show_cb2},
+                    run_settings_single=lambda v, key=None: (v, "{}"),
+                )
+                multigpu.create_quick_bar(settings2)
+                assert multigpu._quick_bar_accordion.visible is True
+                multigpu.bind_demo(demo2, settings2)
+
+            hide_fn = None
+            for block_fn in demo2.fns.values():
+                if any(t[0] == multigpu._quick_bar_hide_btn._id for t in (getattr(block_fn, "targets", None) or [])):
+                    hide_fn = block_fn.fn
+                    break
+            assert hide_fn is not None
+            with mock.patch.object(shared.opts, "save", side_effect=lambda path: saved_calls.append(path)):
+                out = hide_fn()
+                assert out[0]["visible"] is False
+                assert out[2] is False
+                assert shared.opts.multigpu_show_bar is False
+                assert len(saved_calls) == 1
+        finally:
+            shared.opts.set("multigpu_show_bar", False)
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -571,6 +693,7 @@ CHECKS = [
     check_torch_compile_skips_foreign_clone,
     check_apply_primary_device_and_sync_thread,
     check_reload_factories_under_inference_mode,
+    check_quick_bar_hide_and_show_option,
 ]
 
 

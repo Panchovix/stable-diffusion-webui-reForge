@@ -1005,7 +1005,7 @@ def create_ui():
             settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
         sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
-        if multigpu.is_available():
+        if multigpu.has_gpu():
             multigpu.create_quick_bar(settings)
         user_presets.create_quick_bar()
 

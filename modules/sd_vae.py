@@ -329,7 +329,7 @@ def _reload_external_vae(filename, disable_dynamic=False):
         vae_kwargs = {"sd": vae_dict_1, "device": device}
         if dtype is not None:
             vae_kwargs["dtype"] = dtype
-        with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+        with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
             rebuilt = ldm_sd.VAE(**vae_kwargs)
         rebuilt.throw_exception_if_invalid()
         rebuilt.first_stage_model.requires_grad_(False)
@@ -409,7 +409,7 @@ def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
     vae_kwargs = {"sd": vae_dict_1, "device": device}
     if dtype is not None:
         vae_kwargs["dtype"] = dtype
-    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+    with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
         rebuilt = ldm_sd.VAE(**vae_kwargs)
     rebuilt.throw_exception_if_invalid()
     rebuilt.first_stage_model.requires_grad_(False)

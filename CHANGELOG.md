@@ -1,11 +1,11 @@
 ## reForge: model families on the ComfyUI backend
 
-### MultiGPU and runtime GPU selection:
+### Offloading, MultiGPU, and runtime GPU selection:
 * Added `--default-device <int>` to pick the primary GPU while keeping all other visible GPUs accessible, and extended `--cuda-device` to accept comma-separated device indices (`0,1`) or `all` in addition to a single index for `CUDA_VISIBLE_DEVICES` isolation.
-* Added per-component device placement (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`) with hot-retargeting via `cached_patcher_init` factories outside `torch.inference_mode()` and infotext recording (`Model device`, `Text encoder device`, `VAE device`).
+* Added per-component device placement (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`) with CPU offloading across Diffusion UNet/DiT, Text Encoder, and VAE (`cached_patcher_init` hot-retargeting outside `torch.inference_mode()`), active whenever at least one GPU is visible, plus infotext recording (`Model device`, `Text encoder device`, `VAE device`).
 * Added MultiGPU CFG Split (`multigpu_cfg_split`) using ComfyUI's `create_multigpu_deepclones` and `MultiGPUThreadPool` to distribute CFG > 1, batches, and `AND` across visible GPUs on both native and classic A1111 sampling paths.
-* Added runtime Primary GPU switching (`sd_primary_gpu`) through the collapsible MultiGPU top bar, Quicksettings, Settings, or API (`sd_primary_gpu`), unloading VRAM, switching the active CUDA/XPU device, and reloading the active checkpoint.
-* Kept MultiGPU controls, Settings (`multigpu` section), Quicksettings choices, and top bar hidden automatically when only one GPU is visible (`--cuda-device <id>` or single-GPU hosts) on Gradio 4.40.0.
+* Added runtime Primary GPU switching (`sd_primary_gpu`) through the collapsible `Offloading / MultiGPU / Devices` top bar, Quicksettings, Settings, or API (`sd_primary_gpu`), unloading VRAM, switching the active CUDA/XPU device, and reloading the active checkpoint.
+* Kept `Primary GPU` and `MultiGPU CFG Split` visible only when 2+ GPUs are visible (`multigpu.is_available()`), kept everything hidden in `--always-cpu` / 0-GPU mode, and hid the top bar by default (`multigpu_show_bar=False` in Settings, toggleable anytime or permanently hidden via `Hide bar`) on Gradio 4.40.0.
 
 ### 3D asset and multi-view generation:
 * Added a standalone, extension-isolated `3D` tab (`tab_3d`, without `ScriptRunner`, `#3d_prompt`, or `#3d_extra_tabs`) with `gr.Model3D` interactive preview, send-to-3D buttons across txt2media, img2img, Video, Extras, and PNG Info, `Saving media` directory routing (`outdir_3d_samples`), and `GET /sdapi/v1/3d/models` / `POST /sdapi/v1/3d/run` API endpoints.
