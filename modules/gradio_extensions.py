@@ -109,10 +109,17 @@ def Blocks_get_config_file(self, *args, **kwargs):
     return config
 
 
+def Blocks_get_api_info(self, all_endpoints: bool = False):
+    if not all_endpoints and not getattr(self, "show_api", True):
+        return {"named_endpoints": {}, "unnamed_endpoints": {}}
+    return original_Blocks_get_api_info(self, all_endpoints=all_endpoints)
+
+
 original_Component_init = patches.patch(__name__, obj=gr.components.Component, field="__init__", replacement=Component_init)
 original_Block_get_config = patches.patch(__name__, obj=gradio.blocks.Block, field="get_config", replacement=Block_get_config)
 original_BlockContext_init = patches.patch(__name__, obj=gradio.blocks.BlockContext, field="__init__", replacement=BlockContext_init)
 original_Blocks_get_config_file = patches.patch(__name__, obj=gradio.blocks.Blocks, field="get_config_file", replacement=Blocks_get_config_file)
+original_Blocks_get_api_info = patches.patch(__name__, obj=gradio.blocks.Blocks, field="get_api_info", replacement=Blocks_get_api_info)
 
 
 ui_tempdir.install_ui_tempdir_override()

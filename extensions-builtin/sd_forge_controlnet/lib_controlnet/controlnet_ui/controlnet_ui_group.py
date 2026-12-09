@@ -811,9 +811,10 @@ class ControlNetUiGroup(object):
         root = gradio.context.Context.root_block
         blocks = getattr(root, "blocks", None)
         rev = ControlNetUiGroup.model_revision_trigger
-        if rev is not None and (blocks is None or getattr(rev, "_id", None) in blocks):
-            return rev
-        return ControlNetUiGroup.settings_json
+        sj = ControlNetUiGroup.settings_json
+        if blocks is not None and sj is not None and getattr(sj, "_id", None) in blocks and (rev is None or getattr(rev, "_id", None) not in blocks):
+            return sj
+        return rev if rev is not None else sj
 
     @staticmethod
     def register_all_model_changed(groups, trigger):

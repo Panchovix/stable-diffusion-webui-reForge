@@ -421,8 +421,18 @@ def ui_gradio4_checks():
     # 7. Node --check & VM execution on JS files
     webui_src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
     from modules import shared
-    checks["webui.py passes show_api=False and quicksettings_list defaults cleanly"] = (
+    with gr.Blocks() as api_blk:
+        api_tb = gr.Textbox()
+        api_btn = gr.Button("Go")
+        api_btn.click(lambda x: x, inputs=[api_tb], outputs=[api_tb], api_name="go")
+    api_blk.show_api = False
+    empty_api = api_blk.get_api_info()
+    api_blk.show_api = True
+    full_api = api_blk.get_api_info()
+    checks["webui.py passes show_api=False, Blocks.get_api_info short-circuits when show_api=False, and quicksettings_list defaults cleanly"] = (
         "show_api=False" in webui_src
+        and empty_api == {"named_endpoints": {}, "unnamed_endpoints": {}}
+        and "/go" in full_api.get("named_endpoints", {})
         and shared.opts.data_labels["quicksettings_list"].default == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"]
     )
     js_paths = [
