@@ -27,9 +27,10 @@ def from_ui_value(key, value):
 
 
 def get_value_for_setting(key):
-    value = to_ui_value(key, getattr(opts, key))
-
     info = opts.data_labels[key]
+    html_fn = getattr(info, "_html_fn", None)
+    value = str(html_fn()).strip() if html_fn is not None else to_ui_value(key, getattr(opts, key))
+
     args = info.component_args() if callable(info.component_args) else info.component_args or {}
     args = {k: v for k, v in args.items() if k not in {'precision'}}
 
@@ -37,11 +38,14 @@ def get_value_for_setting(key):
 
 
 def create_setting_component(key, is_quicksettings=False):
-    def fun():
-        raw = opts.data[key] if key in opts.data else opts.data_labels[key].default
-        return to_ui_value(key, raw)
-
     info = opts.data_labels[key]
+
+    def fun():
+        html_fn = getattr(info, "_html_fn", None)
+        if html_fn is not None:
+            return str(html_fn()).strip()
+        raw = opts.data[key] if key in opts.data else info.default
+        return to_ui_value(key, raw)
     t = type(info.default)
 
     args = info.component_args() if callable(info.component_args) else info.component_args

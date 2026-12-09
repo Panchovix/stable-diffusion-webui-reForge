@@ -64,10 +64,8 @@ class OptionInfo:
 
 class OptionHTML(OptionInfo):
     def __init__(self, text):
-        if callable(text):
-            super().__init__("", label='', component=lambda **kwargs: gr.HTML(elem_classes="settings-info", **{**kwargs, "value": str(text()).strip()}))
-        else:
-            super().__init__(str(text).strip(), label='', component=lambda **kwargs: gr.HTML(elem_classes="settings-info", **kwargs))
+        self._html_fn = text if callable(text) else None
+        super().__init__("" if callable(text) else str(text).strip(), label='', component=lambda **kwargs: gr.HTML(elem_classes="settings-info", **kwargs))
 
         self.do_not_save = True
 

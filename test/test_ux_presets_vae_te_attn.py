@@ -72,6 +72,8 @@ def _check_attention_kernel_status():
     from modules_forge import attention_kernel
 
     assert "attention_kernel_status" in shared.opts.data_labels
+    rendered = ui_settings.get_value_for_setting("attention_kernel_status")
+    assert "Active attention kernel:" in rendered.get("value", ""), rendered
     orig_model = sd_models.model_data.sd_model
     try:
         sd_models.model_data.sd_model = types.SimpleNamespace(attention_kernel="sage")
