@@ -115,16 +115,16 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
 def _reload_role_diffusion_model(filename, options, classic=False, disable_dynamic=False):
     from modules_forge import vae_nan
     vae_nan.sync_disable_mmap()
-    if filename.lower().endswith('.gguf'):
-        from modules_forge.gguf import require, reader
-        require(filename)
-        sd, metadata = reader.load(filename)
-    else:
-        sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
     with torch.inference_mode(False), torch.no_grad():
+        if filename.lower().endswith('.gguf'):
+            from modules_forge.gguf import require, reader
+            require(filename)
+            sd, metadata = reader.load(filename)
+        else:
+            sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
         patcher = load_diffusion_model(sd, metadata, filename, dict(options), classic=bool(classic or disable_dynamic))
         patcher.model.requires_grad_(False)
-    return patcher
+        return patcher
 
 
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
@@ -197,7 +197,11 @@ def dequantized_formats(module):
 
 
 def _reload_role_text_encoders(paths, family, options, disable_dynamic=False):
-    return load_text_encoders(list(paths), family, dict(options or {}), disable_dynamic=disable_dynamic).patcher
+    with torch.inference_mode(False), torch.no_grad():
+        patcher = load_text_encoders(list(paths), family, dict(options or {}), disable_dynamic=disable_dynamic).patcher
+        if getattr(patcher, 'model', None) is not None:
+            patcher.model.requires_grad_(False)
+        return patcher
 
 
 def load_text_encoders(paths, family, options=None, disable_dynamic=False):
@@ -316,7 +320,11 @@ def latent_stream(family):
 
 
 def _reload_role_vae(path, family=None, disable_dynamic=False):
-    return load_vae(path, family).patcher
+    with torch.inference_mode(False), torch.no_grad():
+        vae = load_vae(path, family)
+        if getattr(vae, 'first_stage_model', None) is not None:
+            vae.first_stage_model.requires_grad_(False)
+        return vae.patcher
 
 
 def load_vae(path, family=None):

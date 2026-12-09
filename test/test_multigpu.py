@@ -479,6 +479,84 @@ def check_apply_primary_device_and_sync_thread():
             assert reason is not None and "sd_unet_device" in reason
 
 
+def check_reload_factories_under_inference_mode():
+    import comfy.utils
+    from modules import sd_text_encoder, sd_vae
+    from modules_forge import _comfy, forge_loader, role_loader
+
+    def _fake_load(*_args, **_kwargs):
+        assert not torch.is_inference_mode_enabled()
+        return ({"w": torch.zeros(2, 2)}, {})
+
+    def _fake_guess(sd, **_kwargs):
+        assert not torch.is_inference_mode_enabled()
+        assert not sd["w"].is_inference()
+        mod = torch.nn.Module()
+        mod.w = torch.nn.Parameter(sd["w"])
+        patcher = types.SimpleNamespace(model=mod)
+        comp = types.SimpleNamespace(patcher=patcher, first_stage_model=mod, cond_stage_model=mod)
+        return (patcher, comp, comp)
+
+    def _fake_role_diffusion(sd, *_args, **_kwargs):
+        assert not torch.is_inference_mode_enabled()
+        assert not sd["w"].is_inference()
+        mod = torch.nn.Module()
+        mod.w = torch.nn.Parameter(sd["w"])
+        return types.SimpleNamespace(model=mod)
+
+    def _fake_vae_cls(sd=None, **_kwargs):
+        assert not torch.is_inference_mode_enabled()
+        assert not sd["w"].is_inference()
+        mod = torch.nn.Module()
+        mod.w = torch.nn.Parameter(sd["w"])
+        return types.SimpleNamespace(patcher=types.SimpleNamespace(model=mod), first_stage_model=mod, throw_exception_if_invalid=lambda: None)
+
+    def _fake_role_te(*_args, **_kwargs):
+        assert not torch.is_inference_mode_enabled()
+        mod = torch.nn.Module()
+        mod.w = torch.nn.Parameter(torch.zeros(2, 2))
+        return types.SimpleNamespace(patcher=types.SimpleNamespace(model=mod))
+
+    def _fake_dual_clip(*_args, **_kwargs):
+        assert not torch.is_inference_mode_enabled()
+        mod = torch.nn.Module()
+        mod.w = torch.nn.Parameter(torch.zeros(2, 2))
+        return types.SimpleNamespace(patcher=types.SimpleNamespace(model=mod), cond_stage_model=mod)
+
+    def _fake_ckpt_clip(self, disable_dynamic=False):
+        assert not torch.is_inference_mode_enabled()
+        mod = torch.nn.Module()
+        mod.w = torch.nn.Parameter(torch.zeros(2, 2))
+        self.clip_model = types.SimpleNamespace(patcher=types.SimpleNamespace(model=mod), cond_stage_model=mod)
+        return self.clip_model
+
+    with (
+        mock.patch.object(comfy.utils, "load_torch_file", side_effect=_fake_load),
+        mock.patch.object(_comfy, "convert_checkpoint", side_effect=lambda sd: sd),
+        mock.patch.object(_comfy, "load_state_dict_guess_config", side_effect=_fake_guess),
+        mock.patch.object(sd_vae, "apply_vae_reflective_padding", lambda _v: None),
+        mock.patch.object(sd_vae, "load_vae_dict", side_effect=lambda *_a, **_kw: _fake_load()[0]),
+        mock.patch.object(comfy.sd, "VAE", side_effect=_fake_vae_cls),
+        mock.patch.object(role_loader, "load_diffusion_model", side_effect=_fake_role_diffusion),
+        mock.patch.object(role_loader, "load_text_encoders", side_effect=_fake_role_te),
+        mock.patch.object(role_loader, "load_vae", side_effect=lambda *_a, **_kw: _fake_vae_cls({"w": torch.zeros(2, 2)})),
+        mock.patch.object(sd_text_encoder, "_load_sdxl_dual_clip", side_effect=_fake_dual_clip),
+        mock.patch.object(sd_text_encoder.CheckpointTextEncoder, "_load_clip_from_checkpoint", _fake_ckpt_clip),
+    ):
+        with torch.inference_mode():
+            p_unet = forge_loader._reload_checkpoint_unet("ckpt.safetensors", {"load_device": torch.device("cpu")})
+            p_clip = forge_loader._reload_checkpoint_clip("ckpt.safetensors", {})
+            p_vae = forge_loader._reload_checkpoint_vae("ckpt.safetensors", torch.device("cpu"))
+            p_r_diff = role_loader._reload_role_diffusion_model("diff.safetensors", {})
+            p_r_te = role_loader._reload_role_text_encoders(("te.safetensors",), None, {})
+            p_r_vae = role_loader._reload_role_vae("vae.safetensors", None)
+            p_ext_vae = sd_vae._reload_external_vae("vae.safetensors")
+            p_dual_te = sd_text_encoder._reload_sdxl_extracted_dual_clip(("l.safetensors", "g.safetensors"), None)
+            p_ext_te = sd_text_encoder._reload_checkpoint_extracted_clip("ckpt.safetensors")
+            for patcher in (p_unet, p_clip, p_vae, p_r_diff, p_r_te, p_r_vae, p_ext_vae, p_dual_te, p_ext_te):
+                assert patcher is not None and not any(param.requires_grad for param in patcher.model.parameters())
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -492,6 +570,7 @@ CHECKS = [
     check_forge_memory_recurses_multigpu_clones,
     check_torch_compile_skips_foreign_clone,
     check_apply_primary_device_and_sync_thread,
+    check_reload_factories_under_inference_mode,
 ]
 
 

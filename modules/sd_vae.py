@@ -2,6 +2,8 @@ import os
 import collections
 from dataclasses import dataclass
 
+import torch
+
 from modules import paths, shared, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
 from comfy import diffusers_convert
 from modules_forge import family_ui
@@ -319,19 +321,20 @@ def _reload_external_vae(filename, disable_dynamic=False):
     from comfy import sd as ldm_sd
     from modules_forge import forge_loader, multigpu
 
-    vae_opt = forge_loader.vae_dtype_option()
-    dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
-    device = opt_device or multigpu.resolve_vae_device()
-    vae_dict_1 = load_vae_dict(filename, map_location=shared.weight_load_location)
-    vae_kwargs = {"sd": vae_dict_1, "device": device}
-    if dtype is not None:
-        vae_kwargs["dtype"] = dtype
-    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
-        rebuilt = ldm_sd.VAE(**vae_kwargs)
-    rebuilt.throw_exception_if_invalid()
-    rebuilt.first_stage_model.requires_grad_(False)
-    apply_vae_reflective_padding(rebuilt)
-    return rebuilt.patcher
+    with torch.inference_mode(False), torch.no_grad():
+        vae_opt = forge_loader.vae_dtype_option()
+        dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
+        device = opt_device or multigpu.resolve_vae_device()
+        vae_dict_1 = load_vae_dict(filename, map_location=shared.weight_load_location)
+        vae_kwargs = {"sd": vae_dict_1, "device": device}
+        if dtype is not None:
+            vae_kwargs["dtype"] = dtype
+        with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+            rebuilt = ldm_sd.VAE(**vae_kwargs)
+        rebuilt.throw_exception_if_invalid()
+        rebuilt.first_stage_model.requires_grad_(False)
+        apply_vae_reflective_padding(rebuilt)
+        return rebuilt.patcher
 
 
 # don't call this from outside

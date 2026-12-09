@@ -3,6 +3,8 @@ import logging
 from typing import Optional, Dict, Any
 from dataclasses import dataclass
 
+import torch
+
 from modules import script_callbacks, shared, paths
 from modules.timer import Timer
 import comfy.utils
@@ -137,7 +139,11 @@ def _te_load_options(te_dtype):
 
 
 def _reload_sdxl_extracted_dual_clip(filenames, embedding_directory, te_opts=None, disable_dynamic=False):
-    return _load_sdxl_dual_clip(list(filenames), embedding_directory, disable_dynamic=disable_dynamic).patcher
+    with torch.inference_mode(False), torch.no_grad():
+        clip = _load_sdxl_dual_clip(list(filenames), embedding_directory, disable_dynamic=disable_dynamic)
+        if getattr(clip, "cond_stage_model", None) is not None:
+            clip.cond_stage_model.requires_grad_(False)
+        return clip.patcher
 
 
 def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
@@ -200,10 +206,13 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
 
 
 def _reload_checkpoint_extracted_clip(filename, disable_dynamic=False):
-    info = TextEncoderInfo(filename=filename, title=os.path.basename(filename), model_name=os.path.splitext(os.path.basename(filename))[0])
-    loader = CheckpointTextEncoder(info, family=None)
-    loader._load_clip_from_checkpoint(disable_dynamic=disable_dynamic)
-    return loader.clip_model.patcher
+    with torch.inference_mode(False), torch.no_grad():
+        info = TextEncoderInfo(filename=filename, title=os.path.basename(filename), model_name=os.path.splitext(os.path.basename(filename))[0])
+        loader = CheckpointTextEncoder(info, family=None)
+        loader._load_clip_from_checkpoint(disable_dynamic=disable_dynamic)
+        if getattr(loader.clip_model, "cond_stage_model", None) is not None:
+            loader.clip_model.cond_stage_model.requires_grad_(False)
+        return loader.clip_model.patcher
 
 
 class CheckpointTextEncoder(SdTextEncoder):

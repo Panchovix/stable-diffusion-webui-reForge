@@ -617,14 +617,14 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
 def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
     from modules_forge import vae_nan
     vae_nan.sync_disable_mmap()
-    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
-    sd = _comfy.convert_checkpoint(sd)
     opts = dict(model_options)
     with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]), comfy_load_overrides(
         fp8_fast=bool(opts.get("fp8_optimizations", False)),
         te_dtype_opt=text_encoder_dtype_option(),
         vae_dtype_opt=vae_dtype_option(),
     ):
+        sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+        sd = _comfy.convert_checkpoint(sd)
         out = _comfy.load_state_dict_guess_config(
             sd,
             output_model=True,
@@ -653,12 +653,12 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
 def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=False):
     from modules_forge import vae_nan
     vae_nan.sync_disable_mmap()
-    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
-    sd = _comfy.convert_checkpoint(sd)
     with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
         te_dtype_opt=text_encoder_dtype_option(),
         vae_dtype_opt=vae_dtype_option(),
     ):
+        sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+        sd = _comfy.convert_checkpoint(sd)
         out = _comfy.load_state_dict_guess_config(
             sd,
             output_model=False,
@@ -681,13 +681,13 @@ def _reload_checkpoint_vae(filename, vae_device=None, disable_dynamic=False):
     from modules import sd_vae
     from modules_forge import vae_nan
     vae_nan.sync_disable_mmap()
-    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
-    sd = _comfy.convert_checkpoint(sd)
     opts = {"load_device": vae_device} if vae_device is not None else {}
     with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
         te_dtype_opt=text_encoder_dtype_option(),
         vae_dtype_opt=vae_dtype_option(),
     ):
+        sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+        sd = _comfy.convert_checkpoint(sd)
         out = _comfy.load_state_dict_guess_config(
             sd,
             output_model=False,
