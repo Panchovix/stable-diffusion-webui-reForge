@@ -23,6 +23,11 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 | ![Depth & Geometry in Extras tab](docs/showcase/extras_depth_geometry.webp) | ![Hunyuan3D in 3D tab](docs/showcase/hunyuan3d_3d.webp) |
 | `depth_anything_3_mono_large` · Depth Anything 3 · `depth_colored` · Resolution 504 | `hunyuan3d-dit-v2-mini_fp16` · Surface Nets · Octree 128 · 15 steps · CFG 5.5 |
 
+| `txt2media` — Ideogram 4.6 (4 MP) |
+| :---: |
+| ![Ideogram 4.6 4 MP in txt2media](docs/showcase/ideogram46_4mp.webp) |
+| `ideogram_4.6_int8_convrot` · 2048×2048 (4 MP) · DPM++ 2M / Automatic · 12 steps · CFG 1 · Magic Prompt |
+
 More examples (`SDXL v-pred`, `SDXL Rectified Flow`, `Krea 2`, `MiniMax H3 Image`, Family accordions, Video HTML5 player, Audio controls, and Presets editor): [docs/examples/README.md](docs/examples/README.md).
 
 # Branches
@@ -79,6 +84,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | LTX 2.5 | text to video with audio in one or two stages (`stage_sigmas` in the API), image to video with a first frame, first and last frame |
 | Krea2 | txt2img, hires fix, LoRA, style reference with up to three reference images |
 | Flux2 (Klein 4B) | txt2img, LoRA, bf16 and GGUF diffusion models |
+| Ideogram 4.6 | txt2img, multi-reference edit with diff snapback, Magic Prompt LoRA enhancer, BF16 and INT8 ConvRot |
 | Wan 2.2 14B | text to video and image to video (`wan_i2v`), dual high/low noise expert handoff (`Low-noise expert`, `Expert boundary`, `Expert split`, `Low-noise CFG`), and per-expert `<lora:...:expert=high\|low\|both>` |
 | Wan Fun Control | text to video with a control video, with or without a first frame, Wan 2.1 and 2.2 5B |
 | Wan Fun Camera | text to video with a camera pose, a first frame and camera recipe parameters, Wan 2.1 and 2.2 |
@@ -272,7 +278,8 @@ These are forks of A1111 and Forge Neo extensions updated to work on reForge and
 | [Stable-Diffusion-Webui-Civitai-Helper](https://github.com/Panchovix/Stable-Diffusion-Webui-Civitai-Helper/tree/feat/video-audio-tabs) | [Stable-Diffusion-Webui-Civitai-Helper](https://github.com/zixaphir/Stable-Diffusion-Webui-Civitai-Helper) by zixaphir | Adds `Video` and `Audio` tab support for trigger words, preview prompts, and lazy Extra Networks containers (`feat/video-audio-tabs` branch, upstream [PR #158](https://github.com/zixaphir/Stable-Diffusion-Webui-Civitai-Helper/pull/158)) |
 | [sd-webui-cads-reforge](https://github.com/Panchovix/sd-webui-cads-reforge) | [sd-webui-cads](https://github.com/v0xie/sd-webui-cads) by v0xie | Condition-Annealed Diffusion Sampling across UNet, DiT, Flow, Video, and Audio models through ComfyUI `model_function_wrapper`, with per-sample `float32` rescaling, target selector, and Gradio 4 support |
 | Built-in (`LoRA Control`) | [sd-webui-loractl](https://github.com/cheald/sd-webui-loractl) by cheald (preliminary Forge work by @1rre) | Dynamic LoRA step schedules built in (`<lora:name:0@0,1@1>` and `<lora:name:[0@0,1@1]>`), also on native families ([docs/extensions_contract.md](docs/extensions_contract.md#lora-step-schedules)). Disable external `sd_webui_loractl_reforge_y` if installed |
-| Built-in (`DiT Guidance (SLG & NAG)`) | ComfyUI `SkipLayerGuidanceDiT` and `NormalizedAttentionGuidance` | Skip Layer Guidance (`Full (CFG+SLG)` and `Simple (Uncond only)`) and Normalized Attention Guidance for modern DiT models |
+| Built-in (`Classic UNet Tweaks`) | `FreeU`, `SelfAttentionGuidance`, `HyperTile`, `Kohya HRFix`, and `LatentModifier` | Consolidated classic UNet and latent modifiers grouped under a single accordion (`FreeU` step range, `SAG`, `HyperTile`, `Kohya HRFix`, and `LatentModifier`) |
+| Built-in (`CFG & Guidance`) | `Mahiro CFG`, `RescaleCFG`, `APG & Guidance Limiter`, `DynamicThresholding`, ComfyUI `SkipLayerGuidanceDiT` / `NormalizedAttentionGuidance`, and `Advanced Model Sampling` | Consolidated CFG, guidance, and sampling controls grouped under a single tabbed accordion across UNet, DiT, Flow, Video, and Audio models |
 
 The default branch of each `-reforge` fork is `reforge`, so `git clone` and install from URL in Extensions pick the reForge version automatically; for `sd-webui-prompt-format` and `Stable-Diffusion-Webui-Civitai-Helper`, checkout or install the `feat/video-audio-tabs` branch while the upstream PRs are open (built-in features require no installation). If an original unported extension is already installed alongside its fork, disable it in Extensions.
 
