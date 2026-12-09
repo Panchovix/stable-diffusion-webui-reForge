@@ -64,6 +64,27 @@ function recalculate_prompts_audio() {
     return recalculate_prompts_tab('audio', arguments);
 }
 
+function recalculate_all_prompt_tokens() {
+    const app = gradioApp();
+    if (!app) return;
+    for (const tabname of generationTabs) {
+        const pairs = [
+            [`${tabname}_prompt`, `${tabname}_token_counter`, `${tabname}_token_button`],
+            [`${tabname}_neg_prompt`, `${tabname}_negative_token_counter`, `${tabname}_negative_token_button`],
+        ];
+        for (const [idPrompt, idCounter, idButton] of pairs) {
+            const counter = app.getElementById(idCounter);
+            if (!counter || !counter.classList.contains("token-counter-visible")) continue;
+            const textarea = app.querySelector(`#${idPrompt} > label > textarea`);
+            const hasText = Boolean(textarea && textarea.value && textarea.value.trim().length > 0);
+            const hasUnknown = Boolean(counter.textContent && counter.textContent.includes("?"));
+            if (hasText || hasUnknown) {
+                app.getElementById(idButton)?.click();
+            }
+        }
+    }
+}
+
 function setupTokenCounting(id, id_counter, id_button) {
     var prompt = gradioApp().getElementById(id);
     var counter = gradioApp().getElementById(id_counter);

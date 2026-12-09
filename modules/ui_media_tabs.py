@@ -475,10 +475,10 @@ def create_tab(tabname):
             family_controls.bind(tabname, runner, width, height, cfg_scale, toprow.negative_prompt, prompt=toprow.prompt, kinds=family_controls.TAB_KINDS[tabname])
 
             steps = runner.script('Sampler').steps
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
-            toprow.token_button.click(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
-            toprow.negative_token_button.click(fn=wrap_queued_call(ui.update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
+            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
+            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
+            toprow.token_button.click(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
+            toprow.negative_token_button.click(fn=wrap_queued_call(ui.update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
 
         extra_networks_ui = ui_extra_networks.create_ui(interface, [generation_tab], tabname, lazy=True)
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)

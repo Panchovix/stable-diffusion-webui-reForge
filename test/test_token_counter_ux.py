@@ -1,0 +1,182 @@
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+import torch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _bootstrap_cpu(data_dir):
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    sys.argv = [sys.argv[0], "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data_dir]
+    from modules_forge import bootstrap
+    bootstrap.initialize()
+    from modules import shared_init
+    shared_init.initialize()
+    import modules.processing  # noqa: F401
+
+
+def _check_update_token_counter_tooltip_and_models():
+    from modules import sd_models, shared, ui
+
+    orig_model = sd_models.model_data.sd_model
+    orig_styles = shared.prompt_styles
+    try:
+        sd_models.model_data.sd_model = None
+        html_no_model = ui.update_token_counter("1girl, blonde hair", 20, [])
+        assert "?/?" in html_no_model
+        assert "No model loaded yet" in html_no_model
+
+        sd_models.model_data.sd_model = types.SimpleNamespace(cond_stage_model=None)
+        html_no_cond = ui.update_token_counter("1girl, blonde hair", 20, [])
+        assert "?/?" in html_no_cond
+        assert "title=" in html_no_cond
+
+        class ClassicCondStage:
+            def process_texts(self, texts):
+                return texts, 12
+
+            def get_target_prompt_token_count(self, token_count):
+                return 75
+
+        sd_models.model_data.sd_model = types.SimpleNamespace(cond_stage_model=ClassicCondStage())
+        html_classic = ui.update_token_counter("1girl, blonde hair", 20, [])
+        assert html_classic == "<span class='gr-box gr-text-input'>12/75</span>"
+
+        class NativeCondStage:
+            def tokenize(self, text):
+                return {"qwen3": [list(range(25))]}
+
+        sd_models.model_data.sd_model = types.SimpleNamespace(cond_stage_model=NativeCondStage())
+        html_native = ui.update_token_counter("REFORGE 4.6", 12, [])
+        assert html_native == "<span class='gr-box gr-text-input'>25</span>"
+    finally:
+        sd_models.model_data.sd_model = orig_model
+        shared.prompt_styles = orig_styles
+
+
+def _check_token_counter_bindings_and_js():
+    ui_path = os.path.join(ROOT, "modules", "ui.py")
+    media_path = os.path.join(ROOT, "modules", "ui_media_tabs.py")
+    js_path = os.path.join(ROOT, "javascript", "token-counters.js")
+
+    with open(ui_path, encoding="utf-8") as fh:
+        ui_src = fh.read()
+    with open(media_path, encoding="utf-8") as fh:
+        media_src = fh.read()
+    with open(js_path, encoding="utf-8") as fh:
+        js_src = fh.read()
+
+    assert 'model_trigger.change(fn=None, _js="recalculate_all_prompt_tokens", inputs=None, outputs=None, show_progress=False)' in ui_src
+
+    ui_token_lines = [line for line in ui_src.splitlines() if "toprow.token_button.click" in line or "toprow.negative_token_button.click" in line]
+    assert len(ui_token_lines) == 4
+    assert all("show_progress=False" in line for line in ui_token_lines)
+
+    media_token_lines = [line for line in media_src.splitlines() if "toprow.token_button.click" in line or "toprow.negative_token_button.click" in line]
+    assert len(media_token_lines) == 2
+    assert all("show_progress=False" in line for line in media_token_lines)
+
+    assert "function recalculate_all_prompt_tokens()" in js_src
+
+    node_bin = subprocess.run(["which", "node"], capture_output=True, text=True).stdout.strip()
+    if node_bin:
+        js_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+const code = fs.readFileSync(process.argv[1], "utf8");
+const clicked = [];
+const elements = {
+    txt2img_token_counter: { classList: { contains: (c) => c === "token-counter-visible" }, textContent: "?/?" },
+    txt2img_negative_token_counter: { classList: { contains: (c) => c === "token-counter-visible" }, textContent: "0/75" },
+    video_token_counter: { classList: { contains: (c) => c === "token-counter-visible" }, textContent: "0/75" },
+    video_negative_token_counter: { classList: { contains: () => false }, textContent: "?/?" },
+    txt2img_token_button: { click: () => clicked.push("txt2img_pos") },
+    txt2img_negative_token_button: { click: () => clicked.push("txt2img_neg") },
+    video_token_button: { click: () => clicked.push("video_pos") },
+    video_negative_token_button: { click: () => clicked.push("video_neg") },
+};
+const queries = {
+    "#video_prompt > label > textarea": { value: "cinematic rain" },
+};
+const ctx = {
+    generationTabs: ["txt2img", "img2img", "video", "audio"],
+    gradioApp: () => ({
+        getElementById: (id) => elements[id] || null,
+        querySelector: (sel) => queries[sel] || null,
+    }),
+    onUiLoaded: () => {},
+    onOptionsChanged: () => {},
+    onEdit: () => () => {},
+    opts: { disable_token_counters: false },
+};
+vm.runInNewContext(code, ctx);
+ctx.recalculate_all_prompt_tokens();
+assert.deepStrictEqual(clicked, ["txt2img_pos", "video_pos"]);
+"""
+        res = subprocess.run([node_bin, "-e", js_harness, js_path], capture_output=True, text=True, check=True)
+        assert res.returncode == 0
+
+
+def _check_alter_sampler_resolves_dynamic_scheduler():
+    from modules import sd_schedulers
+    from modules_forge import forge_alter_samplers, schedulers_extra
+
+    sentinel = torch.tensor([10.0, 5.0, 0.0], dtype=torch.float32)
+
+    def custom_dyn_scheduler(model_sampling, steps):
+        return sentinel.clone()
+
+    fake_ms = types.SimpleNamespace(
+        sigma_min=torch.tensor(0.03),
+        sigma_max=torch.tensor(14.6),
+        sigmas=torch.linspace(0.03, 14.6, 1000),
+    )
+    fake_unet = types.SimpleNamespace(
+        load_device=torch.device("cpu"),
+        get_model_object=lambda name: fake_ms if name == "model_sampling" else None,
+    )
+    fake_model = types.SimpleNamespace(
+        is_sdxl=False,
+        forge_objects=types.SimpleNamespace(unet=fake_unet),
+    )
+
+    dummy = object.__new__(forge_alter_samplers.AlterSampler)
+    dummy.sampler_name = "res_multistep"
+    dummy.scheduler_name = "Test Dynamic Sched"
+    dummy.model = fake_model
+    dummy.unet = fake_unet
+
+    sched_obj = sd_schedulers.Scheduler("test_dynamic_sched", "Test Dynamic Sched", custom_dyn_scheduler, need_inner_model=True)
+    with mock.patch.dict(schedulers_extra.SCHEDULER_HANDLERS, {"test_dynamic_sched": schedulers_extra.SchedulerHandler(custom_dyn_scheduler)}, clear=False), \
+         mock.patch.dict(sd_schedulers.schedulers_map, {"test_dynamic_sched": sched_obj, "Test Dynamic Sched": sched_obj}, clear=False), \
+         mock.patch.object(sd_schedulers, "schedulers", [*sd_schedulers.schedulers, sched_obj]), \
+         mock.patch.object(forge_alter_samplers, "table_model_sampling", lambda ms: ms):
+        out = dummy.get_sigmas(None, 2)
+    assert torch.allclose(out, sentinel)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as data:
+        _bootstrap_cpu(data)
+        _check_update_token_counter_tooltip_and_models()
+        _check_token_counter_bindings_and_js()
+        _check_alter_sampler_resolves_dynamic_scheduler()
+    print("test_token_counter_ux: ALL PASSED")
+    return 0
+
+
+def test_token_counter_ux():
+    proc = subprocess.run([sys.executable, "-I", "-B", __file__], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())

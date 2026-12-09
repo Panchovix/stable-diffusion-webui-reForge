@@ -192,8 +192,21 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
         if scheduler_key_lower in forge_schedulers_lower:
             matched_scheduler = forge_schedulers_lower[scheduler_key_lower]
         else:
-            # Default to 'normal' if not available
-            matched_scheduler = 'normal'
+            from modules import sd_schedulers
+            from modules_forge import schedulers_extra
+            entry = sd_schedulers.schedulers_map.get(self.scheduler_name)
+            if entry is None:
+                entry = next(
+                    (s for s in sd_schedulers.schedulers if s.name.lower() == scheduler_key_lower or s.label.lower() == scheduler_key_lower),
+                    None,
+                )
+            if entry is not None and entry.name in schedulers_extra.SCHEDULER_HANDLERS:
+                matched_scheduler = entry.name
+            elif scheduler_key_lower in schedulers_extra.SCHEDULER_HANDLERS:
+                matched_scheduler = scheduler_key_lower
+            else:
+                # Default to 'normal' if not available
+                matched_scheduler = 'normal'
 
         model_sampling = table_model_sampling(self.model.forge_objects.unet.get_model_object('model_sampling'))
         try:
