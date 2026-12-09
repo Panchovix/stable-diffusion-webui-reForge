@@ -679,6 +679,162 @@ def check_quick_bar_hide_and_show_option():
             shared.opts.set("multigpu_show_bar", False)
 
 
+def check_quantized_offload_under_inference_mode():
+    import comfy.model_management
+    import comfy.model_patcher
+    import comfy.ops
+    from modules_forge import forge_memory, multigpu, prompt_route
+
+    forge_memory.install_cleanup_models_gc()
+
+    class QuantShim(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros((2, 2), dtype=torch.float32), requires_grad=False)
+
+        def _apply(self, fn, recurse=True):
+            return comfy.ops._quantized_apply(self, fn, recurse)
+
+    class ShimPatcher(comfy.model_patcher.ModelPatcher):
+        def __init__(self, model):
+            super().__init__(model, torch.device("cpu"), torch.device("cpu"))
+            self.to_calls = 0
+
+        def partially_load(self, device_to, extra_memory=0, force_patch_weights=False):
+            self.to_calls += 1
+            self.model.to(device_to)
+            return super().partially_load(device_to, extra_memory, force_patch_weights=force_patch_weights)
+
+    with torch.inference_mode(False):
+        qmod = QuantShim()
+    qpatcher = ShimPatcher(qmod)
+
+    with torch.inference_mode(True):
+        qmod_inf = QuantShim()
+    qpatcher_inf = ShimPatcher(qmod_inf)
+
+    seen_inf = {}
+
+    class FakeClip:
+        def tokenize(self, text):
+            return {"g": [[(1, 1.0)]]}
+
+        def encode_from_tokens_scheduled(self, tokens):
+            seen_inf["encode"] = torch.is_inference_mode_enabled()
+            qmod.to("cpu")
+            return [[torch.zeros((1, 2)), {}]]
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):
+        with torch.inference_mode():
+            comfy.model_management.load_models_gpu([qpatcher])
+            prompt_route.encode(FakeClip(), "literal", "test")
+            assert qpatcher.to_calls >= 1
+            assert seen_inf.get("encode") is False
+
+            comfy.model_management.load_models_gpu([qpatcher_inf])
+            assert qmod_inf.weight.is_inference() is True
+            qmod_inf.to("cpu")
+
+        for build_inf in (False, True):
+            with torch.inference_mode(build_inf):
+                vae_mod = torch.nn.Conv1d(2, 2, 1, dtype=torch.float16)
+            vae_patcher = _fake_patcher("cuda:0", dtype=torch.float16)
+            vae_patcher.model = vae_mod
+            vae = types.SimpleNamespace(
+                patcher=vae_patcher,
+                first_stage_model=vae_mod,
+                device=torch.device("cuda", 0),
+                vae_dtype=torch.float16,
+                working_dtypes=[torch.float32],
+            )
+            with torch.inference_mode():
+                with mock.patch.object(comfy.model_management, "vae_dtype", return_value=torch.float32):
+                    cpu_vae = multigpu.select_vae_device(vae, "CPU")
+            assert cpu_vae.first_stage_model.weight.is_inference() is build_inf
+            for fwd_inf in (False, True):
+                with torch.inference_mode(fwd_inf), torch.no_grad():
+                    out = cpu_vae.first_stage_model(torch.randn(1, 2, 4))
+                    assert out.shape == (1, 2, 4)
+
+    comfy.model_management.unload_all_models()
+
+
+def check_release_dynamic_pins_and_component_unload():
+    import comfy.model_management
+    from modules import sd_vae, shared
+    from modules_forge import forge_memory, forge_model, multigpu
+
+    class FakeHostBuffer:
+        def __init__(self):
+            self.calls = []
+
+        def truncate(self, offset, do_unregister=True):
+            self.calls.append((offset, do_unregister))
+
+    fake_hb = FakeHostBuffer()
+    mods = []
+    sizes = [1024, 1024, 2048]
+    offsets = [0, 1024, 2048]
+    stack = []
+    for idx, (off, sz) in enumerate(zip(offsets, sizes)):
+        m = torch.nn.Linear(2, 2)
+        bal = [-idx, idx, m]
+        m._pins = {
+            "weights": {
+                "pin": torch.empty(sz, dtype=torch.uint8),
+                "registered": True,
+                "stack_index": idx,
+                "balancer_entry": bal,
+            }
+        }
+        mods.append(m)
+        stack.append((m, off))
+
+    dev0 = torch.device("cuda", 0)
+    dyn_model = types.SimpleNamespace(
+        dynamic_pins={dev0: {"weights": (fake_hb, stack, [2], [4096], [3], {})}}
+    )
+    fake_patcher = _fake_patcher("cuda:0", dynamic=True)
+    fake_patcher.model = dyn_model
+
+    prev_total = comfy.model_management.TOTAL_PINNED_MEMORY
+    try:
+        comfy.model_management.TOTAL_PINNED_MEMORY = 4096
+        with mock.patch.object(comfy.model_management, "sync_all_offload_streams"):
+            freed = forge_memory.release_dynamic_pins(fake_patcher)
+        assert freed == 4096
+        assert fake_hb.calls == [(2048, True), (1024, True), (0, True)]
+        assert comfy.model_management.TOTAL_PINNED_MEMORY == 0
+        assert dyn_model.dynamic_pins[dev0]["weights"][3][0] == 0
+        assert all(not m._pins["weights"]["registered"] and "pin" not in m._pins["weights"] for m in mods)
+    finally:
+        comfy.model_management.TOTAL_PINNED_MEMORY = prev_total
+
+    cur_unet = _fake_patcher("cuda:0", dynamic=True)
+    cur_clip_patcher = _fake_patcher("cuda:0", dynamic=True)
+    cur_clip = types.SimpleNamespace(patcher=cur_clip_patcher, cond_stage_model=cur_clip_patcher.model)
+    cur_clip.clone = lambda: types.SimpleNamespace(patcher=cur_clip.patcher, cond_stage_model=cur_clip.cond_stage_model, clone=cur_clip.clone)
+    cur_vae_patcher = _fake_patcher("cuda:0", dynamic=True)
+    cur_vae = types.SimpleNamespace(patcher=cur_vae_patcher, first_stage_model=torch.nn.Linear(2, 2), device=dev0, vae_dtype=torch.float16, working_dtypes=[torch.float32])
+
+    class DummyNativeModel(forge_model.NativeModel):
+        def __init__(self):
+            self.forge_objects = types.SimpleNamespace(unet=cur_unet, clip=cur_clip, vae=cur_vae)
+            self.forge_objects_original = self.forge_objects
+            self.forge_objects_after_applying_lora = self.forge_objects
+            self.load_settings = {}
+
+    sd_model = DummyNativeModel()
+    unloaded = []
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0, torch.device("cuda", 1)]), \
+         mock.patch.dict(shared.opts.data, {"sd_unet_device": "Default", "sd_text_encoder_device": "CPU", "sd_vae_device": "CPU"}), \
+         mock.patch.object(forge_memory, "unload_patcher", side_effect=lambda p: unloaded.append(p)), \
+         mock.patch.object(sd_vae, "apply_vae_reflective_padding"):
+        changed = multigpu.apply_component_devices(sd_model)
+    assert changed is True
+    assert cur_clip_patcher in unloaded and cur_vae_patcher in unloaded
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -694,6 +850,8 @@ CHECKS = [
     check_apply_primary_device_and_sync_thread,
     check_reload_factories_under_inference_mode,
     check_quick_bar_hide_and_show_option,
+    check_quantized_offload_under_inference_mode,
+    check_release_dynamic_pins_and_component_unload,
 ]
 
 

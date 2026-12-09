@@ -435,7 +435,7 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     classic = torch_compile.wanted(family, forge_loader.args) or force_cpu_classic
     dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict) and not classic
     ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
-    with torch.inference_mode(not ordinary):
+    with torch.inference_mode(not (ordinary or force_cpu_classic)), torch.no_grad():
         parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options, classic=classic)}
     torch_compile.mark(parts['diffusion_model'], ordinary and not parts['diffusion_model'].is_dynamic())
     option = text_encoder_option(family, checkpoint_info)
@@ -539,7 +539,7 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
         classic = wanted or force_cpu_classic
         dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(sd) and not classic
         ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
-        with torch.inference_mode(not ordinary):
+        with torch.inference_mode(not (ordinary or force_cpu_classic)), torch.no_grad():
             base_low = load_diffusion_model(sd, metadata, path, options, classic=classic)
         ref = (getattr(sd_model, 'forge_objects_original', None) or sd_model.forge_objects).unet
         expected_cls, expected_dims = _dual_expert_signature(ref)

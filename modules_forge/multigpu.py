@@ -415,14 +415,16 @@ def select_vae_device(vae, device_opt="default", *, base_load_override=None, bas
         if getattr(vae, "vae_dtype", None) != cpu_dtype:
             vae.vae_dtype = cpu_dtype
             if vae.first_stage_model is not None and not vae.patcher.is_dynamic() and hasattr(vae.first_stage_model, "to"):
-                with torch.no_grad():
+                from modules_forge import forge_memory
+                with torch.inference_mode(forge_memory.module_is_inference(vae.first_stage_model)), torch.no_grad():
                     vae.first_stage_model.to(device=torch.device("cpu"), dtype=cpu_dtype)
     else:
         base_dtype = getattr(vae, "_select_base_dtype", None)
         if base_dtype is not None and getattr(vae, "vae_dtype", None) != base_dtype:
             vae.vae_dtype = base_dtype
             if vae.first_stage_model is not None and not vae.patcher.is_dynamic() and hasattr(vae.first_stage_model, "to"):
-                with torch.no_grad():
+                from modules_forge import forge_memory
+                with torch.inference_mode(forge_memory.module_is_inference(vae.first_stage_model)), torch.no_grad():
                     vae.first_stage_model.to(dtype=base_dtype)
     return vae
 
@@ -493,7 +495,7 @@ def apply_component_devices(sd_model) -> bool:
         return False
 
     from modules import sd_models, sd_vae, shared
-    from modules_forge import forge_loader, forge_model, torch_compile
+    from modules_forge import forge_loader, forge_memory, forge_model, torch_compile
 
     sync_thread_device()
     orig = getattr(sd_model, "forge_objects_original", None) or getattr(sd_model, "forge_objects", None)
@@ -526,59 +528,87 @@ def apply_component_devices(sd_model) -> bool:
     if not (need_unet or need_te or need_vae or need_audio_vae):
         return False
 
+    def _needs_cpu_to_gpu_reload(patcher, target_dev):
+        return (
+            comfy.memory_management.aimdo_enabled
+            and patcher is not None
+            and target_dev is not None
+            and getattr(getattr(patcher, "load_device", None), "type", None) == "cpu"
+            and target_dev.type != "cpu"
+        )
+
+    if any(
+        _needs_cpu_to_gpu_reload(p, d)
+        for needed, p, d in (
+            (need_unet, cur_unet, target_unet),
+            (need_te, getattr(cur_clip, "patcher", None), target_te),
+            (need_vae, getattr(cur_vae, "patcher", None), target_vae),
+            (need_audio_vae, getattr(cur_audio_vae, "patcher", None), target_vae),
+        )
+        if needed
+    ):
+        logger.warning("MultiGPU: cannot hot-retarget component device cleanly (reloading required to move model from CPU back to GPU under DynamicVRAM); reloading active checkpoint.")
+        sd_models.reload_model_weights(forced_reload=True)
+        return True
+
     changed = False
     is_native = isinstance(sd_model, forge_model.NativeModel)
     try:
-        if need_unet:
-            new_unet = select_model_device(
-                cur_unet,
-                unet_opt,
-                base_load_override=active_primary_device(),
-                base_offload_override=comfy.model_management.unet_offload_device(),
-            )
-            _update_forge_holders(sd_model, "unet", new_unet)
-            if not is_native and getattr(sd_model, "model", None) is not None and hasattr(sd_model.model, "diffusion_model"):
-                sd_model.model.diffusion_model = new_unet.model.diffusion_model
-            sd_model.compile_state = None
-            torch_compile.mark(
-                new_unet,
-                torch_compile.capable(cur_unet) and not new_unet.is_dynamic() and new_unet.load_device.type != "cpu",
-            )
-            changed = True
+        with torch.inference_mode(False), torch.no_grad():
+            if need_unet:
+                forge_memory.unload_patcher(cur_unet)
+                new_unet = select_model_device(
+                    cur_unet,
+                    unet_opt,
+                    base_load_override=active_primary_device(),
+                    base_offload_override=comfy.model_management.unet_offload_device(),
+                )
+                _update_forge_holders(sd_model, "unet", new_unet)
+                if not is_native and getattr(sd_model, "model", None) is not None and hasattr(sd_model.model, "diffusion_model"):
+                    sd_model.model.diffusion_model = new_unet.model.diffusion_model
+                sd_model.compile_state = None
+                torch_compile.mark(
+                    new_unet,
+                    torch_compile.capable(cur_unet) and not new_unet.is_dynamic() and new_unet.load_device.type != "cpu",
+                )
+                changed = True
 
-        if need_te:
-            new_clip = select_clip_device(
-                cur_clip,
-                te_opt,
-                base_load_override=comfy.model_management.text_encoder_device(),
-                base_offload_override=comfy.model_management.text_encoder_offload_device(),
-            )
-            _update_forge_holders(sd_model, "clip", new_clip)
-            if not is_native and new_clip.cond_stage_model is not cur_clip.cond_stage_model:
-                forge_loader.rebuild_classic_clip_wrappers(sd_model)
-            changed = True
+            if need_te:
+                forge_memory.unload_patcher(cur_clip.patcher)
+                new_clip = select_clip_device(
+                    cur_clip,
+                    te_opt,
+                    base_load_override=comfy.model_management.text_encoder_device(),
+                    base_offload_override=comfy.model_management.text_encoder_offload_device(),
+                )
+                _update_forge_holders(sd_model, "clip", new_clip)
+                if not is_native and new_clip.cond_stage_model is not cur_clip.cond_stage_model:
+                    forge_loader.rebuild_classic_clip_wrappers(sd_model)
+                changed = True
 
-        if need_vae:
-            new_vae = select_vae_device(
-                cur_vae,
-                vae_opt,
-                base_load_override=comfy.model_management.vae_device(),
-                base_offload_override=comfy.model_management.vae_offload_device(),
-            )
-            _update_forge_holders(sd_model, "vae", new_vae)
-            sd_model.first_stage_model = new_vae.first_stage_model
-            sd_vae.apply_vae_reflective_padding(new_vae)
-            changed = True
+            if need_vae:
+                forge_memory.unload_patcher(cur_vae.patcher)
+                new_vae = select_vae_device(
+                    cur_vae,
+                    vae_opt,
+                    base_load_override=comfy.model_management.vae_device(),
+                    base_offload_override=comfy.model_management.vae_offload_device(),
+                )
+                _update_forge_holders(sd_model, "vae", new_vae)
+                sd_model.first_stage_model = new_vae.first_stage_model
+                sd_vae.apply_vae_reflective_padding(new_vae)
+                changed = True
 
-        if need_audio_vae:
-            new_audio_vae = select_vae_device(
-                cur_audio_vae,
-                vae_opt,
-                base_load_override=comfy.model_management.vae_device(),
-                base_offload_override=comfy.model_management.vae_offload_device(),
-            )
-            _update_forge_holders(sd_model, "audio_vae", new_audio_vae)
-            changed = True
+            if need_audio_vae:
+                forge_memory.unload_patcher(cur_audio_vae.patcher)
+                new_audio_vae = select_vae_device(
+                    cur_audio_vae,
+                    vae_opt,
+                    base_load_override=comfy.model_management.vae_device(),
+                    base_offload_override=comfy.model_management.vae_offload_device(),
+                )
+                _update_forge_holders(sd_model, "audio_vae", new_audio_vae)
+                changed = True
     except RuntimeError as e:
         logger.warning("MultiGPU: cannot hot-retarget component device cleanly (%s); reloading active checkpoint.", e)
         sd_models.reload_model_weights(forced_reload=True)

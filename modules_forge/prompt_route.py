@@ -49,7 +49,9 @@ def text(route, prompt):
 
 
 def encode(clip, route, prompt):
-    return clip.encode_from_tokens_scheduled(clip.tokenize(text(route, prompt)))
+    import torch
+    with torch.inference_mode(False), torch.no_grad():
+        return clip.encode_from_tokens_scheduled(clip.tokenize(text(route, prompt)))
 
 
 def schedule(route, prompt, steps, old_scheduling=False):

@@ -39,6 +39,8 @@ def _unload_patcher(patcher):
         load_dev = getattr(patcher, "load_device", None)
         unpatch_all = not (is_dyn and load_dev is not None and comfy.model_management.is_device_cpu(load_dev))
         patcher.detach(unpatch_all=unpatch_all)
+    from modules_forge import forge_memory
+    forge_memory.release_dynamic_pins(patcher)
 
 
 _DYNAMIC_VBAR_ATTRS = ("_v", "_v_signature", "_v_weight", "_v_bias", "_v_block", "_v_relayout")
@@ -114,7 +116,9 @@ def _cast_vae(vae, dtype):
             set_archived_model_dtype(first_stage, dtype)
         else:
             if hasattr(first_stage, "to"):
-                first_stage.to(dtype=dtype)
+                from modules_forge import forge_memory
+                with torch.inference_mode(forge_memory.module_is_inference(first_stage)), torch.no_grad():
+                    first_stage.to(dtype=dtype)
             if patcher is not None and hasattr(first_stage, "named_modules"):
                 comfy.model_management.archive_model_dtypes(first_stage)
 

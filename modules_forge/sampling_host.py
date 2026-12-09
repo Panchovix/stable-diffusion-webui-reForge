@@ -36,10 +36,10 @@ def comfy_sde_noise():
 
 
 def native_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
+    import torch
     import comfy.model_management
-    from modules_forge import torch_compile
 
-    with torch_compile.uniform_grad_mode(model):
+    with torch.inference_mode(False), torch.no_grad():
         real_model, conds, models = executor(model, noise_shape, conds, model_options=model_options, force_full_load=force_full_load, force_offload=force_offload)
         extra_models = getattr(model, "extra_model_patchers_during_sampling", [])
         extra_memory = getattr(model, "extra_preserved_memory_during_sampling", 0)

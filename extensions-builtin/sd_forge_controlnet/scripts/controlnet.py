@@ -733,6 +733,11 @@ class ControlNetForForgeOfficial(scripts.Script):
             unit (ControlNetUnit): The ControlNetUnit instance to check.
         """
         preprocessor = global_state.get_preprocessor(unit.module)
+        if preprocessor is None and isinstance(unit.module, str) and unit.module.lower() == "none":
+            unit.module = "None"
+            preprocessor = global_state.get_preprocessor(unit.module)
+        if preprocessor is None:
+            return
 
         if unit.processor_res < 0:
             unit.processor_res = int(preprocessor.slider_resolution.gradio_update_kwargs.get('value', 512))

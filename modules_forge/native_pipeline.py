@@ -123,6 +123,7 @@ def shift(p, family, unet, variant=None, silent=False):
 
 
 def conds(p, clip, prompt, negative, steps, variant=None):
+    import torch
     from modules import shared
     from modules_forge import dynamic_vram, prompt_route
 
@@ -142,8 +143,9 @@ def conds(p, clip, prompt, negative, steps, variant=None):
     vid_encoder = video(p, family)
     pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None))
     try:
-        positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, pos_dual or vid_encoder or image_recipe(p, family) or encoder)
-        scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, neg_dual or encoder)]]
+        with torch.inference_mode(False), torch.no_grad():
+            positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, pos_dual or vid_encoder or image_recipe(p, family) or encoder)
+            scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, neg_dual or encoder)]]
     finally:
         dynamic_vram.after_stage()
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
@@ -266,7 +268,8 @@ def encode(vae, pixels):
         sd_vae.apply_vae_reflective_padding(vae)
     pixels = pixels.movedim(1, -1).to(device='cpu', dtype=torch.float32).contiguous()
     try:
-        return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
+        with torch.inference_mode(False), torch.no_grad():
+            return torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])
     finally:
         dynamic_vram.after_stage()
 
@@ -355,6 +358,7 @@ def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, tempo
 
 
 def decode(vae, samples, tiled=None):
+    import torch
     from modules import sd_vae
     from modules_forge import dynamic_vram, vae_nan
 
@@ -367,7 +371,8 @@ def decode(vae, samples, tiled=None):
             if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1
             else (lambda: vae.decode(latent))
         )
-        return vae_nan.decode_with_nan_fallback(vae, decode_fn, label="vae")
+        with torch.inference_mode(False), torch.no_grad():
+            return vae_nan.decode_with_nan_fallback(vae, decode_fn, label="vae")
     finally:
         dynamic_vram.after_stage()
 
@@ -380,6 +385,7 @@ def decode_audio(p, family, objects, samples):
 
 
 def run_audio_decode(p, family, vae, samples):
+    import torch
     from modules_forge import dynamic_vram, vae_nan
     from modules_forge.comfy_recipes import audio
 
@@ -387,11 +393,12 @@ def run_audio_decode(p, family, vae, samples):
     if function is None:
         raise ValueError(f'{label(family)} decodes its audio with its {family.audio_decode} recipe, not available yet')
     try:
-        out = vae_nan.decode_with_nan_fallback(
-            vae,
-            lambda: function(audio_vae=vae, samples={'samples': samples}),
-            label="audio vae",
-        )
+        with torch.inference_mode(False), torch.no_grad():
+            out = vae_nan.decode_with_nan_fallback(
+                vae,
+                lambda: function(audio_vae=vae, samples={'samples': samples}),
+                label="audio vae",
+            )
     finally:
         dynamic_vram.after_stage()
     p.native_audio, p.native_sample_rate = [x.float().cpu() for x in out['waveform']], out['sample_rate']
