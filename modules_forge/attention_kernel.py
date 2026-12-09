@@ -3,12 +3,13 @@ import logging
 
 import torch
 
-CHOICES = ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3"]
+CHOICES = ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck"]
 GLOBAL_NAMES = {
     "attention_pytorch": "pytorch",
     "attention_xformers": "xformers",
     "attention_flash": "flash",
     "attention_sage": "sage",
+    "attention_comfy_kitchen_int8": "ck",
     "attention_split": "split",
     "attention_sub_quad": "sub_quad",
     "attention_basic": "basic",
@@ -78,6 +79,29 @@ def unavailable_notice(name):
     print(f"Attention kernel {name} is not available, following the command line flags")
 
 
+def attention_ck_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
+    import comfy.ldm.modules.attention as comfy_attention
+    dim_head = q.shape[-1] if skip_reshape else q.shape[-1] // heads
+    if q.device.type != "cuda" or dim_head <= 0 or dim_head > 256 or (kwargs.get("low_precision_attention", True) is False and q.dtype == torch.float32):
+        return comfy_attention.attention_pytorch(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+    if not torch.compiler.is_compiling():
+        if q.stride(-1) != 1:
+            q = q.contiguous()
+        if k.stride(-1) != 1:
+            k = k.contiguous()
+        if v.stride(-1) != 1:
+            v = v.contiguous()
+    fn = comfy_attention.get_attention_function("comfy_kitchen_int8", comfy_attention.attention_comfy_kitchen_int8)
+    return fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+
+def backend_function(name):
+    import comfy.ldm.modules.attention as comfy_attention
+    if name == "ck":
+        return attention_ck_reforge
+    return getattr(comfy_attention, f"attention_{name}", None)
+
+
 def resolve(name, load_device):
     import comfy.ldm.modules.attention as comfy_attention
     if name == "pytorch":
@@ -85,6 +109,16 @@ def resolve(name, load_device):
     if name in ("xformers", "flash"):
         # comfy registers them only when the package is installed (xformers also needs xformers enabled)
         return comfy_attention.get_attention_function(name, None)
+    if name == "ck":
+        fn = comfy_attention.get_attention_function("comfy_kitchen_int8", None)
+        if fn is None:
+            return None
+        if fn is comfy_attention.attention_comfy_kitchen_int8:
+            import comfy_kitchen
+            if not comfy_kitchen.int8_attention_is_available(load_device):
+                return None
+            return attention_ck_reforge
+        return fn
     if name == "sage":
         from modules_forge import attention_sage
         if not attention_sage.available():

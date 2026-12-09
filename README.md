@@ -118,7 +118,7 @@ The flags below are defined in `modules_forge/args_parser.py` and `modules/cmd_a
 
 Some extra flags that can help with performance or save VRAM, or more, depending of your needs:
 
-(attention, only one of `--attention-*`, `--use-sage-attention`, `--use-sage-attention3` and `--use-flash-attention` at a time)
+(attention, only one of `--attention-*`, `--use-sage-attention`, `--use-sage-attention3`, `--use-flash-attention` and `--use-ck-attention` at a time)
 
     --xformers
         Use xformers. The launcher installs it, see docs/advanced_install.md. Without this flag xformers is disabled.
@@ -128,6 +128,8 @@ Some extra flags that can help with performance or save VRAM, or more, depending
         Use SageAttention 3. Needs the sageattn3 package and a Blackwell GPU, otherwise the default attention is used with a warning.
     --use-flash-attention
         Use FlashAttention. Needs the flash-attn package, startup stops without it.
+    --use-ck-attention
+        Use Comfy Kitchen INT8 attention on the diffusion model via the comfy-kitchen package on NVIDIA (SM75+) or AMD HIP, otherwise the default attention is used with a warning.
     --attention-split
         Use the split cross attention optimization.
     --attention-quad

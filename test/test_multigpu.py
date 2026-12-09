@@ -835,6 +835,39 @@ def check_release_dynamic_pins_and_component_unload():
     assert cur_clip_patcher in unloaded and cur_vae_patcher in unloaded
 
 
+def check_apply_component_devices_reapplies_attention():
+    from modules import sd_models, shared
+    from modules_forge import forge_loader, forge_model, multigpu
+
+    dev0 = torch.device("cuda", 0)
+    cur_unet = _fake_patcher("cuda:0")
+    cur_unet.model.model_config = object()
+    cur_unet.model_options = {"transformer_options": {"optimized_attention_override": "stale_ck"}}
+
+    class DummyNative(forge_model.NativeModel):
+        def __init__(self):
+            self.forge_objects = types.SimpleNamespace(unet=cur_unet, clip=None, vae=None)
+            self.forge_objects_original = self.forge_objects
+            self.forge_objects_after_applying_lora = self.forge_objects
+            self.load_settings = {}
+            self.attention_kernel = "ck"
+
+    sd_model = DummyNative()
+    seen = []
+
+    def fake_apply_override(unet):
+        seen.append(("optimized_attention_override" in unet.model_options.get("transformer_options", {}), unet.load_device.type))
+        unet.attention_kernel = "pytorch" if unet.load_device.type == "cpu" else "ck"
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0]), \
+         mock.patch.dict(shared.opts.data, {"sd_unet_device": "CPU", "sd_text_encoder_device": "Default", "sd_vae_device": "Default"}), \
+         mock.patch.object(forge_loader, "apply_attention_override", side_effect=fake_apply_override):
+        changed = multigpu.apply_component_devices(sd_model)
+    assert changed is True
+    assert seen == [(False, "cpu")], seen
+    assert sd_model.attention_kernel == "pytorch"
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -852,6 +885,7 @@ CHECKS = [
     check_quick_bar_hide_and_show_option,
     check_quantized_offload_under_inference_mode,
     check_release_dynamic_pins_and_component_unload,
+    check_apply_component_devices_reapplies_attention,
 ]
 
 

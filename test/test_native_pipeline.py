@@ -2203,7 +2203,7 @@ def run_checks():
     from modules_forge import attention_kernel, attention_sage, attention_sage3, forge_loader, torch_compile
     from modules_forge.unet_patcher import UnetPatcher
 
-    def load_native(sage=False, sage3=None, available=True, compiled=False, twice=False, kernel="Automatic", registry=None, kitchen=None):
+    def load_native(sage=False, sage3=None, ck=False, available=True, compiled=False, twice=False, kernel="Automatic", registry=None, kitchen=None):
         unet = UnetPatcher.from_model_patcher(pdd_unet())
         if kitchen is not None:
             unet.model.diffusion_model.kitchen_attention = comfy_attention.ComfyAttention()
@@ -2212,7 +2212,7 @@ def run_checks():
         checkpoint = types.SimpleNamespace(calculate_shorthash=lambda: "0", filename="h3i.safetensors")
         out = io.StringIO()
         lookup = comfy_attention.get_attention_function if registry is None else (lambda name, default=...: registry.get(name, default))
-        with mock.patch.multiple(forge_loader.args, use_sage_attention=sage, use_sage_attention3=sage3 is not None, torch_compile=compiled), \
+        with mock.patch.multiple(forge_loader.args, use_sage_attention=sage, use_sage_attention3=sage3 is not None, use_ck_attention=ck, torch_compile=compiled), \
                 mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), mock.patch.object(comfy_attention, "get_attention_function", lookup), \
                 mock.patch.object(attention_sage, "available", return_value=available), mock.patch.object(attention_sage, "register") as register, \
                 mock.patch.object(attention_sage, "attention_sage_reforge", wraps=attention_sage.attention_sage_reforge) as sage_spy, \
@@ -2318,7 +2318,7 @@ def run_checks():
                                      set_model_optimized_attention=setter, load_device=torch.device("cpu"))
         with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_xformers), mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), \
                 mock.patch.object(comfy_attention, "get_attention_function", lambda name, default=...: {"xformers": stub_x}.get(name, default)), \
-                mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False), contextlib.redirect_stdout(io.StringIO()):
+                mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False, use_ck_attention=False), contextlib.redirect_stdout(io.StringIO()):
             forge_loader.apply_attention_override(unet)
         return setter, unet.attention_kernel
     import comfy.supported_models
@@ -2354,7 +2354,7 @@ def run_checks():
         setter = mock.Mock()
         unet = types.SimpleNamespace(model_options={"transformer_options": {}}, model=types.SimpleNamespace(model_config=object.__new__(cls)), set_model_optimized_attention=setter)
         out = io.StringIO()
-        with mock.patch.multiple(forge_loader.args, use_sage_attention=True, use_sage_attention3=False), mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), \
+        with mock.patch.multiple(forge_loader.args, use_sage_attention=True, use_sage_attention3=False, use_ck_attention=False), mock.patch.dict(shared.opts.data, {"attention_kernel": kernel}), \
                 mock.patch.object(attention_sage, "available", return_value=True), mock.patch.object(attention_sage, "register"), contextlib.redirect_stdout(out):
             forge_loader.apply_attention_override(unet)
         return (setter.call_count == 0 and unet.attention_kernel == global_name
@@ -2370,6 +2370,50 @@ def run_checks():
         [sage3_route(head) for head in (64, 128, 72, 96, 120, 256)] == ["sage3", "sage3", "pytorch", "pytorch", "pytorch", "pytorch"]
         and [sage3_route(128, **kw) for kw in ({"enable_gqa": True}, {"scale": 0.1}, {"low_precision_attention": False}, {"low_precision_attention": True})] == ["pytorch", "pytorch", "pytorch", "sage3"]
         and [sage3_route(head, skip_reshape=True) for head in (64, 96)] == ["sage3", "pytorch"])
+
+    stub_ck = mock.Mock(return_value="ck")
+    ck_cli = load_native(ck=True, registry={"comfy_kitchen_int8": stub_ck})
+    ck_opt = load_native(kernel="ck", registry={"comfy_kitchen_int8": stub_ck})
+    ck_overridden = load_native(kernel="pytorch", ck=True, registry={"comfy_kitchen_int8": stub_ck})
+    forge_loader.ck_unavailable_notice.cache_clear()
+    ck_missing = [load_native(ck=True, registry={}) for _ in range(2)]
+    ck_missing_msg = "Comfy Kitchen attention requested but comfy_kitchen INT8 attention is not available on this device, using the default attention"
+    checks["ck: choices and GLOBAL_NAMES expose ck"] = (
+        "ck" in attention_kernel.CHOICES and attention_kernel.GLOBAL_NAMES.get("attention_comfy_kitchen_int8") == "ck")
+    checks["ck: --use-ck-attention sets guarded ck override on native models without changing global optimized_attention"] = (
+        ck_cli.override is not None and getattr(ck_cli.setter.call_args.args[0], "kernel_name", None) == "ck"
+        and ck_cli.override(None, q, k, v, 2) == "ck" and ck_cli.kernel == ck_cli.model_kernel == "ck"
+        and comfy_attention.optimized_attention is global_attention)
+    checks["ck: Attention kernel setting ck sets guarded ck override without --use-ck-attention and Setting wins over --use-ck-attention"] = (
+        ck_opt.override is not None and getattr(ck_opt.setter.call_args.args[0], "kernel_name", None) == "ck"
+        and ck_opt.override(None, q, k, v, 2) == "ck" and ck_opt.kernel == ck_opt.model_kernel == "ck"
+        and ck_overridden.kernel == "pytorch" and stub_ck.call_count == 2)
+    checks["ck: missing comfy_kitchen_int8 with --use-ck-attention falls back without override and prints the notice once"] = (
+        all(x.override is None and x.setter.call_count == 0 and x.kernel == global_name for x in ck_missing)
+        and sum(x.lines.count(ck_missing_msg) for x in ck_missing) == 1)
+
+    with mock.patch.object(comfy_attention, "attention_pytorch", return_value="pytorch"):
+        ck_cpu_out = attention_kernel.attention_ck_reforge(q, k, v, 2)
+        cuda_tensor = mock.MagicMock()
+        cuda_tensor.device = types.SimpleNamespace(type="cuda")
+        cuda_tensor.shape = (1, 8, 514)
+        cuda_tensor.stride.return_value = 1
+        ck_dim_out = attention_kernel.attention_ck_reforge(cuda_tensor, cuda_tensor, cuda_tensor, 2)
+        cuda_ok = mock.MagicMock()
+        cuda_ok.device = types.SimpleNamespace(type="cuda")
+        cuda_ok.shape = (1, 8, 256)
+        cuda_ok.dtype = torch.bfloat16
+        cuda_ok.stride.return_value = 1
+        with mock.patch.object(comfy_attention, "get_attention_function", return_value=stub_ck):
+            ck_cuda_out = attention_kernel.attention_ck_reforge(cuda_ok, cuda_ok, cuda_ok, 2)
+    checks["ck: attention_ck_reforge falls back to pytorch on CPU or dim_head > 256 and delegates on CUDA"] = (
+        ck_cpu_out == "pytorch" and ck_dim_out == "pytorch" and ck_cuda_out == "ck")
+    with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_pytorch):
+        ck_info_pt = attention_kernel.infotext(types.SimpleNamespace(attention_kernel="ck"))
+    with mock.patch.object(comfy_attention, "optimized_attention", comfy_attention.attention_comfy_kitchen_int8):
+        ck_info_native = attention_kernel.infotext(types.SimpleNamespace(attention_kernel="ck"))
+    checks["ck: infotext includes Attention ck unless backend global is attention_comfy_kitchen_int8"] = (
+        ck_info_pt == "ck" and ck_info_native is None)
     from modules.api import api, models
     from modules_forge import media
 

@@ -563,6 +563,11 @@ def apply_component_devices(sd_model) -> bool:
                     base_load_override=active_primary_device(),
                     base_offload_override=comfy.model_management.unet_offload_device(),
                 )
+                topts = new_unet.model_options.get("transformer_options")
+                if isinstance(topts, dict):
+                    topts.pop("optimized_attention_override", None)
+                forge_loader.apply_attention_override(new_unet)
+                sd_model.attention_kernel = getattr(new_unet, "attention_kernel", None)
                 _update_forge_holders(sd_model, "unet", new_unet)
                 if not is_native and getattr(sd_model, "model", None) is not None and hasattr(sd_model.model, "diffusion_model"):
                     sd_model.model.diffusion_model = new_unet.model.diffusion_model

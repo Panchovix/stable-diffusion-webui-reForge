@@ -535,6 +535,11 @@ def sage_unavailable_notice():
     print("Sage attention requested but the sageattention package is not available, using the default attention")
 
 
+@functools.cache
+def ck_unavailable_notice():
+    print("Comfy Kitchen attention requested but comfy_kitchen INT8 attention is not available on this device, using the default attention")
+
+
 def override_ignored(unet):
     import comfy.supported_models
     # their attention does not take transformer_options, so the override would never run and only turn off CUDA graphs under compile
@@ -542,8 +547,8 @@ def override_ignored(unet):
 
 
 def guarded_kernel(unet, name, function):
-    # on a native family xformers and flash fall back to pytorch attention when the kernel raises (ltx first-last-frame with --xformers)
-    if name not in ("xformers", "flash") or families.sampling_mode(unet.model.model_config) != 'native':
+    # on a native family xformers, flash and ck fall back to pytorch attention when the kernel raises (ltx first-last-frame with --xformers)
+    if name not in ("xformers", "flash", "ck") or families.sampling_mode(unet.model.model_config) != 'native':
         return None
     import comfy.ldm.modules.attention as comfy_attention
     return attention_kernel.guarded_attention(name, function, comfy_attention.attention_pytorch)
@@ -554,7 +559,11 @@ def guard_backend_kernel(unet):
         return
     import comfy.ldm.modules.attention as comfy_attention
     name = unet.attention_kernel
-    guarded = guarded_kernel(unet, name, getattr(comfy_attention, f"attention_{name}", None))
+    if name == "ck" and getattr(getattr(unet, "load_device", None), "type", None) == "cpu":
+        unet.set_model_optimized_attention(comfy_attention.attention_pytorch)
+        unet.attention_kernel = "pytorch"
+        return
+    guarded = guarded_kernel(unet, name, attention_kernel.backend_function(name))
     # layers whose checkpoint picks their attention (comfy_kitchen int8 or sol) keep it, an override would win over it
     if guarded is not None and not any(isinstance(m, comfy_attention.ComfyAttention) and m.function is not None for m in unet.model.diffusion_model.modules()):
         unet.set_model_optimized_attention(guarded)
@@ -564,11 +573,13 @@ def apply_attention_override(unet):
     from modules_forge import vae_nan
     vae_nan.sync_upcast_attn()
     # per model, so the VAE and the text encoders keep the default attention
+    if getattr(getattr(unet, "model", None), "model_config", None) is None:
+        return
     if "optimized_attention_override" in unet.model_options.get("transformer_options", {}):
         return
     unet.attention_kernel = attention_kernel.global_name()
     selected = attention_kernel.option()
-    flags = "sage3" if args.use_sage_attention3 else "sage" if args.use_sage_attention else None
+    flags = "sage3" if args.use_sage_attention3 else "sage" if args.use_sage_attention else "ck" if args.use_ck_attention else None
     requested = flags if selected == "Automatic" else selected
     if requested is None:
         return guard_backend_kernel(unet)
@@ -590,7 +601,7 @@ def apply_attention_override(unet):
         if sage3 is not None:
             unet.set_model_optimized_attention(sage3)
             unet.attention_kernel = "sage3"
-    else:
+    elif args.use_sage_attention:
         from modules_forge import attention_sage
         if attention_sage.available():
             attention_sage.register()
@@ -598,6 +609,13 @@ def apply_attention_override(unet):
             unet.attention_kernel = "sage"
         else:
             sage_unavailable_notice()
+    elif args.use_ck_attention:
+        ck = attention_kernel.resolve("ck", unet.load_device)
+        if ck is not None:
+            unet.set_model_optimized_attention(guarded_kernel(unet, "ck", ck) or ck)
+            unet.attention_kernel = "ck"
+        else:
+            ck_unavailable_notice()
     guard_backend_kernel(unet)
 
 
