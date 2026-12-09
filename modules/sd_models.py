@@ -867,6 +867,15 @@ def load_settings_changed(model):
     recorded = getattr(model, 'load_settings', None)
     if recorded is None:
         return None
+    from modules_forge import multigpu
+    primary = str(multigpu.active_primary_device())
+    if recorded.get('primary_device') and recorded['primary_device'] != primary:
+        return f"it was loaded on primary GPU {recorded['primary_device']}, primary GPU is now {primary}"
+    for key in ('sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device'):
+        if key in recorded:
+            cur_dev = multigpu.normalize_device_option(getattr(shared.opts, key, 'Default'))
+            if recorded[key] != cur_dev:
+                return f"it was loaded with {key} {recorded[key]}, the setting is now {cur_dev}"
     dtype = forge_loader.unet_dtype_option()
     if recorded['sd_unet_dtype'] != dtype:
         return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"
@@ -970,12 +979,14 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         sd_model.filename = checkpoint_info.filename
         if not hasattr(sd_model, 'load_settings'):
             # the A1111 path applies the text encoder setting after the load, in this function
+            from modules_forge import multigpu
             sd_model.load_settings = {
                 'sd_unet_dtype': sd_model.weights_info['selected'],
                 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'),
                 'sd_text_encoder_dtype': forge_loader.text_encoder_dtype_option(),
                 'sd_vae_dtype': forge_loader.vae_dtype_option(),
                 'attention_kernel': attention_kernel.option(),
+                **multigpu.load_settings(),
                 **torch_compile.load_settings(sd_model),
             }
     finally:

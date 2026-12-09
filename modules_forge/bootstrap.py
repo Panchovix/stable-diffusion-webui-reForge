@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 
 FLAGS = [
@@ -72,7 +73,7 @@ SUB_QUAD_HINT = ", the backend sizes the sub-quadratic attention chunks itself"
 IGNORED = {
     "always_normal_vram": "",
     "cuda_stream": "",
-    "device_id": ", use --cuda-device to select a CUDA GPU",
+    "device_id": ", use --cuda-device to isolate GPU(s) or --default-device to choose the primary GPU while keeping others visible",
     "directml": ", use the main-pre-newbackend branch for DirectML",
     "disable_ipex_hijack": "",
     "disable_opt_split_attention": ", the default attention is already pytorch attention",
@@ -133,6 +134,8 @@ def translate(args, cpu):
         argv.append(["--fast"] + fast)
     if args.async_offload:
         argv.append(["--async-offload", "2"])
+    if getattr(args, "default_device", None) is not None and not cpu:
+        argv.append(["--default-device", str(args.default_device)])
     for name, flag in MEMORY_FLAGS:
         if getattr(args, name) and not (cpu and flag in VRAM_FLAGS):
             argv.append([flag])
@@ -320,6 +323,15 @@ def apply_startup_settings(args):
             if chosen:
                 args.fast = chosen
 
+    if getattr(args, "default_device", None) is None:
+        raw_primary = data.get("sd_primary_gpu")
+        if isinstance(raw_primary, int) and not isinstance(raw_primary, bool) and raw_primary >= 0:
+            args._startup_primary_gpu = raw_primary
+        elif isinstance(raw_primary, str):
+            m = re.match(r"^\s*(?:gpu\s*:\s*)?(\d+)(?:\s*(?:$|-|\())", raw_primary.strip(), re.IGNORECASE)
+            if m:
+                args._startup_primary_gpu = int(m.group(1))
+
     return args
 
 
@@ -335,8 +347,13 @@ def initialize():
         from modules_forge.cuda_malloc import try_cuda_malloc
         try_cuda_malloc()
 
-    if args.cuda_device is not None:
-        os.environ['CUDA_VISIBLE_DEVICES'] = str(args.cuda_device)
+    if args.cuda_device == "all":
+        print("Set cuda devices to: all")
+    elif args.cuda_device is not None:
+        dev_str = str(args.cuda_device)
+        os.environ['CUDA_VISIBLE_DEVICES'] = dev_str
+        os.environ['HIP_VISIBLE_DEVICES'] = dev_str
+        os.environ['ASCEND_RT_VISIBLE_DEVICES'] = dev_str
         print("Set device to:", args.cuda_device)
 
     if getattr(args, "oneapi_device_selector", None) is not None:
@@ -345,8 +362,40 @@ def initialize():
     import torch
 
     cpu_wheel = torch.version.cuda is None and torch.version.hip is None and getattr(torch.version, "xpu", None) is None and not torch.backends.mps.is_available()
+    cpu_mode = bool(args.always_cpu or cpu_wheel)
+    startup_primary_idx = None
+    if not cpu_mode:
+        if getattr(args, "default_device", None) is not None:
+            idx = int(args.default_device)
+            if torch.cuda.is_available():
+                count = torch.cuda.device_count()
+                if not (0 <= idx < count):
+                    raise SystemExit(f"--default-device {idx} is out of range ({count} visible CUDA device(s))")
+                torch.cuda.set_device(idx)
+                startup_primary_idx = idx
+                print(f"Set default device to: cuda:{idx} ({count} visible)")
+            elif getattr(torch, "xpu", None) is not None and torch.xpu.is_available():
+                count = torch.xpu.device_count()
+                if not (0 <= idx < count):
+                    raise SystemExit(f"--default-device {idx} is out of range ({count} visible XPU device(s))")
+                torch.xpu.set_device(idx)
+                startup_primary_idx = idx
+                print(f"Set default device to: xpu:{idx} ({count} visible)")
+        elif getattr(args, "_startup_primary_gpu", None) is not None:
+            saved_idx = int(args._startup_primary_gpu)
+            if torch.cuda.is_available():
+                count = torch.cuda.device_count()
+                if count > 1 and 0 <= saved_idx < count:
+                    torch.cuda.set_device(saved_idx)
+                    print(f"Applied saved Primary GPU: cuda:{saved_idx} ({count} visible)")
+            elif getattr(torch, "xpu", None) is not None and torch.xpu.is_available():
+                count = torch.xpu.device_count()
+                if count > 1 and 0 <= saved_idx < count:
+                    torch.xpu.set_device(saved_idx)
+                    print(f"Applied saved Primary GPU: xpu:{saved_idx} ({count} visible)")
+
     check_comfy_path()
-    parse_comfy_args(translate(args, args.always_cpu or cpu_wheel))
+    parse_comfy_args(translate(args, cpu_mode))
     import comfy.cli_args
     init_aimdo(comfy.cli_args.args)
 
@@ -354,7 +403,16 @@ def initialize():
     ldm_patched_alias.install()
 
     import comfy.model_management as model_management
-    from modules_forge import forge_memory
+    from modules_forge import forge_memory, multigpu
+    if not cpu_mode:
+        if startup_primary_idx is not None:
+            dev_type = "xpu" if model_management.is_intel_xpu() else "cuda"
+            multigpu.set_startup_primary_device(torch.device(dev_type, startup_primary_idx))
+        else:
+            gpus = multigpu.visible_gpu_devices()
+            multigpu.set_startup_primary_device(gpus[0] if gpus else model_management.get_torch_device())
+    else:
+        multigpu.set_startup_primary_device(model_management.get_torch_device())
     forge_memory.install_cleanup_models_gc(model_management)
     enable_mslk_xformers(args, model_management)
     dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))

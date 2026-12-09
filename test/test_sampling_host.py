@@ -33,6 +33,9 @@ def run_checks():
             self.latent_out.append(latent)
             return latent / 2
 
+        def get_writable_model(self, *args):
+            return None
+
     class ToyDenoiser:
         pass
 

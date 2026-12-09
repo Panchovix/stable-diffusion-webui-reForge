@@ -281,14 +281,14 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
             print(f"Loading VAE weights {vae_source}: cached {get_filename(vae_file)}")
             store_base_vae(model)
             vae_dict_1 = _normalize_vae_state_dict(checkpoints_loaded[vae_file], source=f"cache:{vae_file}")
-            _load_vae_dict(model, vae_dict_1)
+            _load_vae_dict(model, vae_dict_1, source_file=vae_file)
         else:
             assert os.path.isfile(vae_file), f"VAE {vae_source} doesn't exist: {vae_file}"
             print(f"Loading VAE weights {vae_source}: {vae_file}")
             store_base_vae(model)
 
             vae_dict_1 = load_vae_dict(vae_file, map_location=shared.weight_load_location)
-            _load_vae_dict(model, vae_dict_1)
+            _load_vae_dict(model, vae_dict_1, source_file=vae_file)
 
             if cache_enabled:
                 # cache newly loaded vae
@@ -315,8 +315,27 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     apply_vae_reflective_padding(getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None))
 
 
+def _reload_external_vae(filename, disable_dynamic=False):
+    from comfy import sd as ldm_sd
+    from modules_forge import forge_loader, multigpu
+
+    vae_opt = forge_loader.vae_dtype_option()
+    dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
+    device = opt_device or multigpu.resolve_vae_device()
+    vae_dict_1 = load_vae_dict(filename, map_location=shared.weight_load_location)
+    vae_kwargs = {"sd": vae_dict_1, "device": device}
+    if dtype is not None:
+        vae_kwargs["dtype"] = dtype
+    with forge_loader.comfy_load_overrides(vae_dtype_opt=vae_opt):
+        rebuilt = ldm_sd.VAE(**vae_kwargs)
+    rebuilt.throw_exception_if_invalid()
+    rebuilt.first_stage_model.requires_grad_(False)
+    apply_vae_reflective_padding(rebuilt)
+    return rebuilt.patcher
+
+
 # don't call this from outside
-def _load_vae_dict(model, vae_dict_1):
+def _load_vae_dict(model, vae_dict_1, source_file=None):
     if not isinstance(vae_dict_1, dict):
         model.forge_objects.vae = model.forge_objects_original.vae = model.forge_objects_after_applying_lora.vae = vae_dict_1
         model.first_stage_model = vae_dict_1.first_stage_model
@@ -334,7 +353,10 @@ def _load_vae_dict(model, vae_dict_1):
         state_dict_to_load = {k: v for k, v in vae_dict_1.items() if not k.startswith("bn.")}
 
     if target_first_stage is None or vae_is_dynamic(model):
-        _rebuild_vae(model, forge_vae, vae_dict_1)
+        if source_file is not None:
+            _rebuild_vae(model, forge_vae, vae_dict_1, source_file=source_file)
+        else:
+            _rebuild_vae(model, forge_vae, vae_dict_1)
         return
 
     try:
@@ -344,6 +366,11 @@ def _load_vae_dict(model, vae_dict_1):
         if forge_vae is not None:
             forge_vae.first_stage_model = target_first_stage
             model.first_stage_model = target_first_stage
+            if source_file is not None and getattr(forge_vae, "patcher", None) is not None:
+                forge_vae.patcher.cached_patcher_init = (_reload_external_vae, (source_file,))
+            elif source_file is None and getattr(forge_vae, "patcher", None) is not None and getattr(model, "sd_checkpoint_info", None) is not None:
+                from modules_forge import forge_loader
+                forge_vae.patcher.cached_patcher_init = (forge_loader._reload_checkpoint_vae, (model.sd_checkpoint_info.filename, getattr(forge_vae, "device", None)))
             print(f"VAE load: loaded into existing Forge VAE wrapper ({_summarize_vae_first_stage(target_first_stage)})")
         else:
             print(f"VAE load: loaded into model.first_stage_model ({_summarize_vae_first_stage(target_first_stage)})")
@@ -351,24 +378,30 @@ def _load_vae_dict(model, vae_dict_1):
         # If the current VAE architecture doesn't match, rebuild a VAE wrapper that matches the weights
         # (e.g. flux2/BN VAEs) and make sure Forge references are updated too.
         print(f"VAE load: state_dict mismatch, rebuilding VAE wrapper ({type(e).__name__}: {e})")
-        _rebuild_vae(model, forge_vae, vae_dict_1)
+        if source_file is not None:
+            _rebuild_vae(model, forge_vae, vae_dict_1, source_file=source_file)
+        else:
+            _rebuild_vae(model, forge_vae, vae_dict_1)
         return
     apply_vae_dtype(model)
     apply_vae_reflective_padding(forge_vae if forge_vae is not None else target_first_stage)
 
 
-def _rebuild_vae(model, forge_vae, vae_dict_1):
+def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
     from comfy import sd as ldm_sd
-    from modules_forge import forge_loader
+    from modules_forge import forge_loader, multigpu
 
     vae_opt = forge_loader.vae_dtype_option()
     dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
     if opt_device is not None:
         device = opt_device
-    elif getattr(forge_vae, "_cpu_dtype_override", False):
-        device = None
     else:
-        device = getattr(forge_vae, "device", None)
+        device = multigpu.resolve_vae_device()
+        if device is None:
+            if getattr(forge_vae, "_cpu_dtype_override", False):
+                device = None
+            else:
+                device = getattr(forge_vae, "device", None)
 
     vae_kwargs = {"sd": vae_dict_1, "device": device}
     if dtype is not None:
@@ -379,6 +412,11 @@ def _rebuild_vae(model, forge_vae, vae_dict_1):
     rebuilt.first_stage_model.requires_grad_(False)
     if opt_device is not None:
         rebuilt._cpu_dtype_override = True
+    if getattr(rebuilt, "patcher", None) is not None:
+        if source_file is not None:
+            rebuilt.patcher.cached_patcher_init = (_reload_external_vae, (source_file,))
+        elif getattr(model, "sd_checkpoint_info", None) is not None:
+            rebuilt.patcher.cached_patcher_init = (forge_loader._reload_checkpoint_vae, (model.sd_checkpoint_info.filename, getattr(rebuilt, "device", None)))
 
     for holder_name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora"):
         holder = getattr(model, holder_name, None)
@@ -415,7 +453,8 @@ def apply_vae_dtype(model=None):
             if forge_vae is not None:
                 forge_vae._cpu_dtype_override = True
         elif forge_vae is not None and getattr(forge_vae, "_cpu_dtype_override", False):
-            eff_device = comfy.model_management.vae_device()
+            from modules_forge import multigpu
+            eff_device = multigpu.resolve_vae_device() or comfy.model_management.vae_device()
             forge_vae._cpu_dtype_override = False
         else:
             eff_device = getattr(forge_vae, "device", None)

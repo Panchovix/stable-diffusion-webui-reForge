@@ -26,7 +26,7 @@ import modules.shared as shared
 from modules import prompt_parser
 from modules.sd_hijack import model_hijack
 from modules.infotext_utils import image_from_url_text, PasteField
-from modules_forge import family_controls, family_ui, forge_version, user_presets
+from modules_forge import family_controls, family_ui, forge_version, multigpu, user_presets
 from modules_forge.forge_canvas.canvas import ForgeCanvas, canvas_head
 
 create_setting_component = ui_settings.create_setting_component
@@ -1005,6 +1005,8 @@ def create_ui():
             settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
         sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
+        if multigpu.is_available():
+            multigpu.create_quick_bar(settings)
         user_presets.create_quick_bar()
 
         with gr.Tabs(elem_id="tabs") as tabs:
@@ -1051,6 +1053,7 @@ def create_ui():
         demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
         modules.ui_media_tabs.bind_settings(demo, settings)
         user_presets.bind_demo(demo, settings)
+        multigpu.bind_demo(demo, settings)
 
         if "Checkpoint Merger" not in shared.opts.hidden_tabs:
             ckpt_comp = settings.component_dict.get('sd_model_checkpoint')
@@ -1104,7 +1107,7 @@ def setup_ui_api(app):
         label: str = Field(title="Label of the quicksettings field")
 
     def quicksettings_hint():
-        return [QuicksettingsHint(name=k, label=v.label) for k, v in opts.data_labels.items()]
+        return [QuicksettingsHint(name=k, label=v.label) for k, v in opts.data_labels.items() if v.section[0] is not None]
 
     app.add_api_route("/internal/quicksettings-hint", quicksettings_hint, methods=["GET"], response_model=list[QuicksettingsHint])
 

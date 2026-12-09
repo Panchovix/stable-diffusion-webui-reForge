@@ -182,6 +182,8 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
 
     # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
     latent = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if downscale_ratio_temporal is None else {'downscale_ratio_temporal': downscale_ratio_temporal}))
+    from modules_forge import multigpu
+    unet = multigpu.apply_cfg_split(p, unet)
     if noise is None:
         noise = comfy.sample.prepare_noise(latent, seed)
     if sigmas is None:
@@ -401,7 +403,9 @@ def a1111_prepare_sampling(executor, model, noise_shape, conds, model_options=No
             if hooks is not None:
                 for hook in hooks.hooks:
                     hook.initialize_timesteps(model.model)
-    return model.model, {}, []
+    getter = getattr(model, "get_additional_models_with_key", None)
+    multigpu_clones = [m for m in getter("multigpu") if getattr(m, "is_multigpu_base_clone", False)] if callable(getter) else []
+    return model.model, {}, multigpu_clones
 
 
 @functools.cache
@@ -425,6 +429,11 @@ def a1111_sampler_class():
             prev_reg = unet_opts.get("registered_hooks") if unet_opts is not None else None
             if unet_opts is not None and "registered_hooks" in extra_args["model_options"]:
                 unet_opts["registered_hooks"] = extra_args["model_options"]["registered_hooks"]
+            forwarded_mgpu = {}
+            for mgpu_key in ("multigpu_clones", "multigpu_thread_pool"):
+                if unet_opts is not None and mgpu_key in extra_args["model_options"]:
+                    forwarded_mgpu[mgpu_key] = (mgpu_key in unet_opts, unet_opts.get(mgpu_key))
+                    unet_opts[mgpu_key] = extra_args["model_options"][mgpu_key]
             extra_ec = extra_args["model_options"].get("transformer_options", {}).get("easycache")
             unet_to = (
                 unet_opts.setdefault("transformer_options", {})
@@ -453,6 +462,11 @@ def a1111_sampler_class():
                     else:
                         unet_to.pop("easycache", None)
                 if unet_opts is not None:
+                    for mgpu_key, (had_prev, prev_val) in forwarded_mgpu.items():
+                        if had_prev:
+                            unet_opts[mgpu_key] = prev_val
+                        else:
+                            unet_opts.pop(mgpu_key, None)
                     if has_prev_reg:
                         unet_opts["registered_hooks"] = prev_reg
                     else:

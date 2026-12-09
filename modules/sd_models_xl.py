@@ -79,6 +79,8 @@ class Conditioner(torch.nn.Module):
                 key, dim = ('crossattn', 2) if emb.dim() == 3 else ('vector', 1)
                 if embedder.input_key in force_zero_embeddings:
                     emb = torch.zeros_like(emb)
+                if key in output and emb.device != output[key].device:
+                    emb = emb.to(output[key].device)
                 output[key] = torch.cat((output[key], emb), dim) if key in output else emb
         return output
 

@@ -243,13 +243,14 @@ def toolkit_libdevice_off():
 
 
 class CompiledApplyModel:
-    def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False, emulate=False):
+    def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False, emulate=False, source_model=None):
         self.compiled = compiled
         self.cudagraphs = cudagraphs
         self.mode = mode
         self.settings = settings
         self.static = static
         self.emulate = emulate
+        self.source_model = source_model
         self.eager_reason = None
         self.new_batch()
 
@@ -262,6 +263,9 @@ class CompiledApplyModel:
         return self
 
     def __call__(self, executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
+        actual_model = getattr(executor.class_obj, "diffusion_model", None)
+        if self.source_model is not None and actual_model is not None and actual_model is not self.source_model:
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
         reason = eager_reason(executor.class_obj, transformer_options)
         if reason != self.eager_reason:
             self.eager_reason = reason
@@ -331,10 +335,15 @@ def dynamic_notice(cmd_args):
 
 
 def apply(unet, cmd_args, family=None):
+    from modules_forge import multigpu
+
     if unet.is_dynamic():
         logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
         if option() == "on":
             dynamic_notice(cmd_args)
+        return
+    if multigpu.is_available() and getattr(getattr(unet, "load_device", None), "type", None) == "cpu":
+        logging.warning("torch.compile: diffusion model is placed on CPU, running eager without torch.compile")
         return
     # the kernel forge_loader.apply_attention_override recorded on this model, a per-model override or the backend one
     kernel = getattr(unet, "attention_kernel", None)
@@ -373,13 +382,18 @@ def apply(unet, cmd_args, family=None):
         torch._dynamo.config.accumulated_recompile_limit = 512
     else:
         torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
-    compiled = torch.compile(unet.get_model_object("diffusion_model"), **kwargs)
+    source_model = unet.get_model_object("diffusion_model")
+    compiled = torch.compile(source_model, **kwargs)
     static = kwargs["dynamic"] is False
     if not static:
         compiled.register_forward_pre_hook(dynamic_dims_hook(family))
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
-    unet.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args, family), static, emulate is True))
+    unet.add_wrapper_with_key(
+        WrappersMP.APPLY_MODEL,
+        COMPILE_KEY,
+        CompiledApplyModel(compiled, cudagraphs, effective_mode(cmd_args), settings_key(cmd_args, family), static, emulate is True, source_model=source_model),
+    )
 
 
 def patcher_wrapper(unet):

@@ -167,18 +167,23 @@ class CFGDenoiser(torch.nn.Module):
         def apply_blend(current_latent, noisy_initial_latent=None):
             if noisy_initial_latent is None:
                 noisy_initial_latent = self.init_latent
-            blended_latent = current_latent * self.nmask + noisy_initial_latent * self.mask
+            if noisy_initial_latent is not None and noisy_initial_latent.device != current_latent.device:
+                noisy_initial_latent = noisy_initial_latent.to(current_latent.device)
+            nmask = self.nmask.to(current_latent.device) if self.nmask.device != current_latent.device else self.nmask
+            mask = self.mask.to(current_latent.device) if self.mask.device != current_latent.device else self.mask
+            blended_latent = current_latent * nmask + noisy_initial_latent * mask
 
             if self.p.scripts is not None:
                 from modules import scripts
-                mba = scripts.MaskBlendArgs(current_latent, self.nmask, self.init_latent, self.mask, blended_latent, denoiser=self, sigma=sigma)
+                mba = scripts.MaskBlendArgs(current_latent, nmask, noisy_initial_latent, mask, blended_latent, denoiser=self, sigma=sigma)
                 self.p.scripts.on_mask_blend(self.p, mba)
                 blended_latent = mba.blended_latent
 
             return blended_latent
 
         if self.mask_before_denoising and self.mask is not None:
-            noisy_initial_latent = self.init_latent + sigma[:, None, None, None] * torch.randn_like(self.init_latent).to(self.init_latent)
+            init_lat = self.init_latent.to(x.device)
+            noisy_initial_latent = init_lat + sigma[:, None, None, None] * torch.randn_like(init_lat)
             x = apply_blend(x, noisy_initial_latent)
 
         denoiser_params = CFGDenoiserParams(x, image_cond, sigma, shared.state.sampling_step, shared.state.sampling_steps, cond, uncond, self)

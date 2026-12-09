@@ -720,7 +720,7 @@ def text_encoder_factory(dtype_llama=None, llama_quantization_metadata=None):
 
 def load_qwen35_clip():
     """Load and cache the auxiliary Qwen3.5 4B CLIP model required by Anima 3.8B."""
-    from modules_forge import vae_nan
+    from modules_forge import multigpu, vae_nan
 
     path = find_qwen35_4b()
     if path is None or not os.path.isfile(path):
@@ -728,7 +728,8 @@ def load_qwen35_clip():
             "Anima 3.8B requires qwen35_4b.safetensors in models/text_encoders or models/text_encoder."
         )
     stat = os.stat(path)
-    key = (os.path.realpath(path), stat.st_size, stat.st_mtime_ns)
+    te_device = multigpu.resolve_text_encoder_device()
+    key = (os.path.realpath(path), stat.st_size, stat.st_mtime_ns, str(te_device))
     if _QWEN35_CACHE["key"] == key and _QWEN35_CACHE["clip"] is not None:
         return _QWEN35_CACHE["clip"]
 
@@ -745,11 +746,17 @@ def load_qwen35_clip():
         detection["llama_quantization_metadata"] = quant
     params = sum(t.numel() for t in sd.values())
     target = ClipTarget(AnimaQwen35Tokenizer, text_encoder_factory(**detection))
+    clip_opts = {"initial_device": comfy.model_management.text_encoder_offload_device()}
+    if te_device is not None:
+        clip_opts["load_device"] = te_device
+        if te_device.type == "cpu":
+            clip_opts["offload_device"] = te_device
     clip = comfy.sd.CLIP(
         target=target,
         state_dict=[sd],
         parameters=params,
-        model_options={"initial_device": comfy.model_management.text_encoder_offload_device()},
+        model_options=clip_opts,
+        disable_dynamic=(getattr(te_device, "type", None) == "cpu"),
     )
     del sd
     _QWEN35_CACHE["key"] = key
@@ -1464,6 +1471,13 @@ def install_v2_hooks(patcher) -> None:
         wrappers.clear()
         wrappers["anima_v2_connector"] = [_v2_apply_model_wrapper]
         wrappers.update(existing)
+
+    if hasattr(patcher, "callbacks") and "anima_v2_connector" not in patcher.callbacks.get(comfy.model_patcher.CallbacksMP.ON_DEEPCLONE_MULTIGPU, {}):
+        patcher.add_callback_with_key(
+            comfy.model_patcher.CallbacksMP.ON_DEEPCLONE_MULTIGPU,
+            "anima_v2_connector",
+            lambda src, dst: install_v2_hooks(dst),
+        )
 
 
 def attach_v2_bundle(patcher, connector_state: dict, metadata: dict | None, filename: str) -> None:

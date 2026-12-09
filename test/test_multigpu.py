@@ -1,0 +1,531 @@
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+from unittest import mock
+
+import torch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+class FakePatcher:
+    def __init__(self, device_str="cuda:0", *, dynamic=False, dtype=torch.float16):
+        self.load_device = torch.device(device_str)
+        self.offload_device = torch.device("cpu")
+        self.model = types.SimpleNamespace(diffusion_model=torch.nn.Linear(2, 2))
+        self._dynamic = dynamic
+        self._dtype = dtype
+        self.compute_dtype = None
+        self.is_multigpu_base_clone = False
+        self.additional_models = {}
+        self.model_options = {}
+        self.callbacks = {}
+        self.wrappers = {}
+        self.clone_base_uuid = "uuid-base"
+
+    def is_dynamic(self):
+        return self._dynamic
+
+    def model_dtype(self):
+        return self._dtype
+
+    def set_model_compute_dtype(self, dt):
+        self.compute_dtype = dt
+
+    def get_additional_models_with_key(self, key):
+        return list(self.additional_models.get(key, []))
+
+    def set_additional_models(self, key, val):
+        self.additional_models[key] = list(val)
+
+    def get_wrappers(self, *args):
+        return []
+
+    def register_load_device(self, dev):
+        return None
+
+    def match_multigpu_clones(self):
+        return None
+
+    def clone(self, *, disable_dynamic=None, model_override=None):
+        c = copy.copy(self)
+        if disable_dynamic is not None:
+            c._dynamic = not disable_dynamic
+        c.additional_models = {k: list(v) for k, v in self.additional_models.items()}
+        c.model_options = dict(self.model_options)
+        if model_override is not None:
+            c.model = model_override[0]
+        return c
+
+    def deepclone_multigpu(self, new_load_device=None, models_cache=None):
+        c = self.clone()
+        c.model = types.SimpleNamespace(diffusion_model=torch.nn.Linear(2, 2))
+        if new_load_device is not None:
+            c.load_device = new_load_device
+        c.additional_models = {}
+        return c
+
+
+def _fake_patcher(device_str="cuda:0", *, dynamic=False, dtype=torch.float16):
+    return FakePatcher(device_str, dynamic=dynamic, dtype=dtype)
+
+
+def check_args_parser():
+    from modules_forge import args_parser
+
+    for argv, expected_cuda, expected_default in [
+        (["--cuda-device", "1"], "1", None),
+        (["--cuda-device", "0,1"], "0,1", None),
+        (["--cuda-device", "all"], "all", None),
+        (["--default-device", "1"], None, 1),
+        (["--cuda-device", "0,1", "--default-device", "1"], "0,1", 1),
+    ]:
+        parsed, _ = args_parser.parser.parse_known_args(argv)
+        assert parsed.cuda_device == expected_cuda
+        assert parsed.default_device == expected_default
+
+
+def check_bootstrap_translate_and_precedence():
+    from modules_forge import args_parser, bootstrap
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cfg = os.path.join(tmpdir, "config.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"sd_primary_gpu": "gpu:1 - NVIDIA RTX PRO 6000, 96 GB"}, f)
+
+        parsed_cfg, _ = args_parser.parser.parse_known_args([])
+        parsed_cfg.ui_settings_file = cfg
+        bootstrap.apply_startup_settings(parsed_cfg)
+        assert getattr(parsed_cfg, "_startup_primary_gpu", None) == 1
+        assert parsed_cfg.default_device is None
+        argv_cfg = bootstrap.translate(parsed_cfg, cpu=False)
+        assert ["--default-device", "1"] not in argv_cfg
+
+        parsed_cli, _ = args_parser.parser.parse_known_args(["--default-device", "0"])
+        parsed_cli.ui_settings_file = cfg
+        bootstrap.apply_startup_settings(parsed_cli)
+        assert parsed_cli.default_device == 0
+        assert not hasattr(parsed_cli, "_startup_primary_gpu")
+        argv_cli = bootstrap.translate(parsed_cli, cpu=False)
+        assert ["--default-device", "0"] in argv_cli
+        assert bootstrap.translate(parsed_cli, cpu=True) == [["--cpu"], ["--disable-xformers"]]
+
+
+def check_bootstrap_out_of_range_default_device_exits():
+    code = f"""
+import sys, torch
+sys.path.insert(0, {ROOT!r})
+sys.argv = ["webui", "--default-device", "3"]
+torch.version.cuda = "12.8"
+torch.cuda.is_available = lambda: True
+torch.cuda.device_count = lambda: 2
+torch.cuda.set_device = lambda idx: None
+from modules_forge import bootstrap
+try:
+    bootstrap.initialize()
+except SystemExit as e:
+    assert "out of range" in str(e), str(e)
+    sys.exit(0)
+sys.exit(1)
+"""
+    res = subprocess.run([sys.executable, "-I", "-B", "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + "\n" + res.stderr
+
+
+def check_normalize_and_resolve_device():
+    from modules_forge import multigpu
+
+    gpus = [torch.device("cuda", 0), torch.device("cuda", 1)]
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=list(gpus)):
+        assert multigpu.normalize_device_option("Default") == "default"
+        assert multigpu.normalize_device_option(None) == "default"
+        assert multigpu.normalize_device_option("CPU") == "cpu"
+        assert multigpu.normalize_device_option("gpu:1 - NVIDIA RTX PRO 6000, 96 GB") == "gpu:1"
+        assert multigpu.normalize_device_option("gpu:0") == "gpu:0"
+        assert multigpu.normalize_device_option("1") == "gpu:1"
+        assert multigpu.normalize_device_option(1) == "gpu:1"
+
+        assert multigpu.resolve_device("Default") is None
+        assert multigpu.resolve_device("CPU", allow_cpu=True) == torch.device("cpu")
+        assert multigpu.resolve_device("CPU", allow_cpu=False) is None
+        assert multigpu.resolve_device("gpu:1 - NVIDIA RTX PRO 6000, 96 GB") == torch.device("cuda", 1)
+        assert multigpu.resolve_device("gpu:9") is None
+        assert multigpu.resolve_device("bogus") is None
+
+        choices = multigpu.device_choices(include_cpu=True, include_default=True)
+        assert all(isinstance(c, str) for c in choices)
+        assert choices[0] == "Default"
+        assert choices[1] == "CPU"
+        assert len(choices) == 4
+        assert multigpu.cfg_split_choices() == ["Off", "2 GPUs"]
+
+
+def check_visibility_hiding_and_settings_section():
+    from modules_forge import multigpu
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):
+        assert multigpu.is_available() is False
+        assert multigpu.settings_section()[0] is None
+        assert multigpu.gpu_summary_html() == ""
+        assert multigpu.infotext_devices(None) == {}
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0), torch.device("cuda", 1)]):
+        assert multigpu.is_available() is True
+        assert multigpu.settings_section()[0] == "multigpu"
+
+
+def check_shared_options_and_ui_settings_conditional_subprocess():
+    code_1gpu = r"""
+import sys, tempfile, types
+from unittest import mock
+sys.path.insert(0, __ROOT__)
+with tempfile.TemporaryDirectory() as data:
+    sys.argv = ["webui", "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data]
+    from modules_forge import bootstrap
+    bootstrap.initialize()
+    from modules import shared_init
+    shared_init.initialize()
+    from modules_forge import multigpu
+    from modules import shared, shared_options, ui_settings
+    import gradio as gr
+
+    assert not multigpu.is_available()
+    for k in multigpu.OPTION_KEYS:
+        assert shared.opts.data_labels[k].section[0] is None, k
+    assert "sd_primary_gpu" not in shared.opts.data_labels["quicksettings_list"].component_args()["choices"]
+
+    s = ui_settings.UiSettings()
+    with mock.patch.dict(shared.opts.data, {"quicksettings_list": ["sd_model_checkpoint", "sd_primary_gpu"]}), \
+         mock.patch("modules.shared_items.callbacks_order_settings", return_value={}), \
+         mock.patch("modules.ui_settings.create_setting_component", lambda k: f"COMP:{k}"):
+        s.create_ui(types.SimpleNamespace(create_ui=lambda: None), gr.State())
+    assert [k for _, k, _ in s.quicksettings_list] == ["sd_model_checkpoint"]
+    for k in multigpu.OPTION_KEYS:
+        assert k not in s.component_dict
+""".replace("__ROOT__", repr(ROOT))
+    res1 = subprocess.run([sys.executable, "-I", "-B", "-c", code_1gpu], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert res1.returncode == 0, res1.stdout + "\n" + res1.stderr
+
+    code_2gpu = r"""
+import sys, tempfile, torch
+sys.path.insert(0, __ROOT__)
+with tempfile.TemporaryDirectory() as data:
+    sys.argv = ["webui", "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data]
+    from modules_forge import bootstrap
+    bootstrap.initialize()
+    import comfy.model_management
+    comfy.model_management.get_all_torch_devices = lambda exclude_current=False: [torch.device("cuda", 0), torch.device("cuda", 1)]
+    from modules import shared_init
+    shared_init.initialize()
+    from modules_forge import multigpu
+    from modules import shared
+
+    assert multigpu.is_available()
+    for k in multigpu.OPTION_KEYS:
+        assert shared.opts.data_labels[k].section[0] == "multigpu", k
+    qchoices = shared.opts.data_labels["quicksettings_list"].component_args()["choices"]
+    for k in multigpu.OPTION_KEYS:
+        assert k in qchoices, k
+""".replace("__ROOT__", repr(ROOT))
+    res2 = subprocess.run([sys.executable, "-I", "-B", "-c", code_2gpu], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert res2.returncode == 0, res2.stdout + "\n" + res2.stderr
+
+
+def check_select_device_helpers_and_collision_pruning():
+    import comfy.model_management
+    from modules_forge import multigpu
+
+    gpus = [torch.device("cuda", 0), torch.device("cuda", 1)]
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=list(gpus)):
+        base_unet = _fake_patcher("cuda:0", dtype=torch.float16)
+        clone1 = _fake_patcher("cuda:1", dtype=torch.float16)
+        clone1.is_multigpu_base_clone = True
+        base_unet.set_additional_models("multigpu", [clone1])
+
+        multigpu._prune_multigpu_collision(base_unet, torch.device("cuda", 1))
+        assert base_unet.get_additional_models_with_key("multigpu") == []
+
+        with mock.patch.object(comfy.model_management, "unet_manual_cast", side_effect=lambda dt, dev: torch.float32 if dev == torch.device("cuda", 1) else None):
+            moved_unet = multigpu.select_model_device(base_unet, "gpu:1")
+        assert moved_unet.load_device == torch.device("cuda", 1)
+        assert moved_unet.compute_dtype == torch.float32
+        assert moved_unet.get_additional_models_with_key("multigpu") == []
+
+        dyn_unet = _fake_patcher("cuda:0", dynamic=True)
+        cpu_unet = multigpu.select_model_device(dyn_unet, "CPU")
+        assert cpu_unet.load_device == torch.device("cpu")
+        assert cpu_unet.is_dynamic() is False
+
+        clip_patcher = _fake_patcher("cuda:0")
+        clip = types.SimpleNamespace(patcher=clip_patcher, cond_stage_model=clip_patcher.model)
+        clip.clone = lambda: types.SimpleNamespace(patcher=clip_patcher, cond_stage_model=clip_patcher.model, clone=clip.clone)
+        moved_clip = multigpu.select_clip_device(clip, "gpu:1")
+        assert moved_clip.patcher.load_device == torch.device("cuda", 1)
+        assert moved_clip.cond_stage_model is moved_clip.patcher.model
+
+        vae_patcher = _fake_patcher("cuda:0")
+        vae = types.SimpleNamespace(patcher=vae_patcher, first_stage_model=vae_patcher.model, device=torch.device("cuda", 0))
+        cpu_vae = multigpu.select_vae_device(vae, "CPU")
+        assert cpu_vae.device == torch.device("cuda", 0)
+        gpu_vae = multigpu.select_vae_device(vae, "gpu:1")
+        assert gpu_vae.device == torch.device("cuda", 1)
+        assert gpu_vae.first_stage_model is gpu_vae.patcher.model
+
+
+def check_apply_cfg_split_behavior():
+    import comfy.multigpu
+    from modules_forge import dynamic_vram, multigpu
+
+    gpus = [torch.device("cuda", 0), torch.device("cuda", 1)]
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=list(gpus)):
+        unet = _fake_patcher("cuda:0")
+        p = types.SimpleNamespace(multigpu_cfg_split="Off", extra_generation_params={})
+        assert multigpu.apply_cfg_split(p, unet) is unet
+
+        cpu_unet = _fake_patcher("cpu")
+        p_on = types.SimpleNamespace(multigpu_cfg_split="2 GPUs", extra_generation_params={})
+        assert multigpu.apply_cfg_split(p_on, cpu_unet) is cpu_unet
+
+        tracked = []
+        clone1 = _fake_patcher("cuda:1")
+        clone1.is_multigpu_base_clone = True
+
+        def fake_create(model, max_gpus, reuse_loaded=False):
+            assert max_gpus == 2
+            assert reuse_loaded is True
+            c = model.clone()
+            c.set_additional_models("multigpu", [clone1])
+            return c
+
+        with mock.patch.object(dynamic_vram, "track_extra", side_effect=lambda models: tracked.extend(models)), \
+             mock.patch.object(comfy.multigpu, "create_multigpu_deepclones", side_effect=fake_create):
+            split_unet = multigpu.apply_cfg_split(p_on, unet)
+        assert split_unet is not unet
+        assert p_on.extra_generation_params["MultiGPU CFG split"] == 2
+        assert tracked == [clone1]
+
+
+def check_a1111_cfg_split_wiring():
+    import comfy.model_management
+    from modules_forge import forge_sampler, sampling_host
+
+    unet = _fake_patcher("cuda:0")
+    unet.extra_preserved_memory_during_sampling = 0
+    unet.extra_model_patchers_during_sampling = []
+    unet.controlnet_linked_list = None
+    unet.pre_run = lambda: None
+    unet.cleanup = lambda: None
+    unet.list_controlnets = lambda: []
+    unet.memory_required = lambda shape: 100
+    unet.model.model_sampling = types.SimpleNamespace(percent_to_sigma=lambda p: 1.0)
+
+    clone1 = _fake_patcher("cuda:1")
+    clone1.is_multigpu_base_clone = True
+    clone1.cleanup = lambda: None
+    unet.set_additional_models("multigpu", [clone1])
+
+    _model, _conds, extra = sampling_host.a1111_prepare_sampling(lambda *a, **kw: None, unet, [1, 4, 8, 8], {})
+    assert extra == [clone1]
+
+    loaded_batches = []
+    with mock.patch.object(comfy.model_management, "load_models_gpu", side_effect=lambda models, **kw: loaded_batches.append(models)):
+        forge_sampler.sampling_prepare(unet, torch.zeros(1, 4, 8, 8))
+    assert loaded_batches == [[unet, clone1]]
+
+    seen_opts = {}
+
+    class DummySampler:
+        def __init__(self):
+            self.model_wrap_cfg = types.SimpleNamespace()
+            self.model_wrap = types.SimpleNamespace(inner_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=unet)))
+            self.sampler_extra_args = {}
+            self.last_latent = torch.zeros(1, 4, 8, 8)
+            self.callback_state = lambda d: None
+
+        def func(self, wrap_cfg, noise, extra_args=None, disable=False, callback=None):
+            seen_opts["multigpu_clones"] = unet.model_options.get("multigpu_clones")
+            seen_opts["multigpu_thread_pool"] = unet.model_options.get("multigpu_thread_pool")
+            return noise
+
+    a1111_sampler_cls = sampling_host.a1111_sampler_class()
+    s = DummySampler()
+    wrapped = a1111_sampler_cls(s, {})
+    extra_args = {
+        "model_options": {
+            "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])},
+            "multigpu_clones": {torch.device("cuda", 0): unet, torch.device("cuda", 1): clone1},
+            "multigpu_thread_pool": "POOL_SENTINEL",
+        }
+    }
+    wrapped.sample(None, torch.tensor([1.0, 0.0]), extra_args, lambda *a: None, torch.zeros(1, 4, 8, 8))
+    assert seen_opts["multigpu_clones"][torch.device("cuda", 1)] is clone1
+    assert seen_opts["multigpu_thread_pool"] == "POOL_SENTINEL"
+    assert "multigpu_clones" not in unet.model_options
+    assert "multigpu_thread_pool" not in unet.model_options
+
+
+def check_forge_memory_recurses_multigpu_clones():
+    from comfy.model_patcher import ModelPatcher
+    from modules_forge import forge_memory
+
+    m0 = torch.nn.Linear(2, 2)
+    m1 = torch.nn.Linear(2, 2)
+    p0 = ModelPatcher(m0, torch.device("cpu"), torch.device("cpu"))
+    p1 = ModelPatcher(m1, torch.device("cpu"), torch.device("cpu"))
+    p1.is_multigpu_base_clone = True
+    p0.set_additional_models("multigpu", [p1])
+    p1.set_additional_models("multigpu", [p0])
+
+    modules = set()
+    forge_memory._collect_patcher_models(p0, modules)
+    assert id(m0) in modules
+    assert id(m1) in modules
+
+
+def check_torch_compile_skips_foreign_clone():
+    from modules_forge import torch_compile
+
+    src_model = torch.nn.Linear(2, 2)
+    clone_model = torch.nn.Linear(2, 2)
+    compiled_calls = []
+
+    def compiled_fn(*args, **kwargs):
+        compiled_calls.append(args)
+        return "compiled"
+
+    wrapper = torch_compile.CompiledApplyModel(compiled_fn, cudagraphs=False, source_model=src_model)
+    wrapper.eager_reason = "existing_reason"
+
+    exec_calls = []
+
+    def executor_fn(*args, **kwargs):
+        exec_calls.append(executor_fn.class_obj.diffusion_model)
+        return "eager"
+
+    executor_fn.class_obj = types.SimpleNamespace(diffusion_model=clone_model, model_lowvram=False, current_patcher=None)
+    result = wrapper(executor_fn, "x", "t")
+    assert result == "eager"
+    assert exec_calls == [clone_model]
+    assert compiled_calls == []
+    assert wrapper.eager_reason == "existing_reason"
+
+
+def check_apply_primary_device_and_sync_thread():
+    import comfy.model_management
+    from modules import devices, sd_models, shared
+    from modules_forge import anima38b, forge_memory, multigpu
+
+    dev0 = torch.device("cuda", 0)
+    dev1 = torch.device("cuda", 1)
+    current_dev = [dev0]
+    set_devs = []
+    reloaded = []
+
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0, dev1]), \
+         mock.patch.object(multigpu, "_STARTUP_PRIMARY_DEVICE", dev0), \
+         mock.patch.object(multigpu, "_ACTIVE_PRIMARY_DEVICE", dev0), \
+         mock.patch.object(comfy.model_management, "get_torch_device", side_effect=lambda: current_dev[0]), \
+         mock.patch.object(comfy.model_management, "set_torch_device", side_effect=lambda d: current_dev.__setitem__(0, d)), \
+         mock.patch.object(comfy.model_management, "unload_all_models"), \
+         mock.patch.object(comfy.model_management, "soft_empty_cache"), \
+         mock.patch.object(comfy.model_management, "get_total_memory", return_value=96 * (1024 ** 3)), \
+         mock.patch.object(forge_memory, "drop_unloaded_models"), \
+         mock.patch.object(anima38b, "clear_cache"), \
+         mock.patch.object(devices, "set_device", side_effect=lambda d: set_devs.append(d)), \
+         mock.patch.object(sd_models.model_data, "sd_model", object()), \
+         mock.patch.object(sd_models, "reload_model_weights", side_effect=lambda forced_reload=False: reloaded.append(forced_reload)):
+        changed = multigpu.apply_primary_device("gpu:1 - NVIDIA RTX PRO 6000, 96 GB")
+        assert changed is True
+        assert current_dev[0] == dev1
+        assert multigpu.active_primary_device() == dev1
+        assert set_devs == [dev1]
+        assert reloaded == [True]
+
+        current_dev[0] = dev0
+        multigpu.sync_thread_device()
+        assert current_dev[0] == dev1
+
+        changed_back = multigpu.apply_primary_device("Default")
+        assert changed_back is True
+        assert multigpu.active_primary_device() == dev0
+
+        with mock.patch.dict(shared.opts.data, {
+            "sd_unet_device": "gpu:1 - Foo",
+            "sd_text_encoder_device": "CPU",
+            "sd_vae_device": "Default",
+            "sd_unet_dtype": "Automatic",
+            "attention_kernel": "Automatic",
+        }):
+            info = multigpu.infotext_devices(None)
+            assert info == {"Model device": "gpu:1", "Text encoder device": "cpu"}
+            dummy_model = types.SimpleNamespace(
+                filename="/nonexistent.safetensors",
+                load_settings={
+                    "primary_device": "cuda:0",
+                    "sd_unet_device": "default",
+                    "sd_text_encoder_device": "cpu",
+                    "sd_vae_device": "default",
+                    "sd_unet_dtype": "Automatic",
+                    "attention_kernel": "Automatic",
+                },
+            )
+            reason = sd_models.load_settings_changed(dummy_model)
+            assert reason is not None and "sd_unet_device" in reason
+
+
+CHECKS = [
+    check_args_parser,
+    check_bootstrap_translate_and_precedence,
+    check_bootstrap_out_of_range_default_device_exits,
+    check_normalize_and_resolve_device,
+    check_visibility_hiding_and_settings_section,
+    check_shared_options_and_ui_settings_conditional_subprocess,
+    check_select_device_helpers_and_collision_pruning,
+    check_apply_cfg_split_behavior,
+    check_a1111_cfg_split_wiring,
+    check_forge_memory_recurses_multigpu_clones,
+    check_torch_compile_skips_foreign_clone,
+    check_apply_primary_device_and_sync_thread,
+]
+
+
+def main():
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [os.path.join(ROOT, "launch.py"), "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data]
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+        import importlib
+        importlib.import_module("modules.shared_options")
+        importlib.import_module("modules.processing")
+
+        failed = []
+        for fn in CHECKS:
+            try:
+                fn()
+                print(f"ok   {fn.__name__}")
+            except Exception as exc:
+                print(f"FAIL {fn.__name__}: {exc}")
+                failed.append((fn.__name__, exc))
+    if failed:
+        print("FAILED:", [name for name, _ in failed])
+        return 1
+    print("OK")
+    return 0
+
+
+def test_multigpu():
+    res = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True)
+    assert res.returncode == 0 and res.stdout.strip().splitlines()[-1:] == ["OK"], res.stdout + "\n" + res.stderr
+
+
+if __name__ == "__main__":
+    sys.exit(main())

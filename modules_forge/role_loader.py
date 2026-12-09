@@ -112,38 +112,48 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
     return options
 
 
-def _reload_role_diffusion_model(filename, options, disable_dynamic=False):
+def _reload_role_diffusion_model(filename, options, classic=False, disable_dynamic=False):
     from modules_forge import vae_nan
     vae_nan.sync_disable_mmap()
-    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    if filename.lower().endswith('.gguf'):
+        from modules_forge.gguf import require, reader
+        require(filename)
+        sd, metadata = reader.load(filename)
+    else:
+        sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
     with torch.inference_mode(False), torch.no_grad():
-        patcher = load_diffusion_model(sd, metadata, filename, dict(options), classic=disable_dynamic)
+        patcher = load_diffusion_model(sd, metadata, filename, dict(options), classic=bool(classic or disable_dynamic))
         patcher.model.requires_grad_(False)
     return patcher
 
 
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
-    from modules_forge import anima38b, forge_loader
+    from modules_forge import anima38b, forge_loader, multigpu
     forge_loader.check_quant_formats(sd, metadata, filename)
     v2_bundle = None
     if anima38b.is_v2_bundle(sd, metadata):
         sd, v2_bundle = anima38b.split_v2_bundle(sd, metadata)
     is_gguf = gguf_state_dict(sd)
+    opts = dict(options)
+    load_dev = opts['load_device']
+    is_cpu = multigpu.is_available() and getattr(load_dev, 'type', None) == 'cpu'
+    if is_cpu:
+        opts['offload_device'] = load_dev
     if is_gguf:
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
-        options = dict(options, custom_operations=ops.GGMLOps)
+        opts = dict(opts, custom_operations=ops.GGMLOps)
         gguf_patcher.classic_notice()
-    with _comfy.cuda_device_context(options['load_device']), forge_loader.comfy_load_overrides(
-        fp8_fast=bool(options.get('fp8_optimizations', False)),
+    with _comfy.cuda_device_context(load_dev), forge_loader.comfy_load_overrides(
+        fp8_fast=bool(opts.get('fp8_optimizations', False)),
     ):
-        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=options, metadata=metadata, disable_dynamic=is_gguf or classic)
+        patcher = comfy.sd.load_diffusion_model_state_dict(sd, model_options=opts, metadata=metadata, disable_dynamic=is_gguf or classic or is_cpu)
     if patcher is None:
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
     if v2_bundle is not None:
         anima38b.attach_v2_bundle(patcher, v2_bundle, metadata, filename)
     if is_gguf:
         gguf_patcher.adopt(patcher, patcher.model.diffusion_model, reader.label(metadata or {}, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
-    if classic and not is_gguf:
+    if (classic or is_cpu) and not is_gguf:
         from modules_forge.unet_patcher import cast_to_archived_model_dtypes
         with torch.inference_mode(False):
             if hasattr(patcher.model, "requires_grad_"):
@@ -152,8 +162,10 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
             if hasattr(patcher, "model_size"):
                 patcher.size = 0
                 patcher.model_size()
+    if load_dev != comfy.model_management.get_torch_device():
+        multigpu.force_supported_compute_dtype(patcher, load_dev)
     if filename:
-        patcher.cached_patcher_init = (_reload_role_diffusion_model, (filename, dict(options)))
+        patcher.cached_patcher_init = (_reload_role_diffusion_model, (filename, dict(options), bool(classic)))
     return patcher
 
 
@@ -184,10 +196,20 @@ def dequantized_formats(module):
     return formats + [f'gguf {module.gguf_type}'] if getattr(module, 'gguf_type', None) else formats
 
 
-def load_text_encoders(paths, family, options=None):
+def _reload_role_text_encoders(paths, family, options, disable_dynamic=False):
+    return load_text_encoders(list(paths), family, dict(options or {}), disable_dynamic=disable_dynamic).patcher
+
+
+def load_text_encoders(paths, family, options=None, disable_dynamic=False):
     from modules import shared
-    from modules_forge import forge_clip, forge_loader, vae_nan
+    from modules_forge import forge_clip, forge_loader, multigpu, vae_nan
     options = dict(options or {})
+    if 'load_device' not in options:
+        te_device = multigpu.resolve_text_encoder_device()
+        if te_device is not None:
+            options['load_device'] = te_device
+            if te_device.type == 'cpu':
+                options['offload_device'] = te_device
     # ComfyUI builds three files as SD3's text encoder and four as HiDream-I1's, whatever the type
     built = {3: 'SD3', 4: 'HIDREAM'}.get(len(paths))
     if built is not None and clip_type(family) != getattr(comfy.sd.CLIPType, built):
@@ -225,8 +247,9 @@ def load_text_encoders(paths, family, options=None):
     override_te = te_opt if options.get('custom_operations') is None else None
     if te_dtype is not None and options.get('custom_operations') is None:
         options = dict(options, dtype=te_dtype)
+    te_is_cpu = multigpu.is_available() and getattr(options.get('load_device'), 'type', None) == 'cpu'
     with forge_loader.comfy_load_overrides(te_dtype_opt=override_te):
-        clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(gguf_paths))
+        clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(disable_dynamic or gguf_paths or te_is_cpu))
     if gguf_paths:
         gguf_patcher.adopt(clip.patcher, clip.cond_stage_model, '+'.join(sorted(set(labels))))
     check_text_encoder(family, clip, paths)
@@ -234,6 +257,8 @@ def load_text_encoders(paths, family, options=None):
     if formats:
         print(f"Notice: the text encoder {', '.join(os.path.basename(p) for p in paths)} stores {', '.join(formats)} weights and dequantizes them to encode")
     forge_clip.install_dynamic_vbar_rounding(clip)
+    if paths and getattr(clip, 'patcher', None) is not None and clip.patcher.cached_patcher_init is None:
+        clip.patcher.cached_patcher_init = (_reload_role_text_encoders, (tuple(paths), family, dict(options)))
     return clip
 
 
@@ -290,8 +315,12 @@ def latent_stream(family):
     return (latent.unbind()[0] if latent.is_nested else latent).shape[1], fmt.latent_dimensions
 
 
+def _reload_role_vae(path, family=None, disable_dynamic=False):
+    return load_vae(path, family).patcher
+
+
 def load_vae(path, family=None):
-    from modules_forge import family_hints, forge_loader, vae_nan
+    from modules_forge import family_hints, forge_loader, multigpu, vae_nan
     if path.lower().endswith('.gguf'):
         raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
     reject(path)
@@ -300,6 +329,8 @@ def load_vae(path, family=None):
     forge_loader.check_quant_formats(sd, metadata, path)
     vae_opt = forge_loader.vae_dtype_option()
     dtype, device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
+    if device is None:
+        device = multigpu.resolve_vae_device()
     vae_kwargs = {}
     if dtype is not None:
         vae_kwargs['dtype'] = dtype
@@ -314,6 +345,8 @@ def load_vae(path, family=None):
             raise RuntimeError(f'The VAE {os.path.basename(path)} makes latents with {vae.latent_channels} channels in {vae.latent_dim} dimensions, but {family.label or family.name} uses {channels} channels in {dimensions} dimensions')
     from modules import sd_vae
     sd_vae.apply_vae_reflective_padding(vae)
+    if getattr(vae, 'patcher', None) is not None and vae.patcher.cached_patcher_init is None:
+        vae.patcher.cached_patcher_init = (_reload_role_vae, (path, family))
     return vae
 
 
@@ -385,14 +418,15 @@ def optional_role(family, role):
 @torch.inference_mode()
 def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     from modules import sd_vae
-    load_device = comfy.model_management.get_torch_device()
+    from modules_forge import forge_loader, multigpu, torch_compile
+    load_device = multigpu.resolve_unet_device()
     options = model_options(state_dict, metadata, selected_dtype, load_device, family, checkpoint_info.filename)
-    from modules_forge import forge_loader, torch_compile
     # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
     # torch.compile does not compile a dynamically loaded model, so with compile on the family loads classic, as GGUF weights do
-    classic = torch_compile.wanted(family, forge_loader.args)
+    force_cpu_classic = multigpu.is_available() and getattr(load_device, 'type', None) == 'cpu'
+    classic = torch_compile.wanted(family, forge_loader.args) or force_cpu_classic
     dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict) and not classic
-    ordinary = torch_compile.compiles(family, forge_loader.args, dynamic)
+    ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
     with torch.inference_mode(not ordinary):
         parts = {'diffusion_model': load_diffusion_model(state_dict, metadata, checkpoint_info.filename, options, classic=classic)}
     torch_compile.mark(parts['diffusion_model'], ordinary and not parts['diffusion_model'].is_dynamic())
@@ -469,14 +503,15 @@ def _reconcile_expert_compile(patcher, family, args):
 
 
 def load_dual_expert(sd_model, name, family, selected_dtype):
-    from modules_forge import forge_loader, forge_memory, torch_compile, vae_nan
+    from modules_forge import forge_loader, forge_memory, multigpu, torch_compile, vae_nan
 
     path = resolve_dual_expert(name)
     if path is None:
         raise ValueError(f'low_noise_expert {name!r} not found: put it in models/diffusion_models or choose one in Low-noise expert')
     reject(path)
     wanted = bool(torch_compile.wanted(family, forge_loader.args))
-    key = (os.path.realpath(path), os.stat(path).st_mtime_ns, selected_dtype, wanted)
+    load_device = multigpu.resolve_unet_device()
+    key = (os.path.realpath(path), os.stat(path).st_mtime_ns, selected_dtype, wanted, str(load_device))
     cached = getattr(sd_model, '_dual_expert_cache', None)
     if cached is not None and cached[0] == key:
         base_low = cached[1]
@@ -491,12 +526,13 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
             sd, metadata = reader.load(path)
         else:
             sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
-        load_device = comfy.model_management.get_torch_device()
         options = model_options(sd, metadata, selected_dtype, load_device, family, path)
-        dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(sd) and not wanted
-        ordinary = torch_compile.compiles(family, forge_loader.args, dynamic)
+        force_cpu_classic = multigpu.is_available() and getattr(load_device, 'type', None) == 'cpu'
+        classic = wanted or force_cpu_classic
+        dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(sd) and not classic
+        ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
         with torch.inference_mode(not ordinary):
-            base_low = load_diffusion_model(sd, metadata, path, options, classic=wanted)
+            base_low = load_diffusion_model(sd, metadata, path, options, classic=classic)
         ref = (getattr(sd_model, 'forge_objects_original', None) or sd_model.forge_objects).unet
         expected_cls, expected_dims = _dual_expert_signature(ref)
         actual_cls, actual_dims = _dual_expert_signature(base_low)

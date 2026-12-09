@@ -100,6 +100,12 @@ class CompVisSampler(sd_samplers_common.Sampler):
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         unet = self.model_wrap.inner_model.forge_objects.unet
+        orig_x_device = x.device
+        target_dev = getattr(unet, 'load_device', None)
+        if target_dev is not None and x.device != target_dev:
+            x = x.to(target_dev)
+        if target_dev is not None and noise.device != target_dev:
+            noise = noise.to(target_dev)
         sampling_prepare(unet, x=x)
 
         moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
@@ -148,10 +154,16 @@ class CompVisSampler(sd_samplers_common.Sampler):
 
         self.add_infotext(p)
 
+        if samples.device != orig_x_device:
+            samples = samples.to(orig_x_device)
         return samples
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         unet = self.model_wrap.inner_model.forge_objects.unet
+        orig_x_device = x.device
+        target_dev = getattr(unet, 'load_device', None)
+        if target_dev is not None and x.device != target_dev:
+            x = x.to(target_dev)
         sampling_prepare(unet, x=x)
 
         moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
@@ -181,6 +193,8 @@ class CompVisSampler(sd_samplers_common.Sampler):
 
         self.add_infotext(p)
 
+        if samples.device != orig_x_device:
+            samples = samples.to(orig_x_device)
         return samples
 
 

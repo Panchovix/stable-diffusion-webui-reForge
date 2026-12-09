@@ -36,7 +36,7 @@ from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
-from modules_forge import args_parser, attention_kernel, dynamic_vram, media, native_pipeline, sampling_host, sampling_link, torch_compile, vae_nan
+from modules_forge import args_parser, attention_kernel, dynamic_vram, media, multigpu, native_pipeline, sampling_host, sampling_link, torch_compile, vae_nan
 
 
 # some of those options should not be changed at all because they would break the model, so I removed them from options.
@@ -891,6 +891,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "Weights format": getattr(p.sd_model, "weights_info", {}).get("text"),
         "Attention": attention_kernel.infotext(p.sd_model),
         "Compile": torch_compile.infotext(p.sd_model),
+        **multigpu.infotext_devices(p.sd_model),
         "VAE hash": p.sd_vae_hash if opts.add_vae_hash_to_info else None,
         "VAE": p.sd_vae_name if opts.add_vae_name_to_info else None,
         "Variation seed": (None if p.subseed_strength == 0 else (p.all_subseeds[0] if use_main_prompt else all_subseeds[index])),
@@ -935,11 +936,18 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         p.scripts.before_process(p)
 
     from modules_forge import easycache_option
-    absent_easycache_opts = {k for k in p.override_settings.keys() if k in easycache_option.OPTION_KEYS and k not in opts.data}
-    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode" or k in easycache_option.OPTION_KEYS}
+    multigpu.sync_thread_device()
+    absent_override_opts = {k for k in p.override_settings.keys() if (k in easycache_option.OPTION_KEYS or k in multigpu.OPTION_KEYS) and k not in opts.data}
+    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode" or k in easycache_option.OPTION_KEYS or k in multigpu.OPTION_KEYS}
     text_encoder_reloaded = False
+    primary_override_applied = False
 
     try:
+        if 'sd_primary_gpu' in p.override_settings:
+            opts.set('sd_primary_gpu', p.override_settings['sd_primary_gpu'], is_api=True, run_callbacks=False)
+            multigpu.apply_primary_device(p.override_settings['sd_primary_gpu'])
+            primary_override_applied = True
+
         # if no checkpoint override or the override checkpoint can't be found, remove override entry and load opts checkpoint
         # and if after running refiner, the refiner model is not unloaded - webui swaps back to main model here, if model over is present it will be reloaded afterwards
         checkpoint = sd_models.checkpoint_aliases.get(p.override_settings.get('sd_model_checkpoint'))
@@ -951,13 +959,13 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
         # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
         fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
-        early = [k for k in role_options if k in p.override_settings] if fresh else []
+        early = [k for k in (*role_options, 'sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device') if k in p.override_settings] if fresh else []
         text_encoder = opts.sd_text_encoder
         for k in early:
             opts.set(k, p.override_settings[k], is_api=True, run_callbacks=False)
 
         for k, v in p.override_settings.items():
-            if k in early:
+            if k in early or (primary_override_applied and k == 'sd_primary_gpu'):
                 continue
 
             opts.set(k, v, is_api=True, run_callbacks=False)
@@ -983,7 +991,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         # restore opts to original state
         if p.override_settings_restore_afterwards:
             for k, v in stored_opts.items():
-                if k in absent_easycache_opts:
+                if k in absent_override_opts:
                     opts.data.pop(k, None)
                     continue
                 setattr(opts, k, v)
@@ -993,6 +1001,10 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
             if text_encoder_reloaded and 'sd_text_encoder' in stored_opts:
                 sd_models.reload_model_weights(forced_reload=True)
+            if 'sd_primary_gpu' in stored_opts:
+                multigpu.apply_primary_device(stored_opts['sd_primary_gpu'])
+            elif any(k in stored_opts for k in ('sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device')):
+                multigpu.apply_component_devices(sd_models.model_data.sd_model)
 
     return res
 
@@ -1081,6 +1093,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 break
 
             sd_models.reload_model_weights_if_changed()  # model can be changed for example by refiner
+            multigpu.apply_component_devices(p.sd_model)
             # on the base patcher, before extra_networks clones it for the LoRA
             torch_compile.reconcile(p.sd_model, args_parser.args)
 

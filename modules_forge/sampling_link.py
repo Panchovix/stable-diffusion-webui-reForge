@@ -362,7 +362,7 @@ def patch_unet(p, is_refiner=False, hooks=True):
     elif not hook_specs and not p.sd_model.forge_objects.unet.model_options.get("reforge_lora_hook_specs"):
         from modules_forge import lora_hooks
         lora_hooks.release_unused_dynamic_delegate(p.sd_model)
-    from modules_forge import easycache_option
+    from modules_forge import easycache_option, multigpu
     if is_refiner:
         if easycache_option.would_apply(p):
             from modules_forge import native_pipeline
@@ -371,13 +371,19 @@ def patch_unet(p, is_refiner=False, hooks=True):
                 print(f"Notice: {msg}")
             else:
                 native_pipeline.notice(p, msg)
-        return
-    patched = easycache_option.apply_to_unet(p, p.sd_model.forge_objects.unet)
-    if patched is not p.sd_model.forge_objects.unet:
-        p.sd_model.forge_objects.unet = patched
+    else:
+        patched = easycache_option.apply_to_unet(p, p.sd_model.forge_objects.unet)
+        if patched is not p.sd_model.forge_objects.unet:
+            p.sd_model.forge_objects.unet = patched
+            model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
+            if getattr(model_wrap, 'model_patcher', None) is not None:
+                model_wrap.model_patcher = patched
+    split_unet = multigpu.apply_cfg_split(p, p.sd_model.forge_objects.unet)
+    if split_unet is not p.sd_model.forge_objects.unet:
+        p.sd_model.forge_objects.unet = split_unet
         model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
         if getattr(model_wrap, 'model_patcher', None) is not None:
-            model_wrap.model_patcher = patched
+            model_wrap.model_patcher = split_unet
 
 
 @contextlib.contextmanager

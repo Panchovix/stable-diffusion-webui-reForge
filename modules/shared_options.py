@@ -6,7 +6,7 @@ from modules.paths_internal import models_path, script_path, data_path, sd_confi
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
 from modules_forge import samplers_extra as k_diffusion_sampling
-from modules_forge import family_controls, user_presets
+from modules_forge import family_controls, multigpu, user_presets
 
 
 def _media_opt_in_choices(tabname):
@@ -306,6 +306,15 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "torch_compile_eager": OptionInfo(False, "Run the compiled model eager for this generation").info("the compiled diffusion model runs its eager code while this is on, without recompiling; useful to compare or to work around a compile error; no reload"),
 }))
 
+options_templates.update(options_section(multigpu.settings_section(), {
+    "multigpu_status": OptionHTML(multigpu.gpu_summary_html()),
+    "sd_primary_gpu": OptionInfo("Default", "Primary GPU", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=False, include_default=True), "allow_custom_value": True}).info("Active primary GPU for sampling and default component placement; changing it unloads VRAM and reloads the active checkpoint; Default follows --default-device or gpu:0"),
+    "sd_unet_device": OptionInfo("Default", "Diffusion model device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for diffusion checkpoint (UNet/DiT); Default follows Primary GPU"),
+    "sd_text_encoder_device": OptionInfo("Default", "Text Encoder device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=True, include_default=True), "allow_custom_value": True}).info("Device for text encoder(s); Default follows Primary GPU"),
+    "sd_vae_device": OptionInfo("Default", "VAE device", gr.Dropdown, lambda: {"choices": multigpu.device_choices(include_cpu=False, include_default=True), "allow_custom_value": True}).info("GPU for VAE; Default follows Primary GPU (use VAE dtype / device = cpu for CPU VAE)"),
+    "multigpu_cfg_split": OptionInfo("Off", "MultiGPU CFG Split", gr.Dropdown, lambda: {"choices": multigpu.cfg_split_choices(), "allow_custom_value": True}).info("Parallelize CFG > 1 / batch / AND conditioning across multiple GPUs using deepclones (requires enough VRAM per GPU)"),
+}))
+
 options_templates.update(options_section(('compatibility', "Compatibility (Classic SD1 / SD2 / SDXL)", "sd"), {
     "auto_backcompat": OptionInfo(True, "Automatic backward compatibility").info("automatically enable options for backwards compatibility when importing generation parameters from infotext that has program version."),
     "use_old_emphasis_implementation": OptionInfo(False, "Use old emphasis implementation. Can be useful to reproduce old seeds."),
@@ -413,7 +422,7 @@ options_templates.update(options_section(('presets', "Presets", "ui"), {
 
 options_templates.update(options_section(('ui', "User interface", "ui"), {
     "localization": OptionInfo("None", "Localization", gr.Dropdown, lambda: {"choices": ["None"] + list(localization.localizations.keys()), "allow_custom_value": True}, refresh=lambda: localization.list_localizations(cmd_opts.localizations_dir)).needs_reload_ui(),
-    "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_text_encoder", "sd_vae", "CLIP_stop_at_last_layers"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": list(shared.opts.data_labels.keys())}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
+    "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_text_encoder", "sd_vae", "CLIP_stop_at_last_layers"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": [k for k, v in shared.opts.data_labels.items() if v.section[0] is not None]}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
     "ui_tab_order": OptionInfo([], "UI tab order", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
     "hidden_tabs": OptionInfo([], "Hidden UI tabs", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
     "media_tab_extra_scripts_video": OptionInfo([], "Extra extensions enabled in Video tab", ui_components.DropdownMulti, lambda: {"choices": _media_opt_in_choices("video")}).info("Opt-in txt2img extensions shown in the Video tab. Extensions targeting image models may not work on video models.").needs_reload_ui(),

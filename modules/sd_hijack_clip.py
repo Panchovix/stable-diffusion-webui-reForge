@@ -9,17 +9,20 @@ from modules.shared import opts
 
 def embed_init_tokens(embedding_mod, ids):
     """Embed TI init tokens, handling meta, host, and comfy-cast weights."""
+    from modules_forge import forge_clip
+
+    target_dev = forge_clip.clip_device(devices.device)
     wrapped = getattr(embedding_mod, 'wrapped', embedding_mod)
     weight = getattr(wrapped, 'weight', None)
     if weight is None:
         weight = getattr(embedding_mod, 'weight', None)
     if weight is not None and getattr(weight, 'is_meta', False):
         if getattr(wrapped, 'comfy_cast_weights', False) and hasattr(wrapped, '_v'):
-            return wrapped(ids.to(devices.device)).squeeze(0)
+            return wrapped(ids.to(target_dev)).squeeze(0)
         return torch.zeros((ids.shape[-1], weight.shape[-1]), dtype=weight.dtype, device=devices.cpu)
     if getattr(wrapped, 'comfy_cast_weights', False) or getattr(wrapped, 'weight_function', None):
-        return wrapped(ids.to(devices.device)).squeeze(0)
-    target_device = weight.device if weight is not None else devices.device
+        return wrapped(ids.to(target_dev)).squeeze(0)
+    target_device = weight.device if weight is not None else target_dev
     return wrapped(ids.to(target_device)).squeeze(0)
 
 

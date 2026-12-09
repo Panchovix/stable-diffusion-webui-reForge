@@ -243,7 +243,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             extra_params_kwargs['noise_sampler'] = sampler_obj.create_noise_sampler(x, sigmas_bounds, p)
 
         if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and sampler_obj.func.__module__ == 'comfy.k_diffusion.sampling':
-            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next()
+            extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next().to(x.device)
 
         if sampler_obj.config is not None and sampler_obj.config.options.get('solver_type', None) == 'heun':
             extra_params_kwargs['solver_type'] = 'heun'
@@ -384,6 +384,12 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         unet = self.model_wrap.inner_model.forge_objects.unet
+        orig_x_device = x.device
+        target_dev = getattr(unet, 'load_device', None)
+        if target_dev is not None and x.device != target_dev:
+            x = x.to(target_dev)
+        if target_dev is not None and noise.device != target_dev:
+            noise = noise.to(target_dev)
         sampling_prepare(unet, x=x)
         lazy_table(self.model_wrap)
 
@@ -429,10 +435,16 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         self.add_infotext(p)
 
+        if samples.device != orig_x_device:
+            samples = samples.to(orig_x_device)
         return samples
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
         unet = self.model_wrap.inner_model.forge_objects.unet
+        orig_x_device = x.device
+        target_dev = getattr(unet, 'load_device', None)
+        if target_dev is not None and x.device != target_dev:
+            x = x.to(target_dev)
         sampling_prepare(unet, x=x)
         lazy_table(self.model_wrap)
 
@@ -471,5 +483,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         self.add_infotext(p)
 
+        if samples.device != orig_x_device:
+            samples = samples.to(orig_x_device)
         return samples
 

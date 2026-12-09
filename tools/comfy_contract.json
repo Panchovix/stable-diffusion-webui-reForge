@@ -105,6 +105,7 @@
   "--bf16-vae",
   "--cpu",
   "--cpu-vae",
+  "--default-device",
   "--deterministic",
   "--disable-async-offload",
   "--disable-comfy-compiler",

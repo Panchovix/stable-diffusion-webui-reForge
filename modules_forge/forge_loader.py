@@ -650,16 +650,121 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
         return out[0]
 
 
-def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
-    parts = dict(output_vae=True, output_clip=output_clip, output_clipvision=True, embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata)
-    if not compile_at_load:
+def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=False):
+    from modules_forge import vae_nan
+    vae_nan.sync_disable_mmap()
+    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    sd = _comfy.convert_checkpoint(sd)
+    with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
+        te_dtype_opt=text_encoder_dtype_option(),
+        vae_dtype_opt=vae_dtype_option(),
+    ):
+        out = _comfy.load_state_dict_guess_config(
+            sd,
+            output_model=False,
+            output_vae=False,
+            output_clip=True,
+            output_clipvision=False,
+            embedding_directory=cmd_opts.embeddings_dir,
+            te_model_options=dict(te_model_options or {}),
+            metadata=metadata,
+            disable_dynamic=disable_dynamic,
+        )
+        if out is None or out[1] is None:
+            raise RuntimeError(f"Could not reload checkpoint text encoder from {filename}")
+        if getattr(out[1], "cond_stage_model", None) is not None:
+            out[1].cond_stage_model.requires_grad_(False)
+        return out[1].patcher
+
+
+def _reload_checkpoint_vae(filename, vae_device=None, disable_dynamic=False):
+    from modules import sd_vae
+    from modules_forge import vae_nan
+    vae_nan.sync_disable_mmap()
+    sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
+    sd = _comfy.convert_checkpoint(sd)
+    opts = {"load_device": vae_device} if vae_device is not None else {}
+    with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
+        te_dtype_opt=text_encoder_dtype_option(),
+        vae_dtype_opt=vae_dtype_option(),
+    ):
+        out = _comfy.load_state_dict_guess_config(
+            sd,
+            output_model=False,
+            output_vae=True,
+            output_clip=False,
+            output_clipvision=False,
+            embedding_directory=cmd_opts.embeddings_dir,
+            model_options=opts,
+            metadata=metadata,
+        )
+        if out is None or out[2] is None:
+            raise RuntimeError(f"Could not reload checkpoint VAE from {filename}")
+        if getattr(out[2], "first_stage_model", None) is not None:
+            out[2].first_stage_model.requires_grad_(False)
+        sd_vae.apply_vae_reflective_padding(out[2])
+        return out[2].patcher
+
+
+def rebuild_classic_clip_wrappers(sd_model):
+    """Wrap sd_model.forge_objects.clip into sd_model.cond_stage_model and .conditioner."""
+    forge_objects = getattr(sd_model, "forge_objects", None)
+    clip = getattr(forge_objects, "clip", None)
+    if clip is None:
+        return None
+    texts = getattr(sd_model, "_classic_texts", None)
+    sizes = getattr(sd_model, "_classic_sizes", None)
+    if texts is None:
+        family = families.describe(forge_objects.unet.model.model_config)
+        texts, sizes = family.texts, family.sizes
+    embedders = [wrap_clip(clip, *text) for text in texts]
+    if sizes:
+        conditioner = Conditioner(embedders + [SizeEmbedder(key, 256) for key in sizes])
+        sd_model.conditioner = conditioner
+        sd_model.cond_stage_model = embedders[0] if len(embedders) == 1 else conditioner
+    else:
+        sd_model.conditioner = None
+        sd_model.cond_stage_model = embedders[0]
+    sd_model.clip = sd_model.cond_stage_model
+    return sd_model.cond_stage_model
+
+
+def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, te_model_options=None, vae_device=None):
+    from modules_forge import multigpu
+    te_opts = dict(te_model_options or {})
+    unet_load_dev = model_options.get("load_device")
+    is_multigpu = multigpu.is_available()
+    is_cpu = is_multigpu and getattr(unet_load_dev, "type", None) == "cpu"
+    separate_vae = is_multigpu and (
+        (vae_device is not None and vae_device != unet_load_dev)
+        or (vae_device is None and unet_load_dev is not None and unet_load_dev != model_management.get_torch_device())
+    )
+    parts = dict(
+        output_vae=True,
+        output_clip=output_clip,
+        output_clipvision=True,
+        embedding_directory=cmd_opts.embeddings_dir,
+        model_options=model_options,
+        te_model_options=te_opts,
+        metadata=metadata,
+    )
+    if not (compile_at_load or is_cpu or separate_vae):
         return _comfy.load_state_dict_guess_config(sd, output_model=True, **parts)
-    # torch.compile needs a classic UNet with ordinary weights, also when it loads during a generation,
-    # the text encoder and the VAE load as they do without compile
+    # torch.compile or CPU UNet need classic weights on the UNet while keeping TE/VAE independent,
+    # and a separate VAE device needs load_state_dict_guess_config called without model_options["load_device"]=unet_device.
     with torch.inference_mode(False):
-        model = _comfy.load_state_dict_guess_config(dict(sd), output_model=True, output_vae=False, output_clip=False, output_clipvision=False,
-                                                    embedding_directory=cmd_opts.embeddings_dir, model_options=model_options, metadata=metadata, disable_dynamic=True)
-        if model is not None and getattr(model[0], "model", None) is not None:
+        model = _comfy.load_state_dict_guess_config(
+            dict(sd),
+            output_model=True,
+            output_vae=False,
+            output_clip=False,
+            output_clipvision=False,
+            embedding_directory=cmd_opts.embeddings_dir,
+            model_options=model_options,
+            metadata=metadata,
+            disable_dynamic=bool(compile_at_load or is_cpu),
+        )
+        if (compile_at_load or is_cpu) and model is not None and getattr(model[0], "model", None) is not None:
             if hasattr(model[0].model, "requires_grad_"):
                 model[0].model.requires_grad_(False)
             cast_to_archived_model_dtypes(model[0].model)
@@ -669,7 +774,17 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load):
     # a file that is not a checkpoint comes back as a diffusion model with an empty VAE
     if model is None or model[2] is not None:
         return model
-    rest = _comfy.load_state_dict_guess_config(sd, output_model=False, **parts)
+    rest_opts = {"load_device": vae_device} if vae_device is not None else {}
+    rest_parts = dict(
+        output_vae=True,
+        output_clip=output_clip,
+        output_clipvision=True,
+        embedding_directory=cmd_opts.embeddings_dir,
+        model_options=rest_opts,
+        te_model_options=te_opts,
+        metadata=metadata,
+    )
+    rest = _comfy.load_state_dict_guess_config(sd, output_model=False, **rest_parts)
     return (model[0],) + tuple(rest[1:])
 
 
@@ -682,7 +797,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         from modules_forge import anima38b
         anima38b.clear_cache()
     if family is not None:
-        from modules import sd_text_encoder
+        from modules import sd_text_encoder, shared
+        from modules_forge import multigpu
         selected_dtype = unet_dtype_option()
         with comfy_load_overrides(fp8_fast=(selected_dtype == 'fp8_e4m3fn_fast')):
             parts = role_loader.load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype)
@@ -709,6 +825,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
             'sd_text_encoder_dtype': text_encoder_dtype_option(),
             'sd_vae_dtype': vae_dtype_option(),
             'attention_kernel': attention_kernel.option(),
+            **multigpu.load_settings(),
             **torch_compile.load_settings(sd_model),
         }
         return sd_model
@@ -747,10 +864,20 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         print(f"Warning: Error checking text encoder options: {e}")
         should_skip_clip = False
     
+    from modules_forge import multigpu
+    multigpu.sync_thread_device()
     sd = _comfy.convert_checkpoint(state_dict)
     check_quant_formats(sd, metadata, checkpoint_info.filename)
-    load_device = model_management.get_torch_device()
-    model_options = {"load_device": load_device, "offload_device": model_management.unet_offload_device()}
+    load_device = multigpu.resolve_unet_device()
+    te_device = multigpu.resolve_text_encoder_device()
+    vae_device = multigpu.resolve_vae_device()
+    offload_device = load_device if getattr(load_device, 'type', None) == 'cpu' else model_management.unet_offload_device()
+    model_options = {"load_device": load_device, "offload_device": offload_device}
+    te_model_options = {}
+    if te_device is not None:
+        te_model_options["load_device"] = te_device
+        if getattr(te_device, 'type', None) == 'cpu':
+            te_model_options["offload_device"] = te_device
     selected_dtype = unet_dtype_option()
     dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
     if dtype is not None:
@@ -765,7 +892,18 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     ):
         try:
             # Skip CLIP loading if we'll replace it anyway
-            out = load_checkpoint(sd, metadata, model_options, not should_skip_clip, compile_at_load)
+            if not te_model_options and vae_device is None:
+                out = load_checkpoint(sd, metadata, model_options, not should_skip_clip, compile_at_load)
+            else:
+                out = load_checkpoint(
+                    sd,
+                    metadata,
+                    model_options,
+                    not should_skip_clip,
+                    compile_at_load,
+                    te_model_options=te_model_options,
+                    vae_device=vae_device,
+                )
         except (KeyError, ValueError) as e:
             raise RuntimeError(f'Could not load the weights of {checkpoint_info.filename}: {type(e).__name__}: {e}') from e
     if out is None or out[0] is None or out[0].model.model_config is None:
@@ -776,7 +914,13 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     if any(loaded.model is out[0] for loaded in model_management.current_loaded_models):
         model_management.load_models_gpu([unet], force_full_load=True)
     apply_attention_override(unet)
+    if load_device != model_management.get_torch_device():
+        multigpu.force_supported_compute_dtype(unet, load_device)
     unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), False))
+    if out[1] is not None and getattr(out[1], 'patcher', None) is not None and getattr(out[1].patcher, 'cached_patcher_init', None) is None:
+        out[1].patcher.cached_patcher_init = (_reload_checkpoint_clip, (checkpoint_info.filename, dict(te_model_options)))
+    if out[2] is not None and getattr(out[2], 'patcher', None) is not None and getattr(out[2].patcher, 'cached_patcher_init', None) is None:
+        out[2].patcher.cached_patcher_init = (_reload_checkpoint_vae, (checkpoint_info.filename, vae_device))
     forge_objects = ForgeSD(unet, out[1], out[2], out[3])
     
     family = families.describe(forge_objects.unet.model.model_config)
@@ -831,14 +975,10 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         sd_model._separate_te_loaded = True
     timer.record("forge load real models")
     
-    embedders = [wrap_clip(forge_objects.clip, *text) for text in texts]
-    if sizes:
-        conditioner = Conditioner(embedders + [SizeEmbedder(key, 256) for key in sizes])
-        sd_model.conditioner = conditioner
-        sd_model.cond_stage_model = embedders[0] if len(embedders) == 1 else conditioner
-    else:
-        conditioner = None
-        sd_model.cond_stage_model = embedders[0]
+    sd_model._classic_texts = texts
+    sd_model._classic_sizes = sizes
+    rebuild_classic_clip_wrappers(sd_model)
+    conditioner = sd_model.conditioner
 
     timer.record("forge set components")
     sd_model_hash = checkpoint_info.calculate_shorthash()

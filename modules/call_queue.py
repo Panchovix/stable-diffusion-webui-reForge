@@ -11,6 +11,8 @@ queue_lock = fifo_lock.FIFOLock()
 def wrap_queued_call(func):
     def f(*args, **kwargs):
         with queue_lock:
+            from modules_forge import multigpu
+            multigpu.sync_thread_device()
             res = func(*args, **kwargs)
 
         return res
@@ -30,6 +32,8 @@ def wrap_gradio_gpu_call(func, extra_outputs=None):
             id_task = None
 
         with queue_lock:
+            from modules_forge import multigpu
+            multigpu.sync_thread_device()
             shared.state.begin(job=id_task)
             progress.start_task(id_task)
 

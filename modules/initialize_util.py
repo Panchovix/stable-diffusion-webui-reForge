@@ -201,7 +201,7 @@ def reload_model_for_compile_change():
 def configure_opts_onchange():
     from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack
     from modules.call_queue import wrap_queued_call
-    from modules_forge import main_thread, vae_nan
+    from modules_forge import main_thread, multigpu, vae_nan
 
     vae_nan.sync_disable_mmap()
     vae_nan.sync_upcast_attn()
@@ -220,6 +220,9 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
     shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights, forced_reload=True)), call=False)
     shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
+    shared.opts.onchange("sd_primary_gpu", wrap_queued_call(lambda: main_thread.run_and_wait_result(multigpu.on_primary_device_change)), call=False)
+    for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
+        shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(multigpu.on_component_device_change)), call=False)
     startup_timer.record("opts onchange")
 
 

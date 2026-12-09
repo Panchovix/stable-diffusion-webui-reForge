@@ -61,7 +61,16 @@ def generation():
         tracker = None
 
 
+def track_extra(models):
+    if tracker is not None and models:
+        tracker.add(list(models))
+
+
 def track(objects):
     # PromptModelTracker.add of the pin with the models a generation uses, so their pins are freed last
     if tracker is not None:
-        tracker.add([objects.unet, objects.clip, objects.vae, getattr(objects, "audio_vae", None)])
+        models = [objects.unet, objects.clip, objects.vae, getattr(objects, "audio_vae", None)]
+        unet = getattr(objects, "unet", None)
+        if unet is not None and hasattr(unet, "get_additional_models_with_key"):
+            models.extend(unet.get_additional_models_with_key("multigpu"))
+        tracker.add(models)

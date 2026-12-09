@@ -69,6 +69,53 @@ dtype_unet: torch.dtype = model_management.unet_dtype()
 dtype_inference: torch.dtype = model_management.unet_dtype()
 unet_needs_upcast = False
 
+_DEVICE_ATTRS = (
+    "device",
+    "device_gfpgan",
+    "device_esrgan",
+    "device_hat",
+    "device_dat",
+    "device_srformer",
+    "device_grl",
+    "device_omnisr",
+    "device_span",
+    "device_compact",
+    "device_codeformer",
+    "device_rcan",
+    "device_plksr",
+)
+
+
+def set_device(new_device: torch.device):
+    """Update module-level device and dtype references after switching the primary GPU."""
+    global device_interrogate, dtype, dtype_vae, dtype_unet, dtype_inference
+    import sys
+
+    ns = globals()
+    for attr in _DEVICE_ATTRS:
+        ns[attr] = new_device
+    device_interrogate = model_management.text_encoder_device()
+    dtype = model_management.unet_dtype()
+    dtype_vae = model_management.vae_dtype()
+    dtype_unet = dtype
+    dtype_inference = dtype
+
+    shared_mod = sys.modules.get("modules.shared")
+    if shared_mod is not None:
+        shared_mod.device = new_device
+        mem_mon = getattr(shared_mod, "mem_mon", None)
+        if mem_mon is not None:
+            mem_mon.device = new_device
+
+    for mod_name, cache_attr in (
+        ("modules.sd_vae_approx", "sd_vae_approx_models"),
+        ("modules.sd_vae_taesd", "sd_vae_taesd_models"),
+    ):
+        mod = sys.modules.get(mod_name)
+        cache = getattr(mod, cache_attr, None) if mod is not None else None
+        if isinstance(cache, dict):
+            cache.clear()
+
 
 def cond_cast_unet(input):
     return input

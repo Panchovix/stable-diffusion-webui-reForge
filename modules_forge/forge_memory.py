@@ -34,13 +34,21 @@ def install_cleanup_models_gc(mm=model_management):
     mm.cleanup_models_gc = cleanup_models_gc
 
 
-def _collect_patcher_models(patcher, modules):
+def _collect_patcher_models(patcher, modules, _seen=None):
     patcher = getattr(patcher, "patcher", patcher)
     if isinstance(patcher, ModelPatcher):
+        if _seen is None:
+            _seen = set()
+        pid = id(patcher)
+        if pid in _seen:
+            return
+        _seen.add(pid)
         modules.add(id(patcher.model))
         delegate = getattr(patcher, "non_dynamic_delegate_model", None)
         if delegate is not None:
             modules.add(id(delegate[0]))
+        for extra in patcher.get_additional_models_with_key("multigpu"):
+            _collect_patcher_models(extra, modules, _seen)
 
 
 def unload_patcher(patcher):

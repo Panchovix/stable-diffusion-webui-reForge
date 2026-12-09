@@ -98,6 +98,13 @@ def install_dynamic_vbar_rounding(target=None):
         _apply_vbar_lora_rounding(patcher)
 
 
+def clip_device(fallback=None):
+    patcher = getattr(getattr(getattr(sd_models.model_data.sd_model, 'forge_objects', None), 'clip', None), 'patcher', None)
+    if patcher is not None and getattr(patcher, 'load_device', None) is not None:
+        return patcher.load_device
+    return fallback if fallback is not None else model_management.text_encoder_device()
+
+
 def move_clip_to_gpu():
     if sd_models.model_data.sd_model is None:
         print('Error: CLIP called before SD is loaded!')
@@ -142,15 +149,21 @@ class CLIP_SD_15_L(FrozenCLIPEmbedderWithCustomWords):
 
     def encode_with_transformers(self, tokens):
         move_clip_to_gpu()
-        move_embeddings(self.wrapped.transformer, tokens.device)
-        outputs = hf_outputs(self.wrapped.transformer, tokens, -opts.CLIP_stop_at_last_layers)
+        orig_device = tokens.device
+        target_device = clip_device(orig_device)
+        tokens_in = tokens.to(target_device) if target_device != orig_device else tokens
+        with model_management.cuda_device_context(target_device):
+            move_embeddings(self.wrapped.transformer, target_device)
+            outputs = hf_outputs(self.wrapped.transformer, tokens_in, -opts.CLIP_stop_at_last_layers)
 
-        if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
-            z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
-            z = self.wrapped.transformer.text_model.final_layer_norm(z)
-        else:
-            z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
+            if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
+                z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
+                z = self.wrapped.transformer.text_model.final_layer_norm(z)
+            else:
+                z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
 
+        if z.device != orig_device:
+            z = z.to(orig_device)
         return z
 
 
@@ -169,19 +182,25 @@ class CLIP_SD_21_H(FrozenCLIPEmbedderWithCustomWords):
 
     def encode_with_transformers(self, tokens):
         move_clip_to_gpu()
-        move_embeddings(self.wrapped.transformer, tokens.device)
-        index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
-        outputs = hf_outputs(self.wrapped.transformer, tokens, index)
+        orig_device = tokens.device
+        target_device = clip_device(orig_device)
+        tokens_in = tokens.to(target_device) if target_device != orig_device else tokens
+        with model_management.cuda_device_context(target_device):
+            move_embeddings(self.wrapped.transformer, target_device)
+            index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
+            outputs = hf_outputs(self.wrapped.transformer, tokens_in, index)
 
-        if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
-            z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
-            z = self.wrapped.transformer.text_model.final_layer_norm(z)
-        elif self.wrapped.layer == "last":
-            z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
-        else:
-            z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
-            z = self.wrapped.transformer.text_model.final_layer_norm(z)
+            if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
+                z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
+                z = self.wrapped.transformer.text_model.final_layer_norm(z)
+            elif self.wrapped.layer == "last":
+                z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
+            else:
+                z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
+                z = self.wrapped.transformer.text_model.final_layer_norm(z)
 
+        if z.device != orig_device:
+            z = z.to(orig_device)
         return z
 
 
@@ -191,17 +210,23 @@ class CLIP_SD_XL_L(FrozenCLIPEmbedderWithCustomWords):
         self.minimal_clip_skip = 2
 
     def encode_with_transformers(self, tokens):
-        move_embeddings(self.wrapped.transformer, tokens.device)
-        index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
-        outputs = hf_outputs(self.wrapped.transformer, tokens, index)
+        orig_device = tokens.device
+        target_device = clip_device(orig_device)
+        tokens_in = tokens.to(target_device) if target_device != orig_device else tokens
+        with model_management.cuda_device_context(target_device):
+            move_embeddings(self.wrapped.transformer, target_device)
+            index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
+            outputs = hf_outputs(self.wrapped.transformer, tokens_in, index)
 
-        if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
-            z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
-        elif self.wrapped.layer == "last":
-            z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
-        else:
-            z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
+            if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
+                z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
+            elif self.wrapped.layer == "last":
+                z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
+            else:
+                z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
 
+        if z.device != orig_device:
+            z = z.to(orig_device)
         return z
 
 
@@ -219,19 +244,28 @@ class CLIP_SD_XL_G(FrozenCLIPEmbedderWithCustomWords):
         self.minimal_clip_skip = 2
 
     def encode_with_transformers(self, tokens):
-        move_embeddings(self.wrapped.transformer, tokens.device)
-        index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
-        outputs = hf_outputs(self.wrapped.transformer, tokens, index)
+        orig_device = tokens.device
+        target_device = clip_device(orig_device)
+        tokens_in = tokens.to(target_device) if target_device != orig_device else tokens
+        with model_management.cuda_device_context(target_device):
+            move_embeddings(self.wrapped.transformer, target_device)
+            index = -opts.CLIP_stop_at_last_layers if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip else self.wrapped.layer_idx
+            outputs = hf_outputs(self.wrapped.transformer, tokens_in, index)
 
-        if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
-            z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
-        elif self.wrapped.layer == "last":
-            z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
-        else:
-            z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
+            if opts.CLIP_stop_at_last_layers > self.minimal_clip_skip:
+                z = outputs.hidden_states[-opts.CLIP_stop_at_last_layers] if hasattr(outputs, 'hidden_states') else outputs[1]
+            elif self.wrapped.layer == "last":
+                z = outputs.last_hidden_state if hasattr(outputs, 'last_hidden_state') else outputs[0]
+            else:
+                z = outputs.hidden_states[self.wrapped.layer_idx] if hasattr(outputs, 'hidden_states') else outputs[1]
 
-        pooled_output = outputs.pooler_output if hasattr(outputs, 'pooler_output') else outputs[2]
-        pooled_output = self.wrapped.text_projection(pooled_output.float())
+            pooled_output = outputs.pooler_output if hasattr(outputs, 'pooler_output') else outputs[2]
+            pooled_output = self.wrapped.text_projection(pooled_output.float())
+
+        if z.device != orig_device:
+            z = z.to(orig_device)
+        if pooled_output.device != orig_device:
+            pooled_output = pooled_output.to(orig_device)
         z.pooled = pooled_output
         return z
     

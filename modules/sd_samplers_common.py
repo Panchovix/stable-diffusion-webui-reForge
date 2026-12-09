@@ -40,7 +40,7 @@ _pca_cache = {}
 def _pca_project_latent(sample):
     """Cheap projection of arbitrary-channel latents to RGB using a cached random orthonormal basis."""
     # sample: B,C,H,W
-    key = (sample.shape[1], sample.device.type)
+    key = (sample.shape[1], sample.device)
     proj = _pca_cache.get(key, None)
     if proj is None:
         with torch.no_grad():

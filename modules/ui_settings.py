@@ -155,10 +155,10 @@ class UiSettings:
 
                         previous_section = item.section
 
-                    if k in self.quicksettings_names and not shared.cmd_opts.freeze_settings:
-                        self.quicksettings_list.append((i, k, item))
+                    if section_must_be_skipped:
                         self.components.append(dummy_component)
-                    elif section_must_be_skipped:
+                    elif k in self.quicksettings_names and not shared.cmd_opts.freeze_settings:
+                        self.quicksettings_list.append((i, k, item))
                         self.components.append(dummy_component)
                     else:
                         component = create_setting_component(k)
