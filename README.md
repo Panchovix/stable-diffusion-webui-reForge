@@ -64,6 +64,7 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbat
 - `ldm_patched.*` is kept only as a compatibility alias for third-party extensions (`modules_forge/compat/ldm_patched_alias.py`). It returns the same `comfy` module objects, logs a warning once per module and will be removed.
 - What third-party extensions read to recognize reForge, the A1111 hooks each sampling route fires and the file name LoRA patches carry: [docs/extensions_contract.md](docs/extensions_contract.md).
 - The backend is synced with ComfyUI from the repository side, in periodic reviews. How, and the few runtime patches reForge applies on the `comfy` namespace: [docs/backend_sync.md](docs/backend_sync.md).
+- MultiGPU device placement (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`), CFG Split (`multigpu_cfg_split`), and runtime Primary GPU switching (`sd_primary_gpu`) are shown in the UI and Settings on Gradio 4.40.0 only when two or more GPUs are visible (`--default-device` picks the primary GPU without hiding the rest; single-GPU systems and single-index `--cuda-device` keep those controls hidden).
 
 # Model families
 
@@ -161,7 +162,9 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --force-channels-last
         Force channels last format when inferencing the models.
     --cuda-device
-        Set the id of the cuda device this instance will use.
+        Set the CUDA device IDs this instance will use (single ID like '0', comma-separated IDs like '0,1', or 'all'). Other devices are hidden from CUDA_VISIBLE_DEVICES.
+    --default-device
+        Set the ID of the primary GPU while leaving all other visible GPUs available for MultiGPU placement, CFG Split, and runtime Primary GPU switching.
 
 (VRAM related)
 
@@ -247,7 +250,7 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --no-half-vae (use --vae-in-fp32 or the VAE dtype setting)
     --precision (use --all-in-fp32, --all-in-fp16, or component dtype flags/settings)
     --upcast-sampling (precision upcasting is handled automatically by the ComfyUI backend)
-    --device-id (use --cuda-device to select a CUDA GPU)
+    --device-id (use --cuda-device to isolate GPUs or --default-device to choose the primary GPU while keeping MultiGPU visible)
     --use-cpu (use --always-cpu to run on CPU)
     --xformers-flash-attention (use --use-flash-attention or the Attention kernel setting)
 

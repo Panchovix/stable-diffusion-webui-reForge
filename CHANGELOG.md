@@ -1,5 +1,12 @@
 ## reForge: model families on the ComfyUI backend
 
+### MultiGPU and runtime GPU selection:
+* Added `--default-device <int>` to pick the primary GPU while keeping all other visible GPUs accessible, and extended `--cuda-device` to accept comma-separated device indices (`0,1`) or `all` in addition to a single index for `CUDA_VISIBLE_DEVICES` isolation.
+* Added per-component device placement (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`) with hot-retargeting via `cached_patcher_init` factories outside `torch.inference_mode()` and infotext recording (`Model device`, `Text encoder device`, `VAE device`).
+* Added MultiGPU CFG Split (`multigpu_cfg_split`) using ComfyUI's `create_multigpu_deepclones` and `MultiGPUThreadPool` to distribute CFG > 1, batches, and `AND` across visible GPUs on both native and classic A1111 sampling paths.
+* Added runtime Primary GPU switching (`sd_primary_gpu`) through the collapsible MultiGPU top bar, Quicksettings, Settings, or API (`sd_primary_gpu`), unloading VRAM, switching the active CUDA/XPU device, and reloading the active checkpoint.
+* Kept MultiGPU controls, Settings (`multigpu` section), Quicksettings choices, and top bar hidden automatically when only one GPU is visible (`--cuda-device <id>` or single-GPU hosts) on Gradio 4.40.0.
+
 ### 3D asset and multi-view generation:
 * Added a standalone, extension-isolated `3D` tab (`tab_3d`, without `ScriptRunner`, `#3d_prompt`, or `#3d_extra_tabs`) with `gr.Model3D` interactive preview, send-to-3D buttons across txt2media, img2img, Video, Extras, and PNG Info, `Saving media` directory routing (`outdir_3d_samples`), and `GET /sdapi/v1/3d/models` / `POST /sdapi/v1/3d/run` API endpoints.
 * Implemented native 3D and multi-view engines (`Hunyuan3D` 2.0, 2.0-mini, and 2.1 single-view/multi-view shape meshes, `TRELLIS.2` structure/shape/cascade + vertex-painted PBR meshes, `TripoSplat` binary 3D Gaussian Splatting `.ply`, and `SV3D` 360-degree orbit `.mp4`), pure-PyTorch/NumPy Surface Nets and glTF 2.0 `.glb` serialization, and standalone `clip_vision` safetensors header detection (DINOv3, DINOv2, and CLIP Vision) in `model_index`.
