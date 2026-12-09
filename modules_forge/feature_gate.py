@@ -16,7 +16,7 @@ GATES = {
     'SelfAttentionGuidance Integrated': Gate('SAG', ('unet_blocks',), (0,)),
     'HyperTile Integrated': Gate('HyperTile', ('unet_blocks',), (0,)),
     'Kohya HRFix Integrated': Gate('Kohya HRFix', ('unet_blocks',), (0,)),
-    'MultiDiffusion Integrated': Gate('MultiDiffusion', ('latent_4d',), (0,)),
+    'MultiDiffusion Integrated': Gate('MultiDiffusion', ('spatial_2d',), (0,)),
     'LatentModifier Integrated': Gate('Latent Modifier', ('latent_4d', 'discrete_timesteps'), (0, 4, 9, 17, 23)),
     'Advanced Model Sampling for reForge': Gate('Advanced Model Sampling', ('model_sampling',), (0,), mode=1),
 }
@@ -30,6 +30,7 @@ VERIFIED_THIRD_PARTY = (
     ('lora block weight*', frozenset({'Anima', 'MOSSImage', 'Krea2', 'Flux', 'FluxSchnell', 'Flux2'})),
     ('adetailer*', frozenset({'Anima', 'MOSSImage'})),
     ('dynamic prompts v*', '*'),
+    ('cads*', '*'),
 )
 
 
@@ -86,6 +87,17 @@ def third_party(script):
     return os.path.abspath(script.filename or '').startswith(root) and any(getattr(type(script), hook, None) is not getattr(scripts.Script, hook) for hook in HOOKS)
 
 
+def _missing_caps(family, needs):
+    missing = []
+    for need in needs:
+        if need == 'spatial_2d':
+            if not (family.caps.get('latent_dims') in (4, 5) and not family.caps.get('nested', False)):
+                missing.append('4D or 5D non-nested latents')
+        elif need in CAPS and family.caps.get(CAPS[need][0]) != CAPS[need][1]:
+            missing.append(CAPS[need][2])
+    return missing
+
+
 def apply(p, alwayson):
     from modules_forge import native_pipeline
 
@@ -105,7 +117,7 @@ def apply(p, alwayson):
         on = switched_on(own, gate.enabled)
         if not on:
             continue
-        missing = [CAPS[need][2] for need in gate.needs if need in CAPS and family.caps.get(CAPS[need][0]) != CAPS[need][1]]
+        missing = _missing_caps(family, gate.needs)
         reason = f"it needs {' and '.join(missing)}" if missing else sampling_problem(script, own, family, p.sd_model.forge_objects.unet, label) if 'model_sampling' in gate.needs else None
         if reason is None:
             continue
