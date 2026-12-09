@@ -309,7 +309,7 @@ class UiSettings:
                 self.search_input = gr.Textbox(value="", elem_id="settings_search", max_lines=1, placeholder="Search...", show_label=False)
 
                 self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
-                self.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
+                self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible=False)
 
             from modules import shared_options
             param_groups_payload = json.dumps({
@@ -441,7 +441,7 @@ class UiSettings:
         if not in_demo(self.model_revision):
             self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
         if not in_demo(self.text_settings):
-            self.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
+            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible=False)
 
         if in_demo(self.submit) and in_demo(self.result):
             self.submit.click(
@@ -493,16 +493,22 @@ class UiSettings:
             )
 
         component_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]
+        include_text_settings = in_demo(self.text_settings)
+        outputs = [self.component_dict[k] for k in component_keys] + ([self.text_settings] if include_text_settings else [])
 
         def get_settings_values():
-            return [get_value_for_setting(key) for key in component_keys]
+            values = [get_value_for_setting(key) for key in component_keys]
+            if include_text_settings:
+                values.append(opts.dumpjson())
+            return values[0] if len(outputs) == 1 else values
 
-        if component_keys:
+        if outputs:
             demo.load(
                 fn=get_settings_values,
                 inputs=[],
-                outputs=[self.component_dict[k] for k in component_keys],
+                outputs=outputs,
                 queue=False,
+                show_progress=False,
             )
 
     def search(self, text):

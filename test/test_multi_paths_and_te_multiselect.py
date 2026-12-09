@@ -109,22 +109,46 @@ def run_all_checks(data):
     )
 
     # 2. Settings extra_dirs restricted_opts & offline dir safety
-    extra_keys = ("extra_ckpt_dirs", "extra_diffusion_models_dirs", "extra_text_encoders_dirs", "extra_vae_dirs", "extra_lora_dirs")
-    checks["all 5 extra dir settings exist in opts and restricted_opts"] = (
+    extra_keys = (
+        "extra_ckpt_dirs",
+        "extra_diffusion_models_dirs",
+        "extra_text_encoders_dirs",
+        "extra_vae_dirs",
+        "extra_lora_dirs",
+        "extra_model_patches_dirs",
+        "extra_clip_vision_dirs",
+        "extra_audio_encoders_dirs",
+        "extra_latent_upscale_dirs",
+        "extra_geometry_estimation_dirs",
+        "extra_detection_dirs",
+        "extra_background_removal_dirs",
+    )
+    checks["all 12 extra dir settings exist in opts and restricted_opts"] = (
         all(k in shared.opts.data_labels for k in extra_keys)
         and all(k in shared.restricted_opts for k in extra_keys)
     )
 
     with mock.patch.object(shared.cmd_opts, "hide_ui_dir_config", True):
-        blocked = []
-        for k in extra_keys:
-            try:
-                shared.opts.set(k, sibling_a)
-            except Exception as e:
-                blocked.append(type(e).__name__)
-        # opts.set catches RuntimeError inside Options.set and returns False
         blocked_set = [shared.opts.set(k, sibling_a) for k in extra_keys]
-    checks["hide_ui_dir_config prevents changing extra dir settings"] = blocked_set == [False] * 5
+    checks["hide_ui_dir_config prevents changing extra dir settings"] = blocked_set == [False] * len(extra_keys)
+
+    role_opt_pairs = (
+        ("model_patch", "extra_model_patches_dirs"),
+        ("clip_vision", "extra_clip_vision_dirs"),
+        ("audio_encoder", "extra_audio_encoders_dirs"),
+        ("upscaler", "extra_latent_upscale_dirs"),
+        ("geometry_estimation", "extra_geometry_estimation_dirs"),
+        ("detection", "extra_detection_dirs"),
+        ("background_removal", "extra_background_removal_dirs"),
+    )
+    role_dirs_ok = True
+    for role, opt_key in role_opt_pairs:
+        role_dir = os.path.join(data, f"extra_{role}")
+        os.makedirs(role_dir, exist_ok=True)
+        with mock.patch.dict(shared.opts.data, {opt_key: role_dir}):
+            if os.path.realpath(role_dir) not in [os.path.realpath(p) for p in model_dirs.extra_dirs_for_role(role)]:
+                role_dirs_ok = False
+    checks["extra_dirs_for_role resolves configured directories for all 7 auxiliary roles"] = role_dirs_ok
 
     # 3. Multi-root discovery for Checkpoints, VAE, LoRA, TE + collisions + previews + missing dir safety
     disk1 = os.path.join(data, "disk1")

@@ -45,6 +45,13 @@ restricted_opts = {
     "extra_text_encoders_dirs",
     "extra_vae_dirs",
     "extra_lora_dirs",
+    "extra_model_patches_dirs",
+    "extra_clip_vision_dirs",
+    "extra_audio_encoders_dirs",
+    "extra_latent_upscale_dirs",
+    "extra_geometry_estimation_dirs",
+    "extra_detection_dirs",
+    "extra_background_removal_dirs",
 }
 
 categories.register_category("saving", "Saving media")
@@ -247,6 +254,13 @@ options_templates.update(options_section(('model-paths', "Extra model directorie
     "extra_text_encoders_dirs": OptionInfo("", "Additional text encoder directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_te_dirs).info("one folder per line, scanned in addition to models/text_encoders and --text-encoders-dir"),
     "extra_vae_dirs": OptionInfo("", "Additional VAE directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_vae_dirs).info("one folder per line, scanned in addition to models/VAE and --vae-dir"),
     "extra_lora_dirs": OptionInfo("", "Additional LoRA directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_lora_dirs).info("one folder per line, scanned in addition to models/Lora and --lora-dir"),
+    "extra_model_patches_dirs": OptionInfo("", "Additional model patches directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/model_patches and --model-patches-dir"),
+    "extra_clip_vision_dirs": OptionInfo("", "Additional CLIP vision directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/clip_vision"),
+    "extra_audio_encoders_dirs": OptionInfo("", "Additional audio encoder directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/audio_encoders"),
+    "extra_latent_upscale_dirs": OptionInfo("", "Additional latent upscale models directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/latent_upscale_models"),
+    "extra_geometry_estimation_dirs": OptionInfo("", "Additional geometry estimation directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/geometry_estimation and --geometry-estimation-dir"),
+    "extra_detection_dirs": OptionInfo("", "Additional detection directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/detection and --detection-dir"),
+    "extra_background_removal_dirs": OptionInfo("", "Additional background removal directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/background_removal and --background-removal-dir"),
 }))
 
 options_templates.update(options_section(('classic-sd', "Classic SD1 / SD2 / SDXL", "sd"), {

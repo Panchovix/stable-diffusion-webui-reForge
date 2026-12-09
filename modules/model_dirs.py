@@ -17,6 +17,21 @@ ROLE_FLAGS = {
     "background_removal": "background_removal_dir",
 }
 
+ROLE_EXTRA_OPTS = {
+    "checkpoint": "extra_ckpt_dirs",
+    "diffusion_model": "extra_diffusion_models_dirs",
+    "text_encoder": "extra_text_encoders_dirs",
+    "vae": "extra_vae_dirs",
+    "lora": "extra_lora_dirs",
+    "model_patch": "extra_model_patches_dirs",
+    "clip_vision": "extra_clip_vision_dirs",
+    "audio_encoder": "extra_audio_encoders_dirs",
+    "upscaler": "extra_latent_upscale_dirs",
+    "geometry_estimation": "extra_geometry_estimation_dirs",
+    "detection": "extra_detection_dirs",
+    "background_removal": "extra_background_removal_dirs",
+}
+
 
 def dedupe_real(paths_list: Sequence[str | None]) -> list[str]:
     """Deduplicate path strings by realpath while preserving declaration order."""
@@ -139,18 +154,14 @@ def lora_dirs() -> list[str]:
 
 
 def extra_dirs_for_role(role: str) -> list[str]:
-    if role == "checkpoint":
-        return ckpt_extra_dirs()
-    if role == "diffusion_model":
-        return diffusion_models_dirs()
-    if role == "text_encoder":
-        return text_encoders_dirs()
-    if role == "vae":
-        return vae_dirs()
     if role == "lora":
         return lora_dirs()
     flag = ROLE_FLAGS.get(role, "")
-    return cmd_dir_list(flag) if flag else []
+    opt = ROLE_EXTRA_OPTS.get(role, "")
+    return dedupe_real([
+        *(cmd_dir_list(flag) if flag else ()),
+        *(extra_setting_dirs(opt) if opt else ()),
+    ])
 
 
 def matching_root(abspath: str, roots: Sequence[str | None]) -> str | None:

@@ -68,55 +68,56 @@ class TorchCompileForForge(scripts.Script):
 
     def ui(self, *args, **kwargs):
         self._last_synced = self._read_opts_tuple()
+        opts = getattr(shared, "opts", None)
         with gr.Accordion(open=False, label=self.title()):
             with gr.Row():
                 compile_enable = gr.Dropdown(
                     label="Enable",
                     choices=["Command line", "on", "off"],
-                    value=lambda: getattr(getattr(shared, "opts", None), "torch_compile", "Command line"),
+                    value=getattr(opts, "torch_compile", "Command line"),
                     elem_id=self.elem_id("torch_compile_enable"),
                 )
                 compile_mode = gr.Dropdown(
                     label="Mode",
                     choices=["Command line", "default", "lite", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"],
-                    value=lambda: getattr(getattr(shared, "opts", None), "torch_compile_mode", "Command line"),
+                    value=getattr(opts, "torch_compile_mode", "Command line"),
                     elem_id=self.elem_id("torch_compile_mode"),
                 )
                 compile_backend = gr.Dropdown(
                     label="Backend",
                     choices=["Command line", "inductor", "cudagraphs"],
-                    value=lambda: getattr(getattr(shared, "opts", None), "torch_compile_backend", "Command line"),
+                    value=getattr(opts, "torch_compile_backend", "Command line"),
                     elem_id=self.elem_id("torch_compile_backend"),
                 )
             with gr.Row():
                 compile_cudagraphs = gr.Dropdown(
                     label="CUDA graphs",
                     choices=["Command line", "on", "off"],
-                    value=lambda: getattr(getattr(shared, "opts", None), "torch_compile_cudagraphs", "Command line"),
+                    value=getattr(opts, "torch_compile_cudagraphs", "Command line"),
                     elem_id=self.elem_id("torch_compile_cudagraphs"),
                 )
                 compile_static = gr.Dropdown(
                     label="Static shapes",
                     choices=["Command line", "on", "off"],
-                    value=lambda: getattr(getattr(shared, "opts", None), "torch_compile_static", "Command line"),
+                    value=getattr(opts, "torch_compile_static", "Command line"),
                     elem_id=self.elem_id("torch_compile_static"),
                 )
                 compile_emulate = gr.Dropdown(
                     label="Emulate precision casts",
                     choices=["Command line", "Automatic", "on", "off"],
-                    value=lambda: getattr(getattr(shared, "opts", None), "torch_compile_emulate_precision_casts", "Command line"),
+                    value=getattr(opts, "torch_compile_emulate_precision_casts", "Command line"),
                     elem_id=self.elem_id("torch_compile_emulate"),
                 )
             with gr.Row():
                 compile_options = gr.CheckboxGroup(
                     label="Inductor options",
                     choices=["epilogue_fusion", "max_autotune", "fallback_random", "shape_padding", "trace.enabled", "trace.graph_diagram"],
-                    value=lambda: list(getattr(getattr(shared, "opts", None), "torch_compile_options", None) or []),
+                    value=list(getattr(opts, "torch_compile_options", None) or []),
                     elem_id=self.elem_id("torch_compile_options"),
                 )
                 compile_eager = gr.Checkbox(
                     label="Run eager for this generation",
-                    value=lambda: bool(getattr(getattr(shared, "opts", None), "torch_compile_eager", False)),
+                    value=bool(getattr(opts, "torch_compile_eager", False)),
                     elem_id=self.elem_id("torch_compile_eager"),
                 )
             with gr.Row():

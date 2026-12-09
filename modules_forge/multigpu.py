@@ -791,7 +791,7 @@ def bind_demo(demo, settings) -> None:
 
         if text_settings_in_demo:
             settings.text_settings.change(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, show_progress=False)
-        demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, show_progress=False)
+        demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, queue=False, show_progress=False)
 
     if hide_btn_in_demo and bar_in_demo:
         hide_outputs = [_quick_bar_accordion]

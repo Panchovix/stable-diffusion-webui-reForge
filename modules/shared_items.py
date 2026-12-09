@@ -108,6 +108,15 @@ def refresh_extra_lora_dirs():
     modules.ui_extra_networks.refresh_allowed_dirs()
 
 
+def refresh_extra_role_dirs():
+    import modules.ui_extra_networks
+
+    modules.ui_extra_networks.refresh_allowed_dirs()
+    global_state = sys.modules.get("lib_controlnet.global_state")
+    if global_state is not None and hasattr(global_state, "update_controlnet_filenames"):
+        global_state.update_controlnet_filenames()
+
+
 def list_samplers():
     import modules.sd_samplers
     return modules.sd_samplers.all_samplers

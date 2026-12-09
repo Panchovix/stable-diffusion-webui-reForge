@@ -312,7 +312,7 @@ def bind_settings(demo, settings):
         )
 
     model_trigger.change(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
-    demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
+    demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)
 
 
 def create_tab(tabname):

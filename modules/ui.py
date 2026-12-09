@@ -552,7 +552,7 @@ def create_ui():
             toprow.token_button.click(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter])
             toprow.negative_token_button.click(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter])
 
-        extra_networks_ui = ui_extra_networks.create_ui(txt2img_interface, [txt2img_generation_tab], 'txt2img')
+        extra_networks_ui = ui_extra_networks.create_ui(txt2img_interface, [txt2img_generation_tab], 'txt2img', lazy=True)
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)
 
         extra_tabs.__exit__()
@@ -630,7 +630,7 @@ def create_ui():
                                 img2img_batch_output_dir = gr.Textbox(label="Output directory", **shared.hide_dirs, elem_id="img2img_batch_output_dir")
                                 img2img_batch_inpaint_mask_dir = gr.Textbox(label="Inpaint batch mask directory (required for inpaint batch processing only)", **shared.hide_dirs, elem_id="img2img_batch_inpaint_mask_dir")
                                 from modules.shared_options import IMG2IMG_BATCH_ORDER_CHOICES
-                                img2img_batch_process_order = gr.Dropdown(label="Process order", choices=IMG2IMG_BATCH_ORDER_CHOICES, value=lambda: shared.opts.img2img_batch_process_order, elem_id="img2img_batch_process_order", **shared.hide_dirs)
+                                img2img_batch_process_order = gr.Dropdown(label="Process order", choices=IMG2IMG_BATCH_ORDER_CHOICES, value=shared.opts.img2img_batch_process_order, elem_id="img2img_batch_process_order", **shared.hide_dirs)
                                 with gr.Accordion("PNG info", open=False):
                                     img2img_batch_use_png_info = gr.Checkbox(label="Append png info to prompts", **shared.hide_dirs, elem_id="img2img_batch_use_png_info")
                                     img2img_batch_png_info_dir = gr.Textbox(label="PNG info directory", **shared.hide_dirs, placeholder="Leave empty to use input directory", elem_id="img2img_batch_png_info_dir")
@@ -926,7 +926,7 @@ def create_ui():
                 paste_button=toprow.paste, tabname="img2img", source_text_component=toprow.prompt, source_image_component=None,
             ))
 
-        extra_networks_ui_img2img = ui_extra_networks.create_ui(img2img_interface, [img2img_generation_tab], 'img2img')
+        extra_networks_ui_img2img = ui_extra_networks.create_ui(img2img_interface, [img2img_generation_tab], 'img2img', lazy=True)
         ui_extra_networks.setup_ui(extra_networks_ui_img2img, output_panel.gallery)
 
         extra_tabs.__exit__()
@@ -1003,7 +1003,7 @@ def create_ui():
         settings.add_quicksettings()
         if "Settings" in shared.opts.hidden_tabs:
             settings.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
-            settings.text_settings = gr.Textbox(elem_id="settings_json", value=lambda: opts.dumpjson(), visible=False)
+            settings.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible=False)
         sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
         if multigpu.has_gpu():
@@ -1043,16 +1043,16 @@ def create_ui():
         update_image_cfg_scale_visibility = lambda: gr.update(visible=shared.sd_model and shared.sd_model.cond_stage_key == "edit")
         if getattr(image_cfg_scale, '_id', None) in demo.blocks:
             model_trigger.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
-            demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
+            demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale], queue=False, show_progress=False)
         if getattr(sampling_info_box, '_id', None) in demo.blocks:
             model_trigger.change(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
-            demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
+            demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], queue=False, show_progress=False)
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:
             model_trigger.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
         model_trigger.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
-        demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs())
+        demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), queue=False, show_progress=False)
         modules.ui_media_tabs.bind_settings(demo, settings)
         user_presets.bind_demo(demo, settings)
         multigpu.bind_demo(demo, settings)

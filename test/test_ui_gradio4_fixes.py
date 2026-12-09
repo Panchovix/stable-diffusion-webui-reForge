@@ -405,6 +405,11 @@ def ui_gradio4_checks():
     # 6. Source checks on ui.py, ui_extra_networks.py, style.css
     ui_src = open(os.path.join(ROOT, "modules", "ui.py"), encoding="utf-8").read()
     en_src = open(os.path.join(ROOT, "modules", "ui_extra_networks.py"), encoding="utf-8").read()
+    settings_src = open(os.path.join(ROOT, "modules", "ui_settings.py"), encoding="utf-8").read()
+    ext_src = open(os.path.join(ROOT, "modules", "ui_extensions.py"), encoding="utf-8").read()
+    media_src = open(os.path.join(ROOT, "modules", "ui_media_tabs.py"), encoding="utf-8").read()
+    mgpu_src = open(os.path.join(ROOT, "modules_forge", "multigpu.py"), encoding="utf-8").read()
+    tc_src = open(os.path.join(ROOT, "extensions-builtin", "sd_forge_torch_compile", "scripts", "forge_torch_compile.py"), encoding="utf-8").read()
     css_src = open(os.path.join(ROOT, "style.css"), encoding="utf-8").read()
     checks["Copy image uses .then(), ui_extra_networks drops lambda: None roundtrips, style.css deduplicated"] = (
         "copy_event.then(" in ui_src
@@ -416,6 +421,22 @@ def ui_gradio4_checks():
         and "min-width: max-content !important;" in css_src
         and "max-width: calc(100vw - 2rem) !important;" in css_src
         and "width: auto !important;" in css_src
+    )
+    checks["Page load uses lazy extra networks, unqueued/spinner-free load hooks, and static initial values"] = (
+        "ui_extra_networks.create_ui(txt2img_interface, [txt2img_generation_tab], 'txt2img', lazy=True)" in ui_src
+        and "ui_extra_networks.create_ui(img2img_interface, [img2img_generation_tab], 'img2img', lazy=True)" in ui_src
+        and "value=lambda:" not in tc_src
+        and "value=lambda: opts.dumpjson()" not in ui_src
+        and "value=lambda: opts.dumpjson()" not in settings_src
+        and "value=lambda: shared.opts.img2img_batch_process_order" not in ui_src
+        and "demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale], queue=False, show_progress=False)" in ui_src
+        and "demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], queue=False, show_progress=False)" in ui_src
+        and "demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), queue=False, show_progress=False)" in ui_src
+        and "ui.load(fn=extension_table, inputs=[], outputs=[extensions_table], queue=False, show_progress=False)" in ext_src
+        and "ui.load(fn=update_config_states_table, inputs=[config_states_list], outputs=[config_states_table], queue=False, show_progress=False)" in ext_src
+        and "demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)" in media_src
+        and "demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, queue=False, show_progress=False)" in mgpu_src
+        and "show_progress=False,\n            )" in settings_src
     )
 
     # 7. Node --check & VM execution on JS files

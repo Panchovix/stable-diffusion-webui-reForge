@@ -829,8 +829,8 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
         return [True, *([gr.skip()] * len(ui.pages) if done else pages_html())]
 
     for page, tab in zip(ui.stored_extra_pages, related_tabs):
-        tab.select(fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], show_progress=False).then(
-            fn=None, _js=f"function(){{applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles();}}", inputs=[], outputs=[], show_progress=False)
+        tab.select(fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], queue=False, show_progress=False).then(
+            fn=None, _js=f"function(){{applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles();}}", inputs=[], outputs=[], queue=False, show_progress=False)
 
     return ui
 
