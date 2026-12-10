@@ -41,6 +41,7 @@ def _empty_field_values():
         "",           # prompt_prefix
         gr.update(value="", visible=True),  # negative_prompt_prefix
         *sched_u[1:],  # mu_by_resolution, ztsnr, *sigmas_recipe_fields
+        list(user_presets.PRESET_TAB_UI_CHOICES),  # target_tabs
     ]
 
 
@@ -101,6 +102,7 @@ def _dict_to_form(preset):
         preset.get("prompt_prefix", ""),
         gr.update(value=preset.get("negative_prompt_prefix", ""), visible=neg_vis),
         *sched_u[1:],
+        user_presets.target_tabs_to_ui_labels(preset),
     ]
     return [*values, json.dumps(preset, indent=2, ensure_ascii=False)]
 
@@ -163,9 +165,12 @@ def _form_to_dict(*values, existing=None):
         negative_prompt_prefix,
     ) = base_vals
 
+    n_sigmas = len(user_presets.sigmas_recipe_field_specs())
     mu_res_mode = extra_vals[0] if len(extra_vals) >= 1 else "Unchanged"
     ztsnr_mode = extra_vals[1] if len(extra_vals) >= 2 else "Unchanged"
-    sigma_raw_vals = extra_vals[2:] if len(extra_vals) > 2 else ()
+    sigma_raw_vals = extra_vals[2 : 2 + n_sigmas] if len(extra_vals) > 2 else ()
+    has_target_tabs = len(extra_vals) > 2 + n_sigmas
+    target_tabs_raw = extra_vals[2 + n_sigmas] if has_target_tabs else None
 
     caps = user_presets.preset_sampling_capabilities(checkpoint)
     known = bool(caps.get("known"))
@@ -225,6 +230,13 @@ def _form_to_dict(*values, existing=None):
     elif hr_mode == "Disabled":
         payload["enable_hr"] = False
 
+    if has_target_tabs:
+        norm_tabs = user_presets.ui_labels_to_target_tabs(target_tabs_raw)
+        if norm_tabs is not None:
+            payload["target_tabs"] = norm_tabs
+    elif existing and "target_tabs" in existing:
+        payload["target_tabs"] = existing["target_tabs"]
+
     normalized = user_presets.normalize_preset(payload)
     user_presets.prune_incompatible_schedule_fields(normalized, checkpoint)
     return normalized
@@ -262,6 +274,7 @@ class PresetsEditorUI:
         self.checkpoint_comp = None
         self.te_comp = None
         self.vae_comp = None
+        self.target_tabs_comp = None
 
     def build(self):
         ckpts, tes, vaes = _model_choices()
@@ -318,6 +331,15 @@ class PresetsEditorUI:
                     self.clear_btn = gr.Button("Clear fields", elem_id="presets_editor_clear")
 
                 self.status = gr.HTML("", elem_id="presets_editor_status")
+
+                with gr.Row(elem_id="reforge_presets_editor_tabs_row", equal_height=False):
+                    self.target_tabs_comp = gr.CheckboxGroup(
+                        label="Apply to tabs",
+                        choices=user_presets.PRESET_TAB_UI_CHOICES,
+                        value=list(user_presets.PRESET_TAB_UI_CHOICES),
+                        elem_id="presets_editor_target_tabs",
+                        elem_classes=["compact-checkbox-group"],
+                    )
 
                 with gr.Accordion("Model options", open=True):
                     with gr.Row():
@@ -411,6 +433,7 @@ class PresetsEditorUI:
                 mu_by_resolution,
                 ztsnr,
                 *sigma_comps,
+                self.target_tabs_comp,
             ]
 
             for comp in (
@@ -613,7 +636,7 @@ class PresetsEditorUI:
             tab_map = tabs.get(tabname) or {}
             capture_items = [(field, comp) for field, comp in tab_map.items() if field not in ("prompt", "negative_prompt")]
             if capture_items:
-                def _capture(*vals, _tab=tabname, _items=capture_items):
+                def _capture(current_tabs_val, *vals, _tab=tabname, _items=capture_items):
                     raw = {field: val for (field, _), val in zip(_items, vals, strict=True)}
                     captured = user_presets.capture_from_ui(
                         raw,
@@ -621,12 +644,17 @@ class PresetsEditorUI:
                         include_hires=(_tab == "txt2img"),
                         include_shift=True,
                     )
-                    msg = user_presets._format_status(f"Captured settings from {_tab} (click Save/New to store)")
+                    norm_tabs = user_presets.ui_labels_to_target_tabs(current_tabs_val)
+                    if norm_tabs is not None:
+                        captured["target_tabs"] = norm_tabs
+                    msg = user_presets._format_status(
+                        f"Captured settings from {user_presets.PRESET_TAB_LABELS.get(_tab, _tab)} (click Save/New to store)"
+                    )
                     return [*_dict_to_form(captured), *[msg for _ in status_targets]]
 
                 btn.click(
                     fn=_capture,
-                    inputs=[comp for _, comp in capture_items],
+                    inputs=[self.target_tabs_comp, *[comp for _, comp in capture_items]],
                     outputs=[*self.form_fields, self.json_preview, *status_targets],
                     show_progress=False,
                 )

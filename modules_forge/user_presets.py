@@ -47,9 +47,27 @@ SHARED_TAB_FIELDS = (
 
 ALL_TAB_FIELDS = (*SHARED_TAB_FIELDS, *HIRES_FIELDS, "prompt", "negative_prompt")
 
+PRESET_TAB_SPECS = (
+    ("txt2img", "txt2media"),
+    ("img2img", "img2img"),
+    ("video", "Video"),
+    ("audio", "Audio"),
+)
+ALL_PRESET_TABS = tuple(tid for tid, _ in PRESET_TAB_SPECS)
+PRESET_TAB_LABELS = dict(PRESET_TAB_SPECS)
+PRESET_TAB_UI_CHOICES = [label for _, label in PRESET_TAB_SPECS]
+_PRESET_TAB_ALIASES = {
+    "txt2img": "txt2img",
+    "txt2media": "txt2img",
+    "img2img": "img2img",
+    "video": "video",
+    "audio": "audio",
+}
+
 ALIAS_MAP = {
     "sd_model_checkpoint": "checkpoint",
     "vae": "sd_vae",
+    "apply_tabs": "target_tabs",
 }
 
 tabs = {}
@@ -183,6 +201,43 @@ def _clean_text_encoders(value):
     return None
 
 
+def normalize_target_tabs(value):
+    """Normalize target_tabs iterable to canonical tab IDs in UI order, or None if unset/malformed."""
+    if value is None or not isinstance(value, (list, tuple, set)):
+        return None
+    items = list(value)
+    if not items:
+        return []
+    seen = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        mapped = _PRESET_TAB_ALIASES.get(item.strip().lower())
+        if mapped:
+            seen.add(mapped)
+    if not seen:
+        return None
+    return [tid for tid in ALL_PRESET_TABS if tid in seen]
+
+
+def target_tabs_to_ui_labels(preset=None):
+    """Return UI checkbox labels for a preset dict (defaults to all tabs checked)."""
+    if not isinstance(preset, dict) or "target_tabs" not in preset:
+        return list(PRESET_TAB_UI_CHOICES)
+    norm = normalize_target_tabs(preset.get("target_tabs"))
+    if norm is None:
+        return list(PRESET_TAB_UI_CHOICES)
+    return [PRESET_TAB_LABELS[tid] for tid in norm if tid in PRESET_TAB_LABELS]
+
+
+def ui_labels_to_target_tabs(selected_labels):
+    """Convert CheckboxGroup values to canonical target_tabs list, or None when all tabs are selected."""
+    norm = normalize_target_tabs(selected_labels)
+    if norm is None or tuple(norm) == ALL_PRESET_TABS:
+        return None
+    return norm
+
+
 def normalize_preset(payload):
     """Normalize a preset dict, retaining only explicitly set non-empty fields."""
     if not isinstance(payload, dict):
@@ -243,6 +298,11 @@ def normalize_preset(payload):
         cleaned_recipes = _normalize_preset_recipes(raw_recipes)
         if cleaned_recipes:
             out["recipes"] = cleaned_recipes
+
+    if "target_tabs" in mapped:
+        norm_tabs = normalize_target_tabs(mapped.get("target_tabs"))
+        if norm_tabs is not None and tuple(norm_tabs) != ALL_PRESET_TABS:
+            out["target_tabs"] = norm_tabs
 
     return out
 
@@ -920,7 +980,12 @@ def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_co
                     updates[in_k] = arg_v
                     extra_recipe_keys.append(in_k)
 
-    target_tabs = [current_tab] if current_tab else (list(tabs.keys()) if tabs else ["txt2img", "img2img"])
+    allowed_tabs = normalize_target_tabs(preset.get("target_tabs")) if "target_tabs" in preset else None
+    if current_tab:
+        target_tabs = [current_tab] if (allowed_tabs is None or current_tab in allowed_tabs) else []
+    else:
+        base_tabs = list(tabs.keys()) if tabs else list(ALL_PRESET_TABS)
+        target_tabs = [t for t in base_tabs if t in allowed_tabs] if allowed_tabs is not None else base_tabs
     tab_updates = {}
     prompts_map = current_prompts or {}
 
@@ -1088,6 +1153,7 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
             visible=_preset_accepts_negative(p.get("checkpoint") or "", p.get("cfg_scale")),
         ),
         *sched_updates[1:],
+        target_tabs_to_ui_labels(p),
         _inline_summary_html(p, name),
     ]
 
@@ -1125,7 +1191,7 @@ _INLINE_MANAGED_KEYS = (
     "checkpoint", "sd_text_encoder", "text_encoders", "sd_vae",
     "sampler_name", "scheduler", "steps", "cfg_scale", "shift", "mu_by_resolution", "ztsnr",
     "denoising_strength", "width", "height", "batch_size", "enable_hr", "hr_upscaler", "hr_scale",
-    "hr_second_pass_steps", "hr_cfg", "prompt_prefix", "negative_prompt_prefix",
+    "hr_second_pass_steps", "hr_cfg", "prompt_prefix", "negative_prompt_prefix", "target_tabs",
 )
 
 
@@ -1228,13 +1294,19 @@ def _parse_sigmas_recipe_form_fields(existing_recipes, checkpoint_name, sigma_ra
     return rec_out
 
 
-def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg, prompt_prefix="", negative_prompt_prefix="", mu_res_mode="Unchanged", ztsnr_mode="Unchanged", *sigma_raw_vals):
+def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg, prompt_prefix="", negative_prompt_prefix="", mu_res_mode="Unchanged", ztsnr_mode="Unchanged", *extra_inline_vals):
     payload = dict(existing or {})
     prev_neg_prefix = payload.get("negative_prompt_prefix")
     prev_recipes = payload.get("recipes") if isinstance(payload.get("recipes"), dict) else {}
+    prev_target_tabs = payload.get("target_tabs") if "target_tabs" in payload else None
     for key in _INLINE_MANAGED_KEYS:
         payload.pop(key, None)
     payload.pop("recipes", None)
+
+    n_sigmas = len(sigmas_recipe_field_specs())
+    sigma_raw_vals = extra_inline_vals[:n_sigmas]
+    has_target_tabs = len(extra_inline_vals) > n_sigmas
+    target_tabs_raw = extra_inline_vals[n_sigmas] if has_target_tabs else None
 
     caps = preset_sampling_capabilities(checkpoint)
     known = bool(caps.get("known"))
@@ -1288,6 +1360,12 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         payload["enable_hr"] = True
     elif hr_mode == "Disabled":
         payload["enable_hr"] = False
+    if has_target_tabs:
+        norm_tabs = ui_labels_to_target_tabs(target_tabs_raw)
+        if norm_tabs is not None:
+            payload["target_tabs"] = norm_tabs
+    elif prev_target_tabs is not None:
+        payload["target_tabs"] = prev_target_tabs
     normalized = normalize_preset(payload)
     prune_incompatible_schedule_fields(normalized, checkpoint)
     return normalized
@@ -1361,6 +1439,15 @@ def create_quick_bar():
             inline_delete_btn = gr.Button("Delete", size="sm", scale=0, min_width=70, elem_id="reforge_preset_inline_delete")
             inline_starters_btn = gr.Button("Add starter presets", size="sm", scale=0, min_width=130, elem_id="reforge_preset_inline_starters")
             inline_close_btn = gr.Button("Close", size="sm", scale=0, min_width=70, elem_id="reforge_preset_inline_close")
+
+        with ui_components.FormRow(elem_id="reforge_preset_inline_tabs_row", variant="compact"):
+            inline_target_tabs = gr.CheckboxGroup(
+                label="Apply to tabs",
+                choices=PRESET_TAB_UI_CHOICES,
+                value=list(PRESET_TAB_UI_CHOICES),
+                elem_id="reforge_preset_inline_target_tabs",
+                elem_classes=["compact-checkbox-group"],
+            )
 
         with ui_components.FormRow(elem_id="reforge_preset_inline_models", variant="compact"):
             inline_checkpoint = gr.Dropdown(label="Checkpoint", choices=ckpts, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_checkpoint")
@@ -1437,6 +1524,7 @@ def create_quick_bar():
         inline_mu_res,
         inline_ztsnr,
         *inline_sigma_comps,
+        inline_target_tabs,
         inline_summary,
     ]
     for comp in (
@@ -1466,6 +1554,7 @@ def create_quick_bar():
         inline_mu_res=inline_mu_res,
         inline_ztsnr=inline_ztsnr,
         inline_sigma_comps=inline_sigma_comps,
+        inline_target_tabs=inline_target_tabs,
         inline_prompt=inline_prompt,
         inline_neg_prompt=inline_neg_prompt,
         inline_save_btn=inline_save_btn,
@@ -1596,6 +1685,9 @@ def bind_demo(demo, settings):
                 updates.append(gr.update())
 
         msg = f"Applied '{res['name']}'"
+        if res.get("preset") and "target_tabs" in res["preset"]:
+            labels = [PRESET_TAB_LABELS.get(t, t) for t in res["preset"]["target_tabs"]]
+            msg += f" ({', '.join(labels) if labels else 'models only'})"
         if res["warnings"]:
             msg += f" ({'; '.join(res['warnings'])})"
         return [*updates, _format_status(msg, is_error=bool(res["warnings"]))]
@@ -1680,12 +1772,15 @@ def bind_demo(demo, settings):
                 if tabname == chosen_tab:
                     raw_vals[field] = val
 
+            existing = get_preset(target)
             preset_data = capture_from_ui(
                 raw_vals,
                 include_models=True,
                 include_hires=(chosen_tab == "txt2img"),
                 include_shift=True,
             )
+            if existing and "target_tabs" in existing:
+                preset_data["target_tabs"] = existing["target_tabs"]
             upsert_preset(target, preset_data)
             _persist_active_preset(target, save_config=True)
 

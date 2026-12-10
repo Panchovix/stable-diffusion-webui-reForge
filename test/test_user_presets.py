@@ -329,6 +329,8 @@ def run_checks():
         and "presets_editor_select" in elem_ids
         and "presets_editor_capture_video" in elem_ids
         and "presets_editor_capture_audio" in elem_ids
+        and "presets_editor_target_tabs" in elem_ids
+        and "reforge_preset_inline_target_tabs" in elem_ids
         and {"txt2img", "img2img", "video", "audio"} <= set(user_presets.tabs.keys())
     )
 
@@ -403,6 +405,7 @@ def run_checks():
             and user_presets.get_preset("EditorDup") is None
             and user_presets.get_preset("EditorRen") is None
         )
+    live_tab_targets = [(t, f) for t, cmap in user_presets.tabs.items() for f in cmap.keys()]
 
     # Hidden tabs combinations:
     # (a) real ui.create_ui() in fresh subprocess with hidden Settings, Checkpoint Merger, Presets and empty quicksettings_list
@@ -704,6 +707,79 @@ with tempfile.TemporaryDirectory() as data:
         and float(abar_during_on[-1]) < 1e-5
         and p_on.extra_generation_params.get("Zero Terminal SNR") is True
     )
+
+    # 9. Per-preset target_tabs selection ("Apply to tabs", defaulting to all tabs checked)
+    n_sigmas_fields = len(user_presets.sigmas_recipe_field_specs())
+    with tempfile.TemporaryDirectory() as tabs_tmp:
+        all_saved = user_presets.upsert_preset(
+            "AllTabsDefault",
+            {"steps": 26, "target_tabs": ["txt2media", "img2img", "Video", "Audio"]},
+            data_dir=tabs_tmp,
+        )
+        txt_only_saved = user_presets.upsert_preset(
+            "TxtOnly",
+            {"steps": 30, "cfg_scale": 5.0, "denoising_strength": 0.4, "prompt_prefix": "hq, ", "target_tabs": ["txt2media"]},
+            data_dir=tabs_tmp,
+        )
+        models_only_saved = user_presets.upsert_preset(
+            "ModelsOnly",
+            {"steps": 18, "target_tabs": []},
+            data_dir=tabs_tmp,
+        )
+        res_txt_only = user_presets.apply_preset(
+            "TxtOnly",
+            data_dir=tabs_tmp,
+            apply_opts=False,
+            current_prompts={("txt2img", "prompt"): "cat", ("img2img", "prompt"): "dog"},
+        )
+        res_txt_on_i2i = user_presets.apply_preset("TxtOnly", current_tab="img2img", data_dir=tabs_tmp, apply_opts=False)
+        res_models_only = user_presets.apply_preset("ModelsOnly", data_dir=tabs_tmp, apply_opts=False)
+
+        checks["target_tabs defaults to all tabs (omitted on save), restricts tab_updates when subset/empty, and maps UI labels"] = (
+            "target_tabs" not in all_saved
+            and user_presets.target_tabs_to_ui_labels(all_saved) == ["txt2media", "img2img", "Video", "Audio"]
+            and txt_only_saved.get("target_tabs") == ["txt2img"]
+            and user_presets.target_tabs_to_ui_labels(txt_only_saved) == ["txt2media"]
+            and models_only_saved.get("target_tabs") == []
+            and user_presets.target_tabs_to_ui_labels(models_only_saved) == []
+            and list(res_txt_only["tab_updates"].keys()) == ["txt2img"]
+            and res_txt_only["tab_updates"]["txt2img"]["steps"] == 30
+            and res_txt_only["tab_updates"]["txt2img"]["prompt"] == "hq, cat"
+            and "img2img" not in res_txt_only["tab_updates"]
+            and res_txt_on_i2i["tab_updates"] == {}
+            and res_models_only["tab_updates"] == {}
+        )
+
+    # Verify Presets tab editor + live apply_controls_step respect target_tabs and clear restriction when all 4 re-checked
+    pe_path_tabs = os.path.join(ROOT, "extensions-builtin", "reforge_presets_editor", "scripts", "presets_editor.py")
+    pe_spec_tabs = importlib.util.spec_from_file_location("test_pe_tabs_mod", pe_path_tabs)
+    _pe_tabs = importlib.util.module_from_spec(pe_spec_tabs)
+    pe_spec_tabs.loader.exec_module(_pe_tabs)
+
+    empty_form = _pe_tabs._empty_field_values()
+    ed_args_subset = [""] * 12 + ["Unchanged"] + [""] * 10 + ["Unchanged", "Unchanged", *([""] * n_sigmas_fields), ["txt2media", "Video"]]
+    ed_args_subset[5] = "34"
+    dict_subset = _pe_tabs._form_to_dict(*ed_args_subset)
+    form_subset = _pe_tabs._dict_to_form(dict_subset)
+    ed_args_all = list(ed_args_subset[:-1]) + [["txt2media", "img2img", "Video", "Audio"]]
+    dict_rechecked_all = _pe_tabs._form_to_dict(*ed_args_all, existing=dict_subset)
+
+    user_presets.upsert_preset("LiveTxtOnly", {"steps": 42, "cfg_scale": 4.5, "target_tabs": ["txt2img"]})
+    fn_live_step3 = demo_full.fns[apply_step3[0]["id"]].fn
+    live_s3_out = fn_live_step3("LiveTxtOnly", *([""] * (len(apply_step3[0]["inputs"]) - 1)))
+    touched_tabs = {
+        t for (t, _f), upd in zip(live_tab_targets, live_s3_out[:len(live_tab_targets)], strict=True)
+        if isinstance(upd, dict) and "value" in upd
+    }
+    checks["Presets editor form & live Gradio apply_controls_step honor target_tabs ticks and omit key when all 4 checked"] = (
+        empty_form[-1] == ["txt2media", "img2img", "Video", "Audio"]
+        and dict_subset == {"steps": 34, "target_tabs": ["txt2img", "video"]}
+        and form_subset[-2] == ["txt2media", "Video"]
+        and dict_rechecked_all == {"steps": 34}
+        and touched_tabs == {"txt2img"}
+        and "(txt2media)" in live_s3_out[-1]
+    )
+    user_presets.delete_preset("LiveTxtOnly")
 
     return checks
 

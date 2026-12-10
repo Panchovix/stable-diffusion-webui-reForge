@@ -261,6 +261,7 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
         "reforge_preset_inline_close",
         "reforge_preset_inline_prompt",
         "reforge_preset_inline_neg_prompt",
+        "reforge_preset_inline_target_tabs",
     ):
         assert eid in elem_ids, f"missing {eid}"
 
@@ -387,6 +388,31 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
     assert user_presets.get_preset("CustomNoSteps") is None
     demo.fns[del_dep[0]["id"]].fn("CustomNoNeg", "CustomNoNeg")
     assert user_presets.get_preset("CustomNoNeg") is None
+
+    # Inline target_tabs tick selection: default all checked -> subset ["txt2media"] -> re-check all removes key
+    n_sig = len(user_presets.sigmas_recipe_field_specs())
+    assert res_anima[-2] == ["txt2media", "img2img", "Video", "Audio"]
+    form_txt_only = [
+        "InlineTxtOnly", "", "", "", "Euler", "Simple", "24", "4.5", "", "", "1024", "1024", "",
+        "Unchanged", "", "", "", "", "", "", "Unchanged", "Unchanged", *([""] * n_sig), ["txt2media"],
+    ]
+    demo.fns[save_dep[0]["id"]].fn("None", *form_txt_only)
+    saved_txt_only = user_presets.get_preset("InlineTxtOnly")
+    assert saved_txt_only == {
+        "sampler_name": "Euler",
+        "scheduler": "Simple",
+        "steps": 24,
+        "cfg_scale": 4.5,
+        "width": 1024,
+        "height": 1024,
+        "target_tabs": ["txt2img"],
+    }
+    reopen_txt_only = demo.fns[toggle_dep[0]["id"]].fn("InlineTxtOnly")
+    assert reopen_txt_only[-2] == ["txt2media"]
+    form_recheck_all = [*form_txt_only[:-1], ["txt2media", "img2img", "Video", "Audio"]]
+    demo.fns[save_dep[0]["id"]].fn("InlineTxtOnly", *form_recheck_all)
+    assert "target_tabs" not in (user_presets.get_preset("InlineTxtOnly") or {})
+    demo.fns[del_dep[0]["id"]].fn("InlineTxtOnly", "InlineTxtOnly")
 
     # Persistence of 'None' & named presets to config.json + demo.load value sync
     import json as _json
