@@ -1697,7 +1697,7 @@ def bind_demo(demo, settings):
             f"var args = Array.from(arguments).slice(0, {len(save_inputs)}); "
             "var tabEl = (typeof get_uiCurrentTabContent === 'function') ? get_uiCurrentTabContent() : null; "
             "var tabId = (tabEl && tabEl.id) ? tabEl.id.replace(/^tab_/, '') : 'txt2img'; "
-            "if (tabId !== 'txt2img' && tabId !== 'img2img') tabId = 'txt2img'; "
+            "if (['txt2img', 'img2img', 'video', 'audio'].indexOf(tabId) === -1) tabId = 'txt2img'; "
             "args[2] = tabId; "
             "return args; "
             "}"

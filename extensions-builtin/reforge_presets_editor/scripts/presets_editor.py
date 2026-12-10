@@ -252,6 +252,8 @@ class PresetsEditorUI:
         self.del_btn = None
         self.capture_t2i_btn = None
         self.capture_i2i_btn = None
+        self.capture_vid_btn = None
+        self.capture_aud_btn = None
         self.capture_models_btn = None
         self.clear_btn = None
         self.status = None
@@ -310,6 +312,8 @@ class PresetsEditorUI:
                 with gr.Row(elem_id="reforge_presets_editor_capture", equal_height=False):
                     self.capture_t2i_btn = gr.Button("Capture from txt2img", elem_id="presets_editor_capture_t2i")
                     self.capture_i2i_btn = gr.Button("Capture from img2img", elem_id="presets_editor_capture_i2i")
+                    self.capture_vid_btn = gr.Button("Capture from Video", elem_id="presets_editor_capture_video")
+                    self.capture_aud_btn = gr.Button("Capture from Audio", elem_id="presets_editor_capture_audio")
                     self.capture_models_btn = gr.Button("Capture current models", elem_id="presets_editor_capture_models")
                     self.clear_btn = gr.Button("Clear fields", elem_id="presets_editor_clear")
 
@@ -421,6 +425,8 @@ class PresetsEditorUI:
                 self.del_btn,
                 self.capture_t2i_btn,
                 self.capture_i2i_btn,
+                self.capture_vid_btn,
+                self.capture_aud_btn,
                 self.capture_models_btn,
                 self.clear_btn,
                 self.json_preview,
@@ -598,7 +604,12 @@ class PresetsEditorUI:
             show_progress=False,
         )
 
-        for tabname, btn in (("txt2img", self.capture_t2i_btn), ("img2img", self.capture_i2i_btn)):
+        for tabname, btn in (
+            ("txt2img", self.capture_t2i_btn),
+            ("img2img", self.capture_i2i_btn),
+            ("video", self.capture_vid_btn),
+            ("audio", self.capture_aud_btn),
+        ):
             tab_map = tabs.get(tabname) or {}
             capture_items = [(field, comp) for field, comp in tab_map.items() if field not in ("prompt", "negative_prompt")]
             if capture_items:

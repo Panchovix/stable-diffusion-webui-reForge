@@ -14,7 +14,7 @@ from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call
 from modules.infotext_utils import PasteField, create_override_settings_dict
 from modules.shared import opts
 from modules.ui_components import FormGroup, FormRow, ResizeHandleRow, ToolButton
-from modules_forge import family_controls, family_ui, main_thread, model_index
+from modules_forge import family_controls, family_ui, main_thread, model_index, user_presets
 
 LABELS = {'video': 'Video', 'audio': 'Audio'}
 MAKES = {'image': 'images', 'video': 'video', 'av': 'video with audio', 'audio': 'audio'}
@@ -473,6 +473,11 @@ def create_tab(tabname):
             ))
 
             family_controls.bind(tabname, runner, width, height, cfg_scale, toprow.negative_prompt, prompt=toprow.prompt, kinds=family_controls.TAB_KINDS[tabname])
+            user_presets.bind_script_tab(
+                tabname, runner,
+                prompt=toprow.prompt, negative_prompt=toprow.negative_prompt,
+                width=width, height=height, cfg_scale=cfg_scale, batch_size=batch_size,
+            )
 
             steps = runner.script('Sampler').steps
             toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)

@@ -321,12 +321,15 @@ def run_checks():
         demo_full = ui.create_ui()
     cfg_full, missing_full = _missing_ids(demo_full)
     elem_ids = {c.get("props", {}).get("elem_id") for c in cfg_full["components"]}
-    checks["real ui.create_ui() compiles cleanly with quickbar, Presets tab, and zero missing dependency IDs"] = (
+    checks["real ui.create_ui() compiles cleanly with quickbar, Presets tab, Video/Audio preset bindings, and zero missing dependency IDs"] = (
         missing_full == []
         and "reforge_presets_bar" in elem_ids
         and "reforge_preset_select" in elem_ids
         and "tab_presets" in elem_ids
         and "presets_editor_select" in elem_ids
+        and "presets_editor_capture_video" in elem_ids
+        and "presets_editor_capture_audio" in elem_ids
+        and {"txt2img", "img2img", "video", "audio"} <= set(user_presets.tabs.keys())
     )
 
     # Test real quickbar & editor callbacks wired in demo_full
@@ -524,8 +527,14 @@ with tempfile.TemporaryDirectory() as data:
             cap_anima = user_presets.preset_sampling_capabilities("Anima")
             cap_krea = user_presets.preset_sampling_capabilities("Krea2")
             cap_i46 = user_presets.preset_sampling_capabilities("Ideogram46")
+            cap_wan = user_presets.preset_sampling_capabilities("WAN21_T2V")
+            cap_ltxav = user_presets.preset_sampling_capabilities("LTXAV")
+            cap_mmh3 = user_presets.preset_sampling_capabilities("MiniMaxH3")
+            cap_ace15 = user_presets.preset_sampling_capabilities("ACEStep15")
+            cap_sa1 = user_presets.preset_sampling_capabilities("StableAudio")
+            cap_cog = user_presets.preset_sampling_capabilities("CogVideoX_T2V")
 
-            checks["header-only preset_sampling_capabilities detects SDXL eps, v-pred (ztsnr on/off), SDXL Flow, Anima, Flux Mu, and Ideogram46 sigmas"] = (
+            checks["header-only preset_sampling_capabilities detects image, video, and audio family schedule types"] = (
                 cap_eps["known"] and not cap_eps["supports_shift"] and not cap_eps["supports_ztsnr"] and not cap_eps["supports_mu_by_resolution"] and cap_eps["sigmas_recipes"] == ()
                 and cap_von["known"] and not cap_von["supports_shift"] and cap_von["supports_ztsnr"] and cap_von["ztsnr_default"] is True
                 and cap_voff["known"] and not cap_voff["supports_shift"] and cap_voff["supports_ztsnr"] and cap_voff["ztsnr_default"] is False
@@ -533,6 +542,12 @@ with tempfile.TemporaryDirectory() as data:
                 and cap_anima["known"] and cap_anima["supports_shift"] and cap_anima["shift_label"] == "Shift (flow)" and cap_anima["shift_default"] == 3.0
                 and cap_krea["known"] and cap_krea["supports_shift"] and cap_krea["shift_label"] == "Mu (flux)" and cap_krea["supports_mu_by_resolution"]
                 and cap_i46["known"] and not cap_i46["supports_shift"] and cap_i46["sigmas_recipes"] == ("ideogram4_scheduler",)
+                and cap_wan["known"] and cap_wan["supports_shift"] and cap_wan["shift_label"] == "Shift (flow)" and cap_wan["shift_default"] == 8.0
+                and cap_ltxav["known"] and cap_ltxav["supports_shift"] and cap_ltxav["shift_label"] == "Mu (flux)"
+                and cap_mmh3["known"] and cap_mmh3["supports_shift"] and cap_mmh3["shift_label"] == "Shift (video and audio)"
+                and cap_ace15["known"] and cap_ace15["supports_shift"] and cap_ace15["shift_label"] == "Shift (flow)" and cap_ace15["shift_default"] == 3.0
+                and cap_sa1["known"] and not cap_sa1["supports_shift"]
+                and cap_cog["known"] and not cap_cog["supports_shift"]
             )
 
             # Switching a preset from Anima / Krea2 / v-pred / Ideogram46 to normal SDXL hides & strips incompatible fields on Save
