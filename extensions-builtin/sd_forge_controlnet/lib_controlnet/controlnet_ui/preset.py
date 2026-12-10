@@ -1,4 +1,5 @@
 import os
+from enum import Enum
 import gradio as gr
 
 from typing import Dict, List
@@ -100,9 +101,10 @@ class ControlNetPresetUI(object):
         *ui_states,
     ):
         def init_with_ui_states(*ui_states) -> ControlNetUnit:
-            return ControlNetUnit(**{
+            return ControlNetUnit.from_dict({
                 field: value
                 for field, value in zip(ControlNetUnit.infotext_fields(), ui_states)
+                if value is not None and not (field == "union_control_type" and value == "")
             })
 
         def apply_preset(name: str, control_type: str, *ui_states):
@@ -159,7 +161,9 @@ class ControlNetPresetUI(object):
                 gr.update(visible=True),
                 gr.update(value=new_control_type),
                 *[
-                    gr.update(value=value) if value is not None else gr.update()
+                    gr.update(value=value.value if isinstance(value, Enum) else value)
+                    if value is not None
+                    else gr.update()
                     for field in ControlNetUnit.infotext_fields()
                     for value in (getattr(unit, field),)
                 ],

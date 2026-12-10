@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import List, Tuple, Union
 
 import gradio as gr
@@ -45,14 +46,13 @@ def serialize_unit(unit: external_code.ControlNetUnit) -> str:
 
 
 def parse_unit(text: str) -> external_code.ControlNetUnit:
-    return external_code.ControlNetUnit(
-        enabled=True,
-        **{
-            displaytext_to_field(key): parse_value(value)
-            for item in text.split(",")
-            for (key, value) in (item.strip().split(": "),)
-        },
-    )
+    fields = {
+        displaytext_to_field(key): parse_value(value)
+        for item in text.split(",")
+        for (key, value) in (item.strip().split(": "),)
+    }
+    fields["enabled"] = True
+    return external_code.ControlNetUnit.from_dict(fields)
 
 
 class Infotext(object):
@@ -112,9 +112,10 @@ class Infotext(object):
                         logger.debug(f"InfoText: Skipping {field} because value is None.")
                         continue
 
+                    ui_value = value.value if isinstance(value, Enum) else value
                     component_locator = f"{k} {field}"
-                    updates[component_locator] = value
-                    logger.debug(f"InfoText: Setting {component_locator} = {value}")
+                    updates[component_locator] = ui_value
+                    logger.debug(f"InfoText: Setting {component_locator} = {ui_value}")
             except Exception as e:
                 logger.warn(
                     f"Failed to parse infotext, legacy format infotext is no longer supported:\n{v}\n{e}"

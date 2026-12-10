@@ -93,10 +93,21 @@ def resize_mode_from_value(value: Union[str, int, ResizeMode]) -> ResizeMode:
         raise TypeError(f"ResizeMode value must be str, int, or ResizeMode, not {type(value)}")
 
 
+control_mode_aliases = {
+    "My prompt is more important": ControlMode.PROMPT.value,
+    "ControlNet is more important": ControlMode.CONTROL.value,
+}
+
+
 def control_mode_from_value(value: Union[str, int, ControlMode]) -> ControlMode:
     if isinstance(value, str):
+        if value.startswith("ControlMode."):
+            member = ControlMode.__members__.get(value.split(".", 1)[1])
+            if member is not None:
+                return member
         try:
-            return ControlMode(value)
+            normalized = control_mode_aliases.get(value, value)
+            return ControlMode(normalized)
         except ValueError:
             print(f'Unrecognized ControlMode string value "{value}". Fall back to BALANCED.')
             return ControlMode.BALANCED
