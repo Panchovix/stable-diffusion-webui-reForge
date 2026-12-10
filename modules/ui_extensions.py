@@ -344,7 +344,7 @@ def normalize_git_url(url):
 
 
 def get_extension_dirname_from_url(url):
-    *parts, last_part = url.split('/')
+    *parts, last_part = url.rstrip('/').split('/')
     return normalize_git_url(last_part)
 
 
