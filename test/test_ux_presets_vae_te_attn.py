@@ -381,6 +381,32 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
     demo.fns[del_dep[0]["id"]].fn("CustomNoNeg", "CustomNoNeg")
     assert user_presets.get_preset("CustomNoNeg") is None
 
+    # Persistence of 'None' & named presets to config.json + demo.load value sync
+    import json as _json
+    from modules import shared
+
+    user_presets.apply_preset("Krea2", apply_opts=True, save_config=True)
+    with open(shared.config_filename, "r", encoding="utf-8") as cf:
+        assert _json.load(cf).get("reForge_preset") == "Krea2"
+
+    user_presets.apply_preset("None", apply_opts=True, save_config=True)
+    with open(shared.config_filename, "r", encoding="utf-8") as cf:
+        assert _json.load(cf).get("reForge_preset") == "None"
+
+    load_deps = [
+        d for d in deps
+        if any(len(t) >= 2 and t[1] == "load" for t in d.get("targets", []))
+        and qb.dropdown._id in d.get("outputs", [])
+    ]
+    assert len(load_deps) == 1
+    shared.opts.set("reForge_preset", "None", run_callbacks=False)
+    res_load_none = demo.fns[load_deps[0]["id"]].fn()
+    assert res_load_none[0]["value"] == "None"
+    shared.opts.set("reForge_preset", "Anima", run_callbacks=False)
+    res_load_anima = demo.fns[load_deps[0]["id"]].fn()
+    assert res_load_anima[0]["value"] == "Anima"
+    shared.opts.set("reForge_preset", "None", run_callbacks=False)
+
 
 def main():
     with tempfile.TemporaryDirectory() as data:

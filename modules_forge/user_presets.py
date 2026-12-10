@@ -342,6 +342,19 @@ def upsert_preset(name, payload, data_dir=None):
     return copy.deepcopy(normalized)
 
 
+def _persist_active_preset(name, save_config=True):
+    """Update shared.opts.reForge_preset and save config.json when allowed."""
+    from modules import shared
+
+    if "reForge_preset" not in shared.opts.data_labels:
+        return False
+    changed = shared.opts.set("reForge_preset", name, run_callbacks=False)
+    cfg_file = getattr(shared, "config_filename", None)
+    if save_config and cfg_file and not getattr(shared.cmd_opts, "freeze_settings", False):
+        shared.opts.save(cfg_file)
+    return changed
+
+
 def rename_preset(old_name, new_name, data_dir=None):
     """Rename an existing preset cleanly without losing its settings."""
     src = _validate_name(old_name)
@@ -358,8 +371,8 @@ def rename_preset(old_name, new_name, data_dir=None):
     if data_dir is None:
         from modules import shared
 
-        if getattr(shared.opts, "reForge_preset", NONE_CHOICE) == src and "reForge_preset" in shared.opts.data_labels:
-            shared.opts.set("reForge_preset", dst, run_callbacks=False)
+        if getattr(shared.opts, "reForge_preset", NONE_CHOICE) == src:
+            _persist_active_preset(dst, save_config=True)
     return copy.deepcopy(entry)
 
 
@@ -379,8 +392,8 @@ def delete_preset(name, data_dir=None):
     if data_dir is None:
         from modules import shared
 
-        if getattr(shared.opts, "reForge_preset", NONE_CHOICE) == clean and "reForge_preset" in shared.opts.data_labels:
-            shared.opts.set("reForge_preset", NONE_CHOICE, run_callbacks=False)
+        if getattr(shared.opts, "reForge_preset", NONE_CHOICE) == clean:
+            _persist_active_preset(NONE_CHOICE, save_config=True)
     return True
 
 
@@ -611,8 +624,8 @@ def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_co
     from modules import shared
 
     if not isinstance(name, str) or not name.strip() or name.strip() == NONE_CHOICE:
-        if apply_opts and "reForge_preset" in shared.opts.data_labels:
-            shared.opts.set("reForge_preset", NONE_CHOICE, run_callbacks=False)
+        if apply_opts:
+            _persist_active_preset(NONE_CHOICE, save_config=save_config)
         return {
             "applied": False,
             "name": NONE_CHOICE,
@@ -1191,10 +1204,14 @@ def bind_demo(demo, settings):
 
     def apply_models_step(preset_name):
         if not preset_name or preset_name == NONE_CHOICE:
-            apply_preset(NONE_CHOICE, apply_opts=True)
+            apply_preset(
+                NONE_CHOICE,
+                apply_opts=True,
+                save_config=not getattr(shared.cmd_opts, "freeze_settings", False),
+            )
             out_models = [gr.update() for _ in model_keys]
             if text_settings_comp is not None:
-                out_models.append(gr.update())
+                out_models.append(shared.opts.dumpjson())
             if model_rev_comp is not None:
                 out_models.append(gr.update())
             return out_models
@@ -1326,8 +1343,7 @@ def bind_demo(demo, settings):
                 include_shift=True,
             )
             upsert_preset(target, preset_data)
-            if "reForge_preset" in shared.opts.data_labels:
-                shared.opts.set("reForge_preset", target, run_callbacks=False)
+            _persist_active_preset(target, save_config=True)
 
             msg = _format_status(f"Saved '{target}'" + (f" ({chosen_tab})" if chosen_tab else ""))
             return [*refresh_dropdown_updates(selected=target), "", *[msg for _ in status_targets]]
@@ -1440,8 +1456,7 @@ def bind_demo(demo, settings):
                 existing = get_preset(target) if target == (selected_name or "").strip() else None
                 payload = _inline_form_to_payload(existing, *form_vals)
                 saved = upsert_preset(target, payload)
-                if "reForge_preset" in shared.opts.data_labels:
-                    shared.opts.set("reForge_preset", target, run_callbacks=False)
+                _persist_active_preset(target, save_config=True)
                 msg = _format_status(f"Saved '{target}' ({len(saved)} fields)")
                 return [
                     *refresh_dropdown_updates(selected=target),
@@ -1513,8 +1528,13 @@ def bind_demo(demo, settings):
         editor.bind_demo_events(demo, tabs, sync_dropdowns, refresh_dropdown_updates, status_targets)
 
     if sync_dropdowns:
+        def sync_on_load():
+            current = getattr(shared.opts, "reForge_preset", NONE_CHOICE)
+            selected = current if current in list_preset_choices() else NONE_CHOICE
+            return _gradio_return(sync_dropdowns, refresh_dropdown_updates(selected=selected))
+
         demo.load(
-            fn=lambda: _gradio_return(sync_dropdowns, refresh_dropdown_updates()),
+            fn=sync_on_load,
             inputs=[],
             outputs=sync_dropdowns,
             queue=False,
