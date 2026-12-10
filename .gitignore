@@ -1,67 +1,87 @@
+# Python & tooling caches
 __pycache__
+*.py[cod]
+/.pytest_cache
+/.ruff_cache
+/.mypy_cache
+/.coverage*
+coverage.xml
+/torch_compile_debug
+
+# Virtual environments & Node
+/venv
+/.venv
+/node_modules
+/package-lock.json
+
+# Editors & OS metadata
+/.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Model weights & runtime repositories
 *.ckpt
 *.safetensors
 *.pth
-.DS_Store
-/ESRGAN/*
-/SwinIR/*
-/repositories
-/torch_compile_debug
-/venv
-/random_res_config
-/tmp
+*.gguf
+*.onnx
 /model.ckpt
-/models/**/*
 /GFPGANv1.3.pth
 /gfpgan/weights/*.pth
-/ui-config.json
-/outputs
-/config.json
-/config_linux.json
-/log
-/webui.settings.bat
-/styles.csv
-/params.txt
-/styles.csv.bak
-/interrogate
-/user.css
-/.idea
-notification.mp3
+/ESRGAN/*
 /SwinIR
+/repositories
+/interrogate
 /textual_inversion
-.vscode
-/test/stdout.txt
-/test/stderr.txt
-/cache.json*
-/config_states/
-/node_modules
-/package-lock.json
-/.coverage*
-/test/test_outputs
-/cache
-trace.json
-/sysinfo-????-??-??-??-??.json
-4.8.0
-ranbooru_cache.sqlite
+
+# Model, embedding & extension directories (keep tracked placeholders)
+/models/*
+!/models/Stable-diffusion/
+/models/Stable-diffusion/*
+!/models/Stable-diffusion/Put Stable Diffusion checkpoints here.txt
+!/models/VAE/
+/models/VAE/*
+!/models/VAE/Put VAE here.txt
+!/models/VAE-approx/
+/models/VAE-approx/*
+!/models/VAE-approx/vaeapprox-sdxl.pt
+/embeddings/*
+!/embeddings/Place Textual Inversion embeddings here.txt
+/extensions/*
+!/extensions/put extensions here.txt
+
+# WebUI runtime state, configs, certificates & outputs
+/config.json
+/ui-config.json
+/config_states
+/params.txt
+/styles.csv
+/styles.csv.bak
+/user.css
+/webui.settings.bat
+/random_res_config
+/user
+notification.mp3
 webui.bundle
 webui.cert
 webui.key
-main.obj
-main.lib
-main.exp
-/extensions/*
-!/extensions/put extensions here.txt
-webui-user-8160-gpu3-nopass.sh
-webui-user-8160-gpu3-nopass_fp8.sh
-/webui-user-*.sh
-/webui-user-*.bat
-/models/VAE/*
-!/models/VAE/Put VAE here.txt
-*.sh
-*.bat
+*.sqlite
+*.sqlite3
+/cache
+/cache.json*
+/log
+/output
+/outputs
+/tmp
+trace.json
+/sysinfo-????-??-??-??-??.json
 
-!webui.bat
-!webui.sh
-!webui-macos-env.sh
-!webui-user.bat
-!webui-user.sh
+# Test artifacts & Windows C/CUDA compiler intermediates
+/test/stdout.txt
+/test/stderr.txt
+/test/results.xml
+/test/test_outputs
+/main.obj
+/main.lib
+/main.exp
