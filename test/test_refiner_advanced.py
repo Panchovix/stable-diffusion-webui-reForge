@@ -274,7 +274,7 @@ def run_checks():
 
     # 6. native_pipeline.sample two-stage swap when dual is None
     native_stages = []
-    family_mock = types.SimpleNamespace(kind="image", label="Anima", cls="Anima", stages=None)
+    family_mock = types.SimpleNamespace(kind="image", label="Anima", cls="Anima", stages=None, defaults=None, variants=None, recipes=())
     p_native = types.SimpleNamespace(
         steps=6,
         cfg_scale=5.0,

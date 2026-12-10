@@ -184,11 +184,15 @@ class UiLoadsave:
     def ui_view(self, *values):
         text = ["<table><thead><tr><th>Path</th><th>Old value</th><th>New value</th></thead><tbody>"]
 
+        import html as _html
+
         for path, old_value, new_value in self.iter_changes(self.read_from_file(), values):
             if old_value is None:
-                old_value = "<span class='ui-defaults-none'>None</span>"
+                old_html = "<span class='ui-defaults-none'>None</span>"
+            else:
+                old_html = _html.escape(str(old_value))
 
-            text.append(f"<tr><td>{path}</td><td>{old_value}</td><td>{new_value}</td></tr>")
+            text.append(f"<tr><td>{_html.escape(str(path))}</td><td>{old_html}</td><td>{_html.escape(str(new_value))}</td></tr>")
 
         if len(text) == 1:
             text.append("<tr><td colspan=3>No changes</td></tr>")

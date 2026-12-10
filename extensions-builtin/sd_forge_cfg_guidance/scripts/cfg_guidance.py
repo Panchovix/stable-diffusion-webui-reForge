@@ -100,13 +100,24 @@ def apply_skip_layer_guidance_dit(
         return unet
 
     if mode == "Simple (Uncond only)":
-        return slg_recipes.skip_layer_guidance_dit_simple(
+        m = slg_recipes.skip_layer_guidance_dit_simple(
             unet,
             start_percent=float(start_percent),
             end_percent=float(end_percent),
             double_layers=str(double_layers or ""),
             single_layers=str(single_layers or ""),
         )
+        orig_calc = m.model_options.get("sampler_calc_cond_batch_function")
+        if orig_calc is not None:
+            def safe_slg_calc_cond_batch(args, _orig=orig_calc):
+                conds = args["conds"]
+                if len(conds) != 2:
+                    return comfy.samplers.calc_cond_batch(
+                        args["model"], conds, args["input"], args["sigma"], args["model_options"]
+                    )
+                return _orig(args)
+            m.set_model_sampler_calc_cond_batch_function(safe_slg_calc_cond_batch)
+        return m
 
     def skip(args, extra_args):
         return args
@@ -188,27 +199,37 @@ def apply_nag_guidance(
         if half_size <= 0:
             return out
 
+        if 0 not in cond_or_uncond or 1 not in cond_or_uncond:
+            return out
+
         ind_neg = cond_or_uncond.index(1)
-        ind_pos = cond_or_uncond.index(0)
-        z_pos = target[half_size * ind_pos:half_size * (ind_pos + 1)]
         z_neg = target[half_size * ind_neg:half_size * (ind_neg + 1)]
-
-        guided = z_pos * float(nag_scale) - z_neg * (float(nag_scale) - 1.0)
         eps = 1e-6
-        norm_pos = torch.norm(z_pos.float(), p=1, dim=-1, keepdim=True).clamp_min(eps)
-        norm_guided = torch.norm(guided.float(), p=1, dim=-1, keepdim=True).clamp_min(eps)
 
-        ratio = norm_guided / norm_pos
-        scale_factor = (torch.minimum(ratio, torch.full_like(ratio, float(nag_tau))) / ratio).to(guided.dtype)
-        guided_normalized = guided * scale_factor
-        z_final = guided_normalized * float(nag_alpha) + z_pos * (1.0 - float(nag_alpha))
+        first_z_final = None
+        for ind_pos, cond_flag in enumerate(cond_or_uncond):
+            if cond_flag != 0:
+                continue
+            z_pos = target[half_size * ind_pos:half_size * (ind_pos + 1)]
+            guided = z_pos * float(nag_scale) - z_neg * (float(nag_scale) - 1.0)
+            norm_pos = torch.norm(z_pos.float(), p=1, dim=-1, keepdim=True).clamp_min(eps)
+            norm_guided = torch.norm(guided.float(), p=1, dim=-1, keepdim=True).clamp_min(eps)
 
-        if img_slice is not None:
-            orig_out[half_size * ind_neg:half_size * (ind_neg + 1), img_slice[0]:img_slice[1]] = z_final
-            orig_out[half_size * ind_pos:half_size * (ind_pos + 1), img_slice[0]:img_slice[1]] = z_final
-            return orig_out
+            ratio = norm_guided / norm_pos
+            scale_factor = (torch.minimum(ratio, torch.full_like(ratio, float(nag_tau))) / ratio).to(guided.dtype)
+            guided_normalized = guided * scale_factor
+            z_final = guided_normalized * float(nag_alpha) + z_pos * (1.0 - float(nag_alpha))
+            if first_z_final is None:
+                first_z_final = z_final
 
-        orig_out[half_size * ind_pos:half_size * (ind_pos + 1)] = z_final
+            if img_slice is not None:
+                orig_out[half_size * ind_pos:half_size * (ind_pos + 1), img_slice[0]:img_slice[1]] = z_final
+            else:
+                orig_out[half_size * ind_pos:half_size * (ind_pos + 1)] = z_final
+
+        if img_slice is not None and first_z_final is not None:
+            orig_out[half_size * ind_neg:half_size * (ind_neg + 1), img_slice[0]:img_slice[1]] = first_z_final
+
         return orig_out
 
     m.set_model_attn1_output_patch(nag_attention_output_patch)
@@ -795,6 +816,31 @@ class CfgGuidanceForForge(scripts.Script):
             unet = AltRescaleCFG().patch(unet, multiplier)[0]
         else:
             unet = model_advanced.rescale_cfg(unet, multiplier)
+            is_flow = isinstance(unet.get_model_object("model_sampling"), comfy.model_sampling.CONST)
+            orig_rescale = unet.model_options.get("sampler_cfg_function")
+            if not is_flow and orig_rescale is not None:
+                def safe_rescale_cfg(args, _orig=orig_rescale, _mult=multiplier):
+                    cond = args["cond"]
+                    if cond.ndim == 4:
+                        out = _orig(args)
+                        if torch.isfinite(out).all():
+                            return out
+                    uncond = args["uncond"]
+                    cond_scale = args["cond_scale"]
+                    sigma = args["sigma"]
+                    sigma = sigma.view(sigma.shape[:1] + (1,) * (cond.ndim - 1))
+                    x_orig = args["input"]
+                    x = x_orig / (sigma * sigma + 1.0)
+                    cond_v = ((x - (x_orig - cond)) * (sigma ** 2 + 1.0) ** 0.5) / sigma
+                    uncond_v = ((x - (x_orig - uncond)) * (sigma ** 2 + 1.0) ** 0.5) / sigma
+                    x_cfg = uncond_v + cond_scale * (cond_v - uncond_v)
+                    dims = tuple(range(1, cond_v.ndim))
+                    ro_pos = torch.std(cond_v, dim=dims, keepdim=True)
+                    ro_cfg = torch.std(x_cfg, dim=dims, keepdim=True).clamp(min=1e-8)
+                    x_rescaled = x_cfg * (ro_pos / ro_cfg)
+                    x_final = _mult * x_rescaled + (1.0 - _mult) * x_cfg
+                    return x_orig - (x - x_final * sigma / (sigma * sigma + 1.0) ** 0.5)
+                unet.set_model_sampler_cfg_function(safe_rescale_cfg)
         p.sd_model.forge_objects.unet = unet
         p.extra_generation_params.update({
             "rescale_cfg_enabled": True,

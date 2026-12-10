@@ -14,15 +14,17 @@ jobs:
         uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: 3.11
+          python-version: "3.12"
           # NB: there's no cache: pip here since we're not installing anything
           #     from the requirements.txt file(s) in the repository; it's faster
           #     not to have GHA download an (at the time of writing) 4 GB cache
           #     of PyTorch and other dependencies.
       - name: Install Ruff
-        run: pip install ruff==0.1.6
+        run: pip install "ruff>=0.8"
       - name: Run Ruff
-        run: ruff check .
+        run: |
+          ruff check .
+          ruff check --select F821,E9 --per-file-ignores "modules_forge/comfy_recipes/*.py:F821" modules_forge modules scripts tools test extensions-builtin/sd_forge_controlnet extensions-builtin/sd_forge_cfg_guidance extensions-builtin/sd_forge_ipadapter extensions-builtin/sd_forge_multidiffusion extensions-builtin/Lora extensions-builtin/forge_preprocessor_tile extensions-builtin/forge_preprocessor_inpaint extensions-builtin/sd_forge_classic_unet_tweaks extensions-builtin/sd_forge_torch_compile
   lint-js:
     name: eslint
     runs-on: ubuntu-latest
@@ -33,6 +35,6 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 18
-      - run: npm i --ci
+          node-version: "20"
+      - run: npm install --no-package-lock
       - run: npm run lint

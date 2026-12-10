@@ -80,6 +80,58 @@ def would_apply(p):
     return resolve(p) is not None
 
 
+def _wrap_easycache_holder(holder):
+    if holder is None or getattr(holder, "_reforge_reset_patched", False):
+        return holder
+    orig_reset = holder.reset
+    orig_clone = getattr(holder, "clone", None)
+
+    def safe_reset():
+        res = orig_reset()
+        holder.relative_transformation_rate = None
+        if hasattr(holder, "approx_output_change_rates"):
+            holder.approx_output_change_rates = []
+        return res
+
+    holder.reset = safe_reset
+    if callable(orig_clone):
+        def safe_clone():
+            return _wrap_easycache_holder(orig_clone())
+        holder.clone = safe_clone
+    holder._reforge_reset_patched = True
+    return holder
+
+
+def _patch_easycache_unet(unet):
+    if unet is None:
+        return unet
+    topts = getattr(unet, "model_options", None) or {}
+    holder = (topts.get("transformer_options") or {}).get("easycache")
+    if holder is not None:
+        _wrap_easycache_holder(holder)
+    wrappers = getattr(unet, "wrappers", None)
+    if isinstance(wrappers, dict):
+        import comfy.patcher_extension
+
+        pred_map = wrappers.get(comfy.patcher_extension.WrappersMP.PREDICT_NOISE)
+        if isinstance(pred_map, dict) and "lazycache" in pred_map:
+            guarded = []
+            for fn in pred_map["lazycache"]:
+                if getattr(fn, "_reforge_nested_guard", False):
+                    guarded.append(fn)
+                    continue
+
+                def _nested_safe(executor, *args, _fn=fn, **kwargs):
+                    if args and (getattr(args[0], "is_nested", False) or isinstance(args[0], (list, tuple))):
+                        return executor(*args, **kwargs)
+                    return _fn(executor, *args, **kwargs)
+
+                _nested_safe._reforge_nested_guard = True
+                guarded.append(_nested_safe)
+            pred_map["lazycache"] = guarded
+    return unet
+
+
 def apply_option(p, unet):
     if unet is None:
         return unet
@@ -91,6 +143,7 @@ def apply_option(p, unet):
         unet = easycache_recipes.easycache(unet, reuse_threshold, start_percent, end_percent, verbose)
     else:
         unet = easycache_recipes.lazycache(unet, reuse_threshold, start_percent, end_percent, verbose)
+    unet = _patch_easycache_unet(unet)
     extra_params = getattr(p, "extra_generation_params", None)
     if p is not None and extra_params is not None:
         extra_params["EasyCache mode"] = mode
@@ -129,14 +182,14 @@ def apply_to_unet(p, unet):
             args = parsed.get(name)
             if args is not None:
                 fn = easycache_recipes.easycache if name == "easycache" else easycache_recipes.lazycache
-                unet = native_pipeline.call(name, fn, unet, **args)
+                unet = _patch_easycache_unet(native_pipeline.call(name, fn, unet, **args))
                 extra_params = getattr(p, "extra_generation_params", None)
                 if p is not None and extra_params is not None:
                     extra_params.update(native_pipeline.recipe_infotext(family_hints.RECIPES[name], name, fn, args))
                 return unet
     elif is_native:
         if any(raw_recipes.get(name) not in (None, False) for name in ("easycache", "lazycache")):
-            return unet
+            return _patch_easycache_unet(unet)
 
     if has_cache_key and getattr(p, "easycache_mode", None) is None:
         return unet

@@ -85,6 +85,7 @@ module.exports = {
         createVisualizationTable: "readonly",
         // from python
         localization: "readonly",
+        gradio_config: "readonly",
         // progrssbar.js
         randomId: "readonly",
         requestProgress: "readonly",

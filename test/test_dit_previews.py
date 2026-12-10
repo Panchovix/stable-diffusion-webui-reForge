@@ -70,7 +70,7 @@ def run_checks(models, preview, extra):
     print('off:', off)
     checks['off: only the two original directories'] = real(off) == original and len(off) == len(original)
     checks['off: no Sample folder button'] = 'Sample' not in page.create_dirs_view_html('txt2img')
-    checks['off: the onchange refreshes the allowlist and fetch_file refuses the preview'] = fetched(ui_extra_networks.fetch_file, preview) == 'ValueError'
+    checks['off: the onchange refreshes the allowlist and fetch_file refuses the preview'] = fetched(ui_extra_networks.fetch_file, preview) == 'HTTPException'
 
     shared.opts.set('dit_checkpoints', True)
     checks['on again: the onchange lets fetch_file serve the preview'] = fetched(ui_extra_networks.fetch_file, preview) == 'FileResponse'
@@ -81,7 +81,7 @@ def run_checks(models, preview, extra):
     late_preview = os.path.join(late, 'late.preview.webp')
     with open(preview, 'rb') as src, open(late_preview, 'wb') as dst:
         dst.write(src.read())
-    checks['late root: refused before the page refresh'] = fetched(ui_extra_networks.fetch_file, late_preview) == 'ValueError'
+    checks['late root: refused before the page refresh'] = fetched(ui_extra_networks.fetch_file, late_preview) == 'HTTPException'
     page.refresh()
     checks['late root: the page refresh lets fetch_file serve the preview'] = fetched(ui_extra_networks.fetch_file, late_preview) == 'FileResponse'
     return checks

@@ -157,39 +157,31 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
             # Properly unload the original CLIP model to free VRAM (only if it exists)
             if original_clip is not None and original_clip != separate_te.clip_model:
                 print("Unloading original text encoder to free VRAM")
-                
-                # Unload model from VRAM if it has a patcher
-                if hasattr(original_clip, 'patcher'):
+
+                # Unload model from VRAM/dynamic pins cleanly via forge_memory
+                orig_patcher = getattr(original_clip, 'patcher', None)
+                if orig_patcher is not None:
                     try:
-                        # Move model to CPU/offload device
-                        original_clip.patcher.unpatch_model()
-                        if hasattr(original_clip.patcher, 'model_unload'):
-                            original_clip.patcher.model_unload()
-                        elif hasattr(original_clip.patcher, 'to'):
-                            original_clip.patcher.to('cpu')
+                        forge_memory.unload_patcher(orig_patcher)
                     except Exception as e:
                         print(f"Warning: Error during original CLIP patcher cleanup: {e}")
-                
-                # Clear the conditional stage model
-                if hasattr(original_clip, 'cond_stage_model'):
+
+                # Move remaining non-dynamic cond_stage_model weights to CPU without invalid `del param.data`
+                if hasattr(original_clip, 'cond_stage_model') and original_clip.cond_stage_model is not None:
                     try:
-                        if hasattr(original_clip.cond_stage_model, 'to'):
-                            original_clip.cond_stage_model.to('cpu')
-                        # Clear parameters to free memory
-                        for param in original_clip.cond_stage_model.parameters():
-                            if hasattr(param, 'data'):
-                                param.data = param.data.to('cpu')
-                                del param.data
+                        is_dyn = orig_patcher is not None and getattr(orig_patcher, 'is_dynamic', lambda: False)()
+                        if not is_dyn and hasattr(original_clip.cond_stage_model, 'to'):
+                            with forge_memory.match_inference_mode(original_clip):
+                                original_clip.cond_stage_model.to('cpu')
                     except Exception as e:
                         print(f"Warning: Error during original CLIP model cleanup: {e}")
-                
+
                 # Clear references
                 del original_clip
-                
-                # Force garbage collection and CUDA cache cleanup
+
+                # Force garbage collection and backend-safe cache cleanup
                 gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                model_management.soft_empty_cache()
             
         return forge_objects
         

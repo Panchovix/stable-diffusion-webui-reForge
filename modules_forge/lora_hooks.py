@@ -319,6 +319,11 @@ def on_cfg_denoiser(params):
 
 
 def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None, curve=None, total_steps=None) -> comfy.hooks.HookGroup:
+    try:
+        import oft_adapters
+        oft_adapters.install_oft_adapters()
+    except Exception:
+        pass
     lora_sd = load_lora_state_dict(filename)
     hg = comfy.hooks.create_hook_lora(
         lora_sd,

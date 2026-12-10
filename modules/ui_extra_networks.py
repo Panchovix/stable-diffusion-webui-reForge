@@ -113,15 +113,19 @@ def fetch_file(filename: str = ""):
     if not os.path.isfile(filename):
         raise HTTPException(status_code=404, detail="File not found")
 
-    if not any(Path(x).absolute() in Path(filename).absolute().parents for x in allowed_dirs):
-        raise ValueError(f"File cannot be fetched: {filename}. Must be in one of directories registered by extra pages.")
+    resolved_file = Path(filename).resolve()
+    abs_file = Path(os.path.normpath(os.path.abspath(filename)))
+    allowed_resolved = [Path(x).resolve() for x in allowed_dirs]
+    allowed_abs = [Path(os.path.normpath(os.path.abspath(x))) for x in allowed_dirs]
+    if not (any(d in resolved_file.parents for d in allowed_resolved) or any(d in abs_file.parents for d in allowed_abs)):
+        raise HTTPException(status_code=403, detail="File cannot be fetched: must be in one of directories registered by extra pages.")
 
-    ext = os.path.splitext(filename)[1].lower()[1:]
+    ext = os.path.splitext(str(resolved_file))[1].lower()[1:]
     if ext not in allowed_preview_extensions():
-        raise ValueError(f"File cannot be fetched: {filename}. Extensions allowed: {allowed_preview_extensions()}.")
+        raise HTTPException(status_code=403, detail=f"File cannot be fetched: extension .{ext} is not allowed.")
 
     # would profit from returning 304
-    return FileResponse(filename, headers={"Accept-Ranges": "bytes"})
+    return FileResponse(str(resolved_file), headers={"Accept-Ranges": "bytes"})
 
 
 def fetch_cover_images(page: str = "", item: str = "", index: int = 0):
@@ -195,10 +199,17 @@ def get_single_card(page: str = "", tabname: str = "", name: str = ""):
 
 
 def add_pages_to_demo(app):
-    app.add_api_route("/sd_extra_networks/thumb", fetch_file, methods=["GET"])
-    app.add_api_route("/sd_extra_networks/cover-images", fetch_cover_images, methods=["GET"])
-    app.add_api_route("/sd_extra_networks/metadata", get_metadata, methods=["GET"])
-    app.add_api_route("/sd_extra_networks/get-single-card", get_single_card, methods=["GET"])
+    from fastapi import Depends, Request
+    from modules import ui
+
+    def _auth_dep(request: Request):
+        return ui.require_webui_auth(request)
+
+    deps = [Depends(_auth_dep)]
+    app.add_api_route("/sd_extra_networks/thumb", fetch_file, methods=["GET"], dependencies=deps)
+    app.add_api_route("/sd_extra_networks/cover-images", fetch_cover_images, methods=["GET"], dependencies=deps)
+    app.add_api_route("/sd_extra_networks/metadata", get_metadata, methods=["GET"], dependencies=deps)
+    app.add_api_route("/sd_extra_networks/get-single-card", get_single_card, methods=["GET"], dependencies=deps)
 
 
 def quote_js(s: str):
@@ -292,7 +303,7 @@ class ExtraNetworksPage:
             )
             onclick = html.escape(onclick)
 
-        btn_copy_path = self.btn_copy_path_tpl.format(**{"filename": item["filename"]})
+        btn_copy_path = self.btn_copy_path_tpl.format(**{"filename": html.escape(str(item["filename"]), quote=True)})
         btn_metadata = ""
         metadata = item.get("metadata")
         if metadata:
@@ -339,7 +350,7 @@ class ExtraNetworksPage:
             search_terms_html += search_term_template.format(
                 **{
                     "class": f"search_terms{' search_only' if search_only else ''}",
-                    "search_term": search_term,
+                    "search_term": html.escape(str(search_term)),
                 }
             )
 
@@ -358,7 +369,7 @@ class ExtraNetworksPage:
             "metadata_button": btn_metadata,
             "name": html.escape(item["name"]),
             "prompt": item.get("prompt", None),
-            "save_card_preview": html.escape(f"return saveCardPreview(event, '{tabname}', '{item['local_preview']}');"),
+            "save_card_preview": html.escape(f"return saveCardPreview(event, {quote_js(tabname)}, {quote_js(item['local_preview'])});", quote=True),
             "search_only": " search_only" if search_only else "",
             "search_terms": search_terms_html,
             "sort_keys": sort_keys,
@@ -408,11 +419,11 @@ class ExtraNetworksPage:
                 "tabname": tabname,
                 "extra_networks_tabname": self.extra_networks_tabname,
                 "onclick_extra": "",
-                "data_path": dir_path,
+                "data_path": html.escape(str(dir_path), quote=True),
                 "data_hash": "",
                 "action_list_item_action_leading": "<i class='tree-list-item-action-chevron'></i>",
                 "action_list_item_visual_leading": "🗀",
-                "action_list_item_label": os.path.basename(dir_path),
+                "action_list_item_label": html.escape(os.path.basename(dir_path), quote=True),
                 "action_list_item_visual_trailing": "",
                 "action_list_item_action_trailing": "",
             }
@@ -459,11 +470,11 @@ class ExtraNetworksPage:
                 "tabname": tabname,
                 "extra_networks_tabname": self.extra_networks_tabname,
                 "onclick_extra": item_html_args["card_clicked"],
-                "data_path": file_path,
-                "data_hash": item["shorthash"],
+                "data_path": html.escape(str(file_path), quote=True),
+                "data_hash": html.escape(str(item["shorthash"]), quote=True),
                 "action_list_item_action_leading": "<i class='tree-list-item-action-chevron'></i>",
                 "action_list_item_visual_leading": "🗎",
-                "action_list_item_label": item["name"],
+                "action_list_item_label": html.escape(str(item["name"]), quote=True),
                 "action_list_item_visual_trailing": "",
                 "action_list_item_action_trailing": action_buttons,
             }
@@ -589,7 +600,7 @@ class ExtraNetworksPage:
             res.append(self.create_item_html(tabname, item, self.card_tpl))
 
         if not res:
-            dirs = "".join([f"<li>{x}</li>" for x in self.allowed_directories_for_previews()])
+            dirs = "".join([f"<li>{html.escape(str(x))}</li>" for x in self.allowed_directories_for_previews()])
             res = [none_message or shared.html("extra-networks-no-cards.html").format(dirs=dirs)]
 
         return "".join(res)

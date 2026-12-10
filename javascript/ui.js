@@ -309,6 +309,7 @@ function restoreProgressTab(tabname) {
         showSubmitInterruptingPlaceholder(tabname);
         requestProgress(id, gradioApp().getElementById(tabname + '_gallery_container'), gradioApp().getElementById(tabname + '_gallery'), function() {
             activeTasks.delete(id);
+            localRemove(tabname + "_task_id");
             if (activeTasks.size === 0 && !_tabSubmitPending[tabname]) {
                 showSubmitButtons(tabname, true);
             }
@@ -410,7 +411,9 @@ onAfterUiUpdate(function() {
     if (json_elem == null) return;
 
     var textarea = json_elem.querySelector('textarea');
+    if (!textarea) return;
     var jsdata = textarea.value;
+    if (!jsdata || !jsdata.trim()) return;
     opts = JSON.parse(jsdata);
 
     executeCallbacks(optionsAvailableCallbacks); /*global optionsAvailableCallbacks*/
@@ -422,7 +425,7 @@ onAfterUiUpdate(function() {
             var oldValue = valueProp.get.call(textarea);
             valueProp.set.call(textarea, newValue);
 
-            if (oldValue != newValue) {
+            if (oldValue != newValue && textarea.value && textarea.value.trim()) {
                 opts = JSON.parse(textarea.value);
             }
 

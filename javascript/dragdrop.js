@@ -12,40 +12,25 @@ function dropReplaceImage(imgWrap, files) {
     const tmpFile = files[0];
 
     imgWrap.querySelector('.modify-upload button + button, .touch-none + div button + button')?.click();
-    const callback = () => {
+    const tryApplyDrop = (remainingFrames) => {
         const fileInput = imgWrap.querySelector('input[type="file"]');
         if (fileInput) {
             if (files.length === 0) {
-                files = new DataTransfer();
-                files.items.add(tmpFile);
-                fileInput.files = files.files;
+                const dt = new DataTransfer();
+                dt.items.add(tmpFile);
+                fileInput.files = dt.files;
             } else {
                 fileInput.files = files;
             }
             fileInput.dispatchEvent(new Event('change'));
+            return;
+        }
+        if (remainingFrames > 0) {
+            window.requestAnimationFrame(() => tryApplyDrop(remainingFrames - 1));
         }
     };
 
-    if (imgWrap.closest('#pnginfo_image')) {
-        // special treatment for PNG Info tab, wait for fetch request to finish
-        const oldFetch = window.fetch;
-        window.fetch = async(input, options) => {
-            const response = await oldFetch(input, options);
-            if ('api/predict/' === input) {
-                const content = await response.text();
-                window.fetch = oldFetch;
-                window.requestAnimationFrame(() => callback());
-                return new Response(content, {
-                    status: response.status,
-                    statusText: response.statusText,
-                    headers: response.headers
-                });
-            }
-            return response;
-        };
-    } else {
-        window.requestAnimationFrame(() => callback());
-    }
+    window.requestAnimationFrame(() => tryApplyDrop(30));
 }
 
 function eventHasFiles(e) {
@@ -95,9 +80,11 @@ window.document.addEventListener('drop', async e => {
         // the prompt image of the tab the prompt is in, txt2img for a prompt of another tab
         const tabname = target.closest('#tabs > .tabitem')?.id?.replace(/^tab_/, '');
         const imgParent = gradioApp().getElementById((generationTabs.includes(tabname) ? tabname : 'txt2img') + "_prompt_image");
+        if (!imgParent) return;
         const files = e.dataTransfer.files;
         const fileInput = imgParent.querySelector('input[type="file"]');
-        if (eventHasFiles(e) && fileInput) {
+        if (!fileInput) return;
+        if (eventHasFiles(e)) {
             fileInput.files = files;
             fileInput.dispatchEvent(new Event('change'));
         } else if (url) {

@@ -42,8 +42,7 @@ def wrap_gradio_gpu_call(func, extra_outputs=None):
                 progress.record_results(id_task, res)
             finally:
                 progress.finish_task(id_task)
-
-            shared.state.end()
+                shared.state.end()
 
         return res
 

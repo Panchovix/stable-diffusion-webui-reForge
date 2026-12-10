@@ -1,4 +1,4 @@
-(function () {
+(function() {
     const DEBOUNCE_MS = 180;
     let liveInputElemIds = null;
     let dirtyEl = null;
@@ -49,11 +49,11 @@
         if (!el) return;
         dirtyEl = null;
         if (!el.isConnected) return;
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+        el.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText'}));
     }
 
     function install() {
-        document.addEventListener('input', function (e) {
+        document.addEventListener('input', function(e) {
             if (!e.isTrusted) return;
             const el = e.target;
             if (!shouldDebounce(el)) return;
@@ -67,21 +67,21 @@
         }, true);
 
         for (const evtName of ['change', 'blur']) {
-            document.addEventListener(evtName, function (e) {
+            document.addEventListener(evtName, function(e) {
                 if (dirtyEl && (e.target === dirtyEl || evtName === 'change')) {
                     flushDirty();
                 }
             }, true);
         }
 
-        document.addEventListener('keydown', function (e) {
+        document.addEventListener('keydown', function(e) {
             if (!dirtyEl) return;
             if (e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
                 flushDirty();
             }
         }, true);
 
-        document.addEventListener('pointerdown', function (e) {
+        document.addEventListener('pointerdown', function(e) {
             if (dirtyEl && e.target !== dirtyEl) {
                 flushDirty();
             }
@@ -89,7 +89,7 @@
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', install, { once: true });
+        document.addEventListener('DOMContentLoaded', install, {once: true});
     } else {
         install();
     }

@@ -5,7 +5,7 @@ import shlex
 import modules.scripts as scripts
 import gradio as gr
 
-from modules import sd_samplers, sd_schedulers, errors, sd_models
+from modules import sd_samplers, sd_schedulers, errors, sd_models, shared
 from modules.processing import Processed, process_images
 from modules.shared import state
 
@@ -160,8 +160,12 @@ def cmdargs(line):
         func = prompt_tags.get(tag, None)
         assert func, f'unknown commandline option: {arg}'
 
+        target_key = TAG_ALIASES.get(tag, tag)
+        if target_key in ("outpath_samples", "outpath_grids") and getattr(getattr(shared, "cmd_opts", None), "hide_ui_dir_config", False):
+            raise ValueError(f"--{tag} is disabled when --hide-ui-dir-config is enabled")
+
         val = args[pos+1]
-        res[TAG_ALIASES.get(tag, tag)] = func(val)
+        res[target_key] = func(val)
 
         pos += 2
 

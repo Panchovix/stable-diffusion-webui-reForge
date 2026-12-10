@@ -321,40 +321,42 @@ re_requirement = re.compile(r"\s*([-_a-zA-Z0-9]+)\s*(?:==\s*([-+_.a-zA-Z0-9]+))?
 
 def requirements_met(requirements_file):
     """
-    Does a simple parse of a requirements.txt file to determine if all rerqirements in it
-    are already installed. Returns True if so, False if not installed or parsing fails.
+    Parse a requirements.txt file using packaging.requirements.Requirement to determine
+    if all applicable requirements are already installed and satisfy their specifiers.
     """
 
     import importlib.metadata
-    import packaging.markers
+    import packaging.requirements
     import packaging.version
 
     with open(requirements_file, "r", encoding="utf8") as file:
-        for line in file:
-            line, _, marker = line.partition("#")[0].partition(";")
-            if line.strip() == "":
+        for raw_line in file:
+            line = raw_line.partition("#")[0].strip()
+            if not line:
                 continue
-
-            if marker.strip() and not packaging.markers.Marker(marker.strip()).evaluate():
-                continue
-
-            m = re.match(re_requirement, line)
-            if m is None:
+            if line.startswith("-"):
                 return False
 
-            package = m.group(1).strip()
-            version_required = (m.group(2) or "").strip()
-
-            if version_required == "":
-                continue
-
             try:
-                version_installed = importlib.metadata.version(package)
+                req = packaging.requirements.Requirement(line)
             except Exception:
                 return False
 
-            if packaging.version.parse(version_required) != packaging.version.parse(version_installed):
+            if req.marker is not None and not req.marker.evaluate():
+                continue
+
+            try:
+                version_installed = importlib.metadata.version(req.name)
+            except Exception:
                 return False
+
+            if req.specifier:
+                try:
+                    parsed_installed = packaging.version.parse(version_installed)
+                except Exception:
+                    return False
+                if not req.specifier.contains(parsed_installed, prereleases=True):
+                    return False
 
     return True
 

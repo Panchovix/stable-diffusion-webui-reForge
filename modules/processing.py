@@ -937,9 +937,15 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
     from modules_forge import easycache_option
     multigpu.sync_thread_device()
-    absent_override_opts = {k for k in p.override_settings.keys() if (k in easycache_option.OPTION_KEYS or k in multigpu.OPTION_KEYS) and k not in opts.data}
-    stored_opts = {k: opts.data[k] if k in opts.data else opts.get_default(k) for k in p.override_settings.keys() if k in opts.data or k == "sampling_host_mode" or k in easycache_option.OPTION_KEYS or k in multigpu.OPTION_KEYS}
+    absent_override_opts = {k for k in p.override_settings.keys() if k not in opts.data}
+    stored_opts = {
+        k: opts.data[k] if k in opts.data else opts.get_default(k)
+        for k in p.override_settings.keys()
+        if k in opts.data or k in opts.data_labels or k == "sampling_host_mode" or k in easycache_option.OPTION_KEYS or k in multigpu.OPTION_KEYS
+    }
     text_encoder_reloaded = False
+    load_opts_reloaded = False
+    vae_dtype_reloaded = False
     primary_override_applied = False
 
     try:
@@ -959,8 +965,20 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
         # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
         fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
-        early = [k for k in (*role_options, 'sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device') if k in p.override_settings] if fresh else []
+        early = [
+            k for k in (
+                *role_options,
+                'sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device',
+                'sd_unet_dtype', 'sd_text_encoder_dtype', 'sd_vae_dtype', 'attention_kernel', 'torch_compile',
+            )
+            if k in p.override_settings
+        ] if fresh else []
         text_encoder = opts.sd_text_encoder
+        prev_unet_dtype = getattr(opts, 'sd_unet_dtype', 'Automatic')
+        prev_te_dtype = getattr(opts, 'sd_text_encoder_dtype', 'Automatic')
+        prev_vae_dtype = getattr(opts, 'sd_vae_dtype', 'Automatic')
+        prev_attn_kernel = getattr(opts, 'attention_kernel', 'Automatic')
+        prev_compile = getattr(opts, 'torch_compile', 'Command line')
         for k in early:
             opts.set(k, p.override_settings[k], is_api=True, run_callbacks=False)
 
@@ -976,10 +994,28 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             if k == 'sd_vae':
                 sd_vae.reload_vae_weights()
 
-        if not fresh and opts.sd_text_encoder != text_encoder:
-            from modules import initialize_util
-            initialize_util.reload_model_for_text_encoder_change()
-            text_encoder_reloaded = True
+        if not fresh:
+            if (
+                getattr(opts, 'sd_unet_dtype', 'Automatic') != prev_unet_dtype
+                or getattr(opts, 'sd_text_encoder_dtype', 'Automatic') != prev_te_dtype
+                or getattr(opts, 'attention_kernel', 'Automatic') != prev_attn_kernel
+            ):
+                from modules import initialize_util
+                initialize_util.reload_loaded_model_weights()
+                load_opts_reloaded = sd_models.model_data.sd_model is not None
+            else:
+                if getattr(opts, 'torch_compile', 'Command line') != prev_compile:
+                    from modules import initialize_util
+                    _prev_model = sd_models.model_data.sd_model
+                    initialize_util.reload_model_for_compile_change()
+                    load_opts_reloaded = sd_models.model_data.sd_model is not _prev_model and sd_models.model_data.sd_model is not None
+                if not load_opts_reloaded and opts.sd_text_encoder != text_encoder:
+                    from modules import initialize_util
+                    initialize_util.reload_model_for_text_encoder_change()
+                    text_encoder_reloaded = True
+            if not load_opts_reloaded and getattr(opts, 'sd_vae_dtype', 'Automatic') != prev_vae_dtype and sd_models.model_data.sd_model is not None:
+                sd_vae.reload_vae_dtype()
+                vae_dtype_reloaded = True
 
         # backwards compatibility, fix sampler and scheduler if invalid
         sd_samplers.fix_p_invalid_sampler_and_scheduler(p)
@@ -993,14 +1029,16 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             for k, v in stored_opts.items():
                 if k in absent_override_opts:
                     opts.data.pop(k, None)
-                    continue
-                setattr(opts, k, v)
+                else:
+                    setattr(opts, k, v)
 
                 if k == 'sd_vae':
                     sd_vae.reload_vae_weights()
 
-            if text_encoder_reloaded and 'sd_text_encoder' in stored_opts:
+            if (text_encoder_reloaded and 'sd_text_encoder' in stored_opts) or load_opts_reloaded:
                 sd_models.reload_model_weights(forced_reload=True)
+            elif vae_dtype_reloaded and 'sd_vae_dtype' in stored_opts and sd_models.model_data.sd_model is not None:
+                sd_vae.reload_vae_dtype()
             if 'sd_primary_gpu' in stored_opts:
                 multigpu.apply_primary_device(stored_opts['sd_primary_gpu'])
             elif any(k in stored_opts for k in ('sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device')):

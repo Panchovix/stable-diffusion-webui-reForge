@@ -143,7 +143,7 @@ class LoraUserMetadataEditor(ui_extra_networks_user_metadata.UserMetadataEditor)
             sd_version_value,
             gr.update(value=gradio_tags, visible=True if tags else False),
             user_metadata.get('activation text', ''),
-            float(user_metadata.get('preferred weight', 0.0)),
+            float(user_metadata.get('preferred weight') or 0.0),
             user_metadata.get('negative text', ''),
             gr.update(visible=True if tags else False),
             gr.update(value=self.generate_random_prompt_from_tags(tags), visible=True if tags else False),

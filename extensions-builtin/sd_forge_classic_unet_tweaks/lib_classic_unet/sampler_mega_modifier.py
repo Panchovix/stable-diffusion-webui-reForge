@@ -1059,7 +1059,7 @@ class ModelSamplerLatentMegaModifier:
 
                         noise_pred_degraded *= noise_pred_vector_magnitude
                     case "quantile":
-                        s: FloatTensor = torch.quantile(
+                        s: torch.Tensor = torch.quantile(
                             (uncond + noise_pred_degraded * cond_scale).flatten(start_dim=1).abs(),
                             tonemap_percentile / 100,
                             dim = -1

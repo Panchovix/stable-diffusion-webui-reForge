@@ -23,8 +23,6 @@ __pycache__
 /styles.csv
 /params.txt
 /styles.csv.bak
-/webui-user.bat
-/webui-user.sh
 /interrogate
 /user.css
 /.idea
@@ -55,6 +53,8 @@ main.exp
 !/extensions/put extensions here.txt
 webui-user-8160-gpu3-nopass.sh
 webui-user-8160-gpu3-nopass_fp8.sh
+/webui-user-*.sh
+/webui-user-*.bat
 /models/VAE/*
 !/models/VAE/Put VAE here.txt
 *.sh

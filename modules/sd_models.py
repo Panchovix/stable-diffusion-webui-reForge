@@ -438,7 +438,11 @@ def read_state_dict(checkpoint_file, print_global_state=False, map_location=None
             pl_sd = safetensors.torch.load(open(checkpoint_file, 'rb').read())
             pl_sd = {k: v.to(device) for k, v in pl_sd.items()}
     else:
-        pl_sd = torch.load(checkpoint_file, map_location=map_location or shared.weight_load_location)
+        from modules import safe
+
+        pl_sd = safe.load_with_extra(checkpoint_file, map_location=map_location or shared.weight_load_location)
+        if pl_sd is None:
+            raise RuntimeError(f"Safe unpickle rejected checkpoint file: {checkpoint_file}")
 
     if print_global_state and "global_step" in pl_sd:
         print(f"Global Step: {pl_sd['global_step']}")
@@ -702,10 +706,14 @@ def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
             res, metadata = comfy.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
     else:
         # For regular checkpoints
-        res = torch.load(
-            checkpoint_info.filename, 
-            map_location=shared.weight_load_location or model_management.get_torch_device()
+        from modules import safe
+
+        res = safe.load_with_extra(
+            checkpoint_info.filename,
+            map_location=shared.weight_load_location or model_management.get_torch_device(),
         )
+        if res is None:
+            raise RuntimeError(f"Safe unpickle rejected checkpoint file: {checkpoint_info.filename}")
         res = get_state_dict_from_checkpoint(res)
         metadata = None
     

@@ -368,8 +368,12 @@ def judge_image_type(img):
 
 def try_unfold_unit(unit: ControlNetUnit) -> List[ControlNetUnit]:
     """Unfolds an multi-inputs unit into multiple units with one input."""
-    if unit.input_mode != InputMode.MERGE:
+    if unit.input_mode != InputMode.MERGE or not getattr(unit, "enabled", True):
         return [unit]
+
+    gallery = unit.multi_inputs_gallery
+    if not gallery:
+        return []
 
     def extract_unit(gallery_item: dict) -> ControlNetUnit:
         r_unit = copy(unit)
@@ -379,7 +383,7 @@ def try_unfold_unit(unit: ControlNetUnit) -> List[ControlNetUnit]:
             "mask": np.zeros_like(img),
         }
         r_unit.input_mode = InputMode.SIMPLE
-        r_unit.weight = unit.weight / len(unit.multi_inputs_gallery)
+        r_unit.weight = unit.weight / len(gallery)
         return r_unit
 
-    return [extract_unit(item) for item in unit.multi_inputs_gallery]
+    return [extract_unit(item) for item in gallery]

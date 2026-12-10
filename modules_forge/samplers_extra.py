@@ -2,6 +2,7 @@
 
 
 
+import inspect
 import math
 from functools import partial
 
@@ -814,10 +815,10 @@ def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
     if solver_type not in {'heun', 'midpoint'}:
         raise ValueError('solver_type must be \'heun\' or \'midpoint\'')
 
+    extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
-    extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
     model_sampling = model.inner_model.model_patcher.get_model_object('model_sampling')
     lambda_fn = partial(sigma_to_half_log_snr, model_sampling=model_sampling)
@@ -867,10 +868,10 @@ def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
     if len(sigmas) <= 1:
         return x
 
+    extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
-    extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
     model_sampling = model.inner_model.model_patcher.get_model_object('model_sampling')
     lambda_fn = partial(sigma_to_half_log_snr, model_sampling=model_sampling)
@@ -1384,7 +1385,7 @@ def sample_dpmpp_2s_ancestral_cfg_pp_intern(model, x, sigmas, extra_args=None, c
             r = 1 / 2
             h = t_next - t
             s = t + r * h
-            mergefactor = min(math.sqrt(i/(len(sigmas) - 2)), 1) 
+            mergefactor = min(math.sqrt(i / max(1, len(sigmas) - 2)), 1) 
             print(mergefactor)
             #merge up_den with x
             if mergefactor == 1:
@@ -1516,10 +1517,10 @@ def sample_dpmpp_3m_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None,
     if len(sigmas) <= 1:
         return x
 
+    extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
-    extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
 
     denoised_1, denoised_2 = None, None
@@ -1601,7 +1602,7 @@ def sample_dpmpp_2m_dy(
     for i in trange(len(sigmas) - 1, disable=disable):
         gamma = 2**0.5 - 1
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
             eps = torch.randn_like(x) * s_noise
@@ -1656,10 +1657,10 @@ def sample_dpmpp_2m_sde_dy(
 
     gamma = 2**0.5 - 1
 
+    extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max() * (gamma + 1)
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
-    extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
 
     old_denoised = None
@@ -1668,7 +1669,7 @@ def sample_dpmpp_2m_sde_dy(
 
     for i in trange(len(sigmas) - 1, disable=disable):
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
             eps = torch.randn_like(x) * s_noise
@@ -1732,10 +1733,10 @@ def sample_dpmpp_3m_sde_dy(
 
     gamma = 2**0.5 - 1
 
+    extra_args = {} if extra_args is None else extra_args
     seed = extra_args.get("seed", None)
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max() * (gamma + 1)
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
-    extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
 
     denoised_1, denoised_2 = None, None
@@ -1743,7 +1744,7 @@ def sample_dpmpp_3m_sde_dy(
 
     for i in trange(len(sigmas) - 1, disable=disable):
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
             eps = torch.randn_like(x) * s_noise
@@ -1917,7 +1918,7 @@ def sample_euler_dy_cfg_pp(
     for i in trange(len(sigmas) - 1, disable=disable):
         gamma = max(s_churn / (len(sigmas) - 1), 2**0.5 - 1) if s_tmin <= sigmas[i] <= s_tmax else 0.0
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         # print(sigma_hat)
         dt = sigmas[i + 1] - sigma_hat
@@ -2006,7 +2007,7 @@ def sample_euler_smea_dy_cfg_pp(
     for i in trange(len(sigmas) - 1, disable=disable):
         gamma = max(s_churn / (len(sigmas) - 1), 2**0.5 - 1) if s_tmin <= sigmas[i] <= s_tmax else 0.0
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         dt = sigmas[i + 1] - sigma_hat
         if gamma > 0:
@@ -2068,7 +2069,7 @@ def sample_euler_ancestral_dy_cfg_pp(
     for i in trange(len(sigmas) - 1, disable=disable):
         gamma = 2**0.5 - 1
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
             eps = torch.randn_like(x) * s_noise
@@ -2130,7 +2131,7 @@ def sample_dpmpp_2m_dy_cfg_pp(
     for i in trange(len(sigmas) - 1, disable=disable):
         gamma = 2**0.5 - 1
         if s_dy_pow >= 0:
-            gamma = gamma * (1.0 - (i / (len(sigmas) - 2)) ** s_dy_pow)
+            gamma = gamma * (1.0 - (i / max(1, len(sigmas) - 2)) ** s_dy_pow)
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
             eps = torch.randn_like(x) * s_noise
@@ -2507,19 +2508,31 @@ def sample_refined_exp_s(
     simple_phi_calc (`bool`, *optional*, defaults to `True`): True = calculate phi_i,j(-h) via simplified formulae specific to j={1,2}. False = Use general solution that works for any j. Mathematically equivalent, but could be numeric differences.
   """
   #assert sigmas[-1] == 0
+  extra_args = {} if extra_args is None else extra_args
+  if len(sigmas) <= 1:
+    return x
   device = x.device
   ita = ita.to(device)
   sigmas = sigmas.to(device)
 
   sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
+  _sample_noise = noise_sampler if callable(noise_sampler) else torch.randn_like
+
+  def _draw_noise(tensor, s_cur, s_nxt):
+    try:
+      eps_t = _sample_noise(s_cur, s_nxt)
+    except TypeError:
+      eps_t = _sample_noise(tensor)
+    return eps_t.to(device=tensor.device, dtype=tensor.dtype)
 
   vel, vel_2 = None, None
-  with tqdm(disable=disable, total=len(sigmas)-(1 if denoise_to_zero else 2)) as pbar:
+  last_i = -1
+  denoised, denoised2 = None, None
+  with tqdm(disable=disable, total=max(1, len(sigmas)-(1 if denoise_to_zero else 2))) as pbar:
     for i, (sigma, sigma_next) in enumerate(pairwise(sigmas[:-1].split(1))):
+      last_i = i
       time = sigmas[i] / sigma_max
-      if 'sigma' not in locals():
-        sigma = sigmas[i]
-      eps = torch.randn_like(x).float()
+      eps = _draw_noise(x, sigma, sigma_next)
       sigma_hat = sigma * (1 + ita)
       x_hat = x + (sigma_hat ** 2 - sigma ** 2).sqrt() * eps
       x_next, denoised, denoised2, vel, vel_2 = _refined_exp_sosu_step(
@@ -2548,20 +2561,21 @@ def sample_refined_exp_s(
         callback(payload)
       x = x_next
     if denoise_to_zero:
-      eps = torch.randn_like(x).float()
-      sigma_hat = sigma * (1 + ita)
-      x_hat = x + (sigma_hat ** 2 - sigma ** 2).sqrt() * eps
-      x_next: FloatTensor = model(x_hat, sigma.to(x_hat.device).repeat(x_hat.size(0)), **extra_args)
+      sigma_last = sigmas[-2:-1]
+      eps = _draw_noise(x, sigma_last, sigmas[-1:])
+      sigma_hat = sigma_last * (1 + ita)
+      x_hat = x + (sigma_hat ** 2 - sigma_last ** 2).sqrt() * eps
+      x_next: FloatTensor = model(x_hat, sigma_hat.to(x_hat.device).repeat(x_hat.size(0)), **extra_args)
       pbar.update()
 
       if callback is not None:
         payload = RefinedExpCallbackPayload(
           x=x,
-          i=i,
-          sigma=sigma,
+          i=last_i + 1,
+          sigma=sigma_last,
           sigma_hat=sigma_hat,
-          denoised=denoised,
-          denoised2=denoised2,
+          denoised=x_next,
+          denoised2=denoised if denoised is not None else x_next,
         )
         callback(payload)
 
@@ -2774,21 +2788,31 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
         "disable": disable,
     }
 
-    # Add additional parameters based on sampler type
+    # Add additional parameters only when supported by the target sampler signature
+    sig_params = inspect.signature(sampler_function).parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    candidate_extras = {}
     if "cfg" in sampler_name:
-        kwargs["cfg_scale"] = cfg_scale
+        candidate_extras["cfg_scale"] = cfg_scale
     if "sde" in sampler_name:
-        kwargs.update({
-            "eta": eta,
-            "s_noise": s_noise,
-        })
+        candidate_extras["eta"] = eta
+        candidate_extras["s_noise"] = s_noise
     if "2m_sde" in sampler_name:
-        kwargs["solver_type"] = solver_type
+        candidate_extras["solver_type"] = solver_type
     if any(x in sampler_name for x in ["sde", "dpmpp"]):
-        kwargs["r"] = r
+        candidate_extras["r"] = r
+
+    for key, val in candidate_extras.items():
+        if key not in sampler_kwargs and (has_var_kw or key in sig_params):
+            kwargs[key] = val
+
+    filtered_sampler_kwargs = {
+        key: val for key, val in sampler_kwargs.items()
+        if has_var_kw or key in sig_params
+    }
 
     # Call the sampler
-    return sampler_function(**kwargs, **sampler_kwargs)
+    return sampler_function(**kwargs, **filtered_sampler_kwargs)
 
 
 _vendored = comfy.k_diffusion.sampling

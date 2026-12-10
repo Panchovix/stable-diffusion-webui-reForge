@@ -152,9 +152,10 @@ class TorchCompileForForge(scripts.Script):
             return
         changed = []
         opts = shared.opts
-        for k, v, prev in zip(_COMPILE_KEYS, vals, self._last_synced):
+        current_opts = self._read_opts_tuple()
+        for k, v, prev, cur in zip(_COMPILE_KEYS, vals, self._last_synced, current_opts):
             if v != prev:
-                if opts.set(k, list(v) if k == "torch_compile_options" else v, run_callbacks=False):
+                if v != cur and opts.set(k, list(v) if k == "torch_compile_options" else v, run_callbacks=False):
                     changed.append(k)
         self._last_synced = vals
         if "torch_compile" in changed:

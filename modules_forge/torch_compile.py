@@ -242,6 +242,16 @@ def toolkit_libdevice_off():
     del knobs.nvidia.libdevice_path
 
 
+def _clone_output(out):
+    if getattr(out, "is_nested", False) and hasattr(out, "unbind"):
+        import comfy.nested_tensor
+
+        return comfy.nested_tensor.NestedTensor([t.clone() if torch.is_tensor(t) else t for t in out.unbind()])
+    if torch.is_tensor(out):
+        return out.clone()
+    return out
+
+
 class CompiledApplyModel:
     def __init__(self, compiled, cudagraphs, mode=None, settings=None, static=False, emulate=False, source_model=None):
         self.compiled = compiled
@@ -265,6 +275,9 @@ class CompiledApplyModel:
     def __call__(self, executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
         actual_model = getattr(executor.class_obj, "diffusion_model", None)
         if self.source_model is not None and actual_model is not None and actual_model is not self.source_model:
+            secondary_reason = "MultiGPU secondary clone"
+            if secondary_reason not in self.eager_reasons:
+                self.eager_reasons.append(secondary_reason)
             return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
         reason = eager_reason(executor.class_obj, transformer_options)
         if reason != self.eager_reason:
@@ -280,7 +293,7 @@ class CompiledApplyModel:
         try:
             if self.cudagraphs:
                 torch.compiler.cudagraph_mark_step_begin()
-                return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs).clone()
+                return _clone_output(executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs))
             return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
         finally:
             comfy.utils.set_attr(executor.class_obj, "diffusion_model", original)
@@ -412,12 +425,13 @@ def reconcile(sd_model, cmd_args):
     if unet is None or not hasattr(unet, "get_wrappers"):
         return
     family = getattr(sd_model, "family", None)
+    attn_kernel = getattr(sd_model, "attention_kernel", None) or getattr(unet, "attention_kernel", None)
     if not wanted(family, cmd_args):
         state = "off"
     elif not capable(unet):
         state = "unsupported"
     else:
-        state = settings_key(cmd_args, family)
+        state = (settings_key(cmd_args, family), attn_kernel)
     # each message once per change of state, not per generation
     if getattr(sd_model, "compile_state", None) == state:
         return
@@ -429,11 +443,13 @@ def reconcile(sd_model, cmd_args):
             print("torch.compile: off in Settings, the model runs eager")
     elif state == "unsupported":
         print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
-    elif wrapper is None or wrapper.mode != effective_mode(cmd_args) or wrapper.settings != state:
+    elif wrapper is None or wrapper.mode != effective_mode(cmd_args) or wrapper.settings != state[0] or getattr(wrapper, "_attention_kernel", attn_kernel) != attn_kernel:
         if family is not None and not family.compile_verified:
             print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
         apply(unet, cmd_args, family)
         built = patcher_wrapper(unet)
+        if built is not None:
+            built._attention_kernel = attn_kernel
         if built is None and wrapper is not None:
             print("torch.compile: the model runs eager from the next step")
         elif built is not None and built is not wrapper:

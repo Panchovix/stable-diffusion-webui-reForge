@@ -1111,8 +1111,71 @@ checkpoint: <a id="sd_checkpoint_hash">N/A</a>
 """
 
 
+def _configured_webui_credentials():
+    creds = {}
+    raw_api = getattr(cmd_opts, "api_auth", None)
+    if raw_api:
+        for entry in str(raw_api).split(","):
+            if ":" in entry:
+                user, pwd = entry.split(":", 1)
+                creds[user.strip()] = pwd.strip()
+    raw_gradio = getattr(cmd_opts, "gradio_auth", None)
+    if raw_gradio:
+        for entry in str(raw_gradio).replace("\n", ",").split(","):
+            if ":" in entry:
+                user, pwd = entry.split(":", 1)
+                creds[user.strip()] = pwd.strip()
+    auth_path = getattr(cmd_opts, "gradio_auth_path", None)
+    if auth_path and os.path.isfile(auth_path):
+        try:
+            with open(auth_path, "r", encoding="utf8") as f:
+                for entry in f.read().replace("\n", ",").split(","):
+                    if ":" in entry:
+                        user, pwd = entry.split(":", 1)
+                        creds[user.strip()] = pwd.strip()
+        except OSError:
+            pass
+    return creds
+
+
+def require_webui_auth(request):
+    import base64
+    from secrets import compare_digest
+    from fastapi import HTTPException
+
+    creds = _configured_webui_credentials()
+    if not creds:
+        return True
+
+    tokens = getattr(getattr(shared, "demo", None), "tokens", None) or {}
+    for cookie_name in ("access-token", "access-token-unsecure"):
+        tok = request.cookies.get(cookie_name)
+        if tok and tok in tokens:
+            return True
+
+    auth_header = request.headers.get("authorization") or ""
+    if auth_header.lower().startswith("basic "):
+        try:
+            decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+            user, pwd = decoded.split(":", 1)
+            if user in creds and compare_digest(pwd, creds[user]):
+                return True
+        except Exception:
+            pass
+
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required",
+        headers={"WWW-Authenticate": "Basic"},
+    )
+
+
 def setup_ui_api(app):
+    from fastapi import Depends, Request
     from pydantic import BaseModel, Field
+
+    def _auth_dep(request: Request):
+        return require_webui_auth(request)
 
     class QuicksettingsHint(BaseModel):
         name: str = Field(title="Name of the quicksettings field")
@@ -1135,8 +1198,8 @@ def setup_ui_api(app):
 
         return PlainTextResponse(text, headers={'Content-Disposition': f'{"attachment" if attachment else "inline"}; filename="{filename}"'})
 
-    app.add_api_route("/internal/sysinfo", download_sysinfo, methods=["GET"])
-    app.add_api_route("/internal/sysinfo-download", lambda: download_sysinfo(attachment=True), methods=["GET"])
+    app.add_api_route("/internal/sysinfo", download_sysinfo, methods=["GET"], dependencies=[Depends(_auth_dep)])
+    app.add_api_route("/internal/sysinfo-download", lambda: download_sysinfo(attachment=True), methods=["GET"], dependencies=[Depends(_auth_dep)])
 
     import fastapi.staticfiles
     app.mount("/webui-assets", fastapi.staticfiles.StaticFiles(directory=os.path.join(script_path, "html", "webui-assets")), name="webui-assets")

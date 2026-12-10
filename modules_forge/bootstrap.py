@@ -425,9 +425,6 @@ def initialize():
           f"attention {attention.optimized_attention.__name__}, streams {model_management.NUM_STREAMS}, "
           f"pinned memory {model_management.MAX_PINNED_MEMORY > 0}, dynamic vram {dynamic_vram}")
 
-    import modules_forge.patch_basic
-    modules_forge.patch_basic.patch_all_basics()
-
     from modules_forge.shared import diffusers_dir
 
     for key in ('HF_HOME', 'HF_DATASETS_CACHE', 'HUGGINGFACE_HUB_CACHE', 'HUGGINGFACE_ASSETS_CACHE', 'HF_HUB_CACHE'):

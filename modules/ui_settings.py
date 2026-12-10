@@ -338,14 +338,16 @@ class UiSettings:
                 # Get maximum valid index, default to 0 if no models loaded
                 return max(0, len(sd_models.model_data.loaded_sd_models) - 1)
 
+            from modules import call_queue
+
             unload_sd_model.click(
-                fn=sd_models.unload_model_weights,
+                fn=call_queue.wrap_queued_call(sd_models.unload_model_weights),
                 inputs=[],
                 outputs=[self.result]
             )
 
             reload_sd_model.click(
-                fn=sd_models.load_model_to_device,
+                fn=call_queue.wrap_queued_call(sd_models.load_model_to_device),
                 inputs=[],
                 outputs=[self.result]
             )
@@ -357,13 +359,13 @@ class UiSettings:
             )
 
             unload_specific_model_btn.click(
-                fn=sd_models.unload_specific_model,
+                fn=call_queue.wrap_queued_call(sd_models.unload_specific_model),
                 inputs=[model_index_input],
                 outputs=[self.result]
             )
 
             force_memory_cleanup.click(
-                fn=lambda: sd_models.force_memory_deallocation(),
+                fn=call_queue.wrap_queued_call(lambda: sd_models.force_memory_deallocation()),
                 inputs=[],
                 outputs=[self.result]
             )

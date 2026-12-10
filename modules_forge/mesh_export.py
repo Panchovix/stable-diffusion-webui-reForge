@@ -477,6 +477,47 @@ def gaussian_splat_to_ply_bytes(
     return header.encode("ascii") + np.ascontiguousarray(arr).tobytes()
 
 
+def validate_3d_api_outdir(outdir: str) -> str:
+    """Validate an API-supplied 3D output directory against configured output roots."""
+    if not isinstance(outdir, str) or not outdir.strip():
+        raise ValueError("Invalid outdir")
+
+    from modules import paths_internal, shared
+
+    if getattr(getattr(shared, "cmd_opts", None), "hide_ui_dir_config", False):
+        raise ValueError("Custom outdir is disabled when --hide-ui-dir-config is enabled")
+
+    real_target = os.path.realpath(os.path.abspath(outdir))
+    opts = getattr(shared, "opts", None)
+    cmd_opts = getattr(shared, "cmd_opts", None)
+    candidates: list[str] = []
+    for val in (
+        getattr(opts, "outdir_3d_samples", None),
+        getattr(opts, "outdir_samples", None),
+        getattr(paths_internal, "default_output_dir", None),
+        os.path.join(paths_internal.data_path, "outputs") if getattr(paths_internal, "data_path", None) else None,
+    ):
+        if isinstance(val, str) and val.strip():
+            candidates.append(val)
+    allowed_extra = getattr(cmd_opts, "gradio_allowed_path", None)
+    if isinstance(allowed_extra, str) and allowed_extra.strip():
+        candidates.append(allowed_extra)
+    elif isinstance(allowed_extra, (list, tuple)):
+        for item in allowed_extra:
+            if isinstance(item, str) and item.strip():
+                candidates.append(item)
+
+    allowed_roots = [os.path.realpath(os.path.abspath(c)) for c in candidates]
+    for root in allowed_roots:
+        try:
+            if os.path.commonpath([root, real_target]) == root:
+                return real_target
+        except ValueError:
+            continue
+
+    raise ValueError(f"outdir {outdir!r} is outside allowed output directories")
+
+
 def resolve_3d_outdir(outdir: str | None = None) -> str:
     """Resolve output directory for 3D artifacts using Saving media settings."""
     if outdir:

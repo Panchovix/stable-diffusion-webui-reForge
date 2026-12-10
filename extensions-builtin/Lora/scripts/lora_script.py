@@ -100,11 +100,13 @@ re_lora = re.compile("<lora:([^:]+):")
 
 def infotext_pasted(infotext, d):
     hashes = d.get("Lora hashes")
-    if not hashes:
+    if not hashes or "Prompt" not in d:
         return
 
-    hashes = [x.strip().split(':', 1) for x in hashes.split(",")]
-    hashes = {x[0].strip().replace(",", ""): x[1].strip() for x in hashes}
+    parsed_pairs = [x.strip().split(':', 1) for x in str(hashes).split(",") if ':' in x]
+    hashes = {x[0].strip().replace(",", ""): x[1].strip() for x in parsed_pairs if len(x) == 2}
+    if not hashes:
+        return
 
     def network_replacement(m):
         alias = m.group(1)

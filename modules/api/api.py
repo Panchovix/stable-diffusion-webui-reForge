@@ -102,16 +102,25 @@ def setUpscalers(req: dict):
 
 
 def verify_url(url):
-    """Returns True if the url refers to a global resource."""
+    """Returns True if the url refers to a global HTTP(S) resource (IPv4 and IPv6)."""
 
     import socket
     from urllib.parse import urlparse
     try:
         parsed_url = urlparse(url)
-        domain_name = parsed_url.netloc
-        host = socket.gethostbyname_ex(domain_name)
-        for ip in host[2]:
-            ip_addr = ipaddress.ip_address(ip)
+        if parsed_url.scheme not in ("http", "https"):
+            return False
+        hostname = parsed_url.hostname
+        if not hostname:
+            return False
+        infos = socket.getaddrinfo(hostname, parsed_url.port or (443 if parsed_url.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        if not infos:
+            return False
+        for info in infos:
+            ip_str = info[4][0]
+            ip_addr = ipaddress.ip_address(ip_str)
+            if isinstance(ip_addr, ipaddress.IPv6Address) and ip_addr.ipv4_mapped is not None:
+                ip_addr = ip_addr.ipv4_mapped
             if not ip_addr.is_global:
                 return False
     except Exception:
@@ -120,24 +129,39 @@ def verify_url(url):
     return True
 
 
+def _fetch_remote_image_bytes(url):
+    from urllib.parse import urljoin
+
+    if not opts.api_enable_requests:
+        raise HTTPException(status_code=500, detail="Requests not allowed")
+
+    headers = {'user-agent': opts.api_useragent} if opts.api_useragent else {}
+    current_url = url
+    for _ in range(5):
+        if opts.api_forbid_local_requests and not verify_url(current_url):
+            raise HTTPException(status_code=500, detail="Request to local resource not allowed")
+        response = requests.get(current_url, timeout=30, headers=headers, allow_redirects=False)
+        if response.is_redirect or response.is_permanent_redirect or response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get("location")
+            if not location:
+                break
+            current_url = urljoin(current_url, location)
+            continue
+        return response.content
+    raise HTTPException(status_code=500, detail="Too many redirects while fetching image url")
+
+
 def decode_base64_to_image(encoding):
     if encoding.startswith("http://") or encoding.startswith("https://"):
-        if not opts.api_enable_requests:
-            raise HTTPException(status_code=500, detail="Requests not allowed")
-
-        if opts.api_forbid_local_requests and not verify_url(encoding):
-            raise HTTPException(status_code=500, detail="Request to local resource not allowed")
-
-        headers = {'user-agent': opts.api_useragent} if opts.api_useragent else {}
-        response = requests.get(encoding, timeout=30, headers=headers)
+        raw_bytes = _fetch_remote_image_bytes(encoding)
         try:
-            image = images.read(BytesIO(response.content))
+            image = images.read(BytesIO(raw_bytes))
             return image
         except Exception as e:
             raise HTTPException(status_code=500, detail="Invalid image url") from e
 
     if encoding.startswith("data:image/"):
-        encoding = encoding.split(";")[1].split(",")[1]
+        encoding = encoding.split(",", 1)[1]
     try:
         image = images.read(BytesIO(base64.b64decode(encoding)))
         return image
@@ -152,11 +176,16 @@ def validate_family_request(req):
 
 
 def decode_family_image(encoding):
-    image = decode_base64_to_image(encoding)
     if encoding.startswith("http://") or encoding.startswith("https://"):
-        return image
+        raw_bytes = _fetch_remote_image_bytes(encoding)
+        try:
+            images.read(BytesIO(raw_bytes))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail="Invalid image url") from e
+        return raw_bytes
+    decode_base64_to_image(encoding)
     # the file itself, which the native pipeline reads like LoadImage of the pin
-    return base64.b64decode(encoding.split(";")[1].split(",")[1] if encoding.startswith("data:image/") else encoding)
+    return base64.b64decode(encoding.split(",", 1)[1] if encoding.startswith("data:image/") else encoding)
 
 
 def decode_family_images(args):
@@ -313,7 +342,7 @@ class Api:
         if shared.cmd_opts.api_auth:
             self.credentials = {}
             for auth in shared.cmd_opts.api_auth.split(","):
-                user, password = auth.split(":")
+                user, password = auth.split(":", 1)
                 self.credentials[user] = password
 
         self.router = APIRouter()
@@ -438,10 +467,9 @@ class Api:
         # get default values
         with gr.Blocks(): # will throw errors calling ui function without this
             for script in script_runner.scripts:
-                if script.ui(script.is_img2img):
-                    ui_default_values = []
-                    for elem in script.ui(script.is_img2img):
-                        ui_default_values.append(elem.value)
+                elems = script.ui(script.is_img2img)
+                if elems:
+                    ui_default_values = [elem.value for elem in elems]
                     script_args[script.args_from:script.args_to] = ui_default_values
         return script_args
 
@@ -454,7 +482,14 @@ class Api:
 
         # position 0 in script_arg is the idx+1 of the selectable script that is going to be run when using scripts.scripts_*2img.run()
         if selectable_scripts:
-            script_args[selectable_scripts.args_from:selectable_scripts.args_to] = request.script_args
+            start, end = selectable_scripts.args_from, selectable_scripts.args_to
+            slot_len = max(0, end - start)
+            incoming = list(request.script_args or [])
+            if len(incoming) < slot_len:
+                incoming.extend(default_script_args[start + len(incoming):end])
+            elif len(incoming) > slot_len:
+                incoming = incoming[:slot_len]
+            script_args[start:end] = incoming
             script_args[0] = selectable_idx + 1
 
         # Now check for always on scripts
@@ -518,7 +553,13 @@ class Api:
                 value = value.get('value')
 
             if value is not None and isinstance(target_type, type) and not isinstance(value, target_type):
-                value = target_type(value)
+                if target_type is bool and isinstance(value, str):
+                    value = value.strip().lower() not in ("", "false", "0", "no", "off", "none")
+                else:
+                    try:
+                        value = target_type(value)
+                    except (ValueError, TypeError) as exc:
+                        raise HTTPException(status_code=422, detail=f"Invalid value for {field.api}: {value!r}") from exc
 
             return value
 
@@ -535,7 +576,10 @@ class Api:
 
         for label, name in (('Frames', 'frames'), ('FPS', 'fps'), ('Video upscaler', 'video_upscaler'), ('Video upscale by', 'video_upscale_by'), ('Duration', 'duration'), ('Lyrics', 'lyrics')):
             if name not in set_fields and params.get(label) is not None:
-                setattr(request, name, field_type(type(request), name)(params[label]))
+                try:
+                    setattr(request, name, field_type(type(request), name)(params[label]))
+                except (ValueError, TypeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid value for {name}: {params[label]!r}") from exc
 
         from modules_forge import family_hints
         if 'camera_pose' not in set_fields and params.get('Camera pose') in family_hints.CAMERA_POSES:
@@ -1023,6 +1067,13 @@ class Api:
         } if isinstance(raw_views, dict) else None
         model_path = req.get("model")
         outdir = req.get("outdir")
+        if outdir is not None:
+            from modules_forge import mesh_export
+
+            try:
+                outdir = mesh_export.validate_3d_api_outdir(outdir)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         try:
             with self.queue_lock:
@@ -1184,14 +1235,18 @@ class Api:
         return {}
 
     def unloadapi(self):
-        sd_models.unload_model_weights()
+        from contextlib import nullcontext
+        with (getattr(self, "queue_lock", None) or nullcontext()):
+            sd_models.unload_model_weights()
 
         return {}
 
     def reloadapi(self):
-        sd_models.reload_model_weights()
-        if sd_models.model_data.sd_model is not None:
-            sd_models.send_model_to_device(sd_models.model_data.sd_model)
+        from contextlib import nullcontext
+        with (getattr(self, "queue_lock", None) or nullcontext()):
+            sd_models.reload_model_weights()
+            if sd_models.model_data.sd_model is not None:
+                sd_models.send_model_to_device(sd_models.model_data.sd_model)
 
         return {}
 
@@ -1256,14 +1311,46 @@ class Api:
                 if k != "sd_model_checkpoint" and k not in CHECKPOINT_LOAD_OPTIONS:
                     shared.opts.set(k, v, is_api=True)
         else:
-            for k, v in req.items():
-                shared.opts.set(k, v, is_api=True)
+            applied = []
+            try:
+                for k, v in req.items():
+                    if k not in shared.opts.data_labels:
+                        raise HTTPException(status_code=422, detail=f"Unknown option: {k!r}")
+                    had_key = k in shared.opts.data
+                    old_val = shared.opts.data.get(k)
+                    if shared.opts.set(k, v, is_api=True):
+                        applied.append((k, had_key, old_val))
+            except AssertionError as exc:
+                for k, had_key, old_val in reversed(applied):
+                    if had_key:
+                        shared.opts.data[k] = old_val
+                    else:
+                        shared.opts.data.pop(k, None)
+                raise HTTPException(status_code=403, detail=str(exc) or "Setting is frozen") from exc
+            except HTTPException:
+                for k, had_key, old_val in reversed(applied):
+                    if had_key:
+                        shared.opts.data[k] = old_val
+                    else:
+                        shared.opts.data.pop(k, None)
+                raise
+            except Exception:
+                for k, had_key, old_val in reversed(applied):
+                    if had_key:
+                        shared.opts.data[k] = old_val
+                    else:
+                        shared.opts.data.pop(k, None)
+                raise
 
         shared.opts.save(shared.config_filename)
         return
 
     def get_cmd_flags(self):
-        return vars(shared.cmd_opts)
+        redacted = dict(vars(shared.cmd_opts))
+        for secret_key in ("api_auth", "gradio_auth", "gradio_auth_path", "ngrok", "tls_keyfile_password"):
+            if redacted.get(secret_key):
+                redacted[secret_key] = "***"
+        return redacted
 
     def get_samplers(self):
         allowed = family_controls.native_lists(family_controls.loaded()[1])[0]

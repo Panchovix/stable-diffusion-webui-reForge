@@ -43,7 +43,9 @@ def resolve_sr_model(tool: str, requested: str | None = None) -> str:
     """Resolve a requested model name/path for an SR tool, or return the first discovered weight."""
     if requested and requested not in ("Automatic", "None"):
         if os.path.isfile(requested):
-            return requested
+            from modules_forge import vision_tools
+
+            return vision_tools.ensure_allowed_model_file(requested)
         candidates = list_sr_models(tool)
         for name, path in candidates:
             stem = os.path.splitext(name)[0]
@@ -65,7 +67,9 @@ def _resolve_vae_path(requested: str | None = None, *, branches: tuple[int, ...]
 
     if requested and requested not in ("Automatic", "None"):
         if os.path.isfile(requested):
-            return requested
+            from modules_forge import vision_tools
+
+            return vision_tools.ensure_allowed_model_file(requested)
 
     if not sd_vae.vae_dict:
         sd_vae.refresh_vae_list()
@@ -140,10 +144,12 @@ def _resolve_te_paths(
     from modules_forge import model_index, role_loader
 
     if requested:
+        from modules_forge import vision_tools
+
         if isinstance(requested, str) and os.path.isfile(requested):
-            return [requested]
+            return [vision_tools.ensure_allowed_model_file(requested)]
         if isinstance(requested, (list, tuple)) and all(os.path.isfile(p) for p in requested):
-            return list(requested)
+            return [vision_tools.ensure_allowed_model_file(p) for p in requested]
 
     roots = role_loader.role_roots("text_encoder")
     if isinstance(requested, str) and requested not in ("Automatic", "None"):
@@ -340,7 +346,7 @@ def run_seedvr2(
     def _loader(p: str) -> dict[str, Any]:
         return {"model": _load_diffusion_only(p), "vae": _load_vae_with_metadata(resolved_vae)}
 
-    bundle = vision_tools.get_cached_tool_model("seedvr2", f"{resolved_model}", _loader)
+    bundle = vision_tools.get_cached_tool_model("seedvr2", f"{resolved_model}", _loader, extra_paths=(resolved_vae,))
     patcher = bundle["model"]
     vae = bundle["vae"]
 
@@ -537,7 +543,7 @@ def run_pid(
             "pixel_vae": comfy.sd.VAE(sd={"pixel_space_vae": torch.tensor(1.0)}),
         }
 
-    bundle = vision_tools.get_cached_tool_model("pid", resolved_model, _loader)
+    bundle = vision_tools.get_cached_tool_model("pid", resolved_model, _loader, extra_paths=(resolved_vae, resolved_clips))
     patcher, enc_vae, clip, pixel_vae = bundle["model"], bundle["vae"], bundle["clip"], bundle["pixel_vae"]
     img_t = vision_tools.coerce_image_tensor(images)
     b = img_t.shape[0]
@@ -623,7 +629,7 @@ def run_relayvsr(
     def _loader(p: str) -> dict[str, Any]:
         return {"model": _load_diffusion_only(p), "vae": _load_vae_with_metadata(resolved_vae)}
 
-    bundle = vision_tools.get_cached_tool_model("relayvsr", resolved_model, _loader)
+    bundle = vision_tools.get_cached_tool_model("relayvsr", resolved_model, _loader, extra_paths=(resolved_vae,))
     patcher, vae = bundle["model"], bundle["vae"]
     img_t = vision_tools.coerce_image_tensor(frames)
     n_frames, h, w, _ = img_t.shape
@@ -716,7 +722,7 @@ def run_hunyuan15_sr(
             "clip": _load_sr_clip(resolved_clips, "hunyuan15_sr"),
         }
 
-    bundle = vision_tools.get_cached_tool_model("hunyuan15_sr", resolved_model, _loader)
+    bundle = vision_tools.get_cached_tool_model("hunyuan15_sr", resolved_model, _loader, extra_paths=(resolved_upsampler, resolved_vae, resolved_clips))
     patcher, upsampler, vae, clip = bundle["model"], bundle["upscaler"], bundle["vae"], bundle["clip"]
     img_t = vision_tools.coerce_image_tensor(frames)
     _, orig_h, orig_w, _ = img_t.shape
@@ -851,7 +857,9 @@ def _resolve_supir_base_checkpoint(explicit: str | None = None) -> str:
     from modules_forge import model_index
 
     if explicit and explicit not in ("Automatic", "None") and os.path.isfile(explicit):
-        return explicit
+        from modules_forge import vision_tools
+
+        return vision_tools.ensure_allowed_model_file(explicit)
 
     if not sd_models.checkpoints_list:
         sd_models.list_models()
@@ -911,9 +919,13 @@ def run_supir(
             output_model=True,
             embedding_directory=getattr(shared.cmd_opts, "embeddings_dir", None),
         )
-        return {"model": model, "clip": clip, "vae": vae, "patch": mp_recipe.load_model_patch(p)}
+        try:
+            loaded_patch = mp_recipe.load_model_patch(p)
+        except (NameError, UnboundLocalError) as exc:
+            raise ValueError(f"Unsupported model_patch checkpoint for reForge: {os.path.basename(p)}") from exc
+        return {"model": model, "clip": clip, "vae": vae, "patch": loaded_patch}
 
-    bundle = vision_tools.get_cached_tool_model("supir", f"{resolved_patch}::{resolved_ckpt}", _loader)
+    bundle = vision_tools.get_cached_tool_model("supir", resolved_patch, _loader, extra_paths=(resolved_ckpt,))
     model, clip, vae, model_patch = bundle["model"], bundle["clip"], bundle["vae"], bundle["patch"]
     img_t = vision_tools.coerce_image_tensor(images)
     b, orig_h, orig_w, _ = img_t.shape

@@ -1,4 +1,4 @@
-(function () {
+(function() {
     const MARGIN = 12;
 
     function clampOptionsList(ul) {
@@ -37,7 +37,7 @@
                 }
             }
         });
-        observer.observe(document.body, { childList: true, subtree: true });
+        observer.observe(document.body, {childList: true, subtree: true});
 
         window.addEventListener('resize', () => {
             document.querySelectorAll('ul.options[role="listbox"]').forEach(clampOptionsList);
@@ -47,6 +47,6 @@
     if (document.body) {
         observeDropdownMenus();
     } else {
-        document.addEventListener('DOMContentLoaded', observeDropdownMenus, { once: true });
+        document.addEventListener('DOMContentLoaded', observeDropdownMenus, {once: true});
     }
 })();

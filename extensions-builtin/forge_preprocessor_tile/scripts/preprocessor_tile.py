@@ -56,11 +56,13 @@ class PreprocessorTileColorFix(PreprocessorTile):
 
             if location == 'input' and block_id == 0 and flag == 'before':
                 sigma = transformer_options['sigmas'].to(h)
+                sigma = sigma.reshape(-1, *([1] * (h.ndim - 1)))
                 self.x_input = h[:, :4]  # Inpaint fix
                 self.x_input_sigma_space = self.x_input * (sigma ** 2 + sigma_data ** 2) ** 0.5
 
             if location == 'last' and block_id == 0 and flag == 'after':
                 sigma = transformer_options['sigmas'].to(h)
+                sigma = sigma.reshape(-1, *([1] * (h.ndim - 1)))
                 eps_estimation = h[:, :4]
                 denoised = self.x_input_sigma_space - eps_estimation * sigma
 
@@ -73,6 +75,8 @@ class PreprocessorTileColorFix(PreprocessorTile):
 
                 eps_modified = (self.x_input_sigma_space - denoised) / sigma
 
+                if h.shape[1] > 4:
+                    return torch.cat([eps_modified, h[:, 4:]], dim=1)
                 return eps_modified
 
             return h

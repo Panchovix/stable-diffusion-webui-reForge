@@ -264,7 +264,7 @@ class CreateResponse(BaseModel):
 fields = {}
 for key, metadata in opts.data_labels.items():
     value = opts.data.get(key)
-    optType = opts.typemap.get(type(metadata.default), type(metadata.default)) if metadata.default else Any
+    optType = opts.typemap.get(type(metadata.default), type(metadata.default)) if metadata.default is not None else Any
     optType = NumberAsStr if optType is str else optType
 
     if metadata is not None:

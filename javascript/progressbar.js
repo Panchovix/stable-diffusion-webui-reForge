@@ -77,11 +77,18 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
     var wasEverActive = false;
     var parentProgressbar = progressbarContainer.parentNode;
     var wakeLock = null;
+    var wakeLockWanted = false;
 
     var requestWakeLock = async function() {
         if (!opts.prevent_screen_sleep_during_generation || wakeLock !== null) return;
+        wakeLockWanted = true;
         try {
-            wakeLock = await navigator.wakeLock.request('screen');
+            var acquired = await navigator.wakeLock.request('screen');
+            if (!wakeLockWanted) {
+                await acquired.release();
+                return;
+            }
+            wakeLock = acquired;
         } catch (err) {
             console.error('Wake Lock is not supported.');
             wakeLock = false;
@@ -89,10 +96,12 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
     };
 
     var releaseWakeLock = async function() {
-        if (!opts.prevent_screen_sleep_during_generation || !wakeLock) return;
+        wakeLockWanted = false;
+        if (!wakeLock) return;
+        var lock = wakeLock;
+        wakeLock = null;
         try {
-            await wakeLock.release();
-            wakeLock = null;
+            await lock.release();
         } catch (err) {
             console.error('Wake Lock release failed', err);
         }
@@ -113,12 +122,21 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
         releaseWakeLock();
         if (!divProgress) return;
 
-        setTitle("");
-        parentProgressbar.removeChild(divProgress);
-        if (gallery && livePreview) gallery.removeChild(livePreview);
-        atEnd();
-
+        var progressEl = divProgress;
         divProgress = null;
+
+        try {
+            setTitle("");
+            if (progressEl.parentNode) {
+                progressEl.parentNode.removeChild(progressEl);
+            }
+            if (livePreview && livePreview.parentNode) {
+                livePreview.parentNode.removeChild(livePreview);
+            }
+            livePreview = null;
+        } finally {
+            atEnd();
+        }
     };
 
     var funProgress = function(id_task) {
@@ -185,6 +203,7 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
             if (res.live_preview && gallery) {
                 var img = new Image();
                 img.onload = function() {
+                    if (!divProgress) return;
                     if (!livePreview) {
                         livePreview = document.createElement('div');
                         livePreview.className = 'livePreview';

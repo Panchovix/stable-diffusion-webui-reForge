@@ -128,7 +128,10 @@ class ForgeCanvas:
         canvas_html_uuid = canvas_html.replace("forge_mixin", self.uuid)
 
         if opts.forge_canvas_plain:
-            canvas_html_uuid = canvas_html_uuid.replace('class="forge-image-container"', f'class="forge-image-container plain" style="background-color: {opts.forge_canvas_plain_color}"').replace('stroke="white"', "stroke=#444")
+            import html as _html
+
+            plain_color = _html.escape(str(opts.forge_canvas_plain_color), quote=True)
+            canvas_html_uuid = canvas_html_uuid.replace('class="forge-image-container"', f'class="forge-image-container plain" style="background-color: {plain_color}"').replace('stroke="white"', "stroke=#444")
         if opts.forge_canvas_toolbar_always:
             canvas_html_uuid = canvas_html_uuid.replace('class="forge-toolbar"', 'class="forge-toolbar-static"')
 

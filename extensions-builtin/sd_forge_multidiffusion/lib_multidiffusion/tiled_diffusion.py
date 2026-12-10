@@ -114,7 +114,9 @@ def split_bboxes(
     overlap: int = 16,
     init_weight: Union[Tensor, float] = 1.0,
     device=None,
+    align: int = 1,
 ) -> Tuple[List[BBox], Tensor]:
+    align = max(1, int(align or 1))
     cols = ceildiv((w - overlap), max(1, tile_w - overlap))
     rows = ceildiv((h - overlap), max(1, tile_h - overlap))
     dx = (w - tile_w) / (cols - 1) if cols > 1 else 0
@@ -125,10 +127,20 @@ def split_bboxes(
 
     bbox_list: List[BBox] = []
     weight = torch.zeros((1, 1, h, w), device=device, dtype=torch.float32)
+    max_y = max(0, h - tile_h)
+    max_x = max(0, w - tile_w)
     for row in range(rows):
-        y = min(int(row * dy), max(0, h - tile_h))
+        if row == rows - 1:
+            y = max_y
+        else:
+            raw_y = int(round(row * dy))
+            y = min((raw_y // align) * align, max_y)
         for col in range(cols):
-            x = min(int(col * dx), max(0, w - tile_w))
+            if col == cols - 1:
+                x = max_x
+            else:
+                raw_x = int(round(col * dx))
+                x = min((raw_x // align) * align, max_x)
             bbox = BBox(x, y, tile_w, tile_h)
             bbox_list.append(bbox)
             weight[..., bbox.y : bbox.y + bbox.h, bbox.x : bbox.x + bbox.w] += init_weight
@@ -345,7 +357,7 @@ class AbstractDiffusion:
         overlap = max(0, min(overlap, max_ov))
 
         bboxes, weights_4d = split_bboxes(
-            self.w, self.h, self.tile_w, self.tile_h, overlap, self.get_tile_weights(), device=target_device
+            self.w, self.h, self.tile_w, self.tile_h, overlap, self.get_tile_weights(), device=target_device, align=min_step
         )
         weight_shape = (1,) * max(2, ndim - 2) + (self.h, self.w)
         self.weights = weights_4d.reshape(weight_shape)
@@ -566,9 +578,10 @@ class AbstractDiffusion:
 
         p = max(1, int(self.patch_size))
         if self.dit_global_rope and shifts is None and bboxes:
-            tile_h_tokens = (bboxes[0].h + (p // 2)) // p
-            tile_w_tokens = (bboxes[0].w + (p // 2)) // p
-            num_tile_tokens = tile_h_tokens * tile_w_tokens
+            tile_h_tokens = (bboxes[0].h + p - 1) // p
+            tile_w_tokens = (bboxes[0].w + p - 1) // p
+            t_frames = int(x_tile.shape[2]) if x_tile.ndim == 5 else 1
+            num_tile_tokens = t_frames * tile_h_tokens * tile_w_tokens
 
             def _rope_post_input(hook_args):
                 img_ids = hook_args.get("img_ids")
@@ -697,7 +710,8 @@ class SpotDiffusion(AbstractDiffusion):
 
             store_opts = getattr(store, "model_options", {}) or {}
             shift_method = self.shift_method or store_opts.get("tiled_diffusion_shift_method", "random")
-            seed = int(self.seed or store_opts.get("tiled_diffusion_seed", 0))
+            raw_seed = self.seed if self.seed is not None else store_opts.get("tiled_diffusion_seed", 0)
+            seed = int(raw_seed) if raw_seed is not None and int(raw_seed) >= 0 else 0
             th = max(1, int(self.tile_height or self.tile_h or 1))
             tw = max(1, int(self.tile_width or self.tile_w or 1))
             cf = self.compression

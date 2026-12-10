@@ -79,7 +79,11 @@ UNION_TYPE_NAMES = {
 def cached_controlnet_loader(filename):
     patch = (model_index.control_file(filename) or {}).get('patch')
     if patch is not None:
-        return ModelPatchPatcher(model_patch.load_model_patch(filename), patch)
+        try:
+            loaded_patch = model_patch.load_model_patch(filename)
+        except (NameError, UnboundLocalError) as exc:
+            raise ValueError(f"Unsupported model_patch checkpoint for reForge: {os.path.basename(filename)}") from exc
+        return ModelPatchPatcher(loaded_patch, patch)
     return try_load_supported_control_model(filename)
 
 
@@ -275,9 +279,14 @@ class ControlNetForForgeOfficial(scripts.Script):
             if unit.use_preview_as_input and unit.generated_image is not None:
                 image = unit.generated_image
             elif unit.image is None:
-                resize_mode = external_code.resize_mode_from_value(p.resize_mode)
-                image = HWC3(np.asarray(a1111_i2i_image))
-                using_a1111_data = True
+                if a1111_i2i_image is None:
+                    image = None
+                else:
+                    raw_resize = getattr(p, "resize_mode", None)
+                    if raw_resize is not None:
+                        resize_mode = external_code.resize_mode_from_value(raw_resize)
+                    image = HWC3(np.asarray(a1111_i2i_image))
+                    using_a1111_data = True
             elif (unit.image['image'] < 5).all() and (unit.image['mask'] > 5).any():
                 image = unit.image['mask']
             else:

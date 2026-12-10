@@ -72,7 +72,9 @@ class MultiDiffusionForForge(scripts.Script):
         unet = p.sd_model.forge_objects.unet.clone()
 
         unet.model_options['tiled_diffusion_shift_method'] = shift_method
-        unet.model_options['tiled_diffusion_seed'] = getattr(p, 'seed', 0)
+        seeds = getattr(p, 'seeds', None)
+        raw_seed = seeds[0] if seeds else getattr(p, 'seed', 0)
+        unet.model_options['tiled_diffusion_seed'] = int(raw_seed) if raw_seed is not None and int(raw_seed) >= 0 else 0
         unet.model_options['tiled_diffusion_dit_global_rope'] = bool(dit_global_rope)
 
         unet = opTiledDiffusion(unet, method, tile_width, tile_height, tile_overlap, tile_batch_size)[0]

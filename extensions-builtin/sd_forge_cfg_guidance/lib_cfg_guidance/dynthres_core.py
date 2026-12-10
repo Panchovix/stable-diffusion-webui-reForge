@@ -85,13 +85,28 @@ class DynThresh:
         mim_centered = mim_flattened - mim_means
         cfg_centered = cfg_flattened - cfg_means
 
+        def _safe_quantile(t, q, dim=None):
+            max_elems = 16_000_000
+            if dim is None:
+                flat = t.reshape(-1)
+                if flat.numel() > max_elems:
+                    step = (flat.numel() // max_elems) + 1
+                    flat = flat[::step]
+                return torch.quantile(flat, q)
+            if t.shape[dim] > max_elems:
+                step = (t.shape[dim] // max_elems) + 1
+                slices = [slice(None)] * t.ndim
+                slices[dim] = slice(None, None, step)
+                t = t[tuple(slices)]
+            return torch.quantile(t, q, dim=dim)
+
         if self.sep_feat_channels:
             if self.variability_measure == 'STD':
                 mim_scaleref = mim_centered.std(dim=2).unsqueeze(2)
                 cfg_scaleref = cfg_centered.std(dim=2).unsqueeze(2).clamp_min(1e-8)
             else: # 'AD'
                 mim_scaleref = mim_centered.abs().max(dim=2).values.unsqueeze(2)
-                cfg_scaleref = torch.quantile(cfg_centered.abs().float(), self.threshold_percentile, dim=2).unsqueeze(2).to(cfg_centered.dtype).clamp_min(1e-8)
+                cfg_scaleref = _safe_quantile(cfg_centered.abs().float(), self.threshold_percentile, dim=2).unsqueeze(2).to(cfg_centered.dtype).clamp_min(1e-8)
 
         else:
             if self.variability_measure == 'STD':
@@ -99,7 +114,7 @@ class DynThresh:
                 cfg_scaleref = cfg_centered.std().clamp_min(1e-8)
             else: # 'AD'
                 mim_scaleref = mim_centered.abs().max()
-                cfg_scaleref = torch.quantile(cfg_centered.abs().float(), self.threshold_percentile).to(cfg_centered.dtype).clamp_min(1e-8)
+                cfg_scaleref = _safe_quantile(cfg_centered.abs().float(), self.threshold_percentile).to(cfg_centered.dtype).clamp_min(1e-8)
 
         if self.scaling_startpoint == 'ZERO':
             scaling_factor = mim_scaleref / cfg_scaleref

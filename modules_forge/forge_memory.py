@@ -253,6 +253,8 @@ def install_cleanup_models_gc(mm=model_management):
     mm._orig_cleanup_models_gc = orig
 
     def cleanup_models_gc():
+        # Prune partially unloaded entries (real_model is None) before orig() calls LoadedModel.is_dead()
+        drop_unloaded_models()
         orig()
         for i in range(len(mm.current_loaded_models) - 1, -1, -1):
             cur = mm.current_loaded_models[i]

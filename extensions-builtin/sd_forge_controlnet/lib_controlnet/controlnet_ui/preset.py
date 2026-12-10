@@ -38,7 +38,8 @@ def load_presets(preset_dir: str) -> Dict[str, str]:
 
 def infer_control_type(module: str) -> str:
     preprocessor: Preprocessor = get_preprocessor(module)
-    assert preprocessor is not None
+    if preprocessor is None:
+        raise ValueError(f"Preprocessor {module!r} not found")
     return preprocessor.tags[0] if preprocessor.tags else "All"
 
 

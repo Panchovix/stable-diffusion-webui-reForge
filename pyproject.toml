@@ -2,6 +2,18 @@
 
 target-version = "py311"
 
+exclude = [
+	"extensions",
+	"extensions-disabled",
+	"modules_forge",
+	"modules",
+	"comfy",
+	"comfy_extras",
+	"extensions-builtin",
+	"k_diff",
+	"node_helpers.py",
+]
+
 [tool.ruff.lint]
 
 extend-select = [
@@ -9,15 +21,6 @@ extend-select = [
   "C",
   "I",
   "W",
-]
-
-exclude = [
-	"extensions",
-	"extensions-disabled",
-	"modules_forge",
-	"modules",
-	"comfy",
-	"extensions-builtin",
 ]
 
 ignore = [
@@ -29,10 +32,12 @@ ignore = [
 	"C901", # Function is too complex
 	"C408", # Rewrite as a literal
 	"W605", # invalid escape sequence, messes with some docstrings
+	"B905", # zip() without strict=
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "webui.py" = ["E402"]  # Module level import not at top of file
+"test/*.py" = ["F401", "F841", "B006", "B008", "B009", "B011", "B023", "C416", "C420", "E741", "F811"]
 
 [tool.ruff.lint.flake8-bugbear]
 # Allow default arguments like, e.g., `data: List[str] = fastapi.Query(None)`.

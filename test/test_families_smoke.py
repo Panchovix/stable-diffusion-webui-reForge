@@ -65,7 +65,7 @@ OTHER = {
     'SAM3': None, 'SAM31': 'sam3.1_multiplex_fp16.safetensors', 'RT_DETR_v4': 'rt_detr_v4-x-hgnet_fp16.safetensors', 'DepthAnything3': None,
     'LotusD': 'lotus-depth-d-v1-1.safetensors', 'Trellis2': 'trellis_2_int8_convrot.safetensors', 'Hunyuan3Dv2': 'hunyuan3d-dit-v2_fp16.safetensors',
     'Hunyuan3Dv2_1': 'hunyuan_3d_v2.1.safetensors', 'Hunyuan3Dv2mini': 'hunyuan3d-dit-v2-mini_fp16.safetensors', 'TripoSplat': 'triposplat_fp16.safetensors',
-    'SV3D_u': None, 'SV3D_p': None, 'SeedVR2': 'seedvr2_3b_mxfp8.safetensors',
+    'SV3D_u': None, 'SV3D_p': None, 'Direct3DV3': None, 'SeedVR2': 'seedvr2_3b_mxfp8.safetensors',
     'PiD': 'pid_flux1_1024_to_4096_4step_bf16.safetensors', 'SD_X4Upscaler': 'x4-upscaler-ema.safetensors',
     'WAN22_RelayVSR': 'relayvsr_x2_lightx2v_int8_convrot.safetensors', 'HunyuanVideo15_SR_Distilled': 'hunyuanvideo1.5_720p_sr_distilled_fp8_scaled.safetensors',
 }

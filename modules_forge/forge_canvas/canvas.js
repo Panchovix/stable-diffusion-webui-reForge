@@ -10,8 +10,8 @@ class GradioTextAreaBind {
         this.sync_lock = true;
         this.target.value = value;
         this.previousValue = value;
-        const event = new Event("input", { bubbles: true });
-        Object.defineProperty(event, "target", { value: this.target });
+        const event = new Event("input", {bubbles: true});
+        Object.defineProperty(event, "target", {value: this.target});
         this.target.dispatchEvent(event);
         this.previousValue = value;
         this.sync_lock = false;
@@ -156,7 +156,7 @@ class ForgeCanvas {
         drawingCanvas.width = imageContainer.clientWidth;
         drawingCanvas.height = imageContainer.clientHeight;
 
-        const drawContext = drawingCanvas.getContext("2d", { willReadFrequently: true });
+        const drawContext = drawingCanvas.getContext("2d", {willReadFrequently: true});
         self.drawingCanvas_ = drawingCanvas;
 
         if (self.no_scribbles) {

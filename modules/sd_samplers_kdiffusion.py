@@ -337,8 +337,57 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
             unet2 = shared.sd_model.forge_objects.unet
             s2 = sd_samplers.create_sampler(ref_sampler, shared.sd_model, scheduler=ref_scheduler or p.scheduler) if ref_sampler is not None else self
-            if s2 is not self:
+            if s2 is not self and not need_ckpt:
                 sampling_prepare(unet2, x=x_mid)
+            if not hasattr(s2, "_sampling_func_for"):
+                from modules_forge import sampling_link
+
+                sigma_sw = float(sigmas_run[switch])
+                x_ddpm = x_mid / ((sigma_sw * sigma_sw + 1.0) ** 0.5)
+                moved = sampling_link.move_alphas_cumprod(s2.model_wrap.inner_model, x_ddpm.device)
+                try:
+                    timesteps_all = s2.get_timesteps(p, steps_n).to(x_ddpm.device)
+                    remaining = max(1, steps_n - switch)
+                    timesteps_2 = timesteps_all[:remaining]
+                    extra_params_kwargs = s2.initialize(p)
+                    params_2 = inspect.signature(s2.func).parameters
+                    if 'timesteps' in params_2:
+                        extra_params_kwargs['timesteps'] = timesteps_2
+                    if 'is_img2img' in params_2:
+                        extra_params_kwargs['is_img2img'] = True
+                    s2.model_wrap_cfg._refiner_stage_done = True
+                    s2.model_wrap_cfg._refiner_cfg_scale = ref_cfg
+                    s2.model_wrap_cfg.step = switch
+                    s2.model_wrap_cfg.steps = steps_n
+                    s2.model_wrap_cfg.total_steps = steps_n
+                    s2.model_wrap_cfg.init_latent = init_latent_for_cfg
+                    s2.model_wrap_cfg.mask = self.model_wrap_cfg.mask
+                    s2.model_wrap_cfg.nmask = self.model_wrap_cfg.nmask
+                    s2.last_latent = x_ddpm
+                    s2.sampler_extra_args = {
+                        'cond': cond2,
+                        'image_cond': image_conditioning,
+                        'uncond': uncond2,
+                        'cond_scale': ref_cfg if ref_cfg is not None else base_cfg,
+                        's_min_uncond': s2.s_min_uncond,
+                    }
+                    sd_samplers_common.record_refiner_params(
+                        p,
+                        switch_at=switch_at,
+                        ckpt_info=ckpt_info if need_ckpt else None,
+                        cfg=ref_cfg,
+                        sampler=ref_sampler,
+                        scheduler=ref_scheduler,
+                    )
+                    orig_cb = s2.callback_state
+                    if switch > 0:
+                        s2.callback_state = lambda d: orig_cb(dict(d, i=d['i'] + switch))
+                    try:
+                        return sampling_host.sample_a1111(s2, unet2, x_ddpm, timesteps_2, extra_params_kwargs, seed=p.seeds[0])
+                    finally:
+                        s2.callback_state = orig_cb
+                finally:
+                    sampling_link.restore_alphas_cumprod(moved)
             with s2._sampling_func_for(unet2):
                 s2.model_wrap_cfg._refiner_stage_done = True
                 s2.model_wrap_cfg._refiner_cfg_scale = ref_cfg

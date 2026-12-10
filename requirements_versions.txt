@@ -54,6 +54,7 @@ colorama==0.4.6
 huggingface_hub==0.36.2
 timm==1.0.14
 packaging
+requests
 wheel
 ninja
 audioop-lts==0.2.2; python_version >= "3.13"

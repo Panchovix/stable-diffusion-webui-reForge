@@ -110,11 +110,83 @@ def list_tool_models(tool: str) -> list[tuple[str, str]]:
     return sorted(by_name.items(), key=lambda item: item[0].lower())
 
 
+def is_allowed_model_file(path: str) -> bool:
+    """Return True iff `path` is an existing file inside configured model roots or the model index."""
+    if not isinstance(path, str) or not path or not os.path.isfile(path):
+        return False
+
+    from modules import paths_internal, shared
+    from modules_forge import model_index
+
+    real_path = os.path.realpath(path)
+    abs_path = os.path.normpath(os.path.abspath(path))
+    try:
+        if real_path in model_index.index():
+            return True
+    except Exception:
+        pass
+
+    roots: list[str] = []
+    try:
+        roots.extend(model_index.roots())
+    except Exception:
+        pass
+    for val in (
+        getattr(paths_internal, "models_path", None),
+        os.path.join(paths_internal.data_path, "models") if getattr(paths_internal, "data_path", None) else None,
+    ):
+        if isinstance(val, str) and val.strip():
+            roots.append(val)
+
+    cmd_opts = getattr(shared, "cmd_opts", None)
+    if cmd_opts is not None:
+        for attr in (
+            "ckpt_dir",
+            "vae_dir",
+            "lora_dir",
+            "clip_dir",
+            "text_encoders_dir",
+            "diffusion_models_dir",
+            "model_patches_dir",
+            "geometry_estimation_dir",
+            "detection_dir",
+            "background_removal_dir",
+            "esrgan_models_path",
+            "swinir_models_path",
+            "scunet_models_path",
+            "gradio_allowed_path",
+        ):
+            val = getattr(cmd_opts, attr, None)
+            if isinstance(val, str) and val.strip():
+                roots.append(val)
+            elif isinstance(val, (list, tuple)):
+                for item in val:
+                    if isinstance(item, str) and item.strip():
+                        roots.append(item)
+
+    for root in roots:
+        real_root = os.path.realpath(os.path.abspath(root))
+        abs_root = os.path.normpath(os.path.abspath(root))
+        try:
+            if os.path.commonpath([real_root, real_path]) == real_root or os.path.commonpath([abs_root, abs_path]) == abs_root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def ensure_allowed_model_file(path: str) -> str:
+    """Ensure an explicit existing file path resides inside allowed model directories."""
+    if not is_allowed_model_file(path):
+        raise ValueError(f"Model path {path!r} is outside allowed model directories")
+    return path
+
+
 def resolve_tool_model(tool: str, requested: str | None = None) -> str:
     """Resolve a requested model name/path for a tool, or return the first discovered weight."""
     if requested and requested not in ("Automatic", "None"):
         if os.path.isfile(requested):
-            return requested
+            return ensure_allowed_model_file(requested)
         candidates = list_tool_models(tool)
         for name, path in candidates:
             stem = os.path.splitext(name)[0]
@@ -178,10 +250,23 @@ def _extract_patchers(obj) -> tuple:
     return (obj,)
 
 
-def get_cached_tool_model(tool: str, path: str, loader_fn):
-    """Return a cached loaded model for (tool, realpath), unloading the previous tool if needed."""
+def _normalize_extra_cache_key(extra_paths) -> tuple:
+    norm = []
+    for item in extra_paths or ():
+        if isinstance(item, (list, tuple)):
+            norm.append(_normalize_extra_cache_key(item))
+        elif isinstance(item, str) and item and os.path.exists(item):
+            norm.append(os.path.realpath(item))
+        else:
+            norm.append(str(item or ""))
+    return tuple(norm)
+
+
+def get_cached_tool_model(tool: str, path: str, loader_fn, *, extra_paths=()):
+    """Return a cached loaded model for (tool, realpath, extra_paths), unloading the previous tool if needed."""
     real = os.path.realpath(path)
-    key = (tool, real)
+    extra_key = _normalize_extra_cache_key(extra_paths)
+    key = (tool, real) if not extra_key else (tool, real, extra_key)
     with _CACHE_LOCK:
         if _LOADED_TOOL.get("key") == key and _LOADED_TOOL.get("obj") is not None:
             return _LOADED_TOOL["obj"]
@@ -564,7 +649,7 @@ def _find_sd15_vae_path(explicit: str | None = None) -> str:
     from modules import sd_vae
 
     if explicit and os.path.isfile(explicit):
-        return explicit
+        return ensure_allowed_model_file(explicit)
     if not sd_vae.vae_dict:
         sd_vae.refresh_vae_list()
     bad_tokens = ("flux", "wan", "hunyuan", "cogvideo", "ace", "seedvr", "mochi", "trellis", "tripo", "relay", "minimax", "qwen", "lumina", "ltx", "ae.safetensors")

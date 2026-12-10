@@ -20,6 +20,10 @@ from lib_classic_unet.sampler_mega_modifier import ModelSamplerLatentMegaModifie
 opModelSamplerLatentMegaModifier = ModelSamplerLatentMegaModifier().mega_modify
 
 
+def _parse_bool(val: Any) -> bool:
+    return str(val).strip().lower() in ("true", "1", "yes")
+
+
 def _set_freeu_xyz(p, x: Any, xs: Any, *, field: str):
     if not hasattr(p, "_freeu_xyz"):
         p._freeu_xyz = {}
@@ -161,6 +165,11 @@ class ClassicUnetTweaksForForge(scripts.Script):
             (kohya_upscale_method, "kohya_hrfix_upscale_method"),
         ]
         self.latent_modifier_infotext_fields = [
+            PasteField(sharpness_enabled, lambda d: _parse_bool(d.get("latent_modifier_sharpness_enabled")) or ("latent_modifier_sharpness_multiplier" in d)),
+            PasteField(tone_enabled, lambda d: _parse_bool(d.get("latent_modifier_tone_enabled")) or any(k in d for k in ("latent_modifier_tonemap_multiplier", "latent_modifier_contrast_multiplier"))),
+            PasteField(noise_enabled, lambda d: _parse_bool(d.get("latent_modifier_noise_enabled")) or any(k in d for k in ("latent_modifier_combat_method", "latent_modifier_extra_noise_multiplier", "latent_modifier_rescale_cfg_phi"))),
+            PasteField(advanced_enabled, lambda d: _parse_bool(d.get("latent_modifier_advanced_enabled")) or any(k in d for k in ("latent_modifier_divisive_norm_multiplier", "latent_modifier_spectral_mod_multiplier"))),
+            PasteField(dynamic_enabled, lambda d: _parse_bool(d.get("latent_modifier_dynamic_enabled")) or ("latent_modifier_dyn_cfg_augmentation" in d)),
             PasteField(sharpness_multiplier, "latent_modifier_sharpness_multiplier", api="latent_modifier_sharpness_multiplier"),
             PasteField(sharpness_method, "latent_modifier_sharpness_method", api="latent_modifier_sharpness_method"),
             PasteField(tonemap_multiplier, "latent_modifier_tonemap_multiplier", api="latent_modifier_tonemap_multiplier"),

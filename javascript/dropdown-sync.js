@@ -6,8 +6,16 @@
         return el.closest(".wrap, .wrap-inner, .gradio-dropdown") || el.parentElement;
     }
 
+    function isMultiSelectDropdown(wrapEl, inputEl) {
+        if (!wrapEl && !inputEl) return false;
+        if (inputEl && inputEl.getAttribute("aria-multiselectable") === "true") return true;
+        if (wrapEl && (wrapEl.classList.contains("multiselect") || wrapEl.querySelector(".token"))) return true;
+        return false;
+    }
+
     function reconcileDropdownOptions(wrapEl, inputEl) {
         if (!wrapEl || !inputEl) return;
+        if (isMultiSelectDropdown(wrapEl, inputEl)) return;
         const listEl = wrapEl.querySelector("ul.options");
         if (!listEl) return;
         const targetLabel = (inputEl.dataset && inputEl.dataset.committedValue) ? inputEl.dataset.committedValue : (inputEl.value || "").trim();
@@ -50,6 +58,8 @@
 
     function captureCommittedValue(inputEl) {
         if (!inputEl || inputEl.getAttribute("role") !== "listbox") return;
+        const wrapEl = findDropdownContainer(inputEl);
+        if (isMultiSelectDropdown(wrapEl, inputEl)) return;
         if (inputEl.getAttribute("aria-expanded") !== "true") {
             inputEl.dataset.committedValue = (inputEl.value || "").trim();
         }
@@ -74,6 +84,7 @@
             if (!itemEl) return;
             const wrapEl = findDropdownContainer(itemEl);
             const inputEl = wrapEl ? wrapEl.querySelector("input[role='listbox']") : null;
+            if (isMultiSelectDropdown(wrapEl, inputEl)) return;
             const aria = itemEl.getAttribute("aria-label");
             if (inputEl && aria !== null) {
                 inputEl.dataset.committedValue = aria.trim();
@@ -86,13 +97,15 @@
                 if (m.type === "attributes" && m.attributeName === "aria-expanded") {
                     const inputEl = m.target;
                     if (inputEl.getAttribute("role") === "listbox") {
-                        if (inputEl.getAttribute("aria-expanded") === "true") {
-                            const wrapEl = findDropdownContainer(inputEl);
+                        const wrapEl = findDropdownContainer(inputEl);
+                        if (isMultiSelectDropdown(wrapEl, inputEl)) {
+                            delete inputEl.dataset.committedValue;
+                        } else if (inputEl.getAttribute("aria-expanded") === "true") {
                             requestAnimationFrame(function() {
                                 reconcileDropdownOptions(wrapEl, inputEl);
                             });
                         } else {
-                            inputEl.dataset.committedValue = (inputEl.value || "").trim();
+                            delete inputEl.dataset.committedValue;
                         }
                     }
                     continue;

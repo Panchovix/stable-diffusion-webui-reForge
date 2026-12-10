@@ -23,7 +23,9 @@ def javascript_html():
         head += f'<script type="module" src="{webpath(script.path)}"></script>\n'
 
     if shared.cmd_opts.theme:
-        head += f'<script type="text/javascript">set_theme(\"{shared.cmd_opts.theme}\");</script>\n'
+        import json
+
+        head += f'<script type="text/javascript">set_theme({json.dumps(shared.cmd_opts.theme)});</script>\n'
 
     return head
 

@@ -315,7 +315,7 @@ def update_config_states_table(state_name):
             code += f"""        <tr>
             <td><label{style_enabled}><input class="gr-check-radio gr-checkbox" type="checkbox" disabled="true" {'checked="checked"' if ext_enabled else ''}>{html.escape(ext_name)}</label></td>
             <td><label{style_remote}>{remote}</label></td>
-            <td><label{style_branch}>{ext_branch}</label></td>
+            <td><label{style_branch}>{html.escape(str(ext_branch))}</label></td>
             <td><label{style_commit}>{commit_link}</label></td>
             <td><label{style_commit}>{date_link}</label></td>
         </tr>
@@ -327,9 +327,9 @@ def update_config_states_table(state_name):
     except Exception as e:
         print(f"[ERROR]: Config states {filepath}, {e}")
         code = f"""<!-- {time.time()} -->
-<h2>Config Backup: {config_name}</h2>
-<div><b>Filepath:</b> {filepath}</div>
-<div><b>Created at:</b> {created_date}</div>
+<h2>Config Backup: {html.escape(str(config_name))}</h2>
+<div><b>Filepath:</b> {html.escape(str(filepath))}</div>
+<div><b>Created at:</b> {html.escape(str(created_date))}</div>
 <h2>This file is corrupted</h2>"""
 
     return code
@@ -515,13 +515,15 @@ def refresh_available_extensions_from_data(selected_tags, showing_type, filterin
                 hidden += 1
                 continue
 
-        install_code = f"""<button onclick="install_extension_from_index(this, '{html.escape(url)}')" {"disabled=disabled" if existing else ""} class="lg secondary gradio-button custom-button">{"Install" if not existing else "Installed"}</button>"""
+        safe_href = html.escape(url, quote=True) if str(url).startswith(("http://", "https://")) else "#"
+        install_onclick = html.escape(f"install_extension_from_index(this, {json.dumps(str(url))})", quote=True)
+        install_code = f"""<button onclick="{install_onclick}" {"disabled=disabled" if existing else ""} class="lg secondary gradio-button custom-button">{"Install" if not existing else "Installed"}</button>"""
 
-        tags_text = ", ".join([f"<span class='extension-tag' title='{tags.get(x, '')}'>{x}</span>" for x in extension_tags])
+        tags_text = ", ".join([f"<span class='extension-tag' title='{html.escape(str(tags.get(x, '')), quote=True)}'>{html.escape(str(x))}</span>" for x in extension_tags])
 
         code += f"""
             <tr>
-                <td><a href="{html.escape(url)}" target="_blank">{html.escape(name)}</a><br />{tags_text}</td>
+                <td><a href="{safe_href}" target="_blank">{html.escape(name)}</a><br />{tags_text}</td>
                 <td>{html.escape(description)}<p class="info">
                 <span class="date_added">Update: {html.escape(update_time)}  Added: {html.escape(added)}  Created: {html.escape(create_time)}</span><span class="star_count">stars: <b>{stars}</b></a></p></td>
                 <td>{install_code}</td>

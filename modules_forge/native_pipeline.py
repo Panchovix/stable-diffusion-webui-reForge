@@ -328,7 +328,7 @@ def upscale(p, family, vae, latent):
     mode = p.latent_scale_mode
     if mode is None:
         pixels = images(p, decode(vae, latent)).movedim(1, -1).cpu().numpy()
-        resized = [image_utils.resize_image(0, Image.fromarray((255. * x).astype(numpy.uint8)), width, height, upscaler_name=p.hr_upscaler) for x in pixels]
+        resized = [image_utils.resize_image(0, Image.fromarray(numpy.clip(255. * x, 0, 255).astype(numpy.uint8)), width, height, upscaler_name=p.hr_upscaler) for x in pixels]
         latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
     elif mode['antialias']:
         flat = latent.squeeze(2) if latent.ndim == 5 else latent
@@ -561,7 +561,7 @@ def read_input(field, function, x):
 def chosen(p, family):
     from modules_forge import family_hints
 
-    out = dict((family.defaults or {}).get('recipes', {}))
+    out = dict((getattr(family, 'defaults', None) or {}).get('recipes', {}))
     out.update(getattr(p, 'variant_recipes', None) or {})
     needs = getattr(p, 'variant_recipe', None)
     if needs is not None:
@@ -587,7 +587,7 @@ def active(p, family, applies_to):
     from modules_forge import family_hints
 
     return [(name, recipe(name), args) for name, args in chosen(p, family).items()
-            if args is not None and name in family.recipes and family_hints.RECIPES.get(name, {}).get('applies_to') == applies_to]
+            if args is not None and name in (getattr(family, 'recipes', None) or ()) and family_hints.RECIPES.get(name, {}).get('applies_to') == applies_to]
 
 
 def recipes(p, family, unet, silent=False):
@@ -1411,6 +1411,7 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
         if picked is not None and guide['sampler'] in family.recipes:
             sampler = call(guide['sampler'], recipe(guide['sampler']), **picked)
     factory = guider(p, family, positive, negative, p.cfg_scale)
+    latent = None
     for index in range(count):
         if index > 0:
             video, audio = recipe(plan['separate'])(latent)
@@ -1467,7 +1468,7 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
     return torch.cat(out)
 
 
-def hires(p, family, unet, objects, latent, variant=None):
+def hires(p, family, unet, objects, latent, variant=None, dual=None):
     from modules import shared
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
@@ -1489,9 +1490,9 @@ def hires(p, family, unet, objects, latent, variant=None):
         p.extra_generation_params['Hires CFG Scale'] = cfg
         shared.state.nextjob()
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
-        scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps) for g in groups]
+        scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps, variant) for g in groups]
         return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
-                      scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True)
+                      scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True, dual=dual)
     finally:
         p.is_hr_pass = False
 
@@ -1591,7 +1592,7 @@ def generate(p):
                          1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
                          temporal=made_audio.get('downscale_ratio_temporal'), dual=dual)
     if hires_fix and not (shared.state.interrupted or shared.state.skipped):
-        samples = hires(p, family, unet, objects, samples, variant)
+        samples = hires(p, family, unet, objects, samples, variant, dual=dual)
         groups = batches(p.hr_prompts, p.hr_negative_prompts)
     if p.trim_latent:
         samples = call('trim_video_latent', recipe('trim_video_latent'), {'samples': samples}, p.trim_latent)['samples']

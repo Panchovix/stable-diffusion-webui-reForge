@@ -626,6 +626,7 @@ class ControlNetUiGroup(object):
                     return ""
                     
         def fn_save_ipa_custom(value):
+            os.makedirs(os.path.dirname(IPA_CW_PATH), exist_ok=True)
             with open(IPA_CW_PATH, "w") as file:
                 file.write(value)
             return gr.update(value=list(external_code.ipa_block_weight_presets.keys())[-1])

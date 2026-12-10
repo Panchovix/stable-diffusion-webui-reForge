@@ -49,7 +49,9 @@ def resolve_3d_model(tool: str, requested: str | None = None) -> str:
     """Resolve a requested 3D model filename/stem/path or return the first discovered weight."""
     if requested and requested not in ("Automatic", "None"):
         if os.path.isfile(requested):
-            return requested
+            from modules_forge import vision_tools
+
+            return vision_tools.ensure_allowed_model_file(requested)
         candidates = list_3d_models(tool)
         for name, path in candidates:
             stem = os.path.splitext(name)[0]
@@ -69,7 +71,9 @@ def _resolve_clip_vision_path(requested: str | None = None, *, arch: str | None 
     from modules_forge import model_index
 
     if requested and requested not in ("Automatic", "None") and os.path.isfile(requested):
-        return requested
+        from modules_forge import vision_tools
+
+        return vision_tools.ensure_allowed_model_file(requested)
 
     candidates: list[tuple[str, str, str | None]] = []
     entries = model_index.index()
@@ -269,7 +273,7 @@ def run_hunyuan3d(
             cv = comfy.clip_vision.load(cv_p)
         return {"model": patcher, "vae": vae, "clip_vision": cv}
 
-    bundle = vision_tools.get_cached_tool_model("hunyuan3d", resolved_model, _loader)
+    bundle = vision_tools.get_cached_tool_model("hunyuan3d", resolved_model, _loader, extra_paths=(vae_path, clip_vision_path))
     patcher, vae, cv = bundle["model"], bundle["vae"], bundle["clip_vision"]
 
     try:
@@ -429,7 +433,7 @@ def run_trellis2(
             "clip_vision": comfy.clip_vision.load(res_cv),
         }
 
-    bundle = vision_tools.get_cached_tool_model("trellis2", resolved_model, _loader)
+    bundle = vision_tools.get_cached_tool_model("trellis2", resolved_model, _loader, extra_paths=(res_shape_vae, res_tex_vae, res_cv))
     patcher, shape_vae, tex_vae, cv = bundle["model"], bundle["shape_vae"], bundle["tex_vae"], bundle["clip_vision"]
 
     try:
@@ -644,7 +648,7 @@ def run_triposplat(
             "clip_vision": comfy.clip_vision.load(res_cv),
         }
 
-    bundle = vision_tools.get_cached_tool_model("triposplat", resolved_model, _loader)
+    bundle = vision_tools.get_cached_tool_model("triposplat", resolved_model, _loader, extra_paths=(res_splat_vae, res_ref_vae, res_cv))
     patcher, splat_vae, ref_vae, cv = bundle["model"], bundle["splat_vae"], bundle["ref_vae"], bundle["clip_vision"]
 
     try:

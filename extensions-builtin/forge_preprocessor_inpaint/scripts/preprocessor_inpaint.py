@@ -18,6 +18,12 @@ def _is_union_control(kwargs):
     return params is not None and callable(getattr(params.model, 'is_union', None)) and params.model.is_union()
 
 
+def _ensure_mask(cond, mask):
+    if mask is None:
+        return torch.zeros_like(cond[:, :1])
+    return mask.round()
+
+
 class PreprocessorInpaint(Preprocessor):
     def __init__(self):
         super().__init__()
@@ -29,7 +35,7 @@ class PreprocessorInpaint(Preprocessor):
         self.expand_mask_when_resize_and_fill = True
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
-        mask = mask.round()
+        mask = _ensure_mask(cond, mask)
         mixed_cond = cond * (1.0 - mask) if _is_union_control(kwargs) else cond * (1.0 - mask) - mask
         return mixed_cond, None
 
@@ -43,7 +49,7 @@ class PreprocessorInpaintOnly(PreprocessorInpaint):
         self.latent = None
 
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
-        mask = mask.round()
+        mask = _ensure_mask(cond, mask)
         self.image = cond
         self.mask = mask
 
@@ -209,7 +215,7 @@ class PreprocessorInpaintNoobAIXL(Preprocessor):
         return result
         
     def process_before_every_sampling(self, process, cond, mask, *args, **kwargs):
-        mask = mask.round()
+        mask = _ensure_mask(cond, mask)
         mixed_cond = cond.clone()
         mixed_cond = mixed_cond * (1.0 - mask)
         

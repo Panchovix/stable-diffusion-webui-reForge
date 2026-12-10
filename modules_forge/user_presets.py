@@ -867,8 +867,9 @@ def _resolve_preset_family(checkpoint_name=None):
         from modules import sd_models
         from modules_forge import family_controls
 
-        resolved = resolve_checkpoint(clean) or clean
-        info = sd_models.checkpoint_aliases.get(resolved) or sd_models.checkpoint_aliases.get(clean)
+        resolved_title, ok = resolve_checkpoint(clean)
+        lookup_key = resolved_title if (ok and resolved_title) else clean
+        info = sd_models.checkpoint_aliases.get(lookup_key) or sd_models.checkpoint_aliases.get(clean)
         if info is not None:
             return family_controls.checkpoint_family(info)
     except Exception:
@@ -921,6 +922,7 @@ def _preset_accepts_negative(checkpoint_name=None, cfg_raw=None):
 
 def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg, prompt_prefix="", negative_prompt_prefix=""):
     payload = dict(existing or {})
+    prev_neg_prefix = payload.get("negative_prompt_prefix")
     for key in _INLINE_MANAGED_KEYS:
         payload.pop(key, None)
 
@@ -955,6 +957,8 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         neg_prefix = "" if negative_prompt_prefix is None else str(negative_prompt_prefix)
         if neg_prefix.strip():
             payload["negative_prompt_prefix"] = neg_prefix
+    elif isinstance(prev_neg_prefix, str) and prev_neg_prefix.strip():
+        payload["negative_prompt_prefix"] = prev_neg_prefix
     if hr_mode == "Enabled":
         payload["enable_hr"] = True
     elif hr_mode == "Disabled":
@@ -1511,7 +1515,8 @@ def bind_demo(demo, settings):
                 added = ensure_starter_presets()
                 label = f"Added starter presets: {', '.join(added)}" if added else "All starter presets already exist"
                 msg = _format_status(label)
-                return [*refresh_dropdown_updates(), *[msg for _ in status_targets]]
+                outputs = [*sync_dropdowns, *status_targets]
+                return _gradio_return(outputs, [*refresh_dropdown_updates(), *[msg for _ in status_targets]])
 
             quickbar.inline_starters_btn.click(
                 fn=add_starters_inline,

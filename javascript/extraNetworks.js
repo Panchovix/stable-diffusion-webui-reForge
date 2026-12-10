@@ -10,7 +10,7 @@ function toggleCss(key, css, enable) {
         document.head.removeChild(style);
     }
     if (style) {
-        style.innerHTML == '';
+        style.innerHTML = '';
         style.appendChild(document.createTextNode(css));
     }
 }
@@ -78,12 +78,12 @@ function setupExtraNetworksForTab(tabname) {
             var sortKey = activeSearchElem ? activeSearchElem.dataset.sortkey : "default";
             var sortKeyDataField = "sort" + sortKey.charAt(0).toUpperCase() + sortKey.slice(1);
             var sortKeyStore = sortKey + "-" + sort_dir.dataset.sortdir + "-" + cards.length;
-    
+
             if (sortKeyStore == currentSort && !force) {
                 return;
             }
             currentSort = sortKeyStore;
-    
+
             var sortedCards = Array.from(cards);
             sortedCards.sort(function(cardA, cardB) {
                 var a = cardA.dataset[sortKeyDataField];
@@ -93,11 +93,11 @@ function setupExtraNetworksForTab(tabname) {
                 }
                 return (a < b ? -1 : (a > b ? 1 : 0));
             });
-    
+
             if (reverse) {
                 sortedCards.reverse();
             }
-    
+
             parent.innerHTML = '';
             var frag = document.createDocumentFragment();
             sortedCards.forEach(function(card) {
@@ -231,7 +231,12 @@ function tryToRemoveExtraNetworkFromPrompt(textarea, text, isNeg) {
             }
         }
     } else {
-        newTextareaText = textarea.value.replaceAll(new RegExp(`((?:${extraTextBeforeNet})?${text})`, "g"), "");
+        var escapeRegExp = function(str) {
+            return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        };
+        var escapedSep = escapeRegExp(extraTextBeforeNet);
+        var escapedText = escapeRegExp(text);
+        newTextareaText = textarea.value.replaceAll(new RegExp(`((?:${escapedSep})?${escapedText})`, "g"), "");
         replaced = (newTextareaText != textarea.value);
     }
 
@@ -333,6 +338,16 @@ function extraNetworksTreeProcessDirectoryClick(event, btn, tabname, extra_netwo
     }
 }
 
+function extraNetworksTreeProcessFileClick(event, btn, tabname, extra_networks_tabname) {
+    var sels = document.querySelectorAll("div.tree-list-content");
+    [...sels].forEach(el => {
+        delete el.dataset.selected;
+    });
+    if (btn && btn.dataset) {
+        btn.dataset.selected = "";
+    }
+}
+
 function extraNetworksTreeOnClick(event, tabname, extra_networks_tabname) {
     var btn = event.currentTarget;
     var par = btn.parentElement;
@@ -370,7 +385,7 @@ function extraNetworksControlSortDirOnClick(event, tabname, extra_networks_tabna
 function extraNetworksControlTreeViewOnClick(event, tabname, extra_networks_tabname) {
     var button = event.currentTarget;
     button.classList.toggle("extra-network-control--enabled");
-    
+
     var pane = gradioApp().getElementById(tabname + "_" + extra_networks_tabname + "_pane");
     pane.classList.toggle("extra-network-dirs-hidden");
 
@@ -389,15 +404,6 @@ function extraNetworksControlTreeViewOnClick(event, tabname, extra_networks_tabn
         cards.style.width = 'auto';
         if (resizeHandle) resizeHandle.style.display = 'block';
     }
-}
-
-function extraNetworksSearchButton(tabname, extra_networks_tabname, event) {
-    var searchTextarea = gradioApp().querySelector("#" + tabname + "_" + extra_networks_tabname + "_extra_search");
-    var button = event.target;
-    var text = button.classList.contains("search-all") ? "" : button.textContent.trim();
-
-    searchTextarea.value = text;
-    updateInput(searchTextarea);
 }
 
 function extraNetworksControlRefreshOnClick(event, tabname, extra_networks_tabname) {
@@ -505,7 +511,7 @@ function extraNetworksShowMetadata(text) {
     } catch (error) {
         console.error(error);
     }
-    
+
     var elem = document.createElement('pre');
     elem.classList.add('popup-metadata');
     elem.textContent = text;
@@ -549,7 +555,9 @@ function extraNetworksRequestMetadata(event, extraPage) {
         extraNetworksShowMetadata("there was an error getting metadata");
     };
 
-    var cardName = event.target.parentElement.parentElement.getAttribute("data-name");
+    var card = event.target.closest("[data-name]");
+    var cardName = card ? card.getAttribute("data-name") : null;
+    if (!cardName) return;
 
     requestGet("./sd_extra_networks/metadata", {page: extraPage, item: cardName}, function(data) {
         if (data && data.metadata) {
@@ -575,8 +583,9 @@ function extraNetworksEditUserMetadata(event, tabname, extraPage) {
         editor.button = gradioApp().querySelector("#" + id + "_button");
         extraPageUserMetadataEditors[id] = editor;
     }
-    
-    var cardName = event.target.parentElement.parentElement.getAttribute("data-name");
+    var card = event.target.closest("[data-name]");
+    var cardName = card ? card.getAttribute("data-name") : null;
+    if (!cardName) return;
 
     editor.nameTextarea.value = cardName;
     updateInput(editor.nameTextarea);

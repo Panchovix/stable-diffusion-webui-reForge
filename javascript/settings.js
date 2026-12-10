@@ -106,7 +106,7 @@ function initSettingsParamGroupSelectors() {
         }, true);
 
         var obs = new MutationObserver(scheduleApply);
-        obs.observe(selectorElem, { childList: true, subtree: true, characterData: true, attributes: true });
+        obs.observe(selectorElem, {childList: true, subtree: true, characterData: true, attributes: true});
         applyGroup();
     });
 }

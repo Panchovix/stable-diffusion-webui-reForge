@@ -315,6 +315,8 @@ def _retarget_patcher(patcher, target_load_device, target_offload_device):
         return patcher
     src_model = patcher.model
     patcher = patcher.deepclone_multigpu(new_load_device=target_load_device)
+    # deepclone_multigpu allocates a fresh untainted model; drop parent reference so the previous device model can be GC'd
+    patcher.parent = None
     patcher.offload_device = target_offload_device
     _propagate_base_devices(src_model, patcher.model)
     if hasattr(patcher, "register_load_device"):
@@ -330,7 +332,15 @@ def _apply_patcher_device(patcher, resolved, *, base_load_override=None, base_of
     target_load = base_load if resolved is None else resolved
     if target_load.type == "cpu":
         if patcher.is_dynamic():
+            from modules_forge.unet_patcher import cast_to_archived_model_dtypes
+
             patcher = patcher.clone(disable_dynamic=True)
+            if hasattr(patcher.model, "state_dict"):
+                with torch.inference_mode(False):
+                    cast_to_archived_model_dtypes(patcher.model)
+                patcher.size = comfy.model_management.module_size(patcher.model)
+            patcher.hook_backup = {}
+            patcher.parent = None
         patcher.load_device = target_load
         patcher.offload_device = target_load
         return patcher
@@ -354,6 +364,7 @@ def _prune_multigpu_collision(model, primary_device):
 
 def select_model_device(model, device_opt="default", *, base_load_override=None, base_offload_override=None):
     """Return a cloned UNet/DiT ModelPatcher routed to *device_opt*."""
+    orig_inner = model.model
     model = model.clone()
     resolved = resolve_device(device_opt, allow_cpu=True)
     if resolved is None and normalize_device_option(device_opt) != "default":
@@ -364,6 +375,8 @@ def select_model_device(model, device_opt="default", *, base_load_override=None,
         base_load_override=base_load_override,
         base_offload_override=base_offload_override,
     )
+    if model.model is not orig_inner:
+        model.parent = None
     eff_device = model.load_device
     if eff_device is not None:
         force_supported_compute_dtype(model, eff_device)
@@ -373,6 +386,7 @@ def select_model_device(model, device_opt="default", *, base_load_override=None,
 
 def select_clip_device(clip, device_opt="default", *, base_load_override=None, base_offload_override=None):
     """Return a cloned CLIP routed to *device_opt* with cond_stage_model synced."""
+    orig_inner = getattr(clip.patcher, "model", None)
     clip = clip.clone()
     resolved = resolve_device(device_opt, allow_cpu=True)
     if resolved is None and normalize_device_option(device_opt) != "default":
@@ -383,6 +397,8 @@ def select_clip_device(clip, device_opt="default", *, base_load_override=None, b
         base_load_override=base_load_override,
         base_offload_override=base_offload_override,
     )
+    if clip.patcher.model is not orig_inner:
+        clip.patcher.parent = None
     clip.cond_stage_model = clip.patcher.model
     return clip
 
@@ -391,6 +407,7 @@ def select_vae_device(vae, device_opt="default", *, base_load_override=None, bas
     """Return a copied VAE wrapper routed to *device_opt* (supports CPU offload)."""
     if vae is None or getattr(vae, "patcher", None) is None:
         return vae
+    orig_inner = getattr(vae.patcher, "model", None)
     vae = copy.copy(vae)
     vae.patcher = vae.patcher.clone()
     resolved = resolve_device(device_opt, allow_cpu=True)
@@ -408,6 +425,8 @@ def select_vae_device(vae, device_opt="default", *, base_load_override=None, bas
         base_load_override=base_load_override if base_load_override is not None else vae._select_base_device,
         base_offload_override=target_offload,
     )
+    if vae.patcher.model is not orig_inner:
+        vae.patcher.parent = None
     vae.first_stage_model = vae.patcher.model
     vae.device = vae.patcher.load_device if vae.patcher.load_device is not None else (vae._select_base_device if resolved is None else resolved)
     if getattr(vae.device, "type", None) == "cpu":
