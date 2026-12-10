@@ -99,8 +99,9 @@ var contextMenuInit = function() {
                     oldMenu.remove();
                 }
                 menuSpecs.forEach(function(v, k) {
-                    if (e.composedPath()[0].matches(k)) {
-                        showContextMenu(ev, e.composedPath()[0], v);
+                    let el = e.composedPath()[0];
+                    if (el && ((el.matches && el.matches(k)) || (el.closest && el.closest(k)))) {
+                        showContextMenu(ev, el, v);
                         e.preventDefault();
                     }
                 });
@@ -120,37 +121,36 @@ var addContextMenuEventListener = initResponse[2];
 
 (function() {
     //Start example Context Menu Items
-    let generateOnRepeat = function(genbuttonid, interruptbuttonid) {
-        let genbutton = gradioApp().querySelector(genbuttonid);
-        let interruptbutton = gradioApp().querySelector(interruptbuttonid);
-        if (!interruptbutton.offsetParent) {
-            genbutton.click();
+    let generateOnRepeat = function(tabname) {
+        let genbutton = gradioApp().querySelector('#' + tabname + '_generate');
+        if (!genbutton) {
+            return;
         }
-        clearInterval(window.generateOnRepeatInterval);
-        window.generateOnRepeatInterval = setInterval(function() {
-            if (!interruptbutton.offsetParent) {
+        let triggerIfIdle = function() {
+            if (!isTabGenerating(tabname)) {
+                markTabSubmitPending(tabname);
                 genbutton.click();
             }
-        },
-        500);
+        };
+        triggerIfIdle();
+        clearInterval(window.generateOnRepeatInterval);
+        window.generateOnRepeatInterval = setInterval(triggerIfIdle, 500);
+    };
+
+    let cancelGenerateForever = function() {
+        clearInterval(window.generateOnRepeatInterval);
+        window.generateOnRepeatInterval = null;
     };
 
     for (const tabname of generationTabs) {
         let generateOnRepeatTab = function() {
-            generateOnRepeat('#' + tabname + '_generate', '#' + tabname + '_interrupt');
+            generateOnRepeat(tabname);
         };
 
-        appendContextMenuOption('#' + tabname + '_generate', 'Generate forever', generateOnRepeatTab);
-        appendContextMenuOption('#' + tabname + '_interrupt', 'Generate forever', generateOnRepeatTab);
-    }
-
-    let cancelGenerateForever = function() {
-        clearInterval(window.generateOnRepeatInterval);
-    };
-
-    for (const tabname of generationTabs) {
-        appendContextMenuOption('#' + tabname + '_interrupt', 'Cancel generate forever', cancelGenerateForever);
-        appendContextMenuOption('#' + tabname + '_generate', 'Cancel generate forever', cancelGenerateForever);
+        for (const suffix of ['_generate', '_interrupt', '_skip', '_interrupting']) {
+            appendContextMenuOption('#' + tabname + suffix, 'Generate forever', generateOnRepeatTab);
+            appendContextMenuOption('#' + tabname + suffix, 'Cancel generate forever', cancelGenerateForever);
+        }
     }
 
 })();

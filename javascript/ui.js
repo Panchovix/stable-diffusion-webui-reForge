@@ -154,6 +154,55 @@ function create_submit_args(args, outputCount) {
     return res;
 }
 
+var _tabActiveTasks = {};
+var _tabSubmitPending = {};
+var _tabSubmitPendingTimers = {};
+
+function _getActiveTaskSet(tabname) {
+    if (!_tabActiveTasks[tabname]) {
+        _tabActiveTasks[tabname] = new Set();
+    }
+    return _tabActiveTasks[tabname];
+}
+
+function clearTabSubmitPending(tabname) {
+    delete _tabSubmitPending[tabname];
+    if (_tabSubmitPendingTimers[tabname]) {
+        clearTimeout(_tabSubmitPendingTimers[tabname]);
+        delete _tabSubmitPendingTimers[tabname];
+    }
+}
+
+function markTabSubmitPending(tabname, timeoutMs) {
+    clearTabSubmitPending(tabname);
+    _tabSubmitPending[tabname] = true;
+    var waitMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 15000;
+    _tabSubmitPendingTimers[tabname] = setTimeout(function() {
+        clearTabSubmitPending(tabname);
+    }, waitMs);
+}
+
+function isTabGenerating(tabname) {
+    if (_tabSubmitPending[tabname]) {
+        return true;
+    }
+    var activeTasks = _tabActiveTasks[tabname];
+    if (activeTasks && activeTasks.size > 0) {
+        return true;
+    }
+    var app = gradioApp();
+    if (!app) {
+        return false;
+    }
+    for (const suffix of ['_interrupt', '_interrupting']) {
+        var btn = app.getElementById(tabname + suffix);
+        if (btn && btn.style.display && btn.style.display !== 'none') {
+            return true;
+        }
+    }
+    return false;
+}
+
 function setSubmitButtonsVisibility(tabname, showInterrupt, showSkip, showInterrupting) {
     gradioApp().getElementById(tabname + '_interrupt').style.display = showInterrupt ? "block" : "none";
     gradioApp().getElementById(tabname + '_skip').style.display = showSkip ? "block" : "none";
@@ -175,15 +224,23 @@ function showRestoreProgressButton(tabname, show) {
 }
 
 function submit_tab(tabname, args, outputCount) {
+    clearTabSubmitPending(tabname);
     showSubmitButtons(tabname, false);
 
     var id = randomId();
+    var activeTasks = _getActiveTaskSet(tabname);
+    activeTasks.add(id);
     localSet(tabname + "_task_id", id);
 
     requestProgress(id, gradioApp().getElementById(tabname + '_gallery_container'), gradioApp().getElementById(tabname + '_gallery'), function() {
-        showSubmitButtons(tabname, true);
-        localRemove(tabname + "_task_id");
-        showRestoreProgressButton(tabname, false);
+        activeTasks.delete(id);
+        if (activeTasks.size === 0 && !_tabSubmitPending[tabname]) {
+            showSubmitButtons(tabname, true);
+            if (localGet(tabname + "_task_id") === id) {
+                localRemove(tabname + "_task_id");
+            }
+            showRestoreProgressButton(tabname, false);
+        }
     });
 
     var res = create_submit_args(args, outputCount);
@@ -247,9 +304,14 @@ function restoreProgressTab(tabname) {
     var id = localGet(tabname + "_task_id");
 
     if (id) {
+        var activeTasks = _getActiveTaskSet(tabname);
+        activeTasks.add(id);
         showSubmitInterruptingPlaceholder(tabname);
         requestProgress(id, gradioApp().getElementById(tabname + '_gallery_container'), gradioApp().getElementById(tabname + '_gallery'), function() {
-            showSubmitButtons(tabname, true);
+            activeTasks.delete(id);
+            if (activeTasks.size === 0 && !_tabSubmitPending[tabname]) {
+                showSubmitButtons(tabname, true);
+            }
         }, null, 0);
     }
 
@@ -302,6 +364,15 @@ onUiLoaded(function() {
     }
     for (const tabname of generationTabs) {
         setupResolutionPasting(tabname);
+    }
+    for (const tabname of generationTabs) {
+        var genBtn = gradioApp().getElementById(tabname + "_generate");
+        if (genBtn && !genBtn._reforgePendingListener) {
+            genBtn._reforgePendingListener = true;
+            genBtn.addEventListener('click', function() {
+                markTabSubmitPending(tabname);
+            }, true);
+        }
     }
 });
 
