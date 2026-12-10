@@ -1182,16 +1182,255 @@ div.gradio-group.popup-dialog > div:last-child, .popup-dialog > div:last-child{
 }
 
 div.gradio-group.popup-dialog.preset-editor-popup, .popup-dialog.preset-editor-popup {
-    width: min(72em, 92vw);
-    max-width: 92vw;
-    max-height: 86vh;
+    width: min(72em, 94vw) !important;
+    max-width: 94vw !important;
+    max-height: 88vh;
     overflow-y: auto;
+    padding: 1.25em 1.5em !important;
+    border-radius: 10px;
+    border: 1px solid var(--block-border-color);
+    gap: 0.65em !important;
+}
+
+.preset-editor-popup > div:last-child {
+    margin-top: 0.15em !important;
+}
+
+.preset-popup-topbar {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 0.75em !important;
+    padding-bottom: 0.6em;
+    border-bottom: 1px solid var(--block-border-color);
+}
+
+.preset-popup-topbar > .gradio-html {
+    flex: 0 1 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
 }
 
 .preset-popup-title {
-    font-size: 1.15em;
+    font-size: 1.2em;
     font-weight: 600;
-    margin-bottom: 0.6em;
+    margin: 0;
+    white-space: nowrap;
+}
+
+.preset-popup-actions {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    justify-content: flex-end !important;
+    align-items: center !important;
+    gap: 0.4em !important;
+}
+
+.preset-popup-actions > button {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    height: 2.35em !important;
+    min-height: 2.35em !important;
+    padding: 0 0.8em !important;
+    border-radius: 6px !important;
+    white-space: nowrap;
+}
+
+.preset-editor-popup [data-testid="block-info"] {
+    display: block !important;
+    margin: 0 0 0.35em 0 !important;
+    padding: 0 !important;
+    line-height: 1.25 !important;
+}
+
+.preset-popup-identity .block,
+.preset-popup-section .block {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    width: auto !important;
+    min-width: 0 !important;
+}
+
+.preset-popup-identity .form,
+.preset-popup-grid .form {
+    display: grid !important;
+    gap: 0.65em !important;
+    width: 100% !important;
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    align-items: start !important;
+}
+
+.preset-popup-identity .form {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+#reforge_preset_inline_models .form {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+
+#reforge_preset_inline_sampling .form,
+#reforge_preset_inline_size .form,
+#reforge_preset_inline_schedule .form {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+
+#reforge_preset_inline_hires .form {
+    grid-template-columns: 1fr 1.45fr 1fr 1fr 1fr !important;
+}
+
+#reforge_preset_inline_prompts .form {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)) !important;
+}
+
+.preset-editor-popup .gradio-dropdown .container {
+    height: auto !important;
+}
+
+.preset-editor-popup .gradio-dropdown .wrap {
+    height: 40px !important;
+    min-height: 40px !important;
+    box-sizing: border-box !important;
+    border: var(--input-border-width) solid var(--input-border-color) !important;
+    border-radius: var(--input-radius) !important;
+    display: flex !important;
+    align-items: center !important;
+}
+
+.preset-editor-popup .gradio-dropdown .wrap-inner {
+    height: 100% !important;
+    width: 100% !important;
+    padding: 0 2em 0 0.65em !important;
+    align-items: center !important;
+}
+
+.preset-editor-popup .gradio-dropdown .secondary-wrap {
+    height: 100% !important;
+    align-items: center !important;
+}
+
+.preset-editor-popup .gradio-dropdown .wrap-inner input {
+    margin: 0 !important;
+    padding: 0 !important;
+    height: 100% !important;
+    line-height: 38px !important;
+}
+
+.preset-editor-popup .gradio-textbox:not(#reforge_preset_inline_prompt):not(#reforge_preset_inline_neg_prompt) input,
+.preset-editor-popup .gradio-textbox:not(#reforge_preset_inline_prompt):not(#reforge_preset_inline_neg_prompt) textarea {
+    height: 40px !important;
+    min-height: 40px !important;
+    max-height: 40px !important;
+    padding: 0 0.7em !important;
+    line-height: 38px !important;
+    box-sizing: border-box !important;
+}
+
+.preset-popup-tabs .wrap {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 0.45em !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    align-items: stretch !important;
+}
+
+.preset-popup-tabs label {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    box-sizing: border-box !important;
+    border: var(--input-border-width) solid var(--input-border-color) !important;
+    background: var(--input-background-fill) !important;
+    border-radius: var(--input-radius) !important;
+    padding: 0 0.5em !important;
+    margin: 0 !important;
+    cursor: pointer;
+}
+
+.preset-popup-section {
+    border: 1px solid var(--block-border-color);
+    border-radius: 8px;
+    padding: 0.65em 0.85em 0.8em !important;
+    background: rgba(128, 128, 128, 0.04);
+    gap: 0.55em !important;
+}
+
+.preset-popup-section-header {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 0.5em !important;
+    min-height: 1.6em;
+}
+
+.preset-popup-section-header > .gradio-html {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+.preset-popup-section-title {
+    font-size: 0.78em;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    opacity: 0.75;
+    margin: 0;
+}
+
+.preset-popup-clear-btn {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 4.2em !important;
+    height: 1.85em !important;
+    min-height: 1.85em !important;
+    padding: 0 0.65em !important;
+    font-size: 0.82em !important;
+    border-radius: 5px !important;
+    opacity: 0.85;
+}
+
+.preset-popup-schedule-grid:not(:has(> :not(.hidden), > .form > :not(.hidden))) {
+    display: none !important;
+}
+
+.preset-popup-footer {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding-top: 0.15em;
+}
+
+.preset-popup-footer > .gradio-html {
+    flex: 1 1 auto !important;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    opacity: 0.82;
+    font-size: 0.92em;
 }
 
 .preset-editor-popup ul.options {
@@ -1207,7 +1446,17 @@ div.block.input-accordion{
     margin: 0 0.5em 0 auto;
 }
 
+div.accordions{
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.5em !important;
+    align-items: flex-start !important;
+}
+
+div.accordions > div.gradio-accordion,
 div.accordions > div.input-accordion{
+    flex: 1 1 0% !important;
+    width: auto !important;
     min-width: fit-content !important;
 }
 
@@ -1216,13 +1465,35 @@ div.accordions > div.gradio-accordion .label-wrap span{
     margin-right: 0.25em;
 }
 
-div.accordions{
-    gap: 0.5em;
+div.accordions > div.gradio-accordion:has(> .label-wrap.open),
+div.accordions > div.input-accordion.input-accordion-open{
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    min-width: 100% !important;
+    flex-flow: column;
 }
 
-div.accordions > div.input-accordion.input-accordion-open{
-    flex: 1 auto;
-    flex-flow: column;
+[id$="_family_defaults"] {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 10.5em !important;
+    align-self: flex-end !important;
+    height: 42px !important;
+}
+
+[id$="_family_duration"] {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    min-width: 5.5em !important;
+    align-self: flex-end !important;
+    padding: 0 0.5em 0.6em 0.25em !important;
+}
+
+[id$="_family_duration"] p {
+    margin: 0;
+    font-weight: 600;
+    opacity: 0.85;
+    white-space: nowrap;
 }
 
 

@@ -28,11 +28,12 @@ MUSIC_ARGS = ('bpm', 'timesignature', 'language', 'keyscale', 'generate_audio_co
 AUDIO_RECIPES = ('sa_conditioning', 'ace_encode', 'ace_tonemap', 'minimax_music_encode', 'yue2_encode')
 # seconds of the default video length, rounded up to the frames rule
 VIDEO_SECONDS = 5
+FAMILY_ACCORDION_STATES = ('Open', 'Collapsed', 'Hidden')
 tabs = {}
 parts = {}
 clip_options = {}
 watched = []
-memo = types.SimpleNamespace(state=None)
+memo = types.SimpleNamespace(state=None, accordion_mode=None)
 _header_sampling_cache = {}
 _class_sampling_cache = {}
 
@@ -45,6 +46,12 @@ def reset():
     _header_sampling_cache.clear()
     _class_sampling_cache.clear()
     memo.state = None
+    memo.accordion_mode = None
+
+
+def accordion_state():
+    raw = getattr(shared.opts, 'family_accordion_state', 'Open')
+    return raw if raw in FAMILY_ACCORDION_STATES else 'Open'
 
 
 def loaded():
@@ -664,7 +671,9 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                               reference_images=None, reference_videos=None, reference_video_audios=None, reference_audios=None,
                               control_video=None, camera_pose=None, pose_video=None, face_video=None, background_video=None, character_mask=None)
     if 'family' in sections:
-        with gr.Accordion('Family', open=True, visible=False, elem_id=elem_id('family')) as c.accordion:
+        acc_mode = accordion_state()
+        memo.accordion_mode = acc_mode
+        with gr.Accordion('Family', open=(acc_mode != 'Collapsed'), visible=False, elem_id=elem_id('family')) as c.accordion:
             with FormRow():
                 c.variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
                 c.defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
@@ -689,7 +698,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     if 'references' in sections:
         with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as c.references:
             with FormRow():
-                c.images = [gr.Image(label=f'Reference {i + 1}', type='pil', elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
+                c.images = [gr.Image(label=f'Reference {i + 1}', type='pil', height=200, elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
     if 'enhancer' in sections:
         with gr.Accordion('Prompt enhancer', open=True, visible=False, elem_id=elem_id('family_enhancer')) as c.enhancer:
             with FormRow():
@@ -737,8 +746,8 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                 c.video_recipes = recipe_ui.build_panel(elem_id, cond_names, toggle=False, accordion=False, visible=False)
             else:
                 with FormRow():
-                    c.first_frame = gr.Image(label='First frame', type='pil', elem_id=elem_id('family_first_frame'))
-                    c.last_frame = gr.Image(label='Last frame', type='pil', elem_id=elem_id('family_last_frame'))
+                    c.first_frame = gr.Image(label='First frame', type='pil', height=200, elem_id=elem_id('family_first_frame'))
+                    c.last_frame = gr.Image(label='Last frame', type='pil', height=200, elem_id=elem_id('family_last_frame'))
             with FormRow():
                 upscaler_choices = ['None', *[x.name for x in shared.sd_upscalers if x.name != 'None']]
                 c.upscaler = gr.Dropdown(label='Upscaler', choices=upscaler_choices, value=video_upscale.default_name(upscaler_choices), elem_id=elem_id('family_video_upscaler'))
@@ -1174,6 +1183,9 @@ def refresh(previous, *values):
     model, family, sampling = loaded()
     key = getattr(getattr(model, 'sd_checkpoint_info', None), 'title', None)
     fresh = previous != key
+    acc_mode = accordion_state()
+    mode_changed = memo.accordion_mode != acc_mode
+    memo.accordion_mode = acc_mode
     current = dict(zip(watched, values))
     views = {True: family_view(model, family, sampling)}
     roles = extra_roles(family)
@@ -1216,9 +1228,15 @@ def refresh(previous, *values):
             put(tab_steps, gr.update())
             put(tab_cfg, gr.update())
             put(tab_negative, gr.update())
-        accordion_visible = (v.family is not None and bool(v.variants or v.shift or dual or conn_visible or sig_names)) or classic is not None
+        accordion_visible = (
+            acc_mode != 'Hidden'
+            and ((v.family is not None and bool(v.variants or v.shift or dual or conn_visible or sig_names)) or classic is not None)
+        )
         accordion_label = label(v.family) if v.family is not None else (classic['label'] if classic is not None else 'Family')
-        put(c.accordion, gr.update(visible=accordion_visible, label=accordion_label))
+        acc_kw = {'visible': accordion_visible, 'label': accordion_label}
+        if (mode_changed or previous is None) and acc_mode in ('Open', 'Collapsed'):
+            acc_kw['open'] = (acc_mode == 'Open')
+        put(c.accordion, gr.update(**acc_kw))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
         put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))

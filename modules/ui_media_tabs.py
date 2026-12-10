@@ -383,7 +383,7 @@ def create_tab(tabname):
                             cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label='CFG Scale', value=7.0, elem_id=f"{tabname}_cfg_scale")
 
                     elif category == "accordions":
-                        with gr.Row(elem_id=f"{tabname}_accordions", elem_classes="accordions"):
+                        with gr.Row(elem_id=f"{tabname}_accordions", elem_classes="accordions", equal_height=False):
                             runner.setup_ui_for_section(category)
 
                     elif category == "batch":

@@ -458,7 +458,7 @@ class UiSettings:
                 outputs=[self.text_settings, self.result, self.model_revision],
             )
 
-        model_refresh_keys = {"sd_model_checkpoint", "dit_checkpoints", "attention_kernel"}
+        model_refresh_keys = {"sd_model_checkpoint", "dit_checkpoints", "attention_kernel", "family_accordion_state"}
         for _i, k, _item in self.quicksettings_list:
             component = self.component_dict.get(k)
             if not in_demo(component):

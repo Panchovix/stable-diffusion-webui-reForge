@@ -27,8 +27,8 @@ def family_checks(checks):
 
     txt2img = scripts.scripts_txt2img.script("Family").family
     kinds = [type(x).__name__ for x in txt2img.inputs]
-    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Dropdown", "Slider", "Checkbox", "Slider", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Image", "Image", "Image"]
-    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", None, None, None, None, "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics"]
+    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Dropdown", "Slider", "Checkbox", "Slider", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Checkbox", "Number", "Number", "Number", "Image", "Image", "Image"]
+    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", None, "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", None, None, None, None, "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics", None, None, None, None]
 
     made = {}
     with gr.Blocks():
@@ -43,7 +43,7 @@ def family_checks(checks):
     video, audio = made["video"].controls, made["audio"].controls
     checks["family controls: a tab with some sections has only those, the paste fields of its own"] = (
         video.audio is None and video.references is None and video.enhancer is None and video.frames is not None and audio.video is None and audio.frames is None
-        and audio.audio_duration is not None and [x.api for x in audio.paste_fields] == ["variant", "shift", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", "duration", "lyrics"])
+        and audio.audio_duration is not None and [x.api for x in audio.paste_fields] == ["variant", "shift", None, "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", "duration", "lyrics", None, None, None, None])
     found = family_controls.outputs()
     checks["family controls: outputs leave out the sections and the size a tab does not have"] = (
         not any(x is None for x in found) and any(x is video.frames for x in found) and any(x is audio.audio for x in found) and any(x is made["video"].width for x in found))
@@ -159,7 +159,7 @@ def ui_checks(checks, demo):
         video.audio is None and video.references is None and isinstance(video.first_frame, gr.File) and video.first_frame.type == "binary" and video.upscale_by.maximum == 8.0)
     checks["Family in the Audio tab: Family and Audio with the musical arguments of ACE-Step 1.5"] = (
         audio.video is None and audio.music is not None and audio.audio_recipes is not None
-        and [x for x in audio.names if x not in ("variant", "shift", "mu_by_resolution", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg") and not x.startswith("recipe:")] == ["audio_duration", "lyrics", "bpm", "timesignature", "language", "keyscale", "generate_audio_codes"]
+        and [x for x in audio.names if x not in ("variant", "shift", "mu_by_resolution", "ztsnr", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg") and not x.startswith("recipe:")] == ["audio_duration", "lyrics", "bpm", "timesignature", "language", "keyscale", "generate_audio_codes"]
         and list(audio.audio_recipes.panels) == ["sa_conditioning", "ace_encode", "ace_tonemap", "minimax_music_encode", "yue2_encode"])
 
     fields = {tab: [x.label for x in infotext_utils.paste_fields[tab]["fields"] if isinstance(x.label, str)] for tab in ("video", "audio")}

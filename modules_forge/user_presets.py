@@ -1424,81 +1424,97 @@ def create_quick_bar():
         active_tab = gr.Textbox(value="txt2img", visible=False, elem_id="reforge_preset_active_tab")
 
     ckpts, tes, vaes, samplers, schedulers, upscalers = _inline_choice_lists()
-    with gr.Group(visible=False, elem_id="reforge_preset_inline_editor", elem_classes=["popup-dialog", "preset-editor-popup"]) as inline_group:
-        inline_title = gr.HTML('<div class="preset-popup-title">Edit Preset</div>', elem_id="reforge_preset_inline_title")
-        with ui_components.FormRow(elem_id="reforge_preset_inline_header", variant="compact"):
+    with gr.Column(visible=False, elem_id="reforge_preset_inline_editor", elem_classes=["popup-dialog", "preset-editor-popup"]) as inline_group:
+        with gr.Row(elem_id="reforge_preset_inline_topbar", elem_classes=["preset-popup-topbar"], equal_height=False):
+            inline_title = gr.HTML('<div class="preset-popup-title">Edit Preset</div>', elem_id="reforge_preset_inline_title")
+            with gr.Row(elem_id="reforge_preset_inline_actions", elem_classes=["preset-popup-actions"], equal_height=False):
+                inline_save_btn = gr.Button("Save", variant="primary", size="sm", scale=0, min_width=80, elem_id="reforge_preset_inline_save")
+                inline_save_apply_btn = gr.Button("Save & Apply", size="sm", scale=0, min_width=108, elem_id="reforge_preset_inline_save_apply")
+                inline_delete_btn = gr.Button("Delete", variant="stop", size="sm", scale=0, min_width=80, elem_id="reforge_preset_inline_delete")
+                inline_starters_btn = gr.Button("Add starter presets", size="sm", scale=0, min_width=142, elem_id="reforge_preset_inline_starters")
+                inline_close_btn = gr.Button("Close", size="sm", scale=0, min_width=76, elem_id="reforge_preset_inline_close")
+
+        with gr.Row(elem_id="reforge_preset_inline_header", elem_classes=["preset-popup-row", "preset-popup-identity"], equal_height=False):
             inline_name = gr.Textbox(
                 label="Preset name",
                 placeholder="Name to create or update",
                 max_lines=1,
-                scale=2,
+                scale=1,
                 elem_id="reforge_preset_inline_name",
             )
-            inline_save_btn = gr.Button("Save", variant="primary", size="sm", scale=0, min_width=70, elem_id="reforge_preset_inline_save")
-            inline_save_apply_btn = gr.Button("Save & Apply", size="sm", scale=0, min_width=100, elem_id="reforge_preset_inline_save_apply")
-            inline_delete_btn = gr.Button("Delete", size="sm", scale=0, min_width=70, elem_id="reforge_preset_inline_delete")
-            inline_starters_btn = gr.Button("Add starter presets", size="sm", scale=0, min_width=130, elem_id="reforge_preset_inline_starters")
-            inline_close_btn = gr.Button("Close", size="sm", scale=0, min_width=70, elem_id="reforge_preset_inline_close")
-
-        with ui_components.FormRow(elem_id="reforge_preset_inline_tabs_row", variant="compact"):
             inline_target_tabs = gr.CheckboxGroup(
                 label="Apply to tabs",
                 choices=PRESET_TAB_UI_CHOICES,
                 value=list(PRESET_TAB_UI_CHOICES),
+                scale=1,
                 elem_id="reforge_preset_inline_target_tabs",
-                elem_classes=["compact-checkbox-group"],
+                elem_classes=["compact-checkbox-group", "preset-popup-tabs"],
             )
 
-        with ui_components.FormRow(elem_id="reforge_preset_inline_models", variant="compact"):
-            inline_checkpoint = gr.Dropdown(label="Checkpoint", choices=ckpts, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_checkpoint")
-            inline_te = gr.Dropdown(label="Text Encoder", choices=tes, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_te")
-            inline_vae = gr.Dropdown(label="SD VAE", choices=vaes, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_vae")
-            inline_clear_models_btn = gr.Button("Clear models", size="sm", scale=0, min_width=105, elem_id="reforge_preset_inline_clear_models")
+        with gr.Column(elem_classes=["preset-popup-section"]):
+            with gr.Row(elem_classes=["preset-popup-section-header"], equal_height=False):
+                gr.HTML('<div class="preset-popup-section-title">Models</div>')
+                inline_clear_models_btn = gr.Button("Clear", size="sm", scale=0, min_width=64, elem_classes=["preset-popup-clear-btn"], elem_id="reforge_preset_inline_clear_models")
+            with gr.Row(elem_id="reforge_preset_inline_models", elem_classes=["preset-popup-grid"], equal_height=False):
+                inline_checkpoint = gr.Dropdown(label="Checkpoint", choices=ckpts, value="", allow_custom_value=True, scale=1, min_width=160, elem_id="reforge_preset_inline_checkpoint")
+                inline_te = gr.Dropdown(label="Text Encoder", choices=tes, value="", allow_custom_value=True, scale=1, min_width=160, elem_id="reforge_preset_inline_te")
+                inline_vae = gr.Dropdown(label="SD VAE", choices=vaes, value="", allow_custom_value=True, scale=1, min_width=160, elem_id="reforge_preset_inline_vae")
 
-        with ui_components.FormRow(elem_id="reforge_preset_inline_sampling", variant="compact"):
-            inline_sampler = gr.Dropdown(label="Sampler", choices=samplers, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_sampler")
-            inline_scheduler = gr.Dropdown(label="Scheduler", choices=schedulers, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_scheduler")
-            inline_steps = gr.Textbox(label="Steps", max_lines=1, scale=1, elem_id="reforge_preset_inline_steps")
-            inline_cfg = gr.Textbox(label="CFG", max_lines=1, scale=1, elem_id="reforge_preset_inline_cfg")
-            inline_shift = gr.Textbox(label="Shift", max_lines=1, scale=1, elem_id="reforge_preset_inline_shift")
-            inline_mu_res = gr.Dropdown(label="Mu by resolution", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, elem_id="reforge_preset_inline_mu_by_resolution")
-            inline_ztsnr = gr.Dropdown(label="Zero Terminal SNR", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, elem_id="reforge_preset_inline_ztsnr")
-            inline_sigma_comps = [
-                gr.Textbox(label=field.label, max_lines=1, visible=False, scale=1, elem_id=f"reforge_preset_inline_recipe_{r_name}_{field.name}")
-                for r_name, field in sigmas_recipe_field_specs()
-            ]
-            inline_denoise = gr.Textbox(label="Denoise", max_lines=1, scale=1, elem_id="reforge_preset_inline_denoise")
+        with gr.Column(elem_classes=["preset-popup-section"]):
+            with gr.Row(elem_classes=["preset-popup-section-header"], equal_height=False):
+                gr.HTML('<div class="preset-popup-section-title">Sampling &amp; Dimensions</div>')
+            with gr.Row(elem_id="reforge_preset_inline_sampling", elem_classes=["preset-popup-grid"], equal_height=False):
+                inline_sampler = gr.Dropdown(label="Sampler", choices=samplers, value="", allow_custom_value=True, scale=1, min_width=140, elem_id="reforge_preset_inline_sampler")
+                inline_scheduler = gr.Dropdown(label="Scheduler", choices=schedulers, value="", allow_custom_value=True, scale=1, min_width=140, elem_id="reforge_preset_inline_scheduler")
+                inline_steps = gr.Textbox(label="Steps", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_steps")
+                inline_cfg = gr.Textbox(label="CFG", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_cfg")
+            with gr.Row(elem_id="reforge_preset_inline_size", elem_classes=["preset-popup-grid"], equal_height=False):
+                inline_width = gr.Textbox(label="Width", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_width")
+                inline_height = gr.Textbox(label="Height", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_height")
+                inline_batch = gr.Textbox(label="Batch", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_batch")
+                inline_denoise = gr.Textbox(label="Denoise", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_denoise")
+            with gr.Row(elem_id="reforge_preset_inline_schedule", elem_classes=["preset-popup-grid", "preset-popup-schedule-grid"], equal_height=False):
+                inline_shift = gr.Textbox(label="Shift", placeholder="Unchanged", max_lines=1, scale=1, min_width=140, elem_id="reforge_preset_inline_shift")
+                inline_mu_res = gr.Dropdown(label="Mu by resolution", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, min_width=140, elem_id="reforge_preset_inline_mu_by_resolution")
+                inline_ztsnr = gr.Dropdown(label="Zero Terminal SNR", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, min_width=150, elem_id="reforge_preset_inline_ztsnr")
+                inline_sigma_comps = [
+                    gr.Textbox(label=field.label, placeholder="Unchanged", max_lines=1, visible=False, scale=1, min_width=110, elem_id=f"reforge_preset_inline_recipe_{r_name}_{field.name}")
+                    for r_name, field in sigmas_recipe_field_specs()
+                ]
 
-        with ui_components.FormRow(elem_id="reforge_preset_inline_size", variant="compact"):
-            inline_width = gr.Textbox(label="Width", max_lines=1, scale=1, elem_id="reforge_preset_inline_width")
-            inline_height = gr.Textbox(label="Height", max_lines=1, scale=1, elem_id="reforge_preset_inline_height")
-            inline_batch = gr.Textbox(label="Batch", max_lines=1, scale=1, elem_id="reforge_preset_inline_batch")
-            inline_hr_mode = gr.Dropdown(label="Hires fix", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", allow_custom_value=False, scale=1, elem_id="reforge_preset_inline_hr_mode")
-            inline_hr_upscaler = gr.Dropdown(label="Hires upscaler", choices=upscalers, value="", allow_custom_value=True, scale=2, elem_id="reforge_preset_inline_hr_upscaler")
-            inline_hr_scale = gr.Textbox(label="HR scale", max_lines=1, scale=1, elem_id="reforge_preset_inline_hr_scale")
-            inline_hr_steps = gr.Textbox(label="HR steps", max_lines=1, scale=1, elem_id="reforge_preset_inline_hr_steps")
-            inline_hr_cfg = gr.Textbox(label="HR CFG", max_lines=1, scale=1, elem_id="reforge_preset_inline_hr_cfg")
-            inline_clear_hires_btn = gr.Button("Clear Hires", size="sm", scale=0, min_width=95, elem_id="reforge_preset_inline_clear_hires")
+        with gr.Column(elem_classes=["preset-popup-section"]):
+            with gr.Row(elem_classes=["preset-popup-section-header"], equal_height=False):
+                gr.HTML('<div class="preset-popup-section-title">Hires. fix</div>')
+                inline_clear_hires_btn = gr.Button("Clear", size="sm", scale=0, min_width=64, elem_classes=["preset-popup-clear-btn"], elem_id="reforge_preset_inline_clear_hires")
+            with gr.Row(elem_id="reforge_preset_inline_hires", elem_classes=["preset-popup-grid"], equal_height=False):
+                inline_hr_mode = gr.Dropdown(label="Hires. fix", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", allow_custom_value=False, scale=1, min_width=120, elem_id="reforge_preset_inline_hr_mode")
+                inline_hr_upscaler = gr.Dropdown(label="Hires upscaler", choices=upscalers, value="", allow_custom_value=True, scale=1, min_width=150, elem_id="reforge_preset_inline_hr_upscaler")
+                inline_hr_scale = gr.Textbox(label="HR scale", placeholder="Unchanged", max_lines=1, scale=1, min_width=105, elem_id="reforge_preset_inline_hr_scale")
+                inline_hr_steps = gr.Textbox(label="HR steps", placeholder="Unchanged", max_lines=1, scale=1, min_width=105, elem_id="reforge_preset_inline_hr_steps")
+                inline_hr_cfg = gr.Textbox(label="HR CFG", placeholder="Unchanged", max_lines=1, scale=1, min_width=105, elem_id="reforge_preset_inline_hr_cfg")
 
-        with ui_components.FormRow(elem_id="reforge_preset_inline_prompts", elem_classes=["preset-popup-prompts"], variant="compact"):
-            inline_prompt = gr.Textbox(
-                label="Prompt prefix (optional)",
-                placeholder="Optional positive prompt prefix",
-                lines=2,
-                scale=1,
-                elem_id="reforge_preset_inline_prompt",
-            )
-            inline_neg_prompt = gr.Textbox(
-                label="Negative prompt prefix (optional)",
-                placeholder="Optional negative prompt prefix",
-                lines=2,
-                scale=1,
-                elem_id="reforge_preset_inline_neg_prompt",
-            )
+        with gr.Column(elem_classes=["preset-popup-section"]):
+            with gr.Row(elem_classes=["preset-popup-section-header"], equal_height=False):
+                gr.HTML('<div class="preset-popup-section-title">Prompt Prefixes</div>')
+                inline_clear_prompts_btn = gr.Button("Clear", size="sm", scale=0, min_width=64, elem_classes=["preset-popup-clear-btn"], elem_id="reforge_preset_inline_clear_prompts")
+            with gr.Row(elem_id="reforge_preset_inline_prompts", elem_classes=["preset-popup-grid", "preset-popup-prompts"], equal_height=False):
+                inline_prompt = gr.Textbox(
+                    label="Prompt prefix (optional)",
+                    placeholder="Optional positive prompt prefix",
+                    lines=2,
+                    scale=1,
+                    elem_id="reforge_preset_inline_prompt",
+                )
+                inline_neg_prompt = gr.Textbox(
+                    label="Negative prompt prefix (optional)",
+                    placeholder="Optional negative prompt prefix",
+                    lines=2,
+                    scale=1,
+                    elem_id="reforge_preset_inline_neg_prompt",
+                )
 
-        with ui_components.FormRow(elem_id="reforge_preset_inline_footer", variant="compact"):
+        with gr.Row(elem_id="reforge_preset_inline_footer", elem_classes=["preset-popup-footer"], equal_height=False):
             inline_summary = gr.HTML(value=_inline_summary_html(get_preset(current), current), elem_id="reforge_preset_inline_summary")
-            inline_clear_prompts_btn = gr.Button("Clear prompts", size="sm", scale=0, min_width=110, elem_id="reforge_preset_inline_clear_prompts")
 
     inline_fields = [
         inline_name,

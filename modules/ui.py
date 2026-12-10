@@ -351,7 +351,7 @@ def create_ui():
                             pass
 
                     elif category == "accordions":
-                        with gr.Row(elem_id="txt2img_accordions", elem_classes="accordions"):
+                        with gr.Row(elem_id="txt2img_accordions", elem_classes="accordions", equal_height=False):
                             with InputAccordion(False, label="Hires. fix", elem_id="txt2img_hr") as enable_hr:
                                 with enable_hr.extra():
                                     hr_final_resolution = FormHTML(value="", elem_id="txtimg_hr_finalres", label="Upscaled resolution")
@@ -729,7 +729,7 @@ def create_ui():
                             pass
 
                     elif category == "accordions":
-                        with gr.Row(elem_id="img2img_accordions", elem_classes="accordions"):
+                        with gr.Row(elem_id="img2img_accordions", elem_classes="accordions", equal_height=False):
                             scripts.scripts_img2img.setup_ui_for_section(category)
 
                     elif category == "batch":

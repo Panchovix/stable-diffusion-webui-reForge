@@ -781,6 +781,58 @@ with tempfile.TemporaryDirectory() as data:
     )
     user_presets.delete_preset("LiveTxtOnly")
 
+    # 10. Family accordion display option (Open / Collapsed / Hidden) & accordions row equal_height=False alignment
+    acc_row_props = {
+        c.get("props", {}).get("elem_id"): c.get("props", {})
+        for c in cfg_full["components"]
+        if c.get("props", {}).get("elem_id") in {"txt2img_accordions", "img2img_accordions", "video_accordions", "audio_accordions"}
+    }
+    css_text = open(os.path.join(ROOT, "style.css"), encoding="utf-8").read()
+    family_controls.reset()
+    with mock.patch.dict(shared.opts.data, {"family_accordion_state": "Collapsed"}):
+        with gr.Blocks(analytics_enabled=False):
+            fc_w = gr.Slider(value=1024)
+            fc_h = gr.Slider(value=1024)
+            fc_cfg = gr.Slider(value=4.0)
+            fc_neg = gr.Textbox(value="")
+            fc_samp = gr.Dropdown(choices=["Euler"], value="Euler")
+            fc_sched = gr.Dropdown(choices=["Simple"], value="Simple")
+            fc_steps = gr.Slider(value=20)
+            fc_c = family_controls.create(lambda s: f"fc_test_{s}", ("family",))
+            family_controls.memo.state = gr.State(None)
+            family_controls.bind_controls("txt2img", fc_c, fc_w, fc_h, fc_samp, fc_sched, fc_steps, fc_cfg, fc_neg)
+
+        created_collapsed_open = fc_c.accordion.open
+        fake_anima_fam = families.describe(comfy.supported_models.Anima)
+        fake_anima_ms = _DummyFlowSampling()
+        fake_anima_ms.set_parameters(shift=3.0, multiplier=1000)
+        fake_anima_model = _DummySdModel(sd_checkpoint_info=types.SimpleNamespace(title="anima_acc.safetensors", filename="/tmp/anima_acc.safetensors"))
+        fc_vals = [None] * len(family_controls.watched)
+        with mock.patch.object(family_controls, "loaded", return_value=(fake_anima_model, fake_anima_fam, fake_anima_ms)):
+            ref_collapsed_init = family_controls.refresh(None, *fc_vals)
+            ref_collapsed_same = family_controls.refresh("anima_acc.safetensors", *fc_vals)
+            shared.opts.data["family_accordion_state"] = "Hidden"
+            ref_hidden = family_controls.refresh("anima_acc.safetensors", *fc_vals)
+            shared.opts.data["family_accordion_state"] = "Open"
+            ref_reopened = family_controls.refresh("anima_acc.safetensors", *fc_vals)
+    family_controls.reset()
+
+    checks["family_accordion_state supports Open/Collapsed/Hidden live while keeping shift active, and accordions rows disable equal_height stretch"] = (
+        "family_accordion_state" in shared.opts.data_labels
+        and shared.opts.data_labels["family_accordion_state"].default == "Open"
+        and len(acc_row_props) == 4
+        and all(p.get("equal_height") is False for p in acc_row_props.values())
+        and "align-items: flex-start !important;" in css_text
+        and created_collapsed_open is False
+        and ref_collapsed_init[fc_c.accordion].get("visible") is True
+        and ref_collapsed_init[fc_c.accordion].get("open") is False
+        and "open" not in ref_collapsed_same[fc_c.accordion]
+        and ref_hidden[fc_c.accordion].get("visible") is False
+        and ref_hidden[fc_c.shift].get("visible") is True
+        and ref_reopened[fc_c.accordion].get("visible") is True
+        and ref_reopened[fc_c.accordion].get("open") is True
+    )
+
     return checks
 
 

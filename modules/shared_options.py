@@ -431,6 +431,7 @@ options_templates.update(options_section(('ui_alternatives', "UI alternatives", 
     "hires_fix_show_prompts": OptionInfo(False, "Hires fix: show hires prompt and negative prompt").needs_reload_ui(),
     "txt2img_settings_accordion": OptionInfo(False, "Settings in txt2img hidden under Accordion").needs_reload_ui(),
     "img2img_settings_accordion": OptionInfo(False, "Settings in img2img hidden under Accordion").needs_reload_ui(),
+    "family_accordion_state": OptionInfo("Open", "Model family accordion display", gr.Radio, {"choices": list(family_controls.FAMILY_ACCORDION_STATES)}).info("controls the model family accordion next to Hires. fix; Collapsed starts it closed, Hidden hides it while keeping model and preset family settings active"),
     "interrupt_after_current": OptionInfo(True, "Don't Interrupt in the middle").info("when using Interrupt button, if generating more than one image, stop after the generation of an image has finished, instead of immediately"),
 }))
 
