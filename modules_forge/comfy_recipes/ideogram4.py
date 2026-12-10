@@ -1,12 +1,14 @@
-# Recipes from ComfyUI comfy_extras/nodes_ideogram4.py at 56af7a59 (_LOGSNR_MIN, _LOGSNR_MAX, MAGIC_PROMPT_T2I_BRIEF,
-# MAGIC_PROMPT_T2I_CAPTION, MAGIC_PROMPT_EDIT, ELEMENT_KEYS, INSTRUCTION_KEYS, _logit_normal_schedule, ideogram4_sigmas,
-# magic_prompt_aspect_ratio, magic_prompt_reference, snapback, Ideogram4Scheduler, Ideogram46MagicPrompt, and
-# Ideogram46Snapback). Constants, helpers, and recipe bodies are copied verbatim from the node file without the
-# comfy_api node wrapper. tools/comfy_contract.json keeps the hash of every upstream body.
+# Recipes from ComfyUI comfy_extras/nodes_ideogram4.py and utils/json_util.py at 9088485f (_LOGSNR_MIN, _LOGSNR_MAX,
+# MAGIC_PROMPT_T2I_BRIEF, MAGIC_PROMPT_T2I_CAPTION, MAGIC_PROMPT_EDIT, ELEMENT_KEYS, INSTRUCTION_KEYS,
+# extract_first_json_object, _logit_normal_schedule, ideogram4_sigmas, magic_prompt_aspect_ratio, magic_prompt_reference,
+# snapback, Ideogram4Scheduler, Ideogram46MagicPrompt, and Ideogram46Snapback). Constants, helpers, and recipe bodies are
+# copied verbatim from the upstream files without the comfy_api node wrapper. tools/comfy_contract.json keeps the hash of
+# every upstream body.
 from __future__ import annotations
 
 import json
 import math
+import re
 from io import BytesIO
 
 import numpy as np
@@ -76,6 +78,17 @@ def magic_prompt_reference(image):
     return torch.from_numpy(np.array(Image.open(buffer).convert("RGB"))).float().div(255).unsqueeze(0)
 
 
+def extract_first_json_object(text: str) -> dict | None:
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            data, _ = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            continue
+        return data
+    return None
+
+
 # Ideogram46MagicPrompt.execute
 def ideogram46_magic_prompt(clip, prompt, seed, width=None, height=None, max_length=2048, temperature=0.7, top_k=20, top_p=0.8, images: io.Autogrow.Type = None):
     images = [batch[i:i + 1] for batch in (images or {}).values() if batch is not None for i in range(batch.shape[0])]
@@ -83,10 +96,10 @@ def ideogram46_magic_prompt(clip, prompt, seed, width=None, height=None, max_len
     def generate(system_prompt, text, references):
         tokens = clip.tokenize(text, images=references, system_prompt=system_prompt, min_length=1)
         out = clip.decode(clip.generate(tokens, do_sample=temperature > 0, max_length=max_length, temperature=temperature, top_k=top_k, top_p=top_p, seed=seed)).strip()
-        try:
-            return json.loads(out)
-        except json.JSONDecodeError:
+        data = extract_first_json_object(out)
+        if data is None:
             raise ValueError("The magic prompt returned no valid JSON, try another seed or a higher max_length: {}".format(out[:500]))
+        return data
 
     if len(images) > 0:
         ratios = "\n".join("  image {}: {}".format(i, magic_prompt_aspect_ratio(im.shape[2], im.shape[1])) for i, im in enumerate(images, start=1))

@@ -160,13 +160,13 @@ def run_checks():
             self.calls.append(("generate", kwargs))
             sys_p = tokens["system_prompt"]
             if sys_p == ideogram4.MAGIC_PROMPT_T2I_BRIEF:
-                return json.dumps({"aspect_ratio": "1:1", "prompt": "medium: photograph\nscene: studio cat"})
+                return "Here is the brief {draft}:\n```json\n" + json.dumps({"aspect_ratio": "1:1", "prompt": "medium: photograph\nscene: studio cat"}) + "\n```"
             if sys_p == ideogram4.MAGIC_PROMPT_T2I_CAPTION:
-                return json.dumps({
+                return "```json\n" + json.dumps({
                     "aspect_ratio": "1:1",
                     "high_level_description": "studio portrait of a cat",
                     "compositional_deconstruction": {"background": "studio", "elements": [{"type": "obj", "bbox": [0, 0, 1, 1], "desc": "cat"}]},
-                })
+                }) + "\n```\ntrailing note"
             return json.dumps({
                 "target_canvas": "1:1",
                 "instruction_caption": {
@@ -199,6 +199,11 @@ def run_checks():
          mock.patch("modules_forge.lora_hooks.load_lora_state_dict_cached", return_value={"k": 1}), \
          mock.patch("comfy.sd.load_lora_for_models", side_effect=fake_load_lora):
         out_enh = family_ui.enhance_prompt("a dog", sd_model_iso, width=1024, height=1024, seed=9, max_length=1024, reference_images=[ref_img])
+
+    checks["extract_first_json_object skips invalid braces, fences, and preambles"] = (
+        ideogram4.extract_first_json_object('note {bad} ```json\n{"ok": 1, "nested": {"a": 2}}\n``` tail') == {"ok": 1, "nested": {"a": 2}}
+        and ideogram4.extract_first_json_object("no json object here [1, 2, 3]") is None
+    )
 
     checks["ideogram46_magic_prompt produces clean T2I & Edit JSON and isolates LoRA patch to cloned CLIP"] = (
         "aspect_ratio" not in t2i_json

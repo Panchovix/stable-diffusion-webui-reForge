@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "56af7a5960fbd0220b6d37826e726fc77c0698db",
-  "describe": "v0.47.0-67-g56af7a596"
+  "commit": "9088485f9e8b7df968a10e4a5d6b80266285e596",
+  "describe": "v0.48.0-7-g9088485f9"
  },
  "flags": [
   "--async-offload",
@@ -447,56 +447,63 @@
   },
   "ideogram4._logit_normal_schedule": {
    "body_hash": "38c67cf0670b31eab155068579903ec02f981b0ba725d83a2e6835c612100eb4",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "_logit_normal_schedule"
   },
+  "ideogram4.extract_first_json_object": {
+   "body_hash": "6dcf6b3636efac2da3cd6124599335991698396f5644b943f8f70acb5131a8a7",
+   "commit": "9088485f",
+   "local_delta": null,
+   "source": "utils/json_util.py",
+   "symbol": "extract_first_json_object"
+  },
   "ideogram4.ideogram46_magic_prompt": {
-   "body_hash": "74c2ba1503e2394444fbcfbfb6faa9b01f4f048834f62b20da473b038fa4b45d",
-   "commit": "56af7a59",
+   "body_hash": "05526312ca156b1b1bac588fc45b01c4123da500daa927a89ae492732c15d325",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "Ideogram46MagicPrompt.execute"
   },
   "ideogram4.ideogram46_snapback": {
    "body_hash": "d7bf103505a301184886ef31282af1b832a851736b3df37494790bc40f71fb01",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "Ideogram46Snapback.execute"
   },
   "ideogram4.ideogram4_scheduler": {
    "body_hash": "393f56fbb26dd237c2bf3582f5a113b0fe8f9ad31e353cb68ab68f67ef459cd6",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "Ideogram4Scheduler.execute"
   },
   "ideogram4.ideogram4_sigmas": {
    "body_hash": "3625b43e120e2804e994edba0d1e318035826a8a31d7521b9044015191cc21e7",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "ideogram4_sigmas"
   },
   "ideogram4.magic_prompt_aspect_ratio": {
    "body_hash": "7b7aee03144f12f427f482b09319db00279bfa516d415804feaf9a96525fb887",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "magic_prompt_aspect_ratio"
   },
   "ideogram4.magic_prompt_reference": {
    "body_hash": "2f400ca7247aa8203b9de93b7b4339a562718a75fefd1ab3d897610bb561718c",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "magic_prompt_reference"
   },
   "ideogram4.snapback": {
    "body_hash": "5adfc8058bbbb4201f384054fd6747de3e360012f744a3f183d6e5a421ffebfa",
-   "commit": "56af7a59",
+   "commit": "9088485f",
    "local_delta": null,
    "source": "comfy_extras/nodes_ideogram4.py",
    "symbol": "snapback"
