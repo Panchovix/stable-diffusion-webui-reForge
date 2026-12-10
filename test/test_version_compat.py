@@ -16,14 +16,14 @@ def run_checks():
     info = sysinfo.get_dict()
 
     return {
-        "forge_version.release == '2.0.0'": getattr(forge_version, "release", None) == "2.0.0",
+        "forge_version.release == '2.1.0'": getattr(forge_version, "release", None) == "2.1.0",
         "forge_version.version keeps '1.10.1'": "1.10.1" in forge_version.version,
         "launch_utils.git_tag() starts with 'f1'": tag.startswith("f1"),
-        "ui.versions_html() contains 'reForge', 'v2.0.0', and git_tag()": (
-            "reForge" in versions and "v2.0.0" in versions and tag in versions
+        "ui.versions_html() contains 'reForge', 'v2.1.0', and git_tag()": (
+            "reForge" in versions and "v2.1.0" in versions and tag in versions
         ),
-        "sysinfo.get_dict() has Release with '2.0.0' and Version starting with 'f1'": (
-            "2.0.0" in info.get("Release", "") and info.get("Version", "").startswith("f1")
+        "sysinfo.get_dict() has Release with '2.1.0' and Version starting with 'f1'": (
+            "2.1.0" in info.get("Release", "") and info.get("Version", "").startswith("f1")
         ),
     }
 
