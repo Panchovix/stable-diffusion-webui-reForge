@@ -81,6 +81,24 @@ def excluded_params(name, function=None, spec=None):
     return excluded
 
 
+def _hint_param_defaults(name):
+    from modules_forge import family_hints
+
+    out = {}
+    spec_defs = (family_hints.RECIPES.get(name) or {}).get('defaults')
+    if isinstance(spec_defs, dict):
+        for k, v in spec_defs.items():
+            if isinstance(v, (bool, int, float, str)):
+                out[k] = v
+    for hint in family_hints.HINTS.values():
+        raw = ((hint.get('defaults') or {}).get('recipes') or {}).get(name)
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(v, (bool, int, float, str)):
+                    out.setdefault(k, v)
+    return out
+
+
 def recipe_fields(name, exclude=()):
     """Derive scalar UI FieldSpec descriptors for recipe `name` from its signature and RECIPES metadata."""
     from modules_forge import family_hints, native_pipeline
@@ -91,12 +109,13 @@ def recipe_fields(name, exclude=()):
         return []
     skip = excluded_params(name, function, spec) | set(exclude)
     choices_map = spec.get('choices') or {}
+    hint_defaults = _hint_param_defaults(name)
     out = []
     for param_name, param in inspect.signature(function).parameters.items():
         if param_name in skip:
             continue
         choices = choices_map.get(param_name)
-        default = param.default
+        default = hint_defaults[param_name] if (param.default is inspect.Parameter.empty and param_name in hint_defaults) else param.default
         if default is inspect.Parameter.empty:
             continue
         if default is None and choices is None:

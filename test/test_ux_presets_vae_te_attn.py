@@ -318,10 +318,17 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
     assert save_then["targets"] == [(None, "then")] and save_then["backend_fn"] is False and "closePopup" in (save_then.get("js") or "")
     assert save_apply_then["targets"] == [(None, "then")] and save_apply_then["backend_fn"] is False and "closePopup" in (save_apply_then.get("js") or "")
 
-    # Live negative visibility callbacks
+    # Live negative + dynamic schedule visibility callbacks
     assert demo.fns[cfg_vis_dep[0]["id"]].fn("", "4.0")["visible"] is True
     assert demo.fns[cfg_vis_dep[0]["id"]].fn("", "1.0")["visible"] is False
-    assert demo.fns[ckpt_vis_dep[0]["id"]].fn("ACE-Step", "5.0")["visible"] is False
+    ace_vis = demo.fns[ckpt_vis_dep[0]["id"]].fn("ACE-Step", "5.0")
+    assert ace_vis[0]["visible"] is False and ace_vis[1]["visible"] is True and ace_vis[1]["label"] == "Shift (flow)"
+    anima_vis = demo.fns[ckpt_vis_dep[0]["id"]].fn("Anima", "4.0")
+    assert anima_vis[0]["visible"] is True and anima_vis[1]["visible"] is True and anima_vis[1]["label"] == "Shift (flow)"
+    krea_vis = demo.fns[ckpt_vis_dep[0]["id"]].fn("Krea2", "1.0")
+    assert krea_vis[0]["visible"] is False and krea_vis[1]["visible"] is True and krea_vis[1]["label"] == "Mu (flux)" and krea_vis[2]["visible"] is True
+    i46_vis = demo.fns[ckpt_vis_dep[0]["id"]].fn("Ideogram46", "1.0")
+    assert i46_vis[1]["visible"] is False and i46_vis[2]["visible"] is False and i46_vis[3]["visible"] is False and all(u["visible"] is True for u in i46_vis[4:])
 
     # Invoke inline starters -> ensure no prompts on starters -> open Anima vs Krea2
     res_starters = demo.fns[starters_dep[0]["id"]].fn()

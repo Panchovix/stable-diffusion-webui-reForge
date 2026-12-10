@@ -352,6 +352,21 @@ def patch_unet(p, is_refiner=False, hooks=True):
         model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
         if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.get_model_object('model_sampling') is ztsnr[2]():
             model_wrap.model_patcher = unet
+    shift_val = getattr(p, 'shift', None)
+    if not is_refiner and shift_val is not None and getattr(p, 'advanced_model_sampling', None) is None:
+        import comfy.model_sampling
+        ms = p.sd_model.forge_objects.unet.get_model_object('model_sampling')
+        if isinstance(ms, comfy.model_sampling.ModelSamplingDiscreteFlow) and type(ms).sigma is comfy.model_sampling.ModelSamplingDiscreteFlow.sigma:
+            f_shift = float(shift_val)
+            if f_shift > 0 and f_shift != getattr(ms, 'shift', None):
+                from modules_forge.comfy_recipes import model_advanced
+                patched_flow = model_advanced.model_sampling_sd3(p.sd_model.forge_objects.unet, f_shift, multiplier=getattr(ms, 'multiplier', 1000))
+                p.sd_model.forge_objects.unet = patched_flow
+                model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
+                if getattr(model_wrap, 'model_patcher', None) is not None:
+                    model_wrap.model_patcher = patched_flow
+                if hasattr(p, 'extra_generation_params') and isinstance(p.extra_generation_params, dict):
+                    p.extra_generation_params['Shift'] = f_shift
     hook_specs = getattr(p, '_lora_hook_specs', None)
     if hook_specs and hooks:
         from modules_forge import lora_hooks
@@ -392,17 +407,27 @@ def generation(p):
     from modules.shared import opts
 
     ams = getattr(p, 'advanced_model_sampling', None)
-    force_apply_ztsnr = ams is not None and ztsnr_ams_discreto(*ams)
+    p_ztsnr = getattr(p, 'ztsnr', None) if p is not None else None
+    explicit_ztsnr = p_ztsnr if (ams is None and isinstance(p_ztsnr, bool)) else None
+    force_apply_ztsnr = (ams is not None and ztsnr_ams_discreto(*ams)) or (explicit_ztsnr is True)
     rescale = (
         (
             force_apply_ztsnr if ams is not None and ams[0] == "Discrete"
-            else opts.sd_noise_schedule == "Zero Terminal SNR" or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)
+            else (explicit_ztsnr if explicit_ztsnr is not None else (opts.sd_noise_schedule == "Zero Terminal SNR" or (hasattr(p.sd_model, 'ztsnr') and p.sd_model.ztsnr)))
         )
         and p is not None
         and opts.sampling_host_mode != "nativo"
     )
     override = rescale and not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False)
-    pristine = p.sd_model.forge_objects.unet.get_model_object('model_sampling') if rescale else None
+    raw_pristine = p.sd_model.forge_objects.unet.get_model_object('model_sampling') if p is not None and getattr(getattr(p, 'sd_model', None), 'forge_objects', None) is not None else None
+    pristine = raw_pristine if rescale else None
+    disable_builtin_ztsnr = (
+        explicit_ztsnr is False
+        and p is not None
+        and opts.sampling_host_mode != "nativo"
+        and isinstance(raw_pristine, ModelSamplingDiscrete)
+        and bool(getattr(raw_pristine, 'zsnr', False) or getattr(p.sd_model, 'ztsnr', False))
+    )
     rescale_sigmas = rescale and (not getattr(pristine, 'zsnr', False) or opts.use_old_ztsnr_double_rescale)
     refiner = getattr(p, 'refiner_checkpoint_info', None)
     logger.debug(
@@ -420,6 +445,10 @@ def generation(p):
     modified = None
     table_key = None
     try:
+        if explicit_ztsnr is not None and isinstance(raw_pristine, ModelSamplingDiscrete):
+            model_default_ztsnr = bool(getattr(p.sd_model, 'ztsnr', False))
+            if explicit_ztsnr != model_default_ztsnr and isinstance(getattr(p, 'extra_generation_params', None), dict):
+                p.extra_generation_params['Zero Terminal SNR'] = explicit_ztsnr
         if rescale:
             # p.sd_model can switch to the refiner during p.sample, so keep the patched model
             ztsnr_model = p.sd_model
@@ -438,6 +467,16 @@ def generation(p):
                 # fixed devices by rule: rescale on a CPU fp32 copy, table and its log on table_device()
                 ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, rescale_zero_terminal_snr_sigmas(sigmas).to(table_device()))
                 _generations[id(p)] = (weakref.ref(ztsnr_model), ztsnr_model_sampling, weakref.ref(pristine))
+            ztsnr_model = weakref.ref(ztsnr_model)
+        elif disable_builtin_ztsnr:
+            ztsnr_model = p.sd_model
+            ztsnr_alphas_cumprod = ztsnr_model.alphas_cumprod
+            if getattr(raw_pristine, 'zsnr', False) and hasattr(ztsnr_model, 'alphas_cumprod'):
+                abar = ztsnr_alphas_cumprod.to("cpu", torch.float32)
+                ztsnr_model_sampling = copy.deepcopy(raw_pristine)
+                ztsnr_model_sampling.zsnr = False
+                ModelSamplingDiscrete.set_sigmas(ztsnr_model_sampling, (((1.0 - abar) / abar) ** 0.5).to(table_device()))
+                _generations[id(p)] = (weakref.ref(ztsnr_model), ztsnr_model_sampling, weakref.ref(raw_pristine))
             ztsnr_model = weakref.ref(ztsnr_model)
         if modifiers:
             modified = modify_alphas_cumprod(p, modifiers)

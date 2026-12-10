@@ -33,6 +33,8 @@ parts = {}
 clip_options = {}
 watched = []
 memo = types.SimpleNamespace(state=None)
+_header_sampling_cache = {}
+_class_sampling_cache = {}
 
 
 def reset():
@@ -40,6 +42,8 @@ def reset():
     parts.clear()
     clip_options.clear()
     watched.clear()
+    _header_sampling_cache.clear()
+    _class_sampling_cache.clear()
     memo.state = None
 
 
@@ -89,6 +93,343 @@ def shift_label(sampling):
     if isinstance(sampling, comfy.model_sampling.ModelSamplingDiscreteFlow) and type(sampling).sigma is comfy.model_sampling.ModelSamplingDiscreteFlow.sigma:
         return 'Shift (flow)' if getattr(sampling, 'audio_shift', None) is None else 'Shift (video and audio)'
     return None
+
+
+def _infer_native_class_sampling(cls_name):
+    if not cls_name:
+        return None
+    if cls_name in _class_sampling_cache:
+        return _class_sampling_cache[cls_name]
+    import inspect
+    import re
+    import comfy.model_base
+    import comfy.supported_models
+
+    cls = next((c for c in comfy.supported_models.models if c.__name__ == cls_name), None)
+    if cls is None:
+        _class_sampling_cache[cls_name] = None
+        return None
+    ms = None
+    try:
+        ms = cls({'disable_unet_model_creation': True}).get_model({}).model_sampling
+    except Exception:
+        try:
+            src = inspect.getsource(cls.get_model)
+            if 'pdd_sigmas' not in src and 'ModelSamplingPDD' not in src:
+                mt = None
+                m_type = re.search(r'ModelType\.([A-Z0-9_]+)', src)
+                if m_type:
+                    mt = getattr(comfy.model_base.ModelType, m_type.group(1), None)
+                if mt is None:
+                    m_base = re.search(r'model_base\.([A-Za-z0-9_]+)\s*\(', src)
+                    base_name = m_base.group(1) if m_base else cls_name
+                    base_cls = getattr(comfy.model_base, base_name, None)
+                    if base_cls is not None:
+                        param = inspect.signature(base_cls.__init__).parameters.get('model_type')
+                        if param is not None and isinstance(param.default, comfy.model_base.ModelType):
+                            mt = param.default
+                if mt is not None:
+                    dummy_cfg = types.SimpleNamespace(sampling_settings=dict(getattr(cls, 'sampling_settings', {}) or {}))
+                    ms = comfy.model_base.model_sampling(dummy_cfg, mt)
+        except Exception:
+            ms = None
+    _class_sampling_cache[cls_name] = ms
+    return ms
+
+
+def shift_label_from_kind(shift_kind):
+    if shift_kind == 'flux':
+        return 'Mu (flux)'
+    if shift_kind == 'flow':
+        return 'Shift (flow)'
+    if shift_kind == 'av':
+        return 'Shift (video and audio)'
+    return None
+
+
+def sigmas_recipe_names(family=None):
+    from modules_forge import family_hints
+    names = tuple(
+        name for name, spec in family_hints.RECIPES.items()
+        if spec.get('applies_to') == 'sigmas' and recipe_ui.recipe_fields(name)
+    )
+    if family is None:
+        return names
+    fam_recipes = getattr(family, 'recipes', None) or ()
+    return tuple(name for name in names if name in fam_recipes)
+
+
+def family_supports_mu_by_resolution(family):
+    if family is None:
+        return False
+    if (getattr(family, 'defaults', None) or {}).get('mu_by_resolution') is not None:
+        return True
+    return any((spec or {}).get('mu_by_resolution') is not None for spec in (getattr(family, 'variants', None) or {}).values())
+
+
+def _read_yaml_parameterization(filename):
+    base, _ = os.path.splitext(filename)
+    yaml_path = base + '.yaml'
+    if not os.path.isfile(yaml_path):
+        return None
+    try:
+        import yaml
+        with open(yaml_path, 'r', encoding='utf-8') as f:
+            cfg = yaml.safe_load(f) or {}
+        params = ((cfg.get('model') or {}).get('params') or {})
+        if params.get('parameterization') in ('v', 'flow', 'eps'):
+            return params['parameterization']
+        denoiser_params = ((params.get('denoiser_config') or {}).get('params') or {})
+        scaling_target = str((denoiser_params.get('scaling_config') or {}).get('target') or '')
+        if scaling_target.endswith('.VScaling'):
+            return 'v'
+    except Exception:
+        return None
+    return None
+
+
+def classic_header_sampling_info(filename):
+    """Inspect a classic checkpoint's safetensors/YAML header without loading tensor weights."""
+    from modules_forge import forge_loader
+    if not filename or not os.path.isfile(filename):
+        return {'prediction': 'eps', 'ztsnr': False, 'shift': None, 'source': 'default', 'advanced_needed': False}
+    real = os.path.realpath(filename)
+    try:
+        st = os.stat(real)
+        cache_key = (real, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {'prediction': 'eps', 'ztsnr': False, 'shift': None, 'source': 'default', 'advanced_needed': False}
+    cached = _header_sampling_cache.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
+    keys_map = {}
+    metadata = {}
+    low = real.lower()
+    if low.endswith(('.safetensors', '.sft')):
+        try:
+            import json
+            import struct
+            with open(real, 'rb') as f:
+                raw_len = f.read(8)
+                if len(raw_len) == 8:
+                    hdr_len = struct.unpack('<Q', raw_len)[0]
+                    if 0 < hdr_len <= 100 * 1024 * 1024:
+                        hdr = json.loads(f.read(hdr_len))
+                        if isinstance(hdr, dict):
+                            meta = hdr.get('__metadata__')
+                            if isinstance(meta, dict):
+                                metadata = meta
+                            for sentinel in ('v_pred', 'ztsnr'):
+                                if sentinel in hdr:
+                                    keys_map[sentinel] = True
+        except Exception:
+            pass
+    yaml_param = _read_yaml_parameterization(filename)
+    info = forge_loader.detect_sampling_info(keys_map, metadata, yaml_parameterization=yaml_param)
+    _header_sampling_cache[cache_key] = dict(info)
+    return info
+
+
+def classic_loaded_sampling(model):
+    """Return classic ('flow' or 'v') UI sampling metadata when `model` is a loaded A1111-mode model."""
+    if model is None:
+        return None
+    fam = getattr(model, 'family', None)
+    if fam is not None and getattr(fam, 'sampling_mode', 'a1111') == 'native':
+        return None
+    info = getattr(model, 'sampling_info', None)
+    if not isinstance(info, dict):
+        return None
+    pred = info.get('prediction')
+    if pred == 'flow':
+        objects = getattr(model, 'forge_objects_original', None) or getattr(model, 'forge_objects', None)
+        unet = getattr(objects, 'unet', None)
+        ms = unet.get_model_object('model_sampling') if unet is not None and hasattr(unet, 'get_model_object') else None
+        s_label = (shift_label(ms) if ms is not None else None) or 'Shift (flow)'
+        s_def = getattr(ms, 'shift', None)
+        if s_def is None:
+            s_def = info.get('shift')
+        return {
+            'kind': 'flow',
+            'label': 'Model sampling (Flow)',
+            'shift_label': s_label,
+            'shift_default': float(1.0 if s_def is None else s_def),
+        }
+    if pred == 'v':
+        return {
+            'kind': 'v',
+            'label': 'Model sampling (v-pred)',
+            'ztsnr_default': bool(getattr(model, 'ztsnr', info.get('ztsnr', False))),
+        }
+    return None
+
+
+def checkpoint_sampling_profile(checkpoint=None):
+    """Resolve schedule capabilities for a checkpoint name or CheckpointInfo without loading weights."""
+    empty = {
+        'known': False,
+        'mode': None,
+        'family': None,
+        'variant': 'None',
+        'prediction': None,
+        'shift_label': None,
+        'shift_default': None,
+        'supports_shift': False,
+        'supports_mu_by_resolution': False,
+        'supports_ztsnr': False,
+        'ztsnr_default': None,
+        'sigmas_recipes': (),
+    }
+    if checkpoint is None:
+        return empty
+    from modules import sd_models
+
+    info = None
+    raw_name = ''
+    if isinstance(checkpoint, str):
+        raw_name = checkpoint.strip()
+        if not raw_name or raw_name == 'None':
+            return empty
+        info = sd_models.checkpoint_aliases.get(raw_name)
+        if info is None and sd_models.checkpoints_list:
+            info = sd_models.get_closet_checkpoint_match(raw_name)
+    else:
+        info = checkpoint
+        raw_name = getattr(info, 'title', None) or getattr(info, 'name', None) or getattr(info, 'filename', None) or ''
+
+    loaded_model = getattr(sd_models.model_data, 'sd_model', None)
+    loaded_info = getattr(loaded_model, 'sd_checkpoint_info', None) if loaded_model is not None else None
+    is_loaded = (
+        info is not None
+        and loaded_info is not None
+        and (
+            (getattr(info, 'filename', None) and getattr(info, 'filename', None) == getattr(loaded_info, 'filename', None))
+            or (getattr(info, 'title', None) and getattr(info, 'title', None) == getattr(loaded_info, 'title', None))
+        )
+    )
+
+    fam = None
+    if info is not None:
+        fam = checkpoint_family(info)
+    if fam is None and raw_name:
+        from modules_forge import families, family_hints
+        import comfy.supported_models
+        low = os.path.basename(raw_name).lower()
+        stem = os.path.splitext(low)[0]
+        raw_low = raw_name.lower()
+        by_cls = {c.__name__: c for c in comfy.supported_models.models}
+        for cls_name, spec in family_hints.HINTS.items():
+            lbl = (spec.get('label') or '').lower()
+            if cls_name.lower() in (raw_low, low, stem) or (lbl and lbl in (raw_low, low, stem)):
+                fam = families.describe(by_cls[cls_name]) if cls_name in by_cls else types.SimpleNamespace(
+                    name=cls_name, sampling_mode='native', shift_kind=None, shift_default=None,
+                    variants=spec.get('variants'), defaults=spec.get('defaults'),
+                    negative_cond=spec.get('negative_cond'), recipes=spec.get('recipes') or (),
+                )
+                break
+
+    if fam is not None and getattr(fam, 'sampling_mode', 'native') == 'native':
+        fname = getattr(info, 'filename', None) or raw_name
+        variant = detect_variant(fam, fname)
+        defaults = family_defaults(fam, variant)
+        sig_recs = sigmas_recipe_names(fam)
+        has_default_sigmas_recipe = any(recipe_ui.recipe_defaults(r, fam, variant)[0] for r in sig_recs)
+        s_label = None
+        s_def = defaults.get('shift', getattr(fam, 'shift_default', None))
+        if isinstance(s_def, tuple):
+            s_def = s_def[0]
+        if not has_default_sigmas_recipe:
+            if is_loaded:
+                _, _, live_sampling = loaded()
+                if live_sampling is not None:
+                    s_label = shift_label(live_sampling)
+                    if s_def is None and s_label is not None:
+                        s_def = getattr(live_sampling, 'shift', None)
+            if s_label is None:
+                inferred_ms = _infer_native_class_sampling(getattr(fam, 'cls', None) or getattr(fam, 'name', None))
+                if inferred_ms is not None:
+                    s_label = shift_label(inferred_ms)
+                    if s_def is None and s_label is not None:
+                        s_def = getattr(inferred_ms, 'shift', None)
+            if s_label is None:
+                s_kind = getattr(fam, 'shift_kind', None)
+                if s_kind is None and 'shift' in defaults:
+                    s_kind = 'flow'
+                s_label = shift_label_from_kind(s_kind)
+        return {
+            'known': True,
+            'mode': 'native',
+            'family': fam,
+            'variant': variant,
+            'prediction': None,
+            'shift_label': s_label,
+            'shift_default': float(s_def) if (s_label is not None and s_def is not None) else None,
+            'supports_shift': s_label is not None,
+            'supports_mu_by_resolution': family_supports_mu_by_resolution(fam),
+            'supports_ztsnr': False,
+            'ztsnr_default': None,
+            'sigmas_recipes': sig_recs,
+        }
+
+    if is_loaded:
+        classic = classic_loaded_sampling(loaded_model)
+        if classic is not None and classic['kind'] == 'flow':
+            return {
+                'known': True,
+                'mode': 'a1111',
+                'family': None,
+                'variant': 'None',
+                'prediction': 'flow',
+                'shift_label': classic['shift_label'],
+                'shift_default': classic['shift_default'],
+                'supports_shift': True,
+                'supports_mu_by_resolution': False,
+                'supports_ztsnr': False,
+                'ztsnr_default': None,
+                'sigmas_recipes': (),
+            }
+        if classic is not None and classic['kind'] == 'v':
+            return {
+                'known': True,
+                'mode': 'a1111',
+                'family': None,
+                'variant': 'None',
+                'prediction': 'v',
+                'shift_label': None,
+                'shift_default': None,
+                'supports_shift': False,
+                'supports_mu_by_resolution': False,
+                'supports_ztsnr': True,
+                'ztsnr_default': classic['ztsnr_default'],
+                'sigmas_recipes': (),
+            }
+        return dict(empty, known=True, mode='a1111', prediction='eps')
+
+    filename = getattr(info, 'filename', None) if info is not None else None
+    if filename and os.path.isfile(filename):
+        s_info = classic_header_sampling_info(filename)
+        pred = s_info.get('prediction', 'eps')
+        is_flow = pred == 'flow'
+        is_v = pred == 'v'
+        return {
+            'known': True,
+            'mode': 'a1111',
+            'family': None,
+            'variant': 'None',
+            'prediction': pred,
+            'shift_label': 'Shift (flow)' if is_flow else None,
+            'shift_default': float(s_info.get('shift') or 1.0) if is_flow else None,
+            'supports_shift': is_flow,
+            'supports_mu_by_resolution': False,
+            'supports_ztsnr': is_v,
+            'ztsnr_default': bool(s_info.get('ztsnr', False)) if is_v else None,
+            'sigmas_recipes': (),
+        }
+
+    if info is not None:
+        return dict(empty, known=True, mode='a1111', prediction='eps')
+    return empty
 
 
 def detect_variant(family, name):
@@ -313,7 +654,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     from modules.ui_components import FormRow
     from modules_forge import family_hints, family_ui
 
-    c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None,
+    c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, ztsnr=None, sigmas_recipes=None,
                               low_noise_expert=None, expert_split=None, expert_boundary=None, low_noise_cfg=None,
                               dual_connector=None, dual_connector_strength=None, dual_connector_negative=None, dual_connector_neg_strength=None,
                               references=None, images=[], enhancer=None, enhance=None,
@@ -330,6 +671,8 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
             with FormRow():
                 c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
                 c.mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
+                c.ztsnr = gr.Checkbox(label='Zero Terminal SNR', value=False, visible=False, elem_id=elem_id('family_ztsnr'))
+            c.sigmas_recipes = recipe_ui.build_panel(elem_id, sigmas_recipe_names(), toggle=True, accordion=False, visible=False)
             with FormRow():
                 c.low_noise_expert = gr.Dropdown(label='Low-noise expert', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_low_noise_expert'))
                 c.expert_split = gr.Dropdown(label='Expert split', choices=['sigma', 'step'], value='sigma', visible=False, elem_id=elem_id('family_expert_split'))
@@ -415,9 +758,16 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                     c.generate_audio_codes = gr.Checkbox(label='Audio codes', value=defaults['generate_audio_codes'], elem_id=elem_id('family_generate_audio_codes'))
             if 'audio_recipes' in sections:
                 c.audio_recipes = recipe_ui.build_panel(elem_id, AUDIO_RECIPES, toggle=True, accordion=True, visible=False)
+    def _pasted_ztsnr(d):
+        raw = d.get('Zero Terminal SNR')
+        if raw is None:
+            return None
+        return str(raw).strip().lower() in ('true', '1', 'yes', 'on')
+
     fields = [
         (c.variant, 'Variant', 'variant'),
         (c.shift, lambda d: d.get('Shift', d.get('Mu')), 'shift'),
+        (c.ztsnr, _pasted_ztsnr, None),
         (c.low_noise_expert, lambda d: d.get('Low-noise expert', 'None'), 'low_noise_expert'),
         (c.expert_split, lambda d: d.get('Expert split', 'sigma'), 'expert_split'),
         (c.expert_boundary, 'Expert boundary', 'expert_boundary'),
@@ -439,16 +789,20 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
         fields.append((c.camera_pose, pasted_camera_pose, 'camera_pose'))
     fields += [(getattr(c, key), pasted_music(key), None) for key in MUSIC_ARGS]
     c.paste_fields = [PasteField(component, target, api=api) for component, target, api in fields if component is not None]
+    if c.sigmas_recipes is not None:
+        c.paste_fields += c.sigmas_recipes.paste_fields
     if c.video_recipes is not None:
         c.paste_fields += c.video_recipes.paste_fields
     if c.audio_recipes is not None:
         c.paste_fields += c.audio_recipes.paste_fields
     named = [(name, getattr(c, name)) for name in (
-        'variant', 'shift', 'mu_by_resolution', 'low_noise_expert', 'expert_split', 'expert_boundary', 'low_noise_cfg',
+        'variant', 'shift', 'mu_by_resolution', 'ztsnr', 'low_noise_expert', 'expert_split', 'expert_boundary', 'low_noise_cfg',
         'dual_connector', 'dual_connector_strength', 'dual_connector_negative', 'dual_connector_neg_strength',
         'frames', 'fps', 'video_mode',
         *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
     )]
+    if c.sigmas_recipes is not None:
+        named += list(zip(c.sigmas_recipes.names, c.sigmas_recipes.inputs))
     if c.video_recipes is not None:
         named += list(zip(c.video_recipes.names, c.video_recipes.inputs))
     if c.audio_recipes is not None:
@@ -537,7 +891,21 @@ def setup_values(p, values, checkpoint=None, controls=None):
         model, family, sampling = loaded()
         checkpoint = getattr(model, 'sd_checkpoint_info', None), family, sampling
     info, family, sampling = checkpoint
+    xyz_overrides = getattr(p, '_xyz_family_overrides', ())
     if family is None:
+        sd_model = getattr(p, 'sd_model', None) or model
+        classic = classic_loaded_sampling(sd_model) if sd_model is not None else None
+        if classic is None and info is not None and getattr(info, 'filename', None):
+            h_info = classic_header_sampling_info(info.filename)
+            if h_info.get('prediction') == 'flow':
+                classic = {'kind': 'flow', 'shift_default': float(h_info.get('shift') or 1.0)}
+            elif h_info.get('prediction') == 'v':
+                classic = {'kind': 'v', 'ztsnr_default': bool(h_info.get('ztsnr', False))}
+        if classic is not None:
+            if classic['kind'] == 'flow' and 'shift' not in xyz_overrides and values.get('shift') and getattr(p, 'shift', None) is None:
+                p.shift = float(values['shift'])
+            elif classic['kind'] == 'v' and 'ztsnr' not in xyz_overrides and 'ztsnr' in values and getattr(p, 'ztsnr', None) is None:
+                p.ztsnr = bool(values['ztsnr'])
         return
     variant = values.get('variant')
     chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(info, 'filename', None))
@@ -571,9 +939,10 @@ def setup_values(p, values, checkpoint=None, controls=None):
             p.recipes = dict(p.recipes or {}, **{MUSIC_RECIPE: dict((p.recipes or {}).get(MUSIC_RECIPE) or {}, **changed)})
     if family.kind == 'audio' and getattr(controls, 'audio_recipes', None) is not None:
         _merge_recipes(p, recipe_ui.extract(controls.audio_recipes, values, family, chosen))
+    if getattr(controls, 'sigmas_recipes', None) is not None:
+        _merge_recipes(p, recipe_ui.extract(controls.sigmas_recipes, values, family, chosen))
     if 'images' in values and family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *values['images'])
-    xyz_overrides = getattr(p, '_xyz_family_overrides', ())
     if 'variant' not in xyz_overrides and variant in (family.variants or {}):
         p.variant = variant
     if 'shift' not in xyz_overrides and shift_label(sampling) is not None and values.get('shift'):
@@ -594,18 +963,36 @@ def setup_values(p, values, checkpoint=None, controls=None):
         _apply_dual_connector(p, values, model)
 
 
-def apply_defaults(variant, negative):
+def apply_defaults(variant, negative, controls=None):
+    from modules import sd_models
     model, family, sampling = loaded()
+    extra_comps = []
+    if controls is not None:
+        if controls.ztsnr is not None:
+            extra_comps.append(controls.ztsnr)
+        extra_comps.extend(recipe_ui.output_components(controls.sigmas_recipes))
     if family is None:
-        return [gr.update()] * 4
+        raw_model = model if model is not None else getattr(sd_models.model_data, 'sd_model', None)
+        classic = classic_loaded_sampling(raw_model)
+        base_out = [gr.update(), gr.update(), gr.update(), gr.update()]
+        if classic is not None and classic['kind'] == 'flow':
+            base_out[3] = gr.update(value=classic['shift_default'])
+        extra_map = {}
+        if controls is not None and controls.ztsnr is not None and classic is not None and classic['kind'] == 'v':
+            extra_map[controls.ztsnr] = gr.update(value=classic['ztsnr_default'])
+        return [*base_out, *[extra_map.get(comp, gr.update()) for comp in extra_comps]]
     values = family_defaults(family, variant)
     shift = values.get('shift', getattr(sampling, 'shift', None)) if shift_label(sampling) is not None else None
-    return [
+    base_out = [
         gr.update(value=values['steps']) if 'steps' in values else gr.update(),
         gr.update(value=values['cfg']) if 'cfg' in values else gr.update(),
         gr.update(value=values['negative']) if values.get('negative') and not (negative or '').strip() else gr.update(),
         gr.update(value=shift) if shift is not None else gr.update(),
     ]
+    if not extra_comps:
+        return base_out
+    sig_updates = recipe_ui.refresh_updates(controls.sigmas_recipes, family, variant, fresh=True)
+    return [*base_out, *[sig_updates.get(comp, gr.update()) for comp in extra_comps]]
 
 
 def clip_option(key, family):
@@ -650,7 +1037,11 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
     if tab.negative is not None and tab.negative not in watched:
         watched.append(tab.negative)
     if controls.defaults is not None:
-        controls.defaults.click(fn=apply_defaults, inputs=[controls.variant, negative], outputs=[steps, cfg, negative, controls.shift], show_progress=False)
+        default_outputs = [steps, cfg, negative, controls.shift]
+        if controls.ztsnr is not None:
+            default_outputs.append(controls.ztsnr)
+        default_outputs.extend(recipe_ui.output_components(controls.sigmas_recipes))
+        controls.defaults.click(fn=lambda var, neg, _c=controls: apply_defaults(var, neg, controls=_c), inputs=[controls.variant, negative], outputs=default_outputs, show_progress=False)
         controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
     if controls.variant is not None and controls.expert_boundary is not None:
         def boundary_for_variant(variant):
@@ -748,7 +1139,8 @@ def outputs():
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         c = tab.controls
-        found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution,
+        found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, c.ztsnr,
+                                *recipe_ui.output_components(c.sigmas_recipes),
                                 c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
                                 c.dual_connector, c.dual_connector_strength, c.dual_connector_negative, c.dual_connector_neg_strength,
                                 tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler,
@@ -809,6 +1201,10 @@ def refresh(previous, *values):
             chosen_variant = v.variant
         dual = dual_expert_spec(v.family, chosen_variant)
         conn_visible, conn_choices, conn_default = _dual_connector_state(model, v.family)
+        sig_names = sigmas_recipe_names(v.family) if v.family is not None else ()
+        classic = classic_loaded_sampling(model) if (v.family is None and tab.kinds is None) else None
+        classic_flow = classic is not None and classic['kind'] == 'flow'
+        classic_v = classic is not None and classic['kind'] == 'v'
         auto_apply = bool(getattr(shared.opts, 'family_auto_apply_defaults', False)) and fresh and previous is not None and v.family is not None
         defaults = family_defaults(v.family, chosen_variant) if auto_apply else {}
         tab_steps, tab_cfg, tab_negative = getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)
@@ -820,16 +1216,25 @@ def refresh(previous, *values):
             put(tab_steps, gr.update())
             put(tab_cfg, gr.update())
             put(tab_negative, gr.update())
-        put(c.accordion, gr.update(visible=v.family is not None and bool(v.variants or v.shift or dual or conn_visible), label=label(v.family) if v.family is not None else 'Family'))
+        accordion_visible = (v.family is not None and bool(v.variants or v.shift or dual or conn_visible or sig_names)) or classic is not None
+        accordion_label = label(v.family) if v.family is not None else (classic['label'] if classic is not None else 'Family')
+        put(c.accordion, gr.update(visible=accordion_visible, label=accordion_label))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
         put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
         put(c.variant, gr.update(visible=bool(v.variants), choices=['None', *v.variants], **({'value': v.variant} if fresh else {})))
-        put(c.defaults, gr.update(visible=v.family is not None))
-        shift_val = defaults['shift'] if (auto_apply and 'shift' in defaults) else (sampling.shift if v.shift is not None else None)
-        put(c.shift, gr.update(visible=v.shift is not None, label=v.shift or 'Shift', **({'value': shift_val} if fresh and v.shift is not None else {})))
+        put(c.defaults, gr.update(visible=v.family is not None or classic is not None))
+        eff_shift_label = v.shift if v.family is not None else (classic['shift_label'] if classic_flow else None)
+        shift_val = (
+            defaults['shift'] if (auto_apply and 'shift' in defaults)
+            else (sampling.shift if v.shift is not None else (classic['shift_default'] if classic_flow else None))
+        )
+        put(c.shift, gr.update(visible=eff_shift_label is not None, label=eff_shift_label or 'Shift', **({'value': shift_val} if fresh and eff_shift_label is not None else {})))
         mu = mu_default(v.family, v.variant) if v.family is not None else None
         put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None else {})))
+        put(c.ztsnr, gr.update(visible=classic_v, **({'value': classic['ztsnr_default']} if fresh and classic_v else {})))
+        if c.sigmas_recipes is not None:
+            out.update(recipe_ui.refresh_updates(c.sigmas_recipes, v.family, chosen_variant, fresh=fresh))
         expert_choices = dual_expert_items(v.family, chosen_variant, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)) if dual is not None else ['None']
         put(c.low_noise_expert, gr.update(visible=dual is not None, choices=expert_choices, **({'value': 'None'} if fresh else {})))
         put(c.expert_split, gr.update(visible=dual is not None, **({'value': 'sigma'} if fresh else {})))

@@ -109,6 +109,7 @@ FAMILY_FIELDS = [
     {"key": "recipes", "type": Optional[dict[str, Any]], "default": None, "description": "family recipes by name: null or false turns one off, true keeps its defaults, an object sets its arguments"},
     {"key": "shift", "type": Optional[float], "default": None, "description": "shift of a flow model or mu of a flux model; without it the model class value applies"},
     {"key": "mu_by_resolution", "type": Optional[bool], "default": None, "description": "mu from the image size, for the variants that declare it"},
+    {"key": "ztsnr", "type": Optional[bool], "default": None, "description": "enable or disable zero terminal SNR on a discrete v-prediction model; without it the checkpoint value applies"},
     {"key": "frames", "type": Optional[Annotated[int, Field(ge=1)]], "default": None, "description": "frames of a video model, rounded up to the frame rule of the family"},
     {"key": "fps", "type": Optional[Annotated[float, Field(gt=0)]], "default": None, "description": "frames per second of a video model"},
     {"key": "video_upscaler", "type": Optional[str], "default": None, "description": "upscaler for the frames of a video model, a name from /sdapi/v1/upscalers: it runs on the decoded frames before the video is saved, the audio is kept"},

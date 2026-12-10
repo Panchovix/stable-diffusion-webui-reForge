@@ -201,6 +201,7 @@ class StableDiffusionProcessing:
     expert_split: str = None
     low_noise_cfg: float = None
     mu_by_resolution: bool = None
+    ztsnr: bool = None
     frames: int = None
     fps: float = None
     video_upscaler: str = None

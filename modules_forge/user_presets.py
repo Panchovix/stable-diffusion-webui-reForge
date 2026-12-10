@@ -17,7 +17,7 @@ PROMPT_PREFIX_FIELDS = ("prompt_prefix", "negative_prompt_prefix")
 POSITIVE_INT_FIELDS = ("steps", "width", "height", "batch_size")
 NONNEG_INT_FIELDS = ("hr_second_pass_steps", "hr_resize_x", "hr_resize_y")
 NONNEG_FLOAT_FIELDS = ("cfg_scale", "denoising_strength", "shift", "hr_scale", "hr_cfg")
-BOOL_FIELDS = ("enable_hr",)
+BOOL_FIELDS = ("enable_hr", "mu_by_resolution", "ztsnr")
 
 HIRES_FIELDS = (
     "enable_hr",
@@ -41,6 +41,8 @@ SHARED_TAB_FIELDS = (
     "batch_size",
     "denoising_strength",
     "shift",
+    "mu_by_resolution",
+    "ztsnr",
 )
 
 ALL_TAB_FIELDS = (*SHARED_TAB_FIELDS, *HIRES_FIELDS, "prompt", "negative_prompt")
@@ -236,7 +238,205 @@ def normalize_preset(payload):
         if parsed is not None:
             out[key] = parsed
 
+    raw_recipes = mapped.get("recipes")
+    if isinstance(raw_recipes, dict):
+        cleaned_recipes = _normalize_preset_recipes(raw_recipes)
+        if cleaned_recipes:
+            out["recipes"] = cleaned_recipes
+
     return out
+
+
+def sigmas_recipe_field_specs():
+    """Return `[(recipe_name, FieldSpec), ...]` for all parametric `sigmas` recipes."""
+    try:
+        from modules_forge import family_controls, recipe_ui
+        out = []
+        for r_name in family_controls.sigmas_recipe_names():
+            for field in recipe_ui.recipe_fields(r_name):
+                out.append((r_name, field))
+        return out
+    except Exception:
+        return []
+
+
+def _normalize_preset_recipes(raw_recipes):
+    if not isinstance(raw_recipes, dict):
+        return {}
+    specs_by_recipe = {}
+    for r_name, field in sigmas_recipe_field_specs():
+        specs_by_recipe.setdefault(r_name, {})[field.name] = field
+
+    cleaned = {}
+    for r_name, r_val in raw_recipes.items():
+        if not isinstance(r_name, str) or not r_name.strip():
+            continue
+        r_key = r_name.strip()
+        if isinstance(r_val, bool):
+            cleaned[r_key] = r_val
+            continue
+        if not isinstance(r_val, dict):
+            continue
+        known_fields = specs_by_recipe.get(r_key)
+        sub = {}
+        for arg_k, arg_v in r_val.items():
+            if not isinstance(arg_k, str) or arg_v is None or arg_v == "":
+                continue
+            if known_fields is not None:
+                f_spec = known_fields.get(arg_k)
+                if f_spec is None:
+                    continue
+                try:
+                    if f_spec.scalar_type is bool:
+                        b_val = _parse_bool(arg_v)
+                        if b_val is not None:
+                            sub[arg_k] = b_val
+                    elif f_spec.scalar_type is int:
+                        i_val = _parse_int(arg_v, minimum=-10**9)
+                        if i_val is not None:
+                            sub[arg_k] = i_val
+                    elif f_spec.scalar_type is float:
+                        sub[arg_k] = float(arg_v)
+                    else:
+                        sub[arg_k] = str(arg_v)
+                except (TypeError, ValueError):
+                    continue
+            elif isinstance(arg_v, (bool, int, float, str)):
+                sub[arg_k] = arg_v
+        if sub:
+            cleaned[r_key] = sub
+    return cleaned
+
+
+def preset_sampling_capabilities(checkpoint_name=None):
+    """Return dynamic schedule capability descriptor for `checkpoint_name` without loading weights."""
+    clean = (checkpoint_name or "").strip()
+    if not clean or clean == NONE_CHOICE:
+        return {
+            "known": False,
+            "mode": None,
+            "family": None,
+            "variant": "None",
+            "prediction": None,
+            "shift_label": "Shift",
+            "shift_default": None,
+            "supports_shift": True,
+            "supports_mu_by_resolution": False,
+            "supports_ztsnr": False,
+            "ztsnr_default": None,
+            "sigmas_recipes": (),
+        }
+    try:
+        from modules_forge import family_controls
+        resolved_title, ok = resolve_checkpoint(clean)
+        lookup = resolved_title if (ok and resolved_title) else clean
+        return family_controls.checkpoint_sampling_profile(lookup)
+    except Exception:
+        return {
+            "known": False,
+            "mode": None,
+            "family": None,
+            "variant": "None",
+            "prediction": None,
+            "shift_label": "Shift",
+            "shift_default": None,
+            "supports_shift": True,
+            "supports_mu_by_resolution": False,
+            "supports_ztsnr": False,
+            "ztsnr_default": None,
+            "sigmas_recipes": (),
+        }
+
+
+def prune_incompatible_schedule_fields(payload, checkpoint_name=None):
+    """Remove schedule fields (`shift`, `mu_by_resolution`, `ztsnr`, `sigmas` recipes) unsupported by `checkpoint_name`."""
+    if not isinstance(payload, dict):
+        return {}
+    ckpt = checkpoint_name if checkpoint_name is not None else (payload.get("checkpoint") or payload.get("sd_model_checkpoint"))
+    caps = preset_sampling_capabilities(ckpt)
+    if not caps.get("known"):
+        return payload
+    if not caps.get("supports_shift"):
+        payload.pop("shift", None)
+    if not caps.get("supports_mu_by_resolution"):
+        payload.pop("mu_by_resolution", None)
+    if not caps.get("supports_ztsnr"):
+        payload.pop("ztsnr", None)
+    recipes = payload.get("recipes")
+    if isinstance(recipes, dict):
+        allowed_sigmas = set(caps.get("sigmas_recipes") or ())
+        all_sigmas = {r_name for r_name, _ in sigmas_recipe_field_specs()}
+        for r_key in list(recipes.keys()):
+            if r_key in all_sigmas and r_key not in allowed_sigmas:
+                recipes.pop(r_key, None)
+        if not recipes:
+            payload.pop("recipes", None)
+    return payload
+
+
+def _tri_mode_from_bool(val):
+    return "Enabled" if val is True else ("Disabled" if val is False else "Unchanged")
+
+
+def _bool_from_tri_mode(mode):
+    if mode == "Enabled":
+        return True
+    if mode == "Disabled":
+        return False
+    return None
+
+
+def schedule_widget_updates(checkpoint_name=None, preset=None, keep_values=False):
+    """Build Gradio updates for `[shift, mu_by_resolution, ztsnr, *sigmas_recipe_fields]`."""
+    p = preset or {}
+    caps = preset_sampling_capabilities(checkpoint_name)
+    known = bool(caps.get("known"))
+
+    shift_vis = bool(caps.get("supports_shift")) if known else True
+    shift_lbl = (caps.get("shift_label") or "Shift") if shift_vis else "Shift"
+    shift_def = caps.get("shift_default")
+    shift_ph = f"Default: {shift_def:g}" if (shift_vis and shift_def is not None) else "Unchanged"
+    shift_kw = {"visible": shift_vis, "label": shift_lbl, "placeholder": shift_ph}
+    if not keep_values:
+        shift_kw["value"] = "" if (p.get("shift") is None or not shift_vis) else str(p.get("shift"))
+
+    mu_vis = bool(caps.get("supports_mu_by_resolution")) if known else ("mu_by_resolution" in p)
+    mu_kw = {"visible": mu_vis}
+    if not keep_values:
+        mu_kw["value"] = _tri_mode_from_bool(p.get("mu_by_resolution")) if mu_vis else "Unchanged"
+
+    ztsnr_vis = bool(caps.get("supports_ztsnr")) if known else ("ztsnr" in p)
+    z_def = caps.get("ztsnr_default")
+    z_lbl = f"Zero Terminal SNR (model: {'On' if z_def else 'Off'})" if (ztsnr_vis and z_def is not None) else "Zero Terminal SNR"
+    ztsnr_kw = {"visible": ztsnr_vis, "label": z_lbl}
+    if not keep_values:
+        ztsnr_kw["value"] = _tri_mode_from_bool(p.get("ztsnr")) if ztsnr_vis else "Unchanged"
+
+    updates = [gr.update(**shift_kw), gr.update(**mu_kw), gr.update(**ztsnr_kw)]
+
+    p_recipes = p.get("recipes") if isinstance(p.get("recipes"), dict) else {}
+    allowed_sigmas = set(caps.get("sigmas_recipes") or ())
+    fam = caps.get("family")
+    variant = caps.get("variant")
+    defaults_cache = {}
+    for r_name, field in sigmas_recipe_field_specs():
+        r_vis = (r_name in allowed_sigmas) if known else (r_name in p_recipes)
+        if r_name not in defaults_cache:
+            try:
+                from modules_forge import recipe_ui
+                _, r_defs = recipe_ui.recipe_defaults(r_name, fam, variant)
+            except Exception:
+                r_defs = {}
+            defaults_cache[r_name] = r_defs
+        f_def = defaults_cache[r_name].get(field.name, field.default)
+        ph = f"Default: {f_def:g}" if isinstance(f_def, (int, float)) and not isinstance(f_def, bool) else (f"Default: {f_def}" if f_def is not None else "Unchanged")
+        r_entry = p_recipes.get(r_name) if isinstance(p_recipes.get(r_name), dict) else {}
+        f_kw = {"visible": r_vis, "placeholder": ph}
+        if not keep_values:
+            raw_v = r_entry.get(field.name) if r_vis else None
+            f_kw["value"] = "" if raw_v is None else str(raw_v)
+        updates.append(gr.update(**f_kw))
+    return updates
 
 
 def _validate_name(name):
@@ -565,7 +765,50 @@ def capture_from_ui(
         if shift_val is None or shift_val == 0.0:
             merged.pop("shift", None)
 
-    return normalize_preset(merged)
+    eff_ckpt = merged.get("checkpoint") or merged.get("sd_model_checkpoint")
+    caps = preset_sampling_capabilities(eff_ckpt) if eff_ckpt else None
+    if caps is not None and caps.get("known"):
+        try:
+            from modules_forge import recipe_ui
+            fam, variant = caps.get("family"), caps.get("variant")
+            rec_out = dict(merged.get("recipes") or {}) if isinstance(merged.get("recipes"), dict) else {}
+            for r_name in caps.get("sigmas_recipes") or ():
+                _, r_defs = recipe_ui.recipe_defaults(r_name, fam, variant)
+                en_key = recipe_ui.enable_key(r_name)
+                if en_key in merged and _parse_bool(merged.get(en_key)) is False:
+                    rec_out[r_name] = False
+                    continue
+                sub = {}
+                for f_rname, field in sigmas_recipe_field_specs():
+                    if f_rname != r_name:
+                        continue
+                    in_key = recipe_ui.input_key(r_name, field.name)
+                    if in_key not in merged or merged[in_key] in (None, ""):
+                        continue
+                    coerced = recipe_ui._coerce(field, merged[in_key])
+                    if coerced != r_defs.get(field.name, field.default):
+                        sub[field.name] = coerced
+                if sub:
+                    rec_out[r_name] = sub
+            if rec_out:
+                merged["recipes"] = rec_out
+        except Exception:
+            pass
+        if caps.get("supports_ztsnr") and "ztsnr" in merged:
+            z_parsed = _parse_bool(merged.get("ztsnr"))
+            if z_parsed is not None and caps.get("ztsnr_default") is not None and z_parsed == caps.get("ztsnr_default"):
+                merged.pop("ztsnr", None)
+        if caps.get("supports_mu_by_resolution") and "mu_by_resolution" in merged and caps.get("family") is not None:
+            from modules_forge import family_controls
+            mu_def = family_controls.mu_default(caps["family"], caps.get("variant"))
+            mu_parsed = _parse_bool(merged.get("mu_by_resolution"))
+            if mu_parsed is not None and mu_def is not None and mu_parsed == bool(mu_def):
+                merged.pop("mu_by_resolution", None)
+
+    normalized = normalize_preset(merged)
+    if eff_ckpt:
+        prune_incompatible_schedule_fields(normalized, eff_ckpt)
+    return normalized
 
 
 def _apply_model_opts(preset, name):
@@ -613,10 +856,10 @@ def _apply_model_opts(preset, name):
     return opts_changed, warnings
 
 
-def _applicable_fields_for_tab(tabname):
+def _applicable_fields_for_tab(tabname, extra_recipe_keys=()):
     if tabname == "txt2img":
-        return ALL_TAB_FIELDS
-    return (*SHARED_TAB_FIELDS, "prompt", "negative_prompt")
+        return (*ALL_TAB_FIELDS, *extra_recipe_keys)
+    return (*SHARED_TAB_FIELDS, *extra_recipe_keys, "prompt", "negative_prompt")
 
 
 def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_config=False, current_prompts=None):
@@ -661,13 +904,29 @@ def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_co
         if field in preset:
             updates[field] = preset[field]
 
+    extra_recipe_keys = []
+    if isinstance(preset.get("recipes"), dict):
+        from modules_forge import recipe_ui
+        for r_name, r_val in preset["recipes"].items():
+            en_k = recipe_ui.enable_key(r_name)
+            if r_val is False or r_val is None:
+                updates[en_k] = False
+                extra_recipe_keys.append(en_k)
+            elif isinstance(r_val, dict):
+                updates[en_k] = True
+                extra_recipe_keys.append(en_k)
+                for arg_k, arg_v in r_val.items():
+                    in_k = recipe_ui.input_key(r_name, arg_k)
+                    updates[in_k] = arg_v
+                    extra_recipe_keys.append(in_k)
+
     target_tabs = [current_tab] if current_tab else (list(tabs.keys()) if tabs else ["txt2img", "img2img"])
     tab_updates = {}
     prompts_map = current_prompts or {}
 
     for tabname in target_tabs:
         tab_dict = {}
-        allowed = _applicable_fields_for_tab(tabname)
+        allowed = _applicable_fields_for_tab(tabname, extra_recipe_keys=extra_recipe_keys)
         for field in allowed:
             if field in ("prompt", "negative_prompt"):
                 prefix_key = "prompt_prefix" if field == "prompt" else "negative_prompt_prefix"
@@ -710,6 +969,16 @@ def bind_script_tab(tabname, runner, **components):
         merged.setdefault("scheduler", getattr(sampler, "scheduler", None))
     if family is not None:
         merged.setdefault("shift", getattr(family, "shift", None))
+        merged.setdefault("mu_by_resolution", getattr(family, "mu_by_resolution", None))
+        merged.setdefault("ztsnr", getattr(family, "ztsnr", None))
+        sig_group = getattr(family, "sigmas_recipes", None)
+        if sig_group is not None:
+            from modules_forge import recipe_ui
+            for r_name, panel in sig_group.panels.items():
+                if panel.enable is not None:
+                    merged.setdefault(recipe_ui.enable_key(r_name), panel.enable)
+                for arg_name, (_, comp) in panel.fields.items():
+                    merged.setdefault(recipe_ui.input_key(r_name, arg_name), comp)
     bind_tab(tabname, merged)
 
 
@@ -793,6 +1062,7 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
         samp_u = p.get("sampler_name", "")
         sched_u = p.get("scheduler", "")
         hr_up_u = p.get("hr_upscaler", "")
+    sched_updates = schedule_widget_updates(p.get("checkpoint", ""), preset=p, keep_values=False)
     return [
         "" if name == NONE_CHOICE else str(name or ""),
         ckpt_u,
@@ -802,7 +1072,7 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
         sched_u,
         "" if p.get("steps") is None else str(p.get("steps")),
         "" if p.get("cfg_scale") is None else str(p.get("cfg_scale")),
-        "" if p.get("shift") is None else str(p.get("shift")),
+        sched_updates[0],
         "" if p.get("denoising_strength") is None else str(p.get("denoising_strength")),
         "" if p.get("width") is None else str(p.get("width")),
         "" if p.get("height") is None else str(p.get("height")),
@@ -817,6 +1087,7 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
             value="" if p.get("negative_prompt_prefix") is None else str(p.get("negative_prompt_prefix")),
             visible=_preset_accepts_negative(p.get("checkpoint") or "", p.get("cfg_scale")),
         ),
+        *sched_updates[1:],
         _inline_summary_html(p, name),
     ]
 
@@ -852,8 +1123,8 @@ def _inline_parse_float(raw, label, minimum=0.0):
 
 _INLINE_MANAGED_KEYS = (
     "checkpoint", "sd_text_encoder", "text_encoders", "sd_vae",
-    "sampler_name", "scheduler", "steps", "cfg_scale", "shift", "denoising_strength",
-    "width", "height", "batch_size", "enable_hr", "hr_upscaler", "hr_scale",
+    "sampler_name", "scheduler", "steps", "cfg_scale", "shift", "mu_by_resolution", "ztsnr",
+    "denoising_strength", "width", "height", "batch_size", "enable_hr", "hr_upscaler", "hr_scale",
     "hr_second_pass_steps", "hr_cfg", "prompt_prefix", "negative_prompt_prefix",
 )
 
@@ -920,11 +1191,54 @@ def _preset_accepts_negative(checkpoint_name=None, cfg_raw=None):
     return True
 
 
-def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg, prompt_prefix="", negative_prompt_prefix=""):
+def _parse_sigmas_recipe_form_fields(existing_recipes, checkpoint_name, sigma_raw_vals):
+    specs = sigmas_recipe_field_specs()
+    caps = preset_sampling_capabilities(checkpoint_name)
+    known = bool(caps.get("known"))
+    allowed = set(caps.get("sigmas_recipes") or ())
+    managed_recipes = {r_name for r_name, _ in specs}
+    rec_out = {
+        k: v for k, v in (existing_recipes or {}).items()
+        if k not in managed_recipes
+    }
+    if not sigma_raw_vals:
+        return rec_out
+    by_recipe = {}
+    for (r_name, field), raw in zip(specs, sigma_raw_vals):
+        if known and r_name not in allowed:
+            continue
+        text = "" if raw is None else str(raw).strip()
+        if not text:
+            continue
+        if field.scalar_type is float:
+            try:
+                val = float(text)
+            except ValueError as exc:
+                raise gr.Error(f"Invalid number for {field.label}: {text!r}") from exc
+        elif field.scalar_type is int:
+            val = _inline_parse_int(text, field.label, minimum=-10**9)
+        elif field.scalar_type is bool:
+            val = _parse_bool(text)
+            if val is None:
+                raise gr.Error(f"Invalid boolean for {field.label}: {text!r}")
+        else:
+            val = text
+        by_recipe.setdefault(r_name, {})[field.name] = val
+    rec_out.update(by_recipe)
+    return rec_out
+
+
+def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, scheduler, steps, cfg_scale, shift, denoising_strength, width, height, batch_size, hr_mode, hr_upscaler, hr_scale, hr_second_pass_steps, hr_cfg, prompt_prefix="", negative_prompt_prefix="", mu_res_mode="Unchanged", ztsnr_mode="Unchanged", *sigma_raw_vals):
     payload = dict(existing or {})
     prev_neg_prefix = payload.get("negative_prompt_prefix")
+    prev_recipes = payload.get("recipes") if isinstance(payload.get("recipes"), dict) else {}
     for key in _INLINE_MANAGED_KEYS:
         payload.pop(key, None)
+    payload.pop("recipes", None)
+
+    caps = preset_sampling_capabilities(checkpoint)
+    known = bool(caps.get("known"))
+    parsed_shift = _inline_parse_float(shift, "Shift", minimum=0.0) if (not known or caps.get("supports_shift")) else None
 
     updates = {
         "checkpoint": checkpoint,
@@ -933,7 +1247,7 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         "scheduler": scheduler,
         "steps": _inline_parse_int(steps, "Steps", minimum=1),
         "cfg_scale": _inline_parse_float(cfg_scale, "CFG Scale", minimum=0.0),
-        "shift": _inline_parse_float(shift, "Shift", minimum=0.0),
+        "shift": parsed_shift,
         "denoising_strength": _inline_parse_float(denoising_strength, "Denoising", minimum=0.0),
         "width": _inline_parse_int(width, "Width", minimum=1),
         "height": _inline_parse_int(height, "Height", minimum=1),
@@ -944,6 +1258,17 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         "hr_cfg": _inline_parse_float(hr_cfg, "HR CFG", minimum=0.0),
     }
     payload.update(updates)
+    if not known or caps.get("supports_mu_by_resolution"):
+        mu_bool = _bool_from_tri_mode(mu_res_mode)
+        if mu_bool is not None:
+            payload["mu_by_resolution"] = mu_bool
+    if not known or caps.get("supports_ztsnr"):
+        z_bool = _bool_from_tri_mode(ztsnr_mode)
+        if z_bool is not None:
+            payload["ztsnr"] = z_bool
+    rec_map = _parse_sigmas_recipe_form_fields(prev_recipes, checkpoint, sigma_raw_vals)
+    if rec_map:
+        payload["recipes"] = rec_map
     te_text = str(te or "").strip()
     if te_text:
         if "," in te_text:
@@ -963,7 +1288,9 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         payload["enable_hr"] = True
     elif hr_mode == "Disabled":
         payload["enable_hr"] = False
-    return normalize_preset(payload)
+    normalized = normalize_preset(payload)
+    prune_incompatible_schedule_fields(normalized, checkpoint)
+    return normalized
 
 
 def create_quick_bar():
@@ -1047,6 +1374,12 @@ def create_quick_bar():
             inline_steps = gr.Textbox(label="Steps", max_lines=1, scale=1, elem_id="reforge_preset_inline_steps")
             inline_cfg = gr.Textbox(label="CFG", max_lines=1, scale=1, elem_id="reforge_preset_inline_cfg")
             inline_shift = gr.Textbox(label="Shift", max_lines=1, scale=1, elem_id="reforge_preset_inline_shift")
+            inline_mu_res = gr.Dropdown(label="Mu by resolution", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, elem_id="reforge_preset_inline_mu_by_resolution")
+            inline_ztsnr = gr.Dropdown(label="Zero Terminal SNR", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, elem_id="reforge_preset_inline_ztsnr")
+            inline_sigma_comps = [
+                gr.Textbox(label=field.label, max_lines=1, visible=False, scale=1, elem_id=f"reforge_preset_inline_recipe_{r_name}_{field.name}")
+                for r_name, field in sigmas_recipe_field_specs()
+            ]
             inline_denoise = gr.Textbox(label="Denoise", max_lines=1, scale=1, elem_id="reforge_preset_inline_denoise")
 
         with ui_components.FormRow(elem_id="reforge_preset_inline_size", variant="compact"):
@@ -1101,6 +1434,9 @@ def create_quick_bar():
         inline_hr_cfg,
         inline_prompt,
         inline_neg_prompt,
+        inline_mu_res,
+        inline_ztsnr,
+        *inline_sigma_comps,
         inline_summary,
     ]
     for comp in (
@@ -1126,6 +1462,10 @@ def create_quick_bar():
         inline_name=inline_name,
         inline_checkpoint=inline_checkpoint,
         inline_cfg=inline_cfg,
+        inline_shift=inline_shift,
+        inline_mu_res=inline_mu_res,
+        inline_ztsnr=inline_ztsnr,
+        inline_sigma_comps=inline_sigma_comps,
         inline_prompt=inline_prompt,
         inline_neg_prompt=inline_neg_prompt,
         inline_save_btn=inline_save_btn,
@@ -1411,10 +1751,22 @@ def bind_demo(demo, settings):
             def sync_neg_prompt_visibility(ckpt_name, cfg_raw):
                 return gr.update(visible=_preset_accepts_negative(ckpt_name, cfg_raw))
 
+            def sync_inline_checkpoint_capabilities(ckpt_name, cfg_raw):
+                neg_u = gr.update(visible=_preset_accepts_negative(ckpt_name, cfg_raw))
+                sched_u = schedule_widget_updates(ckpt_name, keep_values=True)
+                return [neg_u, *sched_u]
+
+            inline_ckpt_outputs = [
+                quickbar.inline_neg_prompt,
+                quickbar.inline_shift,
+                quickbar.inline_mu_res,
+                quickbar.inline_ztsnr,
+                *quickbar.inline_sigma_comps,
+            ]
             quickbar.inline_checkpoint.change(
-                fn=sync_neg_prompt_visibility,
+                fn=sync_inline_checkpoint_capabilities,
                 inputs=[quickbar.inline_checkpoint, quickbar.inline_cfg],
-                outputs=[quickbar.inline_neg_prompt],
+                outputs=inline_ckpt_outputs,
                 show_progress=False,
             )
             quickbar.inline_cfg.change(
@@ -1432,10 +1784,15 @@ def bind_demo(demo, settings):
                 show_progress=False,
             )
 
+            def clear_inline_models(cfg_raw):
+                neg_u = gr.update(visible=_preset_accepts_negative("", cfg_raw))
+                sched_u = schedule_widget_updates("", keep_values=True)
+                return ["", "", "", neg_u, *sched_u]
+
             quickbar.inline_clear_models_btn.click(
-                fn=lambda: ["", "", ""],
-                inputs=[],
-                outputs=inline_fields[1:4],
+                fn=clear_inline_models,
+                inputs=[quickbar.inline_cfg],
+                outputs=[*inline_fields[1:4], *inline_ckpt_outputs],
                 show_progress=False,
             )
 

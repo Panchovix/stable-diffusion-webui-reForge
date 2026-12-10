@@ -14,31 +14,34 @@ from modules import (
 )
 from modules_forge import user_presets
 
-EMPTY_FIELD_VALUES = [
-    "",           # checkpoint
-    "",           # text_encoder
-    "",           # vae
-    "",           # sampler_name
-    "",           # scheduler
-    "",           # steps
-    "",           # cfg_scale
-    "",           # width
-    "",           # height
-    "",           # batch_size
-    "",           # denoising_strength
-    "",           # shift
-    "Unchanged",  # enable_hr_mode
-    "",           # hr_upscaler
-    "",           # hr_second_pass_steps
-    "",           # hr_scale
-    "",           # hr_resize_x
-    "",           # hr_resize_y
-    "",           # hr_cfg
-    "",           # hr_sampler_name
-    "",           # hr_scheduler
-    "",           # prompt_prefix
-    "",           # negative_prompt_prefix
-]
+def _empty_field_values():
+    sched_u = user_presets.schedule_widget_updates("", preset=None, keep_values=False)
+    return [
+        "",           # checkpoint
+        "",           # text_encoder
+        "",           # vae
+        "",           # sampler_name
+        "",           # scheduler
+        "",           # steps
+        "",           # cfg_scale
+        "",           # width
+        "",           # height
+        "",           # batch_size
+        "",           # denoising_strength
+        sched_u[0],   # shift
+        "Unchanged",  # enable_hr_mode
+        "",           # hr_upscaler
+        "",           # hr_second_pass_steps
+        "",           # hr_scale
+        "",           # hr_resize_x
+        "",           # hr_resize_y
+        "",           # hr_cfg
+        "",           # hr_sampler_name
+        "",           # hr_scheduler
+        "",           # prompt_prefix
+        gr.update(value="", visible=True),  # negative_prompt_prefix
+        *sched_u[1:],  # mu_by_resolution, ztsnr, *sigmas_recipe_fields
+    ]
 
 
 def _num_str(val):
@@ -59,7 +62,7 @@ def _format_te_field(preset):
 def _dict_to_form(preset):
     """Map a preset dict (or None) into editor widget values plus formatted JSON preview."""
     if not preset:
-        return [*EMPTY_FIELD_VALUES, "{}"]
+        return [*_empty_field_values(), "{}"]
 
     hr_val = preset.get("enable_hr")
     if hr_val is True:
@@ -69,8 +72,12 @@ def _dict_to_form(preset):
     else:
         hr_mode = "Unchanged"
 
+    ckpt = preset.get("checkpoint", "")
+    sched_u = user_presets.schedule_widget_updates(ckpt, preset=preset, keep_values=False)
+    neg_vis = user_presets._preset_accepts_negative(ckpt, preset.get("cfg_scale"))
+
     values = [
-        preset.get("checkpoint", ""),
+        ckpt,
         _format_te_field(preset),
         preset.get("sd_vae", ""),
         preset.get("sampler_name", ""),
@@ -81,7 +88,7 @@ def _dict_to_form(preset):
         _num_str(preset.get("height")),
         _num_str(preset.get("batch_size")),
         _num_str(preset.get("denoising_strength")),
-        _num_str(preset.get("shift")),
+        sched_u[0],
         hr_mode,
         preset.get("hr_upscaler", ""),
         _num_str(preset.get("hr_second_pass_steps")),
@@ -92,7 +99,8 @@ def _dict_to_form(preset):
         preset.get("hr_sampler_name", ""),
         preset.get("hr_scheduler", ""),
         preset.get("prompt_prefix", ""),
-        preset.get("negative_prompt_prefix", ""),
+        gr.update(value=preset.get("negative_prompt_prefix", ""), visible=neg_vis),
+        *sched_u[1:],
     ]
     return [*values, json.dumps(preset, indent=2, ensure_ascii=False)]
 
@@ -126,7 +134,9 @@ def _parse_optional_float(raw, label, minimum=0.0):
     return val
 
 
-def _form_to_dict(*values):
+def _form_to_dict(*values, existing=None):
+    base_vals = values[:23]
+    extra_vals = values[23:]
     (
         checkpoint,
         text_encoder,
@@ -151,7 +161,17 @@ def _form_to_dict(*values):
         hr_scheduler,
         prompt_prefix,
         negative_prompt_prefix,
-    ) = values
+    ) = base_vals
+
+    mu_res_mode = extra_vals[0] if len(extra_vals) >= 1 else "Unchanged"
+    ztsnr_mode = extra_vals[1] if len(extra_vals) >= 2 else "Unchanged"
+    sigma_raw_vals = extra_vals[2:] if len(extra_vals) > 2 else ()
+
+    caps = user_presets.preset_sampling_capabilities(checkpoint)
+    known = bool(caps.get("known"))
+    parsed_shift = _parse_optional_float(shift, "Shift", minimum=0.0) if (not known or caps.get("supports_shift")) else None
+    prev_neg_prefix = (existing or {}).get("negative_prompt_prefix")
+    prev_recipes = (existing or {}).get("recipes") if isinstance((existing or {}).get("recipes"), dict) else {}
 
     payload = {
         "checkpoint": checkpoint,
@@ -164,7 +184,7 @@ def _form_to_dict(*values):
         "height": _parse_optional_int(height, "Height", minimum=1),
         "batch_size": _parse_optional_int(batch_size, "Batch size", minimum=1),
         "denoising_strength": _parse_optional_float(denoising_strength, "Denoising strength", minimum=0.0),
-        "shift": _parse_optional_float(shift, "Shift", minimum=0.0),
+        "shift": parsed_shift,
         "hr_upscaler": hr_upscaler,
         "hr_second_pass_steps": _parse_optional_int(hr_second_pass_steps, "Hires steps", minimum=0),
         "hr_scale": _parse_optional_float(hr_scale, "Upscale by", minimum=0.0),
@@ -174,8 +194,24 @@ def _form_to_dict(*values):
         "hr_sampler_name": hr_sampler_name,
         "hr_scheduler": hr_scheduler,
         "prompt_prefix": prompt_prefix,
-        "negative_prompt_prefix": negative_prompt_prefix,
     }
+
+    if user_presets._preset_accepts_negative(checkpoint, cfg_scale):
+        payload["negative_prompt_prefix"] = negative_prompt_prefix
+    elif isinstance(prev_neg_prefix, str) and prev_neg_prefix.strip():
+        payload["negative_prompt_prefix"] = prev_neg_prefix
+
+    if not known or caps.get("supports_mu_by_resolution"):
+        mu_bool = user_presets._bool_from_tri_mode(mu_res_mode)
+        if mu_bool is not None:
+            payload["mu_by_resolution"] = mu_bool
+    if not known or caps.get("supports_ztsnr"):
+        z_bool = user_presets._bool_from_tri_mode(ztsnr_mode)
+        if z_bool is not None:
+            payload["ztsnr"] = z_bool
+    rec_map = user_presets._parse_sigmas_recipe_form_fields(prev_recipes, checkpoint, sigma_raw_vals)
+    if rec_map:
+        payload["recipes"] = rec_map
 
     te_text = str(text_encoder or "").strip()
     if te_text:
@@ -189,7 +225,9 @@ def _form_to_dict(*values):
     elif hr_mode == "Disabled":
         payload["enable_hr"] = False
 
-    return user_presets.normalize_preset(payload)
+    normalized = user_presets.normalize_preset(payload)
+    user_presets.prune_incompatible_schedule_fields(normalized, checkpoint)
+    return normalized
 
 
 def _model_choices():
@@ -312,7 +350,14 @@ class PresetsEditorUI:
                         height = gr.Textbox(label="Height", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_height")
                         batch_size = gr.Textbox(label="Batch size", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_batch_size")
                         denoising_strength = gr.Textbox(label="Denoising strength", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_denoising")
-                        shift = gr.Textbox(label="Shift (native family)", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_shift")
+                        shift = gr.Textbox(label="Shift", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_shift")
+                    with gr.Row():
+                        mu_by_resolution = gr.Dropdown(label="Mu by resolution", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, elem_id="presets_editor_mu_by_resolution")
+                        ztsnr = gr.Dropdown(label="Zero Terminal SNR", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, elem_id="presets_editor_ztsnr")
+                        sigma_comps = [
+                            gr.Textbox(label=field.label, placeholder="Unchanged", max_lines=1, visible=False, elem_id=f"presets_editor_recipe_{r_name}_{field.name}")
+                            for r_name, field in user_presets.sigmas_recipe_field_specs()
+                        ]
 
                 with gr.Accordion("Hires. fix", open=False):
                     with gr.Row():
@@ -359,6 +404,9 @@ class PresetsEditorUI:
                 hr_scheduler,
                 prompt_prefix,
                 negative_prompt_prefix,
+                mu_by_resolution,
+                ztsnr,
+                *sigma_comps,
             ]
 
             for comp in (
@@ -394,15 +442,42 @@ class PresetsEditorUI:
                 show_progress=False,
             )
 
-            self.capture_models_btn.click(
-                fn=lambda: [
-                    getattr(shared.opts, "sd_model_checkpoint", "") or "",
+            def _sync_ckpt_caps(ckpt_val, cfg_val):
+                neg_u = gr.update(visible=user_presets._preset_accepts_negative(ckpt_val, cfg_val))
+                sched_u = user_presets.schedule_widget_updates(ckpt_val, keep_values=True)
+                return [neg_u, *sched_u]
+
+            ckpt_cap_outputs = [negative_prompt_prefix, shift, mu_by_resolution, ztsnr, *sigma_comps]
+            self.checkpoint_comp.change(
+                fn=_sync_ckpt_caps,
+                inputs=[self.checkpoint_comp, cfg_scale],
+                outputs=ckpt_cap_outputs,
+                show_progress=False,
+            )
+            cfg_scale.change(
+                fn=lambda ckpt_val, cfg_val: gr.update(visible=user_presets._preset_accepts_negative(ckpt_val, cfg_val)),
+                inputs=[self.checkpoint_comp, cfg_scale],
+                outputs=[negative_prompt_prefix],
+                show_progress=False,
+            )
+
+            def _capture_active_models(cfg_val):
+                ckpt_cur = getattr(shared.opts, "sd_model_checkpoint", "") or ""
+                neg_u = gr.update(visible=user_presets._preset_accepts_negative(ckpt_cur, cfg_val))
+                sched_u = user_presets.schedule_widget_updates(ckpt_cur, keep_values=True)
+                return [
+                    ckpt_cur,
                     getattr(shared.opts, "sd_text_encoder", "") or "",
                     getattr(shared.opts, "sd_vae", "") or "",
+                    neg_u,
+                    *sched_u,
                     user_presets._format_status("Captured current model options"),
-                ],
-                inputs=[],
-                outputs=[self.checkpoint_comp, self.te_comp, self.vae_comp, self.status],
+                ]
+
+            self.capture_models_btn.click(
+                fn=_capture_active_models,
+                inputs=[cfg_scale],
+                outputs=[self.checkpoint_comp, self.te_comp, self.vae_comp, *ckpt_cap_outputs, self.status],
                 show_progress=False,
             )
 
@@ -432,7 +507,8 @@ class PresetsEditorUI:
             name = (target_name or "").strip() or (selected or "").strip()
             if not name or name == user_presets.NONE_CHOICE:
                 raise gr.Error("Enter a preset name first.")
-            data = _form_to_dict(*field_vals)
+            existing = user_presets.get_preset(name) if name == (selected or "").strip() else None
+            data = _form_to_dict(*field_vals, existing=existing)
             saved = user_presets.upsert_preset(name, data)
             msg = user_presets._format_status(f"Saved preset '{name}'")
             return [*refresh_dropdown_updates(selected=name), "", *_dict_to_form(saved), *[msg for _ in status_targets]]

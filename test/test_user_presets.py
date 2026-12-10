@@ -480,6 +480,216 @@ with tempfile.TemporaryDirectory() as data:
     user_presets.reset()
     family_controls.reset()
 
+    # 8. Dynamic model-specific schedule controls (SDXL eps/v-pred/Flow, Anima, Flux Mu/mu_by_resolution, Ideogram46 sigmas)
+    #    in both Main UI (family_controls + sampling_link) and Presets (inline + Presets tab + clean pruning on model switch)
+    import struct
+    import torch
+    import comfy.model_sampling
+    from modules_forge import families, recipe_ui, sampling_link
+
+    def _write_fake_st(path, keys=(), meta=None):
+        hdr = {}
+        if meta:
+            hdr["__metadata__"] = meta
+        for k in keys:
+            hdr[k] = {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}
+        raw_hdr = json.dumps(hdr).encode("utf-8")
+        with open(path, "wb") as f:
+            f.write(struct.pack("<Q", len(raw_hdr)))
+            f.write(raw_hdr)
+            f.write(b"\x00\x00\x00\x00")
+
+    with tempfile.TemporaryDirectory() as sched_tmp:
+        st_eps = os.path.join(sched_tmp, "sdxl_normal_eps.safetensors")
+        st_v_on = os.path.join(sched_tmp, "sdxl_vpred_ztsnr.safetensors")
+        st_v_off = os.path.join(sched_tmp, "sdxl_vpred_noztsnr.safetensors")
+        st_flow = os.path.join(sched_tmp, "sdxl_rectified_flow.safetensors")
+        _write_fake_st(st_eps, keys=("model.diffusion_model.out.2.weight",), meta={"modelspec.prediction_type": "epsilon"})
+        _write_fake_st(st_v_on, keys=("v_pred", "ztsnr"))
+        _write_fake_st(st_v_off, keys=("v_pred",))
+        _write_fake_st(st_flow, keys=("model.diffusion_model.out.2.weight",), meta={"modelspec.prediction_type": "flow", "flow_shift": "2.5"})
+
+        alias_entries = {
+            "sdxl_normal_eps.safetensors": types.SimpleNamespace(title="sdxl_normal_eps.safetensors", filename=st_eps, name="sdxl_normal_eps.safetensors"),
+            "sdxl_vpred_ztsnr.safetensors": types.SimpleNamespace(title="sdxl_vpred_ztsnr.safetensors", filename=st_v_on, name="sdxl_vpred_ztsnr.safetensors"),
+            "sdxl_vpred_noztsnr.safetensors": types.SimpleNamespace(title="sdxl_vpred_noztsnr.safetensors", filename=st_v_off, name="sdxl_vpred_noztsnr.safetensors"),
+            "sdxl_rectified_flow.safetensors": types.SimpleNamespace(title="sdxl_rectified_flow.safetensors", filename=st_flow, name="sdxl_rectified_flow.safetensors"),
+        }
+        with mock.patch.dict(sd_models.checkpoint_aliases, alias_entries), \
+             mock.patch.dict(sd_models.checkpoints_list, alias_entries):
+            cap_eps = user_presets.preset_sampling_capabilities("sdxl_normal_eps.safetensors")
+            cap_von = user_presets.preset_sampling_capabilities("sdxl_vpred_ztsnr.safetensors")
+            cap_voff = user_presets.preset_sampling_capabilities("sdxl_vpred_noztsnr.safetensors")
+            cap_flow = user_presets.preset_sampling_capabilities("sdxl_rectified_flow.safetensors")
+            cap_anima = user_presets.preset_sampling_capabilities("Anima")
+            cap_krea = user_presets.preset_sampling_capabilities("Krea2")
+            cap_i46 = user_presets.preset_sampling_capabilities("Ideogram46")
+
+            checks["header-only preset_sampling_capabilities detects SDXL eps, v-pred (ztsnr on/off), SDXL Flow, Anima, Flux Mu, and Ideogram46 sigmas"] = (
+                cap_eps["known"] and not cap_eps["supports_shift"] and not cap_eps["supports_ztsnr"] and not cap_eps["supports_mu_by_resolution"] and cap_eps["sigmas_recipes"] == ()
+                and cap_von["known"] and not cap_von["supports_shift"] and cap_von["supports_ztsnr"] and cap_von["ztsnr_default"] is True
+                and cap_voff["known"] and not cap_voff["supports_shift"] and cap_voff["supports_ztsnr"] and cap_voff["ztsnr_default"] is False
+                and cap_flow["known"] and cap_flow["supports_shift"] and cap_flow["shift_label"] == "Shift (flow)" and cap_flow["shift_default"] == 2.5 and not cap_flow["supports_ztsnr"]
+                and cap_anima["known"] and cap_anima["supports_shift"] and cap_anima["shift_label"] == "Shift (flow)" and cap_anima["shift_default"] == 3.0
+                and cap_krea["known"] and cap_krea["supports_shift"] and cap_krea["shift_label"] == "Mu (flux)" and cap_krea["supports_mu_by_resolution"]
+                and cap_i46["known"] and not cap_i46["supports_shift"] and cap_i46["sigmas_recipes"] == ("ideogram4_scheduler",)
+            )
+
+            # Switching a preset from Anima / Krea2 / v-pred / Ideogram46 to normal SDXL hides & strips incompatible fields on Save
+            u_eps = user_presets.schedule_widget_updates("sdxl_normal_eps.safetensors", keep_values=True)
+            u_flow = user_presets.schedule_widget_updates("sdxl_rectified_flow.safetensors", keep_values=True)
+            u_von = user_presets.schedule_widget_updates("sdxl_vpred_ztsnr.safetensors", keep_values=True)
+            u_i46 = user_presets.schedule_widget_updates("Ideogram46", keep_values=True)
+            checks["schedule_widget_updates hides extra fields on normal SDXL and shows exact fields for SDXL Flow, v-pred, and Ideogram46"] = (
+                all(u["visible"] is False for u in u_eps)
+                and u_flow[0]["visible"] is True and u_flow[0]["label"] == "Shift (flow)" and "2.5" in u_flow[0]["placeholder"] and all(u["visible"] is False for u in u_flow[1:])
+                and u_von[0]["visible"] is False and u_von[1]["visible"] is False and u_von[2]["visible"] is True and "On" in u_von[2]["label"]
+                and u_i46[0]["visible"] is False and u_i46[1]["visible"] is False and u_i46[2]["visible"] is False and len(u_i46[3:]) == 3 and all(u["visible"] is True for u in u_i46[3:])
+            )
+
+            existing_mixed = {
+                "checkpoint": "Anima",
+                "shift": 3.0,
+                "mu_by_resolution": True,
+                "ztsnr": False,
+                "recipes": {"ideogram4_scheduler": {"mu": 1.6, "std": 2.1, "alpha": 0.3}},
+            }
+            # Inline form save after user changes dropdown to normal SDXL while stale values sit in hidden fields
+            pruned_inline = user_presets._inline_form_to_payload(
+                existing_mixed, "sdxl_normal_eps.safetensors", "", "", "DPM++ 2M", "Karras", "25", "6.0",
+                "3.0", "", "1024", "1024", "", "Unchanged", "", "", "", "", "", "", "Enabled", "Disabled", "1.6", "2.1", "0.3",
+            )
+            # Presets tab _form_to_dict save after user changes dropdown to normal SDXL
+            pe_path = os.path.join(ROOT, "extensions-builtin", "reforge_presets_editor", "scripts", "presets_editor.py")
+            pe_spec = importlib.util.spec_from_file_location("test_pe_sched_mod", pe_path)
+            _pe_mod = importlib.util.module_from_spec(pe_spec)
+            pe_spec.loader.exec_module(_pe_mod)
+            pruned_tab = _pe_mod._form_to_dict(
+                "sdxl_normal_eps.safetensors", "", "", "DPM++ 2M", "Karras", "25", "6.0", "1024", "1024", "", "",
+                "3.0", "Unchanged", "", "", "", "", "", "", "", "", "", "", "Enabled", "Disabled", "1.6", "2.1", "0.3",
+                existing=existing_mixed,
+            )
+            saved_vpred = user_presets._inline_form_to_payload(
+                None, "sdxl_vpred_ztsnr.safetensors", "", "", "Euler a", "Automatic", "28", "5.5",
+                "3.0", "", "1024", "1024", "", "Unchanged", "", "", "", "", "", "", "Enabled", "Disabled", "1.6", "2.1", "0.3",
+            )
+            saved_i46 = user_presets._inline_form_to_payload(
+                None, "Ideogram46", "", "", "Euler", "Simple", "12", "1.0",
+                "3.0", "", "1024", "1024", "", "Unchanged", "", "", "", "", "", "", "Enabled", "Disabled", "1.5", "2.0", "0.3",
+            )
+            checks["changing preset model to normal SDXL, v-pred, or Ideogram46 strips incompatible schedule fields cleanly on Save"] = (
+                "shift" not in pruned_inline and "mu_by_resolution" not in pruned_inline and "ztsnr" not in pruned_inline and "recipes" not in pruned_inline
+                and "shift" not in pruned_tab and "mu_by_resolution" not in pruned_tab and "ztsnr" not in pruned_tab and "recipes" not in pruned_tab
+                and saved_vpred.get("ztsnr") is False and "shift" not in saved_vpred and "mu_by_resolution" not in saved_vpred and "recipes" not in saved_vpred
+                and saved_i46.get("recipes") == {"ideogram4_scheduler": {"mu": 1.5, "std": 2.0, "alpha": 0.3}} and "shift" not in saved_i46 and "ztsnr" not in saved_i46
+            )
+
+            # Verify apply_preset distributes ztsnr, mu_by_resolution, and sigmas recipe args into tab updates
+            user_presets.upsert_preset("TestI46", saved_i46, data_dir=sched_tmp)
+            user_presets.upsert_preset("TestVPred", saved_vpred, data_dir=sched_tmp)
+            app_i46 = user_presets.apply_preset("TestI46", data_dir=sched_tmp, apply_opts=False)
+            app_vp = user_presets.apply_preset("TestVPred", data_dir=sched_tmp, apply_opts=False)
+            checks["apply_preset maps ztsnr and sigmas recipe parameters into tab updates"] = (
+                app_vp["updates"].get("ztsnr") is False
+                and app_i46["updates"].get(recipe_ui.enable_key("ideogram4_scheduler")) is True
+                and app_i46["updates"].get(recipe_ui.input_key("ideogram4_scheduler", "mu")) == 1.5
+                and app_i46["updates"].get(recipe_ui.input_key("ideogram4_scheduler", "std")) == 2.0
+                and app_i46["updates"].get(recipe_ui.input_key("ideogram4_scheduler", "alpha")) == 0.3
+            )
+
+    # Verify main UI family_controls + sampling_link for SDXL Flow shift and SDXL v-pred ztSNR enable/disable
+    import comfy.model_patcher
+    import comfy.supported_models
+
+    class _DummyFlowSampling(comfy.model_sampling.ModelSamplingDiscreteFlow, comfy.model_sampling.CONST):
+        pass
+
+    class _DummyVPredSampling(comfy.model_sampling.ModelSamplingDiscrete, comfy.model_sampling.V_PREDICTION):
+        pass
+
+    class _DummyBaseModel(torch.nn.Module):
+        def __init__(self, model_config, model_sampling):
+            super().__init__()
+            self.model_config = model_config
+            self.model_sampling = model_sampling
+            self.model_options = {}
+
+    class _DummySdModel:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+    flow_ms = _DummyFlowSampling()
+    flow_ms.set_parameters(shift=1.0, multiplier=1000)
+    sdxl_cfg = comfy.supported_models.SDXL({"disable_unet_model_creation": True})
+    flow_base = _DummyBaseModel(sdxl_cfg, flow_ms)
+    flow_unet = comfy.model_patcher.ModelPatcher(flow_base, torch.device("cpu"), torch.device("cpu"))
+    flow_sd_model = _DummySdModel(
+        sd_checkpoint_info=types.SimpleNamespace(title="sdxl_flow.safetensors", filename="/tmp/sdxl_flow.safetensors"),
+        sampling_info={"prediction": "flow", "ztsnr": False, "shift": 1.0, "advanced_needed": True},
+        ztsnr=False,
+        forge_objects=types.SimpleNamespace(unet=flow_unet),
+        forge_objects_original=types.SimpleNamespace(unet=flow_unet),
+    )
+
+    p_flow = types.SimpleNamespace(sd_model=flow_sd_model, shift=None, extra_generation_params={})
+    family_controls.setup_values(p_flow, {"shift": 2.75}, checkpoint=(flow_sd_model.sd_checkpoint_info, None, None))
+    sampling_link.patch_unet(p_flow, hooks=False)
+    patched_ms = p_flow.sd_model.forge_objects.unet.get_model_object("model_sampling")
+
+    # v-pred with built-in zsnr=True disabled via p.ztsnr=False, and v-pred with zsnr=False enabled via p.ztsnr=True
+    abar_orig = torch.linspace(0.999, 0.005, 1000, dtype=torch.float32)
+    vp_cfg_on = comfy.supported_models.SDXL({"disable_unet_model_creation": True})
+    vp_ms_on = _DummyVPredSampling(vp_cfg_on, zsnr=True)
+    vp_unet_on = comfy.model_patcher.ModelPatcher(_DummyBaseModel(vp_cfg_on, vp_ms_on), torch.device("cpu"), torch.device("cpu"))
+    vp_model_on = _DummySdModel(
+        sd_checkpoint_info=types.SimpleNamespace(title="vpred_on.safetensors", filename="/tmp/vpred_on.safetensors"),
+        sampling_info={"prediction": "v", "ztsnr": True, "shift": None, "advanced_needed": True},
+        ztsnr=True,
+        alphas_cumprod=abar_orig.clone(),
+        forge_objects=types.SimpleNamespace(unet=vp_unet_on),
+        forge_objects_original=types.SimpleNamespace(unet=vp_unet_on),
+    )
+    with mock.patch.object(sd_models.model_data, "loaded_sd_models", [vp_model_on]):
+        p_off = types.SimpleNamespace(sd_model=vp_model_on, ztsnr=False, extra_generation_params={})
+        with sampling_link.generation(p_off):
+            sampling_link.patch_unet(p_off, hooks=False)
+            ms_during_off = vp_model_on.forge_objects.unet.get_model_object("model_sampling")
+            abar_during_off = vp_model_on.alphas_cumprod.clone()
+            sig_max_off = float(ms_during_off.sigmas[-1])
+        ms_after_off = vp_model_on.forge_objects.unet.get_model_object("model_sampling")
+
+    vp_cfg_off = comfy.supported_models.SDXL({"disable_unet_model_creation": True})
+    vp_ms_off = _DummyVPredSampling(vp_cfg_off, zsnr=False)
+    vp_unet_off = comfy.model_patcher.ModelPatcher(_DummyBaseModel(vp_cfg_off, vp_ms_off), torch.device("cpu"), torch.device("cpu"))
+    vp_model_off = _DummySdModel(
+        sd_checkpoint_info=types.SimpleNamespace(title="vpred_off.safetensors", filename="/tmp/vpred_off.safetensors"),
+        sampling_info={"prediction": "v", "ztsnr": False, "shift": None, "advanced_needed": True},
+        ztsnr=False,
+        alphas_cumprod=abar_orig.clone(),
+        forge_objects=types.SimpleNamespace(unet=vp_unet_off),
+        forge_objects_original=types.SimpleNamespace(unet=vp_unet_off),
+    )
+    with mock.patch.object(sd_models.model_data, "loaded_sd_models", [vp_model_off]):
+        p_on = types.SimpleNamespace(sd_model=vp_model_off, ztsnr=True, extra_generation_params={})
+        with sampling_link.generation(p_on):
+            sampling_link.patch_unet(p_on, hooks=False)
+            ms_during_on = vp_model_off.forge_objects.unet.get_model_object("model_sampling")
+            abar_during_on = vp_model_off.alphas_cumprod.clone()
+            sig_max_on = float(ms_during_on.sigmas[-1])
+
+    checks["SDXL Flow p.shift and SDXL v-pred p.ztsnr True/False patch sigmas and alphas_cumprod and restore cleanly"] = (
+        p_flow.shift == 2.75
+        and getattr(patched_ms, "shift", None) == 2.75
+        and p_flow.extra_generation_params.get("Shift") == 2.75
+        and sig_max_off < 50.0
+        and torch.allclose(abar_during_off, abar_orig)
+        and p_off.extra_generation_params.get("Zero Terminal SNR") is False
+        and ms_after_off is vp_ms_on
+        and sig_max_on > 100.0
+        and float(abar_during_on[-1]) < 1e-5
+        and p_on.extra_generation_params.get("Zero Terminal SNR") is True
+    )
+
     return checks
 
 
