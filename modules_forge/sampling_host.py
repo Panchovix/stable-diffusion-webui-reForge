@@ -55,10 +55,12 @@ def same_conds(new, old):
 
 
 def second_order(sampler):
-    from modules import sd_samplers_kdiffusion
+    from modules import sd_samplers, sd_samplers_kdiffusion
 
-    return any(options.get("second_order", False) for label, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
-               if isinstance(funcname, str) and funcname.removeprefix("sample_") == sampler)
+    if any(options.get("second_order", False) for label, funcname, aliases, options in sd_samplers_kdiffusion.samplers_k_diffusion
+           if isinstance(funcname, str) and funcname.removeprefix("sample_") == sampler):
+        return True
+    return any(s.options.get("second_order", False) and sampler in s.aliases for s in sd_samplers.all_samplers)
 
 
 # reForge samplers that ComfyUI does not have, by their name on the native route

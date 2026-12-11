@@ -87,6 +87,12 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             'exp_heun2_sde': k_diffusion_sampling.sample_exp_heun_2_x0_sde,
             'ab3': k_diffusion_sampling.sample_ab3,
             'cfgpp_ud10_ab': k_diffusion_sampling.sample_cfgpp_ud10_ab,
+            'dpmpp_sde_gpu': k_diffusion_sampling.sample_dpmpp_sde_gpu,
+            'dpmpp_2m_sde_gpu': k_diffusion_sampling.sample_dpmpp_2m_sde_gpu,
+            'dpmpp_2m_sde_heun_gpu': k_diffusion_sampling.sample_dpmpp_2m_sde_heun_gpu,
+            'dpmpp_3m_sde_gpu': k_diffusion_sampling.sample_dpmpp_3m_sde_gpu,
+            'uni_pc': k_diffusion_sampling.sample_unipc,
+            'uni_pc_bh2': k_diffusion_sampling.sample_unipc_bh2,
         }
         
         sampler_function = sampler_functions.get(sampler_name)
@@ -211,21 +217,26 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
                 matched_scheduler = 'normal'
 
         model_sampling = table_model_sampling(self.model.forge_objects.unet.get_model_object('model_sampling'))
+        discard_penultimate = self.config is not None and self.config.options.get('discard_next_to_last_sigma', False)
+        calc_steps = steps + 1 if discard_penultimate else steps
         try:
             if use_turbo:
                 # Use Turbo scheduler
-                timesteps = torch.flip(torch.arange(1, steps + 1) * float(1000.0 / steps) - 1, (0,)).round().long().clip(0, 999)
+                timesteps = torch.flip(torch.arange(1, calc_steps + 1) * float(1000.0 / calc_steps) - 1, (0,)).round().long().clip(0, 999)
                 sigmas = model_sampling.sigma(timesteps)
                 sigmas = torch.cat([sigmas, sigmas.new_zeros([1])])
             else:
-                sigmas = calculate_sigmas(model_sampling, matched_scheduler, steps, is_sdxl=getattr(self.model, "is_sdxl", False), **sampler_options.scheduler_kwargs(matched_scheduler))
+                sigmas = calculate_sigmas(model_sampling, matched_scheduler, calc_steps, is_sdxl=getattr(self.model, "is_sdxl", False), **sampler_options.scheduler_kwargs(matched_scheduler))
         except Exception as e:
             print(f"Error calculating sigmas for scheduler {matched_scheduler}: {str(e)}")
             print("Falling back to normal scheduler")
-            sigmas = calculate_sigmas(model_sampling, "normal", steps, is_sdxl=getattr(self.model, "is_sdxl", False))
+            sigmas = calculate_sigmas(model_sampling, "normal", calc_steps, is_sdxl=getattr(self.model, "is_sdxl", False))
 
         if sigmas is None:
             raise ValueError(f"Invalid scheduler: {self.scheduler_name}")
+
+        if discard_penultimate and len(sigmas) >= 3:
+            sigmas = torch.cat([sigmas[:-2], sigmas[-1:]])
 
         return sigmas.to(self.unet.load_device)
 
@@ -264,6 +275,12 @@ samplers_data_alter = [
     sd_samplers_common.SamplerData('EXP Heun 2 x0 SDE', build_constructor(sampler_name='exp_heun2_sde'), ['exp_heun2_sde', 'exp_heun_2_x0_sde'], {}),
     sd_samplers_common.SamplerData('AB3', build_constructor(sampler_name='ab3'), ['ab3'], {}),
     sd_samplers_common.SamplerData('CFG++ UD10 AB', build_constructor(sampler_name='cfgpp_ud10_ab'), ['cfgpp_ud10_ab'], {}),
+    sd_samplers_common.SamplerData('DPM++ SDE GPU', build_constructor(sampler_name='dpmpp_sde_gpu'), ['dpmpp_sde_gpu'], {'second_order': True, 'brownian_noise_gpu': True}),
+    sd_samplers_common.SamplerData('DPM++ 2M SDE GPU', build_constructor(sampler_name='dpmpp_2m_sde_gpu'), ['dpmpp_2m_sde_gpu'], {'brownian_noise_gpu': True}),
+    sd_samplers_common.SamplerData('DPM++ 2M SDE Heun GPU', build_constructor(sampler_name='dpmpp_2m_sde_heun_gpu'), ['dpmpp_2m_sde_heun_gpu'], {'brownian_noise_gpu': True, 'solver_type': 'heun'}),
+    sd_samplers_common.SamplerData('DPM++ 3M SDE GPU', build_constructor(sampler_name='dpmpp_3m_sde_gpu'), ['dpmpp_3m_sde_gpu'], {'brownian_noise_gpu': True}),
+    sd_samplers_common.SamplerData('UniPC Comfy', build_constructor(sampler_name='uni_pc'), ['uni_pc'], {'discard_next_to_last_sigma': True}),
+    sd_samplers_common.SamplerData('UniPC BH2', build_constructor(sampler_name='uni_pc_bh2'), ['uni_pc_bh2'], {'discard_next_to_last_sigma': True}),
     sd_samplers_common.SamplerData('DPM++ 2M DY', build_constructor(sampler_name='dpmpp_2m_dy'), ['dpmpp_2m_dy'], {}),
     sd_samplers_common.SamplerData('DPM++ 3M DY', build_constructor(sampler_name='dpmpp_3m_dy'), ['dpmpp_3m_dy'], {}),
     sd_samplers_common.SamplerData('DPM++ 3M SDE DY', build_constructor(sampler_name='dpmpp_3m_sde_dy'), ['dpmpp_3m_sde_dy'], {}),

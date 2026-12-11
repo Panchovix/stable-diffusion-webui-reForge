@@ -2774,6 +2774,12 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
             'kohaku_lonyu_yog_cfg_pp': sample_kohaku_lonyu_yog_cfg_pp,
             'ab3': _vendored.sample_ab3,
             'cfgpp_ud10_ab': _vendored.sample_cfgpp_ud10_ab,
+            'dpmpp_sde_gpu': sample_dpmpp_sde_gpu,
+            'dpmpp_2m_sde_gpu': sample_dpmpp_2m_sde_gpu,
+            'dpmpp_2m_sde_heun_gpu': sample_dpmpp_2m_sde_heun_gpu,
+            'dpmpp_3m_sde_gpu': sample_dpmpp_3m_sde_gpu,
+            'uni_pc': sample_unipc,
+            'uni_pc_bh2': sample_unipc_bh2,
         }
 
     sampler_function = sampler_functions.get(sampler_name)
@@ -2818,6 +2824,40 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
 
 
 _vendored = comfy.k_diffusion.sampling
+
+
+def sample_dpmpp_sde_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None, r=1 / 2):
+    from modules_forge import sampling_host
+    with sampling_host.comfy_sde_noise():
+        return _vendored.sample_dpmpp_sde_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler, r=r)
+
+
+def sample_dpmpp_2m_sde_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None, solver_type='midpoint'):
+    from modules_forge import sampling_host
+    with sampling_host.comfy_sde_noise():
+        return _vendored.sample_dpmpp_2m_sde_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler, solver_type=solver_type)
+
+
+def sample_dpmpp_2m_sde_heun_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None, solver_type='heun'):
+    from modules_forge import sampling_host
+    with sampling_host.comfy_sde_noise():
+        return _vendored.sample_dpmpp_2m_sde_heun_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler, solver_type=solver_type)
+
+
+def sample_dpmpp_3m_sde_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None):
+    from modules_forge import sampling_host
+    with sampling_host.comfy_sde_noise():
+        return _vendored.sample_dpmpp_3m_sde_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler)
+
+
+def sample_unipc(model, x, sigmas, extra_args=None, callback=None, disable=None, variant='bh1'):
+    from comfy.extra_samplers import uni_pc
+    return uni_pc.sample_unipc(model, x, sigmas, extra_args=extra_args, callback=callback, disable=bool(disable), variant=variant)
+
+
+def sample_unipc_bh2(model, x, sigmas, extra_args=None, callback=None, disable=None):
+    from comfy.extra_samplers import uni_pc
+    return uni_pc.sample_unipc_bh2(model, x, sigmas, extra_args=extra_args, callback=callback, disable=bool(disable))
 
 
 def __getattr__(name):

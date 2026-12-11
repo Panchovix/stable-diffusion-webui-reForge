@@ -241,6 +241,13 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         if sampler_obj.config is not None and sampler_obj.config.options.get('brownian_noise', False):
             extra_params_kwargs['noise_sampler'] = sampler_obj.create_noise_sampler(x, sigmas_bounds, p)
+        elif sampler_obj.config is not None and sampler_obj.config.options.get('brownian_noise_gpu', False):
+            pos_sigmas = sigmas_bounds[sigmas_bounds > 0]
+            if len(pos_sigmas) > 0 and not shared.opts.no_dpmpp_sde_batch_determinism:
+                sigma_min, sigma_max = pos_sigmas.min(), sigmas_bounds.max()
+                current_iter_seeds = p.all_seeds[p.iteration * p.batch_size:(p.iteration + 1) * p.batch_size]
+                with sampling_host.comfy_sde_noise():
+                    extra_params_kwargs['noise_sampler'] = comfy_sampling.BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=current_iter_seeds, cpu=False)
 
         if 'noise_sampler' in parameters and 'noise_sampler' not in extra_params_kwargs and sampler_obj.func.__module__ == 'comfy.k_diffusion.sampling':
             extra_params_kwargs['noise_sampler'] = lambda sigma, sigma_next: p.rng.next().to(x.device)

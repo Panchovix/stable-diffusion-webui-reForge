@@ -449,6 +449,59 @@ def run_native_sampler_checks():
     finite = {name: torch.isfinite(sampling_host.sample_native(toy_unet(), pos, neg, torch.zeros([1, 4, 8, 8]), seed=12345, sampler=name, steps=2, sigmas=sigmas, cfg=5.0)).all().item()
               for name in sampling_host.NATIVE_EXTRA_SAMPLERS}
     checks["euler_a2 and dpmpp_sde_cfg_pp sample on the native route"] = all(finite.values())
+
+    comfy_added = {
+        "AB3": "ab3",
+        "CFG++ UD10 AB": "cfgpp_ud10_ab",
+        "DPM++ SDE GPU": "dpmpp_sde_gpu",
+        "DPM++ 2M SDE GPU": "dpmpp_2m_sde_gpu",
+        "DPM++ 2M SDE Heun GPU": "dpmpp_2m_sde_heun_gpu",
+        "DPM++ 3M SDE GPU": "dpmpp_3m_sde_gpu",
+        "UniPC Comfy": "uni_pc",
+        "UniPC BH2": "uni_pc_bh2",
+    }
+    offered_names = {native_pipeline.sampler_name(x) for x in offered}
+    checks["all ComfyUI SAMPLER_NAMES except ddim alias are exposed on the native route"] = (
+        set(comfy.samplers.SAMPLER_NAMES) - offered_names == {"ddim"}
+        and all(label in offered and native_pipeline.sampler_name(label) == cname for label, cname in comfy_added.items())
+        and all(sd_samplers.get_sampler_and_scheduler(x, None)[0] == label for label, cname in comfy_added.items() for x in (label, cname))
+        and sampling_host.second_order("dpmpp_sde_gpu")
+    )
+    sigmas4 = torch.tensor([1.0, 0.7, 0.4, 0.15, 0.0])
+    added_finite = {
+        cname: torch.isfinite(sampling_host.sample_native(toy_unet(), pos, neg, torch.zeros([1, 4, 8, 8]), seed=12345, sampler=cname, steps=4, sigmas=sigmas4, cfg=5.0)).all().item()
+        for cname in comfy_added.values()
+    }
+    checks["AB3, CFG++ UD10 AB, DPM++ * SDE GPU, UniPC Comfy and UniPC BH2 sample on the native route"] = all(added_finite.values())
+
+    import types
+    from modules_forge import forge_alter_samplers, samplers_extra, sampling_link
+    u = toy_unet()
+    classic_model = types.SimpleNamespace(is_sdxl=False, forge_objects=types.SimpleNamespace(unet=u), model=u.model)
+    unipc_stub = types.SimpleNamespace(
+        config=sd_samplers.all_samplers_map["UniPC Comfy"],
+        sampler_name="uni_pc",
+        scheduler_name="Normal",
+        model=classic_model,
+        unet=u,
+    )
+    unipc_sigmas = forge_alter_samplers.AlterSampler.get_sigmas(unipc_stub, types.SimpleNamespace(scheduler="Normal"), 6)
+    unipc_ref = sampling_link.native_sigmas(u.get_model_object("model_sampling"), "normal", 6, sampler="uni_pc")
+    checks["UniPC Comfy on AlterSampler discards penultimate sigma like ComfyUI"] = torch.allclose(unipc_sigmas, unipc_ref, atol=1e-5)
+
+    class ToyCFGDenoiser:
+        def __init__(self, unet):
+            self.inner_model = types.SimpleNamespace(model_patcher=unet)
+
+        def __call__(self, x, sigma, **kwargs):
+            return x * 0.5
+
+    toy_denoiser = ToyCFGDenoiser(u)
+    sde_gpu_ok = []
+    for fn in (samplers_extra.sample_dpmpp_sde_gpu, samplers_extra.sample_dpmpp_2m_sde_gpu, samplers_extra.sample_dpmpp_2m_sde_heun_gpu, samplers_extra.sample_dpmpp_3m_sde_gpu, samplers_extra.sample_unipc, samplers_extra.sample_unipc_bh2):
+        out = fn(toy_denoiser, torch.randn([1, 4, 8, 8]), sigmas4.clone(), extra_args={"seed": 12345}, disable=True)
+        sde_gpu_ok.append(torch.isfinite(out).all().item())
+    checks["DPM++ * SDE GPU and UniPC wrappers run cleanly on AlterSampler route"] = all(sde_gpu_ok)
     return checks
 
 
