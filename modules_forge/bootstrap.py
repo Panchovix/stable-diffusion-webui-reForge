@@ -130,7 +130,13 @@ def translate(args, cpu):
         fast = fast or []
         if "fp16_accumulation" not in fast:
             fast.append("fp16_accumulation")
-    if fast is not None:
+    cuda_malloc_active = getattr(args, "_cuda_malloc_active", None)
+    if (cuda_malloc_active is True or (cuda_malloc_active is None and getattr(args, "cuda_malloc", False))) and not cpu:
+        argv.append(["--cuda-malloc"])
+    if fast is not None and "diffusion_graphs" in fast and not cpu and cuda_malloc_active is False:
+        logging.warning("--fast diffusion_graphs requires cudaMallocAsync (incompatible with autotune or unsupported allocator); disabling diffusion_graphs")
+        fast = [f for f in fast if f != "diffusion_graphs"]
+    if fast is not None and fast:
         argv.append(["--fast"] + fast)
     if args.async_offload:
         argv.append(["--async-offload", "2"])
@@ -343,9 +349,15 @@ def initialize():
     args_parser.args, _ = args_parser.parser.parse_known_args()
     args = apply_startup_settings(args_parser.args)
 
-    if args.cuda_malloc:
+    requested_fast = [] if args.fast is None else [getattr(feature, "value", str(feature)) for feature in args.fast] or list(FAST_DEFAULT)
+    wants_diffusion_graphs = "diffusion_graphs" in requested_fast
+    wants_autotune = "autotune" in requested_fast
+    env_alloc = os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "")
+    cuda_malloc_active = "backend:cudaMallocAsync" in env_alloc
+    if not args.always_cpu and (args.cuda_malloc or (wants_diffusion_graphs and not wants_autotune)):
         from modules_forge.cuda_malloc import try_cuda_malloc
-        try_cuda_malloc()
+        cuda_malloc_active = bool(try_cuda_malloc())
+    args._cuda_malloc_active = cuda_malloc_active
 
     if args.cuda_device == "all":
         print("Set cuda devices to: all")

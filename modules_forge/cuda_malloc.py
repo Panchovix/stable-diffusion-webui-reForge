@@ -1,4 +1,5 @@
 import os
+import re
 import importlib.util
 import subprocess
 
@@ -63,6 +64,16 @@ def cuda_malloc_supported():
                     return False
     return True
 
+def _raw_cuda_version(version_str):
+    match = re.search(r'\+cu(\d+)', version_str)
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            pass
+    return None
+
+
 def do_cuda_malloc():
     try:
         version = ""
@@ -74,17 +85,24 @@ def do_cuda_malloc():
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 version = module.__version__
-        if int(version[0]) >= 2:
+        if int(version[0]) >= 2 and "+cu" in version:
+            cuda_version = _raw_cuda_version(version)
+            if cuda_version is not None and cuda_version >= 130:
+                return True
             return cuda_malloc_supported()
-    except:
+    except Exception:
         pass
     return False
 
+
 def try_cuda_malloc():
+    env_var = os.environ.get('PYTORCH_CUDA_ALLOC_CONF', None)
+    if env_var and "backend:" in env_var:
+        return "backend:cudaMallocAsync" in env_var
+
     do_cuda = do_cuda_malloc()
 
     if do_cuda:
-        env_var = os.environ.get('PYTORCH_CUDA_ALLOC_CONF', None)
         if env_var is None:
             env_var = "backend:cudaMallocAsync"
         else:
@@ -93,6 +111,7 @@ def try_cuda_malloc():
         os.environ['PYTORCH_CUDA_ALLOC_CONF'] = env_var
 
         print('Using cudaMallocAsync backend.')
+        return True
     else:
         print('Failed to use cudaMallocAsync backend.')
-    return
+        return False

@@ -112,7 +112,7 @@ How the classes without hints for every part load by role:
 | `ChromaRadiance` | Chroma Radiance, image in pixel space | loads, smoke-verified |
 | `ACEStep` | ACE-Step 1.0, music from tags and lyrics through its `ace_encode`, `ace_latent` and `ace_tonemap` recipes, audio | generates natively, verified against ComfyUI |
 | `ACEStep15` | ACE-Step 1.5, music from tags, lyrics and its music metadata through its `ace15_encode` and `ace15_latent` recipes, audio | generates natively, verified against ComfyUI |
-| `AceMusicFlash` | ACE Music v1 Flash, music from a caption, lyrics and optional YAML plan / ABC score through its `ace_flash_encode` and `ace_flash_latent` recipes, audio | generates natively, wired and CPU-contract-tested |
+| `AceMusicFlash` | ACE Music v1 Flash, music from a caption, lyrics and optional YAML plan / ABC score through its `ace_flash_encode` and `ace_flash_latent` recipes, audio | generates natively, verified against ComfyUI |
 | `MiniMaxMusic3` | MiniMax Music 3, music from a caption and lyrics through its `minimax_music_encode` and `minimax_music_latent` recipes, audio | generates natively, verified against ComfyUI |
 | `YuE2` | YuE2, songs from a style and lyrics through its `yue2_encode` and `yue2_latent` recipes, audio | generates natively, verified against ComfyUI |
 | `Omnigen2` | OmniGen2, image | loads, smoke-verified |

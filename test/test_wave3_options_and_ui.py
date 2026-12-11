@@ -64,6 +64,19 @@ def wave3_checks():
             and [f.value for f in args_cli.fast] == ["cublas_ops", "diffusion_graphs"]
         )
 
+        args_dg_on = parse_args(["--fast", "cublas_ops", "diffusion_graphs"])
+        args_dg_on._cuda_malloc_active = True
+        tr_dg_on = bootstrap.translate(args_dg_on, False)
+        args_dg_off = parse_args(["--fast", "cublas_ops", "diffusion_graphs"])
+        args_dg_off._cuda_malloc_active = False
+        tr_dg_off = bootstrap.translate(args_dg_off, False)
+        checks["bootstrap translate forwards --cuda-malloc and guards diffusion_graphs when cudaMallocAsync is inactive"] = (
+            ["--cuda-malloc"] in tr_dg_on
+            and ["--fast", "cublas_ops", "diffusion_graphs"] in tr_dg_on
+            and ["--cuda-malloc"] not in tr_dg_off
+            and ["--fast", "cublas_ops"] in tr_dg_off
+        )
+
         # Dynamic VRAM Disabled in config.json without CLI flags
         with open(cfg_path, "w", encoding="utf-8") as f:
             json.dump({"dynamic_vram": "Disabled", "vram_headroom": 0.0, "fast_features": []}, f)
