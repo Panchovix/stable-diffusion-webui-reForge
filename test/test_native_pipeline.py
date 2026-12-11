@@ -4813,6 +4813,152 @@ def run_checks():
     p, result, sampled, lines = yue2_generate(duration=10.0, recipes={"yue2_encode": {"mode": "verse"}})
     checks["YuE2 encode: mode takes full or melody, as the node, and stops before the text encoder runs"] = (
         isinstance(result, ValueError) and str(result) == "recipe yue2_encode: mode takes one of full, melody, not 'verse'" and p.sd_model.forge_objects.clip.seen == [] and sampled == [])
+
+    af_family = families.describe(by_name["AceMusicFlash"])
+    checks["ACE Music v1 Flash hints: kind audio, literal route, zero negative, blueprint defaults with AB3, recipes and sampler checks"] = (
+        af_family.kind == "audio" and af_family.latent["dimensions"] == 1 and af_family.size_multiple is None and af_family.text_route == "literal" and af_family.negative_cond == "zero"
+        and af_family.clip_type is None and af_family.defaults == {"steps": 15, "cfg": 1.0, "sampler": "ab3", "scheduler": "simple", "duration": 60.0, "recipes": {"ace_flash_encode": {}}}
+        and af_family.recipes == ("ace_flash_latent", "ace_flash_encode") and af_family.roles is None and af_family.smoke_verified is False
+        and "AB3" in native_pipeline.samplers() and "CFG++ UD10 AB" in native_pipeline.samplers()
+        and native_pipeline.check(af_family, "AB3", "Simple") is None and native_pipeline.sampler_name("AB3") == "ab3" and native_pipeline.sampler_name("CFG++ UD10 AB") == "cfgpp_ud10_ab"
+        and family_hints.RECIPES["ace_flash_latent"] == {"function": "ace.empty_ace_music_flash_latent_audio", "applies_to": "audio_latent"}
+        and family_hints.RECIPES["ace_flash_encode"] == {"function": "ace.ace_flash_encode", "applies_to": "audio_encode", "infotext": "Audio encode recipe", "required": True}
+        and native_pipeline.audio_latent_recipe(af_family) == "ace_flash_latent" and native_pipeline.recipe("ace_flash_latent") is ace.empty_ace_music_flash_latent_audio)
+
+    class AceFlashToy(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self):
+            super().__init__()
+            self.scale = torch.nn.Parameter(torch.tensor(0.5))
+            self.seen = []
+
+        def prepare(self, prompt, lyrics, codes, frames):
+            return prompt, torch.zeros([prompt.shape[0], frames, 8], dtype=prompt.dtype), torch.zeros([prompt.shape[0], frames, 8], dtype=prompt.dtype)
+
+        def forward(self, x, timestep, context, fixed, music, **kwargs):
+            self.seen.append((list(x.shape), list(context.shape), list(fixed.shape)))
+            return x * self.scale + context.mean(dim=(1, 2)).reshape(-1, 1, 1)
+
+    def af_unet():
+        model = comfy.model_base.AceMusicFlash(by_name["AceMusicFlash"]({"disable_unet_model_creation": True}), device=torch.device("cpu"))
+        model.diffusion_model = AceFlashToy()
+        return comfy.model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+    class AceFlashClip:
+        def __init__(self):
+            self.seen = []
+
+        def tokenize(self, text, **kwargs):
+            self.seen.append((text, kwargs))
+            return text, max(1, round(kwargs.get("duration", 60.0) * 25)) - 5
+
+        def encode_from_tokens_scheduled(self, tokens):
+            text, frames = tokens
+            return [[torch.full([1, 4, 8], float(len(text))), {
+                "pooled_output": None,
+                "lyrics": torch.full([1, 6, 8], 1.0),
+                "audio_codes": torch.arange(frames, dtype=torch.long).unsqueeze(0),
+            }]]
+
+    af_decoded = []
+
+    class ToyFlashDecoder(torch.nn.Module):
+        def __init__(self, operations):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(1))
+
+        def decode(self, latents):
+            af_decoded.append(list(latents.shape))
+            ramp = torch.linspace(-0.5, 0.5, latents.shape[-1] * 1920)
+            return torch.stack([ramp, -ramp]).expand(latents.shape[0], 2, -1).clone()
+
+    import comfy.ldm.ace.music_flash_decoder as ace_flash_decoder_mod
+    original_flash_dec = ace_flash_decoder_mod.AceMusicFlashDecoder
+    ace_flash_decoder_mod.AceMusicFlashDecoder = ToyFlashDecoder
+    try:
+        af_vae = comfy.sd.VAE(sd={"bottleneck_block.act.inverse_beta": torch.zeros(1), "pre_split_block.transposed_conv.weight": torch.zeros(1)})
+    finally:
+        ace_flash_decoder_mod.AceMusicFlashDecoder = original_flash_dec
+    checks["ACE Music v1 Flash VAE: spectral decoder branch of comfy.sd.VAE with 128 channels and stride 1920 at 48000 Hz"] = (
+        isinstance(af_vae.first_stage_model, ToyFlashDecoder)
+        and af_vae.audio_sample_rate == 48000 and af_vae.upscale_ratio == 1920 and af_vae.latent_channels == 128 and af_vae.latent_dim == 1)
+
+    af_spied, original_af = [], {k: getattr(ace, k) for k in ("text_encode_ace_music_flash", "empty_ace_music_flash_latent_audio")}
+    af_caption = "Bright anime pop rock opening, 172 BPM, female lead vocal"
+    af_lyrics = "[Verse]\nLights on the screen\n[Chorus]\nNodes turning into music"
+
+    def af_generate(prompts=(af_caption,), negatives=None, p=None, **fields):
+        if p is None:
+            objects = types.SimpleNamespace(unet=af_unet(), clip=AceFlashClip(), vae=af_vae)
+            p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=af_family, forge_objects=objects), prompts=list(prompts), negative_prompts=list(negatives or [""] * len(prompts)),
+                                      seeds=[12345 + i for i in range(len(prompts))], steps=3, cfg_scale=1.0, sampler_name="AB3", scheduler="Simple", batch_size=len(prompts),
+                                      width=512, height=512, scripts=None, extra_generation_params={}, recipes=None, shift=None, frames=None, is_api=True, duration=None, lyrics="")
+        for key, value in fields.items():
+            setattr(p, key, value)
+        sampled, original_native = [], sampling_host.sample_native
+
+        def spy_native(unet, positive, negative, latent, **kwargs):
+            sampled.append((unet, positive, negative, list(latent.shape), kwargs.get("downscale_ratio_temporal"), kwargs.get("sampler")))
+            return original_native(unet, positive, negative, latent, **kwargs)
+
+        def spy(key):
+            def run(*args, **kwargs):
+                af_spied.append((key, args, kwargs))
+                return original_af[key](*args, **kwargs)
+            return run
+
+        af_spied.clear()
+        af_decoded.clear()
+        sampling_host.sample_native = spy_native
+        for key in original_af:
+            setattr(ace, key, spy(key))
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                result = native_pipeline.generate(p)
+        except (ValueError, NotImplementedError) as e:
+            result = e
+        finally:
+            sampling_host.sample_native = original_native
+            for key, value in original_af.items():
+                setattr(ace, key, value)
+        return p, result, sampled, [x for x in out.getvalue().splitlines() if x.startswith("Notice")]
+
+    p, result, sampled, lines = af_generate(lyrics=af_lyrics, duration=10.0)
+    unet, positive, negative, shape, temporal, used_sampler = sampled[0] if sampled else (None,) * 6
+    clip = p.sd_model.forge_objects.clip
+    toy = p.sd_model.forge_objects.unet.model.diffusion_model
+    native_audio = getattr(p, "native_audio", None) or []
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{af_caption}\n{line}")
+    checks["ACE Music v1 Flash end-to-end CPU: AB3 sampling, [1, 128, 245] latent at 1920 ratio, zeroed negative, 48 kHz audio and infotext"] = (
+        not isinstance(result, Exception) and used_sampler == "ab3"
+        and shape == [1, 128, 245] and temporal == 1920 and af_decoded == [[1, 128, 245]]
+        and len(toy.seen) > 0 and all(x[0] == [1, 128, 245] for x in toy.seen)
+        and negative is not None and torch.equal(negative[0][0], torch.zeros_like(positive[0][0]))
+        and torch.equal(negative[0][1]["audio_codes"], positive[0][1]["audio_codes"])
+        and len(native_audio) == 1 and list(native_audio[0].shape) == [2, 245 * 1920] and p.native_sample_rate == 48000
+        and info["Family"] == "AceMusicFlash" and info["Audio duration"] == "9.80 s" and info["Sample rate"] == 48000
+        and info["Audio encode recipe"] == "ace_flash_encode" and "Audio encode recipe arguments" not in info
+        and native_pipeline.pasted_recipes(parsed) == {"ace_flash_encode": {}} and lines == [])
+
+    p, result, sampled, lines = af_generate(p=p, lyrics="", duration=10.0, recipes={"ace_flash_encode": {"use_abc": True, "plan": "bpm: 172", "loop_depth": 4}})
+    info = dict(p.extra_generation_params, **native_pipeline.infotext(p))
+    line = ", ".join(f"{k}: {infotext_utils.quote(v)}" for k, v in info.items() if v is not None)
+    parsed = infotext_utils.parse_generation_parameters(f"{af_caption}\n{line}")
+    checks["ACE Music v1 Flash custom recipe: use_abc, supplied YAML plan and loop_depth reach clip.tokenize and round-trip in infotext"] = (
+        not isinstance(result, Exception)
+        and clip.seen[-1][1]["use_abc"] is True and clip.seen[-1][1]["plan"] == "bpm: 172" and clip.seen[-1][1]["loop_depth"] == 4
+        and native_pipeline.pasted_recipes(parsed) == {"ace_flash_encode": {"use_abc": True, "plan": "bpm: 172", "loop_depth": 4}})
+
+    p, result, sampled, lines = af_generate(duration=10.0, init_latent=torch.zeros([1, 128, 245]))
+    af_stops = [af_generate(duration=10.0, recipes={"ace_flash_encode": off}) for off in (None, False)]
+    checks["ACE Music v1 Flash guards: img2img stops cleanly and ace_flash_encode cannot be turned off"] = (
+        isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (ACE Music v1 Flash, AceMusicFlash)"
+        and sampled == []
+        and all(isinstance(r, ValueError) and str(r) == "recipe ace_flash_encode: encodes the prompt of ACE Music v1 Flash, it cannot be turned off" and s == [] for _, r, s, _ in af_stops))
     return checks
 
 

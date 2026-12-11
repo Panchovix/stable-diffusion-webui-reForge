@@ -89,6 +89,7 @@ Besides SD1, SD2 and SDXL checkpoints, reForge generates natively with the model
 | Stable Audio Open and 3 | text to audio and music, duration from the request, `sa_conditioning`, LCM and the DPM++ SDE samplers as in ComfyUI |
 | ACE-Step 1.0 | text to music from tags and lyrics, lyrics strength and the tonemap on or off |
 | ACE-Step 1.5 | text to music from tags and lyrics, batches, bpm, time signature, language, key and audio codes (LM sampling parameters in API `recipes`) |
+| ACE Music v1 Flash | text to music from a caption and lyrics, optional YAML plan and ABC score, recipe parameters, the language model sets the length |
 | MiniMax Music 3 | text to music from a caption and lyrics, recipe parameters, the text encoder sets the length |
 | YuE2 | text to music from a style and lyrics, recipe parameters, the language model sets the length |
 
@@ -143,7 +144,7 @@ Some extra flags that can help with performance or save VRAM, or more, depending
 
 (performance)
 
-    --fast [fp16_accumulation fp8_matrix_mult cublas_ops]
+    --fast [fp16_accumulation fp8_matrix_mult cublas_ops autotune diffusion_graphs]
         Enable untested optimizations that can lower quality. With no arguments it enables all of them.
     --allow-fp16-accumulation
         Enable FP16 accumulation in cuBLAS operations (same as --fast fp16_accumulation).

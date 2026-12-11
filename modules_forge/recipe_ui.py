@@ -188,7 +188,7 @@ def _widget(field, component_id):
     if field.scalar_type is float:
         label = f'{field.label} (auto if blank)' if field.default is None else field.label
         return gr.Number(label=label, value=field.default, step=0.01, elem_id=component_id)
-    return gr.Textbox(label=field.label, value=field.default, lines=3 if field.name == 'abc' else 1, elem_id=component_id)
+    return gr.Textbox(label=field.label, value=field.default, lines=3 if field.name in ('abc', 'plan') else 1, elem_id=component_id)
 
 
 def _arg_paste_reader(recipe_name, field):

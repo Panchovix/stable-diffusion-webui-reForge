@@ -160,7 +160,7 @@ def ui_checks(checks, demo):
     checks["Family in the Audio tab: Family and Audio with the musical arguments of ACE-Step 1.5"] = (
         audio.video is None and audio.music is not None and audio.audio_recipes is not None
         and [x for x in audio.names if x not in ("variant", "shift", "mu_by_resolution", "ztsnr", "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg") and not x.startswith("recipe:")] == ["audio_duration", "lyrics", "bpm", "timesignature", "language", "keyscale", "generate_audio_codes"]
-        and list(audio.audio_recipes.panels) == ["sa_conditioning", "ace_encode", "ace_tonemap", "minimax_music_encode", "yue2_encode"])
+        and list(audio.audio_recipes.panels) == ["sa_conditioning", "ace_encode", "ace_tonemap", "ace_flash_encode", "minimax_music_encode", "yue2_encode"])
 
     fields = {tab: [x.label for x in infotext_utils.paste_fields[tab]["fields"] if isinstance(x.label, str)] for tab in ("video", "audio")}
     checks["paste: the media tabs take Prompt, Steps, Seed and the fields of their kind from an infotext"] = (
@@ -567,6 +567,15 @@ def generation_checks(checks):
             and tab_y_blank is not None and tab_y_blank.recipes is None
             and status_y == 200 and tab_y is not None and differ(tab_y, ref_y) == []
             and tab_y.recipes == {"yue2_encode": {"mode": "melody", "abc": "X:1\nK:C\nCDEF", "cfg_scale": 2.0}})
+
+        sd_models.model_data.sd_model = stub("AceMusicFlash")
+        tab_af_def, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:ace_flash_encode:use_abc": False, "recipe:ace_flash_encode:plan": "", "recipe:ace_flash_encode:abc": "", "recipe:ace_flash_encode:loop_depth": 2}))
+        tab_af, _ = tab_p("audio", dict(common, audio_duration=0, **{"recipe:ace_flash_encode:use_abc": True, "recipe:ace_flash_encode:plan": "bpm: 140\nlanguage: ja", "recipe:ace_flash_encode:abc": "X:1\nK:A\nABcd", "recipe:ace_flash_encode:loop_depth": 4}))
+        ref_af, status_af = api_p(dict(common, recipes={"ace_flash_encode": {"use_abc": True, "plan": "bpm: 140\nlanguage: ja", "abc": "X:1\nK:A\nABcd", "loop_depth": 4}}))
+        checks["audio recipes: AceMusicFlash omits defaults and passes use_abc, plan, abc and loop_depth as the API"] = (
+            tab_af_def is not None and tab_af_def.recipes is None
+            and status_af == 200 and tab_af is not None and differ(tab_af, ref_af) == []
+            and tab_af.recipes == {"ace_flash_encode": {"use_abc": True, "plan": "bpm: 140\nlanguage: ja", "abc": "X:1\nK:A\nABcd", "loop_depth": 4}})
     finally:
         api.process_images, processing.process_images = originals
         sd_models.model_data.sd_model = None
@@ -829,7 +838,7 @@ def audio_recipe_checks(checks):
     try:
         values = [None] * len(family_controls.watched)
         res = {}
-        for cname in ("StableAudio", "StableAudio3", "ACEStep", "ACEStep15", "MiniMaxMusic3", "YuE2", "MiniMaxH3"):
+        for cname in ("StableAudio", "StableAudio3", "ACEStep", "ACEStep15", "AceMusicFlash", "MiniMaxMusic3", "YuE2", "MiniMaxH3"):
             sd_models.model_data.sd_model = stub(cname)
             out = family_controls.refresh(None, *values)
             res[cname] = {rname: out[p.container]["visible"] for rname, p in panels.items()}
@@ -843,17 +852,18 @@ def audio_recipe_checks(checks):
         sd_models.model_data.sd_model = saved_model
 
     checks["audio recipes: refresh shows relevant accordions and resets defaults/toggles across all audio families"] = (
-        res["StableAudio"] == {"sa_conditioning": True, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+        res["StableAudio"] == {"sa_conditioning": True, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": False, "minimax_music_encode": False, "yue2_encode": False}
         and res[("StableAudio", "extras")] == (False, False, None, "MISSING")
-        and res["StableAudio3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
-        and res["ACEStep"] == {"sa_conditioning": False, "ace_encode": True, "ace_tonemap": True, "minimax_music_encode": False, "yue2_encode": False}
+        and res["StableAudio3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": False, "minimax_music_encode": False, "yue2_encode": False}
+        and res["ACEStep"] == {"sa_conditioning": False, "ace_encode": True, "ace_tonemap": True, "ace_flash_encode": False, "minimax_music_encode": False, "yue2_encode": False}
         and res[("ACEStep", "extras")][2] is True
-        and res["ACEStep15"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+        and res["ACEStep15"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": False, "minimax_music_encode": False, "yue2_encode": False}
         and res[("ACEStep15", "extras")][0] is True
-        and res["MiniMaxMusic3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": True, "yue2_encode": False}
-        and res["YuE2"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": True}
+        and res["AceMusicFlash"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": True, "minimax_music_encode": False, "yue2_encode": False}
+        and res["MiniMaxMusic3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": False, "minimax_music_encode": True, "yue2_encode": False}
+        and res["YuE2"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": False, "minimax_music_encode": False, "yue2_encode": True}
         and res[("YuE2", "extras")][3] is None
-        and res["MiniMaxH3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "minimax_music_encode": False, "yue2_encode": False}
+        and res["MiniMaxH3"] == {"sa_conditioning": False, "ace_encode": False, "ace_tonemap": False, "ace_flash_encode": False, "minimax_music_encode": False, "yue2_encode": False}
     )
 
     def run_paste(params):
@@ -881,6 +891,9 @@ def audio_recipe_checks(checks):
     sd_models.model_data.sd_model = stub("YuE2")
     yue_it = run_paste({**it_for("yue2_encode", {"mode": "melody", "abc": "X:1\nK:C\nCDEF", "cfg_scale": 2.0}), "Text route": "audio"})
     yue_def = run_paste({**it_for("yue2_encode", {"mode": "full", "cfg_scale": None}), "Text route": "audio"})
+
+    sd_models.model_data.sd_model = stub("AceMusicFlash")
+    af_it = run_paste({**it_for("ace_flash_encode", {"use_abc": True, "plan": "bpm: 140", "loop_depth": 4}), "Text route": "audio"})
     sd_models.model_data.sd_model = saved_model
 
     # Verify full connect_paste on yue2 cfg_scale (default=None) returns gr.update(value=2.0) and resets to gr.update(value=None) cleanly
@@ -902,6 +915,9 @@ def audio_recipe_checks(checks):
         and isinstance(yue_def.get("audio_family_yue2_encode_cfg_scale"), dict)
         and yue_def["audio_family_yue2_encode_cfg_scale"].get("value") is None
         and yue_def.get("audio_family_yue2_encode_mode") == "full"
+        and af_it.get("audio_family_ace_flash_encode_use_abc") is True
+        and af_it.get("audio_family_ace_flash_encode_plan") == "bpm: 140"
+        and af_it.get("audio_family_ace_flash_encode_loop_depth") == 4
     )
 
 
@@ -1164,6 +1180,13 @@ def token_length_checks(checks):
     )
     checks["sd_hijack: token length metadata-only dict returns 0"] = (
         hijack.get_prompt_lengths("a", make_clip({"seed": 0})) == (0, None)
+    )
+    checks["sd_hijack: token length handles AceMusicFlashTokenizer chat metadata dict"] = (
+        hijack.get_prompt_lengths(
+            "a",
+            make_clip({"chat": "<|im_start|>", "caption": "a", "lyrics": "", "duration": 30.0, "seed": 0, "use_abc": False, "sampling": {}, "loop_depth": 2}),
+        )
+        == (0, None)
     )
 
 

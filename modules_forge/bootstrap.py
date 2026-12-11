@@ -311,7 +311,7 @@ def apply_startup_settings(args):
         if isinstance(raw_fast, list) and raw_fast:
             from modules_forge import args_parser
 
-            valid_vals = {"fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune"}
+            valid_vals = {"fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune", "diffusion_graphs"}
             enum_map = {e.value: e for e in args_parser.PerformanceFeature}
             chosen = []
             seen = set()

@@ -2772,6 +2772,8 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
             'clyb_4m_sde_momentumized': sample_clyb_4m_sde_momentumized,
             'res_solver': sample_res_solver,
             'kohaku_lonyu_yog_cfg_pp': sample_kohaku_lonyu_yog_cfg_pp,
+            'ab3': _vendored.sample_ab3,
+            'cfgpp_ud10_ab': _vendored.sample_cfgpp_ud10_ab,
         }
 
     sampler_function = sampler_functions.get(sampler_name)

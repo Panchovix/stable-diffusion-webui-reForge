@@ -25,7 +25,7 @@ TAB_KINDS = {'video': VIDEO_KINDS, 'audio': ('audio',)}
 # the musical arguments of ACE-Step 1.5 that the Audio tab sets, the ones of the language model stay in the API
 MUSIC_RECIPE = 'ace15_encode'
 MUSIC_ARGS = ('bpm', 'timesignature', 'language', 'keyscale', 'generate_audio_codes')
-AUDIO_RECIPES = ('sa_conditioning', 'ace_encode', 'ace_tonemap', 'minimax_music_encode', 'yue2_encode')
+AUDIO_RECIPES = ('sa_conditioning', 'ace_encode', 'ace_tonemap', 'ace_flash_encode', 'minimax_music_encode', 'yue2_encode')
 # seconds of the default video length, rounded up to the frames rule
 VIDEO_SECONDS = 5
 FAMILY_ACCORDION_STATES = ('Open', 'Collapsed', 'Hidden')

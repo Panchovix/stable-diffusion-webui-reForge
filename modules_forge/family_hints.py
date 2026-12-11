@@ -207,6 +207,10 @@ RECIPES = {
         'function': 'ace.ace15_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe',
         'choices': {'timesignature': ('2', '3', '4', '6'), 'language': ACE15_LANGUAGES, 'keyscale': ACE15_KEYSCALES, 'generate_audio_codes': (False, True)},
     },
+    # EmptyAceMusicFlashLatentAudio, and TextEncodeAceMusicFlash with the prompt as caption, which returns the seconds the
+    # latent takes
+    'ace_flash_latent': {'function': 'ace.empty_ace_music_flash_latent_audio', 'applies_to': 'audio_latent'},
+    'ace_flash_encode': {'function': 'ace.ace_flash_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe', 'required': True},
     # MiniMaxMusic3TextEncode with the prompt as caption, which returns the seconds the latent takes, and
     # EmptyMiniMaxMusic3LatentAudio
     'minimax_music_latent': {'function': 'minimax_music.empty_minimax_music3_latent_audio', 'applies_to': 'audio_latent'},
@@ -563,6 +567,14 @@ HINTS = {
         'label': 'ACE-Step 1.5', 'kind': 'audio', 'size_multiple': None, 'negative_cond': 'zero',
         'defaults': {'steps': 8, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple', 'duration': 120.0, 'recipes': {'ace15_encode': {}}},
         'recipes': ('ace15_latent', 'ace15_encode'), 'roles': {'vae': 'ace_1.5_vae'}, 'smoke_verified': False,
+    },
+    # defaults of ComfyUI's ACE Music V1 Flash text to music blueprint: 15 steps, CFG 1, AB3, Simple and 60 s, and the
+    # negative ConditioningZeroOut of the prompt. The checkpoint carries the text encoder and the spectral VAE. Its
+    # tokenizer gives a chat dictionary without token weights, so the text route is declared instead of probed
+    'AceMusicFlash': {
+        'label': 'ACE Music v1 Flash', 'kind': 'audio', 'text_route': 'literal', 'size_multiple': None, 'negative_cond': 'zero',
+        'defaults': {'steps': 15, 'cfg': 1.0, 'sampler': 'ab3', 'scheduler': 'simple', 'duration': 60.0, 'recipes': {'ace_flash_encode': {}}},
+        'recipes': ('ace_flash_latent', 'ace_flash_encode'), 'smoke_verified': False,
     },
     # defaults of ComfyUI's MiniMax Music 3 blueprint: 30 steps, CFG 1.7, Euler, Simple and 60 s, and the negative
     # ConditioningZeroOut of the prompt. The audio decodes with VAEDecodeAudio, without tiles

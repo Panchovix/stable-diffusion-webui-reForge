@@ -38,7 +38,7 @@ def run_checks():
         print("rejected ", name, family.rejected)
 
     checks = {}
-    checks["114 registered classes, Ideogram46, Direct3DV3 and SDXL_flux2 among them"] = len(models) == 114 and {"Ideogram46", "Direct3DV3", "SDXL_flux2"} <= set(by_name)
+    checks["115 registered classes, AceMusicFlash, Ideogram46, Direct3DV3 and SDXL_flux2 among them"] = len(models) == 115 and {"AceMusicFlash", "Ideogram46", "Direct3DV3", "SDXL_flux2"} <= set(by_name)
     checks["every class gives a descriptor or a rejection with its reason, without an exception"] = not failed and len(described) + len(rejected) == len(models) and all(f.name == f.cls == n for n, f in {**described, **rejected}.items())
     bare = {n for n, cls in by_name.items() if cls.latent_format is comfy.latent_formats.LatentFormat}
     checks["rejected: the classes whose latent format is the bare LatentFormat and the kind other classes, all with a reason from the hints"] = set(rejected) == bare | {n for n, h in family_hints.HINTS.items() if h.get("kind") == "other"} and all("rejected" in family_hints.HINTS.get(n, {}) for n in bare)
@@ -153,6 +153,14 @@ def run_checks():
         option.label == "TE: ace15_qwen_06b_17b (L+G)" and option.te_info.filenames == files and sd_text_encoder.infotext_name(option.te_info) == "qwen_0.6b_ace15.safetensors+qwen_1.7b_ace15.safetensors"
         and clip == "clip" and loaded == [(files, ace15)] and role_loader.clip_type(ace15) is comfy.sd.CLIPType.ACE
         and missing == "ACE-Step 1.5 needs a text encoder: put a text encoder in models/text_encoders or choose one in the Text Encoder setting")
+    ace_flash = families_now["AceMusicFlash"]
+    checks["ACE Music v1 Flash: kind audio on its 1D latent without a size multiple, literal route, zero negative, blueprint defaults with AB3, ace_flash_latent and ace_flash_encode, no roles and bundled TE"] = (
+        (ace_flash.kind, ace_flash.latent["dimensions"], ace_flash.size_multiple, ace_flash.text_route, ace_flash.negative_cond, ace_flash.clip_type, ace_flash.te_expected, ace_flash.roles)
+        == ("audio", 1, None, "literal", "zero", None, "ace_music_flash.AceMusicFlashTextEncoder", None)
+        and ace_flash.defaults == {"steps": 15, "cfg": 1.0, "sampler": "ab3", "scheduler": "simple", "duration": 60.0, "recipes": {"ace_flash_encode": {}}}
+        and ace_flash.recipes == ("ace_flash_latent", "ace_flash_encode") and ace_flash.label == "ACE Music v1 Flash"
+        and family_hints.RECIPES["ace_flash_latent"] == {"function": "ace.empty_ace_music_flash_latent_audio", "applies_to": "audio_latent"}
+        and family_hints.RECIPES["ace_flash_encode"] == {"function": "ace.ace_flash_encode", "applies_to": "audio_encode", "infotext": "Audio encode recipe", "required": True})
     return checks
 
 

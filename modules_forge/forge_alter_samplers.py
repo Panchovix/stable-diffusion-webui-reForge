@@ -85,6 +85,8 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             'dpmpp_sde_classic': k_diffusion_sampling.sample_dpmpp_sde_classic,
             'exp_heun2': k_diffusion_sampling.sample_exp_heun_2_x0,
             'exp_heun2_sde': k_diffusion_sampling.sample_exp_heun_2_x0_sde,
+            'ab3': k_diffusion_sampling.sample_ab3,
+            'cfgpp_ud10_ab': k_diffusion_sampling.sample_cfgpp_ud10_ab,
         }
         
         sampler_function = sampler_functions.get(sampler_name)
@@ -260,6 +262,8 @@ samplers_data_alter = [
     # sd_samplers_common.SamplerData('Kohaku_LoNyu_Yog CFG++', build_constructor(sampler_name='kohaku_lonyu_yog_cfg_pp'), ['kohaku_lonyu_yog_cfg_pp'], {}),
     sd_samplers_common.SamplerData('EXP Heun 2 x0', build_constructor(sampler_name='exp_heun2'), ['exp_heun2', 'exp_heun_2_x0'], {}),
     sd_samplers_common.SamplerData('EXP Heun 2 x0 SDE', build_constructor(sampler_name='exp_heun2_sde'), ['exp_heun2_sde', 'exp_heun_2_x0_sde'], {}),
+    sd_samplers_common.SamplerData('AB3', build_constructor(sampler_name='ab3'), ['ab3'], {}),
+    sd_samplers_common.SamplerData('CFG++ UD10 AB', build_constructor(sampler_name='cfgpp_ud10_ab'), ['cfgpp_ud10_ab'], {}),
     sd_samplers_common.SamplerData('DPM++ 2M DY', build_constructor(sampler_name='dpmpp_2m_dy'), ['dpmpp_2m_dy'], {}),
     sd_samplers_common.SamplerData('DPM++ 3M DY', build_constructor(sampler_name='dpmpp_3m_dy'), ['dpmpp_3m_dy'], {}),
     sd_samplers_common.SamplerData('DPM++ 3M SDE DY', build_constructor(sampler_name='dpmpp_3m_sde_dy'), ['dpmpp_3m_sde_dy'], {}),

@@ -34,7 +34,7 @@ def wave3_checks():
                 {
                     "dynamic_vram": "Enabled",
                     "vram_headroom": 1.5,
-                    "fast_features": ["fp8_matrix_mult", "autotune", "unknown_ignored", "autotune"],
+                    "fast_features": ["fp8_matrix_mult", "autotune", "diffusion_graphs", "unknown_ignored", "autotune"],
                 },
                 f,
             )
@@ -43,17 +43,17 @@ def wave3_checks():
         args_from_cfg.ui_settings_file = cfg_path
         bootstrap.apply_startup_settings(args_from_cfg)
         translated = bootstrap.translate(args_from_cfg, False)
-        checks["bootstrap apply_startup_settings applies dynamic_vram, vram_headroom, and fast_features (including autotune) from config.json"] = (
+        checks["bootstrap apply_startup_settings applies dynamic_vram, vram_headroom, and fast_features (including autotune and diffusion_graphs) from config.json"] = (
             args_from_cfg.enable_dynamic_vram is True
             and args_from_cfg.disable_dynamic_vram is False
             and args_from_cfg.vram_headroom == 1.5
             and any(g == ["--enable-dynamic-vram"] for g in translated)
             and any(g == ["--vram-headroom", "1.5"] for g in translated)
-            and any(g == ["--fast", "fp8_matrix_mult", "autotune"] for g in translated)
+            and any(g == ["--fast", "fp8_matrix_mult", "autotune", "diffusion_graphs"] for g in translated)
         )
 
         # CLI flags take precedence over config.json
-        args_cli = parse_args(["--always-low-vram", "--vram-headroom", "0.5", "--fast", "cublas_ops"])
+        args_cli = parse_args(["--always-low-vram", "--vram-headroom", "0.5", "--fast", "cublas_ops", "diffusion_graphs"])
         args_cli.ui_settings_file = cfg_path
         bootstrap.apply_startup_settings(args_cli)
         checks["bootstrap apply_startup_settings lets CLI flags override dynamic_vram, vram_headroom, and fast"] = (
@@ -61,7 +61,7 @@ def wave3_checks():
             and args_cli.enable_dynamic_vram is False
             and args_cli.disable_dynamic_vram is False
             and args_cli.vram_headroom == 0.5
-            and [f.value for f in args_cli.fast] == ["cublas_ops"]
+            and [f.value for f in args_cli.fast] == ["cublas_ops", "diffusion_graphs"]
         )
 
         # Dynamic VRAM Disabled in config.json without CLI flags
