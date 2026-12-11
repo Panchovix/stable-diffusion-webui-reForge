@@ -30,12 +30,6 @@ ReForge will have some work and is WIP to update to latest samplers, model suppo
 
 More examples (`SDXL v-pred`, `SDXL Rectified Flow`, `Krea 2`, `MiniMax H3 Image`, Family accordions, Video HTML5 player, Audio controls, and Presets editor): [docs/examples/README.md](docs/examples/README.md).
 
-# Branches
-
-* main: Main branch. Since 12-07-26 it carries the new backend (ComfyUI backend, Gradio 4.40.0), merged from dev.
-* dev: Development branch. Changes land here first and then go to main.
-* main-pre-newbackend: main as it was until 12-07-26, on the previous backend (`ldm_patched`) and Gradio 3.41.2. It is kept as it was for installs and extensions that still need the old backend.
-
 # Installing reForge
 
 ### (Suggested) Clean install.
@@ -286,3 +280,9 @@ These are forks of A1111 and Forge Neo extensions updated to work on reForge and
 The default branch of each `-reforge` fork is `reforge`, so `git clone` and install from URL in Extensions pick the reForge version automatically; for `Stable-Diffusion-Webui-Civitai-Helper`, checkout or install the `feat/video-audio-tabs` branch while upstream PR #158 is open (built-in features require no installation). If an original unported extension is already installed alongside its fork, disable it in Extensions.
 
 The extensions verified on reForge, with their commits and the families they were checked on, are listed in [docs/extensions_contract.md](docs/extensions_contract.md#verified-extensions).
+
+# Branches
+
+* main: Main branch. Since 12-07-26 it carries the new backend (ComfyUI backend, Gradio 4.40.0), merged from dev.
+* dev: Development branch. Changes land here first and then go to main.
+* main-pre-newbackend: main as it was until 12-07-26, on the previous backend (`ldm_patched`) and Gradio 3.41.2. It is kept as it was for installs and extensions that still need the old backend.
