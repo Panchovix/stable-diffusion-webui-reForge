@@ -14,13 +14,18 @@ Savedfile = namedtuple("Savedfile", ["name"])
 
 
 def register_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike):
+    if gradio_app is None or not getattr(gradio_app, "temp_file_sets", None):
+        return
     filename = gradio.utils.abspath(filename)
-    gradio_app.temp_file_sets[0] = gradio_app.temp_file_sets[0] | {filename}
+    gradio_app.temp_file_sets[0].add(filename)
 
 
 def check_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike) -> bool:
-    filename = gradio.utils.abspath(filename)
-    return any(filename in fileset for fileset in gradio_app.temp_file_sets)
+    if gradio_app is None or not getattr(gradio_app, "temp_file_sets", None):
+        return False
+    abs_path = gradio.utils.abspath(filename)
+    abs_str = str(abs_path)
+    return any((abs_path in fileset or abs_str in fileset) for fileset in gradio_app.temp_file_sets)
 
 
 def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, format: str = "png"):
@@ -80,6 +85,14 @@ async def async_move_files_to_cache(data, block, postprocess=False, check_in_upl
         elif is_static_file(payload):
             pass
         elif not block.proxy_url:
+            if (
+                postprocess
+                and shared.demo is not None
+                and isinstance(block, (gr.Gallery, gr.Image))
+                and not client_utils.is_http_url_like(payload.path)
+                and os.path.isfile(payload.path)
+            ):
+                register_tmp_file(shared.demo, payload.path)
             if check_tmp_file(shared.demo, payload.path):
                 temp_file_path = payload.path
             else:

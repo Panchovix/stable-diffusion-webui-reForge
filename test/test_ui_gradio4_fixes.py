@@ -504,6 +504,67 @@ def ui_gradio4_checks():
         shadow_skipped and real_triggered
     )
 
+    # 9. ui_tempdir in-place local Gallery/Image serving + Gallery_postprocess fast-path
+    import asyncio
+    from pathlib import Path
+    from modules import gradio_extensions, ui_tempdir
+
+    with tempfile.TemporaryDirectory() as img_dir:
+        disk_png = os.path.join(img_dir, "sample.png")
+        unregistered_png = os.path.join(img_dir, "unregistered.png")
+        Image.new("RGB", (16, 16), (12, 34, 56)).save(disk_png)
+        Image.new("RGB", (16, 16), (65, 43, 21)).save(unregistered_png)
+
+        with gr.Blocks() as demo_gal:
+            gal = gr.Gallery()
+            img_comp = gr.Image()
+
+        set_before = demo_gal.temp_file_sets[0]
+        ui_tempdir.register_tmp_file(None, disk_png)
+        ui_tempdir.register_tmp_file(demo_gal, disk_png)
+        in_place_set = demo_gal.temp_file_sets[0] is set_before
+        demo_gal.temp_file_sets.append({os.path.abspath(disk_png)})
+        str_and_path_match = ui_tempdir.check_tmp_file(demo_gal, disk_png) and ui_tempdir.check_tmp_file(demo_gal, Path(disk_png))
+
+        fresh_png = os.path.join(img_dir, "fresh.png")
+        Image.new("RGB", (16, 16), (90, 80, 70)).save(fresh_png)
+        prev_demo = shared.demo
+        shared.demo = demo_gal
+        try:
+            post_data = gal.postprocess([fresh_png, (Path(fresh_png), "cap")])
+            with mock.patch.object(gal, "async_move_resource_to_block_cache", wraps=gal.async_move_resource_to_block_cache) as copy_spy:
+                cached = asyncio.run(ui_tempdir.async_move_files_to_cache(post_data, gal, postprocess=True))
+                zero_copy_gallery = (
+                    copy_spy.call_count == 0
+                    and cached[0]["image"]["path"] == fresh_png
+                    and cached[0]["image"]["url"] == f"/file={fresh_png}"
+                    and cached[1]["caption"] == "cap"
+                    and ui_tempdir.check_tmp_file(demo_gal, fresh_png)
+                )
+
+            rejected_outside_upload = False
+            try:
+                asyncio.run(
+                    ui_tempdir.async_move_files_to_cache(
+                        {"path": unregistered_png, "meta": {"_type": "gradio.FileData"}},
+                        img_comp,
+                        postprocess=False,
+                        check_in_upload_folder=True,
+                    )
+                )
+            except ValueError:
+                rejected_outside_upload = True
+
+            pil_fallback = gal.postprocess([fresh_png, Image.new("RGB", (8, 8))])
+            expected_fast = gradio_extensions.original_Gallery_postprocess(gal, [fresh_png, (Path(fresh_png), "cap")])
+            fast_parity = post_data.model_dump() == expected_fast.model_dump() and len(pil_fallback.root) == 2
+        finally:
+            shared.demo = prev_demo
+
+    checks["ui_tempdir serves existing local Gallery/Image files without SHA1/temp-copy and enforces upload security"] = (
+        in_place_set and str_and_path_match and zero_copy_gallery and rejected_outside_upload and fast_parity
+    )
+
     return checks
 
 

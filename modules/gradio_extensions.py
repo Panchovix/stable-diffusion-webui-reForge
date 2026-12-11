@@ -2,14 +2,19 @@ import inspect
 import time
 import warnings
 from functools import wraps
+from pathlib import Path
+from urllib.parse import urlparse
 
 import gradio as gr
 import gradio.blocks
 import gradio.component_meta
+import gradio.components.gallery
 import gradio.context
 import gradio.events
 import gradio.networking
 import httpx
+from gradio.data_classes import FileData
+from gradio_client.utils import is_http_url_like
 
 from modules import patches
 
@@ -227,6 +232,38 @@ class Dependency(gradio.events.Dependency):
 
 gradio.events.Dependency = Dependency
 gr.Box = gr.Group
+
+
+def _gallery_path_item(item):
+    caption = None
+    if isinstance(item, (tuple, list)):
+        if len(item) != 2:
+            return None
+        item, caption = item
+    if isinstance(item, str):
+        if is_http_url_like(item):
+            return item, item, Path(urlparse(item).path).name, caption
+        return item, None, Path(item).name, caption
+    if isinstance(item, Path):
+        return str(item), None, item.name, caption
+    return None
+
+
+def Gallery_postprocess(self, value):
+    gallery_mod = gradio.components.gallery
+    if value is None:
+        return gallery_mod.GalleryData(root=[])
+    fast_items = []
+    for item in value:
+        parsed = _gallery_path_item(item)
+        if parsed is None:
+            return original_Gallery_postprocess(self, value)
+        file_path, url, orig_name, caption = parsed
+        fast_items.append(gallery_mod.GalleryImage(image=FileData(path=file_path, url=url, orig_name=orig_name), caption=caption))
+    return gallery_mod.GalleryData(root=fast_items)
+
+
+original_Gallery_postprocess = patches.patch(__name__, obj=gr.Gallery, field="postprocess", replacement=Gallery_postprocess)
 
 
 def gradio_url_ok_fix(url: str) -> bool:
