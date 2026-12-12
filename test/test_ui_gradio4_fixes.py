@@ -566,7 +566,7 @@ def ui_gradio4_checks():
     )
 
     # Dual checkpoint load mode: config migration, deferred onchange guard, and safe token counter
-    from modules import initialize_util, infotext_utils, options as options_mod, sd_models, ui as webui_ui
+    from modules import initialize_util, infotext_utils, options as options_mod, sd_models, sd_vae, ui as webui_ui
     opts_mig = options_mod.Options(
         {
             "quicksettings_list": options_mod.OptionInfo(
@@ -615,6 +615,137 @@ def ui_gradio4_checks():
         migrated_qs and preserved_qs and deferred_tok_ok and deferred_onchange_ok
         and "sd_checkpoint_load_mode" in shared.opts.data_labels
         and initialize_util is not None
+    )
+
+    # Deferred TE/VAE/load-setting reconciliation on active checkpoint + reload_vae_weights load_settings sync
+    from modules_forge import role_loader
+    saved_sd_model = sd_models.model_data.sd_model
+    saved_loaded_models = list(sd_models.model_data.loaded_sd_models)
+    saved_active_ckpt = sd_models.model_data._active_checkpoint_setting
+    saved_refiner_swapped = sd_models.model_data._refiner_swapped
+    saved_in_mem_custom = sd_models.model_data._in_memory_custom_model
+    saved_loaded_vae_file = sd_vae.loaded_vae_file
+    saved_base_vae = sd_vae.base_vae
+    saved_vae_ckpt_info = sd_vae.checkpoint_info
+    try:
+        ckpt_a = types.SimpleNamespace(filename="/models/a.safetensors", title="a.safetensors", is_safetensors=True)
+        active_a = types.SimpleNamespace(
+            filename="/models/a.safetensors",
+            sd_checkpoint_info=ckpt_a,
+            cond_stage_model=object(),
+            vae_rejected=None,
+            load_settings={"vae_file": None, "sd_text_encoder": "Automatic", "sd_vae_dtype": "Automatic"},
+        )
+        sd_models.model_data.loaded_sd_models[:] = [active_a]
+        sd_models.model_data.sd_model = active_a
+        sd_models.model_data._active_checkpoint_setting = "a.safetensors"
+        sd_models.model_data._refiner_swapped = False
+        sd_models.model_data._in_memory_custom_model = False
+
+        # 1) Deferred mode + active checkpoint + changed sd_vae -> reuses checkpoint and reloads VAE once
+        with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": "Load on Generation", "sd_model_checkpoint": "a.safetensors"}), \
+             mock.patch.object(role_loader, "reject"), \
+             mock.patch.object(role_loader, "is_incomplete_multi_te_selection", return_value=False), \
+             mock.patch.object(sd_models, "load_settings_changed", return_value=None), \
+             mock.patch.object(sd_vae, "resolve_vae", return_value=sd_vae.VaeResolution("/models/new_vae.safetensors", "specified in settings")), \
+             mock.patch.object(sd_vae, "reload_vae_weights") as mock_reload_vae, \
+             mock.patch.object(sd_models.sd_hijack.model_hijack.embedding_db, "load_textual_inversion_embeddings"):
+            res_same = sd_models.load_model(ckpt_a)
+            deferred_vae_reconcile_ok = (
+                res_same is active_a
+                and mock_reload_vae.call_count == 1
+                and mock_reload_vae.call_args[0][0] is active_a
+                and active_a.load_settings["vae_file"] == "/models/new_vae.safetensors"
+            )
+
+        # 2) Deferred mode + active checkpoint + changed load settings (e.g. TE) -> teardown & fresh load
+        active_a_te = types.SimpleNamespace(
+            filename="/models/a.safetensors",
+            sd_checkpoint_info=ckpt_a,
+            cond_stage_model=object(),
+            vae_rejected=None,
+            load_settings={"vae_file": "/models/new_vae.safetensors", "sd_text_encoder": "Automatic"},
+        )
+        sd_models.model_data.loaded_sd_models[:] = [active_a_te]
+        sd_models.model_data.sd_model = active_a_te
+        class _FreshLoadEntered(RuntimeError):
+            pass
+
+        with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": "Load on Generation", "sd_model_checkpoint": "a.safetensors"}), \
+             mock.patch.object(role_loader, "reject"), \
+             mock.patch.object(role_loader, "is_incomplete_multi_te_selection", return_value=False), \
+             mock.patch.object(sd_models, "load_settings_changed", return_value="it was loaded with text encoder Automatic, the setting is now te_new"), \
+             mock.patch.object(sd_models, "complete_model_teardown") as mock_teardown, \
+             mock.patch.object(sd_models, "force_memory_deallocation"), \
+             mock.patch.object(sd_models, "get_checkpoint_state_dict", side_effect=_FreshLoadEntered()) as mock_get_sd, \
+             mock.patch.object(sd_models.sd_hijack.model_hijack.embedding_db, "load_textual_inversion_embeddings"):
+            fresh_load_entered = False
+            try:
+                sd_models.load_model(ckpt_a)
+            except _FreshLoadEntered:
+                fresh_load_entered = True
+            deferred_te_reload_ok = (
+                fresh_load_entered
+                and mock_teardown.call_count == 1
+                and mock_teardown.call_args[0][0] is active_a_te
+                and mock_get_sd.call_count == 1
+            )
+
+        # 3) Unresolvable native TE in load_settings_changed does not mask sd_vae_dtype changes
+        active_native = types.SimpleNamespace(
+            filename="/models/native.safetensors",
+            sd_checkpoint_info=types.SimpleNamespace(filename="/models/native.safetensors", title="native.safetensors"),
+            load_settings={
+                "sd_unet_dtype": "Automatic",
+                "attention_kernel": "Automatic",
+                "sd_text_encoder": "t5.safetensors",
+                "sd_text_encoder_dtype": "Automatic",
+                "sd_vae_dtype": "fp32",
+            },
+        )
+        with mock.patch.dict(shared.opts.data, {"sd_vae_dtype": "bf16", "sd_text_encoder": "bad_te.safetensors"}), \
+             mock.patch.object(sd_models.forge_loader, "unet_dtype_option", return_value="Automatic"), \
+             mock.patch.object(sd_models.attention_kernel, "option", return_value="Automatic"), \
+             mock.patch.object(sd_models.torch_compile, "load_settings_changed", return_value=None), \
+             mock.patch.object(role_loader, "native_diffusion_model", return_value=object()), \
+             mock.patch.object(role_loader, "text_encoder_option", side_effect=RuntimeError("bad TE")), \
+             mock.patch.object(sd_models.forge_loader, "text_encoder_dtype_option", return_value="Automatic"), \
+             mock.patch.object(sd_models.forge_loader, "vae_dtype_option", return_value="bf16"):
+            changed_msg = sd_models.load_settings_changed(active_native)
+            native_dtype_not_masked_ok = changed_msg is not None and "sd_vae_dtype" in changed_msg
+
+        # 4) reload_checkpoint_only_when_changed + sd_vae change calls reload_vae_weights cleanly + syncs load_settings
+        sd_models.model_data.loaded_sd_models[:] = [active_a]
+        sd_models.model_data.sd_model = active_a
+        sd_models.model_data._active_checkpoint_setting = "a.safetensors"
+        sd_models.model_data._refiner_swapped = False
+        sd_models.model_data._in_memory_custom_model = False
+        active_a.load_settings["vae_file"] = "/models/old_vae.safetensors"
+        sd_vae.loaded_vae_file = "/models/old_vae.safetensors"
+        with mock.patch.dict(shared.opts.data, {"reload_checkpoint_only_when_changed": True, "sd_model_checkpoint": "a.safetensors"}), \
+             mock.patch.object(sd_models, "load_settings_changed", return_value=None), \
+             mock.patch.object(sd_vae, "resolve_vae", return_value=sd_vae.VaeResolution("/models/other_vae.safetensors", "specified in settings")), \
+             mock.patch.object(sd_vae, "load_vae") as mock_load_vae, \
+             mock.patch.object(sd_vae.sd_hijack.model_hijack, "undo_hijack"), \
+             mock.patch.object(sd_vae.sd_hijack.model_hijack, "hijack"), \
+             mock.patch.object(sd_vae.script_callbacks, "model_loaded_callback"):
+            sd_models.reload_model_weights_if_changed()
+            only_when_changed_vae_ok = (
+                mock_load_vae.call_count == 1
+                and active_a.load_settings["vae_file"] == "/models/other_vae.safetensors"
+            )
+    finally:
+        sd_models.model_data.sd_model = saved_sd_model
+        sd_models.model_data.loaded_sd_models[:] = saved_loaded_models
+        sd_models.model_data._active_checkpoint_setting = saved_active_ckpt
+        sd_models.model_data._refiner_swapped = saved_refiner_swapped
+        sd_models.model_data._in_memory_custom_model = saved_in_mem_custom
+        sd_vae.loaded_vae_file = saved_loaded_vae_file
+        sd_vae.base_vae = saved_base_vae
+        sd_vae.checkpoint_info = saved_vae_ckpt_info
+
+    checks["deferred mode reconciles active checkpoint TE/VAE/load settings and reload_checkpoint_only_when_changed VAE"] = (
+        deferred_vae_reconcile_ok and deferred_te_reload_ok and native_dtype_not_masked_ok and only_when_changed_vae_ok
     )
 
     # Send to img2img compatibility when stealth_pnginfo monkey-patches send_image_and_dimensions to 1-arg

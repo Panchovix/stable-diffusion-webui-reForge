@@ -924,7 +924,7 @@ def load_settings_changed(model):
             current = role_loader.text_encoder_option(family, model.sd_checkpoint_info, fallback=False).label
         except RuntimeError:
             # the setting does not resolve for this family: the loaded text encoder stays
-            return None
+            current = recorded['sd_text_encoder']
     if recorded['sd_text_encoder'] != current:
         return f"it was loaded with text encoder {recorded['sd_text_encoder']}, the setting is now {current}"
     te_dtype = forge_loader.text_encoder_dtype_option()
@@ -948,12 +948,16 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
-                # the active model reloads from the onchange of these settings, only switching back to a cached one compares them
+                # In instant mode onchange reloads the active model (unless waiting on multi-TE selection);
+                # in deferred mode ("Load on Generation") onchange was skipped so we reconcile here on generate.
                 switched = loaded_model is not model_data.sd_model
-                changed = load_settings_changed(loaded_model) if switched else None
+                check_settings = switched or is_deferred_load_mode() or not role_loader.is_incomplete_multi_te_selection(loaded_model)
+                changed = load_settings_changed(loaded_model) if check_settings else None
                 if changed:
                     print(f"Reloading {loaded_model.sd_checkpoint_info.title}: {changed}")
                     model_data.loaded_sd_models.remove(loaded_model)
+                    if model_data.sd_model is loaded_model:
+                        model_data.set_sd_model(model_data.loaded_sd_models[0] if model_data.loaded_sd_models else None)
                     complete_model_teardown(loaded_model)
                     break
                 log.debug(f"Using already loaded model {loaded_model.sd_checkpoint_info.title}")
@@ -962,9 +966,9 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 model_data.loaded_sd_models.insert(0, loaded_model)
                 model_data.set_sd_model(loaded_model, already_loaded=True)
                 load_settings = getattr(loaded_model, 'load_settings', None)
-                vae_file = sd_vae.resolve_vae(checkpoint_info.filename).vae if switched else None
+                vae_file = sd_vae.resolve_vae(checkpoint_info.filename).vae if check_settings else None
                 # a VAE the model rejected resolves the same again and is not retried
-                if switched and (load_settings is None or load_settings.get('vae_file') != vae_file):
+                if check_settings and (load_settings is None or load_settings.get('vae_file') != vae_file):
                     try:
                         sd_vae.reload_vae_weights(loaded_model)
                     except Exception as e:
@@ -1184,12 +1188,14 @@ def reload_model_weights_if_changed(sd_model=None, info=None):
     if not skip_enabled:
         return reload_model_weights(sd_model=sd_model, info=info)
     if load_settings_changed(model_data.sd_model) is not None:
-        return reload_model_weights(sd_model=sd_model, info=info)
+        return reload_model_weights(sd_model=sd_model, info=info, forced_reload=True)
     loaded_ckpt = getattr(getattr(model_data.sd_model, 'sd_checkpoint_info', None), 'filename', None)
     if loaded_ckpt:
-        vae_file, vae_source = sd_vae.resolve_vae(loaded_ckpt, getattr(model_data.sd_model, 'family', None))
-        if vae_file != sd_vae.loaded_vae_file and vae_file != getattr(model_data.sd_model, 'vae_rejected', None):
-            sd_vae.load_vae(model_data.sd_model, vae_file, vae_source)
+        vae_file = sd_vae.resolve_vae(loaded_ckpt).vae
+        load_settings = getattr(model_data.sd_model, 'load_settings', None)
+        recorded_vae = load_settings.get('vae_file') if isinstance(load_settings, dict) and 'vae_file' in load_settings else sd_vae.loaded_vae_file
+        if vae_file != recorded_vae and vae_file != getattr(model_data.sd_model, 'vae_rejected', None):
+            sd_vae.reload_vae_weights(model_data.sd_model)
     return model_data.sd_model
 
 
