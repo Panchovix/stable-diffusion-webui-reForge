@@ -668,12 +668,17 @@ def reload_vae_weights(sd_model=None, vae_file=unspecified):
     else:
         vae_source = "from function argument"
 
+    load_settings = getattr(sd_model, "load_settings", None)
     if loaded_vae_file == vae_file:
+        if isinstance(load_settings, dict):
+            load_settings["vae_file"] = vae_file
         return
 
     sd_hijack.model_hijack.undo_hijack(sd_model)
 
     load_vae(sd_model, vae_file, vae_source)
+    if isinstance(load_settings, dict):
+        load_settings["vae_file"] = vae_file
 
     sd_hijack.model_hijack.hijack(sd_model)
 
