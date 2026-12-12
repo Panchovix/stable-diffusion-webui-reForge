@@ -139,6 +139,26 @@ def kl_optimal(n, sigma_min, sigma_max, device):
     sigmas = torch.tan(step_indices / n * alpha_min + (1.0 - step_indices / n) * alpha_max)
     return sigmas
 
+def linear_quadratic_scheduler(n, sigma_min, sigma_max, device='cpu'):
+    threshold_noise = 0.025
+    if n == 1:
+        sigma_schedule = [1.0, 0.0]
+    else:
+        linear_steps = n // 2
+        linear_sigma_schedule = [i * threshold_noise / linear_steps for i in range(linear_steps)]
+        threshold_noise_step_diff = linear_steps - threshold_noise * n
+        quadratic_steps = n - linear_steps
+        quadratic_coef = threshold_noise_step_diff / (linear_steps * quadratic_steps ** 2)
+        linear_coef = threshold_noise / linear_steps - 2 * threshold_noise_step_diff / (quadratic_steps ** 2)
+        const = quadratic_coef * (linear_steps ** 2)
+        quadratic_sigma_schedule = [
+            quadratic_coef * (i ** 2) + linear_coef * i + const
+            for i in range(linear_steps, n)
+        ]
+        sigma_schedule = linear_sigma_schedule + quadratic_sigma_schedule + [1.0]
+        sigma_schedule = [1.0 - x for x in sigma_schedule]
+    return (torch.FloatTensor(sigma_schedule) * float(sigma_max)).to(device)
+
 def simple_scheduler(n, sigma_min, sigma_max, inner_model, device):
     sigs = []
     ss = len(inner_model.sigmas) / n
@@ -353,6 +373,7 @@ schedulers = [
     Scheduler('align_your_steps', 'Align Your Steps', get_align_your_steps_sigmas),
     Scheduler('align_your_steps_custom', 'Align Your Steps Custom', get_sigmas_ays_custom),
     Scheduler('beta', 'Beta', beta_scheduler, need_inner_model=True),
+    Scheduler('linear_quadratic', 'Linear Quadratic', linear_quadratic_scheduler),
     Scheduler('turbo', 'Turbo', turbo_scheduler, need_inner_model=True),
     Scheduler('cosine', 'Cosine', cosine_scheduler),
     Scheduler('cosine-exponential blend', 'Cosine-exponential Blend', cosexpblend_scheduler),

@@ -178,6 +178,7 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
             "Align Your Steps 32": "ays_32steps",
             "KL Optimal": "kl_optimal",
             "Beta": "beta",
+            "Linear Quadratic": "linear_quadratic",
             "Sinusoidal SF": "sinusoidal_sf",
             "Invcosinusoidal SF": "invcosinusoidal_sf",
             "React Cosinusoidal DynSF": "react_cosinusoidal_dynsf",
