@@ -795,8 +795,13 @@ class SdModelData:
         self._in_memory_custom_model = False
 
     def get_sd_model(self):
-        # --skip-load-model-at-start: reading shared.sd_model (startup, UI, extensions) does not load one, a generation does
-        if self.was_loaded_at_least_once or shared.cmd_opts.skip_load_model_at_start or getattr(shared.opts, 'skip_load_model_at_start', False):
+        # --skip-load-model-at-start or Load on Generation: reading shared.sd_model before generation does not load one
+        if (
+            self.was_loaded_at_least_once
+            or shared.cmd_opts.skip_load_model_at_start
+            or getattr(shared.opts, 'skip_load_model_at_start', False)
+            or is_deferred_load_mode()
+        ):
             return self.sd_model
 
         if self.sd_model is None:
@@ -1144,6 +1149,23 @@ def reuse_model_from_already_loaded(sd_model, checkpoint_info, timer):
     pass
 
 
+LOAD_MODE_INSTANT = "Load when selected (instant)"
+LOAD_MODE_DEFERRED = "Load on Generation"
+
+
+def is_deferred_load_mode():
+    return getattr(shared.opts, 'sd_checkpoint_load_mode', LOAD_MODE_INSTANT) == LOAD_MODE_DEFERRED
+
+
+def selected_checkpoint_is_loaded():
+    model = model_data.sd_model
+    if model is None:
+        return False
+    picked = get_closet_checkpoint_match(getattr(shared.opts, 'sd_model_checkpoint', None))
+    loaded_info = getattr(model, 'sd_checkpoint_info', None)
+    return bool(picked is not None and loaded_info is not None and picked.filename == loaded_info.filename)
+
+
 def reload_model_weights(sd_model=None, info=None, forced_reload=False):
     return load_model(info, forced_reload=forced_reload)
 
@@ -1163,6 +1185,11 @@ def reload_model_weights_if_changed(sd_model=None, info=None):
         return reload_model_weights(sd_model=sd_model, info=info)
     if load_settings_changed(model_data.sd_model) is not None:
         return reload_model_weights(sd_model=sd_model, info=info)
+    loaded_ckpt = getattr(getattr(model_data.sd_model, 'sd_checkpoint_info', None), 'filename', None)
+    if loaded_ckpt:
+        vae_file, vae_source = sd_vae.resolve_vae(loaded_ckpt, getattr(model_data.sd_model, 'family', None))
+        if vae_file != sd_vae.loaded_vae_file and vae_file != getattr(model_data.sd_model, 'vae_rejected', None):
+            sd_vae.load_vae(model_data.sd_model, vae_file, vae_source)
     return model_data.sd_model
 
 

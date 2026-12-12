@@ -27,6 +27,7 @@ def run_checks():
             "sd_model_checkpoint",
             "sd_vae",
             "sd_text_encoder",
+            "sd_checkpoint_load_mode",
         ]
     )
 

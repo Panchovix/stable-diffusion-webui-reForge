@@ -307,7 +307,19 @@ def create_ui() -> gr.Blocks:
             show_progress=False,
         )
 
+        def _loading_status_3d(pipe_val, model_val):
+            return gr.update(
+                value=f"<div class='media-model-banner-text'>Loading {html.escape(str(pipe_val or '3D'))} pipeline ({html.escape(str(model_val or 'Automatic'))})...</div>",
+                visible=True,
+            )
+
         generate_btn.click(
+            fn=_loading_status_3d,
+            inputs=[pipeline, model_dropdown],
+            outputs=[info_html],
+            queue=False,
+            show_progress=False,
+        ).then(
             fn=call_queue.wrap_gradio_gpu_call(run_3d_webui, extra_outputs=[gr.update(), gr.update(), gr.update(), None, ""]),
             inputs=[
                 pipeline,
@@ -338,7 +350,7 @@ def create_ui() -> gr.Blocks:
                 sv3d_fps,
             ],
             outputs=[model_3d, video_out, preview_img, download_files, info_html, html_log],
-            show_progress=True,
+            show_progress="full",
         )
 
         parameters_copypaste.add_paste_fields("3d", input_image, None)

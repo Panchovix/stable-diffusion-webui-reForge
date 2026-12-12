@@ -563,6 +563,7 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
                 encoder = automatic.create_text_encoder(family)
                 encoder.option = automatic
                 encoder._load_clip_from_checkpoint()
+                parts['te_fallback_notice'] = f"Text Encoder: using {automatic.label} ({selected_te} incompatible)"
             except Exception as fe:
                 msg = f"Error: selected sd_text_encoder {selected_te} failed for {family.label or family.name}: {e}. Automatic fallback ({automatic.label}) also failed: {fe}"
                 print(msg)
@@ -594,6 +595,7 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
                 family_ui.notify_warning(f'Notice: sd_vae {os.path.basename(path)} does not fit {family.label or family.name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value')
                 try:
                     parts['vae'], parts['vae_rejected'], path = load_vae(fallback, family), path, fallback
+                    parts['vae_fallback_notice'] = f"SD VAE: using {os.path.basename(fallback)} ({os.path.basename(parts['vae_rejected'])} incompatible)"
                 except Exception as fe:
                     msg = f'Error: selected sd_vae {os.path.basename(path)} failed for {family.label or family.name}: {e}. Automatic fallback ({os.path.basename(fallback)}) also failed: {fe}'
                     print(msg)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 import base64
+import inspect
 import io
 import json
 import os
@@ -175,7 +176,27 @@ def connect_paste_params_buttons():
             need_send_dimensions = bool(destination_width_component and destination_height_component and binding.tabname != 'inpaint')
             if need_send_dimensions:
                 def send_image_func(x, w_comp=destination_width_component, h_comp=destination_height_component):
-                    return send_image_and_dimensions(x, w_comp=w_comp, h_comp=h_comp)
+                    fn = send_image_and_dimensions
+                    try:
+                        params = inspect.signature(fn).parameters
+                        accepts_kwargs = (
+                            "w_comp" in params
+                            or "h_comp" in params
+                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                        )
+                    except (TypeError, ValueError):
+                        accepts_kwargs = False
+                    if accepts_kwargs:
+                        return fn(x, w_comp=w_comp, h_comp=h_comp)
+                    res = fn(x)
+                    img = res[0] if isinstance(res, tuple) and res else res
+                    if shared.opts.send_size and isinstance(img, Image.Image):
+                        w = _dimension_output(img.width, w_comp)
+                        h = _dimension_output(img.height, h_comp)
+                    else:
+                        w = gr.skip()
+                        h = gr.skip()
+                    return img, w, h
                 func = send_image_func
             else:
                 func = image_from_url_text if isinstance(src_img, gr.Gallery) else (lambda x: x)

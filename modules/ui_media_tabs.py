@@ -171,7 +171,23 @@ def model_banner_update(tabname, info=None, family=None):
         info, family, _ = family_controls.effective({})
     kind = family.kind if family is not None else ('image' if info is not None else None)
     if kind in family_controls.TAB_KINDS[tabname]:
-        return gr.update(value="", visible=False)
+        notes = []
+        if info is not None:
+            name = getattr(info, 'name_for_extra', None) or getattr(info, 'title', 'the checkpoint')
+            if sd_models.is_deferred_load_mode() and not sd_models.selected_checkpoint_is_loaded():
+                notes.append(f"Pending load (Load on Generation): weights for {name} will load when you press Generate.")
+            elif sd_models.selected_checkpoint_is_loaded() and sd_models.model_data.sd_model is not None:
+                loaded_model = sd_models.model_data.sd_model
+                te_note = getattr(loaded_model, '_te_fallback_notice', None)
+                vae_note = getattr(getattr(loaded_model, 'forge_objects', None), '_vae_fallback_notice', None)
+                if te_note:
+                    notes.append(te_note)
+                if vae_note:
+                    notes.append(vae_note)
+        if not notes:
+            return gr.update(value="", visible=False)
+        body = "<br/>".join(html.escape(n) for n in notes)
+        return gr.update(value=f"<div class='media-model-banner-text'>{body}</div>", visible=True)
     if info is None:
         msg = f"No checkpoint loaded. Pick {'a video' if tabname == 'video' else 'an audio'} model above."
     else:
@@ -291,25 +307,41 @@ def bind_settings(demo, settings):
     select_outputs = ([ckpt_comp] if has_ckpt else []) + [settings.text_settings] + ([model_rev_comp] if has_rev else [])
 
     for tab in active:
-        def select_model(value):
-            if not value:
-                return tuple(gr.skip() for _ in select_outputs) if len(select_outputs) > 1 else gr.skip()
-            picked = sd_models.get_closet_checkpoint_match(value)
-            loaded_info = getattr(sd_models.model_data.sd_model, 'sd_checkpoint_info', None)
-            current = sd_models.get_closet_checkpoint_match(shared.opts.sd_model_checkpoint)
-            if picked is not None and current is not None and loaded_info is not None and picked.title == current.title == loaded_info.title:
-                return tuple(gr.skip() for _ in select_outputs) if len(select_outputs) > 1 else gr.skip()
-            ckpt_val, text_json = settings.run_settings_single(value, key='sd_model_checkpoint')
-            vals = ([ckpt_val] if has_ckpt else []) + [text_json] + ([settings.next_model_revision()] if has_rev else [])
-            return vals[0] if len(vals) == 1 else tuple(vals)
+        tab_select_outputs = select_outputs + [tab.model_banner]
+
+        def make_select_model(t, outs):
+            def select_model(value):
+                if not value:
+                    yield tuple(gr.skip() for _ in outs)
+                    return
+                picked = sd_models.get_closet_checkpoint_match(value)
+                loaded_info = getattr(sd_models.model_data.sd_model, 'sd_checkpoint_info', None)
+                current = sd_models.get_closet_checkpoint_match(shared.opts.sd_model_checkpoint)
+                already_set = picked is not None and current is not None and picked.title == current.title
+                if already_set and (sd_models.is_deferred_load_mode() or (loaded_info is not None and picked.title == loaded_info.title)):
+                    yield tuple(gr.skip() for _ in outs)
+                    return
+                if picked is not None and not sd_models.is_deferred_load_mode():
+                    display_name = getattr(picked, 'name_for_extra', None) or picked.title
+                    loading_banner = gr.update(value=f"<div class='media-model-banner-text'>Loading checkpoint {html.escape(display_name)}...</div>", visible=True)
+                    yield tuple(gr.skip() for _ in select_outputs) + (loading_banner,)
+                ckpt_val, text_json = settings.run_settings_single(value, key='sd_model_checkpoint')
+                vals = ([ckpt_val] if has_ckpt else []) + [text_json] + ([settings.next_model_revision()] if has_rev else [])
+                eff_info, eff_family, _ = family_controls.effective({})
+                yield tuple(vals) + (model_banner_update(t.tabname, eff_info, eff_family),)
+
+            return select_model
 
         # .input only: programmatic updates from sync_models must never re-trigger checkpoint loading
         tab.model_dropdown.input(
-            fn=select_model,
+            fn=make_select_model(tab, tab_select_outputs),
             inputs=[tab.model_dropdown],
-            outputs=select_outputs,
-            show_progress=True,
+            outputs=tab_select_outputs,
+            show_progress="full",
         )
+
+        for ev in getattr(tab, 'submit_events', ()):
+            ev.then(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
 
     model_trigger.change(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
     demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)
@@ -447,8 +479,10 @@ def create_tab(tabname):
                 show_progress=False,
             )
 
-            toprow.prompt.submit(**generate_args)
-            toprow.submit.click(**generate_args)
+            tab.submit_events = [
+                toprow.prompt.submit(**generate_args),
+                toprow.submit.click(**generate_args),
+            ]
 
             toprow.restore_progress_button.click(
                 fn=restore_progress,

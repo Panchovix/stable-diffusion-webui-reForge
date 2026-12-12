@@ -242,6 +242,9 @@ class Options:
         if self.data.get('quicksettings') is not None and self.data.get('quicksettings_list') is None:
             self.data['quicksettings_list'] = [i.strip() for i in self.data.get('quicksettings').split(',')]
 
+        if self.data.get('quicksettings_list') == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"] and 'sd_checkpoint_load_mode' not in self.data:
+            self.data['quicksettings_list'] = ["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"]
+
         # 1.4.0 ui_reorder
         if isinstance(self.data.get('ui_reorder'), str) and self.data.get('ui_reorder') and "ui_reorder_list" not in self.data:
             self.data['ui_reorder_list'] = [i.strip() for i in self.data.get('ui_reorder').split(',')]
