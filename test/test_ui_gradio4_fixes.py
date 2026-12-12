@@ -604,6 +604,15 @@ def ui_gradio4_checks():
         in_place_set and str_and_path_match and zero_copy_gallery and rejected_outside_upload and fast_parity
     )
 
+    canvas_js_path = os.path.join(ROOT, "modules_forge", "forge_canvas", "canvas.js")
+    assert subprocess.run(["node", "--check", canvas_js_path], capture_output=True, text=True).returncode == 0
+    canvas_js_src = open(canvas_js_path, encoding="utf-8").read()
+    cfg_guidance_src = open(os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance", "scripts", "cfg_guidance.py"), encoding="utf-8").read()
+    checks["ForgeCanvas supports Gradio >= 4 and safe_rescale_cfg takes 1 parameter"] = (
+        'version.startsWith("4.")' not in canvas_js_src
+        and "def safe_rescale_cfg(args, _orig=" not in cfg_guidance_src
+    )
+
     return checks
 
 

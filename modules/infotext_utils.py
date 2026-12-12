@@ -97,6 +97,11 @@ def image_from_url_text(filedata):
     if isinstance(filedata, Image.Image):
         return filedata
 
+    if isinstance(filedata, str) and not filedata.startswith("data:image/") and os.path.isfile(filedata):
+        is_in_right_dir = ui_tempdir.check_tmp_file(shared.demo, filedata)
+        assert is_in_right_dir, 'trying to open image file outside of allowed directories'
+        return images.read(filedata)
+
     if filedata.startswith("data:image/png;base64,"):
         filedata = filedata[len("data:image/png;base64,"):]
 

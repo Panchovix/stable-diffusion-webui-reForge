@@ -819,10 +819,10 @@ class CfgGuidanceForForge(scripts.Script):
             is_flow = isinstance(unet.get_model_object("model_sampling"), comfy.model_sampling.CONST)
             orig_rescale = unet.model_options.get("sampler_cfg_function")
             if not is_flow and orig_rescale is not None:
-                def safe_rescale_cfg(args, _orig=orig_rescale, _mult=multiplier):
+                def safe_rescale_cfg(args):
                     cond = args["cond"]
                     if cond.ndim == 4:
-                        out = _orig(args)
+                        out = orig_rescale(args)
                         if torch.isfinite(out).all():
                             return out
                     uncond = args["uncond"]
@@ -838,7 +838,7 @@ class CfgGuidanceForForge(scripts.Script):
                     ro_pos = torch.std(cond_v, dim=dims, keepdim=True)
                     ro_cfg = torch.std(x_cfg, dim=dims, keepdim=True).clamp(min=1e-8)
                     x_rescaled = x_cfg * (ro_pos / ro_cfg)
-                    x_final = _mult * x_rescaled + (1.0 - _mult) * x_cfg
+                    x_final = multiplier * x_rescaled + (1.0 - multiplier) * x_cfg
                     return x_orig - (x - x_final * sigma / (sigma * sigma + 1.0) ** 0.5)
                 unet.set_model_sampler_cfg_function(safe_rescale_cfg)
         p.sd_model.forge_objects.unet = unet

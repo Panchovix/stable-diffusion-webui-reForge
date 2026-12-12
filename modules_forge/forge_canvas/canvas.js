@@ -49,7 +49,7 @@ class ForgeCanvas {
         scribbleSoftness = 0,
         scribbleSoftnessFixed = false,
     ) {
-        this.gradio_config = gradio_config;
+        this.gradio_config = typeof gradio_config !== "undefined" ? gradio_config : window.gradio_config;
         this.uuid = uuid;
 
         this.no_upload = no_upload;
@@ -619,9 +619,7 @@ class ForgeCanvas {
     }
 
     loadImage(base64) {
-        if (typeof this.gradio_config !== "undefined") {
-            if (!this.gradio_config.version.startsWith("4.")) return;
-        } else {
+        if (!this.gradio_config || !this.gradio_config.version || parseInt(this.gradio_config.version, 10) < 4) {
             return;
         }
 
