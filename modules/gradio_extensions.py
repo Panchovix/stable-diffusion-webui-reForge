@@ -190,6 +190,9 @@ def inside_unrendered_parent():
 
 
 def repair(grclass):
+    if grclass is None:
+        return
+    grclass.update = staticmethod(gr.update)
     if not getattr(grclass, "EVENTS", None):
         return
 
@@ -229,6 +232,9 @@ def repair(grclass):
         ):
             kwargs["visible"] = "hidden"
 
+        if grclass is gr.CheckboxGroup and isinstance(kwargs.get("value"), bool):
+            kwargs["value"] = []
+
         fixed_kwargs = {}
         for k, v in kwargs.items():
             if k in allowed_kwargs:
@@ -246,7 +252,6 @@ def repair(grclass):
             setattr(self, str(event), fun)
 
     grclass.__init__ = __repaired_init__
-    grclass.update = staticmethod(gr.update)
 
 
 for component in set(gr.components.__all__ + gr.layouts.__all__):
@@ -345,6 +350,27 @@ def Gallery_postprocess(self, value):
 
 
 original_Gallery_postprocess = patches.patch(__name__, obj=gr.Gallery, field="postprocess", replacement=Gallery_postprocess)
+
+
+def CheckboxGroup_postprocess(self, value):
+    if isinstance(value, bool):
+        choice_values = {v for _, v in self.choices}
+        if value not in choice_values:
+            value = []
+    return original_CheckboxGroup_postprocess(self, value)
+
+
+def CheckboxGroup_preprocess(self, payload):
+    if payload is None or isinstance(payload, bool):
+        payload = []
+    elif isinstance(payload, list):
+        choice_values = {v for _, v in self.choices}
+        payload = [x for x in payload if not (isinstance(x, bool) and x not in choice_values)]
+    return original_CheckboxGroup_preprocess(self, payload)
+
+
+original_CheckboxGroup_postprocess = patches.patch(__name__, obj=gr.CheckboxGroup, field="postprocess", replacement=CheckboxGroup_postprocess)
+original_CheckboxGroup_preprocess = patches.patch(__name__, obj=gr.CheckboxGroup, field="preprocess", replacement=CheckboxGroup_preprocess)
 
 
 def gradio_url_ok_fix(url: str) -> bool:

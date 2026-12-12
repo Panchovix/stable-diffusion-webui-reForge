@@ -624,6 +624,15 @@ def ui_gradio4_checks():
         )
     )
 
+    cbg = gr.CheckboxGroup(choices=["a", "b"], value=False)
+    checks["CheckboxGroup coerces boolean defaults and layout classes expose update()"] = (
+        cbg.value == []
+        and cbg.postprocess(False) == []
+        and cbg.preprocess([False, "a"]) == ["a"]
+        and hasattr(gr.Column, "update")
+        and hasattr(gr.Group, "update")
+    )
+
     return checks
 
 
