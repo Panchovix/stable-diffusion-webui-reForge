@@ -185,6 +185,54 @@ def run_checks():
     }
     checks["requirements.txt includes core backend packages and compatibility pins"] = expected_reqs.issubset(reqs)
 
+    # 9b. requirements_versions.txt constraint compatibility
+    import importlib.metadata
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+    from packaging.utils import canonicalize_name
+    from packaging.version import parse as parse_version
+
+    pinned_reqs = {}
+    exact_pins = {}
+    for raw_line in read_text("requirements_versions.txt").splitlines():
+        line = raw_line.partition("#")[0].strip()
+        if not line:
+            continue
+        req = Requirement(line)
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        cname = canonicalize_name(req.name)
+        pinned_reqs[cname] = req
+        exact = [s.version for s in req.specifier if s.operator == "=="]
+        if exact:
+            exact_pins[cname] = exact[0]
+
+    pin_conflicts = []
+    for cname in pinned_reqs:
+        try:
+            dist = importlib.metadata.distribution(cname)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        if cname in exact_pins and parse_version(dist.version) != parse_version(exact_pins[cname]):
+            continue
+        for dep_str in dist.requires or []:
+            dep = Requirement(dep_str)
+            if dep.marker is not None and not (
+                dep.marker.evaluate({"extra": ""}) or dep.marker.evaluate({"extra": "torch"})
+            ):
+                continue
+            dep_name = canonicalize_name(dep.name)
+            if dep_name in exact_pins and not dep.specifier.contains(exact_pins[dep_name], prereleases=True):
+                pin_conflicts.append(
+                    f"{cname}=={dist.version} requires {dep} vs pinned {dep_name}=={exact_pins[dep_name]}"
+                )
+
+    checks["requirements_versions.txt pins have no internal or extra=='torch' conflicts (including accelerate for transformers/diffusers)"] = (
+        "accelerate" in exact_pins
+        and SpecifierSet(">=0.31.0").contains(exact_pins["accelerate"], prereleases=True)
+        and pin_conflicts == []
+    )
+
     # 10. CI workflows & pyproject.toml
     warn_wf = read_text(".github/workflows/warns_merge_master.yml")
     test_wf = read_text(".github/workflows/run_tests.yaml")
