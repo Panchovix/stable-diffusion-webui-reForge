@@ -8,7 +8,7 @@ function set_theme(theme) {
 }
 
 function all_gallery_buttons() {
-    var allGalleryButtons = gradioApp().querySelectorAll('[style="display: block;"].tabitem div[id$=_gallery].gradio-gallery .thumbnails > .thumbnail-item.thumbnail-small');
+    var allGalleryButtons = gradioApp().querySelectorAll('.tabitem[style*="display: flex"] div[id$=_gallery].gradio-gallery .thumbnails > .thumbnail-item.thumbnail-small, .tabitem:not([style*="display: none"]) div[id$=_gallery].gradio-gallery .thumbnails > .thumbnail-item.thumbnail-small, [style="display: block;"].tabitem div[id$=_gallery].gradio-gallery .thumbnails > .thumbnail-item.thumbnail-small');
     var visibleGalleryButtons = [];
     allGalleryButtons.forEach(function(elem) {
         if (elem.parentElement.offsetParent) {
@@ -63,9 +63,22 @@ function switch_to_txt2img() {
     return Array.from(arguments);
 }
 
-function switch_to_img2img_tab(no) {
+function switch_to_img2img_tab(no, attempts = 40) {
     switch_to_tab('img2img');
-    gradioApp().getElementById('mode_img2img')?.querySelectorAll('button')[no]?.click();
+    var modeEl = gradioApp().getElementById('mode_img2img');
+    if (!modeEl) {
+        if (attempts > 0) setTimeout(function() { switch_to_img2img_tab(no, attempts - 1); }, 50);
+        return;
+    }
+    var buttons = modeEl.querySelectorAll(':scope > .tab-wrapper > [role=tablist] > button, :scope > .tab-nav > button');
+    if (!buttons || !buttons.length) {
+        buttons = modeEl.querySelectorAll('button');
+    }
+    if (buttons && buttons.length > no) {
+        buttons[no].click();
+    } else if (attempts > 0) {
+        setTimeout(function() { switch_to_img2img_tab(no, attempts - 1); }, 50);
+    }
 }
 function switch_to_img2img() {
     switch_to_img2img_tab(0);
@@ -112,7 +125,12 @@ function switch_to_3d() {
 }
 
 function get_tab_index(tabId) {
-    let buttons = gradioApp().getElementById(tabId).querySelector('div').querySelectorAll('button');
+    let tabEl = gradioApp().getElementById(tabId);
+    if (!tabEl) return 0;
+    let buttons = tabEl.querySelectorAll(':scope > .tab-wrapper > [role=tablist] > button, :scope > .tab-nav > button');
+    if (!buttons.length) {
+        buttons = tabEl.querySelector('div')?.querySelectorAll('button') || [];
+    }
     for (let i = 0; i < buttons.length; i++) {
         if (buttons[i].classList.contains('selected')) {
             return i;
@@ -343,7 +361,8 @@ function restoreProgressAudio() {
 function setupResolutionPasting(tabname) {
     var width = gradioApp().querySelector(`#${tabname}_width input[type=number]`);
     var height = gradioApp().querySelector(`#${tabname}_height input[type=number]`);
-    if (!width || !height) return;
+    if (!width || !height || width.dataset.resolutionPasting) return;
+    width.dataset.resolutionPasting = "true";
     for (const el of [width, height]) {
         el.addEventListener('paste', function(event) {
             var pasteData = event.clipboardData.getData('text/plain');
@@ -359,14 +378,16 @@ function setupResolutionPasting(tabname) {
     }
 }
 
+var _uiGenerationTabs = typeof generationTabs !== "undefined" ? generationTabs : ["txt2img", "img2img", "video", "audio"];
+
 onUiLoaded(function() {
-    for (const tabname of generationTabs) {
+    for (const tabname of _uiGenerationTabs) {
         showRestoreProgressButton(tabname, localGet(tabname + "_task_id"));
     }
-    for (const tabname of generationTabs) {
+    for (const tabname of _uiGenerationTabs) {
         setupResolutionPasting(tabname);
     }
-    for (const tabname of generationTabs) {
+    for (const tabname of _uiGenerationTabs) {
         var genBtn = gradioApp().getElementById(tabname + "_generate");
         if (genBtn && !genBtn._reforgePendingListener) {
             genBtn._reforgePendingListener = true;
@@ -376,6 +397,21 @@ onUiLoaded(function() {
         }
     }
 });
+
+if (typeof onElementMounted === "function") {
+    for (const tabname of _uiGenerationTabs) {
+        onElementMounted(`#${tabname}_restore_progress`, () => showRestoreProgressButton(tabname, localGet(`${tabname}_task_id`)));
+        onElementMounted(`#${tabname}_width input[type=number], #${tabname}_height input[type=number]`, () => setupResolutionPasting(tabname));
+        onElementMounted(`#${tabname}_generate`, function(genBtn) {
+            if (!genBtn._reforgePendingListener) {
+                genBtn._reforgePendingListener = true;
+                genBtn.addEventListener('click', function() {
+                    markTabSubmitPending(tabname);
+                }, true);
+            }
+        });
+    }
+}
 
 
 function modelmerger() {
@@ -437,7 +473,7 @@ onAfterUiUpdate(function() {
         }
     });
 
-    json_elem.parentElement.style.display = "none";
+    json_elem.style.display = "none";
 });
 
 onOptionsChanged(function() {
@@ -491,8 +527,11 @@ function selectCheckpoint(name) {
 }
 
 function currentImg2imgSourceResolution(w, h, scaleBy) {
-    var img = gradioApp().querySelector('#mode_img2img > div[style="display: block;"] img');
-    return img ? [img.naturalWidth, img.naturalHeight, scaleBy] : [0, 0, scaleBy];
+    var img = gradioApp().querySelector('#mode_img2img > .tabitem[style*="display: flex"] :is(img, canvas), #mode_img2img > div[style="display: block;"] :is(img, canvas)');
+    if (!img) return [0, 0, scaleBy];
+    var width = img.naturalWidth || img.width;
+    var height = img.naturalHeight || img.height;
+    return width && height ? [width, height, scaleBy] : [0, 0, scaleBy];
 }
 
 function updateImg2imgResizeToTextAfterChangingImage() {
@@ -559,7 +598,7 @@ function mediaFilePreview(files, kind) {
     for (var i = 0; i < list.length; i++) {
         var f = list[i];
         if (!f) continue;
-        var src = f.url || (f.path ? 'file=' + encodeURIComponent(f.path) : '');
+        var src = f.url || (f.path ? 'gradio_api/file=' + encodeURIComponent(f.path) : '');
         if (!src) continue;
         var name = f.orig_name || f.path || '';
         var mime = f.mime_type || '';
@@ -575,4 +614,21 @@ function mediaFilePreview(files, kind) {
         }
     }
     return items.length ? '<div class="media-file-preview">' + items.join('') + '</div>' : '';
+}
+
+// Gradio 6 only opens a dropdown when its inner input receives focus/click.
+if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("mousedown", function(event) {
+        if (event.button != 0) return;
+
+        const wrap = event.target.closest?.(".gradio-dropdown .wrap-inner");
+        if (!wrap || event.target.closest("input, .token-remove")) return;
+
+        const input = wrap.querySelector("input");
+        if (!input || input.disabled) return;
+
+        event.preventDefault();
+        input.focus();
+        input.click();
+    });
 }

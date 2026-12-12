@@ -42,10 +42,10 @@ class OpenposeEditor(object):
     def render_edit(self):
         """Renders the buttons in preview image control button group."""
         # The hidden button to trigger a re-render of generated image.
-        self.render_button = gr.Button(visible=False, elem_classes=["cnet-render-pose"])
+        self.render_button = gr.Button(visible="hidden", elem_classes=["cnet-render-pose"])
         # The hidden element that stores the pose json for backend retrieval.
         # The front-end javascript will write the edited JSON data to the element.
-        self.pose_input = gr.Textbox(visible=False, elem_classes=["cnet-pose-json"])
+        self.pose_input = gr.Textbox(visible="hidden", elem_classes=["cnet-pose-json"])
 
         self.modal = ModalInterface(
             # Use about:blank here as placeholder so that the iframe does not

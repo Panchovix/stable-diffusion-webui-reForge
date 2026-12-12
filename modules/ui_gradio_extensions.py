@@ -1,12 +1,16 @@
 import os
 import gradio as gr
+from gradio.routes import API_PREFIX
 
 from modules import localization, shared, scripts, util
 from modules.paths import script_path, data_path
 
 
+_FILE_PREFIX = f"{API_PREFIX.strip('/')}/file=" if API_PREFIX.strip("/") else "file="
+
+
 def webpath(fn):
-    return f'file={util.truncate_path(fn)}?{os.path.getmtime(fn)}'
+    return f'{_FILE_PREFIX}{util.truncate_path(fn)}?{os.path.getmtime(fn)}'
 
 
 def javascript_html():
@@ -60,6 +64,7 @@ def reload_javascript():
         res.body = res.body.replace(b'</head>', f'{js}<meta name="referrer" content="no-referrer"/></head>'.encode("utf8"))
         res.body = res.body.replace(b'</body>', f'{css}</body>'.encode("utf8"))
         res.init_headers()
+        res.headers["content-length"] = str(len(res.body))
         return res
 
     gr.routes.templates.TemplateResponse = template_response

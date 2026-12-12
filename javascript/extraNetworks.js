@@ -17,27 +17,32 @@ function toggleCss(key, css, enable) {
 
 function setupExtraNetworksForTab(tabname) {
     function registerPrompt(tabname, id) {
-        var textarea = gradioApp().querySelector("#" + id + " > label > textarea");
-        if (!textarea) return;
+        onElementMounted("#" + id + " textarea", function(textarea) {
+            if (!activePromptTextarea[tabname]) {
+                activePromptTextarea[tabname] = textarea;
+            }
 
-        if (!activePromptTextarea[tabname]) {
-            activePromptTextarea[tabname] = textarea;
-        }
-
-        textarea.addEventListener("focus", function() {
-            activePromptTextarea[tabname] = textarea;
+            textarea.addEventListener("focus", function() {
+                activePromptTextarea[tabname] = textarea;
+            });
         });
     }
 
-    var tabnav = gradioApp().querySelector('#' + tabname + '_extra_tabs > div.tab-nav');
-    if (!tabnav) return;
-    var controlsDiv = document.createElement('DIV');
-    controlsDiv.classList.add('extra-networks-controls-div');
-    tabnav.appendChild(controlsDiv);
-    tabnav.insertBefore(controlsDiv, null);
+    function getControlsDiv() {
+        var tabnav = gradioApp().querySelector('#' + tabname + '_extra_tabs > .tab-wrapper > [role=tablist], #' + tabname + '_extra_tabs > div.tab-nav');
+        if (!tabnav) return null;
+        var controlsDiv = tabnav.querySelector(':scope > .extra-networks-controls-div');
+        if (!controlsDiv) {
+            controlsDiv = document.createElement('DIV');
+            controlsDiv.classList.add('extra-networks-controls-div');
+            tabnav.appendChild(controlsDiv);
+            tabnav.insertBefore(controlsDiv, null);
+        }
+        return controlsDiv;
+    }
 
-    var this_tab = gradioApp().querySelector('#' + tabname + '_extra_tabs');
-    this_tab.querySelectorAll(":scope > [id^='" + tabname + "_']").forEach(function(elem) {
+    function setupExtraPage(elem) {
+        if (!elem || elem.dataset.extraSetup) return;
         var tabname_full = elem.id;
         var search = gradioApp().querySelector("#" + tabname_full + "_extra_search");
         var sort_dir = gradioApp().querySelector("#" + tabname_full + "_extra_sort_dir");
@@ -47,6 +52,7 @@ function setupExtraNetworksForTab(tabname) {
         if (!search || !sort_dir || !refresh) {
             return;
         }
+        elem.dataset.extraSetup = "1";
 
         var applyFilter = function(force) {
             var searchTerm = search.value.toLowerCase();
@@ -115,11 +121,20 @@ function setupExtraNetworksForTab(tabname) {
         extraNetworksApplyFilter[tabname_full] = applyFilter;
 
         var controls = gradioApp().querySelector("#" + tabname_full + "_controls");
-        controlsDiv.insertBefore(controls, null);
+        var controlsDiv = getControlsDiv();
+        if (controls && controlsDiv) {
+            controlsDiv.insertBefore(controls, null);
+        }
 
         if (elem.style.display != "none") {
             extraNetworksShowControlsForPage(tabname, tabname_full);
         }
+    }
+
+    var pageSelector = "#" + tabname + "_extra_tabs > [id^='" + tabname + "_']";
+    gradioApp().querySelectorAll(pageSelector).forEach(setupExtraPage);
+    onElementMounted(pageSelector + " [id$='_extra_search']", function(searchElem) {
+        setupExtraPage(searchElem.closest(pageSelector));
     });
 
     registerPrompt(tabname, tabname + "_prompt");
@@ -258,16 +273,16 @@ function updatePromptArea(text, textArea, isNeg) {
 
 function cardClicked(tabname, textToAdd, textToAddNegative, allowNegativePrompt) {
     if (textToAddNegative.length > 0) {
-        updatePromptArea(textToAdd, gradioApp().querySelector("#" + tabname + "_prompt > label > textarea"));
-        updatePromptArea(textToAddNegative, gradioApp().querySelector("#" + tabname + "_neg_prompt > label > textarea"), true);
+        updatePromptArea(textToAdd, gradioApp().querySelector("#" + tabname + "_prompt textarea"));
+        updatePromptArea(textToAddNegative, gradioApp().querySelector("#" + tabname + "_neg_prompt textarea"), true);
     } else {
-        var textarea = allowNegativePrompt ? activePromptTextarea[tabname] : gradioApp().querySelector("#" + tabname + "_prompt > label > textarea");
+        var textarea = allowNegativePrompt ? activePromptTextarea[tabname] : gradioApp().querySelector("#" + tabname + "_prompt textarea");
         updatePromptArea(textToAdd, textarea);
     }
 }
 
 function saveCardPreview(event, tabname, filename) {
-    var textarea = gradioApp().querySelector("#" + tabname + '_preview_filename  > label > textarea');
+    var textarea = gradioApp().querySelector("#" + tabname + '_preview_filename textarea');
     var button = gradioApp().getElementById(tabname + '_save_preview');
 
     textarea.value = filename;
@@ -630,29 +645,6 @@ function scheduleAfterScriptsCallbacks() {
     }, 200);
 }
 
-onUiLoaded(function() {
-    function tryRunAfterScripts() {
-        let existingSearchfields = gradioApp().querySelectorAll("[id$='_extra_search']").length;
-        let neededSearchfields = gradioApp().querySelectorAll("[id$='_extra_tabs'] .extra-page").length;
-
-        if (!executedAfterScripts && neededSearchfields > 0 && existingSearchfields >= neededSearchfields) {
-            executedAfterScripts = true;
-            scheduleAfterScriptsCallbacks();
-            return true;
-        }
-        return false;
-    }
-
-    if (tryRunAfterScripts()) {
-        return;
-    }
-
-    var mutationObserver = new MutationObserver(function() {
-        if (tryRunAfterScripts()) {
-            mutationObserver.disconnect();
-        }
-    });
-    mutationObserver.observe(gradioApp(), {childList: true, subtree: true});
-});
+onUiLoaded(scheduleAfterScriptsCallbacks);
 
 uiAfterScriptsCallbacks.push(setupExtraNetworks);

@@ -6,15 +6,15 @@ What the launcher (`modules/launch_utils.py`) installs and how to change it. For
 
 - 3.12 is recommended, 3.11 also works. Outside 3.11 to 3.14 the launcher prints a warning (it does not stop), `--skip-python-version-check` hides it.
 - On Linux, 3.13 and 3.14 also work, but numpy 1.26.4 (and pillow 10.4.0 on 3.14) have no wheels for them and are built from source, so you need gcc and the Python development headers. On 3.13 and 3.14 the launcher sets `CFLAGS=-Wno-error=incompatible-pointer-types` for that build.
-- 3.15 is not supported yet: Gradio 4.40.0 needs pillow older than 11, and numpy stays at 1.26.4 (scipy for 3.15 needs numpy 2).
+- 3.15 is not supported yet: numpy stays at 1.26.4 (scipy for 3.15 needs numpy 2).
 - Windows 7 is not supported: Python 3.11 does not run on it.
 
 ## Gradio and the venv
 
-- The UI runs on Gradio 4.40.0 with gradio_client 1.2.0, gradio_rangeslider 0.0.8, FastAPI 0.127.1, Starlette 0.50.0, pydantic 2.10.6 with pydantic-core 2.27.2, python-multipart 0.0.22 and tomlkit 0.12.0, pinned in `requirements_versions.txt`. httpx stays at 0.24.1.
+- The UI runs on Gradio 6.33.0 with gradio_client 2.7.2, FastAPI 0.168.0, Starlette 1.10.0, pydantic 2.14.4 with pydantic-core 2.50.5, tomlkit 0.14.0, httpx 0.29.0, huggingface_hub 2.7.0, transformers 5.27.1, safetensors 0.8.0, and diffusers 0.43.0, pinned in `requirements_versions.txt` (`gradio_rangeslider` for Gradio 6 is vendored under `modules_forge/packages/gradio_rangeslider`).
 - On every start the launcher compares each pinned version of `requirements_versions.txt` with the installed one and runs `pip install -r requirements_versions.txt` when one differs. `--skip-install` skips that install.
-- For an install that ran on Gradio 3.41.2 (main before 12-07-26, main-pre-newbackend, or dev before the move to Gradio 4), use a new venv. Delete the `venv` folder of the install, or set `venv_dir` in `webui-user.sh` or `VENV_DIR` in `webui-user.bat` to a new folder, and run `webui-user.bat` (Windows) or `./webui.sh` (Linux) again. This version was checked on new venvs, updating a Gradio 3.41.2 venv in place was not tested.
-- At startup the version check prints a warning when the installed Gradio 4 is not 4.40.0 (`--skip-version-check` hides it), for example when an extension installs another Gradio. A Gradio 3.41.2 venv started with `--skip-install` does not get that far: startup stops with `ModuleNotFoundError: No module named 'gradio.component_meta'`.
+- Use a dedicated venv for Gradio 6 (do not upgrade a Gradio 3.41.2 or Gradio 4.40.0 venv in place if you still switch between `main`/`dev` and `dev-gradio6`): set `venv_dir` in `webui-user.sh` or `VENV_DIR` in `webui-user.bat` to a new folder and run `./webui.sh` or `webui-user.bat`.
+- At startup the version check prints a warning when the installed Gradio is not 6.33.0 (`--skip-version-check` hides it).
 
 ## torch
 

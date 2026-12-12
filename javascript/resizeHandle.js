@@ -194,7 +194,7 @@
 
 function setupAllResizeHandles() {
     for (var elem of gradioApp().querySelectorAll('.resize-handle-row')) {
-        if (!elem.querySelector('.resize-handle') && !elem.children[0].classList.contains("hidden")) {
+        if (elem.children.length >= 2 && !elem.querySelector('.resize-handle') && !elem.children[0].classList.contains("hidden")) {
             setupResizeHandle(elem);
         }
     }
@@ -202,4 +202,5 @@ function setupAllResizeHandles() {
 
 
 onUiLoaded(setupAllResizeHandles);
+onAfterUiUpdate(setupAllResizeHandles);
 

@@ -27,7 +27,7 @@ from modules import prompt_parser
 from modules.sd_hijack import model_hijack
 from modules.infotext_utils import image_from_url_text, PasteField
 from modules_forge import family_controls, family_ui, forge_version, multigpu, user_presets
-from modules_forge.forge_canvas.canvas import ForgeCanvas, canvas_head
+from modules_forge.forge_canvas.canvas import ForgeCanvas
 
 create_setting_component = ui_settings.create_setting_component
 
@@ -595,8 +595,9 @@ def create_ui():
                         toprow.create_inline_toprow_prompts()
 
                     if category == "image":
+                        # Keep out of gr.Tabs: a non-TabItem direct child mixes up tab buttons on Gradio 6.
+                        img2img_selected_tab = gr.Number(value=0, visible=False)
                         with gr.Tabs(elem_id="mode_img2img"):
-                            img2img_selected_tab = gr.Number(value=0, visible=False)
 
                             with gr.TabItem('img2img', id='img2img', elem_id="img2img_img2img_tab") as tab_img2img:
                                 init_img = gr.Image(label="Image for img2img", elem_id="img2img_image", show_label=False, source="upload", interactive=True, type="pil", image_mode="RGBA", height=opts.img2img_editor_height)
@@ -999,11 +1000,13 @@ def create_ui():
         if any(name in renamed for name in saved):
             opts.data[key] = [renamed.get(name, name) for name in saved]
 
-    with gr.Blocks(theme=shared.gradio_theme, analytics_enabled=False, title="Stable Diffusion", head=canvas_head) as demo:
+    with gr.Blocks(analytics_enabled=False, title="Stable Diffusion") as demo:
         settings.add_quicksettings()
         if "Settings" in shared.opts.hidden_tabs:
-            settings.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
-            settings.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible=False)
+            if getattr(settings.model_revision, '_id', None) not in demo.blocks:
+                settings.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible="hidden")
+            if getattr(settings.text_settings, '_id', None) not in demo.blocks:
+                settings.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible="hidden")
         sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
         if multigpu.has_gpu():
@@ -1023,12 +1026,12 @@ def create_ui():
                 if ifid not in ["extensions", "settings"]:
                     loadsave.add_block(interface, ifid)
 
-            parameters_copypaste.connect_paste_params_buttons()
+        parameters_copypaste.connect_paste_params_buttons()
 
-            loadsave.add_component(f"webui/Tabs@{tabs.elem_id}", tabs)
+        loadsave.add_component(f"webui/Tabs@{tabs.elem_id}", tabs)
 
-            if "Settings" not in shared.opts.hidden_tabs:
-                loadsave.setup_ui()
+        if "Settings" not in shared.opts.hidden_tabs:
+            loadsave.setup_ui()
 
         if os.path.exists(os.path.join(script_path, "notification.mp3")) and shared.opts.notification_audio:
             gr.Audio(interactive=False, value=os.path.join(script_path, "notification.mp3"), elem_id="audio_notification", visible=False)
@@ -1202,4 +1205,18 @@ def setup_ui_api(app):
     app.add_api_route("/internal/sysinfo-download", lambda: download_sysinfo(attachment=True), methods=["GET"], dependencies=[Depends(_auth_dep)])
 
     import fastapi.staticfiles
+    from fastapi.responses import RedirectResponse
+    from gradio.routes import API_PREFIX
+
+    if API_PREFIX:
+        api_prefix = API_PREFIX.rstrip("/")
+
+        async def _redirect_legacy_file(request: Request, file_path: str):
+            target = f"{api_prefix}/file={file_path}"
+            if request.url.query:
+                target = f"{target}?{request.url.query}"
+            return RedirectResponse(url=target, status_code=307)
+
+        app.add_api_route("/file={file_path:path}", _redirect_legacy_file, methods=["GET", "HEAD"])
+
     app.mount("/webui-assets", fastapi.staticfiles.StaticFiles(directory=os.path.join(script_path, "html", "webui-assets")), name="webui-assets")

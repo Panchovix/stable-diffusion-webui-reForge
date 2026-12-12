@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import torch
 import comfy.ops as ops
 
@@ -5,6 +6,10 @@ from comfy.model_patcher import ModelPatcher
 from comfy import model_management
 from modules_forge.ops import use_patched_ops
 from transformers import modeling_utils
+try:
+    from transformers.initialization import no_init_weights as _no_init_weights
+except ImportError:
+    _no_init_weights = getattr(modeling_utils, "no_init_weights", nullcontext)
 
 
 class DiffusersModelPatcher:
@@ -18,7 +23,7 @@ class DiffusersModelPatcher:
         self.dtype = dtype
 
         with use_patched_ops(ops.manual_cast):
-            with modeling_utils.no_init_weights():
+            with _no_init_weights():
                 self.pipeline = pipeline_class.from_pretrained(*args, **kwargs)
 
         if hasattr(self.pipeline, 'unet'):

@@ -13,7 +13,8 @@ import gradio.context
 import gradio.events
 import gradio.networking
 import httpx
-from gradio.data_classes import FileData
+from gradio.data_classes import ImageData
+from gradio_client import utils as client_utils
 from gradio_client.utils import is_http_url_like
 
 from modules import patches
@@ -70,8 +71,8 @@ def Component_init(self, *args, **kwargs):
     return res
 
 
-def Block_get_config(self):
-    config = original_Block_get_config(self)
+def Block_get_config(self, *args, **kwargs):
+    config = original_Block_get_config(self, *args, **kwargs)
 
     webui_tooltip = getattr(self, "webui_tooltip", None)
     if webui_tooltip:
@@ -114,17 +115,37 @@ def Blocks_get_config_file(self, *args, **kwargs):
     return config
 
 
-def Blocks_get_api_info(self, all_endpoints: bool = False):
+def Blocks_init(self, *args, **kwargs):
+    for compat_key in ("theme", "css", "head", "js"):
+        if compat_key in kwargs:
+            setattr(self, f"_compat_{compat_key}", kwargs.pop(compat_key))
+    return original_Blocks_init(self, *args, **kwargs)
+
+
+def Blocks_get_api_info(self, all_endpoints: bool = False, page: str | None = None, **kwargs):
     if not all_endpoints and not getattr(self, "show_api", True):
         return {"named_endpoints": {}, "unnamed_endpoints": {}}
-    return original_Blocks_get_api_info(self, all_endpoints=all_endpoints)
+    return original_Blocks_get_api_info(self, all_endpoints=all_endpoints, page=page, **kwargs)
+
+
+def Slider_preprocess(self, payload):
+    """Gradio 6 rejects out-of-range values, but some sliders use them as sentinels (e.g. -1 in ControlNet)."""
+    return None if payload is None else gr.Number.round_to_precision(payload, self.precision)
+
+
+def Dropdown_preprocess(self, payload):
+    """Gradio 6 rejects values missing from choices, though WebUI populates or reloads dropdown choices dynamically."""
+    return payload if self.type == "value" else original_Dropdown_preprocess(self, payload)
 
 
 original_Component_init = patches.patch(__name__, obj=gr.components.Component, field="__init__", replacement=Component_init)
 original_Block_get_config = patches.patch(__name__, obj=gradio.blocks.Block, field="get_config", replacement=Block_get_config)
 original_BlockContext_init = patches.patch(__name__, obj=gradio.blocks.BlockContext, field="__init__", replacement=BlockContext_init)
+original_Blocks_init = patches.patch(__name__, obj=gradio.blocks.Blocks, field="__init__", replacement=Blocks_init)
 original_Blocks_get_config_file = patches.patch(__name__, obj=gradio.blocks.Blocks, field="get_config_file", replacement=Blocks_get_config_file)
 original_Blocks_get_api_info = patches.patch(__name__, obj=gradio.blocks.Blocks, field="get_api_info", replacement=Blocks_get_api_info)
+original_Slider_preprocess = patches.patch(__name__, obj=gr.Slider, field="preprocess", replacement=Slider_preprocess)
+original_Dropdown_preprocess = patches.patch(__name__, obj=gr.Dropdown, field="preprocess", replacement=Dropdown_preprocess)
 
 
 ui_tempdir.install_ui_tempdir_override()
@@ -146,9 +167,21 @@ class EventWrapper:
             kwargs["js"] = kwargs.pop("_js")
         return self.replaced_event(*args, **kwargs)
 
+    def __getattr__(self, name):
+        return getattr(self.replaced_event, name)
+
     @property
     def __self__(self):
         return self.real_self
+
+
+def inside_unrendered_parent():
+    block = gradio.context.Context.block
+    while block is not None:
+        if getattr(block, "visible", True) is False:
+            return True
+        block = getattr(block, "parent", None)
+    return False
 
 
 def repair(grclass):
@@ -157,10 +190,40 @@ def repair(grclass):
 
     @wraps(grclass.__init__)
     def __repaired_init__(self, *args, tooltip=None, source=None, original=grclass.__init__, **kwargs):
-        if source:
+        if source and "sources" in inspect.signature(original).parameters and "sources" not in kwargs:
             kwargs["sources"] = [source]
 
         allowed_kwargs = inspect.signature(original).parameters
+
+        # Translate removed Gradio 4 button booleans into Gradio 6 buttons=[] for core and extensions.
+        if "buttons" in allowed_kwargs and "buttons" not in kwargs:
+            if "show_copy_button" in kwargs:
+                show_copy = kwargs.pop("show_copy_button")
+                kwargs["buttons"] = ["copy"] if show_copy else []
+            elif any(k in kwargs for k in ("show_download_button", "show_share_button", "show_fullscreen_button")):
+                btns = []
+                if kwargs.pop("show_download_button", False):
+                    btns.append("download")
+                if kwargs.pop("show_share_button", False):
+                    btns.append("share")
+                if kwargs.pop("show_fullscreen_button", False):
+                    btns.append("fullscreen")
+                kwargs["buttons"] = btns
+
+        # JavaScript bindings need inactive tabs and DOM-queried hidden leaf controls to stay mounted.
+        if grclass is gr.Tab:
+            kwargs.setdefault("render_children", True)
+        if grclass is gr.Tabs:
+            kwargs.setdefault("overflow_behavior", "wrap")
+        if (
+            not issubclass(grclass, gradio.blocks.BlockContext)
+            and kwargs.get("visible") is False
+            and kwargs.get("elem_id")
+            and kwargs.get("render", True)
+            and not (grclass is gr.Slider and inside_unrendered_parent())
+        ):
+            kwargs["visible"] = "hidden"
+
         fixed_kwargs = {}
         for k, v in kwargs.items():
             if k in allowed_kwargs:
@@ -203,31 +266,33 @@ for component in (gr.Textbox, gr.TextArea, gr.HTML, gr.Markdown):
     default_to_empty_string(component)
 
 
-original_Number_round_to_precision = gr.Number._round_to_precision
+original_Number_round_to_precision = gr.Number.round_to_precision
 
 
 def Number_round_to_precision(num, precision):
-    # Gradio 3 gave a float without a precision, Gradio 4 keeps an int
+    # Gradio 3 gave a float without a precision, Gradio 4+ keeps an int
     if precision is None:
         return float(num)
     return original_Number_round_to_precision(num, precision)
 
 
+gr.Number.round_to_precision = staticmethod(Number_round_to_precision)
 gr.Number._round_to_precision = staticmethod(Number_round_to_precision)
 
 
 class Dependency(gradio.events.Dependency):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        original_then = self.then
+        for chain_name in ("then", "success", "failure"):
+            original_chain = getattr(self, chain_name)
 
-        @wraps(original_then)
-        def then(*xargs, _js=None, **xkwargs):
-            if _js:
-                xkwargs["js"] = _js
-            return original_then(*xargs, **xkwargs)
+            @wraps(original_chain)
+            def _wrapped_chain(*xargs, _js=None, _orig=original_chain, **xkwargs):
+                if _js:
+                    xkwargs["js"] = _js
+                return _orig(*xargs, **xkwargs)
 
-        self.then = then
+            setattr(self, chain_name, _wrapped_chain)
 
 
 gradio.events.Dependency = Dependency
@@ -241,11 +306,17 @@ def _gallery_path_item(item):
             return None
         item, caption = item
     if isinstance(item, str):
+        mime_type = client_utils.get_mimetype(item)
+        if mime_type is not None and "video" in mime_type:
+            return None
         if is_http_url_like(item):
-            return item, item, Path(urlparse(item).path).name, caption
-        return item, None, Path(item).name, caption
+            return item, item, Path(urlparse(item).path).name, caption, mime_type
+        return item, None, Path(item).name, caption, mime_type
     if isinstance(item, Path):
-        return str(item), None, item.name, caption
+        mime_type = client_utils.get_mimetype(str(item))
+        if mime_type is not None and "video" in mime_type:
+            return None
+        return str(item), None, item.name, caption, mime_type
     return None
 
 
@@ -258,8 +329,13 @@ def Gallery_postprocess(self, value):
         parsed = _gallery_path_item(item)
         if parsed is None:
             return original_Gallery_postprocess(self, value)
-        file_path, url, orig_name, caption = parsed
-        fast_items.append(gallery_mod.GalleryImage(image=FileData(path=file_path, url=url, orig_name=orig_name), caption=caption))
+        file_path, url, orig_name, caption, mime_type = parsed
+        fast_items.append(
+            gallery_mod.GalleryImage(
+                image=ImageData(path=file_path, url=url, orig_name=orig_name, mime_type=mime_type),
+                caption=caption,
+            )
+        )
     return gallery_mod.GalleryData(root=fast_items)
 
 

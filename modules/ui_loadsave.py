@@ -97,7 +97,7 @@ class UiLoadsave:
             def check_dropdown(val):
                 choices = radio_choices(x)
                 if getattr(x, 'multiselect', False):
-                    return all(value in choices for value in val)
+                    return isinstance(val, list) and all(value in choices for value in val)
                 else:
                     return val in choices
 

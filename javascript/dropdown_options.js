@@ -2,7 +2,7 @@
     const MARGIN = 12;
 
     function clampOptionsList(ul) {
-        if (!ul || !ul.isConnected || !ul.matches('ul.options[role="listbox"]')) return;
+        if (!ul || !ul.isConnected || !ul.matches('ul.option-list[role="listbox"], ul.options[role="listbox"]')) return;
         ul.style.left = '';
         ul.style.right = '';
         const rect = ul.getBoundingClientRect();
@@ -29,10 +29,10 @@
             for (const m of mutations) {
                 for (const node of m.addedNodes) {
                     if (node.nodeType !== Node.ELEMENT_NODE) continue;
-                    if (node.matches && node.matches('ul.options[role="listbox"]')) {
+                    if (node.matches && node.matches('ul.option-list[role="listbox"], ul.options[role="listbox"]')) {
                         scheduleClamp(node);
                     } else if (node.querySelectorAll) {
-                        node.querySelectorAll('ul.options[role="listbox"]').forEach(scheduleClamp);
+                        node.querySelectorAll('ul.option-list[role="listbox"], ul.options[role="listbox"]').forEach(scheduleClamp);
                     }
                 }
             }
@@ -40,7 +40,7 @@
         observer.observe(document.body, {childList: true, subtree: true});
 
         window.addEventListener('resize', () => {
-            document.querySelectorAll('ul.options[role="listbox"]').forEach(clampOptionsList);
+            document.querySelectorAll('ul.option-list[role="listbox"], ul.options[role="listbox"]').forEach(clampOptionsList);
         });
     }
 

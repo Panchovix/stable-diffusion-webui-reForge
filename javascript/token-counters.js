@@ -75,7 +75,7 @@ function recalculate_all_prompt_tokens() {
         for (const [idPrompt, idCounter, idButton] of pairs) {
             const counter = app.getElementById(idCounter);
             if (!counter || !counter.classList.contains("token-counter-visible")) continue;
-            const textarea = app.querySelector(`#${idPrompt} > label > textarea`);
+            const textarea = app.querySelector(`#${idPrompt} textarea`) || app.querySelector(`#${idPrompt} > label > textarea`);
             const hasText = Boolean(textarea && textarea.value && textarea.value.trim().length > 0);
             const hasUnknown = Boolean(counter.textContent && counter.textContent.includes("?"));
             if (hasText || hasUnknown) {
@@ -88,9 +88,9 @@ function recalculate_all_prompt_tokens() {
 function setupTokenCounting(id, id_counter, id_button) {
     var prompt = gradioApp().getElementById(id);
     var counter = gradioApp().getElementById(id_counter);
-    var textarea = gradioApp().querySelector(`#${id} > label > textarea`);
+    var textarea = gradioApp().querySelector(`#${id} textarea`) || gradioApp().querySelector(`#${id} > label > textarea`);
 
-    if (!prompt || !counter) return;
+    if (!prompt || !counter || !textarea) return;
 
     if (counter.parentElement == prompt.parentElement) {
         return;
@@ -126,6 +126,14 @@ function runCodeForTokenCounters(fun) {
 onUiLoaded(function() {
     runCodeForTokenCounters(setupTokenCounting);
 });
+
+if (typeof onElementMounted === "function") {
+    var _tokenGenTabs = typeof generationTabs !== "undefined" ? generationTabs : ["txt2img", "img2img", "video", "audio"];
+    for (const tabname of _tokenGenTabs) {
+        onElementMounted(`#${tabname}_prompt textarea, #${tabname}_token_counter`, () => setupTokenCounting(`${tabname}_prompt`, `${tabname}_token_counter`, `${tabname}_token_button`));
+        onElementMounted(`#${tabname}_neg_prompt textarea, #${tabname}_negative_token_counter`, () => setupTokenCounting(`${tabname}_neg_prompt`, `${tabname}_negative_token_counter`, `${tabname}_negative_token_button`));
+    }
+}
 
 onOptionsChanged(function() {
     runCodeForTokenCounters(toggleTokenCountingVisibility);

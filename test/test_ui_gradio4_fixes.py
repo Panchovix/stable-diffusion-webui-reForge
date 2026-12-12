@@ -436,7 +436,8 @@ def ui_gradio4_checks():
         and "ui.load(fn=update_config_states_table, inputs=[config_states_list], outputs=[config_states_table], queue=False, show_progress=False)" in ext_src
         and "demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)" in media_src
         and "demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, queue=False, show_progress=False)" in mgpu_src
-        and "show_progress=False,\n            )" in settings_src
+        and 'show_progress="hidden",' in settings_src
+        and "show_progress_on=self.text_settings" in settings_src
     )
 
     # 7. Node --check & VM execution on JS files
@@ -451,7 +452,8 @@ def ui_gradio4_checks():
     api_blk.show_api = True
     full_api = api_blk.get_api_info()
     checks["webui.py passes show_api=False, Blocks.get_api_info short-circuits when show_api=False, and quicksettings_list defaults cleanly"] = (
-        "show_api=False" in webui_src
+        "shared.demo.show_api = False" in webui_src
+        and "footer_links=[]" in webui_src
         and empty_api == {"named_endpoints": {}, "unnamed_endpoints": {}}
         and "/go" in full_api.get("named_endpoints", {})
         and shared.opts.data_labels["quicksettings_list"].default == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"]
@@ -534,10 +536,14 @@ def ui_gradio4_checks():
             post_data = gal.postprocess([fresh_png, (Path(fresh_png), "cap")])
             with mock.patch.object(gal, "async_move_resource_to_block_cache", wraps=gal.async_move_resource_to_block_cache) as copy_spy:
                 cached = asyncio.run(ui_tempdir.async_move_files_to_cache(post_data, gal, postprocess=True))
+                from gradio.routes import API_PREFIX
+                from gradio_client import utils as client_utils
+
+                expected_url = f"{API_PREFIX}/file={client_utils.encode_file_path(fresh_png)}"
                 zero_copy_gallery = (
                     copy_spy.call_count == 0
                     and cached[0]["image"]["path"] == fresh_png
-                    and cached[0]["image"]["url"] == f"/file={fresh_png}"
+                    and cached[0]["image"]["url"] == expected_url
                     and cached[1]["caption"] == "cap"
                     and ui_tempdir.check_tmp_file(demo_gal, fresh_png)
                 )

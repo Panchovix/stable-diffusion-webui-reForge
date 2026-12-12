@@ -6,6 +6,10 @@ import os
 import re
 import sys
 
+_FORGE_PACKAGES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "packages")
+if os.path.isdir(_FORGE_PACKAGES_DIR) and _FORGE_PACKAGES_DIR not in sys.path:
+    sys.path.insert(0, _FORGE_PACKAGES_DIR)
+
 FLAGS = [
     ("always_gpu", "--gpu-only"),
     ("always_high_vram", "--highvram"),

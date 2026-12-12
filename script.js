@@ -14,7 +14,7 @@ function gradioApp() {
  * Get the currently selected top-level UI tab button (e.g. the button that says "Extras").
  */
 function get_uiCurrentTab() {
-    return gradioApp().querySelector('#tabs > .tab-nav > button.selected');
+    return gradioApp().querySelector('#tabs > .tab-wrapper > [role=tablist] > button.selected, #tabs > .tab-wrapper > .overflow-menu button.selected, #tabs > .tab-nav > button.selected');
 }
 
 /**
@@ -41,6 +41,7 @@ function get_uiCurrentGenerationTab() {
 var uiUpdateCallbacks = [];
 var uiAfterUpdateCallbacks = [];
 var uiLoadedCallbacks = [];
+var elementMountedCallbacks = [];
 var uiTabChangeCallbacks = [];
 var optionsChangedCallbacks = [];
 var optionsAvailableCallbacks = [];
@@ -73,6 +74,14 @@ function onAfterUiUpdate(callback) {
  */
 function onUiLoaded(callback) {
     uiLoadedCallbacks.push(callback);
+}
+
+/**
+ * Register callback to be called once for every element matching the selector.
+ * Gradio 6 only mounts closed accordion contents when first opened.
+ */
+function onElementMounted(selector, callback) {
+    elementMountedCallbacks.push({selector, callback, seen: new WeakSet()});
 }
 
 /**
@@ -116,6 +125,16 @@ function executeCallbacks(queue, arg) {
     }
 }
 
+function executeElementMountedCallbacks() {
+    for (const {selector, callback, seen} of elementMountedCallbacks) {
+        for (const elem of gradioApp().querySelectorAll(selector)) {
+            if (seen.has(elem)) continue;
+            seen.add(elem);
+            executeCallbacks([callback], elem);
+        }
+    }
+}
+
 /**
  * Schedule the execution of the callbacks registered with onAfterUiUpdate.
  * The callbacks are executed after a short while, unless another call to this function
@@ -136,6 +155,10 @@ document.addEventListener("DOMContentLoaded", function() {
         if (!executedOnLoaded && (gradioApp().querySelector('#txt2img_prompt') || gradioApp().querySelector('#footer'))) {
             executedOnLoaded = true;
             executeCallbacks(uiLoadedCallbacks);
+        }
+
+        if (executedOnLoaded) {
+            executeElementMountedCallbacks();
         }
 
         executeCallbacks(uiUpdateCallbacks, m);
@@ -169,7 +192,7 @@ document.addEventListener('keydown', function(e) {
     const skipButton = tabContent.querySelector('button[id$=_skip]');
 
     if (isCtrlKey && isEnter && generateButton) {
-        if (interruptButton && interruptButton.style.display === 'block') {
+        if (interruptButton && interruptButton.style.display && interruptButton.style.display !== 'none') {
             interruptButton.click();
             const callback = (mutationList) => {
                 for (const mutation of mutationList) {
@@ -199,7 +222,7 @@ document.addEventListener('keydown', function(e) {
         const lightboxModal = document.querySelector('#lightboxModal');
         if (!globalPopup || globalPopup.style.display === 'none') {
             if (document.activeElement === lightboxModal) return;
-            if (interruptButton.style.display === 'block') {
+            if (interruptButton.style.display && interruptButton.style.display !== 'none') {
                 interruptButton.click();
                 e.preventDefault();
             }

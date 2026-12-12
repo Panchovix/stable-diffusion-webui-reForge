@@ -51,18 +51,30 @@ function checkBrackets(textArea, counterElem) {
     counterElem.classList.toggle('error', errors.size !== 0);
 }
 
+const checkedBracketPrompts = new Set();
+
 function setupBracketChecking(id_prompt, id_counter) {
-    const textarea = gradioApp().querySelector(`#${id_prompt} > label > textarea`);
+    const textarea = gradioApp().querySelector(`#${id_prompt} textarea`);
     const counter = gradioApp().getElementById(id_counter);
 
-    if (textarea && counter) {
+    if (textarea && counter && !checkedBracketPrompts.has(id_prompt)) {
+        checkedBracketPrompts.add(id_prompt);
         onEdit(`${id_prompt}_BracketChecking`, textarea, 400, () => checkBrackets(textarea, counter));
     }
 }
 
 onUiLoaded(function() {
-    setupBracketChecking('txt2img_prompt', 'txt2img_token_counter');
-    setupBracketChecking('txt2img_neg_prompt', 'txt2img_negative_token_counter');
-    setupBracketChecking('img2img_prompt', 'img2img_token_counter');
-    setupBracketChecking('img2img_neg_prompt', 'img2img_negative_token_counter');
+    for (const [id_prompt, id_counter] of [
+        ['txt2img_prompt', 'txt2img_token_counter'],
+        ['txt2img_neg_prompt', 'txt2img_negative_token_counter'],
+        ['img2img_prompt', 'img2img_token_counter'],
+        ['img2img_neg_prompt', 'img2img_negative_token_counter'],
+        ['video_prompt', 'video_token_counter'],
+        ['video_neg_prompt', 'video_negative_token_counter'],
+        ['audio_prompt', 'audio_token_counter'],
+        ['audio_neg_prompt', 'audio_negative_token_counter'],
+    ]) {
+        setupBracketChecking(id_prompt, id_counter);
+        onElementMounted(`#${id_prompt} textarea, #${id_counter}`, () => setupBracketChecking(id_prompt, id_counter));
+    }
 });

@@ -5,6 +5,7 @@ from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
 from typing import Optional, Union
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from modules import shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
@@ -798,8 +799,9 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
             ui.user_metadata_editors.append(editor)
             related_tabs.append(tab)
 
-    ui.button_save_preview = gr.Button('Save preview', elem_id=f"{tabname}_save_preview", visible=False)
-    ui.preview_target_filename = gr.Textbox('Preview save filename', elem_id=f"{tabname}_preview_filename", visible=False)
+    with related_tabs[0] if related_tabs else nullcontext():
+        ui.button_save_preview = gr.Button('Save preview', elem_id=f"{tabname}_save_preview", visible=False)
+        ui.preview_target_filename = gr.Textbox('Preview save filename', elem_id=f"{tabname}_preview_filename", visible=False)
 
     for tab in unrelated_tabs:
         tab.select(fn=None, _js=f"function(){{extraNetworksUnrelatedTabSelected('{tabname}');}}", inputs=[], outputs=[], show_progress=False)
@@ -819,7 +821,8 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
             create_html()
             return ui.pages_contents
 
-        button_refresh = gr.Button("Refresh", elem_id=f"{tabname}_{page.extra_networks_tabname}_extra_refresh_internal", visible=False)
+        with tab:
+            button_refresh = gr.Button("Refresh", elem_id=f"{tabname}_{page.extra_networks_tabname}_extra_refresh_internal", visible=False)
         button_refresh.click(fn=refresh, inputs=[], outputs=ui.pages).then(fn=None, _js=f"function(){{ applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles(); }}", inputs=[], outputs=[], show_progress=False)
 
     def create_html():
@@ -834,7 +837,8 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
         interface.load(fn=pages_html, inputs=[], outputs=ui.pages).then(fn=None, _js='setupAllResizeHandles', inputs=[], outputs=[], show_progress=False)
         return ui
 
-    filled = gr.State(False)
+    with related_tabs[0] if related_tabs else nullcontext():
+        filled = gr.State(False)
 
     def pages_once(done):
         return [True, *([gr.skip()] * len(ui.pages) if done else pages_html())]

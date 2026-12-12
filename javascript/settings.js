@@ -5,8 +5,49 @@ let settingsExcludeTabsFromShowAll = {
     settings_tab_licenses: 1,
 };
 
-function settingsShowAllTabs() {
-    gradioApp().querySelectorAll('#settings > div').forEach(function(elem) {
+function settingsTabButtons() {
+    return Array.from(gradioApp().querySelectorAll('#settings > .tab-wrapper > [role=tablist] > button:not(#settings_show_all_pages), #settings > div.tab-nav > button:not(#settings_show_all_pages)'));
+}
+
+function settingsTabPanelId(button) {
+    return button.id.replace(/-button$/, "");
+}
+
+let settingsTabsMounted = null;
+let settingsMountingTabs = false;
+
+function settingsMountAllTabs() {
+    if (settingsTabsMounted) return settingsTabsMounted;
+
+    settingsTabsMounted = (async function() {
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const buttons = settingsTabButtons();
+        const selected = buttons.find((button) => button.classList.contains("selected"));
+
+        settingsMountingTabs = true;
+        try {
+            for (const button of buttons) {
+                const panelId = settingsTabPanelId(button);
+                const isMounted = () => Boolean(gradioApp().getElementById(panelId));
+                if (isMounted()) continue;
+
+                button.click();
+                for (let i = 0; i < 25 && !isMounted(); i++) await wait(20);
+            }
+            selected?.click();
+            await wait(50);
+        } finally {
+            settingsMountingTabs = false;
+        }
+    })();
+
+    return settingsTabsMounted;
+}
+
+async function settingsShowAllTabs() {
+    await settingsMountAllTabs();
+
+    gradioApp().querySelectorAll('#settings > div[id^=settings_]').forEach(function(elem) {
         if (settingsExcludeTabsFromShowAll[elem.id]) return;
 
         elem.style.display = "block";
@@ -14,17 +55,31 @@ function settingsShowAllTabs() {
 }
 
 function settingsShowOneTab() {
-    gradioApp().querySelector('#settings_show_one_page').click();
+    const onePageBtn = gradioApp().querySelector('#settings_show_one_page');
+    if (onePageBtn) onePageBtn.click();
+
+    const selected = settingsTabButtons().find((button) => button.classList.contains("selected"));
+    if (!selected) return;
+
+    const selectedId = settingsTabPanelId(selected);
+    gradioApp().querySelectorAll('#settings > div[id^=settings_]').forEach(function(elem) {
+        elem.style.display = elem.id == selectedId ? "flex" : "none";
+    });
 }
 
-onUiLoaded(function() {
+var settingsSearchIsSetup = false;
+function setupSettingsSearch() {
     var edit = gradioApp().querySelector('#settings_search');
-    var editTextarea = gradioApp().querySelector('#settings_search > label > input');
+    var editTextarea = gradioApp().querySelector('#settings_search input');
     var buttonShowAllPages = gradioApp().getElementById('settings_show_all_pages');
-    var settings_tabs = gradioApp().querySelector('#settings div');
-    if (!edit || !editTextarea || !buttonShowAllPages || !settings_tabs) return;
+    var settings_tabs = gradioApp().querySelector('#settings > .tab-wrapper > [role=tablist], #settings div.tab-nav');
+    if (settingsSearchIsSetup || !edit || !editTextarea || !buttonShowAllPages || !settings_tabs) return;
+    settingsSearchIsSetup = true;
 
-    onEdit('settingsSearch', editTextarea, 250, function() {
+    onEdit('settingsSearch', editTextarea, 250, async function() {
+        if ((editTextarea.value || "").trim() != "") {
+            await settingsMountAllTabs();
+        }
         var searchText = (editTextarea.value || "").trim().toLowerCase();
         var settingsEl = gradioApp().querySelector('#settings');
         if (settingsEl) {
@@ -48,9 +103,19 @@ onUiLoaded(function() {
     settings_tabs.insertBefore(edit, settings_tabs.firstChild);
     settings_tabs.appendChild(buttonShowAllPages);
 
-
     buttonShowAllPages.addEventListener("click", settingsShowAllTabs);
-});
+    settingsTabButtons().forEach(function(btn) {
+        btn.addEventListener("click", function() {
+            if (settingsMountingTabs) return;
+            setTimeout(settingsShowOneTab, 0);
+        });
+    });
+}
+
+onUiLoaded(setupSettingsSearch);
+if (typeof onElementMounted === "function") {
+    onElementMounted('#settings_search input, #settings_show_all_pages, #settings > .tab-wrapper > [role=tablist]', setupSettingsSearch);
+}
 
 function initSettingsParamGroupSelectors() {
     var dataEl = gradioApp().querySelector('#reforge_settings_param_groups');
@@ -100,7 +165,7 @@ function initSettingsParamGroupSelectors() {
         selectorElem.addEventListener('change', scheduleApply, true);
         selectorElem.addEventListener('keyup', scheduleApply, true);
         document.addEventListener('click', function(e) {
-            if (e.target && (selectorElem.contains(e.target) || e.target.closest('ul.options, [role="listbox"], [role="option"]'))) {
+            if (e.target && (selectorElem.contains(e.target) || e.target.closest('ul.option-list, ul.options, [role="listbox"], [role="option"]'))) {
                 scheduleApply();
             }
         }, true);

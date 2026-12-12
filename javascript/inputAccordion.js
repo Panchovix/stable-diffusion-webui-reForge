@@ -4,9 +4,14 @@ function inputAccordionChecked(id, checked) {
     accordion.onVisibleCheckboxChange();
 }
 
-function setupAccordion(accordion) {
+function setupAccordion(accordion, attempts = 100) {
     var labelWrap = accordion.querySelector('.label-wrap');
     var gradioCheckbox = gradioApp().querySelector('#' + accordion.id + "-checkbox input");
+    if (!labelWrap || !gradioCheckbox) {
+        if (attempts > 0) setTimeout(() => setupAccordion(accordion, attempts - 1), 50);
+        return;
+    }
+    if (accordion.visibleCheckbox) return;
     var extra = gradioApp().querySelector('#' + accordion.id + "-extra");
     var span = labelWrap.querySelector('span');
     var linked = true;
@@ -66,3 +71,7 @@ onUiLoaded(function() {
         setupAccordion(accordion);
     }
 });
+
+if (typeof onElementMounted === "function") {
+    onElementMounted('.input-accordion', setupAccordion);
+}

@@ -88,15 +88,26 @@ class ForgeCanvas {
         this.temp_draw_points = [];
         this.temp_draw_bg = null;
 
+        this._original_alpha = null;
+
+        this.mounted_canvas = null;
+        if (typeof onElementMounted === "function") {
+            onElementMounted(`#drawingCanvas_${uuid}, #${uuid} textarea`, () => this.mount());
+        }
+        this.mount();
+    }
+
+    mount() {
+        const canvas = document.getElementById(`drawingCanvas_${this.uuid}`);
+        const background = document.querySelector(`#${this.uuid}.logical_image_background textarea`);
+        const foreground = document.querySelector(`#${this.uuid}.logical_image_foreground textarea`);
+        if (!canvas || !background || !foreground) return;
+        if (canvas === this.mounted_canvas) return;
+
+        this.mounted_canvas = canvas;
         this.background_gradio_bind = new GradioTextAreaBind(this.uuid, "logical_image_background");
         this.foreground_gradio_bind = new GradioTextAreaBind(this.uuid, "logical_image_foreground");
         this.init();
-
-        this._held_W = false;
-        this._held_A = false;
-        this._held_S = false;
-
-        this._original_alpha = null;
     }
 
     init() {
@@ -205,6 +216,10 @@ class ForgeCanvas {
         }
 
         const resizeObserver = new ResizeObserver(() => {
+            if (!container.isConnected) {
+                resizeObserver.disconnect();
+                return;
+            }
             self.adjustInitialPositionAndScale();
             self.drawImage();
         });
@@ -634,6 +649,7 @@ class ForgeCanvas {
         } else {
             this.img = null;
             const canvas = document.getElementById(`drawingCanvas_${this.uuid}`);
+            if (!canvas) return;
             canvas.width = 1;
             canvas.height = 1;
             this.adjustInitialPositionAndScale();
@@ -647,6 +663,7 @@ class ForgeCanvas {
         const image = new Image();
         image.onload = () => {
             const canvas = document.getElementById(`drawingCanvas_${this.uuid}`);
+            if (!canvas) return;
             const ctx = canvas.getContext("2d");
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(image, 0, 0);
@@ -656,6 +673,7 @@ class ForgeCanvas {
             image.src = base64;
         } else {
             const canvas = document.getElementById(`drawingCanvas_${this.uuid}`);
+            if (!canvas) return;
             const ctx = canvas.getContext("2d");
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             this.saveState();

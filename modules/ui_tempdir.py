@@ -28,7 +28,7 @@ def check_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike) -> bool:
     return any((abs_path in fileset or abs_str in fileset) for fileset in gradio_app.temp_file_sets)
 
 
-def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, format: str = "png"):
+def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, name: str = "image", format: str = "png"):
     already_saved_as = getattr(pil_image, "already_saved_as", None)
     if already_saved_as and os.path.isfile(already_saved_as):
         register_tmp_file(shared.demo, already_saved_as)
@@ -73,6 +73,7 @@ async def async_move_files_to_cache(data, block, postprocess=False, check_in_upl
 
     from gradio import FileData
     from gradio.data_classes import GradioModel, GradioRootModel
+    from gradio.routes import API_PREFIX
     from gradio.utils import get_upload_folder, is_in_or_equal, is_static_file
     from gradio_client import utils as client_utils
 
@@ -108,14 +109,14 @@ async def async_move_files_to_cache(data, block, postprocess=False, check_in_upl
                     if keep_in_cache:
                         block.keep_in_cache.add(payload.path)
 
-        url_prefix = "/stream/" if payload.is_stream else "/file="
+        url_prefix = f"{API_PREFIX}/stream/" if payload.is_stream else f"{API_PREFIX}/file="
         if block.proxy_url:
             proxy_url = block.proxy_url.rstrip("/")
-            url = f"/proxy={proxy_url}{url_prefix}{payload.path}"
+            url = f"{API_PREFIX}/proxy={proxy_url}{url_prefix}{client_utils.encode_file_path(payload.path)}"
         elif client_utils.is_http_url_like(payload.path) or payload.path.startswith(f"{url_prefix}"):
             url = payload.path
         else:
-            url = f"{url_prefix}{payload.path}"
+            url = f"{url_prefix}{client_utils.encode_file_path(payload.path)}"
         payload.url = url
 
         return payload.model_dump()
@@ -123,7 +124,7 @@ async def async_move_files_to_cache(data, block, postprocess=False, check_in_upl
     if isinstance(data, (GradioRootModel, GradioModel)):
         data = data.model_dump()
 
-    return await client_utils.async_traverse(data, _move_to_cache, client_utils.is_file_obj)
+    return await client_utils.async_traverse(data, _move_to_cache, client_utils.is_file_obj_with_meta)
 
 
 def install_ui_tempdir_override():

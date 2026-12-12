@@ -1,6 +1,6 @@
 /* temporary fix to load default gradio font in frontend instead of backend */
 
-@import url('webui-assets/css/sourcesanspro.css');
+@import url('../webui-assets/css/sourcesanspro.css');
 
 
 /* temporary fix to hide gradio crop tool until it's fixed https://github.com/gradio-app/gradio/issues/3810 */
@@ -478,6 +478,7 @@ div.toprow-compact-tools{
     padding: 0 var(--spacing-xl);
 }
 
+#settings > .tab-wrapper,
 #settings > div.tab-nav{
     float: left;
     display: block;
@@ -485,14 +486,22 @@ div.toprow-compact-tools{
     width: 10em;
 }
 
+#settings > .tab-wrapper > [role="tablist"]{
+    display: block;
+    height: auto;
+}
+
+#settings > .tab-wrapper > [role="tablist"] button,
 #settings > div.tab-nav button{
     display: block;
+    width: 100%;
     border: none;
     text-align: left;
     white-space: initial;
     padding: 4px;
 }
 
+#settings > .tab-wrapper > [role="tablist"] .settings-category,
 #settings > div.tab-nav .settings-category{
     display: block;
     margin: 1em 0 0.25em 0;
@@ -500,6 +509,19 @@ div.toprow-compact-tools{
     text-decoration: underline;
     cursor: default;
     user-select: none;
+}
+
+.gradio-group > .styler > .block{
+    border-width: 0;
+}
+
+.block.gradio-slider{
+    overflow: visible !important;
+}
+
+.logical_image_foreground,
+.logical_image_background{
+    display: none !important;
 }
 
 #settings_result{
@@ -934,6 +956,7 @@ footer {
     margin-bottom: 1em;
 }
 
+.extra-networks > .tab-wrapper > [role="tablist"],
 .extra-networks > div.tab-nav{
     min-height: 2.7rem;
 }
@@ -947,6 +970,8 @@ footer {
     margin: 0.3em;
 }
 
+.extra-networks [role="tablist"] .search,
+.extra-networks [role="tablist"] .sort,
 .extra-networks .tab-nav .search,
 .extra-networks .tab-nav .sort
 {
@@ -955,11 +980,13 @@ footer {
     width: auto;
 }
 
+.extra-networks [role="tablist"] .search,
 .extra-networks .tab-nav .search {
     width: 16em;
     max-width: 16em;
 }
 
+.extra-networks [role="tablist"] .sort,
 .extra-networks .tab-nav .sort {
     width: 12em;
     max-width: 12em;
@@ -1502,6 +1529,14 @@ div.accordions > div.input-accordion.input-accordion-open{
 #img2img_results, #txt2img_results, #video_results, #audio_results, #extras_results {
     position: sticky;
     top: 0.5em;
+}
+
+#img2img_results:has(.block.fullscreen),
+#txt2img_results:has(.block.fullscreen),
+#video_results:has(.block.fullscreen),
+#audio_results:has(.block.fullscreen),
+#extras_results:has(.block.fullscreen) {
+    z-index: 1000;
 }
 
 body.resizing {

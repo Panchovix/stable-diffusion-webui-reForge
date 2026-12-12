@@ -154,7 +154,7 @@ function processTooltipCheckNodes() {
 
 onUiUpdate(function(mutationRecords) {
     for (const record of mutationRecords) {
-        if (record.type === "childList" && record.target.classList.contains("options")) {
+        if (record.type === "childList" && (record.target.classList.contains("option-list") || record.target.classList.contains("options"))) {
             // This smells like a Gradio dropdown menu having changed,
             // so let's enqueue an update for the input element that shows the current value.
             let wrap = record.target.parentNode;
@@ -187,13 +187,21 @@ onUiUpdate(function(mutationRecords) {
     }
 });
 
+const pendingComponentTooltips = new Map();
+
 onUiLoaded(function() {
     for (var comp of window.gradio_config.components) {
         if (comp.props.webui_tooltip && comp.props.elem_id) {
-            var elem = gradioApp().getElementById(comp.props.elem_id);
-            if (elem) {
-                elem.title = comp.props.webui_tooltip;
-            }
+            pendingComponentTooltips.set(comp.props.elem_id, comp.props.webui_tooltip);
         }
+    }
+});
+
+onAfterUiUpdate(function() {
+    for (const [id, tooltip] of pendingComponentTooltips) {
+        var elem = gradioApp().getElementById(id);
+        if (!elem) continue;
+        elem.title = tooltip;
+        pendingComponentTooltips.delete(id);
     }
 });

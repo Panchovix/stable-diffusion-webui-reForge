@@ -147,7 +147,7 @@ def run_checks():
                     "modules": types.SimpleNamespace(shared=types.SimpleNamespace(xformers_available=False)),
                     "modules.shared": types.SimpleNamespace(xformers_available=False),
                     "torch": types.SimpleNamespace(__version__=ver),
-                    "gradio": types.SimpleNamespace(__version__="4.40.0"),
+                    "gradio": types.SimpleNamespace(__version__="6.33.0"),
                 },
                 clear=False,
             ):
@@ -176,7 +176,7 @@ def run_checks():
         "setuptools>=77.0.3,<81",
         "pillow<11",
         "numpy<2",
-        "gradio==4.40.0",
+        "gradio==6.33.0",
         "comfy-aimdo",
         "comfy-kitchen",
         "spandrel",

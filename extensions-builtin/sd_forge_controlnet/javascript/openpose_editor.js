@@ -59,10 +59,12 @@
         const tabs = gradioApp().querySelectorAll('#controlnet .input-accordion');
         tabs.forEach(tab => {
             if (cnetOpenposeEditorRegisteredElements.has(tab)) return;
-            cnetOpenposeEditorRegisteredElements.add(tab);
-
             const generatedImageGroup = tab.querySelector('.cnet-generated-image-group');
-            const editButton = generatedImageGroup.querySelector('.cnet-edit-pose');
+            const editButton = generatedImageGroup?.querySelector('.cnet-edit-pose');
+            const inputImageGroup = tab.querySelector('.cnet-input-image-group');
+            const uploadButton = inputImageGroup?.querySelector('.cnet-upload-pose input');
+            if (!generatedImageGroup || !editButton || !uploadButton) return;
+            cnetOpenposeEditorRegisteredElements.add(tab);
 
             editButton.addEventListener('click', async () => {
                 const inputImageGroup = tab.querySelector('.cnet-input-image-group');
@@ -127,10 +129,9 @@
                 closeModalButton.click();
             });
 
-            const inputImageGroup = tab.querySelector('.cnet-input-image-group');
-            const uploadButton = inputImageGroup.querySelector('.cnet-upload-pose input');
+            const uploadButtonElement = inputImageGroup.querySelector('.cnet-upload-pose input');
             // Updates preview image when JSON file is uploaded.
-            uploadButton.addEventListener('change', (event) => {
+            uploadButtonElement.addEventListener('change', (event) => {
                 const file = event.target.files[0];
                 if (!file)
                     return;

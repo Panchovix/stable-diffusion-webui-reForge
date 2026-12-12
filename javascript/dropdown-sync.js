@@ -16,7 +16,7 @@
     function reconcileDropdownOptions(wrapEl, inputEl) {
         if (!wrapEl || !inputEl) return;
         if (isMultiSelectDropdown(wrapEl, inputEl)) return;
-        const listEl = wrapEl.querySelector("ul.options");
+        const listEl = wrapEl.querySelector("ul.option-list, ul.options");
         if (!listEl) return;
         const targetLabel = (inputEl.dataset && inputEl.dataset.committedValue) ? inputEl.dataset.committedValue : (inputEl.value || "").trim();
         if (!targetLabel) return;
@@ -80,7 +80,7 @@
         }, true);
 
         root.addEventListener("mousedown", function(ev) {
-            const itemEl = ev.target && ev.target.closest ? ev.target.closest("ul.options li.item") : null;
+            const itemEl = ev.target && ev.target.closest ? ev.target.closest("ul.option-list li.item, ul.options li.item") : null;
             if (!itemEl) return;
             const wrapEl = findDropdownContainer(itemEl);
             const inputEl = wrapEl ? wrapEl.querySelector("input[role='listbox']") : null;
@@ -114,7 +114,7 @@
                     for (let j = 0; j < m.addedNodes.length; j++) {
                         const node = m.addedNodes[j];
                         if (!node || node.nodeType !== 1) continue;
-                        const listEl = node.matches && node.matches("ul.options") ? node : (node.querySelector ? node.querySelector("ul.options") : null);
+                        const listEl = node.matches && (node.matches("ul.option-list") || node.matches("ul.options")) ? node : (node.querySelector ? node.querySelector("ul.option-list, ul.options") : null);
                         if (!listEl) continue;
                         const wrapEl = findDropdownContainer(listEl);
                         const inputEl = wrapEl ? wrapEl.querySelector("input[role='listbox']") : null;

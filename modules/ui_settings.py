@@ -248,11 +248,12 @@ class UiSettings:
                     if previous_section != item.section and not section_must_be_skipped:
                         elem_id, text = item.section
 
+                        previous_section = item.section
+
                         if current_tab is not None:
                             current_row.__exit__()
                             current_tab.__exit__()
 
-                        gr.Group()
                         current_tab = gr.TabItem(elem_id=f"settings_{elem_id}", label=text)
                         current_tab.__enter__()
                         current_row = gr.Column(elem_id=f"column_settings_{elem_id}", variant='compact')
@@ -308,14 +309,14 @@ class UiSettings:
                 with gr.TabItem("Licenses", id="licenses", elem_id="settings_tab_licenses"):
                     gr.HTML(shared.html("licenses.html"), elem_id="licenses")
 
-                self.show_all_pages = gr.Button(value="Show all pages", elem_id="settings_show_all_pages")
-                self.show_one_page = gr.Button(value="Show only one page", elem_id="settings_show_one_page", visible=False)
-                self.show_one_page.click(lambda: None)
+            self.show_all_pages = gr.Button(value="Show all pages", elem_id="settings_show_all_pages")
+            self.show_one_page = gr.Button(value="Show only one page", elem_id="settings_show_one_page", visible="hidden")
+            self.show_one_page.click(lambda: None)
 
-                self.search_input = gr.Textbox(value="", elem_id="settings_search", max_lines=1, placeholder="Search...", show_label=False)
+            self.search_input = gr.Textbox(value="", elem_id="settings_search", max_lines=1, placeholder="Search...", show_label=False)
 
-                self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
-                self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible=False)
+            self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible="hidden", render=False)
+            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible="hidden", render=False)
 
             from modules import shared_options
             param_groups_payload = json.dumps({
@@ -438,6 +439,10 @@ class UiSettings:
             for _i, k, _item in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
                 component = create_setting_component(k, is_quicksettings=True)
                 self.component_dict[k] = component
+        root = gr.context.Context.root_block
+        for comp in (self.model_revision, self.text_settings):
+            if comp is not None and (root is None or getattr(comp, "_id", None) not in root.blocks):
+                comp.render()
         return quicksettings_row
     
     def add_functionality(self, demo):
@@ -447,9 +452,9 @@ class UiSettings:
         self._last_model_state = self._current_model_state()
 
         if not in_demo(self.model_revision):
-            self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible=False)
+            self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible="hidden")
         if not in_demo(self.text_settings):
-            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible=False)
+            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible="hidden")
 
         if in_demo(self.submit) and in_demo(self.result):
             self.submit.click(
@@ -516,7 +521,8 @@ class UiSettings:
                 inputs=[],
                 outputs=outputs,
                 queue=False,
-                show_progress=False,
+                show_progress="hidden",
+                show_progress_on=self.text_settings if include_text_settings else None,
             )
 
     def search(self, text):

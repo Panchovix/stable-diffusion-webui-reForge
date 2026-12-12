@@ -13,7 +13,7 @@ function dimensionChange(e, is_width, is_height) {
     }
 
     var tabImg2img = gradioApp().querySelector("#tab_img2img");
-    var inImg2img = tabImg2img && tabImg2img.style.display == "block";
+    var inImg2img = tabImg2img && tabImg2img.style.display !== "none";
 
     if (!inImg2img) {
         return;
@@ -90,7 +90,7 @@ onAfterUiUpdate(function() {
     }
     var tabImg2img = gradioApp().querySelector("#tab_img2img");
     if (tabImg2img) {
-        var inImg2img = tabImg2img.style.display == "block";
+        var inImg2img = tabImg2img.style.display !== "none";
         if (inImg2img) {
             let inputs = gradioApp().querySelectorAll('input');
             inputs.forEach(function(e) {

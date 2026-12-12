@@ -34,3 +34,6 @@ window.addEventListener("resize", reportWindowSize);
 onUiLoaded(function() {
     reportWindowSize();
 });
+if (typeof onElementMounted === "function") {
+    onElementMounted('#txt2img_results, #img2img_results', reportWindowSize);
+}

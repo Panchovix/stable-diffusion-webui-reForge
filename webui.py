@@ -115,14 +115,15 @@ def webui_worker():
             elif shared.opts.auto_launch_browser == "Local":
                 auto_launch_browser = not cmd_opts.webui_is_non_local
 
-        from modules_forge.forge_canvas.canvas import canvas_js_root_path
+        from modules_forge.forge_canvas.canvas import canvas_head, canvas_js_root_path
 
-        # Gradio 3 also served the checkout because it was the cwd, Gradio 4 only serves allowed_paths
+        # Gradio 3 also served the checkout because it was the cwd, Gradio 4+ only serves allowed_paths
         allowed_paths = list(dict.fromkeys([*cmd_opts.gradio_allowed_path, script_path, canvas_js_root_path]))
+
+        shared.demo.show_api = False
 
         app, local_url, share_url = shared.demo.launch(
             share=cmd_opts.share,
-            show_api=False,
             server_name=initialize_util.gradio_server_name(),
             server_port=cmd_opts.port,
             ssl_keyfile=cmd_opts.tls_keyfile,
@@ -133,6 +134,9 @@ def webui_worker():
             inbrowser=auto_launch_browser,
             prevent_thread_lock=True,
             allowed_paths=allowed_paths,
+            footer_links=[],
+            theme=shared.gradio_theme,
+            head=canvas_head,
             app_kwargs={
                 "docs_url": "/docs",
                 "redoc_url": "/redoc",

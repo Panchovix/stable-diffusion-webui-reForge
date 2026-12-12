@@ -7,6 +7,7 @@
  */
 (function () {
     const cnetAllAccordions = new Set();
+    const cnetInitializedTabs = new WeakSet();
     onUiUpdate(() => {
         // The image of a ForgeCanvas, or null while the canvas holds none
         function canvasImageSrc(img) {
@@ -32,7 +33,7 @@
                 this.tab = tab;
                 this.tabOpen = false; // Whether the tab is open.
                 this.accordion = accordion;
-                this.isImg2Img = tab.querySelector('.cnet-mask-upload').id.includes('img2img');
+                this.isImg2Img = Boolean((tab.querySelector('.cnet-mask-upload')?.id || accordion.closest('#img2img_controlnet')?.id || '').includes('img2img'));
 
                 this.enabledAccordionCheckbox = tab.querySelector('.input-accordion-checkbox');
                 this.enabledCheckbox = tab.querySelector('.cnet-unit-enabled input');
@@ -48,11 +49,13 @@
                 this.tabs = tab.parentNode;
                 this.tabIndex = childIndex(tab);
 
-                // By default the InputAccordion checkbox is linked with the state
-                // of accordion's open/close state. To disable this link, we can
-                // simulate click to check the checkbox and uncheck it.
-                this.enabledAccordionCheckbox.click();
-                this.enabledAccordionCheckbox.click();
+                if (this.enabledAccordionCheckbox) {
+                    // By default the InputAccordion checkbox is linked with the state
+                    // of accordion's open/close state. To disable this link, we can
+                    // simulate click to check the checkbox and uncheck it.
+                    this.enabledAccordionCheckbox.click();
+                    this.enabledAccordionCheckbox.click();
+                }
 
                 this.sync_enabled_checkbox();
                 this.attachEnabledButtonListener();
@@ -68,6 +71,7 @@
              * Sync the states of enabledCheckbox and enabledAccordionCheckbox.
              */
             sync_enabled_checkbox() {
+                if (!this.enabledCheckbox || !this.enabledAccordionCheckbox) return;
                 this.enabledCheckbox.addEventListener("change", () => {
                     if (this.enabledAccordionCheckbox.checked != this.enabledCheckbox.checked) {
                         this.enabledAccordionCheckbox.click();
@@ -118,6 +122,7 @@
 
                 const checkboxes = this.accordion.querySelectorAll('.cnet-unit-enabled input');
                 const span = this.accordion.querySelector('.label-wrap span');
+                if (!span) return;
 
                 // Remove existing badge.
                 if (span.childNodes.length !== 1) {
@@ -155,10 +160,10 @@
                 unitHeader.appendChild(span);
             }
             getInputImageSrc() {
-                return canvasImageSrc(this.inputImageGroup.querySelector('.cnet-image img.forge-image'));
+                return canvasImageSrc(this.inputImageGroup?.querySelector('.cnet-image img.forge-image'));
             }
             getPreprocessorPreviewImageSrc() {
-                return canvasImageSrc(this.generatedImageGroup.querySelector('.cnet-image img.forge-image'));
+                return canvasImageSrc(this.generatedImageGroup?.querySelector('.cnet-image img.forge-image'));
             }
             getMaskImageSrc() {
                 function isEmptyCanvas(canvas) {
@@ -177,11 +182,11 @@
                     }
                     return isPureBlack;
                 }
-                const maskImg = canvasImageSrc(this.maskImageGroup.querySelector('.cnet-mask-image img.forge-image'));
+                const maskImg = canvasImageSrc(this.maskImageGroup?.querySelector('.cnet-mask-image img.forge-image'));
                 // Hand-drawn mask on mask upload.
-                const handDrawnMaskCanvas = this.maskImageGroup.querySelector('.cnet-mask-image canvas.forge-drawing-canvas');
+                const handDrawnMaskCanvas = this.maskImageGroup?.querySelector('.cnet-mask-image canvas.forge-drawing-canvas');
                 // Hand-drawn mask on input image upload.
-                const inputImageHandDrawnMaskCanvas = this.inputImageGroup.querySelector('.cnet-image canvas.forge-drawing-canvas');
+                const inputImageHandDrawnMaskCanvas = this.inputImageGroup?.querySelector('.cnet-image canvas.forge-drawing-canvas');
                 if (!isEmptyCanvas(handDrawnMaskCanvas)) {
                     return handDrawnMaskCanvas.toDataURL();
                 } else if (maskImg) {
@@ -230,7 +235,7 @@
             }
 
             attachEnabledButtonListener() {
-                this.enabledCheckbox.addEventListener('change', () => {
+                this.enabledCheckbox?.addEventListener('change', () => {
                     this.updateActiveState();
                     this.updateActiveUnitCount();
                 });
@@ -246,22 +251,23 @@
 
             attachImageUploadListener() {
                 // Automatically check `enable` checkbox when image is uploaded.
-                this.inputImage.addEventListener('change', (event) => {
+                this.inputImage?.addEventListener('change', (event) => {
                     if (!event.target.files) return;
-                    if (!this.enabledCheckbox.checked)
+                    if (this.enabledCheckbox && !this.enabledCheckbox.checked)
                         this.enabledCheckbox.click();
                 });
 
                 // Automatically check `enable` checkbox when JSON pose file is uploaded.
-                this.tab.querySelector('.cnet-upload-pose input').addEventListener('change', (event) => {
+                this.tab.querySelector('.cnet-upload-pose input')?.addEventListener('change', (event) => {
                     if (!event.target.files) return;
-                    if (!this.enabledCheckbox.checked)
+                    if (this.enabledCheckbox && !this.enabledCheckbox.checked)
                         this.enabledCheckbox.click();
                 });
             }
 
             attachImageStateChangeObserver() {
-                const image = this.inputImageContainer.querySelector('img.forge-image');
+                const image = this.inputImageContainer?.querySelector('img.forge-image');
+                if (!image || !this.runPreprocessorButton) return;
                 let hadImage = false;
                 new MutationObserver(() => {
                     const hasImage = !!canvasImageSrc(image);
@@ -311,6 +317,7 @@
 
             attachPresetDropdownObserver() {
                 const presetDropDown = this.tab.querySelector('.cnet-preset-dropdown');
+                if (!presetDropDown) return;
 
                 new MutationObserver((mutationsList) => {
                     for (const mutation of mutationsList) {
@@ -359,26 +366,43 @@
         }
 
         gradioApp().querySelectorAll('#controlnet').forEach(accordion => {
-            if (cnetAllAccordions.has(accordion)) return;
-            const tabs = [...accordion.querySelectorAll('.input-accordion')]
-                .map(tab => new ControlNetUnitTab(tab, accordion));
+            const labelWrap = accordion.querySelector(':scope > .label-wrap') || accordion.querySelector('.label-wrap');
+            if (!labelWrap) return;
 
-            // On open of main extension accordion, if no unit is enabled,
-            // open unit 0 for edit.
-            const labelWrap = accordion.querySelector('.label-wrap');
+            for (const tab of accordion.querySelectorAll('.input-accordion')) {
+                if (cnetInitializedTabs.has(tab)) continue;
+                if (!tab.querySelector('.input-accordion-checkbox') || !tab.querySelector('.cnet-unit-enabled input') || !tab.querySelector('.cnet-input-image-group')) continue;
+                cnetInitializedTabs.add(tab);
+                new ControlNetUnitTab(tab, accordion);
+            }
+
+            if (cnetAllAccordions.has(accordion)) return;
+            cnetAllAccordions.add(accordion);
+
+            const autoOpenUnit0 = () => {
+                if (!labelWrap.classList.contains('open')) return;
+                const unitNodes = [...accordion.querySelectorAll('.input-accordion')];
+                if (!unitNodes.length) {
+                    setTimeout(autoOpenUnit0, 30);
+                    return;
+                }
+                if (unitNodes.every(tab => !tab.querySelector('.cnet-unit-enabled input')?.checked && !tab.querySelector('.label-wrap')?.classList.contains('open'))) {
+                    unitNodes[0].querySelector('.label-wrap')?.click();
+                }
+            };
+
+            // On open of main extension accordion, wait for Svelte accordion content mount then open unit 0 if idle.
             const observerAccordionOpen = new MutationObserver(function (mutations) {
                 for (const mutation of mutations) {
-                    if (mutation.target.classList.contains('open') &&
-                        tabs.every(tab => !tab.enabledCheckbox.checked &&
-                                          !tab.tab.querySelector('.label-wrap').classList.contains('open'))
-                    ) {
-                        tabs[0].tab.querySelector('.label-wrap').click();
+                    if (mutation.target.classList.contains('open')) {
+                        setTimeout(autoOpenUnit0, 0);
                     }
                 }
             });
             observerAccordionOpen.observe(labelWrap, { attributes: true, attributeFilter: ['class'] });
-
-            cnetAllAccordions.add(accordion);
+            if (labelWrap.classList.contains('open')) {
+                setTimeout(autoOpenUnit0, 0);
+            }
         });
     });
 })();
