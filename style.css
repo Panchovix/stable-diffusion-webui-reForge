@@ -380,9 +380,34 @@ div.form:has(> [id$=_subseed_show]) {
 }
 
 @media screen and (min-width: 2500px) {
-    #txt2img_gallery, #img2img_gallery, #video_gallery, #audio_gallery {
+    #txt2img_gallery .fixed-height, #img2img_gallery .fixed-height {
         min-height: 768px;
+        max-height: 75vh;
     }
+}
+
+#video_gallery, #audio_gallery {
+    min-height: 0 !important;
+    height: auto !important;
+}
+
+#video_gallery .fixed-height {
+    min-height: 240px !important;
+    max-height: 38vh !important;
+}
+
+#audio_gallery .fixed-height {
+    min-height: 200px !important;
+    max-height: 30vh !important;
+}
+
+#video_video, #audio_audio {
+    margin-top: 6px !important;
+}
+
+#video_video video {
+    max-height: 62vh;
+    object-fit: contain;
 }
 
 .gradio-gallery .thumbnails {
@@ -2357,4 +2382,29 @@ body.resizing .resize-handle {
 
 .reforge-slider-stepper button:hover {
     background: var(--button-secondary-background-fill-hover, #374151);
+}
+
+ul.option-list li.item.selected,
+ul.option-list li.item[aria-selected="true"],
+ul.options li.item.selected,
+ul.options li.item[aria-selected="true"] {
+    background: rgba(249, 115, 22, 0.18) !important;
+    font-weight: 600;
+}
+
+.dark ul.option-list li.item.selected,
+.dark ul.option-list li.item[aria-selected="true"],
+.dark ul.options li.item.selected,
+.dark ul.options li.item[aria-selected="true"] {
+    background: rgba(249, 115, 22, 0.24) !important;
+    color: #fff7ed;
+}
+
+ul.option-list li.item.selected .inner-item,
+ul.option-list li.item[aria-selected="true"] .inner-item,
+ul.options li.item.selected .inner-item,
+ul.options li.item[aria-selected="true"] .inner-item {
+    visibility: visible !important;
+    color: var(--color-accent, #f97316);
+    font-weight: 700;
 }

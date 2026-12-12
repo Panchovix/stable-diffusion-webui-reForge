@@ -122,6 +122,14 @@ def Blocks_get_config_file(self, *args, **kwargs):
     return config
 
 
+def BlocksConfig_config_for_block(_id, rendered_ids, block, renderable=None):
+    """Gradio's config_for_block strips None props, making the Svelte Dropdown fall back to num_choices_shown=100."""
+    block_config = original_BlocksConfig_config_for_block(_id, rendered_ids, block, renderable=renderable)
+    if block_config and isinstance(block, gr.Dropdown) and getattr(block, "num_choices_shown", 100) is None:
+        block_config.setdefault("props", {})["num_choices_shown"] = None
+    return block_config
+
+
 def Blocks_init(self, *args, **kwargs):
     for compat_key in ("theme", "css", "head", "js"):
         if compat_key in kwargs:
@@ -157,6 +165,12 @@ original_Block_get_config = patches.patch(__name__, obj=gradio.blocks.Block, fie
 original_BlockContext_init = patches.patch(__name__, obj=gradio.blocks.BlockContext, field="__init__", replacement=BlockContext_init)
 original_Blocks_init = patches.patch(__name__, obj=gradio.blocks.Blocks, field="__init__", replacement=Blocks_init)
 original_Blocks_get_config_file = patches.patch(__name__, obj=gradio.blocks.Blocks, field="get_config_file", replacement=Blocks_get_config_file)
+original_BlocksConfig_config_for_block = patches.patch(
+    __name__,
+    obj=gradio.blocks.BlocksConfig,
+    field="config_for_block",
+    replacement=staticmethod(BlocksConfig_config_for_block),
+)
 original_Blocks_get_api_info = patches.patch(__name__, obj=gradio.blocks.Blocks, field="get_api_info", replacement=Blocks_get_api_info)
 original_Slider_preprocess = patches.patch(__name__, obj=gr.Slider, field="preprocess", replacement=Slider_preprocess)
 original_Dropdown_preprocess = patches.patch(__name__, obj=gr.Dropdown, field="preprocess", replacement=Dropdown_preprocess)
@@ -264,6 +278,8 @@ def repair(grclass):
         if grclass is gr.Gallery:
             kwargs.setdefault("object_fit", "contain")
             kwargs.setdefault("fit_columns", False)
+        if isinstance(grclass, type) and issubclass(grclass, gr.Dropdown):
+            kwargs.setdefault("num_choices_shown", None)
 
         fixed_kwargs = {}
         for k, v in kwargs.items():

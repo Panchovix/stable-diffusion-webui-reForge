@@ -15,6 +15,11 @@ def to_ui_value(key, value):
     if key == "sd_text_encoder":
         from modules import sd_text_encoder
         return sd_text_encoder.to_ui_value(value)
+    if key == "sd_model_checkpoint" and value:
+        info = sd_models.get_closet_checkpoint_match(value)
+        if info is not None:
+            use_short = getattr(opts, "sd_checkpoint_dropdown_use_short", False)
+            return getattr(info, "short_title", info.title) if use_short else info.title
     return value
 
 

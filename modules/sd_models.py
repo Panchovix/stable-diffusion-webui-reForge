@@ -1035,6 +1035,14 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     # Only proceed if model loaded successfully
     if sd_model is not None:
         model_data.loaded_sd_models.insert(0, sd_model)  # Add new model to the front
+        if not SkipWritingToConfig.skip and getattr(checkpoint_info, "title", None):
+            use_short = getattr(shared.opts, "sd_checkpoint_dropdown_use_short", False)
+            canonical_ckpt = (
+                getattr(checkpoint_info, "short_title", checkpoint_info.title)
+                if use_short
+                else checkpoint_info.title
+            )
+            shared.opts.data["sd_model_checkpoint"] = canonical_ckpt
         model_data.set_sd_model(sd_model)
         model_data.was_loaded_at_least_once = True
         vae_preserver = VAEStructurePreserver()

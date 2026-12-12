@@ -472,6 +472,20 @@ def prepare_environment():
     if sys.version_info >= (3, 13) and platform.system() != "Windows":
         os.environ.setdefault('CFLAGS', '-Wno-error=incompatible-pointer-types')
 
+    if not args.skip_install:
+        try:
+            legacy_rs_dist = importlib.metadata.distribution("gradio_rangeslider")
+        except importlib.metadata.PackageNotFoundError:
+            legacy_rs_dist = None
+        if legacy_rs_dist is not None:
+            run(
+                f'"{python}" -m pip uninstall -y gradio_rangeslider',
+                desc="Uninstalling legacy gradio_rangeslider",
+                errdesc="Couldn't uninstall legacy gradio_rangeslider",
+                live=default_command_live,
+            )
+            importlib.invalidate_caches()
+
     if not requirements_met(requirements_file):
         run_pip(f"install -r \"{requirements_file}\"", "requirements")
         startup_timer.record("install requirements")

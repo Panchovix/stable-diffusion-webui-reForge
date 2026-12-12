@@ -865,6 +865,78 @@ def ui_gradio4_checks():
 
     checks["send_image_func supports 1-arg monkey-patched send_image_and_dimensions (stealth_pnginfo)"] = stealth_send_ok
 
+    # Gradio 6 dropdown num_choices_shown=None default (and preserved in Blocks config JSON)
+    with gr.Blocks() as dd_blk:
+        dd_test = gr.Dropdown(choices=["a", "b"], elem_id="dd_num_choices_test")
+    dd_cfg = next(
+        c for c in dd_blk.get_config_file()["components"]
+        if c.get("props", {}).get("elem_id") == "dd_num_choices_test"
+    )
+    checks["gr.Dropdown defaults num_choices_shown to None"] = (
+        dd_test.num_choices_shown is None
+        and "num_choices_shown" in dd_cfg["props"]
+        and dd_cfg["props"]["num_choices_shown"] is None
+    )
+
+    # ui_settings.to_ui_value normalizes sd_model_checkpoint against checkpoint_aliases / checkpoints_list
+    fake_ckpt_info = types.SimpleNamespace(
+        title="foo.safetensors [1234567890]",
+        short_title="foo [1234567890]",
+    )
+    saved_ckpt_list = dict(sd_models.checkpoints_list)
+    saved_ckpt_aliases = dict(sd_models.checkpoint_aliases)
+    try:
+        sd_models.checkpoints_list.clear()
+        sd_models.checkpoint_aliases.clear()
+        sd_models.checkpoints_list[fake_ckpt_info.title] = fake_ckpt_info
+        sd_models.checkpoint_aliases["foo.safetensors"] = fake_ckpt_info
+        sd_models.checkpoint_aliases[fake_ckpt_info.title] = fake_ckpt_info
+        with mock.patch.dict(shared.opts.data, {"sd_checkpoint_dropdown_use_short": False}):
+            resolved_full = ui_settings.to_ui_value("sd_model_checkpoint", "foo.safetensors")
+        with mock.patch.dict(shared.opts.data, {"sd_checkpoint_dropdown_use_short": True}):
+            resolved_short = ui_settings.to_ui_value("sd_model_checkpoint", "foo.safetensors")
+        checks["ui_settings.to_ui_value normalizes sd_model_checkpoint full and short"] = (
+            resolved_full == "foo.safetensors [1234567890]"
+            and resolved_short == "foo [1234567890]"
+        )
+    finally:
+        sd_models.checkpoints_list.clear()
+        sd_models.checkpoints_list.update(saved_ckpt_list)
+        sd_models.checkpoint_aliases.clear()
+        sd_models.checkpoint_aliases.update(saved_ckpt_aliases)
+
+    # style.css does not apply min-height: 768px to #video_gallery or #audio_gallery and defines selected option style
+    with open(os.path.join(ROOT, "style.css"), "r", encoding="utf-8") as f:
+        style_css = f.read()
+    gallery_768_ok = True
+    for block in style_css.split("}"):
+        if "min-height: 768px" in block:
+            header = block.split("{", 1)[0]
+            if "#video_gallery" in header or "#audio_gallery" in header:
+                gallery_768_ok = False
+    checks["style.css isolates #video_gallery/#audio_gallery from 768px and styles selected option"] = (
+        gallery_768_ok and "ul.option-list li.item.selected" in style_css
+    )
+
+    # modules/launch_utils.py uninstalls legacy PyPI gradio_rangeslider via metadata distribution check without --prefer-binary
+    from importlib import metadata as importlib_metadata
+    import gradio_rangeslider  # noqa: F401
+    with open(os.path.join(ROOT, "modules", "launch_utils.py"), "r", encoding="utf-8") as f:
+        launch_utils_src = f.read()
+    idx_check = launch_utils_src.find('importlib.metadata.distribution("gradio_rangeslider")')
+    idx_uninst = launch_utils_src.find("pip uninstall -y gradio_rangeslider")
+    idx_reqs = launch_utils_src.find("if not requirements_met(requirements_file):")
+    vendored_not_flagged = False
+    try:
+        importlib_metadata.distribution("gradio_rangeslider")
+    except importlib_metadata.PackageNotFoundError:
+        vendored_not_flagged = True
+    checks["launch_utils.py uninstalls legacy PyPI gradio_rangeslider cleanly before requirements_met"] = (
+        0 <= idx_check < idx_uninst < idx_reqs
+        and vendored_not_flagged
+        and 'run_pip("uninstall' not in launch_utils_src
+    )
+
     return checks
 
 

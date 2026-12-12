@@ -13,7 +13,7 @@ What the launcher (`modules/launch_utils.py`) installs and how to change it. For
 
 - The UI runs on Gradio 6.33.0 with gradio_client 2.7.2, FastAPI 0.168.0, Starlette 1.10.0, pydantic 2.14.4 with pydantic-core 2.50.5, tomlkit 0.14.0, httpx 0.29.0, huggingface_hub 2.7.0, transformers 5.27.1, safetensors 0.8.0, and diffusers 0.43.0, pinned in `requirements_versions.txt` (`gradio_rangeslider` for Gradio 6 is vendored under `modules_forge/packages/gradio_rangeslider`).
 - On every start the launcher compares each pinned version of `requirements_versions.txt` with the installed one and runs `pip install -r requirements_versions.txt` when one differs. `--skip-install` skips that install.
-- Use a dedicated venv for Gradio 6 (do not upgrade a Gradio 3.41.2 or Gradio 4.40.0 venv in place if you still switch between `main`/`dev` and `dev-gradio6`): set `venv_dir` in `webui-user.sh` or `VENV_DIR` in `webui-user.bat` to a new folder and run `./webui.sh` or `webui-user.bat`.
+- Existing Gradio 4.40.0 venvs (`main` / `dev` since 12-07-26) upgrade in place automatically on startup after `git pull`: `modules/launch_utils.py` removes legacy PyPI `gradio_rangeslider` (0.0.8, which pinned `gradio<5.0`) when installed and upgrades all pinned packages in `requirements_versions.txt` to Gradio 6.33.0 (`PIP_CONSTRAINT` also prevents extension `install.py` scripts from downgrading core versions). Installs coming from `main-pre-newbackend` (Gradio 3.41.2), or users switching back and forth between `main-pre-newbackend` and `main`/`dev`, should use a separate venv (`venv_dir` in `webui-user.sh` or `VENV_DIR` in `webui-user.bat`).
 - At startup the version check prints a warning when the installed Gradio is not 6.33.0 (`--skip-version-check` hides it).
 
 ## torch
