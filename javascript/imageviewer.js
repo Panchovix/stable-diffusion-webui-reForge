@@ -85,7 +85,7 @@ function visibleGenerationTab() {
 function saveImage() {
     const tabname = visibleGenerationTab();
     if (tabname) {
-        gradioApp().getElementById("save_" + tabname).click();
+        gradioApp().getElementById("save_" + tabname)?.click();
     } else {
         console.error("missing implementation for saving modal of this type");
     }

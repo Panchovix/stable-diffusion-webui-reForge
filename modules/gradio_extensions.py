@@ -130,7 +130,12 @@ def Blocks_get_api_info(self, all_endpoints: bool = False, page: str | None = No
 
 def Slider_preprocess(self, payload):
     """Gradio 6 rejects out-of-range values, but some sliders use them as sentinels (e.g. -1 in ControlNet)."""
-    return None if payload is None else gr.Number.round_to_precision(payload, self.precision)
+    if payload is None:
+        return None
+    res = original_Number_round_to_precision(payload, self.precision)
+    if self.precision is None and isinstance(getattr(self, "step", None), int) and isinstance(res, float) and res.is_integer():
+        return int(res)
+    return res
 
 
 def Dropdown_preprocess(self, payload):
@@ -220,7 +225,7 @@ def repair(grclass):
             and kwargs.get("visible") is False
             and kwargs.get("elem_id")
             and kwargs.get("render", True)
-            and not (grclass is gr.Slider and inside_unrendered_parent())
+            and not inside_unrendered_parent()
         ):
             kwargs["visible"] = "hidden"
 

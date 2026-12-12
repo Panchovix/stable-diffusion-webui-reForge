@@ -506,6 +506,24 @@ def ui_gradio4_checks():
         shadow_skipped and real_triggered
     )
 
+    with gr.Blocks():
+        top_hid = gr.Textbox(visible=False, elem_id="top_hid")
+        int_slider = gr.Slider(minimum=1, maximum=50, step=1, value=1)
+        float_slider = gr.Slider(minimum=0.0, maximum=1.0, step=0.05, value=0.5)
+        with gr.Accordion("Hidden", visible=False):
+            dyn_cb = gr.Checkbox(visible=False, elem_id="dyn_cb")
+    checks["gradio_extensions preserves int-step Slider values and keeps visible=False inside hidden parents"] = (
+        isinstance(int_slider.preprocess(1), int)
+        and int_slider.preprocess(1) == 1
+        and isinstance(int_slider.preprocess(1.0), int)
+        and int_slider.preprocess(1.0) == 1
+        and isinstance(int_slider.preprocess(-1), int)
+        and int_slider.preprocess(-1) == -1
+        and isinstance(float_slider.preprocess(0.5), float)
+        and top_hid.visible == "hidden"
+        and dyn_cb.visible is False
+    )
+
     # 9. ui_tempdir in-place local Gallery/Image serving + Gallery_postprocess fast-path
     import asyncio
     from pathlib import Path

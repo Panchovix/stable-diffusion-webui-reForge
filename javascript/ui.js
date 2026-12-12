@@ -523,7 +523,7 @@ function updateInput(target) {
 var desiredCheckpointName = null;
 function selectCheckpoint(name) {
     desiredCheckpointName = name;
-    gradioApp().getElementById('change_checkpoint').click();
+    gradioApp().getElementById('change_checkpoint')?.click();
 }
 
 function currentImg2imgSourceResolution(w, h, scaleBy) {
@@ -539,7 +539,7 @@ function updateImg2imgResizeToTextAfterChangingImage() {
     // There may be a better solution, but this is simple and straightforward so I'm going with it.
 
     setTimeout(function() {
-        gradioApp().getElementById('img2img_update_resize_to').click();
+        gradioApp().getElementById('img2img_update_resize_to')?.click();
     }, 500);
 
     return [];
