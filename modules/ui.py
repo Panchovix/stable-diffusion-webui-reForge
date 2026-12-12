@@ -1205,7 +1205,7 @@ def setup_ui_api(app):
     app.add_api_route("/internal/sysinfo-download", lambda: download_sysinfo(attachment=True), methods=["GET"], dependencies=[Depends(_auth_dep)])
 
     import fastapi.staticfiles
-    from fastapi.responses import RedirectResponse
+    from fastapi.responses import FileResponse, RedirectResponse
     from gradio.routes import API_PREFIX
 
     if API_PREFIX:
@@ -1219,4 +1219,6 @@ def setup_ui_api(app):
 
         app.add_api_route("/file={file_path:path}", _redirect_legacy_file, methods=["GET", "HEAD"])
 
+    card_no_preview = os.path.join(script_path, "html", "card-no-preview.png")
+    app.add_api_route("/internal/card-no-preview.png", lambda: FileResponse(card_no_preview), methods=["GET", "HEAD"])
     app.mount("/webui-assets", fastapi.staticfiles.StaticFiles(directory=os.path.join(script_path, "html", "webui-assets")), name="webui-assets")

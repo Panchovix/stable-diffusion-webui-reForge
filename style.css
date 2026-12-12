@@ -1,6 +1,6 @@
 /* temporary fix to load default gradio font in frontend instead of backend */
 
-@import url('html/webui-assets/css/sourcesanspro.css');
+@import url('/webui-assets/css/sourcesanspro.css');
 
 
 /* temporary fix to hide gradio crop tool until it's fixed https://github.com/gradio-app/gradio/issues/3810 */
@@ -1081,7 +1081,7 @@ footer {
     overflow: hidden;
     cursor: pointer;
 
-    background-image: url('html/card-no-preview.png')
+    background-image: url('/internal/card-no-preview.png')
 }
 
 .extra-network-pane .card:hover{
