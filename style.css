@@ -162,7 +162,18 @@ div.compact{
 }
 
 .gradio-slider input[type="number"]{
-    width: 6em;
+    width: 5.5em;
+    text-align: center;
+    padding-left: 0.35rem;
+    padding-right: 0.35rem;
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+.gradio-slider input[type="number"]::-webkit-outer-spin-button,
+.gradio-slider input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 
 .block.gradio-checkbox {
