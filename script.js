@@ -21,7 +21,11 @@ function get_uiCurrentTab() {
  * Get the first currently visible top-level UI tab content (e.g. the div hosting the "txt2img" UI).
  */
 function get_uiCurrentTabContent() {
-    return gradioApp().querySelector('#tabs > .tabitem[id^=tab_]:not([style*="display: none"])');
+    return gradioApp().querySelector(
+        '#tabs > .tabitem[id^=tab_]:not([style*="display: none"]):not([hidden]):not(.hide), ' +
+        '#tabs > .tab-container > [role="tabpanel"][id^=tab_]:not([style*="display: none"]):not([hidden]):not(.hide), ' +
+        '#tabs [role="tabpanel"][id^=tab_]:not([style*="display: none"]):not([hidden]):not(.hide)'
+    );
 }
 
 /**

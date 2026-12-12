@@ -615,4 +615,91 @@ if (typeof document !== "undefined" && document.addEventListener) {
         input.focus();
         input.click();
     });
+
+    // Horizontal wheel scrolling across Gradio 6 gallery thumbnail strips.
+    document.addEventListener("wheel", function(event) {
+        const thumbs = event.target.closest?.(".gradio-gallery .thumbnails");
+        if (!thumbs) return;
+        const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+        if (!delta) return;
+        if (thumbs.scrollWidth <= thumbs.clientWidth) return;
+        event.preventDefault();
+        thumbs.scrollLeft += delta;
+    }, {passive: false});
+}
+
+function initGradio6SliderSteppers() {
+    if (typeof gradioApp !== "function") return;
+    const root = gradioApp();
+    if (!root || !root.querySelectorAll) return;
+
+    root.querySelectorAll(".gradio-slider").forEach(function(slider) {
+        const numInput = slider.querySelector("input[type='number']");
+        if (!numInput || numInput.dataset.reforgeStepperBound === "1") return;
+        const parent = numInput.parentElement;
+        if (!parent) return;
+
+        numInput.dataset.reforgeStepperBound = "1";
+        const stepper = document.createElement("span");
+        stepper.className = "reforge-slider-stepper";
+
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "reforge-step-up";
+        upBtn.tabIndex = -1;
+        upBtn.title = "Increase (Shift: 10x)";
+        upBtn.setAttribute("aria-label", "Increase");
+        upBtn.textContent = "▲";
+
+        const downBtn = document.createElement("button");
+        downBtn.type = "button";
+        downBtn.className = "reforge-step-down";
+        downBtn.tabIndex = -1;
+        downBtn.title = "Decrease (Shift: 10x)";
+        downBtn.setAttribute("aria-label", "Decrease");
+        downBtn.textContent = "▼";
+
+        const stepBy = function(dir, event) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (numInput.disabled) return;
+
+            const rangeInput = slider.querySelector("input[type='range']");
+            const stepRaw = parseFloat(numInput.step) || (rangeInput && parseFloat(rangeInput.step)) || 1;
+            const step = Number.isFinite(stepRaw) && stepRaw > 0 ? stepRaw : 1;
+            const mult = event.shiftKey ? 10 : 1;
+            const curRaw = parseFloat(numInput.value);
+            const cur = Number.isFinite(curRaw) ? curRaw : 0;
+
+            let next = cur + dir * step * mult;
+            const minVal = parseFloat(numInput.min !== "" ? numInput.min : (rangeInput ? rangeInput.min : ""));
+            const maxVal = parseFloat(numInput.max !== "" ? numInput.max : (rangeInput ? rangeInput.max : ""));
+            if (Number.isFinite(minVal)) next = Math.max(minVal, next);
+            if (Number.isFinite(maxVal)) next = Math.min(maxVal, next);
+
+            const stepStr = String(step);
+            const dotIdx = stepStr.indexOf(".");
+            const decimals = dotIdx >= 0 ? stepStr.length - dotIdx - 1 : 0;
+            next = decimals > 0 ? Number(next.toFixed(decimals)) : Math.round(next);
+
+            numInput.value = String(next);
+            if (rangeInput) rangeInput.value = String(next);
+            numInput.dispatchEvent(new Event("input", {bubbles: true}));
+            numInput.dispatchEvent(new Event("change", {bubbles: true}));
+        };
+
+        upBtn.addEventListener("click", function(e) { stepBy(1, e); });
+        downBtn.addEventListener("click", function(e) { stepBy(-1, e); });
+
+        stepper.appendChild(upBtn);
+        stepper.appendChild(downBtn);
+        numInput.insertAdjacentElement("afterend", stepper);
+    });
+}
+
+if (typeof onUiLoaded === "function") {
+    onUiLoaded(initGradio6SliderSteppers);
+}
+if (typeof onUiUpdate === "function") {
+    onUiUpdate(initGradio6SliderSteppers);
 }

@@ -114,6 +114,9 @@ function toggleTokenCountingVisibility(id, id_counter, id_button) {
 
     counter.style.display = opts.disable_token_counters ? "none" : "block";
     counter.classList.toggle("token-counter-visible", !opts.disable_token_counters);
+    if (!opts.disable_token_counters && counter.classList?.remove) {
+        counter.classList.remove("hide", "hidden");
+    }
 }
 
 function runCodeForTokenCounters(fun) {

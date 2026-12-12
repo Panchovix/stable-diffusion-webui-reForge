@@ -277,6 +277,10 @@ input[type="checkbox"].input-accordion-checkbox{
     top: -0.75em;
 }
 
+.block.token-counter:not(.token-counter-visible){
+    display: none !important;
+}
+
 .block.token-counter-visible{
     display: block !important;
 }
@@ -381,8 +385,21 @@ div.form:has(> [id$=_subseed_show]) {
     }
 }
 
+.gradio-gallery .thumbnails {
+    justify-content: safe center !important;
+}
+
 .gradio-gallery .thumbnails img {
     object-fit: scale-down !important;
+}
+
+.gradio-gallery .preview img,
+.gradio-gallery .grid-container img {
+    object-fit: contain !important;
+}
+
+.gradio-gallery .preview img {
+    max-height: 70vh !important;
 }
 #txt2img_actions_column, #img2img_actions_column, #video_actions_column, #audio_actions_column {
     gap: 0.5em;
@@ -2260,4 +2277,84 @@ body.resizing .resize-handle {
     gap: 0.5rem;
     align-items: center;
     margin-top: 0.35em;
+}
+
+/* Wave 2 Gradio 6 separation borders, compact slider steppers, and prompt/presets clarity */
+.gradio-container [id$="_script_container"] .styler > .block.gradio-accordion.gr-accordion,
+.gradio-container [id$="_script_container"] div > .block.gradio-accordion.gr-accordion,
+.gradio-container [id$="_script_container"] .gradio-accordion,
+.gradio-container div.gr-group > .styler > .block.gradio-accordion.gr-accordion,
+.gradio-container .styler > .block.gradio-accordion {
+    border: 1px solid var(--block-border-color, rgba(255, 255, 255, 0.14)) !important;
+    --block-border-width: 1px !important;
+    border-radius: 6px !important;
+    margin-bottom: 0.35em !important;
+    padding: 0.25em 0.5em !important;
+    background: var(--block-background-fill, rgba(255, 255, 255, 0.02)) !important;
+}
+
+.gradio-container [id$="_script_container"],
+.gradio-container [id$="_script_container"] > .gr-group,
+.gradio-container [id$="_script_container"] .styler {
+    background: transparent !important;
+    gap: 0.25em !important;
+}
+
+.gradio-container [id$="_prompt"] textarea,
+.gradio-container [id$="_neg_prompt"] textarea {
+    border: 1px solid var(--block-border-color, rgba(255, 255, 255, 0.14)) !important;
+    border-radius: 6px !important;
+}
+
+#reforge_presets_editor {
+    border: 1px solid var(--block-border-color, rgba(255, 255, 255, 0.14)) !important;
+    border-radius: 8px !important;
+    padding: 0.65em !important;
+}
+
+#reforge_presets_editor .form,
+#reforge_presets_editor .gradio-group,
+#reforge_presets_editor .styler {
+    border: 1px solid var(--block-border-color, rgba(255, 255, 255, 0.1)) !important;
+    border-radius: 6px !important;
+    padding: 0.45em !important;
+}
+
+.gradio-slider .head,
+.gradio-slider .tab-like-container {
+    align-items: center !important;
+    gap: 2px !important;
+}
+
+.reforge-slider-stepper {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    gap: 1px;
+    margin: 0 2px;
+    vertical-align: middle;
+}
+
+.reforge-slider-stepper button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 10px;
+    min-width: 14px;
+    min-height: 10px;
+    padding: 0;
+    margin: 0;
+    border: 1px solid var(--border-color-primary, rgba(255, 255, 255, 0.16));
+    border-radius: 2px;
+    background: var(--button-secondary-background-fill, #1f2937);
+    color: var(--body-text-color, #e5e7eb);
+    font-size: 7px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.reforge-slider-stepper button:hover {
+    background: var(--button-secondary-background-fill-hover, #374151);
 }

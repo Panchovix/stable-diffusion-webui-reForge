@@ -261,6 +261,9 @@ def repair(grclass):
 
         if grclass is gr.CheckboxGroup and isinstance(kwargs.get("value"), bool):
             kwargs["value"] = []
+        if grclass is gr.Gallery:
+            kwargs.setdefault("object_fit", "contain")
+            kwargs.setdefault("fit_columns", False)
 
         fixed_kwargs = {}
         for k, v in kwargs.items():
