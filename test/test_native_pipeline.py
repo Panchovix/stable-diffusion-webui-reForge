@@ -185,9 +185,9 @@ def run_checks():
     checks["preview from latent_rgb_factors: central frame of a 5D latent, stream 0 of a nested one, Flux2 reshape"] = numpy.array_equal(numpy.asarray(wan), expected) and wan.size == (8, 8) and flux2.size == (8, 8) and av.size == (4, 4) and ltx.size == (4, 4)
 
     opts, state = shared.opts, shared.state
-    saved = (opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, state.sampling_step, state.current_image_sampling_step, state.current_image)
+    saved = (opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, getattr(opts, "show_progress_grid", True), state.sampling_step, state.current_image_sampling_step, state.current_image)
     try:
-        opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type = True, 1, "Approx NN"
+        opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, opts.show_progress_grid = True, 1, "Approx NN", True
         state.sampling_step, state.current_image_sampling_step, state.current_image = 3, 0, None
         unet = types.SimpleNamespace(get_model_object=lambda key: by_name["Anima"].latent_format())
         p = types.SimpleNamespace()
@@ -197,8 +197,13 @@ def run_checks():
             show(wan_x0)
             native_pipeline.live_preview(p, family["Anima"], unet)
         checks["live preview of a 5D latent: no exception, image assigned, Approx NN falls back to the factors with one notice"] = state.current_image is not None and state.current_image.size == (8, 8) and state.current_image_sampling_step == 3 and out.getvalue().splitlines() == ["Notice: Anima shows live previews from the latent RGB factors: Approx NN does not apply"]
+        state.sampling_step, state.current_image = 1, None
+        show(torch.zeros([2, 16, 1, 8, 8]))
+        checks["live preview of a multi-image batch resets step across passes and builds a multi-tile grid"] = (
+            state.current_image is not None and max(state.current_image.size) >= 16 and state.current_image_sampling_step == 1
+        )
     finally:
-        opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, state.sampling_step, state.current_image_sampling_step, state.current_image = saved
+        opts.live_previews_enable, opts.show_progress_every_n_steps, opts.show_progress_type, opts.show_progress_grid, state.sampling_step, state.current_image_sampling_step, state.current_image = saved
 
     import dataclasses
     from modules import paths_internal, scripts
@@ -914,12 +919,23 @@ def run_checks():
     p.sd_model.forge_objects.unet.model.diffusion_model.clear_kv_cache = lambda: cleared.append(len(calls))
     _, seen, _ = toy_generate(p)
     checks["toy generate hires: generate clears the K/V cache of the diffusion model (HiDream-O1) once, before the first pass, and keeps it for the second"] = cleared == [0] and len(seen) == 7
+    from PIL import Image
+    firstpass = Image.new("RGB", (48, 48), (128, 64, 32))
+    fp_latent, fp_seen_lat, _ = toy_generate(hires_p("Anima", 48, 48, firstpass_image=firstpass))
+    fp_pixel_p = hires_p("Anima", 48, 48, firstpass_image=firstpass, latent_scale_mode=None, hr_upscaler="Lanczos")
+    fp_pixel, fp_seen_px, _ = toy_generate(fp_pixel_p)
+    video_fp_p = hires_p("Anima", 48, 48, firstpass_image=firstpass)
+    video_fp_p.sd_model.family = dataclasses.replace(family["Anima"], kind="video", defaults={"size": [48, 48, 5]}, size_multiple=8)
     try:
-        toy_generate(hires_p("Anima", 48, 48, firstpass_image=object()))
-        refused = False
+        toy_generate(video_fp_p)
+        video_refused = False
     except NotImplementedError as e:
-        refused = "hires fix of a finished image" in str(e)
-    checks["toy generate hires: the upscale of a finished image stops with a legible error"] = refused
+        video_refused = "hires fix of a finished image" in str(e)
+    checks["toy generate hires: firstpass_image upscales native image families via latent or pixel upscaler without running base pass, non-image stops"] = (
+        len(fp_seen_lat) == 3 and list(fp_latent[0].shape) == [3, 6, 6]
+        and len(fp_seen_px) == 3 and [c[0] for c in fp_pixel_p.sd_model.forge_objects.vae.calls] == ["encode", "decode"]
+        and video_refused
+    )
 
     original_passes = native_pipeline.passes
 
@@ -984,8 +1000,10 @@ def run_checks():
         single = sampling_host.sample_native(cpu_unet("Anima"), *(prompt_route.flat(x) for x in scheduled), latent, seed=12345, sampler="euler", steps=4, scheduler="simple", cfg=4.0,
                                              noise=comfy.sample.prepare_noise(latent, 12345, noise_inds=[i]))
         expected.append(native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), single))[0])
-    checks["toy generate, three prompts in a batch of 3: each image is sampled with its own prompt, equal to a batch of 1 with the same seed and noise index, no notice"] = (
-        len(out) == 3 and all(torch.equal(out[i], expected[i]) for i in range(3)) and contexts == [sorted([markers[x], -1.0]) for x in prompts for _ in range(4)] and not any("one prompt per batch" in x for x in lines))
+    checks["toy generate, three prompts in a batch of 3: sampled together in one parallel forward pass per step with distinct prompts matching single runs"] = (
+        len(out) == 3 and all(torch.equal(out[i], expected[i]) for i in range(3))
+        and contexts == [sorted([markers[x] for x in prompts] + [-1.0] * len(prompts)) for _ in range(4)]
+        and not any("one prompt per batch" in x for x in lines))
     p_same = toy_p(["cat"] * 3)
     toy_generate(p_same)
     checks["per-image prompts: each sub-batch is decoded alone like a batch of 1, a batch with one prompt is decoded whole"] = p.sd_model.forge_objects.vae.calls == [("decode", [1, 16, 1, 4, 4])] * 3 and p_same.sd_model.forge_objects.vae.calls == [("decode", [3, 16, 1, 4, 4])]
@@ -1003,7 +1021,31 @@ def run_checks():
     p.prompts, p.negative_prompts, p.seeds, p.batch_size = ["cat", "cat"], ["neg", "neg"], [12345, 12346], 2
     p.hr_prompts, p.hr_negative_prompts = ["cat", "dog"], ["neg", "neg"]
     out, seen, _ = toy_generate(p)
-    checks["toy generate hires: the second pass also takes one prompt per image"] = len(seen) == 4 + 3 * 2 and [sorted(c[1]) for c in calls][4:] == [sorted([markers[x], -1.0]) for x in ("cat", "dog") for _ in range(3)]
+    checks["toy generate hires: the second pass also runs distinct hr_prompts in one parallel batch"] = (
+        len(seen) == 4 + 3 and [sorted(c[1]) for c in calls][4:] == [sorted([markers["cat"], markers["dog"], -1.0, -1.0]) for _ in range(3)]
+    )
+
+    qwen_seen = []
+
+    class QwenMaskDiT(ToyDiT):
+        def forward(self, x, t, context=None, attention_mask=None, **kwargs):
+            qwen_seen.append((list(x.shape), None if context is None else list(context.shape), None if attention_mask is None else attention_mask.tolist()))
+            return super().forward(x, t, context=context)
+
+    qwen_base = comfy.model_base.QwenImage(by_name["QwenImage"]({"disable_unet_model_creation": True}), comfy.model_base.ModelType.FLOW, device=torch.device("cpu"))
+    qwen_base.diffusion_model = QwenMaskDiT()
+    qwen_unet = comfy.model_patcher.ModelPatcher(qwen_base, torch.device("cpu"), torch.device("cpu"))
+    q_pos = [[torch.ones([1, 5, 4]), {'_batch_row': 0, 'attention_mask': torch.ones([1, 5], dtype=torch.long)}],
+             [torch.full([1, 9, 4], 2.0), {'_batch_row': 1, 'attention_mask': torch.ones([1, 9], dtype=torch.long)}]]
+    q_neg = [[torch.zeros([1, 3, 4]), {'_batch_row': 0, 'attention_mask': torch.ones([1, 3], dtype=torch.long)}],
+             [torch.zeros([1, 3, 4]), {'_batch_row': 1, 'attention_mask': torch.ones([1, 3], dtype=torch.long)}]]
+    sampling_host.sample_native(qwen_unet, q_pos, q_neg, torch.zeros([2, 16, 1, 4, 4]), seed=7, sampler="euler", steps=1, scheduler="simple", cfg=4.0)
+    checks["parallel batch pads variable-length CONDRegular c_crossattn and attention_mask for QwenImage"] = (
+        len(qwen_seen) == 1
+        and qwen_seen[0][0] == [4, 16, 1, 4, 4]
+        and qwen_seen[0][1] == [4, 9, 4]
+        and sorted(qwen_seen[0][2]) == [[1, 1, 1, 0, 0, 0, 0, 0, 0], [1, 1, 1, 0, 0, 0, 0, 0, 0], [1, 1, 1, 1, 1, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1, 1, 1, 1]]
+    )
 
     from modules_forge import model_index
     import comfy.controlnet

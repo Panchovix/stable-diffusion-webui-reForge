@@ -272,6 +272,32 @@ def classic_loaded_sampling(model):
     return None
 
 
+def classic_info_sampling(model, info):
+    """Resolve classic ('flow' or 'v') UI sampling metadata from a loaded model or checkpoint headers."""
+    if model is not None:
+        return classic_loaded_sampling(model)
+    filename = getattr(info, 'filename', None)
+    if not filename:
+        return None
+    header = classic_header_sampling_info(filename)
+    pred = header.get('prediction')
+    if pred == 'flow':
+        s_def = header.get('shift')
+        return {
+            'kind': 'flow',
+            'label': 'Model sampling (Flow)',
+            'shift_label': 'Shift (flow)',
+            'shift_default': float(1.0 if s_def is None else s_def),
+        }
+    if pred == 'v':
+        return {
+            'kind': 'v',
+            'label': 'Model sampling (v-pred)',
+            'ztsnr_default': bool(header.get('ztsnr', False)),
+        }
+    return None
+
+
 def checkpoint_sampling_profile(checkpoint=None):
     """Resolve schedule capabilities for a checkpoint name or CheckpointInfo without loading weights."""
     empty = {
@@ -498,25 +524,29 @@ def role_items(role):
     return ['Automatic'] + sorted({os.path.basename(entry['file']) for entry in found}, key=shared.natural_sort_key)
 
 
-def native_lists(family):
-    if family is None:
+def native_lists(family, native_only=False):
+    if family is None and not native_only:
         return None, None
     from modules_forge import native_pipeline
     return native_pipeline.samplers(), native_pipeline.schedulers()
 
 
-def sampler_choices(family):
+def sampler_choices(family, native_only=False):
     from modules import sd_samplers, sd_schedulers
-    samplers, schedulers = native_lists(family)
+    samplers, schedulers = native_lists(family, native_only=native_only)
     visible = [x.name for x in sd_samplers.visible_samplers()]
     labels = [x.label for x in sd_schedulers.schedulers]
     return [x for x in visible if samplers is None or x in samplers], [x for x in labels if schedulers is None or x in schedulers]
 
 
-def preferred_sampler(family, choices):
+def preferred_sampler(family, choices, native_only=False):
     from modules import sd_schedulers
     from modules_forge import native_pipeline
     defaults = (family.defaults or {}) if family is not None else {}
+    if family is None and native_only:
+        sampler = next((x for x in choices[0] if x == 'Euler'), choices[0][0] if choices[0] else None)
+        scheduler = next((x for x in choices[1] if x == 'Simple'), choices[1][0] if choices[1] else None)
+        return sampler, scheduler
     sampler = next((x for x in choices[0] if defaults.get('sampler') and native_pipeline.sampler_name(x) == defaults['sampler']), None)
     scheduler = next((x.label for x in sd_schedulers.schedulers if defaults.get('scheduler') and x.label in choices[1] and native_pipeline.scheduler_name(x.name) == defaults['scheduler']), None)
     return sampler, scheduler
@@ -1158,11 +1188,19 @@ def outputs():
     return found
 
 
-def family_view(model, family, sampling):
-    choices = sampler_choices(family)
+def family_view(model, family, sampling, info=None, native_only=False):
+    choices = sampler_choices(family, native_only=native_only)
     variants = list((family.variants or {}) if family is not None else {})
-    return types.SimpleNamespace(family=family, choices=choices, preferred=preferred_sampler(family, choices), shift=shift_label(sampling) if family is not None else None,
-                                 variants=variants, variant=detect_variant(family, model.sd_checkpoint_info.filename) if variants else 'None')
+    ckpt_info = info if info is not None else getattr(model, 'sd_checkpoint_info', None)
+    filename = getattr(ckpt_info, 'filename', None)
+    return types.SimpleNamespace(
+        family=family,
+        choices=choices,
+        preferred=preferred_sampler(family, choices, native_only=native_only),
+        shift=shift_label(sampling) if family is not None and sampling is not None else None,
+        variants=variants,
+        variant=detect_variant(family, filename) if variants and filename else 'None',
+    )
 
 
 def _dual_connector_state(model, family):
@@ -1179,15 +1217,33 @@ def _dual_connector_state(model, family):
 
 
 def refresh(previous, *values):
+    from modules import sd_models
     from modules_forge import family_ui
+
     model, family, sampling = loaded()
-    key = getattr(getattr(model, 'sd_checkpoint_info', None), 'title', None)
+    loaded_info = getattr(model, 'sd_checkpoint_info', None)
+    active_info = loaded_info
+    if sd_models.is_deferred_load_mode():
+        eff_info, eff_family, eff_sampling = effective({})
+        if eff_info is not None and (loaded_info is None or getattr(eff_info, 'filename', None) != getattr(loaded_info, 'filename', None)):
+            model = None
+            active_info = eff_info
+            family = eff_family
+            sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
+    key = (
+        getattr(active_info, 'title', None),
+        sd_models.selected_checkpoint_is_loaded(),
+        getattr(shared.opts, 'sd_checkpoint_load_mode', None),
+    )
     fresh = previous != key
     acc_mode = accordion_state()
     mode_changed = memo.accordion_mode != acc_mode
     memo.accordion_mode = acc_mode
     current = dict(zip(watched, values))
-    views = {True: family_view(model, family, sampling)}
+    views = {
+        (True, False): family_view(model, family, sampling, info=active_info),
+        (True, True): family_view(model, family, sampling, info=active_info, native_only=True),
+    }
     roles = extra_roles(family)
     out = {memo.state: key}
     if 'accordion' in parts:
@@ -1195,8 +1251,8 @@ def refresh(previous, *values):
     for role, option in ROLES.items():
         if option in parts:
             out[parts[option]] = gr.update(visible=role in roles, choices=role_items(role), value=getattr(shared.opts, option))
-    for key, component in clip_options.items():
-        out[component] = clip_option(key, family)
+    for k, component in clip_options.items():
+        out[component] = clip_option(k, family)
 
     def put(component, update):
         if component is not None:
@@ -1205,16 +1261,18 @@ def refresh(previous, *values):
     for tab in tabs.values():
         # a tab for other kinds sees no family
         shown = tab.kinds is None or (family is not None and family.kind in tab.kinds)
-        if shown not in views:
-            views[shown] = family_view(model, None, None)
-        v, c = views[shown], tab.controls
+        native_only = tab.kinds is not None
+        view_key = (shown, native_only)
+        if view_key not in views:
+            views[view_key] = family_view(model, None, None, info=active_info, native_only=native_only)
+        v, c = views[view_key], tab.controls
         chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
         if v.family is None or chosen_variant not in (v.family.variants or {}):
             chosen_variant = v.variant
         dual = dual_expert_spec(v.family, chosen_variant)
         conn_visible, conn_choices, conn_default = _dual_connector_state(model, v.family)
         sig_names = sigmas_recipe_names(v.family) if v.family is not None else ()
-        classic = classic_loaded_sampling(model) if (v.family is None and tab.kinds is None) else None
+        classic = classic_info_sampling(model, active_info) if (v.family is None and tab.kinds is None) else None
         classic_flow = classic is not None and classic['kind'] == 'flow'
         classic_v = classic is not None and classic['kind'] == 'v'
         auto_apply = bool(getattr(shared.opts, 'family_auto_apply_defaults', False)) and fresh and previous is not None and v.family is not None
@@ -1287,7 +1345,7 @@ def refresh(previous, *values):
         if c.video_mode is not None:
             chosen_mode = current.get(c.video_mode) if not fresh else None
             out.update(_video_mode_updates(c, v.family if video else None, chosen_variant, mode=chosen_mode, fresh=fresh))
-        keep = v.family is None
+        keep = v.family is None and tab.kinds is None
         put(tab.sampler, pick(current.get(tab.sampler), v.choices[0], v.preferred[0], keep=keep))
         put(tab.scheduler, pick(current.get(tab.scheduler), v.choices[1], v.preferred[1], keep=keep))
         put(tab.hr_sampler, pick(current.get(tab.hr_sampler), v.choices[0], None, ['Use same sampler'], keep) if tab.hr_sampler is not None else None)

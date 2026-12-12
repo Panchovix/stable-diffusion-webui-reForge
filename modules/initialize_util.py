@@ -224,23 +224,39 @@ def configure_opts_onchange():
     vae_nan.sync_disable_mmap()
     vae_nan.sync_upcast_attn()
 
-    shared.opts.onchange("sd_model_checkpoint", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_models.reload_model_weights)), call=False)
-    shared.opts.onchange("sd_vae", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_vae_weights)), call=False)
-    shared.opts.onchange("sd_vae_overrides_per_model_preferences", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_vae_weights)), call=False)
-    shared.opts.onchange("sd_text_encoder", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_text_encoder_change)), call=False)
-    shared.opts.onchange("sd_text_encoder_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_model_weights)), call=False)
-    shared.opts.onchange("sd_vae_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(sd_vae.reload_vae_dtype)), call=False)
+    def _unless_deferred(fn):
+        def guarded():
+            if sd_models.is_deferred_load_mode():
+                return None
+            return fn()
+        return guarded
+
+    def _on_checkpoint_load_mode_change():
+        if sd_models.is_deferred_load_mode():
+            return None
+        skip_start = shared.cmd_opts.skip_load_model_at_start or getattr(shared.opts, 'skip_load_model_at_start', False)
+        if sd_models.model_data.sd_model is not None or not skip_start:
+            return sd_models.reload_model_weights_if_changed()
+        return None
+
+    shared.opts.onchange("sd_model_checkpoint", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(sd_models.reload_model_weights))), call=False)
+    shared.opts.onchange("sd_vae", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_vae_weights))), call=False)
+    shared.opts.onchange("sd_vae_overrides_per_model_preferences", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_vae_weights))), call=False)
+    shared.opts.onchange("sd_text_encoder", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_text_encoder_change))), call=False)
+    shared.opts.onchange("sd_text_encoder_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
+    shared.opts.onchange("sd_vae_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(sd_vae.reload_vae_dtype))), call=False)
     shared.opts.onchange("disable_mmap_load_safetensors", lambda: vae_nan.sync_disable_mmap(), call=False)
     shared.opts.onchange("upcast_attn", lambda: vae_nan.sync_upcast_attn(), call=False)
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
     shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
-    shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_model_weights)), call=False)
-    shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_loaded_model_weights)), call=False)
-    shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(reload_model_for_compile_change)), call=False)
-    shared.opts.onchange("sd_primary_gpu", wrap_queued_call(lambda: main_thread.run_and_wait_result(multigpu.on_primary_device_change)), call=False)
+    shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
+    shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
+    shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_compile_change))), call=False)
+    shared.opts.onchange("sd_primary_gpu", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_primary_device_change))), call=False)
+    shared.opts.onchange("sd_checkpoint_load_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(_on_checkpoint_load_mode_change)), call=False)
     for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
-        shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(multigpu.on_component_device_change)), call=False)
+        shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_component_device_change))), call=False)
     startup_timer.record("opts onchange")
 
 

@@ -23,6 +23,8 @@ from modules_forge.args_parser import args
 
 
 def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
+    if forge_objects is not None:
+        forge_objects._te_fallback_notice = None
     try:
         from modules import sd_text_encoder, shared
         import gc
@@ -53,6 +55,10 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 raw_te = next((x for x in sd_text_encoder.text_encoder_options if x.label == text_encoder_option), None)
                 if raw_te is not None and family is None and not family_ui.text_encoder_fits(raw_te):
                     family_ui.notify_warning(f"Notice: sd_text_encoder {text_encoder_option} is a {role_loader.te_model(raw_te)} text encoder, not a CLIP one. Using the checkpoint text encoder instead, the setting keeps its value")
+                    sd_text_encoder.current_text_encoder_option = None
+                    sd_text_encoder.current_text_encoder = None
+                    forge_objects._separate_te_loaded = True
+                    forge_objects._te_fallback_notice = f"Text Encoder: built-in ({text_encoder_option} incompatible)"
                     return forge_objects
                 matching_te = raw_te if raw_te is not None else sd_text_encoder.get_text_encoder_option(text_encoder_option, family=family)
                 if matching_te and family is not None:
@@ -60,6 +66,10 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                         matching_te = role_loader.text_encoder_option(family, checkpoint_info, fallback=False)
                     except RuntimeError as e:
                         family_ui.notify_warning(f"Notice: {e}. Using the checkpoint text encoder instead, the setting keeps its value")
+                        sd_text_encoder.current_text_encoder_option = None
+                        sd_text_encoder.current_text_encoder = None
+                        forge_objects._separate_te_loaded = True
+                        forge_objects._te_fallback_notice = f"Text Encoder: built-in ({text_encoder_option} incompatible)"
                         return forge_objects
                 if matching_te:
                     # Check if the selected TE is the same as the checkpoint
@@ -110,10 +120,34 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
             separate_te = selected_option.create_text_encoder(family) if family is not None else selected_option.create_text_encoder()
             separate_te.option = selected_option  # Add option reference
             separate_te._load_clip_from_checkpoint()  # Force load
+            if (
+                family is not None
+                and text_encoder_option not in ('Automatic', 'None')
+                and getattr(separate_te, 'clip_model', None) is not None
+                and getattr(separate_te.clip_model, 'cond_stage_model', None) is not None
+            ):
+                te_info = getattr(selected_option, 'te_info', None)
+                te_paths = (getattr(te_info, 'filenames', None) or ([te_info.filename] if getattr(te_info, 'filename', None) else [])) if te_info is not None else []
+                if te_paths:
+                    try:
+                        role_loader.check_text_encoder(family, separate_te.clip_model, te_paths, strict=True)
+                    except Exception:
+                        bad_patcher = getattr(separate_te.clip_model, 'patcher', None)
+                        if bad_patcher is not None:
+                            try:
+                                forge_memory.unload_patcher(bad_patcher)
+                            except Exception:
+                                pass
+                        separate_te.clip_model = None
+                        raise
         except Exception as e:
             if text_encoder_option not in ('Automatic', 'None'):
                 if original_clip is not None:
                     family_ui.notify_warning(f"Notice: sd_text_encoder {text_encoder_option} failed ({e}). Using the checkpoint text encoder instead, the setting keeps its value")
+                    sd_text_encoder.current_text_encoder_option = None
+                    sd_text_encoder.current_text_encoder = None
+                    forge_objects._separate_te_loaded = True
+                    forge_objects._te_fallback_notice = f"Text Encoder: built-in ({text_encoder_option} incompatible)"
                     return forge_objects
                 if family is not None:
                     automatic = role_loader.automatic_text_encoder_option(family, checkpoint_info)
@@ -858,6 +892,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         forge_objects.latent_upscaler = parts.get('latent_upscaler')
         forge_objects.clip_vision = parts.get('clip_vision')
         forge_objects.audio_encoder = parts.get('audio_encoder')
+        forge_objects._te_fallback_notice = parts.get('te_fallback_notice')
+        forge_objects._vae_fallback_notice = parts.get('vae_fallback_notice')
         sd_model = native_model(timer, checkpoint_info, forge_objects, selected_dtype, parts['diffusion_model'].load_device)
         sd_model.sampling_info = detect_sampling_info(
             state_dict,
@@ -984,6 +1020,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         # the text encoder loaded above is the one the model encodes with, apply_text_encoder must not unload it
         if hasattr(forge_objects, '_separate_te_loaded'):
             sd_model._separate_te_loaded = True
+        sd_model._te_fallback_notice = getattr(forge_objects, '_te_fallback_notice', None)
         return sd_model
     texts, sizes = family.texts, family.sizes
     sampling_info = detect_sampling_info(

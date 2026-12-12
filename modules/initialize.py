@@ -140,9 +140,14 @@ def initialize_rest(*, reload_script_modules=False):
     textual_inversion.textual_inversion.list_textual_inversion_templates()
     startup_timer.record("refresh textual inversion templates")
 
-    if not shared.cmd_opts.skip_load_model_at_start and not getattr(shared.opts, "skip_load_model_at_start", False) and not shared.cmd_opts.ui_debug_mode:
+    import modules.sd_models
+    if (
+        not shared.cmd_opts.skip_load_model_at_start
+        and not getattr(shared.opts, "skip_load_model_at_start", False)
+        and not modules.sd_models.is_deferred_load_mode()
+        and not shared.cmd_opts.ui_debug_mode
+    ):
         from modules_forge import main_thread
-        import modules.sd_models
         main_thread.run_detached(modules.sd_models.model_data.get_sd_model)
 
     from modules import ui_extra_networks

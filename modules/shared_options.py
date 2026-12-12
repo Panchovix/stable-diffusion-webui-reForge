@@ -220,6 +220,7 @@ options_templates.update(options_section(('API', "API", "system"), {
 
 options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "sd_model_checkpoint": OptionInfo(None, "Diffusion checkpoint", gr.Dropdown, lambda: {"choices": shared_items.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short), "allow_custom_value": True}, refresh=shared_items.refresh_checkpoints, infotext='Model hash'),
+    "sd_checkpoint_load_mode": OptionInfo("Load when selected (instant)", "Checkpoint load mode", gr.Dropdown, {"choices": ["Load when selected (instant)", "Load on Generation"]}).info("Load when selected (instant): loads weights when you pick a checkpoint/VAE/Text Encoder; Load on Generation: updates UI and family controls immediately and defers weight loading until Generate"),
     "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),
@@ -455,7 +456,7 @@ options_templates.update(options_section(('presets', "Presets", "ui"), {
 
 options_templates.update(options_section(('ui', "User interface", "ui"), {
     "localization": OptionInfo("None", "Localization", gr.Dropdown, lambda: {"choices": ["None"] + list(localization.localizations.keys()), "allow_custom_value": True}, refresh=lambda: localization.list_localizations(cmd_opts.localizations_dir)).needs_reload_ui(),
-    "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_vae", "sd_text_encoder"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": [k for k, v in shared.opts.data_labels.items() if v.section[0] is not None]}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
+    "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": [k for k, v in shared.opts.data_labels.items() if v.section[0] is not None]}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
     "ui_tab_order": OptionInfo([], "UI tab order", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
     "hidden_tabs": OptionInfo([], "Hidden UI tabs", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
     "media_tab_extra_scripts_video": OptionInfo([], "Extra extensions enabled in Video tab", ui_components.DropdownMulti, lambda: {"choices": _media_opt_in_choices("video")}).info("Opt-in txt2img extensions shown in the Video tab. Extensions targeting image models may not work on video models.").needs_reload_ui(),

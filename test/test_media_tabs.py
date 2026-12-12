@@ -683,18 +683,39 @@ def model_selector_checks(checks, demo):
                 banner_sdxl_ok and banner_av_ok and banner_audio_ok and banner_empty_ok
             )
 
-        # Verify select_model loads once only when selection changes from currently loaded model
+        # Verify select_model yields a loading banner when active and loads once only when selection changes
         called = []
         with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title}):
             sd_models.model_data.sd_model = types.SimpleNamespace(sd_checkpoint_info=infos["MiniMaxH3"])
             # Locate UiSettings callback bound inside closure by patching opts.set
             with mock.patch.object(shared.opts, "set", side_effect=lambda k, v: called.append((k, v)) or True), mock.patch.object(shared.opts, "save"):
-                demo.fns[select_dep["id"]].fn(infos["MiniMaxH3"].title)
+                list(demo.fns[select_dep["id"]].fn(infos["MiniMaxH3"].title))
                 no_reload_same = called == []
-                demo.fns[select_dep["id"]].fn(infos["WAN22_T2V"].title)
-                reloads_once_new = called == [("sd_model_checkpoint", infos["WAN22_T2V"].title)]
-        checks["model selector: selecting an already-loaded model is a no-op and picking another calls run_settings_single once"] = (
-            no_reload_same and reloads_once_new
+                frames = list(demo.fns[select_dep["id"]].fn(infos["WAN22_T2V"].title))
+                reloads_once_new = called == [("sd_model_checkpoint", infos["WAN22_T2V"].title)] and len(frames) == 2 and "Loading checkpoint" in frames[0][-1].get("value", "")
+
+        with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": "Load on Generation", "sd_model_checkpoint": infos["ACEStep15"].title}):
+            sd_models.model_data.sd_model = types.SimpleNamespace(sd_checkpoint_info=infos["MiniMaxH3"], family=infos["MiniMaxH3"].family)
+            pending_banner = ui_media_tabs.model_banner_update("audio", infos["ACEStep15"], infos["ACEStep15"].family)
+            pending_ok = pending_banner.get("visible") is True and "Pending load (Load on Generation)" in pending_banner.get("value", "")
+
+        sd_models.model_data.sd_model = types.SimpleNamespace(
+            sd_checkpoint_info=infos["ACEStep15"],
+            family=infos["ACEStep15"].family,
+            _te_fallback_notice="Text Encoder: built-in (bad.te incompatible)",
+            forge_objects=types.SimpleNamespace(_vae_fallback_notice=None),
+        )
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["ACEStep15"].title}):
+            fallback_banner = ui_media_tabs.model_banner_update("audio", infos["ACEStep15"], infos["ACEStep15"].family)
+            fallback_ok = fallback_banner.get("visible") is True and "bad.te incompatible" in fallback_banner.get("value", "")
+
+        from modules_forge import family_controls
+        media_samplers, _ = family_controls.sampler_choices(None, native_only=True)
+        classic_samplers, _ = family_controls.sampler_choices(None, native_only=False)
+        native_filter_ok = "Euler" in media_samplers and "Euler" in classic_samplers and len(media_samplers) < len(classic_samplers)
+
+        checks["model selector: selecting an already-loaded model is a no-op, picking another streams loading banner, pending/fallback banners show, and media tabs filter classic samplers"] = (
+            no_reload_same and reloads_once_new and pending_ok and fallback_ok and native_filter_ok
         )
     finally:
         sd_models.checkpoints_list.clear()

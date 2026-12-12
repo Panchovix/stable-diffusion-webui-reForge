@@ -186,7 +186,11 @@ def update_token_counter(text, steps, styles, *, is_positive=True):
         prompt_schedules = [[[steps, text]]]
 
     try:
-        cond_stage_model = sd_models.model_data.sd_model.cond_stage_model
+        model = sd_models.model_data.sd_model
+        if model is None or (sd_models.is_deferred_load_mode() and not sd_models.selected_checkpoint_is_loaded()):
+            cond_stage_model = None
+        else:
+            cond_stage_model = model.cond_stage_model
         assert cond_stage_model is not None
     except Exception:
         return "<span class='gr-box gr-text-input' title='No model loaded yet. Token count updates once a checkpoint is loaded.'>?/?</span>"

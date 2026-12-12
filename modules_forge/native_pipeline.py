@@ -312,7 +312,7 @@ def init_latent(p, pixels, mask=None):
     return latent
 
 
-def upscale(p, family, vae, latent):
+def upscale(p, family, vae, latent, firstpass_image=None):
     import numpy
     import torch
     import comfy.utils
@@ -327,9 +327,13 @@ def upscale(p, family, vae, latent):
         p.hr_upscale_to_x, p.hr_upscale_to_y = width, height
     mode = p.latent_scale_mode
     if mode is None:
-        pixels = images(p, decode(vae, latent)).movedim(1, -1).cpu().numpy()
-        resized = [image_utils.resize_image(0, Image.fromarray(numpy.clip(255. * x, 0, 255).astype(numpy.uint8)), width, height, upscaler_name=p.hr_upscaler) for x in pixels]
-        latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
+        if firstpass_image is not None:
+            src_images = [firstpass_image.convert('RGB')]
+        else:
+            pixels = images(p, decode(vae, latent)).movedim(1, -1).cpu().numpy()
+            src_images = [Image.fromarray(numpy.clip(255. * x, 0, 255).astype(numpy.uint8)) for x in pixels]
+        resized = [image_utils.resize_image(0, x, width, height, upscaler_name=p.hr_upscaler) for x in src_images]
+        latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x.convert('RGB')).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
     elif mode['antialias']:
         flat = latent.squeeze(2) if latent.ndim == 5 else latent
         flat = torch.nn.functional.interpolate(flat, size=(height // ratio, width // ratio), mode=mode['mode'], antialias=True)
@@ -483,22 +487,30 @@ def media(p, index, infotext, saved=None):
     return [result]
 
 
-def preview_image(x0, latent_format):
+def preview_images(x0, latent_format):
     import torch
     from PIL import Image
 
     x0 = x0.unbind()[0] if x0.is_nested else x0
     if latent_format.latent_rgb_factors_reshape is not None:
         x0 = latent_format.latent_rgb_factors_reshape(x0)
-    x0 = x0[0, :, x0.shape[2] // 2] if x0.ndim == 5 else x0[0]
+    if x0.ndim == 5:
+        x0 = x0[:, :, x0.shape[2] // 2]
+    elif x0.ndim == 3:
+        x0 = x0.unsqueeze(0)
     factors = torch.tensor(latent_format.latent_rgb_factors, dtype=x0.dtype, device=x0.device).transpose(0, 1)
     bias = None if latent_format.latent_rgb_factors_bias is None else torch.tensor(latent_format.latent_rgb_factors_bias, dtype=x0.dtype, device=x0.device)
-    rgb = torch.nn.functional.linear(x0.movedim(0, -1), factors, bias=bias)
-    return Image.fromarray(((rgb + 1.0) / 2.0).clamp(0, 1).mul(0xFF).to('cpu', torch.uint8).numpy())
+    rgb = torch.nn.functional.linear(x0.movedim(1, -1), factors, bias=bias)
+    arr = ((rgb + 1.0) / 2.0).clamp(0, 1).mul(0xFF).to('cpu', torch.uint8).numpy()
+    return [Image.fromarray(arr[i]) for i in range(arr.shape[0])]
+
+
+def preview_image(x0, latent_format):
+    return preview_images(x0, latent_format)[0]
 
 
 def live_preview(p, family, unet):
-    from modules import errors, shared
+    from modules import errors, images as images_utils, shared
 
     latent_format = unet.get_model_object('latent_format')
     if latent_format.latent_rgb_factors is None:
@@ -508,10 +520,14 @@ def live_preview(p, family, unet):
 
     def show(x0):
         state, opts = shared.state, shared.opts
+        if state.sampling_step < state.current_image_sampling_step:
+            state.current_image_sampling_step = 0
         if not shared.parallel_processing_allowed or not opts.live_previews_enable or opts.show_progress_every_n_steps == -1 or state.sampling_step - state.current_image_sampling_step < opts.show_progress_every_n_steps:
             return
         try:
-            state.assign_current_image(preview_image(x0, latent_format))
+            imgs = preview_images(x0, latent_format)
+            preview_img = images_utils.image_grid(imgs) if len(imgs) > 1 and getattr(opts, 'show_progress_grid', True) else imgs[0]
+            state.assign_current_image(preview_img)
             state.current_image_sampling_step = state.sampling_step
         except Exception:
             errors.record_exception()
@@ -1456,11 +1472,62 @@ def sub_batch(p, unet, latent, group, temporal=None):
     return latent, comfy.sample.prepare_noise(latent, p.seeds[0], noise_inds=group)
 
 
+def _can_parallel_batch(p, family, unet, groups, scheduled, latent, mask, dual, hires):
+    from modules import sd_samplers_common
+    from modules_forge import multigpu
+
+    if len(groups) <= 1 or dual is not None:
+        return False
+    if getattr(family, 'kind', 'image') == 'audio':
+        return False
+    if getattr(latent, 'is_nested', False) or latent.shape[0] != sum(len(g) for g in groups):
+        return False
+    if [i for g in groups for i in g] != list(range(latent.shape[0])):
+        return False
+    if getattr(p, 'native_controlnets', None) and any(u['hires' if hires else 'first'] for u in p.native_controlnets):
+        return False
+    if multigpu.cfg_split_max_gpus(p) > 1 and getattr(getattr(unet, 'load_device', None), 'type', None) != 'cpu':
+        return False
+    ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
+    if (ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p):
+        return False
+    return all(len(s[0]) == 1 and len(s[1]) == 1 for s in scheduled)
+
+
+def sample_parallel_batch(p, family, unet, groups, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False, temporal=None):
+    import comfy.sample
+    from modules_forge import prompt_route, sampling_host
+
+    sigmas = sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=denoise, hires=hires)
+    for part in scheduled:
+        for x in part[0] + part[1]:
+            prompt_route.set_ranges(x, sigmas)
+
+    pos_all, neg_all = [], []
+    for group, part in zip(groups, scheduled):
+        pos_i, neg_i = conditioned(p, family, *(prompt_route.flat(x) for x in part))
+        if len(pos_i) != 1 or len(neg_i) != 1:
+            return None
+        for row in group:
+            pos_all.append([pos_i[0][0], dict(pos_i[0][1], _batch_row=row)])
+            neg_all.append([neg_i[0][0], dict(neg_i[0][1], _batch_row=row)])
+
+    fixed = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if temporal is None else {'downscale_ratio_temporal': temporal}))
+    noise = comfy.sample.prepare_noise(fixed, p.seeds[0], noise_inds=list(range(latent.shape[0])))
+    return sampling_host.sample_native(unet, pos_all, neg_all, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
+                                       sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
+                                       guider=guider(p, family, pos_all, neg_all, cfg), p=p, downscale_ratio_temporal=temporal)
+
+
 def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False, temporal=None, dual=None):
     import torch
 
     if len(groups) == 1:
         return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires, temporal=temporal, dual=dual)
+    if _can_parallel_batch(p, family, unet, groups, scheduled, latent, mask, dual, hires):
+        parallel_out = sample_parallel_batch(p, family, unet, groups, scheduled, latent, steps, cfg, sampler, scheduler, denoise=denoise, mask=mask, hires=hires, temporal=temporal)
+        if parallel_out is not None:
+            return parallel_out
     out = []
     for group, part in zip(groups, scheduled):
         sub, noise = sub_batch(p, unet, latent, group, temporal)
@@ -1468,7 +1535,7 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
     return torch.cat(out)
 
 
-def hires(p, family, unet, objects, latent, variant=None, dual=None):
+def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False):
     from modules import shared
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
@@ -1477,7 +1544,7 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None):
     try:
         if getattr(p, 'hr_checkpoint_info', None) is not None:
             notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
-        latent = upscale(p, family, objects.vae, latent)
+        latent = upscale(p, family, objects.vae, latent, firstpass_image=firstpass_image)
         spec = family_controls.mu_default(family, variant)
         if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
             width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
@@ -1488,9 +1555,12 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None):
                 unet = model_advanced.model_sampling_flux(unet, mu, mu, width, height)
         steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
         p.extra_generation_params['Hires CFG Scale'] = cfg
-        shared.state.nextjob()
-        groups = batches(p.hr_prompts, p.hr_negative_prompts)
-        scheduled = [conds(p, objects.clip, p.hr_prompts[g[0]], p.hr_negative_prompts[g[0]], steps, variant) for g in groups]
+        if not skip_nextjob:
+            shared.state.nextjob()
+        hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
+        hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
+        groups = batches(hr_prompts, hr_neg)
+        scheduled = [conds(p, objects.clip, hr_prompts[g[0]], hr_neg[g[0]], steps, variant) for g in groups]
         return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
                       scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True, dual=dual)
     finally:
@@ -1555,9 +1625,10 @@ def generate(p):
         notice(p, f'{label(family)} makes audio: hires fix does not apply')
         no_effect(p, 'Hires fix')
         hires_fix = False
+    firstpass_image = getattr(p, 'firstpass_image', None) if hires_fix else None
     if hires_fix:
         check(family, p.hr_sampler_name or p.sampler_name, p.hr_scheduler or p.scheduler)
-        if getattr(p, 'firstpass_image', None) is not None:
+        if firstpass_image is not None and family.kind != 'image':
             pending(f'hires fix of a finished image ({label(family)})')
     from modules import sd_samplers_common
     _, ref_sampler_chk, ref_scheduler_chk = sd_samplers_common.get_refiner_overrides(p)
@@ -1570,31 +1641,49 @@ def generate(p):
     if audio:
         # scripts that read the size see the waveform image of the gallery
         p.width, p.height = media.WAVEFORM_SIZE
-    found = video_cond(p, family)
-    if found is not None and p.batch_size > 1:
-        raise ValueError(f'{label(family)} takes a batch size of 1 with its video conditioning recipe: the request asks for {p.batch_size}')
-    groups = batches(p.prompts, p.negative_prompts)
-    scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps, variant) for g in groups]
-    made = conditioned_video(p, family, objects, scheduled[0], found)
-    positive, negative = (prompt_route.flat(x) for x in scheduled[0])
-    size, init = (None, None, None) if audio else fit(p, family), getattr(p, 'init_latent', None)
-    made_audio = audio_latent(p, family, variant) if audio else {}
-    latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
-    p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
-    if p.scripts is not None:
-        p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
-    unet = recipes(p, family, p.sd_model.forge_objects.unet)
-    dual = prepare_low_expert(p, family, variant)
-    if family.stages is not None and init is None and size[2] is not None:
-        samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
+    if firstpass_image is not None:
+        import numpy
+        p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
+        unet = recipes(p, family, p.sd_model.forge_objects.unet)
+        dual = prepare_low_expert(p, family, variant)
+        firstpass_rgb = firstpass_image.convert('RGB')
+        if getattr(p, 'latent_scale_mode', None) is not None:
+            arr = numpy.moveaxis(numpy.array(firstpass_rgb, dtype=numpy.float32) / 255.0, 2, 0)
+            init_samples = encode(objects.vae, torch.from_numpy(arr).unsqueeze(0))
+            samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, skip_nextjob=True)
+        else:
+            samples = hires(p, family, unet, objects, None, variant, dual=dual, firstpass_image=firstpass_rgb, skip_nextjob=True)
+        hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
+        hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
+        groups = batches(hr_prompts, hr_neg)
     else:
-        samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
-                         1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
-                         temporal=made_audio.get('downscale_ratio_temporal'), dual=dual)
-    if hires_fix and not (shared.state.interrupted or shared.state.skipped):
-        samples = hires(p, family, unet, objects, samples, variant, dual=dual)
-        groups = batches(p.hr_prompts, p.hr_negative_prompts)
-    if p.trim_latent:
+        found = video_cond(p, family)
+        if found is not None and p.batch_size > 1:
+            raise ValueError(f'{label(family)} takes a batch size of 1 with its video conditioning recipe: the request asks for {p.batch_size}')
+        groups = batches(p.prompts, p.negative_prompts)
+        scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps, variant) for g in groups]
+        made = conditioned_video(p, family, objects, scheduled[0], found)
+        positive, negative = (prompt_route.flat(x) for x in scheduled[0])
+        size, init = (None, None, None) if audio else fit(p, family), getattr(p, 'init_latent', None)
+        made_audio = audio_latent(p, family, variant) if audio else {}
+        latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
+        p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
+        if p.scripts is not None:
+            p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
+        unet = recipes(p, family, p.sd_model.forge_objects.unet)
+        dual = prepare_low_expert(p, family, variant)
+        if family.stages is not None and init is None and size[2] is not None:
+            samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
+        else:
+            samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
+                             1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
+                             temporal=made_audio.get('downscale_ratio_temporal'), dual=dual)
+        if hires_fix and not (shared.state.interrupted or shared.state.skipped):
+            samples = hires(p, family, unet, objects, samples, variant, dual=dual)
+            hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
+            hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
+            groups = batches(hr_prompts, hr_neg)
+    if getattr(p, 'trim_latent', 0):
         samples = call('trim_video_latent', recipe('trim_video_latent'), {'samples': samples}, p.trim_latent)['samples']
     if audio:
         return DecodedSamples(waves(p, family, objects, samples))

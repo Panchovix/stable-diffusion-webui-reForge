@@ -118,6 +118,11 @@ class UiSettings:
             getattr(m, "attention_kernel", None),
             opts.data.get("attention_kernel"),
             opts.data.get("sd_model_checkpoint"),
+            opts.data.get("sd_checkpoint_load_mode"),
+            opts.data.get("sd_vae"),
+            opts.data.get("sd_text_encoder"),
+            getattr(m, "_te_fallback_notice", None),
+            getattr(getattr(m, "forge_objects", None), "_vae_fallback_notice", None),
             opts.data.get("dit_checkpoints", opts.get_default("dit_checkpoints")),
             tuple(opts.data.get(k, "") for k in ("extra_ckpt_dirs", "extra_diffusion_models_dirs", "extra_text_encoders_dirs", "extra_vae_dirs")),
         )
@@ -469,7 +474,16 @@ class UiSettings:
                 outputs=[self.text_settings, self.result, self.model_revision],
             )
 
-        model_refresh_keys = {"sd_model_checkpoint", "dit_checkpoints", "attention_kernel", "family_accordion_state"}
+        model_refresh_keys = {
+            "sd_model_checkpoint",
+            "sd_checkpoint_load_mode",
+            "sd_vae",
+            "sd_text_encoder",
+            "dit_checkpoints",
+            "attention_kernel",
+            "family_accordion_state",
+        }
+        full_progress_keys = {"sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"}
         for _i, k, _item in self.quicksettings_list:
             component = self.component_dict.get(k)
             if not in_demo(component):
@@ -486,20 +500,21 @@ class UiSettings:
                 methods = [component.change]
 
             triggers_model = k in model_refresh_keys
+            prog_mode = "full" if k in full_progress_keys else (info.refresh is not None)
             for method in methods:
                 if triggers_model:
                     method(
                         fn=lambda value, k=k: (*self.run_settings_single(value, key=k), self.next_model_revision()),
                         inputs=[component],
                         outputs=[component, self.text_settings, self.model_revision],
-                        show_progress=info.refresh is not None,
+                        show_progress=prog_mode,
                     )
                 else:
                     method(
                         fn=lambda value, k=k: self.run_settings_single(value, key=k),
                         inputs=[component],
                         outputs=[component, self.text_settings],
-                        show_progress=info.refresh is not None,
+                        show_progress=prog_mode,
                     )
 
         ckpt_comp = self.component_dict.get('sd_model_checkpoint')
@@ -511,6 +526,7 @@ class UiSettings:
                 _js="function(v){ var res = desiredCheckpointName; desiredCheckpointName = ''; return [res || v, null]; }",
                 inputs=[ckpt_comp, dummy_comp],
                 outputs=[ckpt_comp, self.text_settings, self.model_revision],
+                show_progress="full",
             )
 
         def _snapshot_key(key):

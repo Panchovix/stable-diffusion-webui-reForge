@@ -54,6 +54,204 @@ def same_conds(new, old):
     return new is old or isinstance(new, list) and isinstance(old, list) and len(new) == len(old) and all(a is b for a, b in zip(new, old))
 
 
+def _pad_last_dim(tensor, target_len, pad_dim=1, value=0):
+    import torch
+
+    pad_len = target_len - tensor.shape[pad_dim]
+    if pad_len <= 0:
+        return tensor
+    pad = [0] * (tensor.ndim * 2)
+    idx = (tensor.ndim - 1 - pad_dim) * 2 + 1
+    pad[idx] = pad_len
+    return torch.nn.functional.pad(tensor, tuple(pad), value=value)
+
+
+def _normalize_parallel_cross_attn(model, to_run):
+    import torch
+    import comfy.conds
+    import comfy.model_base
+
+    if len(to_run) < 2:
+        return
+
+    # Align T5 ids/weights when Anima runs outside torch.inference_mode() (e.g. CPU tests or training hooks).
+    t5_lens = [
+        o[0].conditioning['t5xxl_ids'].cond.shape[1]
+        for o in to_run
+        if 't5xxl_ids' in o[0].conditioning and isinstance(o[0].conditioning['t5xxl_ids'].cond, torch.Tensor) and o[0].conditioning['t5xxl_ids'].cond.ndim >= 2
+    ]
+    if t5_lens and len(set(t5_lens)) > 1:
+        max_t5 = max(t5_lens)
+        for o in to_run:
+            cond = o[0].conditioning
+            if 't5xxl_ids' in cond and isinstance(cond['t5xxl_ids'].cond, torch.Tensor) and cond['t5xxl_ids'].cond.ndim >= 2:
+                cond['t5xxl_ids'] = cond['t5xxl_ids']._copy_with(_pad_last_dim(cond['t5xxl_ids'].cond, max_t5, pad_dim=1, value=0))
+            if 't5xxl_weights' in cond and cond['t5xxl_weights'].cond is not None and isinstance(cond['t5xxl_weights'].cond, torch.Tensor) and cond['t5xxl_weights'].cond.ndim >= 2:
+                cond['t5xxl_weights'] = cond['t5xxl_weights']._copy_with(_pad_last_dim(cond['t5xxl_weights'].cond, max_t5, pad_dim=1, value=0))
+
+    # Pad variable-length CONDRegular c_crossattn (+ attention_mask) on RoPE DiTs so differing prompt lengths run in one batch.
+    regular_ca = [
+        o[0].conditioning.get('c_crossattn')
+        for o in to_run
+        if type(o[0].conditioning.get('c_crossattn')) is comfy.conds.CONDRegular and o[0].conditioning['c_crossattn'].cond.ndim == 3
+    ]
+    if len(regular_ca) != len(to_run):
+        return
+    seq_lens = [c.cond.shape[1] for c in regular_ca]
+    if len(set(seq_lens)) <= 1:
+        return
+    supports_mask = isinstance(model, (comfy.model_base.QwenImage, comfy.model_base.Kandinsky5)) or any('attention_mask' in o[0].conditioning for o in to_run)
+    if not supports_mask:
+        return
+    max_seq = max(seq_lens)
+    for o in to_run:
+        cond = o[0].conditioning
+        ca = cond['c_crossattn'].cond
+        orig_len = ca.shape[1]
+        if orig_len < max_seq:
+            cond['c_crossattn'] = cond['c_crossattn']._copy_with(_pad_last_dim(ca, max_seq, pad_dim=1, value=0))
+        if 'attention_mask' in cond:
+            mask_t = cond['attention_mask'].cond
+            if mask_t.ndim == 2 and mask_t.shape[1] < max_seq:
+                cond['attention_mask'] = cond['attention_mask']._copy_with(_pad_last_dim(mask_t, max_seq, pad_dim=1, value=0))
+        else:
+            mask_t = torch.cat((torch.ones((ca.shape[0], orig_len), device=ca.device, dtype=torch.long),
+                                torch.zeros((ca.shape[0], max_seq - orig_len), device=ca.device, dtype=torch.long)), dim=1)
+            cond['attention_mask'] = comfy.conds.CONDRegular(mask_t)
+
+
+def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_options):
+    import collections
+    import torch
+    import comfy.conds
+    import comfy.patcher_extension
+    import comfy.samplers
+
+    has_rows = any(isinstance(x, dict) and '_batch_row' in x for cond in conds if cond is not None for x in cond)
+    if not has_rows or 'multigpu_clones' in model_options:
+        return executor(model, conds, x_in, timestep, model_options)
+    if any(isinstance(x, dict) and 'default' in x for cond in conds if cond is not None for x in cond):
+        return executor(model, conds, x_in, timestep, model_options)
+
+    batch_size = x_in.shape[0]
+    out_conds = [None] * len(conds)
+    out_counts = [None] * len(conds)
+    hooked_to_run = {}
+
+    for i, cond in enumerate(conds):
+        if cond is None:
+            continue
+        for x in cond:
+            rows = [x['_batch_row']] if '_batch_row' in x else list(range(batch_size))
+            for row in rows:
+                x_row = x_in[row:row + 1]
+                ts_row = timestep[row:row + 1] if isinstance(timestep, torch.Tensor) and timestep.ndim >= 1 and timestep.shape[0] == batch_size else timestep
+                x_slice = dict(x)
+                mc = dict(x['model_conds'])
+                for mk, mv in mc.items():
+                    if isinstance(mv, comfy.conds.CONDRegular) and not isinstance(mv, comfy.conds.CONDConstant) and isinstance(mv.cond, torch.Tensor) and mv.cond.ndim >= 1 and mv.cond.shape[0] == batch_size and batch_size > 1:
+                        mc[mk] = mv._copy_with(mv.cond[row:row + 1])
+                x_slice['model_conds'] = mc
+                if isinstance(x_slice.get('mask'), torch.Tensor) and x_slice['mask'].shape[0] == batch_size and batch_size > 1:
+                    x_slice['mask'] = x_slice['mask'][row:row + 1]
+                p_obj = comfy.samplers.get_area_and_mult(x_slice, x_row, ts_row)
+                if p_obj is None:
+                    continue
+                if p_obj.hooks is not None:
+                    model.current_patcher.prepare_hook_patches_current_keyframe(ts_row, p_obj.hooks, model_options)
+                hooked_to_run.setdefault(p_obj.hooks, []).append((p_obj, i, row, ts_row))
+
+    model.current_patcher.prepare_state(timestep, model_options)
+
+    for hooks, to_run in hooked_to_run.items():
+        _normalize_parallel_cross_attn(model, to_run)
+        while len(to_run) > 0:
+            first = to_run[0]
+            first_shape = first[0][0].shape
+            to_batch_temp = [idx for idx in range(len(to_run)) if comfy.samplers.can_concat_cond(to_run[idx][0], first[0])]
+            to_batch_temp.reverse()
+            to_batch = to_batch_temp[:1]
+
+            free_memory = model.current_patcher.get_free_memory(x_in.device)
+            for idx in range(1, len(to_batch_temp) + 1):
+                batch_amount = to_batch_temp[:len(to_batch_temp) // idx]
+                input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
+                cond_shapes = collections.defaultdict(list)
+                for tt in batch_amount:
+                    for k, v in to_run[tt][0].conditioning.items():
+                        cond_shapes[k].append(v.size())
+                if model.memory_required(input_shape, cond_shapes=cond_shapes) * 1.5 < free_memory:
+                    to_batch = batch_amount
+                    break
+
+            input_x, mult, c, cond_or_uncond, uuids, area, row_indices, ts_chunks = [], [], [], [], [], [], [], []
+            control, patches = None, None
+            for idx in to_batch:
+                p_obj, cond_idx, row, ts_row = to_run.pop(idx)
+                input_x.append(p_obj.input_x)
+                mult.append(p_obj.mult)
+                c.append(p_obj.conditioning)
+                area.append(p_obj.area)
+                cond_or_uncond.append(cond_idx)
+                uuids.append(p_obj.uuid)
+                row_indices.append(row)
+                ts_chunks.append(ts_row)
+                control = p_obj.control
+                patches = p_obj.patches
+
+            batch_chunks = len(cond_or_uncond)
+            cat_x = torch.cat(input_x)
+            c = comfy.samplers.cond_cat(c)
+            timestep_ = torch.cat(ts_chunks)
+
+            transformer_options = model.current_patcher.apply_hooks(hooks=hooks)
+            if 'transformer_options' in model_options:
+                transformer_options = comfy.patcher_extension.merge_nested_dicts(transformer_options, model_options['transformer_options'], copy_dict1=False)
+            if patches is not None:
+                transformer_options["patches"] = comfy.patcher_extension.merge_nested_dicts(transformer_options.get("patches", {}), patches)
+            transformer_options["cond_or_uncond"] = cond_or_uncond[:]
+            transformer_options["uuids"] = uuids[:]
+            transformer_options["sigmas"] = timestep
+            c['transformer_options'] = transformer_options
+
+            if control is not None:
+                c['control'] = control.get_control(cat_x, timestep_, c, len(cond_or_uncond), transformer_options)
+
+            if 'model_function_wrapper' in model_options:
+                output = model_options['model_function_wrapper'](model.apply_model, {"input": cat_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
+            else:
+                output = model.apply_model(cat_x, timestep_, **c).chunk(batch_chunks)
+
+            for o in range(batch_chunks):
+                cond_index = cond_or_uncond[o]
+                row = row_indices[o]
+                a = area[o]
+                if out_conds[cond_index] is None:
+                    out_conds[cond_index] = torch.zeros_like(x_in)
+                    out_counts[cond_index] = torch.zeros_like(x_in)
+                out_slice = out_conds[cond_index][row:row + 1]
+                cts_slice = out_counts[cond_index][row:row + 1]
+                if a is None:
+                    out_slice += output[o] * mult[o]
+                    cts_slice += mult[o]
+                else:
+                    dims = len(a) // 2
+                    for d_i in range(dims):
+                        out_slice = out_slice.narrow(d_i + 2, a[d_i + dims], a[d_i])
+                        cts_slice = cts_slice.narrow(d_i + 2, a[d_i + dims], a[d_i])
+                    out_slice += output[o] * mult[o]
+                    cts_slice += mult[o]
+            del output
+
+    for i in range(len(out_conds)):
+        if out_conds[i] is None:
+            out_conds[i] = torch.zeros_like(x_in)
+        else:
+            out_conds[i] /= out_counts[i].clamp(min=1e-37)
+
+    return out_conds
+
+
 def second_order(sampler):
     from modules import sd_samplers, sd_samplers_kdiffusion
 
@@ -200,6 +398,10 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     guider.model_options = comfy.model_patcher.create_model_options_clone(guider.model_options)
     comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREPARE_SAMPLING, "sampling_host",
                                                  native_prepare_sampling, guider.model_options, is_model_options=True)
+    if any(isinstance(d, (list, tuple)) and len(d) > 1 and isinstance(d[1], dict) and '_batch_row' in d[1]
+           for side in (positive, negative) if isinstance(side, (list, tuple)) for d in side):
+        comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.CALC_COND_BATCH, "parallel_rows",
+                                                     parallel_rows_calc_cond_batch, guider.model_options, is_model_options=True)
     denoiser = NativeDenoiser(p, len(sigmas) - 1, (len(sigmas) - 1) * (2 if second_order(sampler_name) else 1))
     comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.PREDICT_NOISE, "reforge_hooks",
                                                  denoiser.predict_noise, guider.model_options, is_model_options=True)

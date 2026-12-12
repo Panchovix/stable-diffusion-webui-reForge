@@ -471,7 +471,7 @@ def ui_gradio4_checks():
         and "footer_links=[]" in webui_src
         and empty_api == {"named_endpoints": {}, "unnamed_endpoints": {}}
         and "/go" in full_api.get("named_endpoints", {})
-        and shared.opts.data_labels["quicksettings_list"].default == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"]
+        and shared.opts.data_labels["quicksettings_list"].default == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"]
     )
     js_paths = [
         os.path.join(ROOT, "script.js"),
@@ -647,6 +647,92 @@ def ui_gradio4_checks():
             chk_core = subprocess.run(["node", "--check", tmp_core.name], capture_output=True, text=True)
         core_patched_ok = is_patched and chk_core.returncode == 0
     checks["_patch_gradio_core_js patches Gradio 6 core bundle cleanly and passes node --check"] = core_patched_ok
+
+    # Dual checkpoint load mode: config migration, deferred onchange guard, and safe token counter
+    from modules import initialize_util, infotext_utils, options as options_mod, sd_models
+    opts_mig = options_mod.Options(
+        {
+            "quicksettings_list": options_mod.OptionInfo(
+                ["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"],
+                "Quicksettings",
+            ),
+            "sd_checkpoint_load_mode": options_mod.OptionInfo("Load when selected (instant)", "Load mode"),
+        },
+        [],
+    )
+    with tempfile.NamedTemporaryFile("w+", suffix=".json") as tmp_opt:
+        tmp_opt.write(json.dumps({"quicksettings_list": ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"]}))
+        tmp_opt.flush()
+        opts_mig.load(tmp_opt.name)
+        migrated_qs = opts_mig.data["quicksettings_list"] == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"]
+    with tempfile.NamedTemporaryFile("w+", suffix=".json") as tmp_opt2:
+        tmp_opt2.write(json.dumps({"quicksettings_list": ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"], "sd_checkpoint_load_mode": "Load on Generation"}))
+        tmp_opt2.flush()
+        opts_mig.load(tmp_opt2.name)
+        preserved_qs = opts_mig.data["quicksettings_list"] == ["sd_model_checkpoint", "sd_vae", "sd_text_encoder"]
+
+    from modules_forge import main_thread
+    saved_model_ref = sd_models.model_data.sd_model
+    saved_onchanges = {k: item.onchange for k, item in shared.opts.data_labels.items()}
+    try:
+        initialize_util.configure_opts_onchange()
+        sd_models.model_data.sd_model = types.SimpleNamespace(
+            sd_checkpoint_info=types.SimpleNamespace(filename="/models/a.safetensors", title="a.safetensors"),
+            cond_stage_model=object(),
+        )
+        other_ckpt = types.SimpleNamespace(filename="/models/b.safetensors", title="b.safetensors")
+        with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": "Load on Generation", "sd_model_checkpoint": "b.safetensors"}), \
+             mock.patch.dict(sd_models.checkpoint_aliases, {"b.safetensors": other_ckpt}, clear=False), \
+             mock.patch.object(main_thread, "run_and_wait_result", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            tok_html = webui_ui.update_token_counter("a cat", 20, [])
+            deferred_tok_ok = "?/?" in tok_html
+            with mock.patch.object(sd_models, "reload_model_weights", side_effect=AssertionError("must not reload when deferred")):
+                shared.opts.data_labels["sd_model_checkpoint"].onchange()
+                deferred_onchange_ok = True
+    finally:
+        sd_models.model_data.sd_model = saved_model_ref
+        for k, cb in saved_onchanges.items():
+            shared.opts.data_labels[k].onchange = cb
+
+    checks["sd_checkpoint_load_mode migrates default quicksettings, defers onchange reload, and guards token counter"] = (
+        migrated_qs and preserved_qs and deferred_tok_ok and deferred_onchange_ok
+        and "sd_checkpoint_load_mode" in shared.opts.data_labels
+        and initialize_util is not None
+    )
+
+    # Send to img2img compatibility when stealth_pnginfo monkey-patches send_image_and_dimensions to 1-arg
+    orig_send_img_fn = infotext_utils.send_image_and_dimensions
+    orig_paste_fields = dict(infotext_utils.paste_fields)
+    try:
+        sample_img = Image.new("RGB", (640, 384))
+        with gr.Blocks() as paste_blk:
+            src_gal = gr.Gallery()
+            dst_img = gr.Image()
+            w_sl = gr.Slider(minimum=64, maximum=2048, step=8, value=512)
+            h_sl = gr.Slider(minimum=64, maximum=2048, step=8, value=512)
+            send_btn = gr.Button("Send")
+            infotext_utils.paste_fields["img2img"] = {
+                "init_img": dst_img,
+                "fields": [(w_sl, "Size-1"), (h_sl, "Size-2")],
+                "override_settings_component": None,
+                "tabname": "img2img",
+            }
+            binding = infotext_utils.ParamBinding(paste_button=send_btn, tabname="img2img", source_image_component=src_gal)
+            infotext_utils.send_image_and_dimensions = lambda x: (sample_img, 640, 384)
+            with mock.patch.dict(shared.opts.data, {"send_size": True}):
+                with mock.patch.object(infotext_utils, "image_from_url_text", return_value=sample_img):
+                    saved_bindings = list(infotext_utils.registered_param_bindings)
+                    infotext_utils.registered_param_bindings[:] = [binding]
+                    infotext_utils.connect_paste_params_buttons()
+                    infotext_utils.registered_param_bindings[:] = saved_bindings
+            dep_fn = next(d.fn for d in paste_blk.fns.values() if getattr(d.fn, "__name__", "") == "send_image_func")
+            res_img, res_w, res_h = dep_fn("dummy")
+            stealth_send_ok = res_img is sample_img and res_w == 640 and res_h == 384
+    finally:
+        infotext_utils.send_image_and_dimensions = orig_send_img_fn
+        infotext_utils.paste_fields = orig_paste_fields
+
+    checks["send_image_func supports 1-arg monkey-patched send_image_and_dimensions (stealth_pnginfo)"] = stealth_send_ok
 
     return checks
 

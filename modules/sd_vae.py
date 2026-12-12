@@ -248,6 +248,9 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     # save_settings = False
 
     cache_enabled = shared.opts.sd_vae_checkpoint_cache > 0
+    keep_rejected_notice = bool(vae_file and vae_file == getattr(model, 'vae_rejected', None))
+    if getattr(model, 'forge_objects', None) is not None and not keep_rejected_notice:
+        model.forge_objects._vae_fallback_notice = None
 
     if vae_file and vae_file == getattr(model, 'vae_rejected', None):
         model.vae_rejected = vae_file = None
@@ -270,6 +273,8 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
                 family_ui.notify_warning(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Loading {os.path.basename(fallback)} instead, the setting keeps its value")
                 try:
                     loaded_vae = role_loader.load_vae(fallback, family)
+                    if getattr(model, 'forge_objects', None) is not None:
+                        model.forge_objects._vae_fallback_notice = f"SD VAE: using {os.path.basename(fallback)} ({os.path.basename(vae_file)} incompatible)"
                     vae_file = fallback
                 except Exception as fe:
                     msg = f"Error: selected sd_vae {os.path.basename(vae_file)} failed for {fam_name}: {e}. Automatic fallback ({os.path.basename(fallback)}) also failed: {fe}"
@@ -277,6 +282,7 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
                     raise RuntimeError(msg) from fe
             elif getattr(getattr(model, 'forge_objects', None), 'vae', None) is not None:
                 family_ui.notify_warning(f"Notice: sd_vae {os.path.basename(vae_file)} does not fit {fam_name}: {e}. Using the checkpoint VAE instead, the setting keeps its value")
+                model.forge_objects._vae_fallback_notice = f"SD VAE: using checkpoint built-in ({os.path.basename(vae_file)} incompatible)"
                 vae_file = None
                 loaded_vae = None
             else:
