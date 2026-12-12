@@ -280,7 +280,7 @@ def setup_middleware(app):
             await super().__call__(scope, receive, send)
 
     app.middleware_stack = None  # reset current middleware to allow modifying user provided list
-    app.add_middleware(_MediaSafeGZipMiddleware, minimum_size=1000)
+    app.add_middleware(_MediaSafeGZipMiddleware, minimum_size=1000, compresslevel=5)
     configure_cors_middleware(app)
     app.build_middleware_stack()  # rebuild middleware stack on-the-fly
 

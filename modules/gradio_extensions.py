@@ -85,6 +85,8 @@ def Block_get_config(self, *args, **kwargs):
 
 def BlockContext_init(self, *args, **kwargs):
     shadow = kwargs.get("render", True) is False and gradio.context.Context.root_block is None
+    if isinstance(self, gr.Row) and "equal_height" in inspect.signature(original_BlockContext_init).parameters:
+        kwargs.setdefault("equal_height", True)
 
     if not shadow:
         if scripts.scripts_current is not None:
@@ -107,10 +109,15 @@ def BlockContext_init(self, *args, **kwargs):
 
 def Blocks_get_config_file(self, *args, **kwargs):
     config = original_Blocks_get_config_file(self, *args, **kwargs)
+    hide_api = not getattr(self, "show_api", True)
 
     for comp_config in config["components"]:
         if "example_inputs" in comp_config:
             comp_config["example_inputs"] = {"serialized": []}
+        if hide_api:
+            comp_config.pop("api_info", None)
+            comp_config.pop("api_info_as_input", None)
+            comp_config.pop("api_info_as_output", None)
 
     return config
 
@@ -119,6 +126,8 @@ def Blocks_init(self, *args, **kwargs):
     for compat_key in ("theme", "css", "head", "js"):
         if compat_key in kwargs:
             setattr(self, f"_compat_{compat_key}", kwargs.pop(compat_key))
+    if "fill_width" in inspect.signature(original_Blocks_init).parameters:
+        kwargs.setdefault("fill_width", True)
     return original_Blocks_init(self, *args, **kwargs)
 
 
@@ -189,6 +198,16 @@ def inside_unrendered_parent():
     return False
 
 
+def inside_settings_tabs():
+    block = gradio.context.Context.block
+    while block is not None:
+        elem_id = getattr(block, "elem_id", None) or ""
+        if elem_id in ("settings", "tab_settings", "tab_extensions"):
+            return True
+        block = getattr(block, "parent", None)
+    return False
+
+
 def repair(grclass):
     if grclass is None:
         return
@@ -218,9 +237,17 @@ def repair(grclass):
                     btns.append("fullscreen")
                 kwargs["buttons"] = btns
 
-        # JavaScript bindings need inactive tabs and DOM-queried hidden leaf controls to stay mounted.
+        # JavaScript bindings need core active tabs and DOM-queried hidden leaf controls to stay mounted.
+        # Keep Settings/Extensions sub-tabs lazy so 40+ settings pages don't mount 750+ components upfront.
         if grclass is gr.Tab:
-            kwargs.setdefault("render_children", True)
+            tab_elem_id = kwargs.get("elem_id") or ""
+            is_lazy_tab = (
+                tab_elem_id in ("tab_settings", "tab_extensions")
+                or tab_elem_id.startswith("settings_")
+                or inside_settings_tabs()
+            )
+            if not is_lazy_tab:
+                kwargs.setdefault("render_children", True)
         if grclass is gr.Tabs:
             kwargs.setdefault("overflow_behavior", "wrap")
         if (

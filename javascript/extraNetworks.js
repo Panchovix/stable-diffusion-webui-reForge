@@ -282,6 +282,9 @@ function cardClicked(tabname, textToAdd, textToAddNegative, allowNegativePrompt)
 }
 
 function saveCardPreview(event, tabname, filename) {
+    event.stopPropagation();
+    event.preventDefault();
+
     var textarea = gradioApp().querySelector("#" + tabname + '_preview_filename textarea');
     var button = gradioApp().getElementById(tabname + '_save_preview');
 
@@ -289,9 +292,6 @@ function saveCardPreview(event, tabname, filename) {
     updateInput(textarea);
 
     button.click();
-
-    event.stopPropagation();
-    event.preventDefault();
 }
 
 function extraNetworksSearchButton(tabname, extra_networks_tabname, event) {
@@ -423,7 +423,7 @@ function extraNetworksControlTreeViewOnClick(event, tabname, extra_networks_tabn
 
 function extraNetworksControlRefreshOnClick(event, tabname, extra_networks_tabname) {
     var btn_refresh_internal = gradioApp().getElementById(tabname + "_" + extra_networks_tabname + "_extra_refresh_internal");
-    btn_refresh_internal.dispatchEvent(new Event("click"));
+    if (btn_refresh_internal) btn_refresh_internal.click();
 }
 
 var globalPopup = null;
@@ -449,7 +449,7 @@ function popup(contents) {
         globalPopupInner.classList.add('global-popup-inner');
         globalPopup.appendChild(globalPopupInner);
 
-        gradioApp().querySelector('.main').appendChild(globalPopup);
+        (gradioApp().querySelector('.main') || gradioApp().querySelector('.app') || gradioApp()).appendChild(globalPopup);
     }
 
     globalPopupInner.innerHTML = '';
@@ -561,11 +561,18 @@ function requestGet(url, data, handler, errorHandler) {
 }
 
 function extraNetworksCopyCardPath(event) {
-    navigator.clipboard.writeText(event.target.getAttribute("data-clipboard-text"));
     event.stopPropagation();
+    event.preventDefault();
+    var text = event.currentTarget.getAttribute("data-clipboard-text") || event.target.getAttribute("data-clipboard-text");
+    if (text !== null) {
+        navigator.clipboard.writeText(text);
+    }
 }
 
 function extraNetworksRequestMetadata(event, extraPage) {
+    event.stopPropagation();
+    event.preventDefault();
+
     var showError = function() {
         extraNetworksShowMetadata("there was an error getting metadata");
     };
@@ -581,23 +588,29 @@ function extraNetworksRequestMetadata(event, extraPage) {
             showError();
         }
     }, showError);
-
-    event.stopPropagation();
 }
 
 var extraPageUserMetadataEditors = {};
 
 function extraNetworksEditUserMetadata(event, tabname, extraPage) {
+    event.stopPropagation();
+    event.preventDefault();
+
     var id = tabname + '_' + extraPage + '_edit_user_metadata';
 
     var editor = extraPageUserMetadataEditors[id];
-    if (!editor) {
-        editor = {};
-        editor.page = gradioApp().getElementById(id);
-        editor.nameTextarea = gradioApp().querySelector("#" + id + "_name" + ' textarea');
-        editor.button = gradioApp().querySelector("#" + id + "_button");
-        extraPageUserMetadataEditors[id] = editor;
+    if (!editor || !editor.page || !editor.nameTextarea || !editor.button || !editor.page.isConnected) {
+        editor = {
+            page: gradioApp().getElementById(id),
+            nameTextarea: gradioApp().querySelector("#" + id + "_name textarea, #" + id + "_name input"),
+            button: gradioApp().querySelector("#" + id + "_button"),
+        };
+        if (editor.page && editor.nameTextarea && editor.button) {
+            extraPageUserMetadataEditors[id] = editor;
+        }
     }
+    if (!editor.page || !editor.nameTextarea || !editor.button) return;
+
     var card = event.target.closest("[data-name]");
     var cardName = card ? card.getAttribute("data-name") : null;
     if (!cardName) return;
@@ -608,8 +621,6 @@ function extraNetworksEditUserMetadata(event, tabname, extraPage) {
     editor.button.click();
 
     popup(editor.page);
-
-    event.stopPropagation();
 }
 
 function extraNetworksRefreshSingleCard(page, tabname, name) {

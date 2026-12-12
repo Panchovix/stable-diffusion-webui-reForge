@@ -12,19 +12,34 @@ div.gradio-image button[aria-label="Edit"] {
 
 /* general gradio fixes */
 
-:root, .dark{
+:root, .dark, :root.dark, :root .dark, .gradio-container {
     --checkbox-label-gap: 0.25em 0.1em;
     --section-header-text-size: 12pt;
     --block-background-fill: transparent;
-
 }
 
 .block.padded:not(.gradio-accordion) {
     padding: 0 !important;
 }
 
-div.gradio-container{
-    max-width: unset !important;
+div.gradio-container,
+.gradio-container .main,
+.gradio-container .app,
+.gradio-container .fillable {
+    max-width: 100% !important;
+}
+
+.gradio-container .app {
+    padding: 0.5rem 1rem !important;
+}
+
+.gradio-container .block.auto-margin {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+div.block > .wrap[data-testid="status-tracker"].hide {
+    display: none !important;
 }
 
 .hidden{
@@ -37,9 +52,9 @@ div.gradio-container{
 }
 
 div.form{
-    border-width: 0;
-    box-shadow: none;
-    background: transparent;
+    border-width: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
     overflow: visible;
     gap: 0.5em;
 }
@@ -69,11 +84,32 @@ div.compact{
     gap: 1em;
 }
 
+.gradio-dropdown [data-testid="block-info"]:not(.has-info),
+.gradio-textbox [data-testid="block-info"]:not(.has-info),
+.gradio-number [data-testid="block-info"]:not(.has-info),
+.gradio-radio [data-testid="block-info"]:not(.has-info),
+.gradio-checkboxgroup [data-testid="block-info"]:not(.has-info),
+.gradio-colorpicker [data-testid="block-info"]:not(.has-info),
 .gradio-dropdown label span:not(.has-info),
 .gradio-textbox label span:not(.has-info),
 .gradio-number label span:not(.has-info)
 {
-    margin-bottom: 0;
+    margin-bottom: 0.25em !important;
+}
+
+.gradio-radio .wrap,
+.gradio-checkboxgroup .wrap {
+    gap: 0.25em 0.3em !important;
+}
+
+.gradio-radio .wrap > label,
+.gradio-checkboxgroup .wrap > label {
+    padding: 0.3em 0.6em !important;
+}
+
+.gradio-slider .min_value,
+.gradio-slider .max_value {
+    display: none;
 }
 
 .gradio-dropdown ul.options{
@@ -168,12 +204,13 @@ div.gradio-container, .block.gradio-textbox, div.gradio-group, div.gradio-dropdo
 /* general styled components */
 
 .gradio-button.tool{
-    max-width: 2.2em;
-    min-width: 2.2em !important;
-    height: 2.4em;
-    align-self: end;
+    max-width: 2.4em;
+    min-width: 2.4em !important;
+    height: 42px;
+    align-self: flex-end;
     line-height: 1em;
     border-radius: 0.5em;
+    padding: 0;
 }
 
 .gradio-button.secondary-down{
@@ -253,15 +290,28 @@ input[type="checkbox"].input-accordion-checkbox{
     padding: 0.1em 0.75em;
 }
 
+div.form:has(> [id$=_subseed_show]) {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    align-self: flex-end !important;
+    justify-content: flex-end !important;
+}
+
 [id$=_subseed_show]{
-    min-width: auto !important;
-    flex-grow: 0 !important;
+    min-width: fit-content !important;
+    width: auto !important;
+    flex: 0 0 auto !important;
     display: flex;
+    align-self: flex-end !important;
+    height: 42px;
+    align-items: center;
+    margin-top: 0 !important;
+    margin-right: 0.25em !important;
 }
 
 [id$=_subseed_show] label{
-    margin-bottom: 0.65em;
-    align-self: end;
+    margin-bottom: 0;
+    align-self: center;
 }
 
 [id$=_seed_extras] > div{
@@ -405,6 +455,25 @@ div#extras_scale_to_tab div.form{
     justify-content: center;
 }
 
+[id^="img2img_copy_to_"] {
+    flex-wrap: nowrap;
+    align-items: center;
+}
+
+[id^="img2img_copy_to_"] > button {
+    min-width: 0 !important;
+    flex: 1 1 auto;
+    padding-inline: 0.5em;
+    white-space: nowrap;
+}
+
+[id^="img2img_copy_to_"] > [id^="img2img_label_copy_to_"] {
+    flex: 0 0 auto;
+    min-width: auto !important;
+    width: auto !important;
+    white-space: nowrap;
+}
+
 .infotext {
     overflow-wrap: break-word;
 }
@@ -432,7 +501,9 @@ div.toprow-compact-tools{
 
 /* settings */
 #quicksettings {
-    align-items: end;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 0.35em 0.5em;
 }
 
 #quicksettings > div, #quicksettings > fieldset{
@@ -445,7 +516,9 @@ div.toprow-compact-tools{
     background: none;
 }
 #quicksettings > div.gradio-dropdown{
-    min-width: 24em !important;
+    min-width: 16em !important;
+    max-width: 30em;
+    flex: 1 1 20em;
 }
 
 #quicksettings #setting_sd_text_encoder .wrap-inner{
@@ -466,15 +539,25 @@ div.toprow-compact-tools{
 
 #settings{
     display: block;
+    position: relative;
+}
+
+#settings::after{
+    content: "";
+    display: table;
+    clear: both;
 }
 
 #settings:not(.settings-searching) .settings-group-hidden{
     display: none !important;
 }
 
-#settings > div{
+#settings > div:not(.tab-wrapper):not(.tab-nav),
+#settings > [role="tabpanel"]{
     border: none;
-    margin-left: 10em;
+    margin-left: 13.5em !important;
+    width: calc(100% - 13.5em) !important;
+    box-sizing: border-box;
     padding: 0 var(--spacing-xl);
 }
 
@@ -482,8 +565,10 @@ div.toprow-compact-tools{
 #settings > div.tab-nav{
     float: left;
     display: block;
-    margin-left: 0;
-    width: 10em;
+    margin-left: 0 !important;
+    padding: 0 !important;
+    width: 13em;
+    box-sizing: border-box;
 }
 
 #settings > .tab-wrapper > [role="tablist"]{
@@ -495,10 +580,26 @@ div.toprow-compact-tools{
 #settings > div.tab-nav button{
     display: block;
     width: 100%;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
     border: none;
     text-align: left;
-    white-space: initial;
-    padding: 4px;
+    white-space: initial !important;
+    padding: 4px 6px !important;
+    font-size: 0.92rem;
+    line-height: 1.3;
+    flex: 0 0 auto;
+}
+
+#settings #settings_show_all_pages{
+    margin-top: 0.75em;
+    text-align: center;
+    border: var(--button-border-width, 1px) solid var(--button-secondary-border-color);
+    background: var(--button-secondary-background-fill);
+    color: var(--button-secondary-text-color);
+    padding: 0.45em 0.6em;
+    border-radius: var(--button-small-radius, 6px);
 }
 
 #settings > .tab-wrapper > [role="tablist"] .settings-category,
@@ -565,8 +666,9 @@ table.popup-table .link{
     margin-top: 0.75em;
 }
 
-#settings span .settings-comment {
-    display: inline
+#settings .settings-comment {
+    display: inline;
+    font-weight: normal;
 }
 
 .settings-comment a{
@@ -1148,10 +1250,23 @@ footer {
     height:100%;
 }
 
-div.gradio-group.edit-user-metadata {
-    width: 56em;
+.gradio-container div.gradio-group.edit-user-metadata {
+    display: none !important;
+}
+
+[id$="_edit_user_metadata_name"],
+[id$="_edit_user_metadata_button"] {
+    display: none !important;
+}
+
+.global-popup div.gradio-group.edit-user-metadata {
+    display: block !important;
+    width: min(56em, 92vw);
+    max-height: 85vh;
+    overflow-y: auto;
     background: var(--body-background-fill);
     padding: 2em !important;
+    border-radius: var(--block-radius);
 }
 
 .edit-user-metadata .extra-network-name{
@@ -1648,7 +1763,7 @@ body.resizing .resize-handle {
 .extra-network-control {
     position: relative;
     display: flex;
-    width: 100%;
+    width: auto;
     padding: 0 !important;
     margin-top: 0 !important;
     margin-bottom: 0 !important;
@@ -1660,8 +1775,8 @@ body.resizing .resize-handle {
     transition: background 33.333ms linear;
     grid-template-rows: min-content;
     grid-template-columns: minmax(0, auto) repeat(4, min-content);
-    grid-gap: 0.1rem;
-    align-items: start;
+    grid-gap: 0.2rem;
+    align-items: center !important;
 }
 
 .extra-network-control small{
@@ -1797,14 +1912,20 @@ body.resizing .resize-handle {
 .extra-network-control .extra-network-control--search::before {
     content: "🔎︎";
     position: absolute;
-    margin: 0.5rem;
-    font-size: 1rem;
+    top: 50%;
+    left: 0.55rem;
+    transform: translateY(-50%);
+    margin: 0;
+    line-height: 1;
+    pointer-events: none;
+    font-size: 0.95rem;
     color: var(--input-placeholder-color);
 }
 
 .extra-network-control .extra-network-control--search {
     display: inline-flex;
     position: relative;
+    align-items: center;
 }
 
 .extra-network-control .extra-network-control--search .extra-network-control--search-text {
@@ -1813,8 +1934,9 @@ body.resizing .resize-handle {
     color: var(--button-secondary-text-color);
     background-color: transparent;
     width: 100%;
-    padding-left: 2rem;
-    line-height: 1rem;
+    height: 2rem;
+    padding: 0.25rem 0.6rem 0.25rem 1.9rem;
+    line-height: 1.25rem;
 }
 
 

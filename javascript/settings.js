@@ -102,6 +102,7 @@ function setupSettingsSearch() {
 
     settings_tabs.insertBefore(edit, settings_tabs.firstChild);
     settings_tabs.appendChild(buttonShowAllPages);
+    setupSettingsCategories();
 
     buttonShowAllPages.addEventListener("click", settingsShowAllTabs);
     settingsTabButtons().forEach(function(btn) {
@@ -115,6 +116,8 @@ function setupSettingsSearch() {
 onUiLoaded(setupSettingsSearch);
 if (typeof onElementMounted === "function") {
     onElementMounted('#settings_search input, #settings_show_all_pages, #settings > .tab-wrapper > [role=tablist]', setupSettingsSearch);
+    onElementMounted('#settings > .tab-wrapper > [role=tablist] > button', setupSettingsCategories);
+    onElementMounted('#setting_scheduler_params_selector, #setting_reforge_sampler_params_selector', initSettingsParamGroupSelectors);
 }
 
 function initSettingsParamGroupSelectors() {
@@ -129,7 +132,8 @@ function initSettingsParamGroupSelectors() {
 
     Object.entries(configs).forEach(function([selectorId, groups]) {
         var selectorElem = gradioApp().getElementById(selectorId);
-        if (!selectorElem) return;
+        if (!selectorElem || selectorElem.dataset.paramGroupInit === "1") return;
+        selectorElem.dataset.paramGroupInit = "1";
         var container = selectorElem.closest('[id^="column_settings_"]') || selectorElem.parentElement;
         if (!container) return;
 
@@ -177,11 +181,15 @@ function initSettingsParamGroupSelectors() {
 }
 
 
-onOptionsChanged(function() {
+function setupSettingsCategories() {
+    if (!window.opts || !opts._categories) return;
     if (gradioApp().querySelector('#settings .settings-category')) return;
 
+    var buttons = settingsTabButtons();
+    if (!buttons.length) return;
+
     var sectionMap = {};
-    gradioApp().querySelectorAll('#settings > div > button').forEach(function(x) {
+    buttons.forEach(function(x) {
         sectionMap[x.textContent.trim()] = x;
     });
 
@@ -198,5 +206,7 @@ onOptionsChanged(function() {
 
         sectionElem.parentElement.insertBefore(span, sectionElem);
     });
-});
+}
+
+onOptionsChanged(setupSettingsCategories);
 

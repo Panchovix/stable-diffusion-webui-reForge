@@ -107,6 +107,7 @@ class UiSettings:
     show_all_pages = None
     show_one_page = None
     search_input = None
+    settings_tab = None
 
     def _current_model_state(self):
         m = sd_models.model_data.sd_model
@@ -124,7 +125,7 @@ class UiSettings:
     def next_model_revision(self):
         state = self._current_model_state()
         if state == self._last_model_state:
-            return gr.update()
+            return gr.skip()
         self._last_model_state = state
         self._model_rev += 1
         return str(self._model_rev)
@@ -196,14 +197,19 @@ class UiSettings:
         return opts.dumpjson(), f'{len(changed)} settings changed{": " if changed else ""}{", ".join(changed)}.'
 
     def run_settings_single(self, value, key):
+        raw_value = value
         value = from_ui_value(key, value)
         if not opts.same_type(value, opts.data_labels[key].default):
-            return gr.update(visible=True), opts.dumpjson()
+            return gr.skip(), gr.skip()
 
         if value is None or not opts.set(key, value):
-            return gr.update(value=to_ui_value(key, getattr(opts, key))), opts.dumpjson()
+            return gr.skip(), gr.skip()
 
         opts.save(shared.config_filename)
+
+        new_ui_value = to_ui_value(key, getattr(opts, key))
+        if isinstance(raw_value, list) and new_ui_value == raw_value:
+            return gr.skip(), opts.dumpjson()
 
         return get_value_for_setting(key), opts.dumpjson()
 
@@ -474,6 +480,8 @@ class UiSettings:
                 methods = [component.submit, component.blur]
             elif hasattr(component, 'release'):
                 methods = [component.release]
+            elif getattr(component, 'multiselect', False) and hasattr(component, 'input'):
+                methods = [component.input]
             else:
                 methods = [component.change]
 
@@ -505,24 +513,59 @@ class UiSettings:
                 outputs=[ckpt_comp, self.text_settings, self.model_revision],
             )
 
-        component_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]
+        def _snapshot_key(key):
+            info = opts.data_labels[key]
+            html_fn = getattr(info, "_html_fn", None)
+            value = str(html_fn()).strip() if html_fn is not None else to_ui_value(key, getattr(opts, key))
+            args = info.component_args() if callable(info.component_args) else info.component_args or {}
+            args = {ak: av for ak, av in args.items() if ak not in {'precision'}}
+            return value, args
+
+        quick_keys = [k for _i, k, _item in self.quicksettings_list if k in self.component_dict and in_demo(self.component_dict[k])]
+        quick_set = set(quick_keys)
+        all_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]
+        settings_keys = [k for k in all_keys if k not in quick_set]
+
+        initial_snapshots = {k: _snapshot_key(k) for k in all_keys}
+        ever_dirty = set()
+        initial_json = opts.dumpjson()
+
+        def _sync_keys(keys_list, include_json=False):
+            values = []
+            for key in keys_list:
+                cur_snap = _snapshot_key(key)
+                if key in ever_dirty or cur_snap != initial_snapshots[key]:
+                    ever_dirty.add(key)
+                    cur_val, cur_args = cur_snap
+                    values.append(gr.update(value=cur_val, **cur_args))
+                else:
+                    values.append(gr.skip())
+            if include_json:
+                cur_json = opts.dumpjson()
+                values.append(cur_json if cur_json != initial_json else gr.skip())
+            return values[0] if len(values) == 1 else values
+
         include_text_settings = in_demo(self.text_settings)
-        outputs = [self.component_dict[k] for k in component_keys] + ([self.text_settings] if include_text_settings else [])
+        quick_outputs = [self.component_dict[k] for k in quick_keys] + ([self.text_settings] if include_text_settings else [])
 
-        def get_settings_values():
-            values = [get_value_for_setting(key) for key in component_keys]
-            if include_text_settings:
-                values.append(opts.dumpjson())
-            return values[0] if len(outputs) == 1 else values
-
-        if outputs:
+        if quick_outputs:
             demo.load(
-                fn=get_settings_values,
+                fn=lambda: _sync_keys(quick_keys, include_json=include_text_settings),
                 inputs=[],
-                outputs=outputs,
+                outputs=quick_outputs,
                 queue=False,
                 show_progress="hidden",
                 show_progress_on=self.text_settings if include_text_settings else None,
+            )
+
+        settings_outputs = [self.component_dict[k] for k in settings_keys] + ([self.text_settings] if include_text_settings else [])
+        if settings_outputs and getattr(self.settings_tab, '_id', None) in demo.blocks:
+            self.settings_tab.select(
+                fn=lambda: _sync_keys(settings_keys, include_json=include_text_settings),
+                inputs=[],
+                outputs=settings_outputs,
+                queue=False,
+                show_progress="hidden",
             )
 
     def search(self, text):

@@ -1020,8 +1020,10 @@ def create_ui():
             for interface, label, ifid in sorted_interfaces:
                 if label in shared.opts.hidden_tabs:
                     continue
-                with gr.TabItem(label, id=ifid, elem_id=f"tab_{ifid}"):
+                with gr.TabItem(label, id=ifid, elem_id=f"tab_{ifid}") as tab_item:
                     interface.render()
+                if ifid == "settings":
+                    settings.settings_tab = tab_item
 
                 if ifid not in ["extensions", "settings"]:
                     loadsave.add_block(interface, ifid)
@@ -1222,3 +1224,75 @@ def setup_ui_api(app):
     card_no_preview = os.path.join(script_path, "html", "card-no-preview.png")
     app.add_api_route("/internal/card-no-preview.png", lambda: FileResponse(card_no_preview), methods=["GET", "HEAD"])
     app.mount("/webui-assets", fastapi.staticfiles.StaticFiles(directory=os.path.join(script_path, "html", "webui-assets")), name="webui-assets")
+
+    _install_gradio_core_js_route(app)
+
+
+_GRADIO_CORE_JS_CACHE = {}
+_GRADIO_CORE_JS_PATCHES = (
+    (
+        ",this.root=this.create_node({id:t.id,children:[]},new Map,!0);for(let t of e)t.props.visible!=0&&this.components_to_register.add(t.id);this.client=i,this.prepare();let c=e.reduce((e,t)=>(e.set(t.id,t),e),new Map);this.root.children=this.#t.children.map(e=>this.traverse(e,e=>this.create_node(e,c,!1,this.reactive_formatter))),this.component_ids=e.map(e=>e.id),this.initial_tabs={},X(this.root,this.initial_tabs),this.postprocess(this.root),this.root_untracked=this.root",
+        ";let _r0=this.create_node({id:t.id,children:[]},new Map,!0);for(let t of e)t.props.visible!=0&&this.components_to_register.add(t.id);this.client=i,this.prepare();let c=e.reduce((e,t)=>(e.set(t.id,t),e),new Map);_r0.children=this.#t.children.map(e=>this.traverse(e,e=>this.create_node(e,c,!1,this.reactive_formatter))),this.component_ids=e.map(e=>e.id),this.initial_tabs={},X(_r0,this.initial_tabs),this.postprocess(_r0),this.root_untracked=this.root",
+    ),
+    (
+        ",this.root=this.create_node({id:t.id,children:[]},new Map,!0);for(let t of e)t.props.visible!=0&&this.components_to_register.add(t.id);this.prepare();let a=e.reduce((e,t)=>(e.set(t.id,t),e),new Map);this.root.children=this.#t.children.map(e=>this.traverse(e,e=>this.create_node(e,a,!1,this.reactive_formatter))),this.component_ids=e.map(e=>e.id),this.initial_tabs={},X(this.root,this.initial_tabs),this.postprocess(this.root),this.#f(this.root)",
+        ";let _r0=this.create_node({id:t.id,children:[]},new Map,!0);for(let t of e)t.props.visible!=0&&this.components_to_register.add(t.id);this.prepare();let a=e.reduce((e,t)=>(e.set(t.id,t),e),new Map);_r0.children=this.#t.children.map(e=>this.traverse(e,e=>this.create_node(e,a,!1,this.reactive_formatter))),this.component_ids=e.map(e=>e.id),this.initial_tabs={},X(_r0,this.initial_tabs),this.postprocess(_r0),this.#f(this.root)",
+    ),
+    (
+        "find_attached_events(e,t){let n=t.filter(t=>t.targets.find(([t])=>t===e.id)).map(t=>{let n=t.targets.find(([t])=>t===e.id);return n?n[1]:null}).filter(Boolean);return e.props.shared_props.attached_events=n,e}",
+        "find_attached_events(e,t){let m=this._evMap&&this._evMapSrc===t?this._evMap:null;if(!m){m=new Map;for(let d of t){let tg=d.targets;if(tg)for(let p of tg){let id=p[0],ev=p[1];if(ev){let a=m.get(id);a?a.push(ev):m.set(id,[ev])}}}this._evMap=m,this._evMapSrc=t}return e.props.shared_props.attached_events=m.get(e.id)||[],e}",
+    ),
+    (
+        "a.children=i.children,this.#f(i)",
+        "a.children=i.children,_zCache.delete(this.root),this.#f(i)",
+    ),
+    (
+        "function Z(e,t){if(e.id===t)return e;if(e.children)for(let n of e.children){let e=Z(n,t);if(e)return e}return null}function Ie(e,t){if(e.children)for(let n of e.children){if(n.id===t)return e;let r=Ie(n,t);if(r)return r}return null}",
+        "var _zCache=new WeakMap;function _zIdx(r){let c=_zCache.get(r);if(!c){let m=new Map,p=new Map,s=[r];while(s.length){let n=s.pop();m.set(n.id,n);let ch=n.children;if(ch)for(let i=0;i<ch.length;i++){let k=ch[i];p.set(k.id,n),s.push(k)}}c={m,p},_zCache.set(r,c)}return c}function Z(e,t){return e?_zIdx(e).m.get(t)||null:null}function Ie(e,t){return e?_zIdx(e).p.get(t)||null:null}",
+    ),
+)
+
+
+def _patch_gradio_core_js(src: str) -> tuple[str, bool]:
+    """Optimize Gradio 6 LayoutTree startup and node lookups from O(N*M) to O(1)."""
+    if not all(src.count(old) == 1 for old, _ in _GRADIO_CORE_JS_PATCHES):
+        return src, False
+    patched = src
+    for old, new in _GRADIO_CORE_JS_PATCHES:
+        patched = patched.replace(old, new, 1)
+    return patched, True
+
+
+def _install_gradio_core_js_route(app):
+    from pathlib import Path
+    from fastapi import Request, Response
+    from starlette.routing import Route
+
+    assets_dir = (Path(gr.__file__).parent / "templates" / "frontend" / "assets").resolve()
+
+    async def _serve_gradio_core_js(request: Request):
+        hash_part = request.path_params.get("hash_part", "")
+        target = (assets_dir / f"core-{hash_part}.js").resolve()
+        if target.parent != assets_dir or not target.is_file():
+            return Response(status_code=404)
+
+        cache_key = str(target)
+        cached = _GRADIO_CORE_JS_CACHE.get(cache_key)
+        if cached is None:
+            raw_text = target.read_text(encoding="utf-8")
+            patched_text, is_patched = _patch_gradio_core_js(raw_text)
+            etag = f'"{gr.__version__}-reforge-o1"' if is_patched else f'"{gr.__version__}"'
+            cached = (patched_text.encode("utf-8"), etag)
+            _GRADIO_CORE_JS_CACHE[cache_key] = cached
+
+        patched_bytes, etag = cached
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers=headers)
+        return Response(
+            content=b"" if request.method == "HEAD" else patched_bytes,
+            media_type="application/javascript; charset=utf-8",
+            headers=headers,
+        )
+
+    app.router.routes.insert(0, Route("/assets/core-{hash_part}.js", _serve_gradio_core_js, methods=["GET", "HEAD"]))

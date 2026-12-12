@@ -633,6 +633,21 @@ def ui_gradio4_checks():
         and hasattr(gr.Group, "update")
     )
 
+    from modules import ui as webui_ui
+
+    assets_dir = Path(gr.__file__).parent / "templates" / "frontend" / "assets"
+    core_candidates = sorted(assets_dir.glob("core-*.js"))
+    core_patched_ok = False
+    if core_candidates:
+        raw_core = core_candidates[0].read_text(encoding="utf-8")
+        patched_core, is_patched = webui_ui._patch_gradio_core_js(raw_core)
+        with tempfile.NamedTemporaryFile("w", suffix=".mjs", encoding="utf-8") as tmp_core:
+            tmp_core.write(patched_core)
+            tmp_core.flush()
+            chk_core = subprocess.run(["node", "--check", tmp_core.name], capture_output=True, text=True)
+        core_patched_ok = is_patched and chk_core.returncode == 0
+    checks["_patch_gradio_core_js patches Gradio 6 core bundle cleanly and passes node --check"] = core_patched_ok
+
     return checks
 
 
