@@ -22,7 +22,7 @@ function settingsMountAllTabs() {
     settingsTabsMounted = (async function() {
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         const buttons = settingsTabButtons();
-        const selected = buttons.find((button) => button.classList.contains("selected"));
+        const selected = buttons.find((button) => button.classList.contains("selected") || button.getAttribute("aria-selected") === "true");
 
         settingsMountingTabs = true;
         try {
@@ -58,7 +58,7 @@ function settingsShowOneTab() {
     const onePageBtn = gradioApp().querySelector('#settings_show_one_page');
     if (onePageBtn) onePageBtn.click();
 
-    const selected = settingsTabButtons().find((button) => button.classList.contains("selected"));
+    const selected = settingsTabButtons().find((button) => button.classList.contains("selected") || button.getAttribute("aria-selected") === "true");
     if (!selected) return;
 
     const selectedId = settingsTabPanelId(selected);

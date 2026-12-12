@@ -132,7 +132,7 @@ function get_tab_index(tabId) {
         buttons = tabEl.querySelector('div')?.querySelectorAll('button') || [];
     }
     for (let i = 0; i < buttons.length; i++) {
-        if (buttons[i].classList.contains('selected')) {
+        if (buttons[i].classList.contains('selected') || buttons[i].getAttribute('aria-selected') === 'true') {
             return i;
         }
     }
@@ -147,29 +147,13 @@ function create_tab_index_args(tabId, args) {
 
 function get_img2img_tab_index() {
     let res = Array.from(arguments);
-    res.splice(-2);
     res[0] = get_tab_index('mode_img2img');
     return res;
 }
 
-function create_submit_args(args, outputCount) {
-    var res = Array.from(args);
-
-    // Gradio 4 passes the values of the outputs after the inputs. Sending them back makes the gradio client put
-    // every value after a gr.State input one place off, so callers that know their outputs drop them here.
-    if (outputCount !== undefined) {
-        return res.slice(0, res.length - outputCount);
-    }
-
-    // As it is currently, txt2img and img2img send back the previous output args (txt2img_gallery, generation_info, html_info) whenever you generate a new image.
-    // This can lead to uploading a huge gallery of previously generated images, which leads to an unnecessary delay between submitting and beginning to generate.
-    // I don't know why gradio is sending outputs along with inputs, but we can prevent sending the image gallery here, which seems to be an issue for some.
-    // If gradio at some point stops sending outputs, this may break something
-    if (Array.isArray(res[res.length - 3])) {
-        res[res.length - 3] = null;
-    }
-
-    return res;
+function create_submit_args(args) {
+    // Gradio 6 passes only inputs (including null placeholders for gr.State) to js= callbacks.
+    return Array.from(args);
 }
 
 var _tabActiveTasks = {};

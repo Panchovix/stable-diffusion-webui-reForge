@@ -87,13 +87,18 @@ function runUiJsChecks(uiJsPath) {
     const clicked = [];
     const subButtons = [0, 1, 2, 3].map((idx) => ({
         click: () => clicked.push("mode_" + idx),
+        classList: { contains: () => false },
+        getAttribute: (k) => (idx === 2 && k === "aria-selected" ? "true" : null),
     }));
     const elements = {
         tab_txt2img: null,
         "tab_txt2img-button": { click: () => clicked.push("tab_txt2img") },
         "tab_img2img-button": { click: () => clicked.push("tab_img2img") },
         "tab_extras-button": { click: () => clicked.push("tab_extras") },
-        mode_img2img: { querySelectorAll: (sel) => (sel === "button" ? subButtons : []) },
+        mode_img2img: {
+            querySelectorAll: (sel) => (sel === "button" ? subButtons : []),
+            querySelector: () => ({ querySelectorAll: (sel) => (sel === "button" ? subButtons : []) }),
+        },
     };
     const appEl = {
         getElementById: (id) => elements[id] || null,
@@ -127,6 +132,16 @@ function runUiJsChecks(uiJsPath) {
         clicked,
         ["tab_txt2img", "tab_img2img", "mode_0", "tab_img2img", "mode_2", "tab_extras"],
         "tab switches must target #tab_<ifid>-button and mode_img2img subtabs"
+    );
+    assert.deepStrictEqual(
+        Array.from(ctx.create_submit_args(["task", "p", "n", "s1", "s2"], 4)),
+        ["task", "p", "n", "s1", "s2"],
+        "create_submit_args must preserve all Gradio 6 input arguments without slicing"
+    );
+    assert.deepStrictEqual(
+        Array.from(ctx.get_img2img_tab_index(0, "x", "y")),
+        [2, "x", "y"],
+        "get_img2img_tab_index must preserve arguments and read aria-selected tabs"
     );
     // setupResolutionPasting must not throw when inputs are absent
     ctx.setupResolutionPasting("txt2img");
