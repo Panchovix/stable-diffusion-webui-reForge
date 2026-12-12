@@ -86,8 +86,8 @@ def webui_worker():
 
     launch_api = cmd_opts.api
 
-    from modules import shared, ui_tempdir, script_callbacks, ui, progress, ui_extra_networks
-    from modules.paths import script_path
+    from modules import extensions, progress, script_callbacks, shared, ui, ui_extra_networks, ui_tempdir
+    from modules.paths import data_path, extensions_builtin_dir, extensions_dir, script_path
 
     warning_if_invalid_install_dir()
 
@@ -118,7 +118,19 @@ def webui_worker():
         from modules_forge.forge_canvas.canvas import canvas_head, canvas_js_root_path
 
         # Gradio 3 also served the checkout because it was the cwd, Gradio 4+ only serves allowed_paths
-        allowed_paths = list(dict.fromkeys([*cmd_opts.gradio_allowed_path, script_path, canvas_js_root_path]))
+        ext_allowed_paths = []
+        for ext in extensions.active():
+            ext_allowed_paths.append(ext.path)
+            ext_allowed_paths.append(os.path.realpath(ext.path))
+        allowed_paths = list(dict.fromkeys([
+            *cmd_opts.gradio_allowed_path,
+            script_path,
+            data_path,
+            extensions_dir,
+            extensions_builtin_dir,
+            canvas_js_root_path,
+            *ext_allowed_paths,
+        ]))
 
         shared.demo.show_api = False
 

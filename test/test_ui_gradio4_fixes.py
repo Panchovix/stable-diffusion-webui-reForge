@@ -613,6 +613,17 @@ def ui_gradio4_checks():
         and "def safe_rescale_cfg(args, _orig=" not in cfg_guidance_src
     )
 
+    webui_src = open(os.path.join(ROOT, "webui.py"), encoding="utf-8").read()
+    checks["webui allowed_paths includes data_path, extensions_dir, and resolved extension paths"] = all(
+        token in webui_src
+        for token in (
+            "data_path,",
+            "extensions_dir,",
+            "extensions_builtin_dir,",
+            "os.path.realpath(ext.path)",
+        )
+    )
+
     return checks
 
 
