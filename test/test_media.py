@@ -390,6 +390,27 @@ def audio_checks(data, audio, stub, described):
         (silence[128] == media.WAVEFORM_COLOR).all() and (silence[:128] == media.WAVEFORM_BACKGROUND).all() and (silence[129:] == media.WAVEFORM_BACKGROUND).all()
         and (full == media.WAVEFORM_COLOR).all() and odd == [media.WAVEFORM_SIZE] * 4)
 
+    orig_arange = numpy.arange
+
+    def win_int32_arange(*args, **kwargs):
+        if "dtype" not in kwargs and len(args) < 4:
+            kwargs["dtype"] = numpy.int32
+        return orig_arange(*args, **kwargs)
+
+    long_60s = numpy.linspace(-1.0, 1.0, 2_880_000, dtype=numpy.float32)[None, :]
+    long_120s = numpy.linspace(1.0, -1.0, 5_760_000, dtype=numpy.float32)[None, :]
+    ref_60s = media.waveform_image(long_60s)
+    ref_120s = media.waveform_image(long_120s)
+    numpy.arange = win_int32_arange
+    try:
+        win_60s = media.waveform_image(long_60s)
+        win_120s = media.waveform_image(long_120s)
+    finally:
+        numpy.arange = orig_arange
+    checks["waveform image: 60s and 120s 48 kHz audio do not overflow 32-bit default integer indices on Windows and match int64 bytes"] = (
+        win_60s.size == media.WAVEFORM_SIZE and win_60s.tobytes() == ref_60s.tobytes()
+        and win_120s.size == media.WAVEFORM_SIZE and win_120s.tobytes() == ref_120s.tobytes())
+
     tab = family_controls.tabs["txt2img"]
     values = [None] * len(family_controls.watched)
     states = {}
