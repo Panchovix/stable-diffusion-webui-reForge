@@ -259,7 +259,7 @@ def waveform_image(audio):
     if waveform.size == 0:
         return image
     mono = numpy.nan_to_num(waveform.reshape(-1, waveform.shape[-1]).mean(axis=0))
-    starts = numpy.arange(width) * mono.size // width
+    starts = (numpy.arange(width, dtype=numpy.int64) * mono.size // width).astype(numpy.intp, copy=False)
     rows = [numpy.rint((1 - numpy.clip(x, -1, 1)) * (height - 1) / 2).astype(int) for x in (numpy.maximum.reduceat(mono, starts), numpy.minimum.reduceat(mono, starts))]
     draw = ImageDraw.Draw(image)
     for x, (top, bottom) in enumerate(zip(*rows)):
