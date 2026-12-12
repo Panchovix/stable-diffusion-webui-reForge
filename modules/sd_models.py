@@ -975,6 +975,8 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
             if loaded_model.filename == checkpoint_info.filename:
                 print(f"Forced reload: Unloading existing model {loaded_model.sd_checkpoint_info.title}")
                 model_data.loaded_sd_models.remove(loaded_model)
+                if model_data.sd_model is loaded_model:
+                    model_data.set_sd_model(model_data.loaded_sd_models[0] if model_data.loaded_sd_models else None)
                 # Completely unload the existing model
                 complete_model_teardown(loaded_model)
                 break
@@ -1104,6 +1106,8 @@ def unload_first_loaded_model():
         return
 
     first_loaded_model = model_data.loaded_sd_models.pop(-1)  # Remove the last item (first loaded)
+    if model_data.sd_model is first_loaded_model:
+        model_data.set_sd_model(model_data.loaded_sd_models[0] if model_data.loaded_sd_models else None)
     
     # Get the model name safely
     if hasattr(first_loaded_model, 'sd_checkpoint_info'):

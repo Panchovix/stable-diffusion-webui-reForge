@@ -651,8 +651,15 @@ def run_checks():
     checks["calculate_sigmas takes exactly the offered schedulers"] = known == offered_schedulers
     lq_comfy = sampling_link.native_sigmas(anima_sampling, "linear_quadratic", 8)
     lq_classic = sd_schedulers.linear_quadratic_scheduler(8, float(anima_sampling.sigma_min), float(anima_sampling.sigma_max))
-    checks["Linear Quadratic matches ComfyUI sigmas on classic and alter routes"] = (
+    kl_comfy = sampling_link.native_sigmas(anima_sampling, "kl_optimal", 8)
+    kl_classic = sd_schedulers.kl_optimal(8, float(anima_sampling.sigma_min), float(anima_sampling.sigma_max), "cpu")
+    from modules_forge import schedulers_extra
+    kl_extra = schedulers_extra.get_sigmas_kl_optimal(anima_sampling, 8, "cpu")
+    checks["Linear Quadratic and KL Optimal match ComfyUI sigmas on classic and alter routes"] = (
         torch.allclose(lq_classic, lq_comfy, atol=1e-6)
+        and torch.allclose(kl_classic, kl_comfy, atol=1e-6)
+        and torch.allclose(kl_extra, kl_comfy, atol=1e-6)
+        and float(kl_classic[-1]) == 0.0 and float(kl_extra[-1]) == 0.0
         and sd_samplers.get_sampler_and_scheduler("AB3", "Linear Quadratic") == ("AB3", "Linear Quadratic")
     )
 

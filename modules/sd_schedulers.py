@@ -133,10 +133,11 @@ def get_sigmas_ays_custom(n, sigma_min, sigma_max, device='cpu'):
         return get_align_your_steps_sigmas(n, sigma_min, sigma_max, device)
 
 def kl_optimal(n, sigma_min, sigma_max, device):
-    alpha_min = torch.arctan(torch.tensor(sigma_min, device=device))
-    alpha_max = torch.arctan(torch.tensor(sigma_max, device=device))
-    step_indices = torch.arange(n + 1, device=device)
-    sigmas = torch.tan(step_indices / n * alpha_min + (1.0 - step_indices / n) * alpha_max)
+    if n <= 1:
+        return torch.tensor([float(sigma_max), 0.0], dtype=torch.float, device=device)
+    adj_idxs = torch.arange(n, dtype=torch.float, device=device).div_(n - 1)
+    sigmas = adj_idxs.new_zeros(n + 1)
+    sigmas[:-1] = (adj_idxs * math.atan(sigma_min) + (1.0 - adj_idxs) * math.atan(sigma_max)).tan_()
     return sigmas
 
 def linear_quadratic_scheduler(n, sigma_min, sigma_max, device='cpu'):

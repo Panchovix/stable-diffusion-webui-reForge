@@ -71,12 +71,12 @@ def normal_scheduler(model_sampling, steps, sgm=False, floor=False, reforge_norm
 def get_sigmas_kl_optimal(model_sampling, steps, device='cpu'):
     sigma_min = float(model_sampling.sigma_min)
     sigma_max = float(model_sampling.sigma_max)
-
-    alpha_min = torch.arctan(torch.tensor(sigma_min))
-    alpha_max = torch.arctan(torch.tensor(sigma_max))
-    step_indices = torch.arange(steps + 1)
-    sigmas = torch.tan(step_indices / steps * alpha_min + (1.0 - step_indices / steps) * alpha_max)
-    return sigmas.to(device)
+    if steps <= 1:
+        return torch.tensor([sigma_max, 0.0], dtype=torch.float, device=device)
+    adj_idxs = torch.arange(steps, dtype=torch.float, device=device).div_(steps - 1)
+    sigmas = adj_idxs.new_zeros(steps + 1)
+    sigmas[:-1] = (adj_idxs * math.atan(sigma_min) + (1.0 - adj_idxs) * math.atan(sigma_max)).tan_()
+    return sigmas
 
 
 def beta_scheduler(model_sampling, steps, alpha=0.6, beta=0.6, reforge_beta_dist_alpha=None, reforge_beta_dist_beta=None):

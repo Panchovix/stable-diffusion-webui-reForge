@@ -1033,7 +1033,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
                 else:
                     setattr(opts, k, v)
 
-                if k == 'sd_vae':
+                if k == 'sd_vae' and sd_models.model_data.sd_model is not None and any(x is sd_models.model_data.sd_model for x in sd_models.model_data.loaded_sd_models):
                     sd_vae.reload_vae_weights()
 
             if (text_encoder_reloaded and 'sd_text_encoder' in stored_opts) or load_opts_reloaded:
