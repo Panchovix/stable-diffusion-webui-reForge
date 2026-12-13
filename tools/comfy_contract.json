@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "6fe8a34635f29664a0e2b12cc135c4426fe24dda",
-  "describe": "v0.48.0-24-g6fe8a346"
+  "commit": "e9046258e6b3b08f4b22e7b1cd6c99dca31b6d69",
+  "describe": "v0.48.0-25-ge9046258"
  },
  "flags": [
   "--async-offload",
