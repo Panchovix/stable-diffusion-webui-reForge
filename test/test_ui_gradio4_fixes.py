@@ -937,6 +937,17 @@ def ui_gradio4_checks():
         and 'run_pip("uninstall' not in launch_utils_src
     )
 
+    # stealth_infotext.add_data copies read-only transparent RGBA images before mutating pixels
+    from modules import stealth_infotext
+
+    ro_img = Image.frombuffer("RGBA", (64, 64), b"\x80\x40\x20\x00" * (64 * 64), "raw", "RGBA", 0, 1)
+    assert bool(getattr(ro_img, "readonly", False)) is True
+    ro_params = types.SimpleNamespace(image=ro_img, pnginfo={"parameters": "Steps: 10, Sampler: Euler"})
+    stealth_infotext.add_data(ro_params, mode="Alpha", compressed=True)
+    checks["stealth_infotext.add_data copies readonly transparent RGBA images before pixel write"] = (
+        stealth_infotext.read_info_from_image_stealth(ro_params.image) == "Steps: 10, Sampler: Euler"
+    )
+
     return checks
 
 

@@ -23,6 +23,8 @@ def prepare_data(params, mode='Alpha', compressed=True):
     return binary_signature + binary_param_len + binary_param
 
 def add_data(params, mode='Alpha', compressed=True):
+    if getattr(params.image, 'readonly', False):
+        params.image = params.image.copy()
     if mode == 'Alpha' and params.image.mode == 'RGBA' and params.image.getchannel('A').getextrema() != (255, 255):
         # a real alpha channel (transparent background) is kept, the info goes into the RGB bits instead
         mode = 'RGB'
