@@ -1027,6 +1027,310 @@ def ui_gradio4_checks():
         empty_before_refresh and initial_props_ok and late_sync_ok
     )
 
+    # _CachedIndexHTMLMiddleware preserves origin headers, honors Cache-Control/Pragma/Vary, and deduplicates Vary: Accept-Encoding
+    from fastapi import FastAPI
+    from fastapi.responses import HTMLResponse
+    from fastapi.testclient import TestClient
+
+    saved_demo_for_cache = shared.demo
+    initialize_util._INDEX_HTML_CACHE.clear()
+    try:
+        # (a) Cache-Control: no-store + Content-Language: es-CL + Vary: Accept-Language -> never cached, headers preserved
+        shared.demo = types.SimpleNamespace(config={"id": 1}, share=False)
+        app_nostore = FastAPI()
+        nostore_calls = []
+
+        @app_nostore.get("/")
+        def _home_nostore():
+            nostore_calls.append(1)
+            return HTMLResponse(
+                "<html>" + str(shared.demo.config["id"]) + ("a" * 2048) + "</html>",
+                headers={
+                    "Content-Language": "es-CL",
+                    "Cache-Control": "no-store",
+                    "Vary": "Accept-Language",
+                },
+            )
+
+        initialize_util.setup_middleware(app_nostore)
+        with TestClient(app_nostore) as client_ns:
+            r_ns1 = client_ns.get("/", headers={"Accept-Encoding": "identity"})
+            r_ns2 = client_ns.get("/", headers={"Accept-Encoding": "identity"})
+            r_ns3 = client_ns.get("/", headers={"Accept-Encoding": "gzip"})
+        nostore_vary_1 = [t.strip() for t in (r_ns1.headers.get("Vary") or "").split(",") if t.strip()]
+        nostore_vary_3 = [t.strip() for t in (r_ns3.headers.get("Vary") or "").split(",") if t.strip()]
+        nostore_ok = (
+            len(nostore_calls) == 3
+            and all(r.status_code == 200 and r.text.startswith("<html>1") for r in (r_ns1, r_ns2, r_ns3))
+            and all(r.headers.get("Content-Language") == "es-CL" for r in (r_ns1, r_ns2, r_ns3))
+            and all(r.headers.get("Cache-Control") == "no-store" for r in (r_ns1, r_ns2, r_ns3))
+            and "Accept-Language" in nostore_vary_1
+            and "Accept-Language" in nostore_vary_3
+            and r_ns1.headers.get("Content-Encoding") is None
+            and r_ns3.headers.get("Content-Encoding") == "gzip"
+            and initialize_util._INDEX_HTML_CACHE == {}
+        )
+
+        # (b) Cache-Control: private (and query string / Authorization bypasses) -> never cached, headers preserved
+        shared.demo = types.SimpleNamespace(config={"id": 10}, share=False)
+        app_priv = FastAPI()
+        priv_calls = []
+
+        @app_priv.get("/")
+        def _home_priv():
+            priv_calls.append(1)
+            return HTMLResponse(
+                "<html>" + ("b" * 2048) + "</html>",
+                headers={
+                    "Content-Language": "es-CL",
+                    "Cache-Control": "private, max-age=60",
+                    "X-Frame-Options": "SAMEORIGIN",
+                },
+            )
+
+        initialize_util.setup_middleware(app_priv)
+        with TestClient(app_priv) as client_priv:
+            rp1 = client_priv.get("/", headers={"Accept-Encoding": "identity"})
+            rp2 = client_priv.get("/", headers={"Accept-Encoding": "gzip"})
+        private_ok = (
+            len(priv_calls) == 2
+            and all(
+                r.headers.get("Content-Language") == "es-CL"
+                and r.headers.get("Cache-Control") == "private, max-age=60"
+                and r.headers.get("X-Frame-Options") == "SAMEORIGIN"
+                for r in (rp1, rp2)
+            )
+            and initialize_util._INDEX_HTML_CACHE == {}
+        )
+
+        # (c) Cacheable 200 text/html (>1 KB) with Content-Language: es-CL and Vary: Host, Accept-Encoding
+        cfg_v1 = {"id": 1}
+        cfg_v2 = {"id": 2}
+        shared.demo = types.SimpleNamespace(config=cfg_v1, share=False)
+        app_cache = FastAPI()
+        cache_calls = []
+
+        @app_cache.get("/")
+        def _home_cache():
+            cache_calls.append(1)
+            return HTMLResponse(
+                "<html>" + str(shared.demo.config["id"]) + ("c" * 2048) + "</html>",
+                headers={
+                    "Content-Language": "es-CL",
+                    "Vary": "Host, Accept-Encoding",
+                },
+            )
+
+        initialize_util.setup_middleware(app_cache)
+        with TestClient(app_cache) as client_c:
+            rc_miss_id = client_c.get("/", headers={"Accept-Encoding": "identity"})
+            calls_after_miss = len(cache_calls)
+            rc_hit_id = client_c.get("/", headers={"Accept-Encoding": "identity"})
+            rc_hit_gz = client_c.get("/", headers={"Accept-Encoding": "gzip"})
+            calls_after_hits = len(cache_calls)
+            # Query string and Authorization header must bypass cache without corrupting it
+            rc_qs = client_c.get("/?__theme=light", headers={"Accept-Encoding": "identity"})
+            rc_auth = client_c.get("/", headers={"Accept-Encoding": "identity", "Authorization": "Bearer tok"})
+            calls_after_bypass = len(cache_calls)
+            # Config change must invalidate cleanly
+            shared.demo.config = cfg_v2
+            rc_inval_id = client_c.get("/", headers={"Accept-Encoding": "identity"})
+            rc_inval_gz = client_c.get("/", headers={"Accept-Encoding": "gzip"})
+            calls_after_inval = len(cache_calls)
+
+        def _check_cached_vary(resp):
+            tokens = [t.strip() for t in (resp.headers.get("Vary") or "").split(",") if t.strip()]
+            lower_tokens = [t.lower() for t in tokens]
+            return (
+                tokens[:2] == ["Host", "Accept-Encoding"]
+                and lower_tokens.count("accept-encoding") == 1
+                and lower_tokens.count("host") == 1
+            )
+
+        # Also inspect stored cached tuple directly to ensure downstream MutableHeaders never mutated it
+        cached_entries = list(initialize_util._INDEX_HTML_CACHE.values())
+        tuple_immutable_ok = bool(cached_entries) and all(
+            isinstance(entry[1], tuple)
+            and isinstance(entry[3], tuple)
+            and dict(entry[1]).get(b"vary") == b"Host, Accept-Encoding"
+            and dict(entry[3]).get(b"vary") == b"Host, Accept-Encoding"
+            for entry in cached_entries
+        )
+        cacheable_ok = (
+            calls_after_miss == 1
+            and calls_after_hits == 1
+            and calls_after_bypass == 3
+            and calls_after_inval == 4
+            and all(
+                r.status_code == 200 and r.headers.get("Content-Language") == "es-CL" and _check_cached_vary(r)
+                for r in (rc_miss_id, rc_hit_id, rc_hit_gz, rc_qs, rc_auth, rc_inval_id, rc_inval_gz)
+            )
+            and rc_miss_id.text.startswith("<html>1")
+            and rc_hit_id.text == rc_miss_id.text
+            and rc_hit_gz.text == rc_miss_id.text
+            and rc_hit_id.headers.get("Content-Encoding") is None
+            and rc_hit_gz.headers.get("Content-Encoding") == "gzip"
+            and rc_inval_id.text.startswith("<html>2")
+            and rc_inval_gz.text == rc_inval_id.text
+            and rc_inval_gz.headers.get("Content-Encoding") == "gzip"
+            and tuple_immutable_ok
+        )
+    finally:
+        initialize_util._INDEX_HTML_CACHE.clear()
+        shared.demo = saved_demo_for_cache
+
+    checks["_CachedIndexHTMLMiddleware honors Cache-Control/Vary, preserves origin headers, deduplicates Vary, and invalidates on config change"] = (
+        nostore_ok and private_ok and cacheable_ok
+    )
+
+    # Per-session UiSettings sync: >80-option deferred choices hydrate without value= and preserve unsaved drafts across sessions
+    from gradio import helpers as gr_helpers
+
+    saved_data_labels_sess = dict(shared.opts.data_labels)
+    saved_opts_data_sess = dict(shared.opts.data)
+    saved_settings_comps_sess = getattr(shared, "settings_components", None)
+    try:
+        choices_80 = [f"v{i:02d}" for i in range(80)]
+        choices_81 = [f"v{i:02d}" for i in range(81)]
+        shared.opts.data_labels["_test_quick_opt"] = options_mod.OptionInfo("q0", "Quick opt", gr.Dropdown, lambda: {"choices": ["q0", "q1"]}, section=("ui", "UI"))
+        shared.opts.data_labels["_test_opt80"] = options_mod.OptionInfo("v00", "List 80", gr.Dropdown, lambda: {"choices": list(choices_80)}, section=("ui", "UI"))
+        shared.opts.data_labels["_test_opt81"] = options_mod.OptionInfo("v00", "List 81", gr.Dropdown, lambda: {"choices": list(choices_81)}, section=("ui", "UI"))
+        shared.opts.data.update({"_test_quick_opt": "q0", "_test_opt80": "v00", "_test_opt81": "v00", "hidden_tabs": []})
+
+        sess_ui = ui_settings.UiSettings()
+        sess_ui.component_dict = {}
+        sess_ui.component_snapshots = {}
+        sess_ui.quicksettings_names = {"_test_quick_opt": 0}
+        sess_ui.quicksettings_list = [(0, "_test_quick_opt", shared.opts.data_labels["_test_quick_opt"])]
+
+        with tempfile.NamedTemporaryFile("w+", suffix=".json") as tmp_cfg_file, \
+             mock.patch.object(shared, "config_filename", tmp_cfg_file.name):
+            tmp_cfg_file.write("{}")
+            tmp_cfg_file.flush()
+
+            with gr.Blocks() as sess_demo:
+                sess_ui.dummy_component = gr.Label(visible=False)
+                sess_ui.add_quicksettings()
+                with gr.Tabs():
+                    with gr.TabItem("txt2media", id="txt2img"):
+                        gr.Textbox(value="prompt")
+                    with gr.TabItem("Settings", id="settings") as sess_tab:
+                        sess_ui.settings_tab = sess_tab
+                        sess_ui.submit = gr.Button("Apply settings")
+                        sess_ui.result = gr.HTML()
+                        for k in ("_test_opt80", "_test_opt81"):
+                            c = ui_settings.create_setting_component(k)
+                            sess_ui.component_dict[k] = c
+                            sess_ui.component_snapshots[k] = getattr(c, "_initial_setting_snapshot", None)
+                sess_ui.components = [
+                    sess_ui.component_dict.get(k, sess_ui.dummy_component)
+                    for k in shared.opts.data_labels.keys()
+                ]
+                sess_ui.add_functionality(sess_demo)
+
+            sess_cfg = sess_demo.get_config_file()
+            sess_props = {
+                c.get("props", {}).get("elem_id"): c.get("props", {})
+                for c in sess_cfg["components"]
+            }
+            deferred_html_ok = (
+                len(sess_props["setting__test_opt80"]["choices"]) == 80
+                and len(sess_props["setting__test_opt81"]["choices"]) == 1
+            )
+
+            load_dep_s = next(d for d in sess_cfg["dependencies"] if any(t[1] == "load" for t in d.get("targets", [])))
+            sel_dep_s = next(d for d in sess_cfg["dependencies"] if [sess_tab._id, "select"] in [list(t) for t in d.get("targets", [])])
+            sub_dep_s = next(d for d in sess_cfg["dependencies"] if [sess_ui.submit._id, "click"] in [list(t) for t in d.get("targets", [])])
+
+            load_fn_s = sess_demo.fns[load_dep_s["id"]].fn
+            sel_fn_s = sess_demo.fns[sel_dep_s["id"]].fn
+            sub_fn_s = sess_demo.fns[sub_dep_s["id"]].fn
+
+            idx_80 = sel_dep_s["outputs"].index(sess_ui.component_dict["_test_opt80"]._id)
+            idx_81 = sel_dep_s["outputs"].index(sess_ui.component_dict["_test_opt81"]._id)
+
+            def _make_submit_inputs(val80, val81):
+                mapping = {"_test_opt80": val80, "_test_opt81": val81}
+                return [mapping.get(k) for k in shared.opts.data_labels.keys()]
+
+            req_a = gr.Request(session_hash="session_a")
+            req_b = gr.Request(session_hash="session_b")
+
+            # Verify Gradio special_args injects gr.Request for load, select, and submit
+            sub_inputs_v03 = _make_submit_inputs("v03", "v03")
+            inj_load, *_ = gr_helpers.special_args(load_fn_s, inputs=[], request=req_a)
+            inj_sel, *_ = gr_helpers.special_args(sel_fn_s, inputs=[], request=req_a)
+            inj_sub, *_ = gr_helpers.special_args(sub_fn_s, inputs=list(sub_inputs_v03), request=req_a)
+            special_args_ok = (
+                inj_load == [req_a]
+                and inj_sel == [req_a]
+                and inj_sub == [req_a, *sub_inputs_v03]
+            )
+
+            # Session A 1st Settings entry: _test_opt80 skipped, _test_opt81 hydrates 81 choices WITHOUT value=
+            out_a1 = sel_fn_s(*inj_sel)
+            hydrate_a1_ok = (
+                out_a1[idx_80] == gr.skip()
+                and isinstance(out_a1[idx_81], dict)
+                and out_a1[idx_81].get("__type__") == "update"
+                and out_a1[idx_81].get("choices") == choices_81
+                and "value" not in out_a1[idx_81]
+            )
+
+            # Session A 2nd Settings entry (after unsaved client draft): both skipped -> draft preserved
+            out_a2 = sel_fn_s(req_a)
+            draft_before_save_ok = out_a2[idx_80] == gr.skip() and out_a2[idx_81] == gr.skip()
+
+            # Session A saves v03 via Apply settings, then starts new unsaved draft v05 -> next select still skips!
+            sub_fn_s(*inj_sub)
+            out_a3 = sel_fn_s(req_a)
+            draft_after_save_ok = (
+                shared.opts.data["_test_opt81"] == "v03"
+                and out_a3[idx_80] == gr.skip()
+                and out_a3[idx_81] == gr.skip()
+            )
+
+            # Session B 1st Settings entry: receives BOTH saved value='v03' AND full 81 choices
+            out_b1 = sel_fn_s(req_b)
+            sess_b_sync_ok = (
+                isinstance(out_b1[idx_81], dict)
+                and out_b1[idx_81].get("value") == "v03"
+                and out_b1[idx_81].get("choices") == choices_81
+            )
+
+            # Session B resets _test_opt80 & _test_opt81 back to initial 'v00' and clicks Apply settings
+            sub_fn_s(req_b, *_make_submit_inputs("v00", "v00"))
+            out_b2 = sel_fn_s(req_b)
+            # Session A re-enters Settings -> MUST receive value='v00' even though 'v00' equals initial HTML value!
+            out_a4 = sel_fn_s(req_a)
+            out_a5 = sel_fn_s(req_a)
+            revert_to_initial_ok = (
+                shared.opts.data["_test_opt81"] == "v00"
+                and out_b2[idx_81] == gr.skip()
+                and isinstance(out_a4[idx_80], dict)
+                and out_a4[idx_80].get("value") == "v00"
+                and isinstance(out_a4[idx_81], dict)
+                and out_a4[idx_81].get("value") == "v00"
+                and out_a5[idx_80] == gr.skip()
+                and out_a5[idx_81] == gr.skip()
+            )
+    finally:
+        shared.opts.data_labels.clear()
+        shared.opts.data_labels.update(saved_data_labels_sess)
+        shared.opts.data.clear()
+        shared.opts.data.update(saved_opts_data_sess)
+        shared.settings_components = saved_settings_comps_sess
+
+    checks["UiSettings hydrates >80 lazy choices without overwriting drafts and tracks dirty values per session"] = (
+        deferred_html_ok
+        and special_args_ok
+        and hydrate_a1_ok
+        and draft_before_save_ok
+        and draft_after_save_ok
+        and sess_b_sync_ok
+        and revert_to_initial_ok
+    )
+
     return checks
 
 

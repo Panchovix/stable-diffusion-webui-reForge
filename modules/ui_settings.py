@@ -1,5 +1,7 @@
+from collections import OrderedDict
 import html
 import json
+from typing import Optional
 import gradio as gr
 
 from modules import errors, ui_common, shared, script_callbacks, scripts, sd_models, sysinfo, timer, shared_items
@@ -43,10 +45,15 @@ def _clone_snapshot_data(obj):
     return obj
 
 
-def _setting_snapshot(key):
+def _setting_ui_value(key):
     info = opts.data_labels[key]
     html_fn = getattr(info, "_html_fn", None)
-    value = str(html_fn()).strip() if html_fn is not None else to_ui_value(key, getattr(opts, key))
+    return str(html_fn()).strip() if html_fn is not None else to_ui_value(key, getattr(opts, key))
+
+
+def _setting_snapshot(key):
+    info = opts.data_labels[key]
+    value = _setting_ui_value(key)
     raw_args = info.component_args() if callable(info.component_args) else info.component_args
     clean_args = {k: v for k, v in (raw_args or {}).items() if k not in {'precision'}}
     return value, raw_args, clean_args, (_clone_snapshot_data(value), _clone_snapshot_data(clean_args))
@@ -562,9 +569,65 @@ class UiSettings:
         if not in_demo(self.text_settings):
             self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(include_comments=False), visible="hidden")
 
+        def _snapshot_key(key):
+            return _setting_snapshot(key)[3]
+
+        quick_keys = [k for _i, k, _item in self.quicksettings_list if k in self.component_dict and in_demo(self.component_dict[k])]
+        quick_set = set(quick_keys)
+        all_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]
+        settings_keys = [k for k in all_keys if k not in quick_set]
+
+        recorded_snapshots = self.component_snapshots or {}
+        initial_snapshots = {
+            k: (
+                recorded_snapshots[k]
+                if recorded_snapshots.get(k) is not None
+                else getattr(self.component_dict[k], "_initial_setting_snapshot", None) or _snapshot_key(k)
+            )
+            for k in all_keys
+        }
+        initial_vals = {k: initial_snapshots[k][0] for k in all_keys}
+        initial_args = {k: initial_snapshots[k][1] for k in all_keys}
+        initial_json = opts.dumpjson(include_comments=False)
+        max_session_states = 128
+        session_states = OrderedDict()
+
+        def _get_session_state(request):
+            session_key = getattr(request, "session_hash", None) or "__default__"
+            state = session_states.get(session_key)
+            if state is not None:
+                session_states.move_to_end(session_key)
+                return state
+            state = {"vals": {}, "args": {}, "json": initial_json}
+            session_states[session_key] = state
+            while len(session_states) > max_session_states:
+                session_states.popitem(last=False)
+            return state
+
         if in_demo(self.submit) and in_demo(self.result):
+            _wrapped_submit = wrap_gradio_call_no_job(
+                lambda *args: (*self.run_settings(*args), self.next_model_revision()),
+                extra_outputs=[gr.update(), gr.update()],
+            )
+
+            def _on_settings_submit(request: Optional[gr.Request], *args):
+                res = _wrapped_submit(*args)
+                if getattr(request, "session_hash", None):
+                    state = _get_session_state(request)
+                    for key, submitted_val, comp in zip(opts.data_labels.keys(), args, self.components):
+                        if comp == self.dummy_component or key not in initial_vals:
+                            continue
+                        if getattr(opts.data_labels[key], "_html_fn", None) is not None:
+                            continue
+                        cur_val = _setting_ui_value(key)
+                        if from_ui_value(key, submitted_val) == from_ui_value(key, cur_val):
+                            state["vals"][key] = _clone_snapshot_data(cur_val)
+                    if res and isinstance(res[0], str):
+                        state["json"] = opts.dumpjson(include_comments=False)
+                return res
+
             self.submit.click(
-                fn=wrap_gradio_call_no_job(lambda *args: (*self.run_settings(*args), self.next_model_revision()), extra_outputs=[gr.update(), gr.update()]),
+                fn=_on_settings_submit,
                 inputs=self.components,
                 outputs=[self.text_settings, self.result, self.model_revision],
             )
@@ -624,47 +687,42 @@ class UiSettings:
                 show_progress="full",
             )
 
-        def _snapshot_key(key):
-            return _setting_snapshot(key)[3]
-
-        quick_keys = [k for _i, k, _item in self.quicksettings_list if k in self.component_dict and in_demo(self.component_dict[k])]
-        quick_set = set(quick_keys)
-        all_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]
-        settings_keys = [k for k in all_keys if k not in quick_set]
-
-        recorded_snapshots = self.component_snapshots or {}
-        initial_snapshots = {
-            k: (
-                recorded_snapshots[k]
-                if recorded_snapshots.get(k) is not None
-                else getattr(self.component_dict[k], "_initial_setting_snapshot", None) or _snapshot_key(k)
-            )
-            for k in all_keys
-        }
-        ever_dirty = set()
-        initial_json = opts.dumpjson(include_comments=False)
-
-        def _sync_keys(keys_list, include_json=False):
+        def _sync_keys(keys_list, include_json=False, request: Optional[gr.Request] = None):
+            state = _get_session_state(request)
             values = []
             for key in keys_list:
-                cur_snap = _snapshot_key(key)
-                if key in ever_dirty or cur_snap != initial_snapshots[key]:
-                    ever_dirty.add(key)
-                    cur_val, cur_args = cur_snap
+                cur_val, cur_args = _snapshot_key(key)
+                known_val = state["vals"].get(key, initial_vals[key])
+                known_args = state["args"].get(key, initial_args[key])
+                val_changed = cur_val != known_val
+                args_changed = cur_args != known_args
+                if val_changed:
+                    state["vals"][key] = _clone_snapshot_data(cur_val)
+                    state["args"][key] = _clone_snapshot_data(cur_args)
                     values.append(gr.update(value=cur_val, **cur_args))
+                elif args_changed:
+                    state["args"][key] = _clone_snapshot_data(cur_args)
+                    values.append(gr.update(**cur_args))
                 else:
                     values.append(gr.skip())
             if include_json:
                 cur_json = opts.dumpjson(include_comments=False)
-                values.append(cur_json if cur_json != initial_json else gr.skip())
+                if cur_json != state["json"]:
+                    state["json"] = cur_json
+                    values.append(cur_json)
+                else:
+                    values.append(gr.skip())
             return values[0] if len(values) == 1 else values
 
         include_text_settings = in_demo(self.text_settings)
         quick_outputs = [self.component_dict[k] for k in quick_keys] + ([self.text_settings] if include_text_settings else [])
 
         if quick_outputs:
+            def _on_demo_load(request: Optional[gr.Request] = None):
+                return _sync_keys(quick_keys, include_json=include_text_settings, request=request)
+
             demo.load(
-                fn=lambda: _sync_keys(quick_keys, include_json=include_text_settings),
+                fn=_on_demo_load,
                 inputs=[],
                 outputs=quick_outputs,
                 queue=False,
@@ -674,8 +732,11 @@ class UiSettings:
 
         settings_outputs = [self.component_dict[k] for k in settings_keys] + ([self.text_settings] if include_text_settings else [])
         if settings_outputs and getattr(self.settings_tab, '_id', None) in demo.blocks:
+            def _on_settings_select(request: Optional[gr.Request] = None):
+                return _sync_keys(settings_keys, include_json=include_text_settings, request=request)
+
             self.settings_tab.select(
-                fn=lambda: _sync_keys(settings_keys, include_json=include_text_settings),
+                fn=_on_settings_select,
                 inputs=[],
                 outputs=settings_outputs,
                 queue=False,

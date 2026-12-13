@@ -284,6 +284,104 @@ def _should_skip_gzip(scope):
 
 
 _INDEX_HTML_CACHE = {}
+_COVERED_VARY_HEADERS = frozenset({
+    "accept-encoding",
+    "host",
+    "x-forwarded-proto",
+    "x-forwarded-host",
+    "x-gradio-server",
+})
+_UNCACHEABLE_CC_DIRECTIVES = frozenset({
+    "no-store",
+    "no-cache",
+    "private",
+    "must-revalidate",
+})
+
+
+def _inspect_index_response_headers(status, raw_hdrs):
+    if status != 200:
+        return False, (), ()
+    ctypes = [hv for hk, hv in raw_hdrs if hk.lower() == b"content-type"]
+    if not ctypes or not all(b"text/html" in ct.lower() for ct in ctypes):
+        return False, (), ()
+    vary_tokens = []
+    vary_seen = set()
+    for hk, hv in raw_hdrs:
+        lhk = hk.lower()
+        if lhk in (b"set-cookie", b"content-encoding"):
+            return False, (), ()
+        elif lhk == b"cache-control":
+            for part in hv.decode("latin-1", errors="ignore").split(","):
+                tok = part.strip().lower()
+                if not tok:
+                    continue
+                name, sep, val = tok.partition("=")
+                name = name.strip()
+                if name in _UNCACHEABLE_CC_DIRECTIVES:
+                    return False, (), ()
+                if name in ("max-age", "s-maxage"):
+                    v = val.strip().strip('"')
+                    if not sep or not v.lstrip("-").isdigit() or int(v) <= 0:
+                        return False, (), ()
+        elif lhk == b"pragma":
+            if "no-cache" in hv.decode("latin-1", errors="ignore").lower():
+                return False, (), ()
+        elif lhk == b"vary":
+            for part in hv.decode("latin-1", errors="ignore").split(","):
+                tok = part.strip()
+                if not tok:
+                    continue
+                ltok = tok.lower()
+                if tok == "*" or ltok not in _COVERED_VARY_HEADERS:
+                    return False, (), ()
+                if ltok not in vary_seen:
+                    vary_seen.add(ltok)
+                    vary_tokens.append(tok)
+    base_hdrs = tuple(
+        (hk, hv)
+        for hk, hv in raw_hdrs
+        if hk.lower() not in (b"content-length", b"content-encoding", b"vary")
+    )
+    return True, base_hdrs, tuple(vary_tokens)
+
+
+def _dedupe_vary_in_message(message):
+    if message.get("type") != "http.response.start":
+        return
+    raw_hdrs = message.get("headers")
+    if not raw_hdrs:
+        return
+    vary_indices = [i for i, (hk, _) in enumerate(raw_hdrs) if hk.lower() == b"vary"]
+    if not vary_indices:
+        return
+    seen = set()
+    tokens = []
+    changed = False
+    for idx in vary_indices:
+        raw_val = raw_hdrs[idx][1].decode("latin-1", errors="ignore")
+        for part in raw_val.split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            ltok = tok.lower()
+            if ltok in seen:
+                changed = True
+            else:
+                seen.add(ltok)
+                tokens.append(tok)
+    if changed or len(vary_indices) > 1:
+        merged = ", ".join(tokens).encode("latin-1")
+        new_hdrs = []
+        inserted = False
+        for hk, hv in raw_hdrs:
+            if hk.lower() == b"vary":
+                if not inserted and tokens:
+                    new_hdrs.append((hk, merged))
+                    inserted = True
+            else:
+                new_hdrs.append((hk, hv))
+        message["headers"] = new_hdrs
 
 
 def setup_middleware(app):
@@ -323,8 +421,7 @@ def setup_middleware(app):
                 await self.app(scope, receive, send)
                 return
 
-            query_str = (scope.get("query_string") or b"").decode("latin-1", errors="ignore")
-            if "deep_link=" in query_str or "page=" in query_str:
+            if scope.get("query_string"):
                 await self.app(scope, receive, send)
                 return
 
@@ -333,7 +430,7 @@ def setup_middleware(app):
                 lk = hk.lower()
                 dict_headers[lk] = dict_headers[lk] + b", " + hv if lk in dict_headers else hv
 
-            if b"access-token" in dict_headers.get(b"cookie", b""):
+            if b"authorization" in dict_headers or b"access-token" in dict_headers.get(b"cookie", b""):
                 await self.app(scope, receive, send)
                 return
 
@@ -353,73 +450,71 @@ def setup_middleware(app):
             wants_gzip = b"gzip" in dict_headers.get(b"accept-encoding", b"").lower()
             cached = _INDEX_HTML_CACHE.get(cache_key)
             if cached is not None:
-                raw_body, gzip_body, content_type = cached
+                raw_body, identity_headers, gzip_body, gzip_headers = cached
                 if wants_gzip and len(raw_body) >= 1000:
-                    resp_headers = [
-                        (b"content-type", content_type),
-                        (b"content-encoding", b"gzip"),
-                        (b"vary", b"Accept-Encoding"),
-                        (b"content-length", str(len(gzip_body)).encode("ascii")),
-                    ]
+                    resp_headers = list(gzip_headers)
                     body_out = gzip_body
                 else:
-                    resp_headers = [
-                        (b"content-type", content_type),
-                        (b"vary", b"Accept-Encoding"),
-                        (b"content-length", str(len(raw_body)).encode("ascii")),
-                    ]
+                    resp_headers = list(identity_headers)
                     body_out = raw_body
                 await send({"type": "http.response.start", "status": 200, "headers": resp_headers})
                 await send({"type": "http.response.body", "body": body_out, "more_body": False})
                 return
 
-            start_ctype = None
+            start_base_hdrs = None
+            start_vary_tokens = ()
             chunks = []
             passthrough = False
 
             async def _capture_send(message):
-                nonlocal start_ctype, passthrough
+                nonlocal start_base_hdrs, start_vary_tokens, passthrough
                 if passthrough:
                     await send(message)
                     return
                 mtype = message.get("type")
                 if mtype == "http.response.start":
                     status = message.get("status", 0)
-                    raw_hdrs = message.get("headers") or []
-                    hdr_map = {k.lower(): v for k, v in raw_hdrs}
-                    ctype = hdr_map.get(b"content-type", b"")
-                    if (
-                        status != 200
-                        or b"text/html" not in ctype.lower()
-                        or b"set-cookie" in hdr_map
-                        or b"content-encoding" in hdr_map
-                    ):
+                    raw_hdrs = list(message.get("headers") or [])
+                    cacheable, base_hdrs, vary_tokens = _inspect_index_response_headers(status, raw_hdrs)
+                    if not cacheable:
                         passthrough = True
                         await send(message)
                         return
-                    start_ctype = ctype
+                    start_base_hdrs = base_hdrs
+                    start_vary_tokens = vary_tokens
                 elif mtype == "http.response.body":
                     chunks.append(message.get("body", b""))
-                    if not message.get("more_body", False) and start_ctype is not None:
+                    if not message.get("more_body", False) and start_base_hdrs is not None:
                         raw_body = b"".join(chunks)
-                        gzip_body = gzip.compress(raw_body, compresslevel=5)
+                        can_gzip = len(raw_body) >= 1000
+                        vary_list = list(start_vary_tokens)
+                        if can_gzip and not any(t.lower() == "accept-encoding" for t in vary_list):
+                            vary_list.append("Accept-Encoding")
+                        vary_hdr = ((b"vary", ", ".join(vary_list).encode("latin-1")),) if vary_list else ()
+                        identity_headers = (
+                            *start_base_hdrs,
+                            *vary_hdr,
+                            (b"content-length", str(len(raw_body)).encode("ascii")),
+                        )
+                        if can_gzip:
+                            gzip_body = gzip.compress(raw_body, compresslevel=5)
+                            gzip_headers = (
+                                *start_base_hdrs,
+                                (b"content-encoding", b"gzip"),
+                                *vary_hdr,
+                                (b"content-length", str(len(gzip_body)).encode("ascii")),
+                            )
+                        else:
+                            gzip_body = b""
+                            gzip_headers = identity_headers
                         if len(_INDEX_HTML_CACHE) >= 4:
                             _INDEX_HTML_CACHE.clear()
-                        _INDEX_HTML_CACHE[cache_key] = (raw_body, gzip_body, start_ctype)
-                        if wants_gzip and len(raw_body) >= 1000:
-                            resp_headers = [
-                                (b"content-type", start_ctype),
-                                (b"content-encoding", b"gzip"),
-                                (b"vary", b"Accept-Encoding"),
-                                (b"content-length", str(len(gzip_body)).encode("ascii")),
-                            ]
+                        _INDEX_HTML_CACHE[cache_key] = (raw_body, identity_headers, gzip_body, gzip_headers)
+                        if wants_gzip and can_gzip:
+                            resp_headers = list(gzip_headers)
                             body_out = gzip_body
                         else:
-                            resp_headers = [
-                                (b"content-type", start_ctype),
-                                (b"vary", b"Accept-Encoding"),
-                                (b"content-length", str(len(raw_body)).encode("ascii")),
-                            ]
+                            resp_headers = list(identity_headers)
                             body_out = raw_body
                         await send({"type": "http.response.start", "status": 200, "headers": resp_headers})
                         await send({"type": "http.response.body", "body": body_out, "more_body": False})
@@ -435,7 +530,12 @@ def setup_middleware(app):
             if _should_skip_gzip(scope):
                 await self.app(scope, receive, send)
                 return
-            await super().__call__(scope, receive, send)
+
+            async def _dedup_vary_send(message):
+                _dedupe_vary_in_message(message)
+                await send(message)
+
+            await super().__call__(scope, receive, _dedup_vary_send)
 
     app.middleware_stack = None  # reset current middleware to allow modifying user provided list
     app.add_middleware(_CachedIndexHTMLMiddleware, fastapi_app=app)
