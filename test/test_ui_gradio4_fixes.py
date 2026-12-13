@@ -948,6 +948,85 @@ def ui_gradio4_checks():
         stealth_infotext.read_info_from_image_stealth(ro_params.image) == "Steps: 10, Sampler: Euler"
     )
 
+    # Cold-boot ui_tab_order / hidden_tabs choices populated before render + construction-time snapshot sync
+    from modules import shared_items, ui_components
+    saved_tab_names = list(getattr(shared, "tab_names", []))
+    saved_settings_comps = getattr(shared, "settings_components", None)
+    saved_data_labels = dict(shared.opts.data_labels)
+    late_backing = []
+    try:
+        shared.tab_names = []
+        shared.opts.data_labels["_test_late_mutated_list"] = options_mod.OptionInfo(
+            [],
+            "Late mutated test setting",
+            ui_components.DropdownMulti,
+            lambda: {"choices": late_backing},
+            section=("ui", "User interface"),
+        )
+        with tempfile.NamedTemporaryFile("w+", suffix=".json") as tmp_uiconf, \
+             mock.patch.dict(shared.opts.data, {"ui_tab_order": ["txt2media"], "hidden_tabs": []}), \
+             mock.patch.object(shared_items, "callbacks_order_settings", return_value={}), \
+             mock.patch.object(shared_items, "postprocessing_scripts", return_value=[]):
+            tmp_uiconf.write("{}")
+            tmp_uiconf.flush()
+            ls_cold = ui_loadsave.UiLoadsave(tmp_uiconf.name)
+            cold_settings = ui_settings.UiSettings()
+            dummy_cold = gr.Label(visible=False, render=False)
+            cold_settings.create_ui(ls_cold, dummy_cold)
+            empty_before_refresh = (
+                cold_settings.component_dict["ui_tab_order"].choices == []
+                and cold_settings.component_dict["hidden_tabs"].choices == []
+            )
+            shared.tab_names = ["txt2media", "img2img", "Video", "Audio", "Settings"]
+            cold_settings.refresh_dynamic_components()
+            late_backing.append("late_choice")
+            with gr.Blocks() as cold_demo:
+                cold_settings.add_quicksettings()
+                with gr.Tabs():
+                    with gr.TabItem("Settings", id="settings") as cold_tab:
+                        cold_settings.interface.render()
+                    cold_settings.settings_tab = cold_tab
+                cold_settings.add_functionality(cold_demo)
+
+            cold_cfg = cold_demo.get_config_file()
+            comp_by_elem_id = {
+                c.get("props", {}).get("elem_id"): c.get("props", {})
+                for c in cold_cfg["components"]
+            }
+            expected_tab_choices = [(t, t) for t in shared.tab_names]
+            norm_choices = lambda ch: [tuple(x) for x in (ch or [])]
+            initial_props_ok = (
+                norm_choices(comp_by_elem_id.get("setting_ui_tab_order", {}).get("choices")) == expected_tab_choices
+                and comp_by_elem_id.get("setting_ui_tab_order", {}).get("value") == ["txt2media"]
+                and norm_choices(comp_by_elem_id.get("setting_hidden_tabs", {}).get("choices")) == expected_tab_choices
+            )
+            select_dep = next(
+                d for d in cold_cfg["dependencies"]
+                if [cold_tab._id, "select"] in [list(t) for t in d.get("targets", [])]
+            )
+            select_fn = cold_demo.fns[select_dep["id"]].fn
+            select_out = select_fn()
+            late_comp_id = cold_settings.component_dict["_test_late_mutated_list"]._id
+            late_idx = select_dep["outputs"].index(late_comp_id)
+            late_upd = select_out[late_idx]
+            tab_idx = select_dep["outputs"].index(cold_settings.component_dict["ui_tab_order"]._id)
+            tab_upd = select_out[tab_idx]
+            late_sync_ok = (
+                isinstance(late_upd, dict)
+                and late_upd.get("__type__") == "update"
+                and late_upd.get("choices") == ["late_choice"]
+                and tab_upd == gr.skip()
+            )
+    finally:
+        shared.tab_names = saved_tab_names
+        shared.settings_components = saved_settings_comps
+        shared.opts.data_labels.clear()
+        shared.opts.data_labels.update(saved_data_labels)
+
+    checks["cold-boot ui_tab_order and hidden_tabs populate choices before render and sync late mutations"] = (
+        empty_before_refresh and initial_props_ok and late_sync_ok
+    )
+
     return checks
 
 

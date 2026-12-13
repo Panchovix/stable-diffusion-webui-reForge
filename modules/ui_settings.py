@@ -31,29 +31,37 @@ def from_ui_value(key, value):
     return value
 
 
-def get_value_for_setting(key):
+def _clone_snapshot_data(obj):
+    if isinstance(obj, list):
+        return [_clone_snapshot_data(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_clone_snapshot_data(x) for x in obj)
+    if isinstance(obj, dict):
+        return {k: _clone_snapshot_data(v) for k, v in obj.items()}
+    if isinstance(obj, set):
+        return {_clone_snapshot_data(x) for x in obj}
+    return obj
+
+
+def _setting_snapshot(key):
     info = opts.data_labels[key]
     html_fn = getattr(info, "_html_fn", None)
     value = str(html_fn()).strip() if html_fn is not None else to_ui_value(key, getattr(opts, key))
+    raw_args = info.component_args() if callable(info.component_args) else info.component_args
+    clean_args = {k: v for k, v in (raw_args or {}).items() if k not in {'precision'}}
+    return value, raw_args, clean_args, (_clone_snapshot_data(value), _clone_snapshot_data(clean_args))
 
-    args = info.component_args() if callable(info.component_args) else info.component_args or {}
-    args = {k: v for k, v in args.items() if k not in {'precision'}}
 
-    return gr.update(value=value, **args)
+def get_value_for_setting(key):
+    value, _raw_args, clean_args, _snap = _setting_snapshot(key)
+
+    return gr.update(value=value, **clean_args)
 
 
 def create_setting_component(key, is_quicksettings=False):
     info = opts.data_labels[key]
-
-    def fun():
-        html_fn = getattr(info, "_html_fn", None)
-        if html_fn is not None:
-            return str(html_fn()).strip()
-        raw = opts.data[key] if key in opts.data else info.default
-        return to_ui_value(key, raw)
+    val, args, _clean_args, snapshot = _setting_snapshot(key)
     t = type(info.default)
-
-    args = info.component_args() if callable(info.component_args) else info.component_args
 
     if info.component is not None:
         comp = info.component
@@ -69,19 +77,22 @@ def create_setting_component(key, is_quicksettings=False):
     elem_id = f"setting_{key}"
 
     if comp == gr.State:
-        return gr.State(fun())
+        res = gr.State(val)
+        res._initial_setting_snapshot = snapshot
+        return res
 
     if info.refresh is not None:
         if is_quicksettings:
-            res = comp(label=info.label, value=fun(), elem_id=elem_id, **(args or {}))
+            res = comp(label=info.label, value=val, elem_id=elem_id, **(args or {}))
             ui_common.create_refresh_button(res, info.refresh, info.component_args, f"refresh_{key}")
         else:
             with FormRow():
-                res = comp(label=info.label, value=fun(), elem_id=elem_id, **(args or {}))
+                res = comp(label=info.label, value=val, elem_id=elem_id, **(args or {}))
                 ui_common.create_refresh_button(res, info.refresh, info.component_args, f"refresh_{key}")
     else:
-        res = comp(label=info.label, value=fun(), elem_id=elem_id, **(args or {}))
+        res = comp(label=info.label, value=val, elem_id=elem_id, **(args or {}))
 
+    res._initial_setting_snapshot = snapshot
     return res
 
 
@@ -102,6 +113,7 @@ class UiSettings:
     interface = None
     components = None
     component_dict = None
+    component_snapshots = None
     dummy_component = None
     quicksettings_list = None
     quicksettings_names = None
@@ -229,6 +241,7 @@ class UiSettings:
     def create_ui(self, loadsave, dummy_component):
         self.components = []
         self.component_dict = {}
+        self.component_snapshots = {}
         self.dummy_component = dummy_component
 
         shared.settings_components = self.component_dict
@@ -285,6 +298,7 @@ class UiSettings:
                     else:
                         component = create_setting_component(k)
                         self.component_dict[k] = component
+                        self.component_snapshots[k] = getattr(component, "_initial_setting_snapshot", None)
                         self.components.append(component)
 
                 if current_tab is not None:
@@ -450,11 +464,61 @@ class UiSettings:
 
         self.interface = settings_interface
 
+    def refresh_dynamic_components(self, keys=None):
+        if not self.component_dict:
+            return
+        if self.component_snapshots is None:
+            self.component_snapshots = {}
+        target_keys = list(keys) if keys is not None else [
+            k for k in self.component_dict
+            if k in opts.data_labels and (
+                callable(opts.data_labels[k].component_args)
+                or getattr(opts.data_labels[k], "_html_fn", None) is not None
+            )
+        ]
+        for k in target_keys:
+            comp = self.component_dict.get(k)
+            if comp is None or comp == self.dummy_component or k not in opts.data_labels:
+                continue
+            val, _raw_args, clean_args, cur_snap = _setting_snapshot(k)
+            prev_snap = self.component_snapshots.get(k)
+            if prev_snap == cur_snap:
+                continue
+            applied_args = dict(prev_snap[1]) if prev_snap is not None else {}
+            if "choices" in clean_args and isinstance(comp, (gr.Dropdown, gr.CheckboxGroup, gr.Radio)):
+                choices = clean_args["choices"]
+                comp.choices = (
+                    [tuple(c) if isinstance(c, (tuple, list)) else (str(c), c) for c in choices]
+                    if choices
+                    else []
+                )
+                if isinstance(comp, gr.Dropdown):
+                    comp._value_description = (
+                        f"one{' or more' if comp.multiselect else ''} of "
+                        f"{[c[1] if isinstance(c, tuple) else c for c in comp.choices]}"
+                    )
+                applied_args["choices"] = _clone_snapshot_data(choices)
+            if isinstance(comp, gr.Dropdown):
+                for attr in ("allow_custom_value", "max_choices"):
+                    if attr in clean_args:
+                        setattr(comp, attr, clean_args[attr])
+                        applied_args[attr] = _clone_snapshot_data(clean_args[attr])
+            post_val = comp.postprocess(val) if hasattr(comp, "postprocess") else val
+            if hasattr(post_val, "model_dump"):
+                post_val = post_val.model_dump()
+            comp.value = post_val
+            new_snap = (_clone_snapshot_data(val), applied_args)
+            self.component_snapshots[k] = new_snap
+            comp._initial_setting_snapshot = new_snap
+
     def add_quicksettings(self):
+        if self.component_snapshots is None:
+            self.component_snapshots = {}
         with gr.Row(elem_id="quicksettings", variant="compact") as quicksettings_row:
             for _i, k, _item in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
                 component = create_setting_component(k, is_quicksettings=True)
                 self.component_dict[k] = component
+                self.component_snapshots[k] = getattr(component, "_initial_setting_snapshot", None)
         root = gr.context.Context.root_block
         for comp in (self.model_revision, self.text_settings):
             if comp is not None and (root is None or getattr(comp, "_id", None) not in root.blocks):
@@ -535,19 +599,22 @@ class UiSettings:
             )
 
         def _snapshot_key(key):
-            info = opts.data_labels[key]
-            html_fn = getattr(info, "_html_fn", None)
-            value = str(html_fn()).strip() if html_fn is not None else to_ui_value(key, getattr(opts, key))
-            args = info.component_args() if callable(info.component_args) else info.component_args or {}
-            args = {ak: av for ak, av in args.items() if ak not in {'precision'}}
-            return value, args
+            return _setting_snapshot(key)[3]
 
         quick_keys = [k for _i, k, _item in self.quicksettings_list if k in self.component_dict and in_demo(self.component_dict[k])]
         quick_set = set(quick_keys)
         all_keys = [k for k in opts.data_labels.keys() if k in self.component_dict and in_demo(self.component_dict[k])]
         settings_keys = [k for k in all_keys if k not in quick_set]
 
-        initial_snapshots = {k: _snapshot_key(k) for k in all_keys}
+        recorded_snapshots = self.component_snapshots or {}
+        initial_snapshots = {
+            k: (
+                recorded_snapshots[k]
+                if recorded_snapshots.get(k) is not None
+                else getattr(self.component_dict[k], "_initial_setting_snapshot", None) or _snapshot_key(k)
+            )
+            for k in all_keys
+        }
         ever_dirty = set()
         initial_json = opts.dumpjson()
 

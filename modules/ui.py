@@ -1004,6 +1004,8 @@ def create_ui():
         if any(name in renamed for name in saved):
             opts.data[key] = [renamed.get(name, name) for name in saved]
 
+    settings.refresh_dynamic_components()
+
     with gr.Blocks(analytics_enabled=False, title="Stable Diffusion") as demo:
         settings.add_quicksettings()
         if "Settings" in shared.opts.hidden_tabs:
