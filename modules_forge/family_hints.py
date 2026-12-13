@@ -600,6 +600,7 @@ HINTS = {
     'LotusD': {'label': 'Lotus', 'kind': 'other', 'rejected': 'depth and normal estimation model on SD2, which reForge does not load'},
     'Trellis2': {'label': 'TRELLIS.2', 'kind': 'other', 'rejected': '3D asset model, which reForge does not load'},
     'Direct3DV3': {'label': 'Direct3D v3', 'kind': 'other', 'rejected': '3D shape model, which reForge does not load'},
+    'Direct3DV3_1_1': {'label': 'Direct3D v3 1.1', 'kind': 'other', 'rejected': '3D shape model, which reForge does not load'},
     'Hunyuan3Dv2': {'label': 'Hunyuan3D 2.0', 'kind': 'other', 'rejected': '3D shape model, which reForge does not load'},
     'Hunyuan3Dv2_1': {'label': 'Hunyuan3D 2.1', 'kind': 'other', 'rejected': '3D shape model, which reForge does not load'},
     'Hunyuan3Dv2mini': {'label': 'Hunyuan3D 2.0 mini', 'kind': 'other', 'rejected': '3D shape model, which reForge does not load'},

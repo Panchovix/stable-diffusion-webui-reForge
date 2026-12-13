@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "35415aed11de69d5aee991790e29648e3dabfacd",
-  "describe": "v0.48.0-20-g35415aed"
+  "commit": "6fe8a34635f29664a0e2b12cc135c4426fe24dda",
+  "describe": "v0.48.0-24-g6fe8a346"
  },
  "flags": [
   "--async-offload",
@@ -105,6 +105,7 @@
   "--bf16-vae",
   "--cpu",
   "--cpu-vae",
+  "--cuda-malloc",
   "--default-device",
   "--deterministic",
   "--disable-async-offload",
@@ -1844,6 +1845,7 @@
    "CosmosT2V",
    "DepthAnything3",
    "Direct3DV3",
+   "Direct3DV3_1_1",
    "ErnieImage",
    "Fibo2",
    "Flux",

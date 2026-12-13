@@ -1,6 +1,6 @@
 # Supported models
 
-The model classes the backend registers in `comfy.supported_models.models`, in detection order, at the ComfyUI commit in `comfy_upstream.txt` (114 classes). reForge adds one more at startup, `SDXL_flux2` (SDXL with a 32-channel Flux.2 latent, `modules_forge/families.py`), which takes the A1111 path.
+The model classes the backend registers in `comfy.supported_models.models`, in detection order, at the ComfyUI commit in `comfy_upstream.txt` (115 classes). reForge adds one more at startup, `SDXL_flux2` (SDXL with a 32-channel Flux.2 latent, `modules_forge/families.py`), which takes the A1111 path.
 
 What each status means:
 
@@ -141,4 +141,6 @@ How the classes without hints for every part load by role:
 | `CogVideoX_T2V` | CogVideoX text to video, video | loads, not verified |
 | `SVD_img2vid` | Stable Video Diffusion, image to video | loads, not verified |
 | `Trellis2` | TRELLIS.2, 3D | 3D tab (`TRELLIS.2` textured `.glb`) and `/sdapi/v1/3d/run`, GPU-verified (excluded from checkpoint list) |
+| `Direct3DV3_1_1` | Direct3D v3 1.1, 3D shape | not supported (rejected at load: 3D) |
+| `Direct3DV3` | Direct3D v3, 3D shape | not supported (rejected at load: 3D) |
 | `DepthAnything3` | Depth Anything 3, depth estimation | Extras (Depth & Geometry) and ControlNet (`depth_anything_3`), GPU-verified (excluded from checkpoint list) |
