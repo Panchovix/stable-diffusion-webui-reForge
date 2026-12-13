@@ -28,19 +28,17 @@ function updateHrCfgScaleState() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', function() {
-    const hrCfgScale = gradioApp().getElementById('txt2img_hr_cfg');
-    if (hrCfgScale) {
-        const input = hrCfgScale.querySelector('input');
-        if (input) {
-            input.addEventListener('input', updateHrCfgScaleState);
-            input.addEventListener('change', updateHrCfgScaleState);
-
-            updateHrCfgScaleState();
-        }
-    }
-});
-
-onUiUpdate(function() {
+function bindHrCfgScaleInput(input) {
+    if (!input || input.dataset.hrCfgBound === "1") return;
+    input.dataset.hrCfgBound = "1";
+    input.addEventListener("input", updateHrCfgScaleState);
+    input.addEventListener("change", updateHrCfgScaleState);
     updateHrCfgScaleState();
-});
+}
+
+if (typeof onElementMounted === "function") {
+    onElementMounted("#txt2img_hr_cfg input", bindHrCfgScaleInput);
+}
+if (typeof onAfterUiUpdate === "function") {
+    onAfterUiUpdate(updateHrCfgScaleState);
+}

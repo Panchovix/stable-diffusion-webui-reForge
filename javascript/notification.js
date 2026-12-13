@@ -15,9 +15,17 @@ onAfterUiUpdate(function() {
         }
     }
 
-    const galleryPreviews = gradioApp().querySelectorAll('div[id^="tab_"] div[id$="_results"] .thumbnail-item > img');
+    const tabs = typeof generationTabs !== "undefined" ? generationTabs : ["txt2img", "img2img", "video", "audio"];
+    const app = gradioApp();
+    const galleryPreviews = [];
+    for (const tab of tabs) {
+        const resultsEl = app.getElementById(tab + "_results");
+        if (resultsEl) {
+            galleryPreviews.push(...resultsEl.querySelectorAll('.thumbnail-item > img'));
+        }
+    }
 
-    if (galleryPreviews == null) return;
+    if (galleryPreviews.length === 0) return;
 
     const headImg = galleryPreviews[0]?.src;
 

@@ -1,7 +1,8 @@
 (function() {
-    const DEBOUNCE_MS = 180;
     let liveInputElemIds = null;
     let dirtyEl = null;
+    let dirtyInputType = 'insertText';
+    let dirtyData = null;
     let timerId = null;
 
     function getLiveInputIds() {
@@ -47,14 +48,32 @@
         }
         const el = dirtyEl;
         if (!el) return;
+        const typeToSend = dirtyInputType || 'insertText';
+        const dataToSend = dirtyData;
         dirtyEl = null;
+        dirtyInputType = 'insertText';
+        dirtyData = null;
         if (!el.isConnected) return;
-        el.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText'}));
+        el.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            inputType: typeToSend,
+            data: dataToSend
+        }));
     }
 
     function install() {
         document.addEventListener('input', function(e) {
             if (!e.isTrusted) return;
+            if (e.isComposing) {
+                if (timerId !== null && dirtyEl === e.target) {
+                    clearTimeout(timerId);
+                    timerId = null;
+                    dirtyEl = null;
+                    dirtyInputType = 'insertText';
+                    dirtyData = null;
+                }
+                return;
+            }
             const el = e.target;
             if (!shouldDebounce(el)) return;
             if (dirtyEl && dirtyEl !== el) {
@@ -62,8 +81,11 @@
             }
             e.stopImmediatePropagation();
             dirtyEl = el;
+            dirtyInputType = e.inputType || 'insertText';
+            dirtyData = e.data !== undefined ? e.data : null;
             if (timerId !== null) clearTimeout(timerId);
-            timerId = setTimeout(flushDirty, DEBOUNCE_MS);
+            const delay = el.classList && el.classList.contains('autocomplete') ? 75 : 150;
+            timerId = setTimeout(flushDirty, delay);
         }, true);
 
         for (const evtName of ['change', 'blur']) {

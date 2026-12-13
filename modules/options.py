@@ -269,10 +269,11 @@ class Options:
         if call:
             func()
 
-    def dumpjson(self):
+    def dumpjson(self, include_comments=True):
         d = {k: self.data.get(k, v.default) for k, v in self.data_labels.items()}
-        d["_comments_before"] = {k: v.comment_before for k, v in self.data_labels.items() if v.comment_before is not None}
-        d["_comments_after"] = {k: v.comment_after for k, v in self.data_labels.items() if v.comment_after is not None}
+        if include_comments:
+            d["_comments_before"] = {k: v.comment_before for k, v in self.data_labels.items() if v.comment_before is not None}
+            d["_comments_after"] = {k: v.comment_after for k, v in self.data_labels.items() if v.comment_after is not None}
 
         item_categories = {}
         for item in self.data_labels.values():
@@ -287,6 +288,12 @@ class Options:
         d["_categories"] = [[v, k] for k, v in item_categories.items()] + [["Defaults", "Other"]]
 
         return json.dumps(d)
+
+    def dump_comments(self):
+        return {
+            "_comments_before": {k: v.comment_before for k, v in self.data_labels.items() if v.comment_before is not None},
+            "_comments_after": {k: v.comment_after for k, v in self.data_labels.items() if v.comment_after is not None},
+        }
 
     def add_option(self, key, info):
         self.data_labels[key] = info

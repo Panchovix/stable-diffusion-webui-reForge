@@ -514,10 +514,10 @@ def create_tab(tabname):
             )
 
             steps = runner.script('Sampler').steps
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(ui.update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
-            toprow.token_button.click(fn=wrap_queued_call(ui.update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
-            toprow.negative_token_button.click(fn=wrap_queued_call(ui.update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
+            toprow.ui_styles.dropdown.change(fn=ui.update_token_counter, inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], queue=False, show_progress="hidden")
+            toprow.ui_styles.dropdown.change(fn=ui.update_negative_prompt_token_counter, inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], queue=False, show_progress="hidden")
+            toprow.token_button.click(fn=ui.update_token_counter, inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], queue=False, show_progress="hidden")
+            toprow.negative_token_button.click(fn=ui.update_negative_prompt_token_counter, inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], queue=False, show_progress="hidden")
 
         extra_networks_ui = ui_extra_networks.create_ui(interface, [generation_tab], tabname, lazy=True)
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)

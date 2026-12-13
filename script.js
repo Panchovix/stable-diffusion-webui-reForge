@@ -85,7 +85,12 @@ function onUiLoaded(callback) {
  * Gradio 6 only mounts closed accordion contents when first opened.
  */
 function onElementMounted(selector, callback) {
-    elementMountedCallbacks.push({selector, callback, seen: new WeakSet()});
+    const entry = {selector, callback, seen: new WeakSet(), initialized: false};
+    elementMountedCallbacks.push(entry);
+    if (executedOnLoaded) {
+        entry.initialized = true;
+        sweepMountedEntry(entry, [gradioApp()]);
+    }
 }
 
 /**
@@ -129,12 +134,72 @@ function executeCallbacks(queue, arg) {
     }
 }
 
-function executeElementMountedCallbacks() {
-    for (const {selector, callback, seen} of elementMountedCallbacks) {
-        for (const elem of gradioApp().querySelectorAll(selector)) {
-            if (seen.has(elem)) continue;
-            seen.add(elem);
-            executeCallbacks([callback], elem);
+function isIgnoredOverlayMutation(record) {
+    if (!record || record.type !== 'childList' || !record.target) return false;
+    const targetElem = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+    return Boolean(targetElem && targetElem.closest && targetElem.closest('.autocompleteResults, .tac_Ruby, #context-menu, .token-counter'));
+}
+
+function sweepMountedEntry(entry, roots) {
+    const app = gradioApp();
+    for (const root of roots) {
+        if (!root) continue;
+        if (root !== app && root.isConnected === false) continue;
+        if (root.nodeType === 1 && root.matches && root.matches(entry.selector) && !entry.seen.has(root)) {
+            entry.seen.add(root);
+            executeCallbacks([entry.callback], root);
+        }
+        if (root.querySelectorAll) {
+            for (const elem of root.querySelectorAll(entry.selector)) {
+                if (!entry.seen.has(elem)) {
+                    entry.seen.add(elem);
+                    executeCallbacks([entry.callback], elem);
+                }
+            }
+        }
+    }
+}
+
+function collectAddedElementRoots(records) {
+    const addedSet = new Set();
+    for (const record of records) {
+        if (!record.addedNodes) continue;
+        for (const node of record.addedNodes) {
+            if (node.nodeType === 1 && node.isConnected) {
+                addedSet.add(node);
+            }
+        }
+    }
+    if (addedSet.size <= 1) {
+        return Array.from(addedSet);
+    }
+    const roots = [];
+    for (const node of addedSet) {
+        let hasAddedAncestor = false;
+        let p = node.parentElement;
+        while (p) {
+            if (addedSet.has(p)) {
+                hasAddedAncestor = true;
+                break;
+            }
+            p = p.parentElement;
+        }
+        if (!hasAddedAncestor) {
+            roots.push(node);
+        }
+    }
+    return roots;
+}
+
+function executeElementMountedCallbacks(roots) {
+    const targetRoots = roots !== undefined ? roots : [gradioApp()];
+    if (!targetRoots || targetRoots.length === 0) return;
+    for (const entry of elementMountedCallbacks) {
+        if (!entry.initialized) {
+            entry.initialized = true;
+            sweepMountedEntry(entry, [gradioApp()]);
+        } else {
+            sweepMountedEntry(entry, targetRoots);
         }
     }
 }
@@ -156,16 +221,41 @@ var executedOnLoaded = false;
 
 document.addEventListener("DOMContentLoaded", function() {
     var mutationObserver = new MutationObserver(function(m) {
+        const hasRecords = Array.isArray(m) && m.length > 0;
+        const relevant = hasRecords ? m.filter(r => !isIgnoredOverlayMutation(r)) : [];
+        if (executedOnLoaded && hasRecords && relevant.length === 0) return;
+
         if (!executedOnLoaded && (gradioApp().querySelector('#txt2img_prompt') || gradioApp().querySelector('#footer'))) {
             executedOnLoaded = true;
             executeCallbacks(uiLoadedCallbacks);
+            const app = gradioApp();
+            for (const entry of elementMountedCallbacks) {
+                if (!entry.initialized) {
+                    entry.initialized = true;
+                    sweepMountedEntry(entry, [app]);
+                }
+            }
+        } else if (executedOnLoaded) {
+            let hasInitializedEntries = false;
+            let app = null;
+            for (const entry of elementMountedCallbacks) {
+                if (!entry.initialized) {
+                    entry.initialized = true;
+                    if (!app) app = gradioApp();
+                    sweepMountedEntry(entry, [app]);
+                } else {
+                    hasInitializedEntries = true;
+                }
+            }
+            if (hasInitializedEntries) {
+                const addedRoots = collectAddedElementRoots(relevant);
+                if (addedRoots.length > 0) {
+                    executeElementMountedCallbacks(addedRoots);
+                }
+            }
         }
 
-        if (executedOnLoaded) {
-            executeElementMountedCallbacks();
-        }
-
-        executeCallbacks(uiUpdateCallbacks, m);
+        executeCallbacks(uiUpdateCallbacks, relevant);
         scheduleAfterUiUpdateCallbacks();
         const newTab = get_uiCurrentTab();
         if (newTab && (newTab !== uiCurrentTab)) {

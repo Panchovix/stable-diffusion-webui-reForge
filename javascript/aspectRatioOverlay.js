@@ -92,7 +92,9 @@ onAfterUiUpdate(function() {
     if (tabImg2img) {
         var inImg2img = tabImg2img.style.display !== "none";
         if (inImg2img) {
-            let inputs = gradioApp().querySelectorAll('input');
+            let inputs = tabImg2img.querySelectorAll
+                ? tabImg2img.querySelectorAll('#img2img_width input, #img2img_height input')
+                : gradioApp().querySelectorAll('input');
             inputs.forEach(function(e) {
                 var is_width = Boolean(e.closest('#img2img_width'));
                 var is_height = Boolean(e.closest('#img2img_height'));

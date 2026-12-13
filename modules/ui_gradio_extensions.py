@@ -55,7 +55,13 @@ def css_html():
     return head
 
 
+reload_generation = 0
+
+
 def reload_javascript():
+    global reload_generation
+    reload_generation += 1
+
     js = javascript_html()
     css = css_html()
 

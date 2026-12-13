@@ -195,9 +195,12 @@ def update_token_counter(text, steps, styles, *, is_positive=True):
     except Exception:
         return "<span class='gr-box gr-text-input' title='No model loaded yet. Token count updates once a checkpoint is loaded.'>?/?</span>"
 
-    flat_prompts = reduce(lambda list1, list2: list1+list2, prompt_schedules)
-    prompts = [prompt_text for step, prompt_text in flat_prompts]
-    token_count, max_length = max([model_hijack.get_prompt_lengths(prompt, cond_stage_model) for prompt in prompts], key=lambda args: args[0])
+    try:
+        flat_prompts = reduce(lambda list1, list2: list1+list2, prompt_schedules)
+        prompts = [prompt_text for step, prompt_text in flat_prompts]
+        token_count, max_length = max([model_hijack.get_prompt_lengths(prompt, cond_stage_model) for prompt in prompts], key=lambda args: args[0])
+    except Exception:
+        return "<span class='gr-box gr-text-input' title='Token count temporarily unavailable while model is reloading.'>?/?</span>"
     return f"<span class='gr-box gr-text-input'>{token_count}{'' if max_length is None else f'/{max_length}'}</span>"
 
 
@@ -551,10 +554,10 @@ def create_ui():
                 height,
             ]
 
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
-            toprow.token_button.click(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
-            toprow.negative_token_button.click(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
+            toprow.ui_styles.dropdown.change(fn=update_token_counter, inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], queue=False, show_progress="hidden")
+            toprow.ui_styles.dropdown.change(fn=update_negative_prompt_token_counter, inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], queue=False, show_progress="hidden")
+            toprow.token_button.click(fn=update_token_counter, inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], queue=False, show_progress="hidden")
+            toprow.negative_token_button.click(fn=update_negative_prompt_token_counter, inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], queue=False, show_progress="hidden")
 
         extra_networks_ui = ui_extra_networks.create_ui(txt2img_interface, [txt2img_generation_tab], 'txt2img', lazy=True)
         ui_extra_networks.setup_ui(extra_networks_ui, output_panel.gallery)
@@ -903,10 +906,10 @@ def create_ui():
                 denoising_strength=denoising_strength,
             )
 
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
-            toprow.ui_styles.dropdown.change(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
-            toprow.token_button.click(fn=wrap_queued_call(update_token_counter), inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], show_progress=False)
-            toprow.negative_token_button.click(fn=wrap_queued_call(update_negative_prompt_token_counter), inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], show_progress=False)
+            toprow.ui_styles.dropdown.change(fn=update_token_counter, inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], queue=False, show_progress="hidden")
+            toprow.ui_styles.dropdown.change(fn=update_negative_prompt_token_counter, inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], queue=False, show_progress="hidden")
+            toprow.token_button.click(fn=update_token_counter, inputs=[toprow.prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.token_counter], queue=False, show_progress="hidden")
+            toprow.negative_token_button.click(fn=update_negative_prompt_token_counter, inputs=[toprow.negative_prompt, steps, toprow.ui_styles.dropdown], outputs=[toprow.negative_token_counter], queue=False, show_progress="hidden")
 
             img2img_paste_fields = [
                 (toprow.prompt, "Prompt"),
@@ -1007,12 +1010,13 @@ def create_ui():
     settings.refresh_dynamic_components()
 
     with gr.Blocks(analytics_enabled=False, title="Stable Diffusion") as demo:
+        demo.show_api = False
         settings.add_quicksettings()
         if "Settings" in shared.opts.hidden_tabs:
             if getattr(settings.model_revision, '_id', None) not in demo.blocks:
                 settings.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible="hidden")
             if getattr(settings.text_settings, '_id', None) not in demo.blocks:
-                settings.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible="hidden")
+                settings.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(include_comments=False), visible="hidden")
         sampling_info_box = gr.HTML(value="", visible=False, elem_id="sd_model_sampling_info")
         family_controls.model_parts(settings)
         if multigpu.has_gpu():
@@ -1197,6 +1201,8 @@ def setup_ui_api(app):
 
     app.add_api_route("/internal/quicksettings-hint", quicksettings_hint, methods=["GET"], response_model=list[QuicksettingsHint])
 
+    app.add_api_route("/internal/settings-comments", lambda: opts.dump_comments(), methods=["GET"])
+
     app.add_api_route("/internal/ping", lambda: {}, methods=["GET"])
 
     app.add_api_route("/internal/profile-startup", lambda: timer.startup_record, methods=["GET"])
@@ -1259,12 +1265,30 @@ _GRADIO_CORE_JS_PATCHES = (
 )
 
 
+_GRADIO_INDEX_JS_PATCHES = (
+    (
+        "let t=this.config;return e in t.page||(e=``),{...t,current_page:e,layout:t.page[e].layout,components:t.components.filter(n=>t.page[e].components.includes(n.id)),dependencies:this.config.dependencies.filter(n=>t.page[e].dependencies.includes(n.id))}",
+        "let t=this.config;e in t.page||(e=``);let _cs=new Set(t.page[e].components),_ds=new Set(t.page[e].dependencies);return{...t,current_page:e,layout:t.page[e].layout,components:t.components.filter(n=>_cs.has(n.id)),dependencies:this.config.dependencies.filter(n=>_ds.has(n.id))}",
+    ),
+)
+
+
 def _patch_gradio_core_js(src: str) -> tuple[str, bool]:
     """Optimize Gradio 6 LayoutTree startup and node lookups from O(N*M) to O(1)."""
     if not all(src.count(old) == 1 for old, _ in _GRADIO_CORE_JS_PATCHES):
         return src, False
     patched = src
     for old, new in _GRADIO_CORE_JS_PATCHES:
+        patched = patched.replace(old, new, 1)
+    return patched, True
+
+
+def _patch_gradio_index_js(src: str) -> tuple[str, bool]:
+    """Optimize Gradio 6 get_page_config filtering from O(N^2) to O(N)."""
+    if not all(src.count(old) == 1 for old, _ in _GRADIO_INDEX_JS_PATCHES):
+        return src, False
+    patched = src
+    for old, new in _GRADIO_INDEX_JS_PATCHES:
         patched = patched.replace(old, new, 1)
     return patched, True
 
@@ -1276,9 +1300,9 @@ def _install_gradio_core_js_route(app):
 
     assets_dir = (Path(gr.__file__).parent / "templates" / "frontend" / "assets").resolve()
 
-    async def _serve_gradio_core_js(request: Request):
+    async def _serve_patched_gradio_js(request: Request, prefix: str, patch_fn):
         hash_part = request.path_params.get("hash_part", "")
-        target = (assets_dir / f"core-{hash_part}.js").resolve()
+        target = (assets_dir / f"{prefix}-{hash_part}.js").resolve()
         if target.parent != assets_dir or not target.is_file():
             return Response(status_code=404)
 
@@ -1286,7 +1310,7 @@ def _install_gradio_core_js_route(app):
         cached = _GRADIO_CORE_JS_CACHE.get(cache_key)
         if cached is None:
             raw_text = target.read_text(encoding="utf-8")
-            patched_text, is_patched = _patch_gradio_core_js(raw_text)
+            patched_text, is_patched = patch_fn(raw_text)
             etag = f'"{gr.__version__}-reforge-o1"' if is_patched else f'"{gr.__version__}"'
             cached = (patched_text.encode("utf-8"), etag)
             _GRADIO_CORE_JS_CACHE[cache_key] = cached
@@ -1301,4 +1325,11 @@ def _install_gradio_core_js_route(app):
             headers=headers,
         )
 
+    async def _serve_gradio_core_js(request: Request):
+        return await _serve_patched_gradio_js(request, "core", _patch_gradio_core_js)
+
+    async def _serve_gradio_index_js(request: Request):
+        return await _serve_patched_gradio_js(request, "index", _patch_gradio_index_js)
+
+    app.router.routes.insert(0, Route("/assets/index-{hash_part}.js", _serve_gradio_index_js, methods=["GET", "HEAD"]))
     app.router.routes.insert(0, Route("/assets/core-{hash_part}.js", _serve_gradio_core_js, methods=["GET", "HEAD"]))

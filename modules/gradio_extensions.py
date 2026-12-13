@@ -1,4 +1,5 @@
 import inspect
+import threading
 import time
 import warnings
 from functools import wraps
@@ -107,23 +108,59 @@ def BlockContext_init(self, *args, **kwargs):
     return res
 
 
+_skip_api_tls = threading.local()
+
+
 def Blocks_get_config_file(self, *args, **kwargs):
-    config = original_Blocks_get_config_file(self, *args, **kwargs)
     hide_api = not getattr(self, "show_api", True)
+    prev = getattr(_skip_api_tls, "active", False)
+    _skip_api_tls.active = hide_api
+    try:
+        config = original_Blocks_get_config_file(self, *args, **kwargs)
+    finally:
+        _skip_api_tls.active = prev
 
     for comp_config in config["components"]:
-        if "example_inputs" in comp_config:
-            comp_config["example_inputs"] = {"serialized": []}
         if hide_api:
+            comp_config.pop("example_inputs", None)
             comp_config.pop("api_info", None)
             comp_config.pop("api_info_as_input", None)
             comp_config.pop("api_info_as_output", None)
+        elif "example_inputs" in comp_config:
+            comp_config["example_inputs"] = {"serialized": []}
 
     return config
 
 
 def BlocksConfig_config_for_block(_id, rendered_ids, block, renderable=None):
     """Gradio's config_for_block strips None props, making the Svelte Dropdown fall back to num_choices_shown=100."""
+    if getattr(_skip_api_tls, "active", False):
+        if renderable and _id not in rendered_ids:
+            return {}
+        props = block.get_config() if hasattr(block, "get_config") else {}
+        skip_none_deletion = []
+        if renderable and getattr(block, "key", None):
+            skip_none_deletion = [
+                prop for prop, val in getattr(block, "constructor_args", {}).items() if val is None
+            ]
+        gradio.blocks.utils.delete_none(props, skip_props=skip_none_deletion)
+        if isinstance(block, gr.Dropdown) and getattr(block, "num_choices_shown", 100) is None:
+            props["num_choices_shown"] = None
+        block_config = {
+            "id": _id,
+            "type": block.get_block_name(),
+            "props": props,
+            "skip_api": block.skip_api,
+            "component_class_id": getattr(block, "component_class_id", None),
+            "key": block.unique_key(),
+        }
+        if renderable:
+            block_config["renderable"] = renderable._id
+        rendered_in = getattr(block, "rendered_in", None)
+        if rendered_in is not None:
+            block_config["rendered_in"] = rendered_in._id
+        return block_config
+
     block_config = original_BlocksConfig_config_for_block(_id, rendered_ids, block, renderable=renderable)
     if block_config and isinstance(block, gr.Dropdown) and getattr(block, "num_choices_shown", 100) is None:
         block_config.setdefault("props", {})["num_choices_shown"] = None

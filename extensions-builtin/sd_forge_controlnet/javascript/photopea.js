@@ -391,7 +391,35 @@
   }
 
   const cnetRegisteredAccordions = new Set();
-  function loadPhotopea() {
+
+  function hasControlNetMutation(mutations) {
+    if (!Array.isArray(mutations)) return true;
+    for (const record of mutations) {
+      if (record.target && record.target.nodeType === 1 && record.target.closest && record.target.closest('#controlnet')) {
+        return true;
+      }
+      if (!record.addedNodes) continue;
+      for (const n of record.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (
+          n.id === 'controlnet' ||
+          (n.classList && (
+            n.classList.contains('cnet-modal-open') ||
+            n.classList.contains('cnet-modal-close') ||
+            n.classList.contains('cnet-input-image-group')
+          )) ||
+          (n.closest && n.closest('#controlnet')) ||
+          (n.querySelector && n.querySelector('#controlnet, .cnet-modal-open, .cnet-modal-close'))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function loadPhotopea(mutations) {
+    if (!hasControlNetMutation(mutations)) return;
     function registerCallbacks(accordion) {
       const photopeaMainTrigger = accordion.querySelector('.cnet-photopea-main-trigger');
       // Photopea edit feature disabled.
@@ -431,5 +459,8 @@
     });
   }
 
+  if (typeof onUiLoaded === 'function') {
+    onUiLoaded(loadPhotopea);
+  }
   onUiUpdate(loadPhotopea);
 })();

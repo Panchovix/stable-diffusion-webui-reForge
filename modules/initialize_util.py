@@ -283,8 +283,150 @@ def _should_skip_gzip(scope):
     return path.endswith(_NO_GZIP_EXTS)
 
 
+_INDEX_HTML_CACHE = {}
+
+
 def setup_middleware(app):
+    import gzip
     from starlette.middleware.gzip import GZipMiddleware
+
+    class _CachedIndexHTMLMiddleware:
+        """Cache uncompressed and pre-compressed GET / HTML responses for unauthenticated page loads."""
+
+        def __init__(self, inner_app, fastapi_app=None):
+            self.app = inner_app
+            self.fastapi_app = fastapi_app
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("type") != "http" or scope.get("method") != "GET":
+                await self.app(scope, receive, send)
+                return
+
+            fapp = self.fastapi_app
+            if fapp is not None and (
+                getattr(fapp, "auth", None) is not None
+                or getattr(fapp, "auth_dependency", None) is not None
+            ):
+                await self.app(scope, receive, send)
+                return
+
+            from modules import shared, ui_gradio_extensions
+
+            demo = getattr(shared, "demo", None)
+            if demo is None or getattr(demo, "config", None) is None:
+                await self.app(scope, receive, send)
+                return
+
+            root_path = (scope.get("root_path") or getattr(fapp, "root_path", "") or "").rstrip("/")
+            req_path = scope.get("path", "")
+            if req_path not in ("/", f"{root_path}/"):
+                await self.app(scope, receive, send)
+                return
+
+            query_str = (scope.get("query_string") or b"").decode("latin-1", errors="ignore")
+            if "deep_link=" in query_str or "page=" in query_str:
+                await self.app(scope, receive, send)
+                return
+
+            dict_headers = {}
+            for hk, hv in scope.get("headers") or ():
+                lk = hk.lower()
+                dict_headers[lk] = dict_headers[lk] + b", " + hv if lk in dict_headers else hv
+
+            if b"access-token" in dict_headers.get(b"cookie", b""):
+                await self.app(scope, receive, send)
+                return
+
+            cache_key = (
+                id(getattr(demo, "config", None)),
+                bool(getattr(demo, "share", False)),
+                ui_gradio_extensions.reload_generation,
+                scope.get("root_path", ""),
+                scope.get("scheme", "http"),
+                dict_headers.get(b"host", b""),
+                dict_headers.get(b"x-forwarded-proto", b""),
+                dict_headers.get(b"x-forwarded-host", b""),
+                dict_headers.get(b"x-gradio-server", b""),
+                req_path,
+            )
+
+            wants_gzip = b"gzip" in dict_headers.get(b"accept-encoding", b"").lower()
+            cached = _INDEX_HTML_CACHE.get(cache_key)
+            if cached is not None:
+                raw_body, gzip_body, content_type = cached
+                if wants_gzip and len(raw_body) >= 1000:
+                    resp_headers = [
+                        (b"content-type", content_type),
+                        (b"content-encoding", b"gzip"),
+                        (b"vary", b"Accept-Encoding"),
+                        (b"content-length", str(len(gzip_body)).encode("ascii")),
+                    ]
+                    body_out = gzip_body
+                else:
+                    resp_headers = [
+                        (b"content-type", content_type),
+                        (b"vary", b"Accept-Encoding"),
+                        (b"content-length", str(len(raw_body)).encode("ascii")),
+                    ]
+                    body_out = raw_body
+                await send({"type": "http.response.start", "status": 200, "headers": resp_headers})
+                await send({"type": "http.response.body", "body": body_out, "more_body": False})
+                return
+
+            start_ctype = None
+            chunks = []
+            passthrough = False
+
+            async def _capture_send(message):
+                nonlocal start_ctype, passthrough
+                if passthrough:
+                    await send(message)
+                    return
+                mtype = message.get("type")
+                if mtype == "http.response.start":
+                    status = message.get("status", 0)
+                    raw_hdrs = message.get("headers") or []
+                    hdr_map = {k.lower(): v for k, v in raw_hdrs}
+                    ctype = hdr_map.get(b"content-type", b"")
+                    if (
+                        status != 200
+                        or b"text/html" not in ctype.lower()
+                        or b"set-cookie" in hdr_map
+                        or b"content-encoding" in hdr_map
+                    ):
+                        passthrough = True
+                        await send(message)
+                        return
+                    start_ctype = ctype
+                elif mtype == "http.response.body":
+                    chunks.append(message.get("body", b""))
+                    if not message.get("more_body", False) and start_ctype is not None:
+                        raw_body = b"".join(chunks)
+                        gzip_body = gzip.compress(raw_body, compresslevel=5)
+                        if len(_INDEX_HTML_CACHE) >= 4:
+                            _INDEX_HTML_CACHE.clear()
+                        _INDEX_HTML_CACHE[cache_key] = (raw_body, gzip_body, start_ctype)
+                        if wants_gzip and len(raw_body) >= 1000:
+                            resp_headers = [
+                                (b"content-type", start_ctype),
+                                (b"content-encoding", b"gzip"),
+                                (b"vary", b"Accept-Encoding"),
+                                (b"content-length", str(len(gzip_body)).encode("ascii")),
+                            ]
+                            body_out = gzip_body
+                        else:
+                            resp_headers = [
+                                (b"content-type", start_ctype),
+                                (b"vary", b"Accept-Encoding"),
+                                (b"content-length", str(len(raw_body)).encode("ascii")),
+                            ]
+                            body_out = raw_body
+                        await send({"type": "http.response.start", "status": 200, "headers": resp_headers})
+                        await send({"type": "http.response.body", "body": body_out, "more_body": False})
+                else:
+                    await send(message)
+
+            await self.app(scope, receive, _capture_send)
 
     class _MediaSafeGZipMiddleware(GZipMiddleware):
         """Bypass gzip for binary 3D/media assets so Content-Length stays exact."""
@@ -296,6 +438,7 @@ def setup_middleware(app):
             await super().__call__(scope, receive, send)
 
     app.middleware_stack = None  # reset current middleware to allow modifying user provided list
+    app.add_middleware(_CachedIndexHTMLMiddleware, fastapi_app=app)
     app.add_middleware(_MediaSafeGZipMiddleware, minimum_size=1000, compresslevel=5)
     configure_cors_middleware(app)
     app.build_middleware_stack()  # rebuild middleware stack on-the-fly

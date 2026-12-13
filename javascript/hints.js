@@ -154,7 +154,10 @@ function processTooltipCheckNodes() {
 
 onUiUpdate(function(mutationRecords) {
     for (const record of mutationRecords) {
-        if (record.type === "childList" && (record.target.classList.contains("option-list") || record.target.classList.contains("options"))) {
+        const t = record.target && record.target.nodeType === 1 ? record.target : record.target?.parentElement;
+        if (t && t.closest && t.closest('.autocompleteResults, .tac_Ruby, .extra-network-cards, .token-counter')) continue;
+
+        if (record.type === "childList" && record.target.classList && (record.target.classList.contains("option-list") || record.target.classList.contains("options"))) {
             // This smells like a Gradio dropdown menu having changed,
             // so let's enqueue an update for the input element that shows the current value.
             let wrap = record.target.parentNode;
@@ -166,6 +169,8 @@ onUiUpdate(function(mutationRecords) {
         }
         for (const node of record.addedNodes) {
             if (node.nodeType === Node.ELEMENT_NODE && !node.classList.contains("hide")) {
+                if (node.classList.contains('extra-network-cards')) continue;
+                if (node.closest && node.closest('.extra-network-cards, .autocompleteResults, .tac_Ruby')) continue;
                 if (!node.title) {
                     if (
                         node.tagName === "SPAN" ||
@@ -177,7 +182,13 @@ onUiUpdate(function(mutationRecords) {
                         tooltipCheckNodes.add(node);
                     }
                 }
-                node.querySelectorAll('span, button, p').forEach(n => tooltipCheckNodes.add(n));
+                if (node.querySelector && node.querySelector('.extra-network-cards')) {
+                    node.querySelectorAll('span, button, p').forEach(n => {
+                        if (!n.closest('.extra-network-cards')) tooltipCheckNodes.add(n);
+                    });
+                } else {
+                    node.querySelectorAll('span, button, p').forEach(n => tooltipCheckNodes.add(n));
+                }
             }
         }
     }

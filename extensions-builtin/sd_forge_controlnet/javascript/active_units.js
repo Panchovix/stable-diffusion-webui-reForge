@@ -8,7 +8,35 @@
 (function () {
     const cnetAllAccordions = new Set();
     const cnetInitializedTabs = new WeakSet();
-    onUiUpdate(() => {
+
+    function hasControlNetMutation(mutations) {
+        if (!Array.isArray(mutations)) return true;
+        for (const record of mutations) {
+            if (record.target && record.target.nodeType === 1 && record.target.closest && record.target.closest('#controlnet')) {
+                return true;
+            }
+            if (!record.addedNodes) continue;
+            for (const n of record.addedNodes) {
+                if (n.nodeType !== 1) continue;
+                if (
+                    n.id === 'controlnet' ||
+                    (n.classList && (
+                        n.classList.contains('cnet-modal-open') ||
+                        n.classList.contains('cnet-modal-close') ||
+                        n.classList.contains('cnet-input-image-group')
+                    )) ||
+                    (n.closest && n.closest('#controlnet')) ||
+                    (n.querySelector && n.querySelector('#controlnet, .cnet-modal-open, .cnet-modal-close'))
+                ) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function updateControlNetActiveUnits(mutations) {
+        if (!hasControlNetMutation(mutations)) return;
         // The image of a ForgeCanvas, or null while the canvas holds none
         function canvasImageSrc(img) {
             return img && img.getAttribute('src') ? img.src : null;
@@ -404,5 +432,10 @@
                 setTimeout(autoOpenUnit0, 0);
             }
         });
-    });
+    }
+
+    if (typeof onUiLoaded === 'function') {
+        onUiLoaded(updateControlNetActiveUnits);
+    }
+    onUiUpdate(updateControlNetActiveUnits);
 })();

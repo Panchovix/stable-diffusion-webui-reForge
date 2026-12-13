@@ -17,7 +17,35 @@
 
     const cnetOpenposeEditorRegisteredElements = new Set();
     let editorURL = null;
-    function loadOpenposeEditor() {
+
+    function hasControlNetMutation(mutations) {
+        if (!Array.isArray(mutations)) return true;
+        for (const record of mutations) {
+            if (record.target && record.target.nodeType === 1 && record.target.closest && record.target.closest('#controlnet')) {
+                return true;
+            }
+            if (!record.addedNodes) continue;
+            for (const n of record.addedNodes) {
+                if (n.nodeType !== 1) continue;
+                if (
+                    n.id === 'controlnet' ||
+                    (n.classList && (
+                        n.classList.contains('cnet-modal-open') ||
+                        n.classList.contains('cnet-modal-close') ||
+                        n.classList.contains('cnet-input-image-group')
+                    )) ||
+                    (n.closest && n.closest('#controlnet')) ||
+                    (n.querySelector && n.querySelector('#controlnet, .cnet-modal-open, .cnet-modal-close'))
+                ) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function loadOpenposeEditor(mutations) {
+        if (!hasControlNetMutation(mutations)) return;
         // Simulate an `input` DOM event for Gradio Textbox component. Needed after you edit its contents in javascript, otherwise your edits
         // will only visible on web page and not sent to python.
         function updateInput(target) {
@@ -149,5 +177,8 @@
         });
     }
 
+    if (typeof onUiLoaded === 'function') {
+        onUiLoaded(loadOpenposeEditor);
+    }
     onUiUpdate(loadOpenposeEditor);
 })();

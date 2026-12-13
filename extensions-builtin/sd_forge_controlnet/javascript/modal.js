@@ -1,6 +1,35 @@
 (function () {
     const cnetModalRegisteredElements = new Set();
-    onUiUpdate(() => {
+
+    function hasControlNetMutation(mutations) {
+        if (!Array.isArray(mutations)) return true;
+        for (const record of mutations) {
+            if (record.target && record.target.nodeType === 1 && record.target.closest && record.target.closest('#controlnet')) {
+                return true;
+            }
+            if (!record.addedNodes) continue;
+            for (const n of record.addedNodes) {
+                if (n.nodeType !== 1) continue;
+                if (
+                    n.id === 'controlnet' ||
+                    (n.classList && (
+                        n.classList.contains('cnet-modal-open') ||
+                        n.classList.contains('cnet-modal-close') ||
+                        n.classList.contains('cnet-input-image-group')
+                    )) ||
+                    (n.closest && n.closest('#controlnet')) ||
+                    (n.querySelector && n.querySelector('#controlnet, .cnet-modal-open, .cnet-modal-close'))
+                ) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function initControlNetModals(mutations) {
+        if (!hasControlNetMutation(mutations)) return;
+
         // Get all the buttons that open a modal
         const btns = gradioApp().querySelectorAll(".cnet-modal-open");
 
@@ -29,5 +58,10 @@
                 modal.style.display = "none";
             });
         });
-    });
+    }
+
+    if (typeof onUiLoaded === 'function') {
+        onUiLoaded(initControlNetModals);
+    }
+    onUiUpdate(initControlNetModals);
 })();

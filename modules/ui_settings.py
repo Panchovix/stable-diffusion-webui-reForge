@@ -58,6 +58,9 @@ def get_value_for_setting(key):
     return gr.update(value=value, **clean_args)
 
 
+_LAZY_SETTINGS_CHOICES_THRESHOLD = 80
+
+
 def create_setting_component(key, is_quicksettings=False):
     info = opts.data_labels[key]
     val, args, _clean_args, snapshot = _setting_snapshot(key)
@@ -81,18 +84,39 @@ def create_setting_component(key, is_quicksettings=False):
         res._initial_setting_snapshot = snapshot
         return res
 
+    build_args = args
+    deferred_full_choices = False
+    if (
+        not is_quicksettings
+        and "Settings" not in getattr(opts, "hidden_tabs", [])
+        and isinstance(comp, type)
+        and issubclass(comp, gr.Dropdown)
+        and isinstance(args, dict)
+        and isinstance(args.get("choices"), (list, tuple))
+        and len(args["choices"]) > _LAZY_SETTINGS_CHOICES_THRESHOLD
+    ):
+        full_choices = list(args["choices"])
+        selected_set = set(val) if isinstance(val, (list, tuple, set)) else ({val} if val is not None else set())
+        initial_choices = [c for c in full_choices if (c[1] if isinstance(c, (tuple, list)) else c) in selected_set]
+        build_args = {**args, "choices": initial_choices}
+        deferred_clean = {**_clean_args, "choices": initial_choices}
+        snapshot = (_clone_snapshot_data(val), _clone_snapshot_data(deferred_clean))
+        deferred_full_choices = True
+
     if info.refresh is not None:
         if is_quicksettings:
-            res = comp(label=info.label, value=val, elem_id=elem_id, **(args or {}))
+            res = comp(label=info.label, value=val, elem_id=elem_id, **(build_args or {}))
             ui_common.create_refresh_button(res, info.refresh, info.component_args, f"refresh_{key}")
         else:
             with FormRow():
-                res = comp(label=info.label, value=val, elem_id=elem_id, **(args or {}))
+                res = comp(label=info.label, value=val, elem_id=elem_id, **(build_args or {}))
                 ui_common.create_refresh_button(res, info.refresh, info.component_args, f"refresh_{key}")
     else:
-        res = comp(label=info.label, value=val, elem_id=elem_id, **(args or {}))
+        res = comp(label=info.label, value=val, elem_id=elem_id, **(build_args or {}))
 
     res._initial_setting_snapshot = snapshot
+    if deferred_full_choices:
+        res._deferred_full_choices = True
     return res
 
 
@@ -215,8 +239,8 @@ class UiSettings:
         try:
             opts.save(shared.config_filename)
         except RuntimeError:
-            return opts.dumpjson(), f'{len(changed)} settings changed without save: {", ".join(changed)}.'
-        return opts.dumpjson(), f'{len(changed)} settings changed{": " if changed else ""}{", ".join(changed)}.'
+            return opts.dumpjson(include_comments=False), f'{len(changed)} settings changed without save: {", ".join(changed)}.'
+        return opts.dumpjson(include_comments=False), f'{len(changed)} settings changed{": " if changed else ""}{", ".join(changed)}.'
 
     def run_settings_single(self, value, key):
         raw_value = value
@@ -231,9 +255,9 @@ class UiSettings:
 
         new_ui_value = to_ui_value(key, getattr(opts, key))
         if isinstance(raw_value, list) and new_ui_value == raw_value:
-            return gr.skip(), opts.dumpjson()
+            return gr.skip(), opts.dumpjson(include_comments=False)
 
-        return get_value_for_setting(key), opts.dumpjson()
+        return get_value_for_setting(key), opts.dumpjson(include_comments=False)
 
     def register_settings(self):
         script_callbacks.ui_settings_callback()
@@ -346,7 +370,7 @@ class UiSettings:
             self.search_input = gr.Textbox(value="", elem_id="settings_search", max_lines=1, placeholder="Search...", show_label=False)
 
             self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible="hidden", render=False)
-            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible="hidden", render=False)
+            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(include_comments=False), visible="hidden", render=False)
 
             from modules import shared_options
             param_groups_payload = json.dumps({
@@ -480,6 +504,8 @@ class UiSettings:
             comp = self.component_dict.get(k)
             if comp is None or comp == self.dummy_component or k not in opts.data_labels:
                 continue
+            if keys is None and getattr(comp, "_deferred_full_choices", False):
+                continue
             val, _raw_args, clean_args, cur_snap = _setting_snapshot(k)
             prev_snap = self.component_snapshots.get(k)
             if prev_snap == cur_snap:
@@ -534,7 +560,7 @@ class UiSettings:
         if not in_demo(self.model_revision):
             self.model_revision = gr.Textbox(elem_id="model_revision_token", value="0", visible="hidden")
         if not in_demo(self.text_settings):
-            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(), visible="hidden")
+            self.text_settings = gr.Textbox(elem_id="settings_json", value=opts.dumpjson(include_comments=False), visible="hidden")
 
         if in_demo(self.submit) and in_demo(self.result):
             self.submit.click(
@@ -616,7 +642,7 @@ class UiSettings:
             for k in all_keys
         }
         ever_dirty = set()
-        initial_json = opts.dumpjson()
+        initial_json = opts.dumpjson(include_comments=False)
 
         def _sync_keys(keys_list, include_json=False):
             values = []
@@ -629,7 +655,7 @@ class UiSettings:
                 else:
                     values.append(gr.skip())
             if include_json:
-                cur_json = opts.dumpjson()
+                cur_json = opts.dumpjson(include_comments=False)
                 values.append(cur_json if cur_json != initial_json else gr.skip())
             return values[0] if len(values) == 1 else values
 
