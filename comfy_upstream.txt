@@ -1,8 +1,8 @@
-commit=35415aed11de69d5aee991790e29648e3dabfacd
-describe=v0.48.0-20-g35415aed
-date=2026-12-11
+commit=6fe8a34635f29664a0e2b12cc135c4426fe24dda
+describe=v0.48.0-24-g6fe8a346
+date=2026-12-12
 comfy_kitchen=0.2.43
 comfy_aimdo=0.6.2
-transformers=4.57.6
-huggingface_hub=0.36.2
+transformers=5.27.1
+huggingface_hub=2.7.0
 node_helpers_sha256=2d32c2be67e3afa970f63de710c82da6ebe9a5dc36a296bab4b007ea6dfbf79e
