@@ -155,7 +155,7 @@ function processTooltipCheckNodes() {
 onUiUpdate(function(mutationRecords) {
     for (const record of mutationRecords) {
         const t = record.target && record.target.nodeType === 1 ? record.target : record.target?.parentElement;
-        if (t && t.closest && t.closest('.autocompleteResults, .tac_Ruby, .extra-network-cards, .token-counter')) continue;
+        if (t && t.closest && t.closest('.autocompleteResults, .acRuby, .tac_Ruby, .extra-network-cards, .token-counter')) continue;
 
         if (record.type === "childList" && record.target.classList && (record.target.classList.contains("option-list") || record.target.classList.contains("options"))) {
             // This smells like a Gradio dropdown menu having changed,
@@ -170,7 +170,7 @@ onUiUpdate(function(mutationRecords) {
         for (const node of record.addedNodes) {
             if (node.nodeType === Node.ELEMENT_NODE && !node.classList.contains("hide")) {
                 if (node.classList.contains('extra-network-cards')) continue;
-                if (node.closest && node.closest('.extra-network-cards, .autocompleteResults, .tac_Ruby')) continue;
+                if (node.closest && node.closest('.extra-network-cards, .autocompleteResults, .acRuby, .tac_Ruby')) continue;
                 if (!node.title) {
                     if (
                         node.tagName === "SPAN" ||

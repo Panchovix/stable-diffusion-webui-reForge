@@ -137,7 +137,7 @@ function executeCallbacks(queue, arg) {
 function isIgnoredOverlayMutation(record) {
     if (!record || record.type !== 'childList' || !record.target) return false;
     const targetElem = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-    return Boolean(targetElem && targetElem.closest && targetElem.closest('.autocompleteResults, .tac_Ruby, #context-menu, .token-counter'));
+    return Boolean(targetElem && targetElem.closest && targetElem.closest('.autocompleteResults, .acRuby, .tac_Ruby, #context-menu, .token-counter'));
 }
 
 function sweepMountedEntry(entry, roots) {
