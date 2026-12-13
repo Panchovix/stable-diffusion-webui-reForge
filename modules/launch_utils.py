@@ -144,9 +144,45 @@ def run_pip(command, desc=None, live=default_command_live):
     return run(f'"{python}" -m pip {command} --prefer-binary{index_url_line}', desc=f"Installing {desc}", errdesc=f"Couldn't install {desc}", live=live)
 
 
+def run_python_check(code: str) -> tuple[bool, str]:
+    result = subprocess.run([python, "-c", code], capture_output=True, text=True, errors="replace", shell=False)
+    detail = ((result.stderr or "") or (result.stdout or "")).strip()
+    return result.returncode == 0, detail
+
+
 def check_run_python(code: str) -> bool:
-    result = subprocess.run([python, "-c", code], capture_output=True, shell=False)
-    return result.returncode == 0
+    ok, _ = run_python_check(code)
+    return ok
+
+
+def _heal_python313_numpy():
+    """Upgrade broken numpy<2 installations on Python >= 3.13 before importing torch."""
+    if sys.version_info < (3, 13) or args.skip_install:
+        return
+    try:
+        np_ver = importlib.metadata.version("numpy")
+    except importlib.metadata.PackageNotFoundError:
+        return
+    major_str = np_ver.split(".", 1)[0]
+    if not (major_str.isdigit() and int(major_str) < 2):
+        return
+    packages = ["numpy==2.3.5"]
+    try:
+        bm_ver = importlib.metadata.version("blendmodes")
+        bm_major = bm_ver.split(".", 1)[0]
+        if bm_major.isdigit() and int(bm_major) < 2025:
+            packages.append("blendmodes==2025")
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    try:
+        pil_ver = importlib.metadata.version("Pillow")
+        pil_major = pil_ver.split(".", 1)[0]
+        if pil_major.isdigit() and int(pil_major) < 11:
+            packages.append("pillow==11.3.0")
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    run_pip(f"install {' '.join(packages)}", "numpy 2.3.5 for Python >= 3.13")
+    importlib.invalidate_caches()
 
 
 def git_fix_workspace(dir, name):
@@ -420,12 +456,21 @@ def prepare_environment():
         run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
         startup_timer.record("install torch")
 
+    _heal_python313_numpy()
+
     gpu_check = "import torch; assert torch.xpu.is_available()" if args.use_ipex else "import torch; assert torch.cuda.is_available()"
-    if not args.skip_torch_cuda_test and not check_run_python(gpu_check):
-        raise RuntimeError(
-            'Torch is not able to use GPU; '
-            'add --skip-torch-cuda-test to COMMANDLINE_ARGS variable to disable this check'
-        )
+    if not args.skip_torch_cuda_test:
+        gpu_ok, gpu_err = run_python_check(gpu_check)
+        if not gpu_ok:
+            if gpu_err:
+                print(gpu_err, file=sys.stderr)
+            msg = (
+                'Torch is not able to use GPU; '
+                'add --skip-torch-cuda-test to COMMANDLINE_ARGS variable to disable this check'
+            )
+            if gpu_err:
+                msg = f"{msg}\n{gpu_err}"
+            raise RuntimeError(msg)
     startup_timer.record("torch GPU test")
 
     # Ensure build dependencies are installed before any package that might need them

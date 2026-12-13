@@ -174,8 +174,10 @@ def run_checks():
     reqs = {line.strip() for line in read_text("requirements.txt").splitlines() if line.strip()}
     expected_reqs = {
         "setuptools>=77.0.3,<81",
-        "pillow<11",
-        "numpy<2",
+        'pillow<11; python_version < "3.13"',
+        'pillow>=11.3.0,<12; python_version >= "3.13"',
+        'numpy<2; python_version < "3.13"',
+        'numpy>=2,<3; python_version >= "3.13"',
         "gradio==6.33.0",
         "comfy-aimdo",
         "comfy-kitchen",
@@ -231,6 +233,86 @@ def run_checks():
         "accelerate" in exact_pins
         and SpecifierSet(">=0.31.0").contains(exact_pins["accelerate"], prereleases=True)
         and pin_conflicts == []
+    )
+
+    def _pins_for_py(py_ver):
+        out = {}
+        for raw_line in read_text("requirements_versions.txt").splitlines():
+            line = raw_line.partition("#")[0].strip()
+            if not line:
+                continue
+            req = Requirement(line)
+            if req.marker is not None and not req.marker.evaluate({"python_version": py_ver}):
+                continue
+            exact = [s.version for s in req.specifier if s.operator == "=="]
+            if exact:
+                out[canonicalize_name(req.name)] = exact[0]
+        return out
+
+    pins_312 = _pins_for_py("3.12")
+    pins_313 = _pins_for_py("3.13")
+    pins_314 = _pins_for_py("3.14")
+    checks["requirements_versions.txt selects numpy 1.26.4/blendmodes 2024.1.1/pillow 10.4.0 on <3.13 and numpy 2.3.5/blendmodes 2025/pillow 11.3.0 on >=3.13"] = (
+        pins_312.get("numpy") == "1.26.4"
+        and pins_312.get("blendmodes") == "2024.1.1"
+        and pins_312.get("pillow") == "10.4.0"
+        and pins_313.get("numpy") == "2.3.5"
+        and pins_313.get("blendmodes") == "2025"
+        and pins_313.get("pillow") == "11.3.0"
+        and pins_314.get("numpy") == "2.3.5"
+        and pins_314.get("blendmodes") == "2025"
+        and pins_314.get("pillow") == "11.3.0"
+    )
+
+    # 9c. launch_utils Python >=3.13 numpy self-heal & gpu_check stderr surfacing
+    ok_check, err_check = launch_utils.run_python_check("import sys; sys.stderr.write('OverflowError: longdouble\\n'); sys.exit(1)")
+    pip_calls = []
+
+    def _fake_meta_ver(pkg):
+        if pkg == "numpy":
+            return "1.26.4"
+        if pkg == "blendmodes":
+            return "2024.1.1"
+        if pkg == "Pillow":
+            return "10.4.0"
+        raise importlib.metadata.PackageNotFoundError(pkg)
+
+    with (
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 13, 16), stderr=sys.stderr, version=sys.version)),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False})),
+        mock.patch.object(launch_utils.importlib.metadata, "version", side_effect=_fake_meta_ver),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: pip_calls.append(cmd)),
+    ):
+        launch_utils._heal_python313_numpy()
+
+    pip_calls_312 = []
+    with (
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 12, 8), stderr=sys.stderr, version=sys.version)),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False})),
+        mock.patch.object(launch_utils.importlib.metadata, "version", side_effect=_fake_meta_ver),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: pip_calls_312.append(cmd)),
+    ):
+        launch_utils._heal_python313_numpy()
+
+    gpu_exc_msg = ""
+    with (
+        mock.patch.object(launch_utils, "_heal_python313_numpy"),
+        mock.patch.object(launch_utils, "is_installed", return_value=True),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "reinstall_torch": False, "skip_torch_cuda_test": False, "skip_python_version_check": True, "use_ipex": False})),
+        mock.patch.object(launch_utils, "run_python_check", return_value=(False, "OverflowError: cannot convert longdouble infinity to integer")),
+    ):
+        try:
+            launch_utils.prepare_environment()
+        except RuntimeError as exc:
+            gpu_exc_msg = str(exc)
+
+    checks["launch_utils self-heals broken numpy<2 on Python >=3.13 and surfaces subprocess stderr in GPU check"] = (
+        not ok_check
+        and "OverflowError: longdouble" in err_check
+        and pip_calls == ["install numpy==2.3.5 blendmodes==2025 pillow==11.3.0"]
+        and pip_calls_312 == []
+        and "Torch is not able to use GPU" in gpu_exc_msg
+        and "OverflowError: cannot convert longdouble infinity to integer" in gpu_exc_msg
     )
 
     # 10. CI workflows & pyproject.toml

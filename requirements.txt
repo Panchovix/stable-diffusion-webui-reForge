@@ -1,6 +1,7 @@
 setuptools>=77.0.3,<81
 GitPython
-pillow<11
+pillow<11; python_version < "3.13"
+pillow>=11.3.0,<12; python_version >= "3.13"
 accelerate
 av
 blendmodes
@@ -20,7 +21,8 @@ inflection
 jsonmerge
 kornia
 lark
-numpy<2
+numpy<2; python_version < "3.13"
+numpy>=2,<3; python_version >= "3.13"
 omegaconf
 open-clip-torch
 piexif
