@@ -1,6 +1,6 @@
-commit=6fe8a34635f29664a0e2b12cc135c4426fe24dda
-describe=v0.48.0-24-g6fe8a346
-date=2026-12-12
+commit=e9046258e6b3b08f4b22e7b1cd6c99dca31b6d69
+describe=v0.48.0-25-ge9046258
+date=2026-12-13
 comfy_kitchen=0.2.43
 comfy_aimdo=0.6.2
 transformers=5.27.1
