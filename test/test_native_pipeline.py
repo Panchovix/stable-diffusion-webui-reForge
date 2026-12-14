@@ -5083,6 +5083,142 @@ def run_checks():
         isinstance(result, NotImplementedError) and str(result) == "native pipeline not implemented yet for audio models (ACE Music v1 Flash, AceMusicFlash)"
         and sampled == []
         and all(isinstance(r, ValueError) and str(r) == "recipe ace_flash_encode: encodes the prompt of ACE Music v1 Flash, it cannot be turned off" and s == [] for _, r, s, _ in af_stops))
+
+    # Native seamless tiling (p.tiling -> DiT seamless_tiling + cloned VAE seamless_tiling + apply_circular_forge isolation)
+    import comfy.ldm.moss_image.model
+    import comfy.ldm.krea2.model
+    import comfy.ldm.cosmos.predict2
+    from modules_forge import forge_util
+
+    class _SeamlessToyDM(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dtype = torch.float32
+            self.conv = torch.nn.Conv2d(4, 4, 3, padding=1)
+
+        def forward(self, x, timestep, context=None, transformer_options={}, **kwargs):
+            self.last_tiling = transformer_options.get("seamless_tiling")
+            return x * 0.0
+
+    class _PlainToyDM(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dtype = torch.float32
+            self.conv = torch.nn.Conv2d(4, 4, 3, padding=1)
+
+        def forward(self, x, timestep, context=None, transformer_options={}, **kwargs):
+            return x * 0.0
+
+    class _CloneableLatentVAE(LatentVAE):
+        def __init__(self):
+            super().__init__()
+            self.tiling_calls = []
+            self.seamless_tiling = (False, False)
+            self.first_stage_model = torch.nn.Conv2d(3, 3, 3, padding=1)
+
+        def clone(self):
+            c = _CloneableLatentVAE()
+            c.calls = self.calls
+            c.tiling_calls = self.tiling_calls
+            c.seamless_tiling = self.seamless_tiling
+            c.first_stage_model = self.first_stage_model
+            return c
+
+        def encode(self, pixels):
+            self.tiling_calls.append(("encode", self.seamless_tiling))
+            return super().encode(pixels)
+
+        def decode(self, latent):
+            self.tiling_calls.append(("decode", self.seamless_tiling))
+            return super().decode(latent)
+
+    checks["supports_tiling detects upstream seamless DiTs without hardcoded family lists and excludes non-seamless DiTs and audio"] = (
+        native_pipeline._dm_supports_seamless_tiling(comfy.ldm.moss_image.model.MOSSImage.__new__(comfy.ldm.moss_image.model.MOSSImage))
+        and native_pipeline._dm_supports_seamless_tiling(comfy.ldm.krea2.model.SingleStreamDiT.__new__(comfy.ldm.krea2.model.SingleStreamDiT))
+        and not native_pipeline._dm_supports_seamless_tiling(comfy.ldm.cosmos.predict2.MiniTrainDIT.__new__(comfy.ldm.cosmos.predict2.MiniTrainDIT))
+        and not native_pipeline.supports_tiling(af_family, types.SimpleNamespace(model=types.SimpleNamespace(diffusion_model=_SeamlessToyDM())))
+    )
+
+    native_dit_holder = types.SimpleNamespace(
+        family=dataclasses.replace(family["MOSSImage"], arch="dit"),
+        tiling_enabled=False,
+        model=types.SimpleNamespace(diffusion_model=_SeamlessToyDM()),
+        first_stage_model=torch.nn.Conv2d(3, 3, 3, padding=1),
+    )
+    forge_util.apply_circular_forge(native_dit_holder, True)
+    native_unet_holder = types.SimpleNamespace(
+        family=dataclasses.replace(families.describe(by_name["SD21UnclipL"]), arch="unet"),
+        tiling_enabled=False,
+        model=types.SimpleNamespace(diffusion_model=_PlainToyDM()),
+        first_stage_model=torch.nn.Conv2d(3, 3, 3, padding=1),
+    )
+    forge_util.apply_circular_forge(native_unet_holder, True)
+    checks["apply_circular_forge leaves DiT and native VAE Conv2d padding_mode untouched and toggles only native UNet diffusion_model"] = (
+        native_dit_holder.tiling_enabled is False
+        and native_dit_holder.model.diffusion_model.conv.padding_mode == "zeros"
+        and native_dit_holder.first_stage_model.padding_mode == "zeros"
+        and native_unet_holder.tiling_enabled is True
+        and native_unet_holder.model.diffusion_model.conv.padding_mode == "circular"
+        and native_unet_holder.first_stage_model.padding_mode == "zeros"
+    )
+    forge_util.apply_circular_forge(native_unet_holder, False)
+    checks["apply_circular_forge restores native UNet Conv2d padding_mode back to zeros when tiling is disabled"] = (
+        native_unet_holder.tiling_enabled is False
+        and native_unet_holder.model.diffusion_model.conv.padding_mode == "zeros"
+    )
+
+    tile_dm = _SeamlessToyDM()
+    tile_base_unet = cpu_unet("Krea2", comfy.model_base.ModelType.FLUX)
+    tile_base_unet.model.diffusion_model = tile_dm
+    tile_base_vae = _CloneableLatentVAE()
+    p_tiled = hires_p("Krea2", 48, 48, "None", tiling=True)
+    p_tiled.sd_model.forge_objects.unet = tile_base_unet
+    p_tiled.sd_model.forge_objects.vae = tile_base_vae
+    p_tiled.sd_model.sd_checkpoint_info = types.SimpleNamespace(filename="/x/krea2_turbo_bf16.safetensors")
+    sampled_unets = []
+    orig_sample_native = sampling_host.sample_native
+
+    def _capture_tiled_unet(u, *a, **kw):
+        sampled_unets.append(u.model_options.get("transformer_options", {}).get("seamless_tiling"))
+        return torch.zeros_like(a[2])
+
+    sampling_host.sample_native = _capture_tiled_unet
+    try:
+        native_pipeline.generate(p_tiled)
+        p_untiled = toy_p(["cat"], name="Krea2", tiling=False)
+        p_untiled.sd_model.forge_objects.unet = tile_base_unet
+        p_untiled.sd_model.forge_objects.vae = tile_base_vae
+        p_untiled.sd_model.sd_checkpoint_info = types.SimpleNamespace(filename="/x/krea2_turbo_bf16.safetensors")
+        native_pipeline.generate(p_untiled)
+    finally:
+        sampling_host.sample_native = orig_sample_native
+
+    checks["p.tiling wires seamless_tiling=(True, True) to cloned DiT and cloned VAE across base+hires without mutating base objects"] = (
+        sampled_unets == [(True, True), (True, True), None]
+        and tile_base_unet.model_options.get("transformer_options", {}).get("seamless_tiling") is None
+        and tile_base_vae.seamless_tiling == (False, False)
+        and tile_base_vae.tiling_calls == [
+            ("decode", (True, True)),
+            ("encode", (True, True)),
+            ("decode", (True, True)),
+            ("decode", (False, False)),
+        ]
+    )
+
+    p_unsupported = toy_p(["cat"], name="Anima", tiling=True)
+    p_unsupported.sd_model.forge_objects.vae = _CloneableLatentVAE()
+    _, _, unsup_lines = toy_generate(p_unsupported)
+    p_audio_tile, _, _, audio_tile_lines = af_generate(lyrics=af_lyrics, duration=10.0, tiling=True)
+    checks["p.tiling on unsupported DiTs and audio families skips cleanly with Notice and No effect on this family"] = (
+        "Notice: Anima does not support seamless tiling: tiling does not apply" in unsup_lines
+        and p_unsupported.extra_generation_params.get("No effect on this family") == "Tiling"
+        and p_unsupported.extra_generation_params.get("Tiling", "missing") is None
+        and p_unsupported.sd_model.forge_objects.vae.tiling_calls == [("decode", (False, False))]
+        and audio_tile_lines == ["Notice: ACE Music v1 Flash makes audio: tiling does not apply"]
+        and p_audio_tile.extra_generation_params.get("No effect on this family") == "Tiling"
+        and p_audio_tile.extra_generation_params.get("Tiling", "missing") is None
+    )
+
     return checks
 
 

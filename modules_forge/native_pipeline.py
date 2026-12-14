@@ -177,6 +177,57 @@ def no_effect(p, name):
     p.extra_generation_params['No effect on this family'] = ', '.join(dict.fromkeys(skipped + [name]))
 
 
+_SEAMLESS_CLS_CACHE = {}
+
+
+def _dm_supports_seamless_tiling(dm):
+    import inspect
+
+    if dm is None:
+        return False
+    cls = type(dm)
+    cached = _SEAMLESS_CLS_CACHE.get(cls)
+    if cached is not None:
+        return cached
+    supported = False
+    for base in cls.__mro__:
+        for val in vars(base).values():
+            fn = val.__func__ if isinstance(val, (classmethod, staticmethod)) else val
+            fn = inspect.unwrap(fn) if callable(fn) else fn
+            code = getattr(fn, '__code__', None)
+            if code is not None and 'seamless_tiling' in code.co_consts:
+                supported = True
+                break
+        if supported:
+            break
+    _SEAMLESS_CLS_CACHE[cls] = supported
+    return supported
+
+
+def supports_tiling(family, unet):
+    if getattr(family, 'kind', None) not in ('image', 'video', 'av'):
+        return False
+    if getattr(family, 'arch', None) == 'unet':
+        return True
+    return _dm_supports_seamless_tiling(getattr(getattr(unet, 'model', None), 'diffusion_model', None))
+
+
+def apply_unet_tiling(unet, enabled):
+    if not enabled or not _dm_supports_seamless_tiling(getattr(getattr(unet, 'model', None), 'diffusion_model', None)):
+        return unet
+    m = unet.clone()
+    m.model_options.setdefault('transformer_options', {})['seamless_tiling'] = (True, True)
+    return m
+
+
+def apply_vae_tiling(vae, enabled):
+    if not enabled or vae is None or not hasattr(vae, 'clone'):
+        return vae
+    tiled = vae.clone()
+    tiled.seamless_tiling = (True, True)
+    return tiled
+
+
 def latent_frames(family, frames):
     rule = family.frames_rule
     if not frames or rule is None:
@@ -287,7 +338,9 @@ def init_latent(p, pixels, mask=None):
 
     p.native_inpaint_cond = None
     stop_audio(p.sd_model.family)
-    latent = encode(p.sd_model.forge_objects.vae, pixels)
+    tiling = bool(getattr(p, 'tiling', False)) and supports_tiling(p.sd_model.family, p.sd_model.forge_objects.unet)
+    vae = apply_vae_tiling(p.sd_model.forge_objects.vae, tiling)
+    latent = encode(vae, pixels)
     if getattr(p.sd_model.family, 'cls', None) == 'FluxInpaint' and mask is not None:
         mask_t = noise_mask(mask)
         mask_px = torch.nn.functional.interpolate(mask_t, size=(pixels.shape[2], pixels.shape[3]), mode='bilinear')
@@ -301,7 +354,7 @@ def init_latent(p, pixels, mask=None):
             mask_px = mask_px[:, :, x_offset:x_offset + x, y_offset:y_offset + y]
         keep = 1.0 - mask_px.round()
         masked_px = (masked_px - 0.5) * keep + 0.5
-        concat_latent = encode(p.sd_model.forge_objects.vae, masked_px)
+        concat_latent = encode(vae, masked_px)
         p.native_inpaint_cond = {'concat_latent_image': concat_latent, 'concat_mask': mask_px}
     if p.resize_mode == 3:
         ratio = p.sd_model.family.latent['spatial']
@@ -1219,7 +1272,7 @@ def split_expert_sigmas(sigmas, boundary, split_mode='sigma'):
     return sigmas_high, sigmas_low, split_step
 
 
-def prepare_low_expert(p, family, variant=None):
+def prepare_low_expert(p, family, variant=None, tiling=False):
     import os
     import types
     from modules import shared
@@ -1253,7 +1306,7 @@ def prepare_low_expert(p, family, variant=None):
     if low_hook_specs:
         low_unet = lora_hooks.install_on_unet(low_unet, low_hook_specs)
     low_unet = shift(p, family, low_unet, variant, silent=True)
-    low_unet = recipes(p, family, low_unet, silent=True)
+    low_unet = apply_unet_tiling(recipes(p, family, low_unet, silent=True), tiling)
     p._dual_expert_info = {
         'Low-noise expert': os.path.basename(low_path),
         'Expert boundary': boundary,
@@ -1555,7 +1608,7 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
     return torch.cat(out)
 
 
-def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False):
+def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False, vae=None):
     from modules import shared
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
@@ -1564,7 +1617,7 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
     try:
         if getattr(p, 'hr_checkpoint_info', None) is not None:
             notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
-        latent = upscale(p, family, objects.vae, latent, firstpass_image=firstpass_image)
+        latent = upscale(p, family, objects.vae if vae is None else vae, latent, firstpass_image=firstpass_image)
         spec = family_controls.mu_default(family, variant)
         if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
             width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
@@ -1657,6 +1710,18 @@ def generate(p):
     feature_gate.check_video(p, family)
     enhance(p, family)
     objects = p.sd_model.forge_objects
+    tiling = bool(getattr(p, 'tiling', False))
+    if tiling and audio:
+        notice(p, f'{label(family)} makes audio: tiling does not apply')
+        no_effect(p, 'Tiling')
+        p.extra_generation_params['Tiling'] = None
+        tiling = False
+    elif tiling and not supports_tiling(family, objects.unet):
+        notice(p, f'{label(family)} does not support seamless tiling: tiling does not apply')
+        no_effect(p, 'Tiling')
+        p.extra_generation_params['Tiling'] = None
+        tiling = False
+    vae = apply_vae_tiling(objects.vae, tiling)
     cold_start(objects.unet)
     if audio:
         # scripts that read the size see the waveform image of the gallery
@@ -1664,15 +1729,15 @@ def generate(p):
     if firstpass_image is not None:
         import numpy
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
-        unet = recipes(p, family, p.sd_model.forge_objects.unet)
-        dual = prepare_low_expert(p, family, variant)
+        unet = apply_unet_tiling(recipes(p, family, p.sd_model.forge_objects.unet), tiling)
+        dual = prepare_low_expert(p, family, variant, tiling=tiling)
         firstpass_rgb = firstpass_image.convert('RGB')
         if getattr(p, 'latent_scale_mode', None) is not None:
             arr = numpy.moveaxis(numpy.array(firstpass_rgb, dtype=numpy.float32) / 255.0, 2, 0)
-            init_samples = encode(objects.vae, torch.from_numpy(arr).unsqueeze(0))
-            samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, skip_nextjob=True)
+            init_samples = encode(vae, torch.from_numpy(arr).unsqueeze(0))
+            samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, skip_nextjob=True, vae=vae)
         else:
-            samples = hires(p, family, unet, objects, None, variant, dual=dual, firstpass_image=firstpass_rgb, skip_nextjob=True)
+            samples = hires(p, family, unet, objects, None, variant, dual=dual, firstpass_image=firstpass_rgb, skip_nextjob=True, vae=vae)
         hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
         hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
         groups = batches(hr_prompts, hr_neg)
@@ -1690,8 +1755,8 @@ def generate(p):
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
         if p.scripts is not None:
             p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
-        unet = recipes(p, family, p.sd_model.forge_objects.unet)
-        dual = prepare_low_expert(p, family, variant)
+        unet = apply_unet_tiling(recipes(p, family, p.sd_model.forge_objects.unet), tiling)
+        dual = prepare_low_expert(p, family, variant, tiling=tiling)
         if family.stages is not None and init is None and size[2] is not None:
             samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
         else:
@@ -1699,7 +1764,7 @@ def generate(p):
                              1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
                              temporal=made_audio.get('downscale_ratio_temporal'), dual=dual)
         if hires_fix and not (shared.state.interrupted or shared.state.skipped):
-            samples = hires(p, family, unet, objects, samples, variant, dual=dual)
+            samples = hires(p, family, unet, objects, samples, variant, dual=dual, vae=vae)
             hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
             hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
             groups = batches(hr_prompts, hr_neg)
@@ -1708,9 +1773,9 @@ def generate(p):
     if audio:
         return DecodedSamples(waves(p, family, objects, samples))
     pixels = (
-        torch.cat([decode(objects.vae, samples[i:i + 1], family.decode_tiled) for i in range(samples.shape[0])], dim=0)
+        torch.cat([decode(vae, samples[i:i + 1], family.decode_tiled) for i in range(samples.shape[0])], dim=0)
         if not getattr(samples, 'is_nested', False) and samples.shape[0] > 1
-        else decode(objects.vae, samples, family.decode_tiled)
+        else decode(vae, samples, family.decode_tiled)
     )
     pixels = post_decode(p, family, pixels)
     out = DecodedSamples(images(p, pixels))

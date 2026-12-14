@@ -24,6 +24,22 @@ def prepare_free_memory(aggressive=False):
 
 
 def apply_circular_forge(model, tiling_enabled=False):
+    from modules_forge import native_pipeline
+
+    if native_pipeline.applies(model):
+        family = getattr(model, 'family', None)
+        unet_only = getattr(family, 'arch', None) == 'unet' and getattr(family, 'kind', None) in ('image', 'video', 'av')
+        target_enabled = bool(tiling_enabled and unet_only)
+        if getattr(model, 'tiling_enabled', False) == target_enabled:
+            return
+        model.tiling_enabled = target_enabled
+        dm = getattr(getattr(model, 'model', None), 'diffusion_model', None)
+        if dm is not None:
+            for layer in dm.modules():
+                if isinstance(layer, torch.nn.Conv2d):
+                    layer.padding_mode = 'circular' if target_enabled else 'zeros'
+        return
+
     if model.tiling_enabled == tiling_enabled:
         return
 
