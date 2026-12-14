@@ -375,20 +375,29 @@ class FuzzyEngramIndex:
         dl_sim = max(0.0, 1.0 - dist / float(max_len))
 
         tok_sim = 0.0
+        distinctive_tok_sim = 0.0
         if q_toks and e_toks:
             hits = []
+            strong_hits = []
             for qt in q_toks:
                 best_t = 0.0
+                best_strong = 0.0
                 for et in e_toks:
                     ml = max(len(qt), len(et), 1)
                     d = damerau_levenshtein(qt, et, max_dist=max(2, ml // 2))
                     s = max(0.0, 1.0 - d / float(ml))
+                    if len(qt) >= 6 and min(len(qt), len(et)) / float(ml) >= 0.75 and s > best_strong:
+                        best_strong = s
                     if et.startswith(qt) and len(qt) >= 2:
                         s = max(s, 0.85)
                     if s > best_t:
                         best_t = s
                 hits.append(best_t)
-            tok_sim = (sum(hits) / len(hits)) * (len(q_toks) / max(len(q_toks), len(e_toks)))
+                strong_hits.append(best_strong)
+            tok_cov = len(q_toks) / max(len(q_toks), len(e_toks))
+            tok_sim = (sum(hits) / len(hits)) * tok_cov
+            if all(sh >= 0.78 for sh in strong_hits):
+                distinctive_tok_sim = (sum(strong_hits) / len(strong_hits)) * (0.94 + 0.06 * tok_cov)
 
         sub_bonus = 0.0
         if q_comp and len(q_comp) >= 3 and q_comp in e_comp:
@@ -407,6 +416,7 @@ class FuzzyEngramIndex:
             0.55 * dl_sim + 0.28 * dice + 0.17 * tok_sim,
             single_typo,
             0.88 * tok_sim,
+            distinctive_tok_sim,
             sub_bonus,
         )
         return min(0.95, combined), "fuzzy"

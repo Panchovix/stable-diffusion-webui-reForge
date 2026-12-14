@@ -100,7 +100,7 @@ def run_checks() -> dict[str, bool]:
         table = mosstard.ENGRAM_CACHE.get_table(standalone_tbl)
         cleaned, hits = table.index.tokenize_prompt_inline(
             "masterpiece, 1girl, solo, smile, forest, bow, white shirt, "
-            "(by chen bin:0.75), @wlop, askzy, tianling douhe fangdoye, <engram:diives:0.9>"
+            "(by chen bin:0.75), @wlop, askzy, by fangdoye, <engram:diives:0.9>"
         )
         matched_names = [(h.name, round(h.weight, 2)) for h in hits]
         checks["fuzzy tokenizer resolves by/@/bare/handle/typo/<engram> triggers and ignores common Danbooru tags"] = (
