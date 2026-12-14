@@ -18,7 +18,7 @@ VIDEO_MODE_FIELDS = (
     'control_video', 'camera_pose',
     'pose_video', 'face_video', 'background_video', 'character_mask',
 )
-SECTIONS = ('family', 'dual_connector', 'references', 'enhancer', 'video', 'audio')
+SECTIONS = ('family', 'dual_connector', 'mosstard', 'references', 'enhancer', 'video', 'audio')
 # the controls of the Video and Audio tabs, which take the kinds of family each makes
 TAB_SECTIONS = {'video': ('family', 'video'), 'audio': ('family', 'audio', 'music', 'audio_recipes')}
 TAB_KINDS = {'video': VIDEO_KINDS, 'audio': ('audio',)}
@@ -694,6 +694,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, ztsnr=None, sigmas_recipes=None,
                               low_noise_expert=None, expert_split=None, expert_boundary=None, low_noise_cfg=None,
                               dual_connector=None, dual_connector_strength=None, dual_connector_negative=None, dual_connector_neg_strength=None,
+                              mosstard_source=None, mosstard_mix=None, mosstard_strength=None, mosstard_extra=None, mosstard_search_box=None,
                               references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
                               upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
@@ -725,6 +726,21 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                 with FormRow():
                     c.dual_connector_negative = gr.Checkbox(label='Connector on negative', value=False, visible=False, elem_id=elem_id('family_dual_connector_negative'))
                     c.dual_connector_neg_strength = gr.Slider(label='Negative connector strength', minimum=0.0, maximum=2.0, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_dual_connector_neg_strength'))
+            if 'mosstard' in sections:
+                from modules_forge import mosstard
+                with FormRow():
+                    c.mosstard_source = gr.Dropdown(label='Artist engrams (MOSS-TARD)', choices=['Off'], value='Off', visible=False, allow_custom_value=True, elem_id=elem_id('family_mosstard_source'))
+                    c.mosstard_mix = gr.Dropdown(label='Artist mix mode', choices=['concat', 'blend', 'auto'], value='concat', visible=False, elem_id=elem_id('family_mosstard_mix'))
+                with FormRow():
+                    c.mosstard_strength = gr.Slider(label='Engram strength', minimum=0.0, maximum=2.5, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_mosstard_strength'))
+                    c.mosstard_extra = gr.Textbox(label='Extra artists (optional)', placeholder='by chen bin, (@mika pikazo:0.7), diives', lines=1, visible=False, elem_id=elem_id('family_mosstard_extra'))
+                with gr.Accordion('Fuzzy artist search (5,002 artists)', open=False, visible=False, elem_id=elem_id('family_mosstard_search')) as c.mosstard_search_box:
+                    with FormRow():
+                        mt_q = gr.Textbox(label='Artist query', placeholder='fangdoye, pikazo, wlop...', lines=1, elem_id=elem_id('family_mosstard_search_q'))
+                        mt_btn = gr.Button('Search', scale=0, elem_id=elem_id('family_mosstard_search_btn'))
+                    mt_out = gr.Textbox(label='Matches', lines=4, interactive=False, elem_id=elem_id('family_mosstard_search_out'))
+                    mt_btn.click(fn=mosstard.search_artists_ui, inputs=[mt_q, c.mosstard_source], outputs=[mt_out], show_progress='hidden', queue=False)
+                    mt_q.submit(fn=mosstard.search_artists_ui, inputs=[mt_q, c.mosstard_source], outputs=[mt_out], show_progress='hidden', queue=False)
     if 'references' in sections:
         with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as c.references:
             with FormRow():
@@ -815,6 +831,10 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
         (c.dual_connector_strength, lambda d: float(d['Anima connector strength']) if 'Anima connector strength' in d else (1.0 if 'Anima connector' in d else None), None),
         (c.dual_connector_negative, lambda d: True if 'Anima negative connector' in d else (False if 'Anima connector' in d else None), None),
         (c.dual_connector_neg_strength, lambda d: float(d['Anima negative connector']) if 'Anima negative connector' in d else (1.0 if 'Anima connector' in d else None), None),
+        (c.mosstard_source, lambda d: d.get('MOSS-TARD source', 'Automatic' if 'MOSS-TARD' in d else None), None),
+        (c.mosstard_mix, lambda d: d.get('MOSS-TARD mix', 'concat' if 'MOSS-TARD' in d else None), None),
+        (c.mosstard_strength, lambda d: float(d['MOSS-TARD strength']) if 'MOSS-TARD strength' in d else (1.0 if 'MOSS-TARD' in d else None), None),
+        (c.mosstard_extra, lambda d: d.get('MOSS-TARD extra', '' if 'MOSS-TARD' in d else None), None),
         (c.frames, 'Frames', 'frames'),
         (c.fps, 'FPS', 'fps'),
         (c.upscaler, lambda d: d.get('Video upscaler', 'None'), 'video_upscaler'),
@@ -837,6 +857,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
     named = [(name, getattr(c, name)) for name in (
         'variant', 'shift', 'mu_by_resolution', 'ztsnr', 'low_noise_expert', 'expert_split', 'expert_boundary', 'low_noise_cfg',
         'dual_connector', 'dual_connector_strength', 'dual_connector_negative', 'dual_connector_neg_strength',
+        'mosstard_source', 'mosstard_mix', 'mosstard_strength', 'mosstard_extra',
         'frames', 'fps', 'video_mode',
         *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
     )]
@@ -920,6 +941,35 @@ def _apply_dual_connector(p, values, model=None):
     p.recipes = dict(existing, anima_qwen35=cfg)
 
 
+def _apply_mosstard(p, values, model=None, info=None):
+    from modules_forge import mosstard
+
+    source = values.get('mosstard_source') or 'Off'
+    mix_mode = values.get('mosstard_mix') or 'concat'
+    strength = 1.0 if values.get('mosstard_strength') is None else float(values['mosstard_strength'])
+    extra = (values.get('mosstard_extra') or '').strip()
+    unet = getattr(getattr(model, 'forge_objects', None), 'unet', None)
+    bundled = mosstard.has_bundled_mosstard(unet) or mosstard.has_header_mosstard(getattr(info, 'filename', None))
+    existing = dict(getattr(p, 'recipes', None) or {})
+    if 'mosstard' in existing:
+        return
+    if source == 'Off':
+        if bundled:
+            p.recipes = dict(existing, mosstard=False)
+        return
+    if source == 'Automatic':
+        if strength == 1.0 and mix_mode == 'concat' and not extra:
+            return
+        cfg = {'strength': strength}
+    else:
+        cfg = {'source': source, 'strength': strength}
+    if mix_mode != 'concat':
+        cfg['mix_mode'] = mix_mode
+    if extra:
+        cfg['extra_artists'] = extra
+    p.recipes = dict(existing, mosstard=cfg)
+
+
 def setup_values(p, values, checkpoint=None, controls=None):
     """The values the Family script has, by name: a tab without some of the controls leaves those fields of p as they are.
     checkpoint: what effective gives for p, the loaded model when None."""
@@ -1000,6 +1050,8 @@ def setup_values(p, values, checkpoint=None, controls=None):
             p.low_noise_cfg = float(low_cfg)
     if 'anima_qwen35' in (family.recipes or ()) and 'dual_connector' in values:
         _apply_dual_connector(p, values, model)
+    if 'mosstard' in (family.recipes or ()) and 'mosstard_source' in values:
+        _apply_mosstard(p, values, model, info=info)
 
 
 def apply_defaults(variant, negative, controls=None):
@@ -1182,6 +1234,7 @@ def outputs():
                                 *recipe_ui.output_components(c.sigmas_recipes),
                                 c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
                                 c.dual_connector, c.dual_connector_strength, c.dual_connector_negative, c.dual_connector_neg_strength,
+                                c.mosstard_source, c.mosstard_mix, c.mosstard_strength, c.mosstard_extra, c.mosstard_search_box,
                                 tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler,
                                 getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)) if x is not None]
         found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music, *recipe_ui.output_components(c.audio_recipes)) if x is not None]
@@ -1213,6 +1266,20 @@ def _dual_connector_state(model, family):
     if not bundled and not adapters:
         return False, ['Off'], 'Off'
     choices = (['Automatic', 'Off'] if bundled else ['Off']) + adapters
+    return True, choices, ('Automatic' if bundled else 'Off')
+
+
+def _mosstard_state(model, family, info=None):
+    if family is None or 'mosstard' not in (family.recipes or ()):
+        return False, ['Off'], 'Off'
+    from modules_forge import mosstard
+    unet = getattr(getattr(model, 'forge_objects', None), 'unet', None)
+    filename = getattr(info, 'filename', None) or getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)
+    bundled = mosstard.has_bundled_mosstard(unet) or mosstard.has_header_mosstard(filename)
+    tables = [k for k, fp in mosstard.find_engram_tables().items() if not (filename and os.path.realpath(fp) == os.path.realpath(filename))]
+    if not bundled and not tables:
+        return False, ['Off'], 'Off'
+    choices = (['Automatic', 'Off'] if bundled else ['Off']) + tables
     return True, choices, ('Automatic' if bundled else 'Off')
 
 
@@ -1271,6 +1338,7 @@ def refresh(previous, *values):
             chosen_variant = v.variant
         dual = dual_expert_spec(v.family, chosen_variant)
         conn_visible, conn_choices, conn_default = _dual_connector_state(model, v.family)
+        mt_visible, mt_choices, mt_default = _mosstard_state(model, v.family, info=active_info)
         sig_names = sigmas_recipe_names(v.family) if v.family is not None else ()
         classic = classic_info_sampling(model, active_info) if (v.family is None and tab.kinds is None) else None
         classic_flow = classic is not None and classic['kind'] == 'flow'
@@ -1288,7 +1356,7 @@ def refresh(previous, *values):
             put(tab_negative, gr.update())
         accordion_visible = (
             acc_mode != 'Hidden'
-            and ((v.family is not None and bool(v.variants or v.shift or dual or conn_visible or sig_names)) or classic is not None)
+            and ((v.family is not None and bool(v.variants or v.shift or dual or conn_visible or mt_visible or sig_names)) or classic is not None)
         )
         accordion_label = label(v.family) if v.family is not None else (classic['label'] if classic is not None else 'Family')
         acc_kw = {'visible': accordion_visible, 'label': accordion_label}
@@ -1320,6 +1388,11 @@ def refresh(previous, *values):
         put(c.dual_connector_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
         put(c.dual_connector_negative, gr.update(visible=conn_visible, **({'value': False} if fresh else {})))
         put(c.dual_connector_neg_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
+        put(c.mosstard_source, gr.update(visible=mt_visible, choices=mt_choices, **({'value': mt_default} if fresh else {})))
+        put(c.mosstard_mix, gr.update(visible=mt_visible, **({'value': 'concat'} if fresh else {})))
+        put(c.mosstard_strength, gr.update(visible=mt_visible, **({'value': 1.0} if fresh else {})))
+        put(c.mosstard_extra, gr.update(visible=mt_visible, **({'value': ''} if fresh else {})))
+        put(c.mosstard_search_box, gr.update(visible=mt_visible))
         step = v.family.size_multiple if v.family is not None and v.family.size_multiple else SIZE_STEP
         audio = v.family is not None and v.family.kind == 'audio'
         # an audio family takes no size: the gallery shows a waveform image of a fixed size

@@ -140,7 +140,7 @@ def conds(p, clip, prompt, negative, steps, variant=None):
         no_effect(p, 'Negative prompt')
     encoder = references(p, family) or audio_encoder(p, family, variant)
     vid_encoder = video(p, family)
-    pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None))
+    pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None), base_encoder=encoder)
     try:
         with forge_memory.match_inference_mode(clip):
             positive = prompt_route.encode_prompt(clip, route, prompt, steps, old, pos_dual or vid_encoder or image_recipe(p, family) or encoder)
@@ -852,17 +852,24 @@ def audio_encoder(p, family, variant=None):
     return encoder
 
 
-def dual_encoder(p, family, objects):
-    if 'anima_qwen35' not in (family.recipes or ()):
-        return None, None
+def dual_encoder(p, family, objects, base_encoder=None):
+    recipes_list = family.recipes or ()
     selected = chosen(p, family)
-    function = recipe('anima_qwen35')
-    if function is None:
-        return None, None
-    if 'anima_qwen35' in selected:
-        arg = False if selected['anima_qwen35'] is None else selected['anima_qwen35']
-        return call('anima_qwen35', function, p, objects, arg)
-    return call('anima_qwen35', function, p, objects, None)
+    if 'anima_qwen35' in recipes_list:
+        function = recipe('anima_qwen35')
+        if function is not None:
+            if 'anima_qwen35' in selected:
+                arg = False if selected['anima_qwen35'] is None else selected['anima_qwen35']
+                return call('anima_qwen35', function, p, objects, arg)
+            return call('anima_qwen35', function, p, objects, None)
+    if 'mosstard' in recipes_list:
+        function = recipe('mosstard')
+        if function is not None:
+            if 'mosstard' in selected:
+                arg = False if selected['mosstard'] is None else selected['mosstard']
+                return call('mosstard', function, p, objects, arg, base_encoder=base_encoder)
+            return call('mosstard', function, p, objects, None, base_encoder=base_encoder)
+    return None, None
 
 
 # typed fields of the API that only a video conditioning recipe takes

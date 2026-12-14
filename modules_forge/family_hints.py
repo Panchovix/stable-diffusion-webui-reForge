@@ -219,6 +219,7 @@ RECIPES = {
     'yue2_latent': {'function': 'yue2.empty_yue2_latent_audio', 'applies_to': 'audio_latent'},
     'yue2_encode': {'function': 'yue2.yue2_encode', 'applies_to': 'audio_encode', 'infotext': 'Audio encode recipe', 'required': True, 'choices': {'mode': ('full', 'melody')}},
     'anima_qwen35': {'function': 'anima38b.configure', 'host': True, 'applies_to': 'dual_encode', 'value': 'strength', 'infotext': 'Anima connector'},
+    'mosstard': {'function': 'mosstard.configure', 'host': True, 'applies_to': 'dual_encode', 'value': 'strength', 'infotext': 'MOSS-TARD'},
 }
 
 # ControlNet loaders of comfy.controlnet that read no model config from the file, by the kind of
@@ -254,7 +255,16 @@ HINTS = {
             'steps': 25, 'cfg': 2.5, 'sampler': 'er_sde', 'scheduler': 'simple',
             'recipes': {'slg': {'double_layers': '', 'single_layers': '22', 'start_percent': 0.0, 'end_percent': 0.5}, 'edit': {'edit_format': 'Moss-Image-Edit'}},
         },
-        'recipes': ('slg', 'edit', 'enhancer'),
+        'variants': {
+            'mosstard': {
+                'match': 'mosstard',
+                'defaults': {
+                    'steps': 22, 'cfg': 3.2, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 5.0,
+                    'recipes': {'slg': None, 'edit': {'edit_format': 'Moss-Image-Edit'}},
+                },
+            },
+        },
+        'recipes': ('slg', 'edit', 'enhancer', 'mosstard'),
         'roles': {'text_encoder': 'qwen3.5_9b_bf16', 'vae': 'flux2-vae_small'},
         'compile_verified': True,
         'verified': False,

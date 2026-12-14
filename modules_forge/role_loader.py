@@ -128,11 +128,14 @@ def _reload_role_diffusion_model(filename, options, classic=False, disable_dynam
 
 
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
-    from modules_forge import anima38b, forge_loader, multigpu
+    from modules_forge import anima38b, forge_loader, mosstard, multigpu
     forge_loader.check_quant_formats(sd, metadata, filename)
     v2_bundle = None
     if anima38b.is_v2_bundle(sd, metadata):
         sd, v2_bundle = anima38b.split_v2_bundle(sd, metadata)
+    mosstard_bundle = None
+    if mosstard.is_mosstard_bundle(sd, metadata):
+        sd, mosstard_bundle = mosstard.split_mosstard_bundle(sd, metadata)
     is_gguf = gguf_state_dict(sd)
     opts = dict(options)
     load_dev = opts['load_device']
@@ -151,6 +154,8 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         raise RuntimeError(f'Could not detect a diffusion model in {filename}')
     if v2_bundle is not None:
         anima38b.attach_v2_bundle(patcher, v2_bundle, metadata, filename)
+    if mosstard_bundle is not None:
+        mosstard.attach_mosstard_bundle(patcher, mosstard_bundle, metadata, filename)
     if is_gguf:
         gguf_patcher.adopt(patcher, patcher.model.diffusion_model, reader.label(metadata or {}, [v.tensor_type for v in sd.values() if hasattr(v, 'tensor_type')]))
     if (classic or is_cpu) and not is_gguf:
