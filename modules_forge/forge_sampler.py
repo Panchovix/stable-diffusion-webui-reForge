@@ -4,7 +4,7 @@ from comfy.conds import CONDRegular, CONDCrossAttn
 from comfy import model_management
 
 
-def cond_from_a1111_to_patched_ldm(cond):
+def _cond_from_a1111_single(cond):
     if isinstance(cond, torch.Tensor):
         result = dict(
             cross_attn=cond,
@@ -29,7 +29,55 @@ def cond_from_a1111_to_patched_ldm(cond):
     return [result, ]
 
 
+def _trim_cond_seq(feed, orig_len):
+    if isinstance(feed, dict):
+        if feed['crossattn'].shape[1] > orig_len:
+            trimmed = dict(feed)
+            trimmed['crossattn'] = feed['crossattn'][:, :orig_len].contiguous()
+            return trimmed
+        return feed
+    if isinstance(feed, torch.Tensor) and feed.shape[1] > orig_len:
+        return feed[:, :orig_len].contiguous()
+    return feed
+
+
+def cond_from_a1111_to_patched_ldm(cond):
+    orig_lens = getattr(cond, "_orig_seq_lens", None)
+    if orig_lens is not None and len(orig_lens) > 1 and len(set(orig_lens)) > 1:
+        results = []
+        for row_idx, orig_len in enumerate(orig_lens):
+            feed = cond.advanced_indexing([row_idx]) if hasattr(cond, 'advanced_indexing') else cond[[row_idx]]
+            feed = _trim_cond_seq(feed, orig_len)
+            h = _cond_from_a1111_single(feed)
+            h[0]['_batch_row'] = row_idx
+            results += h
+        return results
+    return _cond_from_a1111_single(cond)
+
+
 def cond_from_a1111_to_patched_ldm_weighted(cond, weights):
+    orig_lens = getattr(cond, "_orig_seq_lens", None)
+    if len(weights) > 1:
+        same_counts = len({len(r) for r in weights}) <= 1
+        ref_weights = [w for _, w in weights[0]] if weights[0] else []
+        same_weights = same_counts and all([w for _, w in r] == ref_weights for r in weights)
+        transposed = list(map(list, zip(*weights))) if same_counts else []
+        same_lens = orig_lens is None or (
+            same_counts and all(len({orig_lens[i] for i, _ in cond_pre if i < len(orig_lens)}) <= 1 for cond_pre in transposed)
+        )
+        if not (same_counts and same_weights and same_lens):
+            results = []
+            for row_idx, row_pairs in enumerate(weights):
+                for tensor_idx, w in row_pairs:
+                    feed = cond.advanced_indexing([tensor_idx]) if hasattr(cond, 'advanced_indexing') else cond[[tensor_idx]]
+                    if orig_lens is not None and tensor_idx < len(orig_lens):
+                        feed = _trim_cond_seq(feed, orig_lens[tensor_idx])
+                    h = _cond_from_a1111_single(feed)
+                    h[0]['strength'] = w
+                    h[0]['_batch_row'] = row_idx
+                    results += h
+            return results
+
     transposed = list(map(list, zip(*weights)))
     results = []
 
@@ -44,8 +92,10 @@ def cond_from_a1111_to_patched_ldm_weighted(cond, weights):
             feed = cond.advanced_indexing(current_indices)
         else:
             feed = cond[current_indices]
+        if orig_lens is not None and current_indices and current_indices[0] < len(orig_lens):
+            feed = _trim_cond_seq(feed, orig_lens[current_indices[0]])
 
-        h = cond_from_a1111_to_patched_ldm(feed)
+        h = _cond_from_a1111_single(feed)
         h[0]['strength'] = current_weight
         results += h
 
@@ -110,7 +160,18 @@ def edit_strength_pre_cfg(args):
     out = args["conds_out"]
     if "sampler_cfg_function" in args["model_options"]:
         return out
-    strength = sum(item.get('strength', 1) for item in args["conds"][0])
+    cond_items = args["conds"][0] or []
+    if any(isinstance(item, dict) and "_batch_row" in item for item in cond_items):
+        batch_size = out[0].shape[0]
+        strengths = [
+            sum(item.get("strength", 1) for item in cond_items if "_batch_row" not in item or item["_batch_row"] == r)
+            for r in range(batch_size)
+        ]
+        if all(math.isclose(s, 1.0) for s in strengths):
+            return out
+        s_tensor = torch.tensor(strengths, device=out[0].device, dtype=out[0].dtype).view(batch_size, *([1] * (out[0].ndim - 1)))
+        return [out[1] + (out[0] - out[1]) * s_tensor] + list(out[1:])
+    strength = sum(item.get('strength', 1) for item in cond_items)
     if math.isclose(strength, 1.0):
         return out
     return [out[1] + (out[0] - out[1]) * strength] + list(out[1:])

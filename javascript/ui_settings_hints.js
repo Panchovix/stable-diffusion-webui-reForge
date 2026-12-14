@@ -2,21 +2,38 @@
 
 var processedSettingsHints = new WeakSet();
 var settingsCommentsRequested = false;
+var settingsCommentsCallbacks = [];
 
 function ensureSettingsCommentsLoaded(onReady) {
-    if (window.opts && opts._comments_before && opts._comments_after) return true;
-    if (!window.opts || Object.keys(opts).length === 0) return false;
-    if (!settingsCommentsRequested && typeof requestGet === "function") {
+    var optsObj = (typeof opts !== "undefined" && opts) ? opts : (typeof window !== "undefined" ? window.opts : null);
+    if (optsObj && optsObj._comments_before && optsObj._comments_after) return true;
+    if (!optsObj || Object.keys(optsObj).length === 0) return false;
+    if (typeof requestGet !== "function") return false;
+    if (typeof onReady === "function") {
+        settingsCommentsCallbacks.push(onReady);
+    }
+    if (!settingsCommentsRequested) {
         settingsCommentsRequested = true;
         requestGet("./internal/settings-comments", {}, function(data) {
-            if (data && window.opts) {
-                opts._comments_before = data._comments_before || {};
-                opts._comments_after = data._comments_after || {};
-                if (onReady) onReady();
+            var targetOpts = (typeof opts !== "undefined" && opts) ? opts : (typeof window !== "undefined" ? window.opts : null);
+            if (data && targetOpts) {
+                targetOpts._comments_before = data._comments_before || {};
+                targetOpts._comments_after = data._comments_after || {};
+                var pending = settingsCommentsCallbacks.splice(0, settingsCommentsCallbacks.length);
+                settingsCommentsRequested = false;
+                for (var i = 0; i < pending.length; i++) {
+                    try {
+                        pending[i]();
+                    } catch (e) {
+                        console.error(e);
+                    }
+                }
             } else {
+                settingsCommentsCallbacks.length = 0;
                 settingsCommentsRequested = false;
             }
         }, function() {
+            settingsCommentsCallbacks.length = 0;
             settingsCommentsRequested = false;
         });
     }

@@ -758,6 +758,10 @@ class DecodedSamples(list):
 
 def decode_latent_batch(model, batch, target_device=None, check_for_nans=False):
     samples = DecodedSamples()
+    if isinstance(batch, torch.Tensor) and batch.shape[0] > 1:
+        for i in range(batch.shape[0]):
+            samples.append(decode_first_stage(model, batch[i:i + 1]).to(target_device)[0])
+        return samples
     samples_pytorch = decode_first_stage(model, batch).to(target_device)
 
     for x in samples_pytorch:

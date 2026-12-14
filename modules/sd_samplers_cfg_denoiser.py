@@ -9,6 +9,7 @@ from modules.script_callbacks import CFGDenoisedParams, cfg_denoised_callback
 from modules.script_callbacks import AfterCFGCallbackParams, cfg_after_cfg_callback
 from modules_forge import forge_sampler
 from comfy.conds import CONDRegular
+import comfy.model_patcher
 import comfy.samplers
 from comfy.samplers import sampling_function
 from modules_forge.comfy_recipes import perpneg
@@ -100,9 +101,13 @@ class CFGDenoiser(torch.nn.Module):
 
         if num_repeats < 0:
             cond = pad_cond(cond, -num_repeats, empty)
+            if hasattr(cond, '_orig_seq_lens'):
+                delattr(cond, '_orig_seq_lens')
             self.padded_cond_uncond = True
         elif num_repeats > 0:
             uncond = pad_cond(uncond, num_repeats, empty)
+            if hasattr(uncond, '_orig_seq_lens'):
+                delattr(uncond, '_orig_seq_lens')
             self.padded_cond_uncond = True
 
         return cond, uncond
@@ -124,6 +129,8 @@ class CFGDenoiser(torch.nn.Module):
             uncond['crossattn'] = uncond_vec
         else:
             uncond = uncond_vec
+        if self.padded_cond_uncond_v0 and hasattr(uncond, '_orig_seq_lens'):
+            delattr(uncond, '_orig_seq_lens')
 
         return cond, uncond
 
@@ -236,6 +243,16 @@ class CFGDenoiser(torch.nn.Module):
         if self.sample_sigmas is not None:
             transformer_options["sample_sigmas"] = self.sample_sigmas
         model_options["transformer_options"] = transformer_options
+        if x.shape[0] > 1 and not is_edit_model:
+            from modules_forge import sampling_host
+            model_options = comfy.model_patcher.create_model_options_clone(model_options)
+            comfy.patcher_extension.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.CALC_COND_BATCH,
+                "parallel_rows",
+                sampling_host.parallel_rows_calc_cond_batch,
+                model_options,
+                is_model_options=True,
+            )
         model_options["sampler_pre_cfg_function"] = list(model_options.get("sampler_pre_cfg_function", [])) + [forge_sampler.edit_strength_pre_cfg]
         if opts.epsilon_scaling_enabled:
             model_options["sampler_post_cfg_function"] = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
@@ -243,7 +260,13 @@ class CFGDenoiser(torch.nn.Module):
 
         if uncond_composition is not None and len(denoiser_params.text_uncond) == len(uncond):
             uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_uncond, uncond_composition)
-            if sum(c.get('strength', 1.0) for c in uncond_patched) <= 0:
+            if any('_batch_row' in c for c in uncond_patched):
+                for r in range(x.shape[0]):
+                    row_items = [c for c in uncond_patched if c.get('_batch_row') == r]
+                    if row_items and sum(c.get('strength', 1.0) for c in row_items) <= 0:
+                        for c in row_items:
+                            c['strength'] = 1.0
+            elif sum(c.get('strength', 1.0) for c in uncond_patched) <= 0:
                 for c in uncond_patched:
                     c['strength'] = 1.0
         else:

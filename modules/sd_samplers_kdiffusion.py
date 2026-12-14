@@ -323,6 +323,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                     'uncond': unconditional_conditioning,
                     'cond_scale': base_cfg,
                     's_min_uncond': self.s_min_uncond,
+                    'seed': list(p.seeds) if getattr(p, 'seeds', None) and len(p.seeds) > 1 else (int(p.seeds[0]) if getattr(p, 'seeds', None) else getattr(p, 'seed', None)),
+                    'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                 }
                 x_mid = sampling_host.sample_a1111(self, unet, x_in, sigmas_1, kwargs_1, seed=p.seeds[0])
                 if shared.state.interrupted or shared.state.skipped:
@@ -377,6 +379,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                         'uncond': uncond2,
                         'cond_scale': ref_cfg if ref_cfg is not None else base_cfg,
                         's_min_uncond': s2.s_min_uncond,
+                        'seed': list(p.seeds) if getattr(p, 'seeds', None) and len(p.seeds) > 1 else (int(p.seeds[0]) if getattr(p, 'seeds', None) else getattr(p, 'seed', None)),
+                        'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                     }
                     sd_samplers_common.record_refiner_params(
                         p,
@@ -417,6 +421,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                     'uncond': uncond2,
                     'cond_scale': ref_cfg if ref_cfg is not None else base_cfg,
                     's_min_uncond': s2.s_min_uncond,
+                    'seed': list(p.seeds) if getattr(p, 'seeds', None) and len(p.seeds) > 1 else (int(p.seeds[0]) if getattr(p, 'seeds', None) else getattr(p, 'seed', None)),
+                    'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                 }
                 sd_samplers_common.record_refiner_params(
                     p,
@@ -483,7 +489,9 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                         'image_cond': image_conditioning,
                         'uncond': unconditional_conditioning,
                         'cond_scale': p.cfg_scale,
-                        's_min_uncond': self.s_min_uncond
+                        's_min_uncond': self.s_min_uncond,
+                        'seed': list(p.seeds) if getattr(p, 'seeds', None) and len(p.seeds) > 1 else (int(p.seeds[0]) if getattr(p, 'seeds', None) else getattr(p, 'seed', None)),
+                        'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                     }
                     samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
             finally:
@@ -531,7 +539,9 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                         'image_cond': image_conditioning,
                         'uncond': unconditional_conditioning,
                         'cond_scale': p.cfg_scale,
-                        's_min_uncond': self.s_min_uncond
+                        's_min_uncond': self.s_min_uncond,
+                        'seed': list(p.seeds) if getattr(p, 'seeds', None) and len(p.seeds) > 1 else (int(p.seeds[0]) if getattr(p, 'seeds', None) else getattr(p, 'seed', None)),
+                        'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                     }
                     samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
             finally:

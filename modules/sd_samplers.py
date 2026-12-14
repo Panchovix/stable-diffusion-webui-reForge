@@ -173,7 +173,26 @@ def get_sampler_and_scheduler(sampler_name, scheduler_name, *, convert_automatic
                 original_key, value = forge_schedulers_lower[scheduler_key_lower]
                 found_scheduler = sd_schedulers.Scheduler(value, original_key, None)
             else:
-                found_scheduler = sd_schedulers.Scheduler('normal', 'Normal', None)
+                matched_scheduler = sd_schedulers.schedulers_map.get(scheduler_name)
+                if matched_scheduler is not None and matched_scheduler.name.lower() == 'automatic':
+                    matched_scheduler = None
+                if matched_scheduler is None:
+                    matched_scheduler = next(
+                        (
+                            s for s in sd_schedulers.schedulers
+                            if s.name.lower() != 'automatic'
+                            and (
+                                s.name.lower() == scheduler_key_lower
+                                or s.label.lower() == scheduler_key_lower
+                                or any(a.lower() == scheduler_key_lower for a in (s.aliases or []))
+                            )
+                        ),
+                        None,
+                    )
+                if matched_scheduler is not None:
+                    found_scheduler = matched_scheduler
+                else:
+                    found_scheduler = sd_schedulers.Scheduler('normal', 'Normal', None)
         else:
             found_scheduler = sd_schedulers.Scheduler('normal', 'Normal', None)
 

@@ -321,6 +321,8 @@ class DictWithShape(dict):
     def __init__(self, x, shape=None):
         super().__init__()
         self.update(x)
+        if hasattr(x, "_orig_seq_lens"):
+            self._orig_seq_lens = list(x._orig_seq_lens)
 
     @property
     def shape(self):
@@ -337,32 +339,36 @@ class DictWithShape(dict):
         for k in self.keys():
             if isinstance(self[k], torch.Tensor):
                 result[k] = self[k][item]
-        return DictWithShape(result)
+        out = DictWithShape(result)
+        orig_lens = getattr(self, "_orig_seq_lens", None)
+        if orig_lens is not None and isinstance(item, (list, tuple)):
+            if all(isinstance(idx, int) and -len(orig_lens) <= idx < len(orig_lens) for idx in item):
+                out._orig_seq_lens = [orig_lens[idx] for idx in item]
+        return out
 
 
 def reconstruct_cond_batch(c: list[list[ScheduledPromptConditioning]], current_step):
     param = c[0][0].cond
     is_dict = isinstance(param, dict)
+    tensors = []
 
-    if is_dict:
-        dict_cond = param
-        res = {k: torch.zeros((len(c),) + param.shape, device=param.device, dtype=param.dtype) for k, param in dict_cond.items()}
-        res = DictWithShape(res)
-    else:
-        res = torch.zeros((len(c),) + param.shape, device=param.device, dtype=param.dtype)
-
-    for i, cond_schedule in enumerate(c):
+    for cond_schedule in c:
         target_index = 0
         for current, entry in enumerate(cond_schedule):
             if current_step <= entry.end_at_step:
                 target_index = current
                 break
+        tensors.append(cond_schedule[target_index].cond)
 
-        if is_dict:
-            for k, param in cond_schedule[target_index].cond.items():
-                res[k][i] = param
-        else:
-            res[i] = cond_schedule[target_index].cond
+    if is_dict:
+        orig_seq_lens = [x["crossattn"].shape[0] for x in tensors]
+        keys = list(tensors[0].keys())
+        res = DictWithShape({k: stack_conds([x[k] for x in tensors]) for k in keys})
+        res._orig_seq_lens = orig_seq_lens
+    else:
+        orig_seq_lens = [x.shape[0] for x in tensors]
+        res = stack_conds(tensors).to(device=param.device, dtype=param.dtype)
+        res._orig_seq_lens = orig_seq_lens
 
     return res
 
@@ -373,9 +379,12 @@ def stack_conds(tensors):
     token_count = max([x.shape[0] for x in tensors])
     for i in range(len(tensors)):
         if tensors[i].shape[0] != token_count:
-            last_vector = tensors[i][-1:]
-            last_vector_repeated = last_vector.repeat([token_count - tensors[i].shape[0], 1])
-            tensors[i] = torch.vstack([tensors[i], last_vector_repeated])
+            if tensors[i].shape[0] > 0 and token_count % tensors[i].shape[0] == 0:
+                tensors[i] = tensors[i].repeat([token_count // tensors[i].shape[0], 1])
+            else:
+                last_vector = tensors[i][-1:]
+                last_vector_repeated = last_vector.repeat([token_count - tensors[i].shape[0], 1])
+                tensors[i] = torch.vstack([tensors[i], last_vector_repeated])
 
     return torch.stack(tensors)
 
@@ -403,11 +412,15 @@ def reconstruct_multicond_batch(c: MulticondLearnedConditioning, current_step):
         conds_list.append(conds_for_batch)
 
     if isinstance(tensors[0], dict):
+        orig_seq_lens = [x["crossattn"].shape[0] for x in tensors]
         keys = list(tensors[0].keys())
         stacked = {k: stack_conds([x[k] for x in tensors]) for k in keys}
         stacked = DictWithShape(stacked)
+        stacked._orig_seq_lens = orig_seq_lens
     else:
+        orig_seq_lens = [x.shape[0] for x in tensors]
         stacked = stack_conds(tensors).to(device=param.device, dtype=param.dtype)
+        stacked._orig_seq_lens = orig_seq_lens
 
     return conds_list, stacked
 

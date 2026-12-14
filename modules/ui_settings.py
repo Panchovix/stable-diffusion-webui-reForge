@@ -741,6 +741,7 @@ class UiSettings:
                 outputs=settings_outputs,
                 queue=False,
                 show_progress="hidden",
+                show_progress_on=self.text_settings if include_text_settings else None,
             )
 
     def search(self, text):

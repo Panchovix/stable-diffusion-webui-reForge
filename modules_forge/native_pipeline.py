@@ -330,7 +330,12 @@ def upscale(p, family, vae, latent, firstpass_image=None):
         if firstpass_image is not None:
             src_images = [firstpass_image.convert('RGB')]
         else:
-            pixels = images(p, decode(vae, latent)).movedim(1, -1).cpu().numpy()
+            decoded = (
+                torch.cat([decode(vae, latent[i:i + 1]) for i in range(latent.shape[0])], dim=0)
+                if not getattr(latent, 'is_nested', False) and latent.shape[0] > 1
+                else decode(vae, latent)
+            )
+            pixels = images(p, decoded).movedim(1, -1).cpu().numpy()
             src_images = [Image.fromarray(numpy.clip(255. * x, 0, 255).astype(numpy.uint8)) for x in pixels]
         resized = [image_utils.resize_image(0, x, width, height, upscaler_name=p.hr_upscaler) for x in src_images]
         latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x.convert('RGB')).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
@@ -1695,7 +1700,11 @@ def generate(p):
         samples = call('trim_video_latent', recipe('trim_video_latent'), {'samples': samples}, p.trim_latent)['samples']
     if audio:
         return DecodedSamples(waves(p, family, objects, samples))
-    pixels = decode(objects.vae, samples, family.decode_tiled) if len(groups) == 1 else torch.cat([decode(objects.vae, samples[g[0]:g[-1] + 1], family.decode_tiled) for g in groups])
+    pixels = (
+        torch.cat([decode(objects.vae, samples[i:i + 1], family.decode_tiled) for i in range(samples.shape[0])], dim=0)
+        if not getattr(samples, 'is_nested', False) and samples.shape[0] > 1
+        else decode(objects.vae, samples, family.decode_tiled)
+    )
     pixels = post_decode(p, family, pixels)
     out = DecodedSamples(images(p, pixels))
     if getattr(p, 'native_frames', None):

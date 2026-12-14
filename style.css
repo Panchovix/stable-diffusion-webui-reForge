@@ -605,6 +605,17 @@ div.toprow-compact-tools{
     display: none !important;
 }
 
+#settings.settings-mounting > div[id^="settings_"]:not(.tab-wrapper):not(.tab-nav),
+#settings.settings-mounting > [role="tabpanel"]{
+    visibility: hidden !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    max-height: 0 !important;
+    overflow: hidden !important;
+    pointer-events: none !important;
+}
+
 #settings > div:not(.tab-wrapper):not(.tab-nav),
 #settings > [role="tabpanel"]{
     border: none;

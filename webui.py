@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import os
 import time
 
@@ -81,6 +82,12 @@ Current path: "{webui_root}"
 For more information see: https://github.com/AUTOMATIC1111/stable-diffusion-webui/issues/13292
 {"!"*25} Warning {"!"*25}''')
 
+def _build_demo_launch_kwargs(launch_fn, **kwargs):
+    if "run_history" in inspect.signature(launch_fn).parameters:
+        kwargs["run_history"] = False
+    return kwargs
+
+
 def webui_worker():
     from modules.shared_cmd_options import cmd_opts
 
@@ -134,7 +141,8 @@ def webui_worker():
 
         shared.demo.show_api = False
 
-        app, local_url, share_url = shared.demo.launch(
+        launch_kwargs = _build_demo_launch_kwargs(
+            shared.demo.launch,
             share=cmd_opts.share,
             server_name=initialize_util.gradio_server_name(),
             server_port=cmd_opts.port,
@@ -155,6 +163,7 @@ def webui_worker():
             },
             root_path=f"/{cmd_opts.subpath}" if cmd_opts.subpath else "",
         )
+        app, local_url, share_url = shared.demo.launch(**launch_kwargs)
 
         startup_timer.record("gradio launch")
 

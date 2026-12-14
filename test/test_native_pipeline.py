@@ -851,7 +851,7 @@ def run_checks():
     scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat", 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
     direct = sampling_host.sample_native(direct_unet, *(prompt_route.flat(x) for x in scheduled), init, seed=12345, sampler="euler", steps=4, sigmas=pin, cfg=4.0)
     checks["toy generate img2img: steps and denoise as the pin's KSampler with the same steps and denoise, sampled from the encoded latent with the batch noise"] = (
-        seen == [round(float(s), 6) for s in pin[:-1]] and len(seen) == 4 and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct))[0]))
+        seen == [round(float(s), 6) for s in pin[:-1] for _ in range(2)] and len(seen) == 8 and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct))[0]))
 
     import comfy.sampler_helpers
     from PIL import Image
@@ -1001,7 +1001,7 @@ def run_checks():
         expected.append(native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), single))[0])
     checks["toy generate, three prompts in a batch of 3: sampled together in one parallel forward pass per step with distinct prompts matching single runs"] = (
         len(out) == 3 and all(torch.equal(out[i], expected[i]) for i in range(3))
-        and contexts == [sorted([markers[x] for x in prompts] + [-1.0] * len(prompts)) for _ in range(4)]
+        and contexts == [sorted([markers[x], -1.0]) for _ in range(4) for x in prompts]
         and not any("one prompt per batch" in x for x in lines))
 
     sde_base_seed = 2095315049
@@ -1068,7 +1068,7 @@ def run_checks():
     )
     p_same = toy_p(["cat"] * 3)
     toy_generate(p_same)
-    checks["per-image prompts: each sub-batch is decoded alone like a batch of 1, a batch with one prompt is decoded whole"] = p.sd_model.forge_objects.vae.calls == [("decode", [1, 16, 1, 4, 4])] * 3 and p_same.sd_model.forge_objects.vae.calls == [("decode", [3, 16, 1, 4, 4])]
+    checks["per-image prompts: each sub-batch is decoded alone like a batch of 1, a batch with one prompt also decodes per sample with B=1"] = p.sd_model.forge_objects.vae.calls == [("decode", [1, 16, 1, 4, 4])] * 3 and p_same.sd_model.forge_objects.vae.calls == [("decode", [1, 16, 1, 4, 4])] * 3
 
     def whole_and_split(latent, groups):
         p = toy_p(["cat"] * latent.shape[0])
@@ -1084,7 +1084,7 @@ def run_checks():
     p.hr_prompts, p.hr_negative_prompts = ["cat", "dog"], ["neg", "neg"]
     out, seen, _ = toy_generate(p)
     checks["toy generate hires: the second pass also runs distinct hr_prompts in one parallel batch"] = (
-        len(seen) == 4 + 3 and [sorted(c[1]) for c in calls][4:] == [sorted([markers["cat"], markers["dog"], -1.0, -1.0]) for _ in range(3)]
+        len(seen) == 2 * (4 + 3) and [sorted(c[1]) for c in calls][8:] == [sorted([markers[x], -1.0]) for _ in range(3) for x in ("cat", "dog")]
     )
 
     qwen_seen = []
@@ -1102,11 +1102,15 @@ def run_checks():
     q_neg = [[torch.zeros([1, 3, 4]), {'_batch_row': 0, 'attention_mask': torch.ones([1, 3], dtype=torch.long)}],
              [torch.zeros([1, 3, 4]), {'_batch_row': 1, 'attention_mask': torch.ones([1, 3], dtype=torch.long)}]]
     sampling_host.sample_native(qwen_unet, q_pos, q_neg, torch.zeros([2, 16, 1, 4, 4]), seed=7, sampler="euler", steps=1, scheduler="simple", cfg=4.0)
-    checks["parallel batch pads variable-length CONDRegular c_crossattn and attention_mask for QwenImage"] = (
-        len(qwen_seen) == 1
-        and qwen_seen[0][0] == [4, 16, 1, 4, 4]
-        and qwen_seen[0][1] == [4, 9, 4]
-        and sorted(qwen_seen[0][2]) == [[1, 1, 1, 0, 0, 0, 0, 0, 0], [1, 1, 1, 0, 0, 0, 0, 0, 0], [1, 1, 1, 1, 1, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1, 1, 1, 1]]
+    checks["parallel batch evaluates variable-length CONDRegular c_crossattn and attention_mask per row without cross-row padding for QwenImage"] = (
+        len(qwen_seen) == 4
+        and all(item[0] == [1, 16, 1, 4, 4] for item in qwen_seen)
+        and sorted((item[1], item[2]) for item in qwen_seen) == sorted([
+            ([1, 5, 4], [[1, 1, 1, 1, 1]]),
+            ([1, 3, 4], [[1, 1, 1]]),
+            ([1, 9, 4], [[1, 1, 1, 1, 1, 1, 1, 1, 1]]),
+            ([1, 3, 4], [[1, 1, 1]]),
+        ])
     )
 
     from modules_forge import model_index

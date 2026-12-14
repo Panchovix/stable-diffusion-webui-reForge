@@ -159,6 +159,7 @@ function create_submit_args(args) {
 var _tabActiveTasks = {};
 var _tabSubmitPending = {};
 var _tabSubmitPendingTimers = {};
+var _tabPendingOwnedOverlay = {};
 
 function _getActiveTaskSet(tabname) {
     if (!_tabActiveTasks[tabname]) {
@@ -169,6 +170,7 @@ function _getActiveTaskSet(tabname) {
 
 function clearTabSubmitPending(tabname) {
     delete _tabSubmitPending[tabname];
+    delete _tabPendingOwnedOverlay[tabname];
     if (_tabSubmitPendingTimers[tabname]) {
         clearTimeout(_tabSubmitPendingTimers[tabname]);
         delete _tabSubmitPendingTimers[tabname];
@@ -178,9 +180,20 @@ function clearTabSubmitPending(tabname) {
 function markTabSubmitPending(tabname, timeoutMs) {
     clearTabSubmitPending(tabname);
     _tabSubmitPending[tabname] = true;
+    showSubmitButtons(tabname, false);
+    _tabPendingOwnedOverlay[tabname] = true;
     var waitMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 15000;
     _tabSubmitPendingTimers[tabname] = setTimeout(function() {
+        var ownedOverlay = Boolean(_tabPendingOwnedOverlay[tabname]);
         clearTabSubmitPending(tabname);
+        if (ownedOverlay) {
+            _tabPendingOwnedOverlay[tabname] = true;
+        }
+        var generating = isTabGenerating(tabname);
+        delete _tabPendingOwnedOverlay[tabname];
+        if (!generating) {
+            showSubmitButtons(tabname, true);
+        }
     }, waitMs);
 }
 
@@ -192,13 +205,16 @@ function isTabGenerating(tabname) {
     if (activeTasks && activeTasks.size > 0) {
         return true;
     }
-    var app = gradioApp();
-    if (!app) {
+    if (_tabPendingOwnedOverlay[tabname]) {
+        return false;
+    }
+    var app = typeof gradioApp === 'function' ? gradioApp() : null;
+    if (!app || typeof app.getElementById !== 'function') {
         return false;
     }
     for (const suffix of ['_interrupt', '_interrupting']) {
         var btn = app.getElementById(tabname + suffix);
-        if (btn && btn.style.display && btn.style.display !== 'none') {
+        if (btn && btn.style && btn.style.display && btn.style.display !== 'none') {
             return true;
         }
     }
@@ -206,9 +222,15 @@ function isTabGenerating(tabname) {
 }
 
 function setSubmitButtonsVisibility(tabname, showInterrupt, showSkip, showInterrupting) {
-    gradioApp().getElementById(tabname + '_interrupt').style.display = showInterrupt ? "block" : "none";
-    gradioApp().getElementById(tabname + '_skip').style.display = showSkip ? "block" : "none";
-    gradioApp().getElementById(tabname + '_interrupting').style.display = showInterrupting ? "block" : "none";
+    delete _tabPendingOwnedOverlay[tabname];
+    var app = typeof gradioApp === 'function' ? gradioApp() : null;
+    if (!app || typeof app.getElementById !== 'function') return;
+    var interruptBtn = app.getElementById(tabname + '_interrupt');
+    var skipBtn = app.getElementById(tabname + '_skip');
+    var interruptingBtn = app.getElementById(tabname + '_interrupting');
+    if (interruptBtn && interruptBtn.style) interruptBtn.style.display = showInterrupt ? "block" : "none";
+    if (skipBtn && skipBtn.style) skipBtn.style.display = showSkip ? "block" : "none";
+    if (interruptingBtn && interruptingBtn.style) interruptingBtn.style.display = showInterrupting ? "block" : "none";
 }
 
 function showSubmitButtons(tabname, show) {
