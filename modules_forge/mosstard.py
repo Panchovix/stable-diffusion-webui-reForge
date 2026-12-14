@@ -1146,6 +1146,20 @@ def apply_engrams_to_conditioning(
                 tail_b = torch.zeros((batch, seq_len), device=cond_tensor.device, dtype=torch.float32)
                 cond_dict["context_attention_bias"] = torch.cat([pref_b, tail_b], dim=1)
 
+        raw_mc = cond_dict.get("model_conds")
+        if isinstance(raw_mc, dict) and ("c_negpip_mask" in raw_mc or "c_negpip_bias" in raw_mc):
+            import comfy.conds
+
+            mc = dict(raw_mc)
+            for nk, pad_val in (("c_negpip_mask", 1.0), ("c_negpip_bias", 0.0)):
+                c_obj = mc.get(nk)
+                t_val = getattr(c_obj, "cond", None)
+                if torch.is_tensor(t_val) and t_val.ndim == 3 and t_val.shape[1] == seq_len:
+                    pref_t = torch.full((t_val.shape[0], num_prefix, t_val.shape[2]), pad_val, device=t_val.device, dtype=t_val.dtype)
+                    wrap_cls = type(c_obj) if isinstance(c_obj, comfy.conds.CONDRegular) else comfy.conds.CONDRegular
+                    mc[nk] = wrap_cls(torch.cat([pref_t, t_val], dim=1))
+            cond_dict["model_conds"] = mc
+
         out.append([new_cond, cond_dict])
     return out
 

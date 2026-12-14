@@ -15,6 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def run_checks() -> dict[str, bool]:
     import torch
     from safetensors.torch import save_file
+    import comfy.conds
     import comfy.supported_models
     from modules_forge import families, family_controls, mosstard, native_pipeline, prompt_route
 
@@ -200,6 +201,42 @@ def run_checks() -> dict[str, bool]:
             and var_defaults.get("sampler") == "euler"
             and var_defaults.get("shift") == 5.0
             and active_recs.get("slg") is None
+        )
+
+        # 6. NegPiP token alignment (`c_negpip_mask` / `c_negpip_bias` in `model_conds`)
+        np_seq = 8
+        mask_tensor = torch.tensor([[[1.0], [-1.0], [1.0], [-0.5], [1.0], [1.0], [-1.0], [1.0]]], dtype=torch.float32)
+        bias_tensor = torch.tensor([[[0.0], [0.25], [-0.1], [0.5], [0.0], [-0.3], [0.4], [0.0]]], dtype=torch.float32)
+        orig_mc = {
+            "c_negpip_mask": comfy.conds.CONDRegular(mask_tensor),
+            "c_negpip_bias": comfy.conds.CONDRegular(bias_tensor),
+        }
+        in_cond_dict = {
+            "attention_mask": torch.ones(1, np_seq, dtype=torch.long),
+            "model_conds": orig_mc,
+        }
+        np_cond = [[torch.ones(1, np_seq, dim, dtype=torch.bfloat16), in_cond_dict]]
+        _, single_res = table.index.tokenize_prompt_inline("by wlop")
+        np_out = mosstard.apply_engrams_to_conditioning(np_cond, table, single_res, mode="concat", strength=1.0)
+        out_mc = np_out[0][1]["model_conds"]
+        out_mask = out_mc["c_negpip_mask"].cond
+        out_bias = out_mc["c_negpip_bias"].cond
+        checks["apply_engrams_to_conditioning pads c_negpip_mask (1.0) and c_negpip_bias (0.0) without mutating input model_conds"] = (
+            len(single_res) == 1
+            and out_mc is not orig_mc
+            and in_cond_dict["model_conds"] is orig_mc
+            and orig_mc["c_negpip_mask"].cond is mask_tensor
+            and orig_mc["c_negpip_bias"].cond is bias_tensor
+            and orig_mc["c_negpip_mask"].cond.shape == (1, np_seq, 1)
+            and orig_mc["c_negpip_bias"].cond.shape == (1, np_seq, 1)
+            and isinstance(out_mc["c_negpip_mask"], comfy.conds.CONDRegular)
+            and isinstance(out_mc["c_negpip_bias"], comfy.conds.CONDRegular)
+            and out_mask.shape == (1, k_tok + np_seq, 1)
+            and out_bias.shape == (1, k_tok + np_seq, 1)
+            and torch.equal(out_mask[:, :k_tok, :], torch.ones(1, k_tok, 1, dtype=mask_tensor.dtype))
+            and torch.equal(out_mask[:, k_tok:, :], mask_tensor)
+            and torch.equal(out_bias[:, :k_tok, :], torch.zeros(1, k_tok, 1, dtype=bias_tensor.dtype))
+            and torch.equal(out_bias[:, k_tok:, :], bias_tensor)
         )
 
     return checks
