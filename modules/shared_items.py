@@ -37,6 +37,12 @@ def refresh_vae_list():
     modules.sd_vae.refresh_vae_list()
 
 
+def refresh_vae_reflective_padding():
+    import modules.sd_vae
+
+    modules.sd_vae.refresh_vae_reflective_padding()
+
+
 # def cross_attention_optimizations():
 #     import modules.sd_hijack
 

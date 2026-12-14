@@ -112,6 +112,9 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
     divProgress.style.display = opts.show_progressbar ? "block" : "none";
     var divInner = document.createElement('div');
     divInner.className = 'progress';
+    divInner.style.width = "100%";
+    divInner.style.background = "transparent";
+    divInner.textContent = "Starting...";
 
     divProgress.appendChild(divInner);
     parentProgressbar.insertBefore(divProgress, progressbarContainer);
@@ -140,20 +143,27 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
     };
 
     var funProgress = function(id_task) {
+        if (!divProgress) return;
         requestWakeLock();
         request("./internal/progress", {id_task: id_task, live_preview: false}, function(res) {
+            if (!divProgress) {
+                return;
+            }
             if (res.completed) {
                 removeProgressBar();
                 return;
             }
 
+            var elapsedFromStart = (new Date() - dateStart) / 1000;
             let progressText = "";
 
-            divInner.style.width = ((res.progress || 0) * 100.0) + '%';
-            divInner.style.background = res.progress ? "" : "transparent";
-
             if (res.progress > 0) {
+                divInner.style.width = ((res.progress || 0) * 100.0) + '%';
+                divInner.style.background = "";
                 progressText = ((res.progress || 0) * 100.0).toFixed(0) + '%';
+            } else {
+                divInner.style.width = "100%";
+                divInner.style.background = "transparent";
             }
 
             if (res.eta) {
@@ -163,12 +173,18 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
             setTitle(progressText);
 
             if (res.textinfo && res.textinfo.indexOf("\n") == -1) {
-                progressText = res.textinfo + " " + progressText;
+                progressText = res.textinfo + (progressText ? " " + progressText : "");
+            }
+
+            if (!(res.progress > 0) && !progressText) {
+                if (res.queued) {
+                    progressText = "Queued...";
+                } else if (res.active || elapsedFromStart < 2.0) {
+                    progressText = "Starting...";
+                }
             }
 
             divInner.textContent = progressText;
-
-            var elapsedFromStart = (new Date() - dateStart) / 1000;
 
             if (res.active) wasEverActive = true;
 
@@ -186,9 +202,13 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
                 onProgress(res);
             }
 
+            var nextRefresh = (!wasEverActive && elapsedFromStart < 2.0)
+                ? Math.min(120, opts.live_preview_refresh_period || 500)
+                : (opts.live_preview_refresh_period || 500);
+
             setTimeout(() => {
                 funProgress(id_task, res.id_live_preview);
-            }, opts.live_preview_refresh_period || 500);
+            }, nextRefresh);
         }, function() {
             removeProgressBar();
         });
@@ -226,10 +246,10 @@ function requestProgress(id_task, progressbarContainer, gallery, atEnd, onProgre
         });
     };
 
-    funProgress(id_task, 0);
+    setTimeout(() => funProgress(id_task, 0), 80);
 
     if (gallery) {
-        funLivePreview(id_task, 0);
+        setTimeout(() => funLivePreview(id_task, 0), 250);
     }
 
 }

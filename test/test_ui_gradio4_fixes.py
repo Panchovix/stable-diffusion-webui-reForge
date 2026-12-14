@@ -224,11 +224,129 @@ function runMobileJsChecks(mobilePath) {
     ctx.reportWindowSize();
 }
 
-const [scriptJs, uiJs, arJs, mobileJs] = process.argv.slice(1);
+function runGenerationParamsChecks(genParamsPath) {
+    const code = fs.readFileSync(genParamsPath, "utf8");
+    let afterUiUpdateCb = null;
+    const mountedCallbacks = {};
+    const rafQueue = new Map();
+    const timeoutQueue = new Map();
+    let nextRafId = 1;
+    let nextTimerId = 1;
+    const infoClicks = [];
+
+    const makeGallery = () => {
+        const handlers = {};
+        return {
+            isConnected: true,
+            handlers,
+            counts: { click: 0, keydown: 0 },
+            addEventListener(ev, fn) {
+                this.counts[ev] = (this.counts[ev] || 0) + 1;
+                handlers[ev] = fn;
+            },
+        };
+    };
+
+    let txtGallery = makeGallery();
+    let modalEl = null;
+    let modalObserverCb = null;
+
+    const appEl = {
+        querySelector: (sel) => (sel === "#txt2img_gallery" ? txtGallery : null),
+        getElementById: (id) => {
+            if (id === "lightboxModal") return modalEl;
+            if (id === "txt2img_generation_info_button") return { click: () => infoClicks.push(id) };
+            return null;
+        },
+    };
+
+    const ctx = {
+        generationTabs: ["txt2img", "img2img", "video", "audio"],
+        gradioApp: () => appEl,
+        get_uiCurrentGenerationTab: () => "txt2img",
+        onAfterUiUpdate: (fn) => { afterUiUpdateCb = fn; },
+        onElementMounted: (sel, fn) => { mountedCallbacks[sel] = fn; },
+        MutationObserver: class {
+            constructor(cb) { modalObserverCb = cb; }
+            observe() {}
+            disconnect() {}
+        },
+        requestAnimationFrame: (fn) => {
+            const id = nextRafId++;
+            rafQueue.set(id, fn);
+            return id;
+        },
+        cancelAnimationFrame: (id) => { rafQueue.delete(id); },
+        setTimeout: (fn) => {
+            const id = nextTimerId++;
+            timeoutQueue.set(id, fn);
+            return id;
+        },
+        clearTimeout: (id) => { timeoutQueue.delete(id); },
+    };
+
+    const flushAsync = () => {
+        for (const [id, fn] of Array.from(rafQueue.entries())) {
+            rafQueue.delete(id);
+            fn();
+        }
+        assert.strictEqual(infoClicks.length, 0, "button must not click before post-rAF setTimeout flushes");
+        for (const [id, fn] of Array.from(timeoutQueue.entries())) {
+            timeoutQueue.delete(id);
+            fn();
+        }
+    };
+
+    vm.runInNewContext(code, ctx);
+    assert.strictEqual(typeof mountedCallbacks["#txt2img_gallery"], "function");
+    // Must not throw when lightboxModal is null and must not double-bind listeners
+    mountedCallbacks["#txt2img_gallery"](txtGallery);
+    afterUiUpdateCb();
+    assert.strictEqual(txtGallery.counts.click, 1, "click listener must bind once");
+    assert.strictEqual(txtGallery.counts.keydown, 1, "keydown listener must bind once");
+
+    // Rapid clicks must NOT fire synchronously and must debounce into 1 deferred click
+    txtGallery.handlers.click();
+    txtGallery.handlers.click();
+    assert.strictEqual(infoClicks.length, 0, "click must schedule asynchronously via rAF + setTimeout");
+    flushAsync();
+    assert.strictEqual(infoClicks.length, 1, "debounced clicks must trigger info button once after DOM flush");
+
+    // Keyboard navigation (ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Escape)
+    for (const ev of [
+        { key: "ArrowLeft", keyCode: 37 },
+        { key: "ArrowUp", keyCode: 38 },
+        { key: "ArrowRight", keyCode: 39 },
+        { key: "ArrowDown", keyCode: 40 },
+        { key: "Escape", keyCode: 27 },
+    ]) {
+        infoClicks.length = 0;
+        txtGallery.handlers.keydown(ev);
+        assert.strictEqual(infoClicks.length, 0, "keydown must not click synchronously");
+        flushAsync();
+        assert.strictEqual(infoClicks.length, 1, "keydown " + ev.key + " must trigger info update after flush");
+    }
+
+    // Replaced gallery element re-binds when old element becomes disconnected
+    txtGallery.isConnected = false;
+    const replacementGallery = makeGallery();
+    txtGallery = replacementGallery;
+    modalEl = { isConnected: true, style: { display: "none" } };
+    afterUiUpdateCb();
+    assert.strictEqual(replacementGallery.counts.click, 1, "disconnected gallery must rebind on replacement element");
+    infoClicks.length = 0;
+    modalObserverCb([{ target: modalEl }]);
+    assert.strictEqual(infoClicks.length, 0);
+    flushAsync();
+    assert.strictEqual(infoClicks.length, 1);
+}
+
+const [scriptJs, uiJs, arJs, mobileJs, genParamsJs] = process.argv.slice(1);
 runScriptJsChecks(scriptJs);
 runUiJsChecks(uiJs);
 runAspectRatioChecks(arJs);
 runMobileJsChecks(mobileJs);
+runGenerationParamsChecks(genParamsJs);
 console.log("NODE_OK");
 """
 
@@ -478,6 +596,7 @@ def ui_gradio4_checks():
         os.path.join(ROOT, "javascript", "ui.js"),
         os.path.join(ROOT, "javascript", "aspectRatioOverlay.js"),
         os.path.join(ROOT, "extensions-builtin", "mobile", "javascript", "mobile.js"),
+        os.path.join(ROOT, "javascript", "generationParams.js"),
     ]
     dd_js = os.path.join(ROOT, "javascript", "dropdown_options.js")
     db_js = os.path.join(ROOT, "javascript", "input_debounce.js")
@@ -487,10 +606,10 @@ def ui_gradio4_checks():
     checks["javascript/dropdown_options.js exists and passes node --check"] = os.path.isfile(dd_js)
     checks["javascript/input_debounce.js exists and passes node --check"] = os.path.isfile(db_js)
     node_res = subprocess.run(["node", "-e", NODE_JS_HARNESS, *js_paths], capture_output=True, text=True)
-    checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"] = (
+    checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, mobile.js, and generationParams.js"] = (
         node_res.returncode == 0 and node_res.stdout.strip().splitlines()[-1:] == ["NODE_OK"]
     )
-    if not checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, and mobile.js"]:
+    if not checks["Node VM harness verifies script.js, ui.js, aspectRatioOverlay.js, mobile.js, and generationParams.js"]:
         print("NODE STDERR:", node_res.stdout, node_res.stderr)
 
     # 8. gradio_extensions skips callbacks on render=False shadow updates outside gr.Blocks
@@ -1329,6 +1448,142 @@ def ui_gradio4_checks():
         and draft_after_save_ok
         and sess_b_sync_ok
         and revert_to_initial_ok
+    )
+
+    # Gallery infotext sync: update_generation_info handles 0..N and resets to infotexts[0] when preview closes (-1)
+    from modules import ui_common
+    gen_payload = json.dumps({
+        "infotexts": [
+            "__animal__\nSeed: 100",
+            "cat\nSeed: 100",
+            "dog\nSeed: 101",
+        ]
+    })
+    checks["ui_common.update_generation_info returns infotexts[0..2] and resets to infotexts[0] when preview closes (img_index == -1)"] = (
+        ui_common.update_generation_info(gen_payload, "<p>old</p>", 0)[0] == ui_common.plaintext_to_html("__animal__\nSeed: 100")
+        and ui_common.update_generation_info(gen_payload, "<p>old</p>", 1)[0] == ui_common.plaintext_to_html("cat\nSeed: 100")
+        and ui_common.update_generation_info(gen_payload, "<p>old</p>", 2)[0] == ui_common.plaintext_to_html("dog\nSeed: 101")
+        and ui_common.update_generation_info(gen_payload, "<p>old</p>", -1)[0] == ui_common.plaintext_to_html("__animal__\nSeed: 100")
+        and ui_common.update_generation_info(gen_payload, "<p>old</p>", 3)[0] == "<p>old</p>"
+        and ui_common.update_generation_info(gen_payload, "<p>old</p>", -2)[0] == "<p>old</p>"
+    )
+
+    # Grid main_infotext in processing.process_images_inner with n_iter=2, batch_size=1, enable_hr=True, wildcard main_prompt
+    import contextlib
+    import io
+    import torch
+    from modules import extra_networks, images, processing, shared_items
+    from modules.processing_scripts.comments import ScriptStripComments
+    from modules_forge import sampling_link, torch_compile
+
+    class _GridScriptRunner:
+        def __init__(self, scripts_list):
+            self.alwayson_scripts = scripts_list
+
+        def process(self, p):
+            for s in self.alwayson_scripts:
+                s.process(p)
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    class _WildcardScript:
+        def process(self, p):
+            p.all_prompts = ["expanded_cat", "expanded_dog"]
+            if getattr(p, "enable_hr", False):
+                p.all_hr_prompts = ["expanded_cat", "expanded_dog"]
+
+    def _run_grid_case(save_comments):
+        dummy_sd = types.SimpleNamespace(
+            sd_checkpoint_info=types.SimpleNamespace(name_for_extra="dummy", title="dummy", model_name="dummy", shorthash="0000000000"),
+            sd_model_hash="0000000000",
+            is_sdxl=False,
+            is_sd3=False,
+            is_sd2=False,
+            is_sd1=True,
+            forge_objects=types.SimpleNamespace(),
+            forge_objects_original=types.SimpleNamespace(shallow_copy=lambda: types.SimpleNamespace()),
+            forge_objects_after_applying_lora=types.SimpleNamespace(shallow_copy=lambda: types.SimpleNamespace()),
+            fix_dimensions=lambda w, h: (w, h),
+        )
+        p_grid = processing.StableDiffusionProcessingTxt2Img(
+            sd_model=dummy_sd,
+            prompt="__animal__ # tpl note",
+            negative_prompt="bad # neg note",
+            seed=100,
+            subseed=200,
+            n_iter=2,
+            batch_size=1,
+            steps=1,
+            width=64,
+            height=64,
+            enable_hr=True,
+            hr_scale=2.0,
+            hr_upscaler="Latent",
+            denoising_strength=0.5,
+            do_not_save_samples=True,
+            do_not_save_grid=False,
+        )
+        p_grid.scripts = _GridScriptRunner([ScriptStripComments(), _WildcardScript()])
+        p_grid.sample = lambda **kw: torch.zeros((len(kw["prompts"]), 4, 8, 8), dtype=torch.float32)
+        p_grid.setup_conds = lambda: None
+        saved_grid_infos = []
+
+        def _capture_save(image, path, basename, seed=None, prompt=None, extension="png", info=None, **kw):
+            if kw.get("grid"):
+                saved_grid_infos.append(info)
+
+        with mock.patch.object(
+            shared.opts,
+            "data",
+            {
+                **shared.opts.data,
+                "enable_prompt_comments_def": save_comments,
+                "return_grid": True,
+                "grid_save": True,
+                "grid_only_if_multiple": True,
+                "save_images_before_face_restoration": False,
+                "live_previews_enable": False,
+            },
+        ), \
+                mock.patch.object(sd_models.model_data, "sd_model", dummy_sd), \
+                mock.patch.object(sd_models, "reload_model_weights", lambda *a, **kw: dummy_sd), \
+                mock.patch.object(torch_compile, "reconcile", lambda *a, **kw: None), \
+                mock.patch.object(torch_compile, "new_batch", lambda *a, **kw: None), \
+                mock.patch.object(extra_networks, "activate", lambda *a, **kw: None), \
+                mock.patch.object(processing, "apply_circular_forge", lambda *a, **kw: None), \
+                mock.patch.object(processing, "decode_latent_batch", lambda m, s, **kw: [torch.zeros((3, 64, 64)) for _ in range(s.shape[0])]), \
+                mock.patch.object(shared_items, "get_sd_vae_model_name", lambda: None, create=True), \
+                mock.patch.object(sampling_link, "generation", lambda *a, **kw: contextlib.nullcontext()), \
+                mock.patch.object(images, "save_image", _capture_save):
+            with contextlib.redirect_stdout(io.StringIO()):
+                res_grid = processing.process_images_inner(p_grid)
+        return res_grid, saved_grid_infos
+
+    res_g_off, saved_g_off = _run_grid_case(False)
+    res_g_on, saved_g_on = _run_grid_case(True)
+    checks["Grid main_infotext uses main_prompt and all_seeds[0] for n_iter=2 without leaking iteration 2 or spurious Hires prompt"] = (
+        len(res_g_off.infotexts) == 3
+        and res_g_off.infotexts[0].startswith("__animal__")
+        and "# tpl note" not in res_g_off.infotexts[0]
+        and "expanded_cat" not in res_g_off.infotexts[0]
+        and "expanded_dog" not in res_g_off.infotexts[0]
+        and "Seed: 100" in res_g_off.infotexts[0]
+        and "Seed: 101" not in res_g_off.infotexts[0]
+        and "Hires prompt" not in res_g_off.infotexts[0]
+        and "Hires negative prompt" not in res_g_off.infotexts[0]
+        and saved_g_off == [res_g_off.infotexts[0]]
+        and res_g_off.infotexts[1].startswith("expanded_cat\n")
+        and "Seed: 100" in res_g_off.infotexts[1]
+        and res_g_off.infotexts[2].startswith("expanded_dog\n")
+        and "Seed: 101" in res_g_off.infotexts[2]
+        and len(res_g_on.infotexts) == 3
+        and res_g_on.infotexts[0].startswith("__animal__ # tpl note\n")
+        and "Negative prompt: bad # neg note\n" in res_g_on.infotexts[0]
+        and "Seed: 100" in res_g_on.infotexts[0]
+        and "Hires prompt" not in res_g_on.infotexts[0]
+        and "Hires negative prompt" not in res_g_on.infotexts[0]
+        and saved_g_on == [res_g_on.infotexts[0]]
     )
 
     return checks

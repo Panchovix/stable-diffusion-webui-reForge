@@ -4,7 +4,7 @@ import os
 import struct
 
 from modules import shared
-from modules_forge import model_index
+from modules_forge import model_index, qwen2d_vae
 
 
 def tag(info):
@@ -67,6 +67,8 @@ def latent_input(path, mtime):
     with open(path, 'rb', buffering=0) as f:
         size = struct.unpack('<Q', model_index.read_exact(f, 8))[0]
         header = json.loads(model_index.read_exact(f, size))
+    if qwen2d_vae.is_qwen2d_vae(header):
+        return (header['post_quant_conv.weight']['shape'][0], 5)
     found = _header_conv_input(header, ('decoder.conv_in.weight', 'decoder.conv1.weight', 'decoder.conv_in.conv.weight', 'taesd_decoder.1.weight'))
     if found is not None:
         return found

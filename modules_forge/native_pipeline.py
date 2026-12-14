@@ -1284,6 +1284,9 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
     from modules import sd_samplers_common
     from modules_forge import forge_memory, prompt_route, sampling_host, sampling_link
 
+    p_seeds = getattr(p, 'seeds', None) or [0]
+    row_seeds = ([int(p_seeds[i]) for i in rows if i < len(p_seeds)] or [int(p_seeds[0])]) if rows is not None else [int(s) for s in p_seeds[:latent.shape[0]]]
+    seed0 = row_seeds[0]
     sigmas = sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=denoise, hires=hires)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
@@ -1314,12 +1317,12 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
                 unet2, pos2, neg2 = controlled(p, unet2, pos1, neg1, rows, hires) if unet2 is not unet1 else (unet1, pos1, neg1)
                 stages.append(sampling_host.Stage(unet2, pos2, neg2, cfg2, sampler2, sigmas2, None, guider(p, family, pos2, neg2, cfg2)))
                 sd_samplers_common.record_refiner_params(p, switch_at=switch_at, cfg=ref_cfg, sampler=ref_sampler, scheduler=ref_scheduler)
-                return sampling_host.sample_stages(stages, latent, seed=p.seeds[0], noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
+                return sampling_host.sample_stages(stages, latent, seed=seed0, seeds=row_seeds, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
         if len(scheduled[0]) > 1:
             unet = composable(p, family, unet, scheduled[0], cfg)
         positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
         unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
-        return sampling_host.sample_native(unet, positive, negative, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
+        return sampling_host.sample_native(unet, positive, negative, latent, seed=seed0, seeds=row_seeds, sampler=sampler, steps=steps, scheduler=scheduler,
                                            sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
                                            guider=guider(p, family, positive, negative, cfg), p=p, downscale_ratio_temporal=temporal)
     low_unet, boundary, split_mode, low_cfg = dual
@@ -1341,7 +1344,7 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
         l_unet, l_pos, l_neg = controlled(p, l_unet, l_pos, l_neg, rows, hires)
         unload_high = (lambda lat, _h=h_unet: (forge_memory.unload_patcher(_h), lat)[1]) if sigmas_high is not None else None
         stages.append(sampling_host.Stage(l_unet, l_pos, l_neg, low_cfg, sampler, sigmas_low, unload_high, guider(p, family, l_pos, l_neg, low_cfg)))
-    return sampling_host.sample_stages(stages, latent, seed=p.seeds[0], noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
+    return sampling_host.sample_stages(stages, latent, seed=seed0, seeds=row_seeds, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
 
 
 def stage_sigmas(p, family, count):
@@ -1443,9 +1446,10 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
             raise ValueError(f'{label(family)} needs at least 2 sigmas in each stage: stage {index + 1} has {len(sigmas)}')
         if index == 0 and sigmas is not None and 'steps' not in takes and len(sigmas) - 1 != p.steps:
             notice(p, f'{label(family)} samples with the sigmas of its stages, {len(sigmas) - 1} steps in the first one: the {p.steps} steps of the request do not apply')
-        seed = plan['noise_seeds'][index]
+        stage_seed = plan['noise_seeds'][index]
+        row_seeds = [int(s) for s in p.seeds[:latent['samples'].shape[0]]] if stage_seed is None else None
         # SamplerCustomAdvanced of the pin: the noise of the stage seed over every stream and the noise mask of the latent
-        samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if seed is None else seed, sampler=sampler,
+        samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if stage_seed is None else stage_seed, seeds=row_seeds, sampler=sampler,
                                               steps=p.steps if sigmas is None else len(sigmas) - 1, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
                                               denoise_mask=latent.get('noise_mask'), preview=live_preview(p, family, unet), guider=factory, p=p)
         latent = dict({key: value for key, value in latent.items() if key not in ('downscale_ratio_spacial', 'downscale_ratio_temporal')}, samples=samples)
@@ -1466,10 +1470,13 @@ def batches(prompts, negatives):
 
 def sub_batch(p, unet, latent, group, temporal=None):
     import comfy.sample
+    from modules_forge import sampling_host
 
+    p_seeds = getattr(p, 'seeds', None) or [0]
+    sub_seeds = [int(p_seeds[i]) for i in group if i < len(p_seeds)] or [int(p_seeds[0])]
     # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
     latent = comfy.sample.fix_empty_latent_channels(unet, latent[group[0]:group[-1] + 1], **({} if temporal is None else {'downscale_ratio_temporal': temporal}))
-    return latent, comfy.sample.prepare_noise(latent, p.seeds[0], noise_inds=group)
+    return latent, sampling_host.prepare_batch_noise(latent, sub_seeds[0], sub_seeds)
 
 
 def _can_parallel_batch(p, family, unet, groups, scheduled, latent, mask, dual, hires):
@@ -1512,9 +1519,10 @@ def sample_parallel_batch(p, family, unet, groups, scheduled, latent, steps, cfg
             pos_all.append([pos_i[0][0], dict(pos_i[0][1], _batch_row=row)])
             neg_all.append([neg_i[0][0], dict(neg_i[0][1], _batch_row=row)])
 
+    batch_seeds = [int(s) for s in p.seeds[:latent.shape[0]]]
     fixed = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if temporal is None else {'downscale_ratio_temporal': temporal}))
-    noise = comfy.sample.prepare_noise(fixed, p.seeds[0], noise_inds=list(range(latent.shape[0])))
-    return sampling_host.sample_native(unet, pos_all, neg_all, latent, seed=p.seeds[0], sampler=sampler, steps=steps, scheduler=scheduler,
+    noise = sampling_host.prepare_batch_noise(fixed, batch_seeds[0], batch_seeds)
+    return sampling_host.sample_native(unet, pos_all, neg_all, latent, seed=batch_seeds[0], seeds=batch_seeds, sampler=sampler, steps=steps, scheduler=scheduler,
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
                                        guider=guider(p, family, pos_all, neg_all, cfg), p=p, downscale_ratio_temporal=temporal)
 

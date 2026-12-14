@@ -233,7 +233,7 @@ options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "upcast_attn": OptionInfo(False, "Upcast cross attention layer to float32"),
     "randn_source": OptionInfo("GPU", "Random number generator source.", gr.Radio, {"choices": ["GPU", "CPU", "NV"]}, infotext="RNG").info("changes seeds drastically; use CPU to produce the same picture across different videocard vendors; use NV to produce same picture as on NVidia videocards"),
     "tiling": OptionInfo(False, "Tiling", infotext='Tiling').info("produce a tileable picture"),
-    "reflective_padding_vae_sd": OptionInfo("Disabled", "Enables or disables reflective vae padding, for models/VAEs like MS-LC-EQ-D-VR VAE", gr.Radio, {"choices": ["Disabled", "Enabled"]}, infotext="reflective vae padding"),
+    "reflective_padding_vae_sd": OptionInfo("Automatic", "Reflective VAE padding (for VAEs like MS-LC-EQ-D-VR VAE and Pad EQB7)", gr.Radio, {"choices": ["Automatic", "Disabled", "Enabled"]}, onchange=shared_items.refresh_vae_reflective_padding, infotext="reflective vae padding").info("Automatic enables reflective Conv2d padding when a reflective-trained VAE is detected and disables it for standard VAEs"),
 }))
 
 options_templates.update(options_section(('vae', "VAE", "sd"), {

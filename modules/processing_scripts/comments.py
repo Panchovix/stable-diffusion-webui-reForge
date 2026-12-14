@@ -34,8 +34,12 @@ class ScriptStripComments(scripts.Script):
         p.stripped_all_prompts_snapshot = list(p.all_prompts)
         p.stripped_all_negative_prompts_snapshot = list(p.all_negative_prompts)
 
+        p.unstripped_main_prompt = p.main_prompt
+        p.unstripped_main_negative_prompt = p.main_negative_prompt
         p.main_prompt = strip_comments(p.main_prompt)
         p.main_negative_prompt = strip_comments(p.main_negative_prompt)
+        p.stripped_main_prompt_snapshot = p.main_prompt
+        p.stripped_main_negative_prompt_snapshot = p.main_negative_prompt
 
         if getattr(p, 'enable_hr', False):
             p.unstripped_all_hr_prompts = list(p.all_hr_prompts)
@@ -47,8 +51,16 @@ class ScriptStripComments(scripts.Script):
             p.stripped_all_hr_prompts_snapshot = list(p.all_hr_prompts)
             p.stripped_all_hr_negative_prompts_snapshot = list(p.all_hr_negative_prompts)
 
-            p.hr_prompt = strip_comments(p.hr_prompt)
-            p.hr_negative_prompt = strip_comments(p.hr_negative_prompt)
+            if hasattr(p, 'hr_main_prompt'):
+                p.unstripped_hr_main_prompt = p.hr_main_prompt
+                p.unstripped_hr_main_negative_prompt = p.hr_main_negative_prompt
+                p.hr_main_prompt = strip_comments(p.hr_main_prompt)
+                p.hr_main_negative_prompt = strip_comments(p.hr_main_negative_prompt)
+                p.stripped_hr_main_prompt_snapshot = p.hr_main_prompt
+                p.stripped_hr_main_negative_prompt_snapshot = p.hr_main_negative_prompt
+
+            p.hr_prompt = [strip_comments(x) for x in p.hr_prompt] if isinstance(p.hr_prompt, list) else strip_comments(p.hr_prompt)
+            p.hr_negative_prompt = [strip_comments(x) for x in p.hr_negative_prompt] if isinstance(p.hr_negative_prompt, list) else strip_comments(p.hr_negative_prompt)
 
 
 def before_token_counter(params: script_callbacks.BeforeTokenCounterParams):

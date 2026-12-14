@@ -22,17 +22,74 @@ def scoped_torch_hijack(hijack):
 
 
 @contextlib.contextmanager
-def comfy_sde_noise():
+def comfy_sde_noise(seeds=None):
     # A1111 replaces torchsde's noise at import, ComfyUI's SDE samplers seed a CPU generator
+    import torch
     import torchsde._brownian.brownian_interval
 
     brownian_interval = torchsde._brownian.brownian_interval
     replaced = brownian_interval._randn
     brownian_interval._randn = getattr(brownian_interval, '_randn_torchsde', replaced)
+    patched = []
+    if seeds is not None and len(seeds) > 1:
+        from comfy.k_diffusion import sampling as comfy_sampling
+        from modules_forge import samplers_extra
+
+        batch_seeds = [int(s) for s in seeds]
+        for mod in (comfy_sampling, samplers_extra):
+            orig_dns = mod.default_noise_sampler
+            orig_btns = mod.BrownianTreeNoiseSampler
+
+            def make_dns(orig_fn):
+                def wrapped_default_noise_sampler(x, seed=None):
+                    if seed is not None and not getattr(x, "is_nested", False) and x.ndim >= 1 and x.shape[0] == len(batch_seeds):
+                        row_samplers = [orig_fn(x[i:i + 1], seed=s) for i, s in enumerate(batch_seeds)]
+                        return lambda sigma, sigma_next: torch.cat([fn(sigma, sigma_next) for fn in row_samplers], dim=0)
+                    return orig_fn(x, seed=seed)
+                return wrapped_default_noise_sampler
+
+            def make_btns(orig_cls):
+                class WrappedBrownianTreeNoiseSampler(orig_cls):
+                    def __init__(self, x, sigma_min, sigma_max, seed=None, transform=lambda t: t, cpu=False):
+                        if seed is not None and not isinstance(seed, (tuple, list)) and not getattr(x, "is_nested", False) and x.ndim >= 1 and x.shape[0] == len(batch_seeds):
+                            seed = batch_seeds
+                        super().__init__(x, sigma_min, sigma_max, seed=seed, transform=transform, cpu=cpu)
+                return WrappedBrownianTreeNoiseSampler
+
+            patched.append((mod, orig_dns, orig_btns))
+            mod.default_noise_sampler = make_dns(orig_dns)
+            mod.BrownianTreeNoiseSampler = make_btns(orig_btns)
     try:
         yield
     finally:
+        for mod, orig_dns, orig_btns in patched:
+            mod.default_noise_sampler = orig_dns
+            mod.BrownianTreeNoiseSampler = orig_btns
         brownian_interval._randn = replaced
+
+
+def prepare_batch_noise(latent_image, seed, seeds=None):
+    import torch
+    import comfy.nested_tensor
+    import comfy.sample
+
+    if not seeds or len(seeds) <= 1:
+        return comfy.sample.prepare_noise(latent_image, int(seeds[0]) if seeds else seed)
+    if getattr(latent_image, "is_nested", False):
+        tensors = latent_image.unbind()
+        if any(t.shape[0] != len(seeds) for t in tensors):
+            return comfy.sample.prepare_noise(latent_image, int(seeds[0]))
+        per_seed = [
+            comfy.sample.prepare_noise(comfy.nested_tensor.NestedTensor([t[i:i + 1] for t in tensors]), int(s)).unbind()
+            for i, s in enumerate(seeds)
+        ]
+        return comfy.nested_tensor.NestedTensor([
+            torch.cat([item[stream_idx] for item in per_seed], dim=0)
+            for stream_idx in range(len(tensors))
+        ])
+    if latent_image.shape[0] != len(seeds):
+        return comfy.sample.prepare_noise(latent_image, int(seeds[0]))
+    return torch.cat([comfy.sample.prepare_noise(latent_image[i:i + 1], int(s)) for i, s in enumerate(seeds)], dim=0)
 
 
 def native_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
@@ -360,7 +417,8 @@ class NativeDenoiser:
 
 
 def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
-                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None, p=None, downscale_ratio_temporal=None):
+                  cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None, p=None,
+                  downscale_ratio_temporal=None, seeds=None):
     import comfy.model_management
     import comfy.model_patcher
     import comfy.nested_tensor
@@ -385,7 +443,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     from modules_forge import multigpu
     unet = multigpu.apply_cfg_split(p, unet)
     if noise is None:
-        noise = comfy.sample.prepare_noise(latent, seed)
+        noise = prepare_batch_noise(latent, seed, seeds)
     if sigmas is None:
         sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler_name)
 
@@ -425,7 +483,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
             raise InterruptedException
 
     try:
-        with comfy_sde_noise():
+        with comfy_sde_noise(seeds):
             samples = guider.sample(noise, latent, sampler, sigmas, denoise_mask=denoise_mask, callback=step_callback, seed=seed)
     except InterruptedException:
         if last_x0 is None:
@@ -444,7 +502,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
 Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform", "guider"], defaults=[None, None])
 
 
-def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None, preview=None):
+def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None, preview=None, seeds=None):
     import torch
     import comfy.nested_tensor
     from modules import shared
@@ -457,7 +515,7 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
             latent = stage.transform(latent)
         if index > 0:
             noise = comfy.nested_tensor.NestedTensor([torch.zeros_like(t) for t in latent.unbind()]) if latent.is_nested else torch.zeros_like(latent)
-        latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, sampler=stage.sampler,
+        latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, seeds=seeds, sampler=stage.sampler,
                                steps=len(stage.sigmas) - 1, sigmas=stage.sigmas, cfg=stage.cfg, denoise_mask=denoise_mask,
                                noise=noise, callback=callback, preview=preview, guider=stage.guider, p=p)
         if shared.state.interrupted or shared.state.skipped:

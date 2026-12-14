@@ -434,7 +434,7 @@ def _reload_role_vae(path, family=None, disable_dynamic=False):
 
 
 def load_vae(path, family=None):
-    from modules_forge import family_hints, forge_loader, multigpu, vae_nan
+    from modules_forge import family_hints, forge_loader, multigpu, qwen2d_vae, vae_nan
     if path.lower().endswith('.gguf'):
         raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
     reject(path)
@@ -451,13 +451,17 @@ def load_vae(path, family=None):
     if device is not None:
         vae_kwargs['device'] = device
     with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
-        vae = comfy.sd.VAE(sd=sd, metadata=metadata, **vae_kwargs)
+        if qwen2d_vae.is_qwen2d_vae(sd):
+            vae = qwen2d_vae.build_vae(sd=sd, metadata=metadata, **vae_kwargs)
+        else:
+            vae = comfy.sd.VAE(sd=sd, metadata=metadata, **vae_kwargs)
     vae.throw_exception_if_invalid()
     if family is not None:
         channels, dimensions = latent_stream(family)
         if (vae.latent_channels, vae.latent_dim) != (channels, dimensions):
             raise RuntimeError(f'The VAE {os.path.basename(path)} makes latents with {vae.latent_channels} channels in {vae.latent_dim} dimensions, but {family.label or family.name} uses {channels} channels in {dimensions} dimensions')
     from modules import sd_vae
+    sd_vae.tag_vae_source(vae, source_file=path, metadata=metadata)
     sd_vae.apply_vae_reflective_padding(vae)
     if getattr(vae, 'patcher', None) is not None and vae.patcher.cached_patcher_init is None:
         vae.patcher.cached_patcher_init = (_reload_role_vae, (path, family))

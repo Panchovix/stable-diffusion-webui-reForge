@@ -78,10 +78,114 @@ def restore_base_vae(model):
     global loaded_vae_file
     if base_vae is not None and checkpoint_info == model.sd_checkpoint_info:
         print("Restoring base VAE")
-        _load_vae_dict(model, base_vae)
         loaded_vae_file = None
+        _load_vae_dict(model, base_vae)
     delete_base_vae()
     apply_vae_reflective_padding(getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None))
+
+
+_REFLECTIVE_VAE_NAME_TOKENS = (
+    "ms-lc-eq-d-vr",
+    "eq-d-vr",
+    "vr_vae",
+    "vr-vae",
+    "vr vae",
+    "pad eqb",
+    "pad_eqb",
+    "pad-eqb",
+    "reflective",
+)
+
+_REFLECTIVE_VAE_META_TOKENS = (
+    "vaeloaderpad",
+    "load vae conv pad",
+    "reflective_padding",
+)
+
+
+def _matches_reflective_vae_name(name) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    base = os.path.basename(name.replace("\\", "/")).lower()
+    return any(token in base for token in _REFLECTIVE_VAE_NAME_TOKENS)
+
+
+def _metadata_indicates_reflective_padding(obj) -> bool:
+    import json
+
+    if isinstance(obj, str):
+        low = obj.lower()
+        if any(token in low for token in _REFLECTIVE_VAE_META_TOKENS):
+            return True
+        stripped = obj.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                parsed = json.loads(stripped)
+            except Exception:
+                return False
+            return _metadata_indicates_reflective_padding(parsed)
+        return False
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("vae_name", "filename_prefix") and isinstance(v, str) and _matches_reflective_vae_name(v):
+                return True
+            if _metadata_indicates_reflective_padding(v):
+                return True
+        return False
+    if isinstance(obj, (list, tuple)):
+        return any(_metadata_indicates_reflective_padding(item) for item in obj)
+    return False
+
+
+def is_reflective_padding_vae(source_file=None, metadata=None) -> bool:
+    if isinstance(metadata, dict) and _metadata_indicates_reflective_padding(metadata):
+        return True
+    if _matches_reflective_vae_name(source_file):
+        return True
+    return False
+
+
+def _read_vae_safetensors_metadata(filepath):
+    if not filepath or not isinstance(filepath, str):
+        return {}
+    if not filepath.lower().endswith((".safetensors", ".sft")) or not os.path.isfile(filepath):
+        return {}
+    try:
+        return sd_models.read_metadata_from_safetensors(filepath) or {}
+    except Exception:
+        return {}
+
+
+def tag_vae_source(vae_or_module, source_file=None, metadata=None):
+    if vae_or_module is None:
+        return
+    vae_or_module._vae_source_file = source_file
+    vae_or_module._vae_metadata = metadata
+    first_stage = getattr(vae_or_module, "first_stage_model", None)
+    if first_stage is not None and first_stage is not vae_or_module:
+        first_stage._vae_source_file = source_file
+        first_stage._vae_metadata = metadata
+
+
+def _get_vae_source_tags(vae_or_module):
+    first_stage = getattr(vae_or_module, "first_stage_model", None) if vae_or_module is not None else None
+    for obj in (first_stage, vae_or_module):
+        if obj is not None and ("_vae_source_file" in getattr(obj, "__dict__", {}) or "_vae_metadata" in getattr(obj, "__dict__", {})):
+            return getattr(obj, "_vae_source_file", None), getattr(obj, "_vae_metadata", None), True
+    return None, None, False
+
+
+def resolve_vae_reflective_padding(vae_or_module=None) -> bool:
+    mode = getattr(shared.opts, "reflective_padding_vae_sd", "Automatic")
+    if mode in ("Enabled", True):
+        return True
+    if mode in ("Disabled", False):
+        return False
+    src, meta, has_tag = _get_vae_source_tags(vae_or_module)
+    if not has_tag or (src is None and not meta and loaded_vae_file):
+        src = loaded_vae_file
+        meta = _read_vae_safetensors_metadata(loaded_vae_file) if loaded_vae_file else None
+    return is_reflective_padding_vae(source_file=src, metadata=meta)
 
 
 def apply_vae_reflective_padding(vae_or_module, enabled=None):
@@ -92,11 +196,13 @@ def apply_vae_reflective_padding(vae_or_module, enabled=None):
     first_stage = getattr(vae_or_module, "first_stage_model", vae_or_module)
     if first_stage is None or not hasattr(first_stage, "modules"):
         return
-    if enabled is None:
-        enabled = getattr(shared.opts, "reflective_padding_vae_sd", "Disabled") == "Enabled"
+    explicit = enabled is not None
+    if not explicit:
+        enabled = resolve_vae_reflective_padding(vae_or_module)
     else:
         enabled = bool(enabled)
-    if getattr(first_stage, "_reflective_padding_enabled", False) == enabled:
+    first_stage._reflective_padding_explicit = explicit
+    if "_reflective_padding_enabled" in getattr(first_stage, "__dict__", {}) and first_stage._reflective_padding_enabled == enabled:
         return
     for module in first_stage.modules():
         if isinstance(module, torch.nn.Conv2d):
@@ -108,6 +214,36 @@ def apply_vae_reflective_padding(vae_or_module, enabled=None):
                     module._orig_padding_mode = module.padding_mode
                 module.padding_mode = "reflect" if enabled else module._orig_padding_mode
     first_stage._reflective_padding_enabled = enabled
+
+
+def is_vae_reflective_padding_active(model) -> bool:
+    if model is None:
+        return False
+    vae = getattr(getattr(model, "forge_objects", None), "vae", None)
+    first_stage = getattr(vae, "first_stage_model", None) if vae is not None else None
+    if first_stage is None:
+        first_stage = getattr(model, "first_stage_model", None)
+    target = vae if vae is not None else first_stage
+    if target is None:
+        return False
+    if first_stage is not None and getattr(first_stage, "_reflective_padding_explicit", False):
+        return bool(getattr(first_stage, "_reflective_padding_enabled", False))
+    if first_stage is not None and hasattr(first_stage, "modules"):
+        apply_vae_reflective_padding(target)
+        return bool(getattr(first_stage, "_reflective_padding_enabled", False))
+    if first_stage is not None and "_reflective_padding_enabled" in getattr(first_stage, "__dict__", {}):
+        return bool(first_stage._reflective_padding_enabled)
+    return resolve_vae_reflective_padding(target)
+
+
+def refresh_vae_reflective_padding(model=None):
+    if model is None:
+        model = sd_models.model_data.sd_model
+    if model is None:
+        return None
+    target = getattr(getattr(model, "forge_objects", None), "vae", None) or getattr(model, "first_stage_model", None)
+    apply_vae_reflective_padding(target)
+    return model
 
 
 def get_filename(filepath):
@@ -344,20 +480,25 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
 
 def _reload_external_vae(filename, disable_dynamic=False):
     from comfy import sd as ldm_sd
-    from modules_forge import forge_loader, multigpu
+    from modules_forge import forge_loader, multigpu, qwen2d_vae
 
     with torch.inference_mode(False), torch.no_grad():
         vae_opt = forge_loader.vae_dtype_option()
         dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
         device = opt_device or multigpu.resolve_vae_device()
         vae_dict_1 = load_vae_dict(filename, map_location=shared.weight_load_location)
+        meta = _read_vae_safetensors_metadata(filename)
         vae_kwargs = {"sd": vae_dict_1, "device": device}
         if dtype is not None:
             vae_kwargs["dtype"] = dtype
         with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
-            rebuilt = ldm_sd.VAE(**vae_kwargs)
+            if qwen2d_vae.is_qwen2d_vae(vae_dict_1):
+                rebuilt = qwen2d_vae.build_vae(metadata=meta, **vae_kwargs)
+            else:
+                rebuilt = ldm_sd.VAE(**vae_kwargs)
         rebuilt.throw_exception_if_invalid()
         rebuilt.first_stage_model.requires_grad_(False)
+        tag_vae_source(rebuilt, source_file=filename, metadata=meta)
         apply_vae_reflective_padding(rebuilt)
         return rebuilt.patcher
 
@@ -367,6 +508,12 @@ def _load_vae_dict(model, vae_dict_1, source_file=None):
     if not isinstance(vae_dict_1, dict):
         model.forge_objects.vae = model.forge_objects_original.vae = model.forge_objects_after_applying_lora.vae = vae_dict_1
         model.first_stage_model = vae_dict_1.first_stage_model
+        existing_src, existing_meta, has_tag = _get_vae_source_tags(vae_dict_1)
+        if has_tag:
+            tag_vae_source(vae_dict_1, source_file=existing_src, metadata=existing_meta)
+        else:
+            eff_source = source_file or getattr(getattr(model, "sd_checkpoint_info", None), "filename", None)
+            tag_vae_source(vae_dict_1, source_file=eff_source, metadata=_read_vae_safetensors_metadata(eff_source))
         apply_vae_reflective_padding(vae_dict_1)
         return
     # Prefer loading into the Forge VAE wrapper if available, because decode/encode in Forge uses it directly.
@@ -411,13 +558,18 @@ def _load_vae_dict(model, vae_dict_1, source_file=None):
         else:
             _rebuild_vae(model, forge_vae, vae_dict_1)
         return
+    eff_source = source_file or getattr(getattr(model, "sd_checkpoint_info", None), "filename", None)
+    meta = _read_vae_safetensors_metadata(eff_source)
+    if forge_vae is not None:
+        tag_vae_source(forge_vae, source_file=eff_source, metadata=meta)
+    tag_vae_source(target_first_stage, source_file=eff_source, metadata=meta)
     apply_vae_dtype(model)
     apply_vae_reflective_padding(forge_vae if forge_vae is not None else target_first_stage)
 
 
 def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
     from comfy import sd as ldm_sd
-    from modules_forge import forge_loader, multigpu
+    from modules_forge import forge_loader, multigpu, qwen2d_vae
 
     vae_opt = forge_loader.vae_dtype_option()
     dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
@@ -431,11 +583,16 @@ def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
             else:
                 device = getattr(forge_vae, "device", None)
 
+    eff_source = source_file or getattr(getattr(model, "sd_checkpoint_info", None), "filename", None)
+    meta = _read_vae_safetensors_metadata(eff_source)
     vae_kwargs = {"sd": vae_dict_1, "device": device}
     if dtype is not None:
         vae_kwargs["dtype"] = dtype
     with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
-        rebuilt = ldm_sd.VAE(**vae_kwargs)
+        if qwen2d_vae.is_qwen2d_vae(vae_dict_1):
+            rebuilt = qwen2d_vae.build_vae(metadata=meta, **vae_kwargs)
+        else:
+            rebuilt = ldm_sd.VAE(**vae_kwargs)
     rebuilt.throw_exception_if_invalid()
     rebuilt.first_stage_model.requires_grad_(False)
     if opt_device is not None:
@@ -452,6 +609,7 @@ def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
             holder.vae = rebuilt
 
     model.first_stage_model = rebuilt.first_stage_model
+    tag_vae_source(rebuilt, source_file=eff_source, metadata=meta)
     apply_vae_reflective_padding(rebuilt)
     print("VAE load: rebuilt VAE wrapper is now active.")
 

@@ -76,8 +76,10 @@ class NativeModel(ForgeModel):
 
     @torch.inference_mode()
     def decode_first_stage(self, x):
+        from modules import sd_vae
         from modules_forge import vae_nan
         vae = self.forge_objects.vae
+        sd_vae.apply_vae_reflective_padding(vae)
         latent = self.forge_objects.unet.model.latent_format.process_out(x)
         sample = vae_nan.decode_with_nan_fallback(vae, lambda: vae.decode(latent), label="vae")
         sample = sample.reshape(-1, *sample.shape[-3:])
@@ -85,7 +87,9 @@ class NativeModel(ForgeModel):
 
     @torch.inference_mode()
     def encode_first_stage(self, x):
+        from modules import sd_vae
         vae = self.forge_objects.vae
+        sd_vae.apply_vae_reflective_padding(vae)
         pixels = x.movedim(1, -1) * 0.5 + 0.5
         if vae.latent_dim == 3 and not vae.not_video:
             sample = torch.cat([vae.encode(pixels[i:i + 1]) for i in range(pixels.shape[0])])

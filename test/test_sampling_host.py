@@ -378,6 +378,47 @@ def run_sde_noise_checks():
         x = torch.zeros([1, 4, 8, 8])
         sampling_host.sample_a1111(ToySampler(x), toy_unet(), x, sigmas, {"sigmas": sigmas}, seed=12345)
         checks["the A1111 samplers keep A1111's noise function"] = len(calls) > 0 and set(calls) == {"a1111"} and brownian_interval._randn is a1111_spy
+
+        import comfy.nested_tensor
+        import comfy.sample
+        from comfy.k_diffusion import sampling as comfy_sampling
+        from modules_forge import samplers_extra
+
+        orig_refs = (
+            comfy_sampling.default_noise_sampler,
+            comfy_sampling.BrownianTreeNoiseSampler,
+            samplers_extra.default_noise_sampler,
+            samplers_extra.BrownianTreeNoiseSampler,
+        )
+        batch_lat = torch.zeros([3, 4, 8, 8])
+        batch_seeds = [500, 501, 502]
+        bn = sampling_host.prepare_batch_noise(batch_lat, 500, batch_seeds)
+        nested_lat = comfy.nested_tensor.NestedTensor([torch.zeros([2, 8, 2, 2]), torch.zeros([2, 4, 3])])
+        nested_bn = sampling_host.prepare_batch_noise(nested_lat, 500, [500, 501])
+        nested_s0 = comfy.sample.prepare_noise(comfy.nested_tensor.NestedTensor([torch.zeros([1, 8, 2, 2]), torch.zeros([1, 4, 3])]), 500)
+        nested_s1 = comfy.sample.prepare_noise(comfy.nested_tensor.NestedTensor([torch.zeros([1, 8, 2, 2]), torch.zeros([1, 4, 3])]), 501)
+        b_sde = sampling_host.sample_native(toy_unet(), pos, neg, batch_lat, seed=500, seeds=batch_seeds, sampler="dpmpp_2m_sde", steps=2, sigmas=sigmas, cfg=5.0)
+        b_anc = sampling_host.sample_native(toy_unet(), pos, neg, batch_lat, seed=500, seeds=batch_seeds, sampler="euler_a2", steps=2, sigmas=sigmas, cfg=5.0)
+        s_sde = [sampling_host.sample_native(toy_unet(), pos, neg, batch_lat[i:i + 1], seed=s, sampler="dpmpp_2m_sde", steps=2, sigmas=sigmas, cfg=5.0) for i, s in enumerate(batch_seeds)]
+        s_anc = [sampling_host.sample_native(toy_unet(), pos, neg, batch_lat[i:i + 1], seed=s, sampler="euler_a2", steps=2, sigmas=sigmas, cfg=5.0) for i, s in enumerate(batch_seeds)]
+        try:
+            sampling_host.sample_native(toy_unet(), pos, neg, batch_lat, seed=500, seeds=batch_seeds, sampler="dpmpp_2m_sde", steps=2, sigmas=sigmas, cfg=5.0, guider=FailingGuider)
+            raised_batch = False
+        except RuntimeError:
+            raised_batch = True
+        after_refs = (
+            comfy_sampling.default_noise_sampler,
+            comfy_sampling.BrownianTreeNoiseSampler,
+            samplers_extra.default_noise_sampler,
+            samplers_extra.BrownianTreeNoiseSampler,
+        )
+        checks["prepare_batch_noise and comfy_sde_noise(seeds) match standalone per-seed runs for flat/nested latents and restore noise samplers afterwards"] = (
+            all(torch.equal(bn[i:i + 1], comfy.sample.prepare_noise(batch_lat[i:i + 1], s)) for i, s in enumerate(batch_seeds))
+            and all(torch.equal(nested_bn.unbind()[k][0:1], nested_s0.unbind()[k]) and torch.equal(nested_bn.unbind()[k][1:2], nested_s1.unbind()[k]) for k in (0, 1))
+            and all(torch.equal(b_sde[i:i + 1], s_sde[i]) and torch.equal(b_anc[i:i + 1], s_anc[i]) for i in range(3))
+            and raised_batch
+            and orig_refs == after_refs
+        )
     finally:
         brownian_interval._randn_torchsde, brownian_interval._randn = torchsde_randn, a1111_randn
     return checks

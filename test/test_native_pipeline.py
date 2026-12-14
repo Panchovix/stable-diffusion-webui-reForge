@@ -997,13 +997,75 @@ def run_checks():
     for i, prompt in enumerate(prompts):
         scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", prompt, 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
         latent = torch.zeros([1, 16, 1, 4, 4])
-        single = sampling_host.sample_native(cpu_unet("Anima"), *(prompt_route.flat(x) for x in scheduled), latent, seed=12345, sampler="euler", steps=4, scheduler="simple", cfg=4.0,
-                                             noise=comfy.sample.prepare_noise(latent, 12345, noise_inds=[i]))
+        single = sampling_host.sample_native(cpu_unet("Anima"), *(prompt_route.flat(x) for x in scheduled), latent, seed=12345 + i, sampler="euler", steps=4, scheduler="simple", cfg=4.0)
         expected.append(native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), single))[0])
     checks["toy generate, three prompts in a batch of 3: sampled together in one parallel forward pass per step with distinct prompts matching single runs"] = (
         len(out) == 3 and all(torch.equal(out[i], expected[i]) for i in range(3))
         and contexts == [sorted([markers[x] for x in prompts] + [-1.0] * len(prompts)) for _ in range(4)]
         and not any("one prompt per batch" in x for x in lines))
+
+    sde_base_seed = 2095315049
+    sde_seeds4 = [sde_base_seed + i for i in range(4)]
+    sde_parity_ok = True
+    for s_label in ("EXP Heun 2 x0 SDE", "Euler a", "DPM++ 2M SDE"):
+        s_code = native_pipeline.sampler_name(s_label)
+        for prompt_batch in (["cat"] * 4, ["cat", "dog", "fox", "cat dog"]):
+            p_b4 = toy_p(prompt_batch, seeds=list(sde_seeds4), sampler_name=s_label)
+            out_b4, _, _ = toy_generate(p_b4)
+            groups_b4 = native_pipeline.batches(prompt_batch, ["neg"] * 4)
+            sched_b4 = [[prompt_route.encode_prompt(ToyEncoder(), "weighted", prompt_batch[g[0]], 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]] for g in groups_b4]
+            with contextlib.redirect_stdout(io.StringIO()):
+                raw_b4 = native_pipeline.passes(toy_p(prompt_batch, seeds=list(sde_seeds4), sampler_name=s_label), family["Anima"], cpu_unet("Anima"), torch.zeros([4, 16, 1, 4, 4]), groups_b4, sched_b4, 4, 4.0, s_code, "simple")
+            for i in range(4):
+                out_s1, _, _ = toy_generate(toy_p([prompt_batch[i]], seeds=[sde_base_seed + i], sampler_name=s_label))
+                sched_s1 = [prompt_route.encode_prompt(ToyEncoder(), "weighted", prompt_batch[i], 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
+                raw_s1 = sampling_host.sample_native(cpu_unet("Anima"), *(prompt_route.flat(x) for x in sched_s1), torch.zeros([1, 16, 1, 4, 4]), seed=sde_base_seed + i, sampler=s_code, steps=4, scheduler="simple", cfg=4.0)
+                if not (torch.equal(out_b4[i], out_s1[0]) and torch.equal(raw_b4[i:i + 1], raw_s1)):
+                    sde_parity_ok = False
+    checks["stochastic SDE and ancestral samplers (exp_heun_2_x0_sde, euler_ancestral, dpmpp_2m_sde) at batch_size=4 match standalone batch_size=1 seed+i bit-for-bit"] = sde_parity_ok
+
+    from modules import processing
+    p_infotext = processing.StableDiffusionProcessingTxt2Img(
+        sd_model=types.SimpleNamespace(
+            family=dataclasses.replace(family["Anima"]),
+            sd_checkpoint_info=types.SimpleNamespace(name_for_extra="anima_test", title="anima_test"),
+            sd_model_hash="0123456789",
+            forge_objects=types.SimpleNamespace(unet=cpu_unet("Anima")),
+        ),
+        prompt=["cat", "dog"],
+        negative_prompt=["neg0", "neg1"],
+        batch_size=2,
+        n_iter=1,
+        steps=4,
+        cfg_scale=4.0,
+        sampler_name="Euler",
+        scheduler="Simple",
+        width=32,
+        height=32,
+    )
+    p_infotext.setup_prompts()
+    p_infotext.main_prompt = "__animal__"
+    p_infotext.main_negative_prompt = "main_neg"
+    p_infotext.all_seeds = [2095315049, 2095315050]
+    p_infotext.all_subseeds = [10, 11]
+    p_infotext.sd_model_name = "anima_test"
+    p_infotext.sd_model_hash = "0123456789"
+    p_infotext.sd_vae_name = None
+    p_infotext.sd_vae_hash = None
+    infotext_0 = processing.create_infotext(p_infotext, p_infotext.all_prompts, p_infotext.all_seeds, p_infotext.all_subseeds, index=0)
+    infotext_1 = processing.create_infotext(p_infotext, p_infotext.all_prompts, p_infotext.all_seeds, p_infotext.all_subseeds, index=1)
+    infotext_main = processing.create_infotext(p_infotext, p_infotext.all_prompts, p_infotext.all_seeds, p_infotext.all_subseeds, use_main_prompt=True)
+    checks["create_infotext on native family writes per-image Seed without Noise index and uses main_prompt + all_seeds[0] for use_main_prompt=True"] = (
+        infotext_0.startswith("cat\nNegative prompt: neg0\n")
+        and "Seed: 2095315049" in infotext_0
+        and "Noise index" not in infotext_0
+        and infotext_1.startswith("dog\nNegative prompt: neg1\n")
+        and "Seed: 2095315050" in infotext_1
+        and "Noise index" not in infotext_1
+        and infotext_main.startswith("__animal__\nNegative prompt: main_neg\n")
+        and "Seed: 2095315049" in infotext_main
+        and "Noise index" not in infotext_main
+    )
     p_same = toy_p(["cat"] * 3)
     toy_generate(p_same)
     checks["per-image prompts: each sub-batch is decoded alone like a batch of 1, a batch with one prompt is decoded whole"] = p.sd_model.forge_objects.vae.calls == [("decode", [1, 16, 1, 4, 4])] * 3 and p_same.sd_model.forge_objects.vae.calls == [("decode", [3, 16, 1, 4, 4])]

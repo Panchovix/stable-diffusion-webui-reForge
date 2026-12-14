@@ -29,6 +29,8 @@ cube_symbol = '\U0001f4e6' # 📦
 def update_generation_info(generation_info, html_info, img_index):
     try:
         generation_info = json.loads(generation_info)
+        if img_index == -1:
+            img_index = 0
         if img_index < 0 or img_index >= len(generation_info["infotexts"]):
             return html_info, gr.update()
         return plaintext_to_html(generation_info["infotexts"][img_index]), gr.update()

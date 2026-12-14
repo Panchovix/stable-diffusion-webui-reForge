@@ -690,6 +690,10 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     sd_model.weights_info = weights_info(unet.model, selected_dtype, load_device, native_roles(family, forge_objects, load_device))
     sd_model.attention_kernel = getattr(unet, 'attention_kernel', None)
     effective_meta = metadata if metadata is not None else getattr(checkpoint_info, 'metadata', None)
+    if forge_objects.vae is not None and getattr(forge_objects.vae, '_vae_source_file', None) is None:
+        from modules import sd_vae
+        sd_vae.tag_vae_source(forge_objects.vae, source_file=checkpoint_info.filename, metadata=effective_meta)
+        sd_vae.apply_vae_reflective_padding(forge_objects.vae)
     sd_model.sampling_info = detect_sampling_info(state_dict, effective_meta, unet_model=unet.model, family=family)
     print(f"Weights format: {sd_model.weights_info['text']}")
     timer.record("forge native model")
@@ -784,6 +788,7 @@ def _reload_checkpoint_vae(filename, vae_device=None, disable_dynamic=False):
             raise RuntimeError(f"Could not reload checkpoint VAE from {filename}")
         if getattr(out[2], "first_stage_model", None) is not None:
             out[2].first_stage_model.requires_grad_(False)
+        sd_vae.tag_vae_source(out[2], source_file=filename, metadata=metadata)
         sd_vae.apply_vae_reflective_padding(out[2])
         return out[2].patcher
 
@@ -1124,6 +1129,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         return sample.to(x)
 
     from modules import sd_vae
+    if sd_model.forge_objects.vae is not None and getattr(sd_model.forge_objects.vae, "_vae_source_file", None) is None:
+        sd_vae.tag_vae_source(sd_model.forge_objects.vae, source_file=checkpoint_info.filename, metadata=metadata)
     sd_vae.apply_vae_reflective_padding(sd_model.forge_objects.vae)
     if vae_dtype_option() != 'Automatic':
         sd_vae.apply_vae_dtype(sd_model)

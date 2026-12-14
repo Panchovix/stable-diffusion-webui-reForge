@@ -882,8 +882,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "Schedule type": p.scheduler,
         "CFG scale": p.cfg_scale,
         "Image CFG scale": getattr(p, 'image_cfg_scale', None),
-        "Seed": p.all_seeds[0] if use_main_prompt else all_seeds[index - index % p.batch_size if native_pipeline.applies(p.sd_model) else index],
-        "Noise index": None if use_main_prompt or not native_pipeline.applies(p.sd_model) else index % p.batch_size or None,
+        "Seed": p.all_seeds[0] if use_main_prompt else all_seeds[index],
         "Face restoration": opts.face_restoration_model if p.restore_faces else None,
         "Size": f"{p.width}x{p.height}",
         "Model hash": p.sd_model_hash if opts.add_model_hash_to_info else None,
@@ -895,6 +894,9 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         **multigpu.infotext_devices(p.sd_model),
         "VAE hash": p.sd_vae_hash if opts.add_vae_hash_to_info else None,
         "VAE": p.sd_vae_name if opts.add_vae_name_to_info else None,
+        **({} if "reflective vae padding" in p.extra_generation_params else {
+            "reflective vae padding": "Enabled" if sd_vae.is_vae_reflective_padding_active(p.sd_model) else None,
+        }),
         "Variation seed": (None if p.subseed_strength == 0 else (p.all_subseeds[0] if use_main_prompt else all_subseeds[index])),
         "Variation seed strength": (None if p.subseed_strength == 0 else p.subseed_strength),
         "Seed resize from": (None if p.seed_resize_from_w <= 0 or p.seed_resize_from_h <= 0 else f"{p.seed_resize_from_w}x{p.seed_resize_from_h}"),
@@ -995,6 +997,9 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             if k == 'sd_vae':
                 sd_vae.reload_vae_weights()
 
+            if k == 'reflective_padding_vae_sd':
+                sd_vae.refresh_vae_reflective_padding()
+
         if not fresh:
             if (
                 getattr(opts, 'sd_unet_dtype', 'Automatic') != prev_unet_dtype
@@ -1035,6 +1040,9 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
                 if k == 'sd_vae' and sd_models.model_data.sd_model is not None and any(x is sd_models.model_data.sd_model for x in sd_models.model_data.loaded_sd_models):
                     sd_vae.reload_vae_weights()
+
+                if k == 'reflective_padding_vae_sd':
+                    sd_vae.refresh_vae_reflective_padding()
 
             if (text_encoder_reloaded and 'sd_text_encoder' in stored_opts) or load_opts_reloaded:
                 sd_models.reload_model_weights(forced_reload=True)
@@ -1121,6 +1129,32 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
         if state.job_count == -1:
             state.job_count = p.n_iter
+
+        def main_infotext():
+            orig_main_prompt = p.main_prompt
+            orig_main_negative_prompt = p.main_negative_prompt
+            try:
+                if shared.opts.enable_prompt_comments_def:
+                    unstripped_main = getattr(p, 'unstripped_main_prompt', None)
+                    if unstripped_main is not None and (getattr(p, 'stripped_main_prompt_snapshot', None) is None or p.main_prompt == p.stripped_main_prompt_snapshot):
+                        p.main_prompt = unstripped_main
+                    unstripped_neg = getattr(p, 'unstripped_main_negative_prompt', None)
+                    if unstripped_neg is not None and (getattr(p, 'stripped_main_negative_prompt_snapshot', None) is None or p.main_negative_prompt == p.stripped_main_negative_prompt_snapshot):
+                        p.main_negative_prompt = unstripped_neg
+                else:
+                    p.main_prompt = comments_parser.strip_comments(p.main_prompt)
+                    p.main_negative_prompt = comments_parser.strip_comments(p.main_negative_prompt)
+                return create_infotext(
+                    p,
+                    p.all_prompts,
+                    p.all_seeds,
+                    p.all_subseeds,
+                    use_main_prompt=True,
+                    all_negative_prompts=p.all_negative_prompts,
+                )
+            finally:
+                p.main_prompt = orig_main_prompt
+                p.main_negative_prompt = orig_main_negative_prompt
 
         for n in range(p.n_iter):
             p.iteration = n
@@ -1247,7 +1281,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                         restored[j] = all_prompts_fallback[global_idx]
                 return restored
 
-            def infotext(index=0, use_main_prompt=False):
+            def infotext(index=0):
                 if shared.opts.enable_prompt_comments_def:
                     batch_offset = n * p.batch_size
                     commented_prompts = _restore_commented_prompts(
@@ -1375,14 +1409,14 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             grid = images.image_grid(output_images, p.batch_size)
 
             if opts.return_grid:
-                text = infotext(use_main_prompt=True)
+                text = main_infotext()
                 infotexts.insert(0, text)
                 if opts.enable_pnginfo:
                     grid.info["parameters"] = text
                 output_images.insert(0, grid)
                 index_of_first_image = 1
             if opts.grid_save:
-                images.save_image(grid, p.outpath_grids, "grid", p.all_seeds[0], p.all_prompts[0], opts.grid_format, info=infotext(use_main_prompt=True), short_filename=not opts.grid_extended_filename, p=p, grid=True)
+                images.save_image(grid, p.outpath_grids, "grid", p.all_seeds[0], p.all_prompts[0], opts.grid_format, info=main_infotext(), short_filename=not opts.grid_extended_filename, p=p, grid=True)
 
     if not p.disable_extra_networks and p.extra_network_data:
         extra_networks.deactivate(p, p.extra_network_data)
@@ -1526,11 +1560,45 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             if self.hr_sampler_name is not None and self.hr_sampler_name != self.sampler_name:
                 self.extra_generation_params["Hires sampler"] = self.hr_sampler_name
 
-            def get_hr_prompt(p, index, prompt_text, **kwargs):
+            def get_hr_prompt(p, index, prompt_text, use_main_prompt=False, **kwargs):
+                if use_main_prompt:
+                    hr_prompt = getattr(p, 'unstripped_hr_main_prompt', None) if shared.opts.enable_prompt_comments_def else None
+                    if hr_prompt is not None and getattr(p, 'stripped_hr_main_prompt_snapshot', None) is not None and getattr(p, 'hr_main_prompt', None) != p.stripped_hr_main_prompt_snapshot:
+                        hr_prompt = None
+                    has_unstripped = hr_prompt is not None
+                    if hr_prompt is None:
+                        hr_prompt = getattr(p, 'hr_main_prompt', None)
+                    if hr_prompt is None:
+                        hr_prompt = p.all_hr_prompts[index]
+                    if not shared.opts.enable_prompt_comments_def:
+                        hr_prompt = comments_parser.strip_comments(hr_prompt)
+                        target_prompt = comments_parser.strip_comments(prompt_text)
+                    elif has_unstripped or getattr(p, 'unstripped_main_prompt', None) is None:
+                        target_prompt = prompt_text
+                    else:
+                        target_prompt = comments_parser.strip_comments(prompt_text)
+                    return hr_prompt if hr_prompt != target_prompt else None
                 hr_prompt = p.all_hr_prompts[index]
                 return hr_prompt if hr_prompt != (comments_parser.strip_comments(prompt_text) if shared.opts.enable_prompt_comments_def else prompt_text) else None
 
-            def get_hr_negative_prompt(p, index, negative_prompt, **kwargs):
+            def get_hr_negative_prompt(p, index, negative_prompt, use_main_prompt=False, **kwargs):
+                if use_main_prompt:
+                    hr_negative_prompt = getattr(p, 'unstripped_hr_main_negative_prompt', None) if shared.opts.enable_prompt_comments_def else None
+                    if hr_negative_prompt is not None and getattr(p, 'stripped_hr_main_negative_prompt_snapshot', None) is not None and getattr(p, 'hr_main_negative_prompt', None) != p.stripped_hr_main_negative_prompt_snapshot:
+                        hr_negative_prompt = None
+                    has_unstripped = hr_negative_prompt is not None
+                    if hr_negative_prompt is None:
+                        hr_negative_prompt = getattr(p, 'hr_main_negative_prompt', None)
+                    if hr_negative_prompt is None:
+                        hr_negative_prompt = p.all_hr_negative_prompts[index]
+                    if not shared.opts.enable_prompt_comments_def:
+                        hr_negative_prompt = comments_parser.strip_comments(hr_negative_prompt)
+                        target_neg = comments_parser.strip_comments(negative_prompt)
+                    elif has_unstripped or getattr(p, 'unstripped_main_negative_prompt', None) is None:
+                        target_neg = negative_prompt
+                    else:
+                        target_neg = comments_parser.strip_comments(negative_prompt)
+                    return hr_negative_prompt if hr_negative_prompt != target_neg else None
                 hr_negative_prompt = p.all_hr_negative_prompts[index]
                 return hr_negative_prompt if hr_negative_prompt != (comments_parser.strip_comments(negative_prompt) if shared.opts.enable_prompt_comments_def else negative_prompt) else None
 
@@ -1782,6 +1850,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         self.all_hr_prompts = [shared.prompt_styles.apply_styles_to_prompt(x, self.styles) for x in self.all_hr_prompts]
         self.all_hr_negative_prompts = [shared.prompt_styles.apply_negative_styles_to_prompt(x, self.styles) for x in self.all_hr_negative_prompts]
+
+        self.hr_main_prompt = self.all_hr_prompts[0]
+        self.hr_main_negative_prompt = self.all_hr_negative_prompts[0]
 
     def calculate_hr_conds(self):
         if self.hr_c is not None:

@@ -16,7 +16,7 @@ import comfy.sd
 import comfy.supported_models
 import comfy.utils
 from modules import cache, paths, shared
-from modules_forge import families, family_hints
+from modules_forge import families, family_hints, qwen2d_vae
 from modules_forge.gguf import reader, remap
 
 EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin')
@@ -185,6 +185,8 @@ def detect(path, header, base):
     vae = dict(sd)
     if 'decoder.up_blocks.0.resnets.0.norm1.weight' in vae and 'decoder.up_blocks.2.upsamplers.0.upscale_conv.weight' not in vae:
         vae = comfy.diffusers_convert.convert_vae_state_dict(vae)
+    if qwen2d_vae.is_qwen2d_vae(vae):
+        return {'role': 'vae', 'vae_branch': 'qwen2d', 'prefix': ''}
     line = next((line for line, test in vae_branches() if eval(test, {'sd': vae})), None)
     if line is not None:
         return {'role': 'vae', 'vae_branch': line, 'prefix': ''}
@@ -255,7 +257,7 @@ def scan(path):
 
 
 def stamp():
-    modules = (comfy.model_detection, comfy.supported_models, comfy.sd, comfy.utils, comfy.checkpoint_convert, comfy.diffusers_convert, family_hints)
+    modules = (comfy.model_detection, comfy.supported_models, comfy.sd, comfy.utils, comfy.checkpoint_convert, comfy.diffusers_convert, family_hints, qwen2d_vae)
     return [os.stat(module.__file__).st_mtime_ns for module in modules + (reader, remap)] + [os.stat(__file__).st_mtime_ns]
 
 
