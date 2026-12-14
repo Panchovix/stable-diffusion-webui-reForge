@@ -5,6 +5,8 @@ from pathlib import Path
 
 import gradio as gr
 import gradio.processing_utils
+import gradio.route_utils
+import gradio.routes
 import gradio.utils
 from PIL import Image, PngImagePlugin
 
@@ -12,29 +14,117 @@ from modules import paths_internal, shared
 
 Savedfile = namedtuple("Savedfile", ["name"])
 
+OUTPUT_AND_TEMP_DIR_OPTIONS = (
+    "temp_dir",
+    "outdir_samples",
+    "outdir_txt2img_samples",
+    "outdir_img2img_samples",
+    "outdir_video_samples",
+    "outdir_audio_samples",
+    "outdir_3d_samples",
+    "outdir_extras_samples",
+    "outdir_grids",
+    "outdir_txt2img_grids",
+    "outdir_img2img_grids",
+    "outdir_save",
+    "outdir_init_images",
+)
+
+
+class _SingleFileAllowedBlocksProxy:
+    def __init__(self, inner, extra_allowed_path: str):
+        self._inner = inner
+        self.allowed_paths = [*getattr(inner, "allowed_paths", []), extra_allowed_path]
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _strip_query(filename: os.PathLike | str) -> str:
+    return str(filename).rsplit("?", 1)[0]
+
+
+def collect_configured_output_dirs() -> list[str]:
+    opts = getattr(shared, "opts", None)
+    raw_dirs = [
+        getattr(paths_internal, "default_output_dir", ""),
+        getattr(paths_internal, "default_gradio_temp_dir", ""),
+        os.environ.get("GRADIO_TEMP_DIR", ""),
+    ]
+    if opts is not None:
+        for opt_name in OUTPUT_AND_TEMP_DIR_OPTIONS:
+            val = getattr(opts, opt_name, "")
+            if isinstance(val, str) and val.strip():
+                raw_dirs.append(val.strip())
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_dirs:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        abs_dir = os.path.abspath(os.path.expanduser(entry.strip()))
+        for candidate in (abs_dir, os.path.realpath(abs_dir)):
+            if candidate not in seen:
+                seen.add(candidate)
+                resolved.append(candidate)
+    return resolved
+
+
+def sync_gradio_allowed_paths(gradio_app: gr.Blocks | None = None) -> list[str]:
+    target = gradio_app if gradio_app is not None else getattr(shared, "demo", None)
+    dirs = collect_configured_output_dirs()
+    allowed_list = getattr(target, "allowed_paths", None) if target is not None else None
+    if isinstance(allowed_list, list):
+        existing = set(str(p) for p in allowed_list)
+        for d in dirs:
+            if d not in existing:
+                allowed_list.append(d)
+                existing.add(d)
+    return dirs
+
 
 def register_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike):
     if gradio_app is None or not getattr(gradio_app, "temp_file_sets", None):
         return
-    filename = gradio.utils.abspath(filename)
-    gradio_app.temp_file_sets[0].add(filename)
+    clean = _strip_query(filename)
+    abs_path = gradio.utils.abspath(clean)
+    gradio_app.temp_file_sets[0].add(abs_path)
+    reg = getattr(gradio_app, "_reforge_registered_files", None)
+    if reg is None:
+        reg = set()
+        setattr(gradio_app, "_reforge_registered_files", reg)
+    real_path = gradio.utils.abspath(os.path.realpath(str(abs_path)))
+    reg.update((abs_path, str(abs_path), real_path, str(real_path)))
 
 
 def check_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike) -> bool:
-    if gradio_app is None or not getattr(gradio_app, "temp_file_sets", None):
+    if gradio_app is None:
         return False
-    abs_path = gradio.utils.abspath(filename)
+    clean = _strip_query(filename)
+    abs_path = gradio.utils.abspath(clean)
     abs_str = str(abs_path)
-    return any((abs_path in fileset or abs_str in fileset) for fileset in gradio_app.temp_file_sets)
+    real_path = gradio.utils.abspath(os.path.realpath(abs_str))
+    real_str = str(real_path)
+    reg = getattr(gradio_app, "_reforge_registered_files", None)
+    if reg and (abs_path in reg or abs_str in reg or real_path in reg or real_str in reg):
+        return True
+    temp_sets = getattr(gradio_app, "temp_file_sets", None)
+    if not temp_sets:
+        return False
+    return any(
+        (abs_path in fileset or abs_str in fileset or real_path in fileset or real_str in fileset)
+        for fileset in temp_sets
+    )
 
 
 def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, name: str = "image", format: str = "png"):
     already_saved_as = getattr(pil_image, "already_saved_as", None)
-    if already_saved_as and os.path.isfile(already_saved_as):
-        register_tmp_file(shared.demo, already_saved_as)
-        filename_with_mtime = f"{already_saved_as}?{os.path.getmtime(already_saved_as)}"
-        register_tmp_file(shared.demo, filename_with_mtime)
-        return filename_with_mtime
+    if already_saved_as:
+        clean_saved = _strip_query(already_saved_as)
+        if os.path.isfile(clean_saved):
+            sync_gradio_allowed_paths(shared.demo)
+            register_tmp_file(shared.demo, clean_saved)
+            return clean_saved
 
     if shared.opts.temp_dir:
         dir = shared.opts.temp_dir
@@ -93,6 +183,7 @@ async def async_move_files_to_cache(data, block, postprocess=False, check_in_upl
                 and not client_utils.is_http_url_like(payload.path)
                 and os.path.isfile(payload.path)
             ):
+                sync_gradio_allowed_paths(shared.demo)
                 register_tmp_file(shared.demo, payload.path)
             if check_tmp_file(shared.demo, payload.path):
                 temp_file_path = payload.path
@@ -127,23 +218,59 @@ async def async_move_files_to_cache(data, block, postprocess=False, check_in_upl
     return await client_utils.async_traverse(data, _move_to_cache, client_utils.is_file_obj_with_meta)
 
 
+_orig_gradio_file_fetch = getattr(gradio.route_utils, "file_fetch", None)
+
+
+def reforge_file_fetch(path_or_url, request, blocks_or_config, upload_dir):
+    sync_gradio_allowed_paths(blocks_or_config)
+    if (
+        _orig_gradio_file_fetch is not None
+        and not gradio.route_utils.starts_with_protocol(path_or_url)
+        and check_tmp_file(blocks_or_config, path_or_url)
+    ):
+        clean_target = _strip_query(path_or_url)
+        abs_path = gradio.utils.abspath(clean_target)
+        blocked = getattr(blocks_or_config, "blocked_paths", ()) or ()
+        is_blocked = any(
+            gradio.utils.is_in_or_equal(str(abs_path).lower(), str(bp).lower())
+            for bp in blocked
+        )
+        if not is_blocked:
+            blocks_or_config = _SingleFileAllowedBlocksProxy(blocks_or_config, str(abs_path))
+    return _orig_gradio_file_fetch(path_or_url, request, blocks_or_config, upload_dir)
+
+
 def install_ui_tempdir_override():
     """
     override save to file function so that it also writes PNG info.
-    override gradio4's move_files_to_cache function to prevent it from writing a copy into a temporary directory.
+    override gradio's move_files_to_cache and file_fetch so saved outputs (including custom outdir_*)
+    and registered UI files are served directly without temp duplication.
     """
+    global _orig_gradio_file_fetch
 
     gradio.processing_utils.save_pil_to_cache = save_pil_to_file
     gradio.processing_utils.async_move_files_to_cache = async_move_files_to_cache
+    current_fetch = getattr(gradio.route_utils, "file_fetch", None)
+    if current_fetch is not None and current_fetch is not reforge_file_fetch:
+        _orig_gradio_file_fetch = current_fetch
+    if _orig_gradio_file_fetch is not None:
+        gradio.route_utils.file_fetch = reforge_file_fetch
+        gradio.routes.file_fetch = reforge_file_fetch
+
+
+def on_allowed_dirs_changed():
+    if shared.demo is not None:
+        sync_gradio_allowed_paths(shared.demo)
 
 
 def on_tmpdir_changed():
-    if shared.opts.temp_dir == "" or shared.demo is None:
+    if shared.opts.temp_dir != "":
+        os.makedirs(shared.opts.temp_dir, exist_ok=True)
+    if shared.demo is None:
         return
-
-    os.makedirs(shared.opts.temp_dir, exist_ok=True)
-
-    register_tmp_file(shared.demo, os.path.join(shared.opts.temp_dir, "x"))
+    sync_gradio_allowed_paths(shared.demo)
+    if shared.opts.temp_dir != "":
+        register_tmp_file(shared.demo, os.path.join(shared.opts.temp_dir, "x"))
 
 
 def cleanup_tmpdr(user_dir=True):

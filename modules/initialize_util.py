@@ -248,6 +248,9 @@ def configure_opts_onchange():
     shared.opts.onchange("disable_mmap_load_safetensors", lambda: vae_nan.sync_disable_mmap(), call=False)
     shared.opts.onchange("upcast_attn", lambda: vae_nan.sync_upcast_attn(), call=False)
     shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
+    for _outdir_key in ui_tempdir.OUTPUT_AND_TEMP_DIR_OPTIONS:
+        if _outdir_key != "temp_dir":
+            shared.opts.onchange(_outdir_key, ui_tempdir.on_allowed_dirs_changed, call=False)
     shared.opts.onchange("gradio_theme", shared.reload_gradio_theme)
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)

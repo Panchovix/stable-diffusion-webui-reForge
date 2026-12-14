@@ -132,10 +132,15 @@ def webui_worker():
         allowed_paths = list(dict.fromkeys([
             *cmd_opts.gradio_allowed_path,
             script_path,
+            os.path.realpath(script_path),
             data_path,
+            os.path.realpath(data_path),
             extensions_dir,
+            os.path.realpath(extensions_dir),
             extensions_builtin_dir,
+            os.path.realpath(extensions_builtin_dir),
             canvas_js_root_path,
+            *getattr(ui_tempdir, "collect_configured_output_dirs", lambda: ())(),
             *ext_allowed_paths,
         ]))
 

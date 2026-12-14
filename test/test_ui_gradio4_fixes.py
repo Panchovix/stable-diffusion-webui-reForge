@@ -723,6 +723,93 @@ def ui_gradio4_checks():
         in_place_set and str_and_path_match and zero_copy_gallery and rejected_outside_upload and fast_parity
     )
 
+    # 9b. Issue #512 regression: Gradio 6 /gradio_api/file= serving for external outdir_samples, runtime outdir changes,
+    # and registered Gallery files outside data_path (while blocking unregistered external files and blocked_paths).
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+    from starlette.requests import Request as StarletteRequest
+    import gradio.routes as gr_routes
+
+    ui_tempdir.install_ui_tempdir_override()
+    with tempfile.TemporaryDirectory() as ext_root:
+        fake_data_dir = os.path.join(ext_root, "reforge_new")
+        ext_outdir = os.path.join(ext_root, "external_outputs")
+        runtime_outdir = os.path.join(ext_root, "runtime_outputs")
+        adhoc_dir = os.path.join(ext_root, "adhoc_browser")
+        blocked_dir = os.path.join(ext_root, "blocked_secret")
+        for d in (fake_data_dir, ext_outdir, runtime_outdir, adhoc_dir, blocked_dir):
+            os.makedirs(d, exist_ok=True)
+
+        saved_jpg = os.path.join(ext_outdir, "00001-anima.jpg")
+        runtime_png = os.path.join(runtime_outdir, "00002-runtime.png")
+        adhoc_registered = os.path.join(adhoc_dir, "registered.png")
+        adhoc_unregistered = os.path.join(adhoc_dir, "unregistered.png")
+        blocked_png = os.path.join(blocked_dir, "secret.png")
+        for p in (saved_jpg, runtime_png, adhoc_registered, adhoc_unregistered, blocked_png):
+            Image.new("RGB", (12, 12), (20, 120, 220)).save(p)
+
+        with gr.Blocks() as demo_512:
+            gal_512 = gr.Gallery()
+
+        prev_demo_512 = shared.demo
+        prev_outdir_samples = getattr(shared.opts, "outdir_samples", "")
+        prev_outdir_t2i = getattr(shared.opts, "outdir_txt2img_samples", "")
+        try:
+            shared.opts.data["outdir_samples"] = ext_outdir
+            demo_512.allowed_paths = [fake_data_dir, *ui_tempdir.collect_configured_output_dirs()]
+            demo_512.blocked_paths = [blocked_dir]
+            shared.demo = demo_512
+
+            pil_out = Image.new("RGB", (12, 12), (20, 120, 220))
+            pil_out.already_saved_as = saved_jpg
+            saved_ret = ui_tempdir.save_pil_to_file(pil_out)
+            clean_saved_ret = "?" not in saved_ret and os.path.isfile(saved_ret)
+
+            dummy_req = StarletteRequest({"type": "http", "method": "GET", "path": "/", "headers": []})
+            upload_tmp = os.path.join(ext_root, "uploads")
+            os.makedirs(upload_tmp, exist_ok=True)
+
+            resp_ext_outdir = gr_routes.file_fetch(saved_jpg, dummy_req, demo_512, upload_tmp)
+            ext_outdir_ok = getattr(resp_ext_outdir, "status_code", 200) == 200
+
+            # Live Settings update to outdir_txt2img_samples without server restart
+            shared.opts.data["outdir_txt2img_samples"] = runtime_outdir
+            ui_tempdir.on_allowed_dirs_changed()
+            resp_runtime_outdir = gr_routes.file_fetch(runtime_png, dummy_req, demo_512, upload_tmp)
+            runtime_outdir_ok = getattr(resp_runtime_outdir, "status_code", 200) == 200
+
+            # Single file registered via Gallery postprocess from adhoc external folder works, sibling stays 403
+            post_adhoc = gal_512.postprocess([adhoc_registered])
+            asyncio.run(ui_tempdir.async_move_files_to_cache(post_adhoc, gal_512, postprocess=True))
+            resp_adhoc_ok = gr_routes.file_fetch(adhoc_registered, dummy_req, demo_512, upload_tmp)
+            adhoc_registered_ok = getattr(resp_adhoc_ok, "status_code", 200) == 200 and adhoc_dir not in demo_512.allowed_paths
+
+            sibling_blocked_403 = False
+            try:
+                gr_routes.file_fetch(adhoc_unregistered, dummy_req, demo_512, upload_tmp)
+            except StarletteHTTPException as exc:
+                sibling_blocked_403 = exc.status_code == 403
+
+            # Blocked path remains 403 even if registered
+            ui_tempdir.register_tmp_file(demo_512, blocked_png)
+            explicit_blocked_403 = False
+            try:
+                gr_routes.file_fetch(blocked_png, dummy_req, demo_512, upload_tmp)
+            except StarletteHTTPException as exc:
+                explicit_blocked_403 = exc.status_code == 403
+        finally:
+            shared.opts.data["outdir_samples"] = prev_outdir_samples
+            shared.opts.data["outdir_txt2img_samples"] = prev_outdir_t2i
+            shared.demo = prev_demo_512
+
+    checks["Gradio 6 file_fetch serves external outdir_samples, runtime outdir updates, and registered files while blocking unregistered/blocked paths (#512)"] = (
+        clean_saved_ret
+        and ext_outdir_ok
+        and runtime_outdir_ok
+        and adhoc_registered_ok
+        and sibling_blocked_403
+        and explicit_blocked_403
+    )
+
     canvas_js_path = os.path.join(ROOT, "modules_forge", "forge_canvas", "canvas.js")
     assert subprocess.run(["node", "--check", canvas_js_path], capture_output=True, text=True).returncode == 0
     canvas_js_src = open(canvas_js_path, encoding="utf-8").read()
