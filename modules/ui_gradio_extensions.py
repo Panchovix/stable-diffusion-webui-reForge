@@ -55,6 +55,25 @@ def css_html():
     return head
 
 
+_SHARE_TEMPLATE_NAME = "frontend/share.html"
+_INDEX_TEMPLATE_NAME = "frontend/index.html"
+
+
+def _rewrite_share_template_args(args, kwargs):
+    """Redirect Gradio's share.html (S3 CDN bundle) to local index.html so patched ./assets/* load under --share."""
+    if kwargs.get("name") == _SHARE_TEMPLATE_NAME:
+        kwargs = dict(kwargs)
+        kwargs["name"] = _INDEX_TEMPLATE_NAME
+        return args, kwargs
+    if len(args) >= 1 and args[0] == _SHARE_TEMPLATE_NAME:
+        args = (_INDEX_TEMPLATE_NAME, *args[1:])
+        return args, kwargs
+    if len(args) >= 2 and args[1] == _SHARE_TEMPLATE_NAME:
+        args = (args[0], _INDEX_TEMPLATE_NAME, *args[2:])
+        return args, kwargs
+    return args, kwargs
+
+
 reload_generation = 0
 
 
@@ -66,6 +85,7 @@ def reload_javascript():
     css = css_html()
 
     def template_response(*args, **kwargs):
+        args, kwargs = _rewrite_share_template_args(args, kwargs)
         res = shared.GradioTemplateResponseOriginal(*args, **kwargs)
         res.body = res.body.replace(b'</head>', f'{js}<meta name="referrer" content="no-referrer"/></head>'.encode("utf8"))
         res.body = res.body.replace(b'</body>', f'{css}</body>'.encode("utf8"))

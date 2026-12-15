@@ -674,7 +674,7 @@ def setup_middleware(app):
                             lhk = hk.lower()
                             if lhk == b"etag":
                                 orig_etag = hv.decode("latin-1", errors="ignore")
-                            elif lhk in (b"content-length", b"content-encoding"):
+                            elif lhk in (b"content-length", b"content-encoding", b"cache-control"):
                                 continue
                             elif lhk == b"vary":
                                 for part in hv.decode("latin-1", errors="ignore").split(","):
@@ -684,6 +684,8 @@ def setup_middleware(app):
                                         vary_tokens.append(tok)
                             else:
                                 base_hdrs.append((hk, hv))
+
+                        base_hdrs.append((b"cache-control", b"no-cache"))
 
                         patched_etag = make_patched_etag(orig_etag, patched_body)
                         patched_etag_bytes = patched_etag.encode("latin-1")

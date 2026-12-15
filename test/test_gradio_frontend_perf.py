@@ -3,6 +3,7 @@ import asyncio
 import glob
 import gzip
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -393,8 +394,8 @@ def test_etag_helpers():
     assert gfp.etag_matches_if_none_match("", '"abc-rfperf1"') is False
 
 
-def _asgi_request(app, path: str, query_string: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None):
-    """Run a single GET request directly through the ASGI stack to inspect exact wire bytes."""
+def _asgi_request_raw(app, path: str, query_string: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None):
+    """Run a single GET request directly through the ASGI stack, returning raw and merged headers."""
     req_headers = [(b"host", b"127.0.0.1:7860")]
     if headers:
         req_headers.extend(headers)
@@ -426,11 +427,18 @@ def _asgi_request(app, path: str, query_string: bytes = b"", headers: list[tuple
     asyncio.run(app(scope, receive, send))
     start = next(m for m in sent if m["type"] == "http.response.start")
     body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    raw_hdrs = list(start.get("headers") or ())
     hdrs = {}
-    for hk, hv in start.get("headers") or ():
+    for hk, hv in raw_hdrs:
         lk = hk.decode("latin-1").lower()
         hdrs[lk] = f"{hdrs[lk]}, {hv.decode('latin-1')}" if lk in hdrs else hv.decode("latin-1")
-    return start["status"], hdrs, body
+    return start["status"], raw_hdrs, hdrs, body
+
+
+def _asgi_request(app, path: str, query_string: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None):
+    """Run a single GET request directly through the ASGI stack to inspect exact wire bytes."""
+    status, _raw_hdrs, hdrs, body = _asgi_request_raw(app, path, query_string=query_string, headers=headers)
+    return status, hdrs, body
 
 
 def _make_setup_middleware_app():
@@ -716,6 +724,269 @@ def test_cached_index_html_middleware_theme_query_strings():
         shared.demo = saved_demo
 
 
+def _make_share_template_context():
+    return {
+        "base_url": "./",
+        "config": {
+            "title": "reForge",
+            "simple_description": "test",
+            "thumbnail": "",
+            "root": "https://abc123.gradio.live",
+            "is_colab": True,
+            "body_css": {},
+        },
+        "gradio_api_info": {},
+    }
+
+
+def _assert_local_share_html(html: str):
+    js_match = re.search(r'src="(\./assets/index-[^"]+\.js)"', html)
+    css_match = re.search(r'href="(\./assets/index-[^"]+\.css)"', html)
+    assert js_match is not None, "Expected local ./assets/index-*.js script tag"
+    assert css_match is not None, "Expected local ./assets/index-*.css stylesheet tag"
+    assets_dir = _gradio_assets_dir()
+    assert os.path.isfile(os.path.join(assets_dir, os.path.basename(js_match.group(1))))
+    assert os.path.isfile(os.path.join(assets_dir, os.path.basename(css_match.group(1))))
+    assert "gradio.s3-us-west-2.amazonaws.com" not in html
+    assert "isColab" in html
+    assert "iframeResizer" in html
+    assert '<base href="./"' in html
+    assert "<script" in html and "script.js" in html
+    assert '<link rel="stylesheet"' in html and "style.css" in html
+    assert '<meta name="referrer" content="no-referrer"/>' in html
+
+
+def test_share_template_redirects_to_local_index_assets():
+    from modules import shared, ui_gradio_extensions
+
+    # 1. Direct helper unit checks across all Starlette calling conventions
+    req_sentinel = object()
+    ctx = {"base_url": "./"}
+
+    kw_in = {"request": req_sentinel, "name": "frontend/share.html", "context": ctx}
+    a1, k1 = ui_gradio_extensions._rewrite_share_template_args((), kw_in)
+    assert a1 == () and k1["name"] == "frontend/index.html"
+    assert kw_in["name"] == "frontend/share.html", "Helper must not mutate caller kwargs dict"
+
+    a2, k2 = ui_gradio_extensions._rewrite_share_template_args(("frontend/share.html", {"request": req_sentinel}), {})
+    assert a2 == ("frontend/index.html", {"request": req_sentinel}) and k2 == {}
+
+    a3, k3 = ui_gradio_extensions._rewrite_share_template_args((req_sentinel, "frontend/share.html", ctx), {})
+    assert a3 == (req_sentinel, "frontend/index.html", ctx) and k3 == {}
+
+    a4, k4 = ui_gradio_extensions._rewrite_share_template_args((req_sentinel, "frontend/index.html", ctx), {})
+    assert a4 == (req_sentinel, "frontend/index.html", ctx) and k4 == {}
+
+    a5, k5 = ui_gradio_extensions._rewrite_share_template_args((), {"name": "other.html"})
+    assert a5 == () and k5 == {"name": "other.html"}
+
+    saved_orig = shared.GradioTemplateResponseOriginal
+    saved_tpl_resp = gradio.routes.templates.TemplateResponse
+    saved_opts = shared.opts
+    saved_cmd_opts = shared.cmd_opts
+    saved_gen = ui_gradio_extensions.reload_generation
+    try:
+        shared.opts = types.SimpleNamespace(
+            localization="None",
+            gradio_theme="Default",
+            disable_all_extensions="none",
+        )
+        shared.cmd_opts = types.SimpleNamespace(
+            theme=None,
+            disable_all_extensions=False,
+            disable_extra_extensions=False,
+        )
+
+        # 2. Verify reload_javascript() rewrites keyword name=, args[0], and args[1] before calling original
+        seen_calls = []
+
+        def _spy_original(*args, **kwargs):
+            seen_calls.append((args, kwargs))
+            return HTMLResponse("<html><head></head><body></body></html>")
+
+        shared.GradioTemplateResponseOriginal = _spy_original
+        ui_gradio_extensions.reload_javascript()
+
+        gradio.routes.templates.TemplateResponse(request=req_sentinel, name="frontend/share.html", context=ctx)
+        gradio.routes.templates.TemplateResponse("frontend/share.html", {"request": req_sentinel})
+        gradio.routes.templates.TemplateResponse(req_sentinel, "frontend/share.html", ctx)
+
+        assert seen_calls[0][1]["name"] == "frontend/index.html"
+        assert seen_calls[1][0][0] == "frontend/index.html"
+        assert seen_calls[2][0][1] == "frontend/index.html"
+
+        # 3. Render REAL Gradio 6.33 templates with simulated blocks.share = True request
+        shared.GradioTemplateResponseOriginal = saved_orig
+        ui_gradio_extensions.reload_javascript()
+
+        req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/",
+                "raw_path": b"/",
+                "query_string": b"",
+                "headers": [(b"host", b"127.0.0.1:7860")],
+                "server": ("127.0.0.1", 7860),
+                "client": ("127.0.0.1", 12345),
+            }
+        )
+        resp = gradio.routes.templates.TemplateResponse(
+            request=req,
+            name="frontend/share.html",
+            context=_make_share_template_context(),
+        )
+        assert resp.status_code == 200
+        assert int(resp.headers["content-length"]) == len(resp.body)
+        _assert_local_share_html(resp.body.decode("utf-8"))
+    finally:
+        shared.GradioTemplateResponseOriginal = saved_orig
+        gradio.routes.templates.TemplateResponse = saved_tpl_resp
+        shared.opts = saved_opts
+        shared.cmd_opts = saved_cmd_opts
+        ui_gradio_extensions.reload_generation = saved_gen
+
+
+def test_gradio_frontend_perf_middleware_cache_control_no_cache_no_duplicates():
+    ui_ns = _load_ui_core_route_helpers()
+    blocks_path = _find_real_asset("Blocks")
+    blocks_name = os.path.basename(blocks_path)
+    core_path = _find_real_asset("core")
+    core_name = os.path.basename(core_path)
+
+    app, initialize_util = _make_setup_middleware_app()
+    # Install real ui.py core-*.js route (which emits Cache-Control: no-cache)
+    ui_ns["_install_gradio_core_js_route"](app)
+
+    # Blocks-*.js route with NO upstream Cache-Control (mirrors Gradio StaticFiles)
+    @app.get(f"/assets/{blocks_name}")
+    def _serve_blocks_no_cc():
+        return FileResponse(blocks_path)
+
+    # Blocks-*.js route with aggressive upstream Cache-Control (must be normalized to no-cache)
+    @app.get(f"/sub/assets/{blocks_name}")
+    def _serve_blocks_max_age():
+        return FileResponse(blocks_path, headers={"Cache-Control": "public, max-age=31536000"})
+
+    initialize_util.setup_middleware(app)
+    initialize_util._GRADIO_ASSET_PERF_CACHE.clear()
+
+    def _cc_values(raw_hdrs):
+        return [hv.decode("latin-1") for hk, hv in raw_hdrs if hk.lower() == b"cache-control"]
+
+    try:
+        for asset_path in (f"/assets/{blocks_name}", f"/sub/assets/{blocks_name}", f"/assets/{core_name}"):
+            # 200 gzip (cache miss)
+            s_gz, raw_gz, hdrs_gz, _ = _asgi_request_raw(
+                app, asset_path, headers=[(b"accept-encoding", b"gzip, br")]
+            )
+            assert s_gz == 200
+            assert _cc_values(raw_gz) == ["no-cache"], f"Duplicate/missing Cache-Control on 200 gzip {asset_path}: {raw_gz}"
+            etag = hdrs_gz["etag"]
+
+            # 200 identity (cache hit)
+            s_id, raw_id, _, _ = _asgi_request_raw(
+                app, asset_path, headers=[(b"accept-encoding", b"identity")]
+            )
+            assert s_id == 200
+            assert _cc_values(raw_id) == ["no-cache"], f"Duplicate/missing Cache-Control on 200 identity {asset_path}: {raw_id}"
+
+            # 304 Not Modified (cache hit)
+            s_304, raw_304, hdrs_304, body_304 = _asgi_request_raw(
+                app,
+                asset_path,
+                headers=[(b"accept-encoding", b"gzip"), (b"if-none-match", etag.encode("ascii"))],
+            )
+            assert s_304 == 304 and body_304 == b"" and hdrs_304["etag"] == etag
+            assert _cc_values(raw_304) == ["no-cache"], f"Duplicate/missing Cache-Control on 304 hit {asset_path}: {raw_304}"
+
+            # 304 Not Modified (cache miss after restart)
+            initialize_util._GRADIO_ASSET_PERF_CACHE.clear()
+            s_304_miss, raw_304_miss, hdrs_304_miss, body_304_miss = _asgi_request_raw(
+                app,
+                asset_path,
+                headers=[(b"accept-encoding", b"gzip"), (b"if-none-match", etag.encode("ascii"))],
+            )
+            assert s_304_miss == 304 and body_304_miss == b"" and hdrs_304_miss["etag"] == etag
+            assert _cc_values(raw_304_miss) == ["no-cache"], f"Duplicate/missing Cache-Control on 304 miss {asset_path}: {raw_304_miss}"
+    finally:
+        initialize_util._GRADIO_ASSET_PERF_CACHE.clear()
+
+
+def test_cached_index_html_middleware_share_mode_serves_local_assets():
+    from modules import initialize_util, shared, ui_gradio_extensions
+
+    app, _ = _make_setup_middleware_app()
+    calls = []
+
+    @app.get("/")
+    def _index(request: Request):
+        calls.append(bool(getattr(shared.demo, "share", False)))
+        template = "frontend/share.html" if getattr(shared.demo, "share", False) else "frontend/index.html"
+        return gradio.routes.templates.TemplateResponse(
+            request=request,
+            name=template,
+            context=_make_share_template_context(),
+        )
+
+    saved_orig = shared.GradioTemplateResponseOriginal
+    saved_tpl_resp = gradio.routes.templates.TemplateResponse
+    saved_opts = shared.opts
+    saved_cmd_opts = shared.cmd_opts
+    saved_gen = ui_gradio_extensions.reload_generation
+    saved_demo = getattr(shared, "demo", None)
+    initialize_util._INDEX_HTML_CACHE.clear()
+    try:
+        shared.opts = types.SimpleNamespace(
+            localization="None",
+            gradio_theme="Default",
+            disable_all_extensions="none",
+        )
+        shared.cmd_opts = types.SimpleNamespace(
+            theme=None,
+            disable_all_extensions=False,
+            disable_extra_extensions=False,
+        )
+        ui_gradio_extensions.reload_javascript()
+        shared.demo = types.SimpleNamespace(config={"v": 1}, share=True)
+        initialize_util.setup_middleware(app)
+
+        # 1. Cache miss with demo.share = True serves local patched index.html assets
+        s1, hdrs1, body1 = _asgi_request(app, "/", headers=[(b"accept-encoding", b"identity")])
+        assert s1 == 200
+        assert calls == [True]
+        assert "content-encoding" not in hdrs1
+        html1 = body1.decode("utf-8")
+        _assert_local_share_html(html1)
+
+        # 2. Cache hit (gzip) with demo.share = True serves identical local-assets HTML without re-rendering
+        s2, hdrs2, body2 = _asgi_request(app, "/", headers=[(b"accept-encoding", b"gzip")])
+        assert s2 == 200
+        assert calls == [True], "Second share=True request must hit _INDEX_HTML_CACHE"
+        assert hdrs2.get("content-encoding") == "gzip"
+        assert int(hdrs2["content-length"]) == len(body2)
+        assert gzip.decompress(body2).decode("utf-8") == html1
+
+        # 3. Cache hit (identity) with demo.share = True
+        s3, _hdrs3, body3 = _asgi_request(app, "/", headers=[(b"accept-encoding", b"identity")])
+        assert s3 == 200 and calls == [True] and body3 == body1
+
+        # 4. Switching demo.share = False uses distinct cache key and still serves local assets
+        shared.demo.share = False
+        s4, _hdrs4, body4 = _asgi_request(app, "/", headers=[(b"accept-encoding", b"identity")])
+        assert s4 == 200 and calls == [True, False]
+        _assert_local_share_html(body4.decode("utf-8"))
+    finally:
+        initialize_util._INDEX_HTML_CACHE.clear()
+        shared.demo = saved_demo
+        shared.GradioTemplateResponseOriginal = saved_orig
+        gradio.routes.templates.TemplateResponse = saved_tpl_resp
+        shared.opts = saved_opts
+        shared.cmd_opts = saved_cmd_opts
+        ui_gradio_extensions.reload_generation = saved_gen
+
+
 def main():
     tests = [
         test_match_gradio_perf_asset,
@@ -725,6 +996,9 @@ def main():
         test_gradio_frontend_perf_middleware_real_assets_etag_304_and_no_double_gzip,
         test_gradio_frontend_perf_middleware_chains_with_ui_core_route,
         test_cached_index_html_middleware_theme_query_strings,
+        test_share_template_redirects_to_local_index_assets,
+        test_gradio_frontend_perf_middleware_cache_control_no_cache_no_duplicates,
+        test_cached_index_html_middleware_share_mode_serves_local_assets,
     ]
     for fn in tests:
         fn()
