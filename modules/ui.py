@@ -5,6 +5,7 @@ import os
 import sys
 from functools import reduce
 from typing import Optional
+from urllib.parse import quote
 import warnings
 from contextlib import ExitStack
 
@@ -16,8 +17,9 @@ from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call, wrap_grad
 from modules import gradio_extensions, sd_schedulers  # noqa: F401
 from modules import sd_models, script_callbacks, ui_extensions, deepbooru, extra_networks, ui_common, ui_postprocessing, ui_3d, progress, ui_loadsave, shared_items, ui_settings, timer, sysinfo, ui_checkpoint_merger, scripts, sd_samplers, processing, ui_extra_networks, ui_toprow
 from modules.ui_components import FormRow, FormGroup, ToolButton, FormHTML, InputAccordion, ResizeHandleRow
-from modules.paths import script_path
+from modules.paths import script_path, data_path
 from modules.ui_common import create_refresh_button
+from modules import ui_gradio_extensions
 from modules.ui_gradio_extensions import reload_javascript
 
 from modules.shared import opts, cmd_opts
@@ -296,6 +298,37 @@ def sampling_info_html():
         f"</div>"
     )
     return gr.update(value=markup, visible=True)
+
+
+def find_notification_audio(filename: str = "notification.mp3") -> Optional[str]:
+    seen = set()
+    for base_dir in (data_path, script_path):
+        if not base_dir:
+            continue
+        candidate = os.path.abspath(os.path.join(base_dir, filename))
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def notification_audio_html(audio_path: str) -> str:
+    raw_url = ui_gradio_extensions.webpath(audio_path)
+    if "?" in raw_url:
+        path_part, query = raw_url.rsplit("?", 1)
+    else:
+        path_part, query = raw_url, ""
+    prefix, sep, file_part = path_part.partition("file=")
+    if sep:
+        normalized = file_part.replace("\\", "/")
+        quoted_path = f"{prefix}{sep}{quote(normalized, safe='/:')}"
+    else:
+        normalized = path_part.replace("\\", "/")
+        quoted_path = quote(normalized, safe="/:")
+    url = f"{quoted_path}?{query}" if query else quoted_path
+    return f'<audio preload="auto" src="{html.escape(url, quote=True)}"></audio>'
 
 
 def _is_skip_update(val):
@@ -1142,8 +1175,9 @@ def create_ui():
         if "Settings" not in shared.opts.hidden_tabs:
             loadsave.setup_ui()
 
-        if os.path.exists(os.path.join(script_path, "notification.mp3")) and shared.opts.notification_audio:
-            gr.Audio(interactive=False, value=os.path.join(script_path, "notification.mp3"), elem_id="audio_notification", visible=False)
+        notification_audio_path = find_notification_audio()
+        if notification_audio_path:
+            gr.HTML(value=notification_audio_html(notification_audio_path), elem_id="audio_notification", visible="hidden")
 
         footer = shared.html("footer.html")
         footer = footer.format(versions=versions_html(), api_docs="/docs" if shared.cmd_opts.api else "https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/API")
