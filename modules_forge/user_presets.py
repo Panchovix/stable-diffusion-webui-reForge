@@ -1615,7 +1615,7 @@ def _gradio_return(outputs_list, values):
     return values[0] if len(outputs_list) == 1 else values
 
 
-def bind_demo(demo, settings):
+def bind_demo(demo, settings, load_hooks=None):
     """Wire quick preset bar, settings option, and Presets Manager tab onto rendered demo blocks."""
     from modules import shared
     from modules_forge import family_controls
@@ -1732,7 +1732,7 @@ def bind_demo(demo, settings):
         fc_out = family_controls.outputs()
         if fc_in and fc_out and all(_in_demo(demo, c) for c in fc_in + fc_out):
             dep = dep.then(
-                fn=family_controls.refresh,
+                fn=family_controls.refresh_ui,
                 inputs=fc_in,
                 outputs=fc_out,
                 show_progress=False,
@@ -2006,10 +2006,17 @@ def bind_demo(demo, settings):
             selected = current if current in list_preset_choices() else NONE_CHOICE
             return _gradio_return(sync_dropdowns, refresh_dropdown_updates(selected=selected))
 
-        demo.load(
-            fn=sync_on_load,
-            inputs=[],
-            outputs=sync_dropdowns,
-            queue=False,
-            show_progress=False,
-        )
+        if load_hooks is not None:
+            load_hooks.append({
+                "fn": sync_on_load,
+                "inputs": [],
+                "outputs": sync_dropdowns,
+            })
+        else:
+            demo.load(
+                fn=sync_on_load,
+                inputs=[],
+                outputs=sync_dropdowns,
+                queue=False,
+                show_progress=False,
+            )

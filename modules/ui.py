@@ -4,6 +4,7 @@ import mimetypes
 import os
 import sys
 from functools import reduce
+from typing import Optional
 import warnings
 from contextlib import ExitStack
 
@@ -295,6 +296,99 @@ def sampling_info_html():
         f"</div>"
     )
     return gr.update(value=markup, visible=True)
+
+
+def _is_skip_update(val):
+    return isinstance(val, dict) and len(val) == 1 and val.get("__type__") == "update"
+
+
+def _merge_boot_update(prev, cur):
+    if _is_skip_update(cur):
+        return prev
+    if _is_skip_update(prev):
+        return cur
+    if (
+        isinstance(prev, dict) and prev.get("__type__") == "update"
+        and isinstance(cur, dict) and cur.get("__type__") == "update"
+    ):
+        return {**prev, **cur}
+    return cur
+
+
+def _register_consolidated_boot_load(demo, load_hooks, show_progress_on=None):
+    """Register a single consolidated demo.load RPC from collected hook specs."""
+    active_hooks = [h for h in (load_hooks or ()) if h and h.get("outputs")]
+    if not active_hooks:
+        return None
+
+    boot_inputs = []
+    input_idx_by_id = {}
+    hook_input_indices = []
+    boot_outputs = []
+    output_idx_by_id = {}
+
+    for hook in active_hooks:
+        idxs = []
+        for comp in hook.get("inputs") or ():
+            cid = comp._id
+            if cid not in input_idx_by_id:
+                input_idx_by_id[cid] = len(boot_inputs)
+                boot_inputs.append(comp)
+            idxs.append(input_idx_by_id[cid])
+        hook_input_indices.append(idxs)
+
+        for comp in hook.get("outputs") or ():
+            cid = comp._id
+            if cid not in output_idx_by_id:
+                output_idx_by_id[cid] = len(boot_outputs)
+                boot_outputs.append(comp)
+
+    if not boot_outputs:
+        return None
+
+    def _consolidated_boot_load(request: Optional[gr.Request] = None, *args):
+        if len(args) < len(boot_inputs):
+            padded = list(args) + [getattr(comp, "value", None) for comp in boot_inputs[len(args):]]
+        else:
+            padded = args
+
+        merged = [gr.skip() for _ in boot_outputs]
+        for hook, idxs in zip(active_hooks, hook_input_indices):
+            hook_args = [padded[i] for i in idxs]
+            res = hook["fn"](request, *hook_args) if hook.get("takes_request") else hook["fn"](*hook_args)
+            if _is_skip_update(res):
+                continue
+            hook_outputs = hook["outputs"]
+            if isinstance(res, dict) and res and all(isinstance(k, gr.blocks.Block) for k in res):
+                for comp, val in res.items():
+                    out_idx = output_idx_by_id.get(comp._id)
+                    if out_idx is not None:
+                        merged[out_idx] = _merge_boot_update(merged[out_idx], val)
+            elif isinstance(res, dict) and not res and len(hook_outputs) > 1:
+                continue
+            elif len(hook_outputs) == 1:
+                out_idx = output_idx_by_id[hook_outputs[0]._id]
+                merged[out_idx] = _merge_boot_update(merged[out_idx], res)
+            else:
+                for comp, val in zip(hook_outputs, res):
+                    out_idx = output_idx_by_id[comp._id]
+                    merged[out_idx] = _merge_boot_update(merged[out_idx], val)
+
+        return merged[0] if len(merged) == 1 else merged
+
+    progress_target = (
+        show_progress_on
+        if (show_progress_on is not None and getattr(show_progress_on, "_id", None) in demo.blocks)
+        else None
+    )
+    return demo.load(
+        fn=_consolidated_boot_load,
+        inputs=boot_inputs,
+        outputs=boot_outputs,
+        queue=False,
+        show_progress="hidden",
+        show_progress_on=progress_target,
+    )
 
 
 def create_ui():
@@ -1023,6 +1117,7 @@ def create_ui():
             multigpu.create_quick_bar(settings)
         user_presets.create_quick_bar()
 
+        extensions_tab = None
         with gr.Tabs(elem_id="tabs") as tabs:
             tab_order = {k: i for i, k in enumerate(opts.ui_tab_order)}
             sorted_interfaces = sorted(interfaces, key=lambda x: tab_order.get(x[1], 9999))
@@ -1034,6 +1129,8 @@ def create_ui():
                     interface.render()
                 if ifid == "settings":
                     settings.settings_tab = tab_item
+                elif ifid == "extensions":
+                    extensions_tab = tab_item
 
                 if ifid not in ["extensions", "settings"]:
                     loadsave.add_block(interface, ifid)
@@ -1052,17 +1149,57 @@ def create_ui():
         footer = footer.format(versions=versions_html(), api_docs="/docs" if shared.cmd_opts.api else "https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/API")
         gr.HTML(footer, elem_id="footer")
 
-        settings.add_functionality(demo)
+        if extensions_tab is not None and getattr(getattr(extensions_interface, "extensions_table", None), "_id", None) in demo.blocks:
+            extensions_tab.select(
+                fn=ui_extensions.extension_table,
+                inputs=[],
+                outputs=[extensions_interface.extensions_table],
+                queue=False,
+                show_progress=False,
+            )
+
+        boot_load_hooks = []
+        settings.add_functionality(demo, load_hooks=boot_load_hooks)
         model_trigger = settings.model_revision if getattr(settings.model_revision, '_id', None) in demo.blocks else settings.text_settings
         model_trigger.change(fn=None, _js="recalculate_all_prompt_tokens", inputs=None, outputs=None, show_progress=False)
 
-        update_image_cfg_scale_visibility = lambda: gr.update(visible=shared.sd_model and shared.sd_model.cond_stage_key == "edit")
+        update_image_cfg_scale_visibility = lambda: gr.update(visible=bool(shared.sd_model and shared.sd_model.cond_stage_key == "edit"))
         if getattr(image_cfg_scale, '_id', None) in demo.blocks:
             model_trigger.change(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale])
-            demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale], queue=False, show_progress=False)
+
+            def _boot_image_cfg_scale_visibility():
+                model = sd_models.model_data.sd_model
+                is_edit = bool(model and getattr(model, "cond_stage_key", None) == "edit")
+                cur_vis = getattr(image_cfg_scale, "visible", False)
+                if is_edit:
+                    return gr.skip() if cur_vis is True else gr.update(visible=True)
+                return gr.skip() if cur_vis in (False, "hidden") else gr.update(visible=False)
+
+            boot_load_hooks.append({
+                "fn": _boot_image_cfg_scale_visibility,
+                "inputs": [],
+                "outputs": [image_cfg_scale],
+            })
         if getattr(sampling_info_box, '_id', None) in demo.blocks:
             model_trigger.change(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], show_progress=False)
-            demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], queue=False, show_progress=False)
+
+            def _boot_sampling_info_html():
+                upd = sampling_info_html()
+                cur_vis = getattr(sampling_info_box, "visible", False)
+                if (
+                    isinstance(upd, dict)
+                    and upd.get("__type__") == "update"
+                    and (upd.get("visible") is cur_vis or (upd.get("visible") is False and cur_vis == "hidden"))
+                    and upd.get("value") == getattr(sampling_info_box, "value", "")
+                ):
+                    return gr.skip()
+                return upd
+
+            boot_load_hooks.append({
+                "fn": _boot_sampling_info_html,
+                "inputs": [],
+                "outputs": [sampling_info_box],
+            })
 
         attn_status_comp = settings.component_dict.get("attention_kernel_status")
         if getattr(attn_status_comp, '_id', None) in demo.blocks:
@@ -1070,17 +1207,37 @@ def create_ui():
                 from modules_forge import attention_kernel
                 return attention_kernel.status_html()
 
+            def _boot_attention_status():
+                val = refresh_attention_status()
+                return gr.skip() if val == getattr(attn_status_comp, "value", None) else val
+
             model_trigger.change(fn=refresh_attention_status, inputs=[], outputs=[attn_status_comp], show_progress=False)
-            demo.load(fn=refresh_attention_status, inputs=[], outputs=[attn_status_comp], queue=False, show_progress=False)
+            boot_load_hooks.append({
+                "fn": _boot_attention_status,
+                "inputs": [],
+                "outputs": [attn_status_comp],
+            })
 
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:
             model_trigger.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])
-        model_trigger.change(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), show_progress=False)
-        demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), queue=False, show_progress=False)
-        modules.ui_media_tabs.bind_settings(demo, settings)
-        user_presets.bind_demo(demo, settings)
-        multigpu.bind_demo(demo, settings)
+        fc_inputs = family_controls.inputs()
+        fc_outputs = family_controls.outputs()
+        model_trigger.change(fn=family_controls.refresh_ui, inputs=fc_inputs, outputs=fc_outputs, show_progress=False)
+        boot_load_hooks.append({
+            "fn": family_controls.refresh_ui,
+            "inputs": fc_inputs,
+            "outputs": fc_outputs,
+        })
+        modules.ui_media_tabs.bind_settings(demo, settings, load_hooks=boot_load_hooks)
+        user_presets.bind_demo(demo, settings, load_hooks=boot_load_hooks)
+        multigpu.bind_demo(demo, settings, load_hooks=boot_load_hooks)
+
+        _register_consolidated_boot_load(
+            demo,
+            boot_load_hooks,
+            show_progress_on=settings.text_settings if getattr(settings.text_settings, '_id', None) in demo.blocks else None,
+        )
 
         if "Checkpoint Merger" not in shared.opts.hidden_tabs:
             ckpt_comp = settings.component_dict.get('sd_model_checkpoint')

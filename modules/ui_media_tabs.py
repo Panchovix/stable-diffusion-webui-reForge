@@ -276,7 +276,7 @@ def _create_extra_extensions_ui(tabname):
     return choices_cb
 
 
-def bind_settings(demo, settings):
+def bind_settings(demo, settings, load_hooks=None):
     """Connect per-tab model selectors and mismatch banners with global checkpoint settings."""
     def in_demo(comp):
         return comp is not None and getattr(comp, '_id', None) in demo.blocks
@@ -343,8 +343,42 @@ def bind_settings(demo, settings):
         for ev in getattr(tab, 'submit_events', ()):
             ev.then(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
 
+    def _norm_choices(choices):
+        return [tuple(c) if isinstance(c, (tuple, list)) and len(c) == 2 else (str(c), c) for c in (choices or ())]
+
+    def sync_models_on_load():
+        updates = sync_models()
+        n = len(active)
+        out = []
+        for idx, tab in enumerate(active):
+            dd_upd = updates[idx]
+            cur_choices = _norm_choices(getattr(tab.model_dropdown, 'choices', None))
+            new_choices = _norm_choices(dd_upd.get('choices'))
+            cur_val = getattr(tab.model_dropdown, 'value', None)
+            if new_choices == cur_choices and dd_upd.get('value') == cur_val:
+                out.append(gr.skip())
+            else:
+                out.append(dd_upd)
+        for idx, tab in enumerate(active):
+            banner_upd = updates[n + idx]
+            cur_vis = getattr(tab.model_banner, 'visible', True)
+            cur_val = getattr(tab.model_banner, 'value', '')
+            vis_same = (banner_upd.get('visible') is cur_vis) or (banner_upd.get('visible') is False and cur_vis == 'hidden')
+            if vis_same and banner_upd.get('value') == cur_val:
+                out.append(gr.skip())
+            else:
+                out.append(banner_upd)
+        return out
+
     model_trigger.change(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
-    demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)
+    if load_hooks is not None:
+        load_hooks.append({
+            "fn": sync_models_on_load,
+            "inputs": [],
+            "outputs": sync_outputs,
+        })
+    else:
+        demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)
 
 
 def create_tab(tabname):

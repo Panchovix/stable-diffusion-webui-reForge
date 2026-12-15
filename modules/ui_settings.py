@@ -558,7 +558,7 @@ class UiSettings:
                 comp.render()
         return quicksettings_row
     
-    def add_functionality(self, demo):
+    def add_functionality(self, demo, load_hooks=None):
         def in_demo(comp):
             return comp is not None and getattr(comp, "_id", None) in demo.blocks
 
@@ -721,14 +721,22 @@ class UiSettings:
             def _on_demo_load(request: Optional[gr.Request] = None):
                 return _sync_keys(quick_keys, include_json=include_text_settings, request=request)
 
-            demo.load(
-                fn=_on_demo_load,
-                inputs=[],
-                outputs=quick_outputs,
-                queue=False,
-                show_progress="hidden",
-                show_progress_on=self.text_settings if include_text_settings else None,
-            )
+            if load_hooks is not None:
+                load_hooks.append({
+                    "fn": _on_demo_load,
+                    "inputs": [],
+                    "outputs": quick_outputs,
+                    "takes_request": True,
+                })
+            else:
+                demo.load(
+                    fn=_on_demo_load,
+                    inputs=[],
+                    outputs=quick_outputs,
+                    queue=False,
+                    show_progress="hidden",
+                    show_progress_on=self.text_settings if include_text_settings else None,
+                )
 
         settings_outputs = [self.component_dict[k] for k in settings_keys] + ([self.text_settings] if include_text_settings else [])
         if settings_outputs and getattr(self.settings_tab, '_id', None) in demo.blocks:

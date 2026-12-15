@@ -587,7 +587,6 @@ def create_ui():
                 with gr.Row(elem_classes="progress-container"):
                     extensions_table = gr.HTML('Loading...', elem_id="extensions_installed_html")
 
-                ui.load(fn=extension_table, inputs=[], outputs=[extensions_table], queue=False, show_progress=False)
                 refresh.click(fn=extension_table, inputs=[], outputs=[extensions_table], show_progress=False)
 
                 apply.click(
@@ -681,7 +680,7 @@ def create_ui():
                     outputs=[install_url, extensions_table, install_result],
                 )
 
-            with gr.TabItem("Backup/Restore"):
+            with gr.TabItem("Backup/Restore") as backup_tab:
                 with gr.Row(elem_id="extensions_backup_top_row"):
                     config_states_list = gr.Dropdown(label="Saved Configs", elem_id="extension_backup_saved_configs", value="Current", choices=["Current"] + list(config_states.all_config_states.keys()))
                     modules.ui.create_refresh_button(config_states_list, config_states.list_config_states, lambda: {"choices": ["Current"] + list(config_states.all_config_states.keys())}, "refresh_config_states")
@@ -693,7 +692,7 @@ def create_ui():
 
                 config_states_info = gr.HTML("")
                 config_states_table = gr.HTML("Loading...")
-                ui.load(fn=update_config_states_table, inputs=[config_states_list], outputs=[config_states_table], queue=False, show_progress=False)
+                backup_tab.select(fn=update_config_states_table, inputs=[config_states_list], outputs=[config_states_table], queue=False, show_progress=False)
 
                 config_save_button.click(fn=save_config_state, inputs=[config_save_name], outputs=[config_states_list, config_states_info])
 
@@ -708,4 +707,5 @@ def create_ui():
                 )
 
 
+    ui.extensions_table = extensions_table
     return ui

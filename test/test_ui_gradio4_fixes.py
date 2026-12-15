@@ -562,11 +562,11 @@ def ui_gradio4_checks():
         and "value=lambda: opts.dumpjson()" not in ui_src
         and "value=lambda: opts.dumpjson()" not in settings_src
         and "value=lambda: shared.opts.img2img_batch_process_order" not in ui_src
-        and "demo.load(fn=update_image_cfg_scale_visibility, inputs=[], outputs=[image_cfg_scale], queue=False, show_progress=False)" in ui_src
-        and "demo.load(fn=sampling_info_html, inputs=[], outputs=[sampling_info_box], queue=False, show_progress=False)" in ui_src
-        and "demo.load(fn=family_controls.refresh, inputs=family_controls.inputs(), outputs=family_controls.outputs(), queue=False, show_progress=False)" in ui_src
-        and "ui.load(fn=extension_table, inputs=[], outputs=[extensions_table], queue=False, show_progress=False)" in ext_src
-        and "ui.load(fn=update_config_states_table, inputs=[config_states_list], outputs=[config_states_table], queue=False, show_progress=False)" in ext_src
+        and "_register_consolidated_boot_load(" in ui_src
+        and "fn=_consolidated_boot_load," in ui_src
+        and "extensions_tab.select(" in ui_src
+        and "ui.load(" not in ext_src
+        and "backup_tab.select(fn=update_config_states_table, inputs=[config_states_list], outputs=[config_states_table], queue=False, show_progress=False)" in ext_src
         and "demo.load(fn=sync_models, inputs=[], outputs=sync_outputs, queue=False, show_progress=False)" in media_src
         and "demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, queue=False, show_progress=False)" in mgpu_src
         and 'show_progress="hidden",' in settings_src

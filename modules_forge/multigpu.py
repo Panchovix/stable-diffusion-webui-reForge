@@ -742,7 +742,7 @@ def create_quick_bar(settings) -> None:
     with gr.Accordion(BAR_TITLE, open=False, visible=show_bar, elem_id="multigpu_bar") as bar:
         _quick_bar_accordion = bar
         with gr.Row(elem_id="multigpu_bar_header"):
-            _quick_bar_status = gr.HTML(value=gpu_summary_html, elem_id="multigpu_bar_status", scale=8)
+            _quick_bar_status = gr.HTML(value=gpu_summary_html(), elem_id="multigpu_bar_status", scale=8)
             _quick_bar_hide_btn = gr.Button(
                 "Hide bar",
                 size="sm",
@@ -779,7 +779,7 @@ def create_quick_bar(settings) -> None:
                 )
 
 
-def bind_demo(demo, settings) -> None:
+def bind_demo(demo, settings, load_hooks=None) -> None:
     """Refresh status HTML, sync top-bar visibility, and wire Hide bar on load and changes."""
     if not has_gpu():
         return
@@ -808,9 +808,30 @@ def bind_demo(demo, settings) -> None:
                 vals.append(gr.update(visible=bool(getattr(shared.opts, "multigpu_show_bar", False))))
             return vals[0] if len(vals) == 1 else tuple(vals)
 
+        def _refresh_ui_on_load():
+            html_val = gpu_summary_html()
+            vals = [
+                gr.skip() if getattr(comp, "value", None) == html_val else html_val
+                for comp in status_outputs
+            ]
+            if bar_in_demo:
+                show_bar = bool(getattr(shared.opts, "multigpu_show_bar", False))
+                vals.append(
+                    gr.skip() if getattr(_quick_bar_accordion, "visible", None) is show_bar
+                    else gr.update(visible=show_bar)
+                )
+            return vals[0] if len(vals) == 1 else tuple(vals)
+
         if text_settings_in_demo:
             settings.text_settings.change(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, show_progress=False)
-        demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, queue=False, show_progress=False)
+        if load_hooks is not None:
+            load_hooks.append({
+                "fn": _refresh_ui_on_load,
+                "inputs": [],
+                "outputs": refresh_outputs,
+            })
+        else:
+            demo.load(fn=_refresh_ui, inputs=[], outputs=refresh_outputs, queue=False, show_progress=False)
 
     if hide_btn_in_demo and bar_in_demo:
         hide_outputs = [_quick_bar_accordion]

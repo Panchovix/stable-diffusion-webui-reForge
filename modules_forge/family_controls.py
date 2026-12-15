@@ -1,3 +1,4 @@
+import math
 import os
 import types
 
@@ -36,6 +37,10 @@ watched = []
 memo = types.SimpleNamespace(state=None, accordion_mode=None)
 _header_sampling_cache = {}
 _class_sampling_cache = {}
+_baseline_cache = {}
+_STATE_MARKER = '__family_controls_state__'
+_BASELINE_ATTRS = ('visible', 'label', 'value', 'choices', 'step', 'minimum', 'maximum', 'open', 'interactive')
+_EDITABLE_INPUT_TYPES = (gr.Slider, gr.Number, gr.Checkbox, gr.Dropdown, gr.Radio, gr.Textbox)
 
 
 def reset():
@@ -45,6 +50,7 @@ def reset():
     watched.clear()
     _header_sampling_cache.clear()
     _class_sampling_cache.clear()
+    _baseline_cache.clear()
     memo.state = None
     memo.accordion_mode = None
 
@@ -707,7 +713,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
         with gr.Accordion('Family', open=(acc_mode != 'Collapsed'), visible=False, elem_id=elem_id('family')) as c.accordion:
             with FormRow():
                 c.variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
-                c.defaults = gr.Button('Family defaults', elem_id=elem_id('family_defaults'))
+                c.defaults = gr.Button('Family defaults', visible=False, elem_id=elem_id('family_defaults'))
             with FormRow():
                 c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
                 c.mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
@@ -1196,7 +1202,7 @@ def model_parts(settings):
         with FormRow():
             for key in keys:
                 info = shared.opts.data_labels[key]
-                parts[key] = gr.Dropdown(label=info.label, value=getattr(shared.opts, key), elem_id=f'model_parts_{key}', **info.component_args())
+                parts[key] = gr.Dropdown(label=info.label, value=getattr(shared.opts, key), visible=False, elem_id=f'model_parts_{key}', **info.component_args())
                 parts[key].change(fn=lambda value, key=key: settings.run_settings_single(value, key=key), inputs=[parts[key]], outputs=[parts[key], settings.text_settings], show_progress=False)
     parts['accordion'] = accordion
     clip_options.update((key, settings.component_dict[key]) for key in CLIP_OPTIONS if key in settings.component_dict)
@@ -1283,7 +1289,92 @@ def _mosstard_state(model, family, info=None):
     return True, choices, ('Automatic' if bundled else 'Off')
 
 
-def refresh(previous, *values):
+def _norm_choices(raw):
+    if raw is None:
+        return None
+    out = []
+    for item in raw:
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            out.append((str(item[0]), item[1]))
+        else:
+            out.append((str(item), item))
+    return tuple(out)
+
+
+def _scalar_equal(a, b):
+    if a is b:
+        return True
+    if a is None or b is None:
+        return False
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if math.isnan(a) or math.isnan(b):
+            return False
+        return a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_scalar_equal(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+def _prop_equal(key, proposed, known):
+    if key == 'choices':
+        return _scalar_equal(_norm_choices(proposed), _norm_choices(known))
+    return _scalar_equal(proposed, known)
+
+
+def _component_baseline(comp):
+    cid = id(comp)
+    cached = _baseline_cache.get(cid)
+    if cached is not None:
+        return cached
+    snap = {}
+    for attr in _BASELINE_ATTRS:
+        if not hasattr(comp, attr):
+            continue
+        val = getattr(comp, attr)
+        if attr == 'choices':
+            val = _norm_choices(val)
+        elif attr == 'interactive':
+            val = True if val is None else bool(val)
+        snap[attr] = val
+    _baseline_cache[cid] = snap
+    return snap
+
+
+def _unpack_state(previous):
+    if isinstance(previous, dict) and previous.get(_STATE_MARKER):
+        return previous.get('key'), previous.get('snap') or {}, previous.get('acc_mode'), False
+    return previous, None, None, previous is None
+
+
+def _collect_dirty_ids(session_snap, mode_changed=False):
+    """Components whose state may have been mutated out-of-band by variant/video_mode/accordion handlers."""
+    dirty = set()
+    for tab in tabs.values():
+        c = tab.controls
+        if mode_changed and c.accordion is not None:
+            dirty.add(getattr(c.accordion, '_id', id(c.accordion)))
+        var_vis = False
+        if c.variant is not None:
+            vkey = getattr(c.variant, '_id', id(c.variant))
+            var_vis = (session_snap.get(vkey) or _component_baseline(c.variant)).get('visible', True) is not False
+        vid_vis = False
+        if c.video is not None:
+            vkey = getattr(c.video, '_id', id(c.video))
+            vid_vis = (session_snap.get(vkey) or _component_baseline(c.video)).get('visible', True) is not False
+        if var_vis:
+            for comp in (c.mu_by_resolution, c.references):
+                if comp is not None:
+                    dirty.add(getattr(comp, '_id', id(comp)))
+        if vid_vis or (var_vis and c.video_mode is not None):
+            for comp in _video_outputs(c, include_mode=True):
+                if comp is not None:
+                    dirty.add(getattr(comp, '_id', id(comp)))
+    return dirty
+
+
+def refresh(previous, *values, skip_unchanged=False):
     from modules import sd_models
     from modules_forge import family_ui
 
@@ -1302,9 +1393,13 @@ def refresh(previous, *values):
         sd_models.selected_checkpoint_is_loaded(),
         getattr(shared.opts, 'sd_checkpoint_load_mode', None),
     )
-    fresh = previous != key
+    prev_key, session_snap, prev_acc_mode, is_initial = _unpack_state(previous)
+    fresh = prev_key != key
     acc_mode = accordion_state()
-    mode_changed = memo.accordion_mode != acc_mode
+    if skip_unchanged and session_snap is not None:
+        mode_changed = prev_acc_mode != acc_mode
+    else:
+        mode_changed = memo.accordion_mode != acc_mode
     memo.accordion_mode = acc_mode
     current = dict(zip(watched, values))
     views = {
@@ -1343,7 +1438,7 @@ def refresh(previous, *values):
         classic = classic_info_sampling(model, active_info) if (v.family is None and tab.kinds is None) else None
         classic_flow = classic is not None and classic['kind'] == 'flow'
         classic_v = classic is not None and classic['kind'] == 'v'
-        auto_apply = bool(getattr(shared.opts, 'family_auto_apply_defaults', False)) and fresh and previous is not None and v.family is not None
+        auto_apply = bool(getattr(shared.opts, 'family_auto_apply_defaults', False)) and fresh and not is_initial and v.family is not None
         defaults = family_defaults(v.family, chosen_variant) if auto_apply else {}
         tab_steps, tab_cfg, tab_negative = getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)
         if auto_apply:
@@ -1360,7 +1455,7 @@ def refresh(previous, *values):
         )
         accordion_label = label(v.family) if v.family is not None else (classic['label'] if classic is not None else 'Family')
         acc_kw = {'visible': accordion_visible, 'label': accordion_label}
-        if (mode_changed or previous is None) and acc_mode in ('Open', 'Collapsed'):
+        if (mode_changed or is_initial) and acc_mode in ('Open', 'Collapsed'):
             acc_kw['open'] = (acc_mode == 'Open')
         put(c.accordion, gr.update(**acc_kw))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
@@ -1423,7 +1518,69 @@ def refresh(previous, *values):
         put(tab.scheduler, pick(current.get(tab.scheduler), v.choices[1], v.preferred[1], keep=keep))
         put(tab.hr_sampler, pick(current.get(tab.hr_sampler), v.choices[0], None, ['Use same sampler'], keep) if tab.hr_sampler is not None else None)
         put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), v.choices[1], None, ['Use same scheduler'], keep) if tab.hr_scheduler is not None else None)
+
+    if skip_unchanged:
+        has_known_state = is_initial or session_snap is not None
+        prev_snap = session_snap if session_snap is not None else {}
+        next_snap = dict(prev_snap)
+        dirty_ids = set() if is_initial else _collect_dirty_ids(prev_snap, mode_changed=mode_changed)
+        for comp, upd in list(out.items()):
+            if comp is memo.state:
+                continue
+            if not isinstance(upd, dict) or upd.get('__type__') != 'update':
+                continue
+            props = {k: v for k, v in upd.items() if k != '__type__'}
+            if not props:
+                out[comp] = gr.skip()
+                continue
+            comp_key = getattr(comp, '_id', id(comp))
+            known = prev_snap.get(comp_key)
+            if known is None:
+                known = _component_baseline(comp)
+
+            can_skip = has_known_state and (comp_key not in dirty_ids)
+            if can_skip and not is_initial and 'value' in props and comp not in current:
+                # Non-watched editable controls (or duration HTML updated by frames/fps.change)
+                # may have been edited by the user while visible; do not skip explicit value resets.
+                known_vis = known.get('visible', True)
+                target_vis = props.get('visible', known_vis)
+                if known_vis is not False or target_vis is not False:
+                    if isinstance(comp, (*_EDITABLE_INPUT_TYPES, gr.HTML)):
+                        can_skip = False
+
+            if can_skip:
+                for k, v in props.items():
+                    if k == 'value' and comp in current:
+                        live_val = current[comp]
+                        ref_val = known.get('value') if (is_initial and live_val is None) else live_val
+                        if not _prop_equal('value', v, ref_val):
+                            can_skip = False
+                            break
+                    else:
+                        if k not in known or not _prop_equal(k, v, known[k]):
+                            can_skip = False
+                            break
+
+            if can_skip:
+                out[comp] = gr.skip()
+            else:
+                updated = dict(known)
+                for k, v in props.items():
+                    updated[k] = _norm_choices(v) if k == 'choices' else v
+                next_snap[comp_key] = updated
+
+        out[memo.state] = {
+            _STATE_MARKER: True,
+            'key': key,
+            'acc_mode': acc_mode,
+            'snap': next_snap,
+        }
     return out
+
+
+def refresh_ui(previous, *values):
+    """Gradio event handler variant of refresh() that emits gr.skip() for unchanged outputs."""
+    return refresh(previous, *values, skip_unchanged=True)
 
 
 def role_known(role, value):

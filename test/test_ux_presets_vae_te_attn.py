@@ -432,12 +432,13 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
         and qb.dropdown._id in d.get("outputs", [])
     ]
     assert len(load_deps) == 1
+    qb_idx = load_deps[0]["outputs"].index(qb.dropdown._id)
     shared.opts.set("reForge_preset", "None", run_callbacks=False)
     res_load_none = demo.fns[load_deps[0]["id"]].fn()
-    assert res_load_none[0]["value"] == "None"
+    assert res_load_none[qb_idx]["value"] == "None"
     shared.opts.set("reForge_preset", "Anima", run_callbacks=False)
     res_load_anima = demo.fns[load_deps[0]["id"]].fn()
-    assert res_load_anima[0]["value"] == "Anima"
+    assert res_load_anima[qb_idx]["value"] == "Anima"
     shared.opts.set("reForge_preset", "None", run_callbacks=False)
 
 

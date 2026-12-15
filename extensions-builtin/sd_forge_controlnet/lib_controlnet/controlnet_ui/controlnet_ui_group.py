@@ -721,31 +721,30 @@ class ControlNetUiGroup(object):
                 values[key] = gallery_files(values[key])
             return ControlNetUnit.from_dict(values)
 
+        unit_triggers = []
         for comp in unit_args + (self.dummy_gradio_update_trigger,):
-            event_subscribers = []
-            if hasattr(comp, "edit"):
-                event_subscribers.append(comp.edit)
+            if comp is None:
+                continue
+            if hasattr(comp, "change"):
+                unit_triggers.append(comp.change)
+            elif hasattr(comp, "edit"):
+                unit_triggers.append(comp.edit)
             elif hasattr(comp, "click"):
-                event_subscribers.append(comp.click)
+                unit_triggers.append(comp.click)
             elif isinstance(comp, gr.Slider) and hasattr(comp, "release"):
-                event_subscribers.append(comp.release)
-            elif hasattr(comp, "change"):
-                event_subscribers.append(comp.change)
+                unit_triggers.append(comp.release)
 
-            if hasattr(comp, "clear"):
-                event_subscribers.append(comp.clear)
+        if unit_triggers:
+            gr.on(
+                triggers=unit_triggers,
+                fn=create_unit,
+                inputs=list(unit_args),
+                outputs=unit,
+                queue=False,
+                show_progress="hidden",
+                trigger_mode="always_last",
+            )
 
-            for event_subscriber in event_subscribers:
-                event_subscriber(
-                    fn=create_unit, inputs=list(unit_args), outputs=unit
-                )
-
-        self.submit_button.click(
-            fn=create_unit,
-            inputs=list(unit_args),
-            outputs=unit,
-            queue=False,
-        )
         self.register_core_callbacks()
         self.ui_initialized = True
         return unit
@@ -1236,6 +1235,7 @@ class ControlNetUiGroup(object):
                 logger.info("Preview as input is cancelled.")
             return gr.update(value=False), gr.update(value=None)
 
+        triggers = []
         for comp in (
             self.pixel_perfect,
             self.module,
@@ -1246,24 +1246,29 @@ class ControlNetUiGroup(object):
             self.threshold_b,
             self.upload_independent_img_in_img2img,
         ):
-            event_subscribers = []
+            if comp is None:
+                continue
             if hasattr(comp, "edit"):
-                event_subscribers.append(comp.edit)
+                triggers.append(comp.edit)
             elif hasattr(comp, "click"):
-                event_subscribers.append(comp.click)
+                triggers.append(comp.click)
             elif isinstance(comp, gr.Slider) and hasattr(comp, "release"):
-                event_subscribers.append(comp.release)
+                triggers.append(comp.release)
             elif hasattr(comp, "change"):
-                event_subscribers.append(comp.change)
+                triggers.append(comp.change)
             if hasattr(comp, "clear"):
-                event_subscribers.append(comp.clear)
-            for event_subscriber in event_subscribers:
-                event_subscriber(
-                    fn=clear_preview,
-                    inputs=self.use_preview_as_input,
-                    outputs=[self.use_preview_as_input, self.generated_image.background],
-                    show_progress=False
-                )
+                triggers.append(comp.clear)
+
+        if triggers:
+            gr.on(
+                triggers=triggers,
+                fn=clear_preview,
+                inputs=self.use_preview_as_input,
+                outputs=[self.use_preview_as_input, self.generated_image.background],
+                queue=False,
+                show_progress="hidden",
+                trigger_mode="always_last",
+            )
 
     def register_multi_images_upload(self):
         """Register callbacks on merge tab multiple images upload."""

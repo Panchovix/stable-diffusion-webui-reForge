@@ -287,6 +287,40 @@ def _should_skip_gzip(scope):
 
 
 _INDEX_HTML_CACHE = {}
+_GRADIO_ASSET_PERF_CACHE = {}
+_CACHEABLE_INDEX_THEME_VALUES = frozenset({"dark", "light"})
+_STRIP_INNER_ASSET_HEADERS = frozenset({
+    b"if-none-match",
+    b"if-modified-since",
+    b"accept-encoding",
+    b"range",
+    b"if-range",
+})
+_NOT_MODIFIED_PASSTHROUGH_HEADERS = frozenset({
+    b"cache-control",
+    b"last-modified",
+    b"expires",
+    b"date",
+})
+
+
+def _normalize_cacheable_index_query(raw_qs):
+    if not raw_qs:
+        return b""
+    from urllib.parse import parse_qsl
+
+    try:
+        qs_text = raw_qs.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    pairs = parse_qsl(qs_text, keep_blank_values=True, strict_parsing=False)
+    if len(pairs) != 1:
+        return None
+    key, val = pairs[0]
+    if key == "__theme" and val in _CACHEABLE_INDEX_THEME_VALUES:
+        return f"__theme={val}".encode("ascii")
+    return None
+
 _COVERED_VARY_HEADERS = frozenset({
     "accept-encoding",
     "host",
@@ -424,7 +458,8 @@ def setup_middleware(app):
                 await self.app(scope, receive, send)
                 return
 
-            if scope.get("query_string"):
+            norm_qs = _normalize_cacheable_index_query(scope.get("query_string") or b"")
+            if norm_qs is None:
                 await self.app(scope, receive, send)
                 return
 
@@ -448,6 +483,7 @@ def setup_middleware(app):
                 dict_headers.get(b"x-forwarded-host", b""),
                 dict_headers.get(b"x-gradio-server", b""),
                 req_path,
+                norm_qs,
             )
 
             wants_gzip = b"gzip" in dict_headers.get(b"accept-encoding", b"").lower()
@@ -510,7 +546,7 @@ def setup_middleware(app):
                         else:
                             gzip_body = b""
                             gzip_headers = identity_headers
-                        if len(_INDEX_HTML_CACHE) >= 4:
+                        if len(_INDEX_HTML_CACHE) >= 8:
                             _INDEX_HTML_CACHE.clear()
                         _INDEX_HTML_CACHE[cache_key] = (raw_body, identity_headers, gzip_body, gzip_headers)
                         if wants_gzip and can_gzip:
@@ -525,6 +561,193 @@ def setup_middleware(app):
                     await send(message)
 
             await self.app(scope, receive, _capture_send)
+
+    class _GradioFrontendPerfMiddleware:
+        """Patch and cache Gradio frontend Blocks/core JS assets in memory."""
+
+        def __init__(self, inner_app):
+            self.app = inner_app
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("type") != "http" or scope.get("method") != "GET":
+                await self.app(scope, receive, send)
+                return
+
+            from modules.gradio_frontend_perf import (
+                etag_matches_if_none_match,
+                make_patched_etag,
+                match_gradio_perf_asset,
+                patch_gradio_asset,
+            )
+
+            req_path = scope.get("path") or ""
+            asset_kind = match_gradio_perf_asset(req_path)
+            if asset_kind is None:
+                await self.app(scope, receive, send)
+                return
+
+            dict_headers = {}
+            for hk, hv in scope.get("headers") or ():
+                lk = hk.lower()
+                dict_headers[lk] = dict_headers[lk] + b", " + hv if lk in dict_headers else hv
+
+            if_none_match = dict_headers.get(b"if-none-match", b"").decode("latin-1", errors="ignore")
+            wants_gzip = b"gzip" in dict_headers.get(b"accept-encoding", b"").lower()
+            cache_key = (scope.get("root_path", ""), req_path)
+
+            cached = _GRADIO_ASSET_PERF_CACHE.get(cache_key)
+            if cached is not None:
+                raw_bytes, gzip_bytes, identity_headers, gzip_headers, patched_etag, not_mod_headers = cached
+                if etag_matches_if_none_match(if_none_match, patched_etag):
+                    await send({"type": "http.response.start", "status": 304, "headers": list(not_mod_headers)})
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    return
+                if wants_gzip and gzip_bytes:
+                    await send({"type": "http.response.start", "status": 200, "headers": list(gzip_headers)})
+                    await send({"type": "http.response.body", "body": gzip_bytes, "more_body": False})
+                else:
+                    await send({"type": "http.response.start", "status": 200, "headers": list(identity_headers)})
+                    await send({"type": "http.response.body", "body": raw_bytes, "more_body": False})
+                return
+
+            inner_scope = dict(scope)
+            inner_scope["headers"] = [
+                (hk, hv)
+                for hk, hv in (scope.get("headers") or ())
+                if hk.lower() not in _STRIP_INNER_ASSET_HEADERS
+            ]
+            exts = scope.get("extensions")
+            if exts and "http.response.pathsend" in exts:
+                inner_exts = dict(exts)
+                inner_exts.pop("http.response.pathsend", None)
+                inner_scope["extensions"] = inner_exts
+
+            start_message = None
+            chunks = []
+            passthrough = False
+
+            async def _capture_send(message):
+                nonlocal start_message, passthrough
+                if passthrough:
+                    await send(message)
+                    return
+                mtype = message.get("type")
+                if mtype == "http.response.start":
+                    status = message.get("status", 0)
+                    raw_hdrs = list(message.get("headers") or [])
+                    has_encoding = any(hk.lower() == b"content-encoding" for hk, _ in raw_hdrs)
+                    if status != 200 or has_encoding:
+                        passthrough = True
+                        await send(message)
+                        return
+                    start_message = message
+                elif mtype == "http.response.body":
+                    chunks.append(message.get("body", b""))
+                    if not message.get("more_body", False) and start_message is not None:
+                        orig_hdrs = list(start_message.get("headers") or [])
+                        orig_body = b"".join(chunks)
+                        patched_body, patched = patch_gradio_asset(asset_kind, orig_body)
+                        if not patched:
+                            orig_etag = None
+                            for hk, hv in orig_hdrs:
+                                if hk.lower() == b"etag":
+                                    orig_etag = hv.decode("latin-1", errors="ignore")
+                                    break
+                            if orig_etag and etag_matches_if_none_match(if_none_match, orig_etag):
+                                fb_304_hdrs = [
+                                    (hk, hv)
+                                    for hk, hv in orig_hdrs
+                                    if hk.lower() in (_NOT_MODIFIED_PASSTHROUGH_HEADERS | {b"etag", b"vary"})
+                                ]
+                                await send({"type": "http.response.start", "status": 304, "headers": fb_304_hdrs})
+                                await send({"type": "http.response.body", "body": b"", "more_body": False})
+                                return
+                            await send(start_message)
+                            await send({"type": "http.response.body", "body": orig_body, "more_body": False})
+                            return
+
+                        orig_etag = None
+                        vary_tokens = []
+                        vary_seen = set()
+                        base_hdrs = []
+                        for hk, hv in orig_hdrs:
+                            lhk = hk.lower()
+                            if lhk == b"etag":
+                                orig_etag = hv.decode("latin-1", errors="ignore")
+                            elif lhk in (b"content-length", b"content-encoding"):
+                                continue
+                            elif lhk == b"vary":
+                                for part in hv.decode("latin-1", errors="ignore").split(","):
+                                    tok = part.strip()
+                                    if tok and tok.lower() not in vary_seen:
+                                        vary_seen.add(tok.lower())
+                                        vary_tokens.append(tok)
+                            else:
+                                base_hdrs.append((hk, hv))
+
+                        patched_etag = make_patched_etag(orig_etag, patched_body)
+                        patched_etag_bytes = patched_etag.encode("latin-1")
+                        can_gzip = len(patched_body) >= 1000
+                        if can_gzip and "accept-encoding" not in vary_seen:
+                            vary_tokens.append("Accept-Encoding")
+                        vary_hdr = ((b"vary", ", ".join(vary_tokens).encode("latin-1")),) if vary_tokens else ()
+                        base_tuple = tuple(base_hdrs)
+
+                        identity_headers = (
+                            *base_tuple,
+                            (b"etag", patched_etag_bytes),
+                            *vary_hdr,
+                            (b"content-length", str(len(patched_body)).encode("ascii")),
+                        )
+                        if can_gzip:
+                            gzip_bytes = gzip.compress(patched_body, compresslevel=5)
+                            gzip_headers = (
+                                *base_tuple,
+                                (b"etag", patched_etag_bytes),
+                                (b"content-encoding", b"gzip"),
+                                *vary_hdr,
+                                (b"content-length", str(len(gzip_bytes)).encode("ascii")),
+                            )
+                        else:
+                            gzip_bytes = b""
+                            gzip_headers = identity_headers
+
+                        not_mod_headers = (
+                            *((hk, hv) for hk, hv in base_tuple if hk.lower() in _NOT_MODIFIED_PASSTHROUGH_HEADERS),
+                            (b"etag", patched_etag_bytes),
+                            *vary_hdr,
+                        )
+
+                        if len(_GRADIO_ASSET_PERF_CACHE) >= 16:
+                            _GRADIO_ASSET_PERF_CACHE.clear()
+                        _GRADIO_ASSET_PERF_CACHE[cache_key] = (
+                            patched_body,
+                            gzip_bytes,
+                            identity_headers,
+                            gzip_headers,
+                            patched_etag,
+                            not_mod_headers,
+                        )
+
+                        if etag_matches_if_none_match(if_none_match, patched_etag):
+                            await send({"type": "http.response.start", "status": 304, "headers": list(not_mod_headers)})
+                            await send({"type": "http.response.body", "body": b"", "more_body": False})
+                            return
+                        if wants_gzip and gzip_bytes:
+                            await send({"type": "http.response.start", "status": 200, "headers": list(gzip_headers)})
+                            await send({"type": "http.response.body", "body": gzip_bytes, "more_body": False})
+                        else:
+                            await send({"type": "http.response.start", "status": 200, "headers": list(identity_headers)})
+                            await send({"type": "http.response.body", "body": patched_body, "more_body": False})
+                elif mtype == "http.response.pathsend":
+                    passthrough = True
+                    if start_message is not None:
+                        await send(start_message)
+                    await send(message)
+                else:
+                    await send(message)
+
+            await self.app(inner_scope, receive, _capture_send)
 
     class _MediaSafeGZipMiddleware(GZipMiddleware):
         """Bypass gzip for binary 3D/media assets so Content-Length stays exact."""
@@ -541,6 +764,7 @@ def setup_middleware(app):
             await super().__call__(scope, receive, _dedup_vary_send)
 
     app.middleware_stack = None  # reset current middleware to allow modifying user provided list
+    app.add_middleware(_GradioFrontendPerfMiddleware)
     app.add_middleware(_CachedIndexHTMLMiddleware, fastapi_app=app)
     app.add_middleware(_MediaSafeGZipMiddleware, minimum_size=1000, compresslevel=5)
     configure_cors_middleware(app)
