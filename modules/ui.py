@@ -1317,7 +1317,7 @@ checkpoint: <a id="sd_checkpoint_hash">N/A</a>
 """
 
 
-def _configured_webui_credentials():
+def _configured_api_credentials():
     creds = {}
     raw_api = getattr(cmd_opts, "api_auth", None)
     if raw_api:
@@ -1325,6 +1325,11 @@ def _configured_webui_credentials():
             if ":" in entry:
                 user, pwd = entry.split(":", 1)
                 creds[user.strip()] = pwd.strip()
+    return creds
+
+
+def _configured_gradio_credentials():
+    creds = {}
     raw_gradio = getattr(cmd_opts, "gradio_auth", None)
     if raw_gradio:
         for entry in str(raw_gradio).replace("\n", ",").split(","):
@@ -1344,21 +1349,45 @@ def _configured_webui_credentials():
     return creds
 
 
+def _configured_webui_credentials():
+    creds = _configured_api_credentials()
+    creds.update(_configured_gradio_credentials())
+    return creds
+
+
 def require_webui_auth(request):
     import base64
     from secrets import compare_digest
     from fastapi import HTTPException
 
-    creds = _configured_webui_credentials()
-    if not creds:
+    # Only enforce WebUI route auth when Gradio UI authentication is enabled;
+    # --api-auth alone only protects /sdapi/v1/* and issues no browser login cookie.
+    gradio_creds = _configured_gradio_credentials()
+    if not gradio_creds:
         return True
 
-    tokens = getattr(getattr(shared, "demo", None), "tokens", None) or {}
-    for cookie_name in ("access-token", "access-token-unsecure"):
-        tok = request.cookies.get(cookie_name)
-        if tok and tok in tokens:
-            return True
+    app = getattr(request, "app", None)
+    cookie_id = getattr(app, "cookie_id", None)
+    token_stores = []
+    app_tokens = getattr(app, "tokens", None)
+    if app_tokens:
+        token_stores.append(app_tokens)
+    demo_tokens = getattr(getattr(shared, "demo", None), "tokens", None)
+    if demo_tokens and demo_tokens is not app_tokens:
+        token_stores.append(demo_tokens)
 
+    cookie_names = []
+    if cookie_id:
+        cookie_names.extend((f"access-token-{cookie_id}", f"access-token-unsecure-{cookie_id}"))
+    cookie_names.extend(("access-token", "access-token-unsecure"))
+
+    for store in token_stores:
+        for cookie_name in cookie_names:
+            tok = request.cookies.get(cookie_name)
+            if tok and tok in store:
+                return True
+
+    creds = _configured_webui_credentials()
     auth_header = request.headers.get("authorization") or ""
     if auth_header.lower().startswith("basic "):
         try:
@@ -1372,7 +1401,6 @@ def require_webui_auth(request):
     raise HTTPException(
         status_code=401,
         detail="Authentication required",
-        headers={"WWW-Authenticate": "Basic"},
     )
 
 
