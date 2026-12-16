@@ -200,6 +200,81 @@ def test_custom_branch_name_reforge():
         assert ext.status == "behind HEAD"
 
 
+def test_detached_head_reads_repo_info_and_checks_updates():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        rev1 = _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        rev2 = _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+        _git(["checkout", "--detach", rev1], cwd=clone)
+
+        ext = _make_extension(clone, read_info=True)
+        assert ext.remote is not None
+        assert ext.remote == remote
+        assert ext.branch is None
+        assert ext.commit_hash == rev1
+        assert ext.version == rev1[:8]
+
+        ext.check_updates()
+        assert ext.can_update is True
+        assert ext.status == "new commits"
+
+        ext.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev2
+
+        ext.check_updates()
+        assert ext.can_update is False
+        assert ext.status == "latest"
+
+
+def test_git_terminal_prompt_disabled_on_check_and_fetch():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        rev2 = _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+
+        observed = []
+        orig_repo = extensions.Repo
+
+        class RecordingGit(orig_repo.GitCommandWrapperType):
+            def execute(self, command, *args, **kwargs):
+                if isinstance(command, (list, tuple)) and len(command) >= 2:
+                    subcmd = command[1]
+                    if subcmd in ("ls-remote", "fetch", "reset"):
+                        observed.append((subcmd, self.environment().get("GIT_TERMINAL_PROMPT")))
+                return super().execute(command, *args, **kwargs)
+
+        class RecordingRepo(orig_repo):
+            GitCommandWrapperType = RecordingGit
+
+        extensions.Repo = RecordingRepo
+        try:
+            ext = _make_extension(clone)
+            ext.check_updates()
+            assert ext.can_update is True
+            assert ext.status == "new commits"
+
+            ext.fetch_and_reset_hard()
+            assert _git(["rev-parse", "HEAD"], cwd=clone) == rev2
+        finally:
+            extensions.Repo = orig_repo
+
+        ls_remote_envs = [val for cmd, val in observed if cmd == "ls-remote"]
+        fetch_envs = [val for cmd, val in observed if cmd == "fetch"]
+        reset_envs = [val for cmd, val in observed if cmd == "reset"]
+
+        assert ls_remote_envs == ["0"], f"unexpected ls-remote env: {observed}"
+        assert fetch_envs == ["0"], f"unexpected fetch env: {observed}"
+        assert reset_envs == [None], f"unexpected reset env: {observed}"
+
+
 def main():
     tests = [
         test_fresh_clone_remote_advances_no_fetch_head,
@@ -208,6 +283,8 @@ def main():
         test_fetch_and_reset_hard_updates_to_latest,
         test_broken_remote_url_reports_unknown_remote_error,
         test_custom_branch_name_reforge,
+        test_detached_head_reads_repo_info_and_checks_updates,
+        test_git_terminal_prompt_disabled_on_check_and_fetch,
     ]
     failed = 0
     for fn in tests:

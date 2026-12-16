@@ -166,8 +166,10 @@ class Extension:
                 self.remote = next(repo.remote().urls, None)
                 commit = repo.head.commit
                 self.commit_date = commit.committed_date
-                if repo.active_branch:
+                if not repo.head.is_detached:
                     self.branch = repo.active_branch.name
+                else:
+                    self.branch = None
                 self.commit_hash = commit.hexsha
                 self.version = self.commit_hash[:8]
 
@@ -208,7 +210,8 @@ class Extension:
         refspec = f"refs/heads/{remote_branch}" if remote_branch else "HEAD"
 
         try:
-            ls_out = repo.git.ls_remote(remote_name, refspec)
+            with repo.git.custom_environment(GIT_TERMINAL_PROMPT="0"):
+                ls_out = repo.git.ls_remote(remote_name, refspec)
         except Exception:
             self.can_update = False
             self.status = "unknown (remote error)"
@@ -263,7 +266,8 @@ class Extension:
             commit = f"{remote_name}/{remote_branch}" if remote_branch else f"{remote_name}/HEAD"
         # Fix: `error: Your local changes to the following files would be overwritten by merge`,
         # because WSL2 Docker set 755 file permissions instead of 644, this results to the error.
-        repo.git.fetch(all=True)
+        with repo.git.custom_environment(GIT_TERMINAL_PROMPT="0"):
+            repo.git.fetch(all=True)
         repo.git.reset(commit, hard=True)
         self.have_info_from_repo = False
 
