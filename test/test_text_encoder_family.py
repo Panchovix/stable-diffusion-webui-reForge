@@ -136,6 +136,54 @@ def text_encoder_family_checks(tmpdir):
             checks["the native checkpoint path marks the model as loaded with its own text encoder"] = (
                 getattr(sd_model, "_separate_te_loaded", False) is True and native[0].clip.paths == [t5_path]
             )
+
+            # Root-dir native AIO checkpoint keeps its internal CLIP under Automatic (not confused with its own CheckpointTextEncoderOption)
+            aio_path = os.path.join(ckpt_dir, "flux_aio_root.safetensors")
+            safetensors.torch.save_file({"double_blocks.0.img_attn.qkv.weight": torch.zeros((4, 4))}, aio_path)
+            sd_text_encoder.list_text_encoders()
+            flux_fam = model_index.family({"cls": "Flux"})
+            aio_ckpt = types.SimpleNamespace(filename=aio_path, model_name="flux_aio_root", title="flux_aio_root.safetensors")
+            aio_clip = types.SimpleNamespace(cond_stage_model=object())
+            seen_output_clip = []
+            native_aio = []
+
+            def _fake_load_ckpt(*a, **kw):
+                out_clip = a[3] if len(a) > 3 else kw.get("output_clip")
+                seen_output_clip.append(out_clip)
+                return (fake_unet, aio_clip if out_clip else None, "VAE", None)
+
+            with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}), \
+                    mock.patch.object(role_loader, "native_diffusion_model", return_value=None), \
+                    mock.patch.object(forge_loader, "load_checkpoint", side_effect=_fake_load_ckpt), \
+                    mock.patch.object(forge_loader.UnetPatcher, "from_model_patcher", return_value=fake_unet), \
+                    mock.patch.object(forge_loader.torch_compile, "mark"), \
+                    mock.patch.object(forge_loader, "apply_attention_override"), \
+                    mock.patch.object(forge_loader.families, "describe", return_value=flux_fam), \
+                    mock.patch.object(forge_loader, "native_model", lambda timer, info, fo, dtype, device: native_aio.append(fo) or types.SimpleNamespace()), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                forge_loader.load_model_for_a1111(timer_mod.Timer(), aio_ckpt, state_dict={})
+
+            # Classic root checkpoint also does not match itself as a separate TE
+            sdxl_ckpt = types.SimpleNamespace(filename=os.path.join(ckpt_dir, f"{SDXL}.safetensors"), model_name=SDXL, title=f"{SDXL}.safetensors")
+            classic_matches = forge_loader._matching_automatic_te_options(sdxl_ckpt)
+
+            # Separate TE file with same stem inside models/text_encoders/ DOES still match
+            sep_ckpt_path = os.path.join(ckpt_dir, "paired_model.safetensors")
+            sep_te_path = os.path.join(te_dir, "paired_model.safetensors")
+            safetensors.torch.save_file({"a": torch.zeros((2, 2))}, sep_ckpt_path)
+            safetensors.torch.save_file({"b": torch.zeros((2, 2))}, sep_te_path)
+            sd_text_encoder.list_text_encoders()
+            paired_ckpt = types.SimpleNamespace(filename=sep_ckpt_path, model_name="paired_model", title="paired_model.safetensors")
+            paired_matches = forge_loader._matching_automatic_te_options(paired_ckpt)
+
+            checks["root AIO native and classic checkpoints keep internal CLIP under Automatic, while matching files in text_encoders still match"] = (
+                seen_output_clip == [True]
+                and len(native_aio) == 1
+                and native_aio[0].clip is aio_clip
+                and classic_matches == []
+                and len(paired_matches) == 1
+                and os.path.realpath(paired_matches[0].te_info.filename) == os.path.realpath(sep_te_path)
+            )
         finally:
             sd_text_encoder.current_text_encoder_option, sd_text_encoder.current_text_encoder = saved
 
