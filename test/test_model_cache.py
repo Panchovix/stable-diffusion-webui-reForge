@@ -200,20 +200,115 @@ def cache_checks():
     checks['model cache: a reused checkpoint without a stored base VAE gets its own stored by the next VAE load, so Automatic can restore it'] = (
         stored['b'] == (b.sd_checkpoint_info, {'decoder': 'base of b'}) and stored['a'] is None and stored['stored'] == (a.sd_checkpoint_info, {'decoder': 'base of a'}))
 
-    # Deferred mode + classic SDXL with incomplete multi-TE selection does not reload for TE, while still reconciling other load settings
+    # Deferred mode + classic SDXL with incomplete multi-TE skips active reload, still reconciles other load settings,
+    # and still checks/reloads when switching to a cached non-active SDXL checkpoint
     sdxl_a = model('sdxl_a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
+    sdxl_b = model('sdxl_b', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
     sdxl_a.is_sdxl = True
+    sdxl_b.is_sdxl = True
     with mock.patch.object(role_loader, 'is_incomplete_multi_te_selection', return_value=True):
-        res_inc, seen_inc, _, _ = run([sdxl_a], 'sdxl_a', {'sd_checkpoint_load_mode': 'Load on Generation', 'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'TE: clip_l'}, active=sdxl_a)
-        res_inc_dt, seen_inc_dt, _, _ = run([sdxl_a], 'sdxl_a', {'sd_checkpoint_load_mode': 'Load on Generation', 'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'TE: clip_l'}, active=sdxl_a)
-    checks['model cache: deferred classic SDXL skips incomplete multi-TE reload while still reconciling other load settings'] = (
+        res_inc, seen_inc, _, _ = run([sdxl_a], 'sdxl_a', {'sd_checkpoint_load_mode': sd_models.LOAD_MODE_DEFERRED, 'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'TE: clip_l'}, active=sdxl_a)
+        res_inc_dt, seen_inc_dt, _, _ = run([sdxl_a], 'sdxl_a', {'sd_checkpoint_load_mode': sd_models.LOAD_MODE_DEFERRED, 'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'TE: clip_l'}, active=sdxl_a)
+        res_inc_sw, seen_inc_sw, _, _ = run([sdxl_a, sdxl_b], 'sdxl_b', {'sd_checkpoint_load_mode': sd_models.LOAD_MODE_INSTANT, 'sd_unet_dtype': 'fp16', 'sd_text_encoder': 'TE: clip_l'}, active=sdxl_a)
+    checks['model cache: incomplete multi-TE guard skips active deferred reload, still reconciles other settings and switched cached checkpoints'] = (
         res_inc is sdxl_a and ('load', 'sdxl_a') not in seen_inc
-        and res_inc_dt is not sdxl_a and ('teardown', 'sdxl_a') in seen_inc_dt and ('load', 'sdxl_a') in seen_inc_dt)
+        and res_inc_dt is not sdxl_a and ('teardown', 'sdxl_a') in seen_inc_dt and ('load', 'sdxl_a') in seen_inc_dt
+        and res_inc_sw is not sdxl_b and ('teardown', 'sdxl_b') in seen_inc_sw and ('load', 'sdxl_b') in seen_inc_sw)
 
-    # override_settings with load keys before sd_model_checkpoint never triggers duplicate full loads or full reload on sd_vae_dtype
+    # Switching Load on Generation -> Instant without generating reconciles pending dtype/TE/VAE changes on active model
+    from modules import initialize_util
+    from modules_forge import main_thread
+    saved_onchanges = {k: item.onchange for k, item in shared.opts.data_labels.items()}
+    try:
+        initialize_util.configure_opts_onchange()
+        mode_cb = shared.opts.data_labels['sd_checkpoint_load_mode'].onchange
+
+        def run_mode_switch(opts_patch, vae_file=None):
+            ev = []
+            active_m = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', sd_vae_dtype='fp16')
+            active_m.load_settings['vae_file'] = None
+            ckpts = {'a': checkpoint('a')}
+
+            def _fresh(timer, checkpoint_info, state_dict, metadata):
+                ev.append(('full_load', checkpoint_info.title))
+                m = model(checkpoint_info.title, sd_unet_dtype=shared.opts.sd_unet_dtype, sd_text_encoder=shared.opts.sd_text_encoder, sd_vae_dtype=shared.opts.sd_vae_dtype)
+                m.load_settings['vae_file'] = vae_file
+                return m
+
+            def _set_sd_model(m, already_loaded=False):
+                sd_models.model_data.sd_model = m
+                if m is not None:
+                    sd_models.model_data._active_checkpoint_setting = m.sd_checkpoint_info.title
+
+            def _reload_vae(m=None):
+                ev.append(('vae_reload', m.sd_checkpoint_info.title if m is not None else None))
+                if m is not None and isinstance(getattr(m, 'load_settings', None), dict):
+                    m.load_settings['vae_file'] = vae_file
+
+            base_opts = {
+                'sd_checkpoint_load_mode': sd_models.LOAD_MODE_INSTANT,
+                'sd_model_checkpoint': 'a',
+                'sd_unet_dtype': 'fp16',
+                'sd_text_encoder': 'Automatic',
+                'sd_vae_dtype': 'fp16',
+                'reload_checkpoint_only_when_changed': False,
+                'skip_load_model_at_start': False,
+                'sd_checkpoints_limit': 3,
+            }
+            base_opts.update(opts_patch)
+            with contextlib.ExitStack() as stack:
+                for cm in (
+                    mock.patch.object(main_thread, 'run_and_wait_result', lambda fn, *a, **kw: fn(*a, **kw)),
+                    mock.patch.object(sd_models, 'checkpoints_list', ckpts),
+                    mock.patch.object(sd_models, 'checkpoint_aliases', ckpts),
+                    mock.patch.object(sd_models, 'select_checkpoint', lambda: ckpts[shared.opts.sd_model_checkpoint]),
+                    mock.patch.object(sd_models.model_data, 'loaded_sd_models', [active_m]),
+                    mock.patch.object(sd_models.model_data, 'sd_model', active_m),
+                    mock.patch.object(sd_models.model_data, '_active_checkpoint_setting', 'a'),
+                    mock.patch.object(sd_models.model_data, '_refiner_swapped', False),
+                    mock.patch.object(sd_models.model_data, '_in_memory_custom_model', False),
+                    mock.patch.object(sd_models.model_data, 'set_sd_model', _set_sd_model),
+                    mock.patch.object(sd_models, 'complete_model_teardown', lambda m: ev.append(('teardown', m.sd_checkpoint_info.title))),
+                    mock.patch.object(sd_models, 'force_memory_deallocation', lambda: None),
+                    mock.patch.object(sd_models, 'get_empty_cond', lambda m: None),
+                    mock.patch.object(sd_models, 'get_checkpoint_state_dict', lambda info, timer: ({}, None)),
+                    mock.patch.object(forge_loader, 'load_model_for_a1111', _fresh),
+                    mock.patch.object(role_loader, 'reject', lambda path: None),
+                    mock.patch.object(role_loader, 'native_diffusion_model', lambda path: None),
+                    mock.patch.object(role_loader, 'is_incomplete_multi_te_selection', lambda m: False),
+                    mock.patch.object(sd_vae, 'resolve_vae', lambda filename: types.SimpleNamespace(vae=vae_file, tuple=lambda: (vae_file, 'test'))),
+                    mock.patch.object(sd_vae, 'reload_vae_weights', _reload_vae),
+                    mock.patch.object(sd_vae, 'delete_base_vae', lambda: None),
+                    mock.patch.object(sd_vae, 'clear_loaded_vae', lambda: None),
+                    mock.patch.object(sd_vae, 'load_vae', lambda m, vf, vs: None),
+                    mock.patch.object(script_callbacks, 'model_loaded_callback', lambda m: None),
+                    mock.patch.object(sd_text_encoder, 'apply_text_encoder', lambda: None),
+                    mock.patch.dict(shared.opts.data, base_opts),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    stack.enter_context(cm)
+                mode_cb()
+                final_m = sd_models.model_data.sd_model
+            return ev, final_m
+
+        ev_sw_dtype, m_sw_dtype = run_mode_switch({'sd_unet_dtype': 'bf16'})
+        ev_sw_vae, m_sw_vae = run_mode_switch({}, vae_file='/models/new.vae.safetensors')
+        ev_sw_noop, m_sw_noop = run_mode_switch({})
+        checks['model cache: switching Load on Generation to Instant reconciles pending dtype and VAE changes without reloading unchanged models'] = (
+            ev_sw_dtype.count(('full_load', 'a')) == 1 and m_sw_dtype.load_settings['sd_unet_dtype'] == 'bf16'
+            and ev_sw_vae.count(('full_load', 'a')) == 0 and ev_sw_vae == [('vae_reload', 'a')] and m_sw_vae.load_settings['vae_file'] == '/models/new.vae.safetensors'
+            and ev_sw_noop == [] and m_sw_noop.load_settings['sd_unet_dtype'] == 'fp16'
+        )
+    finally:
+        for k, cb in saved_onchanges.items():
+            if k in shared.opts.data_labels:
+                shared.opts.data_labels[k].onchange = cb
+
+    # override_settings with load keys before sd_model_checkpoint never triggers duplicate full loads,
+    # keeps sd_vae_dtype cheap in instant mode, and reverts deferred sd_vae_dtype cheaply on restore
     from modules import processing, sd_samplers
 
-    def run_override(override_dict, target_title, cached_titles_active_first, restore=False):
+    def run_override(override_dict, cached_titles_active_first, restore=False, load_mode=sd_models.LOAD_MODE_INSTANT, followup_load=False):
         events = []
         ckpts = {t: checkpoint(t) for t in cached_titles_active_first}
         loaded_list = [model(t, sd_unet_dtype='fp16', sd_text_encoder='Automatic', sd_vae_dtype='fp16') for t in cached_titles_active_first]
@@ -226,6 +321,11 @@ def cache_checks():
 
         def _set_sd_model(m, already_loaded=False):
             sd_models.model_data.sd_model = m
+
+        def _reload_vae_dtype():
+            events.append(('vae_dtype_reload',))
+            if sd_models.model_data.sd_model is not None and isinstance(getattr(sd_models.model_data.sd_model, 'load_settings', None), dict):
+                sd_models.model_data.sd_model.load_settings['sd_vae_dtype'] = shared.opts.sd_vae_dtype
 
         p_ov = types.SimpleNamespace(
             scripts=None,
@@ -250,7 +350,7 @@ def cache_checks():
                 mock.patch.object(role_loader, 'native_diffusion_model', lambda path: None),
                 mock.patch.object(role_loader, 'is_incomplete_multi_te_selection', lambda m: False),
                 mock.patch.object(sd_vae, 'reload_vae_weights', lambda m=None: events.append(('vae_reload',))),
-                mock.patch.object(sd_vae, 'reload_vae_dtype', lambda: events.append(('vae_dtype_reload',))),
+                mock.patch.object(sd_vae, 'reload_vae_dtype', _reload_vae_dtype),
                 mock.patch.object(sd_vae, 'delete_base_vae', lambda: None),
                 mock.patch.object(sd_vae, 'clear_loaded_vae', lambda: None),
                 mock.patch.object(sd_vae, 'resolve_vae', lambda filename: types.SimpleNamespace(vae=None, tuple=lambda: (None, 'none'))),
@@ -260,7 +360,7 @@ def cache_checks():
                 mock.patch.object(sd_samplers, 'fix_p_invalid_sampler_and_scheduler', lambda p: None),
                 mock.patch.object(processing, 'process_images_inner', lambda p: events.append(('sample', sd_models.model_data.sd_model.sd_checkpoint_info.title))),
                 mock.patch.dict(shared.opts.data, {
-                    'sd_checkpoint_load_mode': 'Instant',
+                    'sd_checkpoint_load_mode': load_mode,
                     'sd_model_checkpoint': cached_titles_active_first[0],
                     'sd_unet_dtype': 'fp16',
                     'sd_text_encoder': 'Automatic',
@@ -271,16 +371,21 @@ def cache_checks():
             ):
                 stack.enter_context(cm)
             processing.process_images(p_ov)
+            if followup_load:
+                sd_models.load_model(ckpts[cached_titles_active_first[0]])
         return events
 
-    ev_active_dtype = run_override({'sd_unet_dtype': 'bf16', 'sd_model_checkpoint': 'a'}, 'a', ['a', 'b'], restore=False)
-    ev_active_vae_dt = run_override({'sd_vae_dtype': 'fp32', 'sd_model_checkpoint': 'a'}, 'a', ['a', 'b'], restore=False)
-    ev_cached_dtype = run_override({'sd_unet_dtype': 'bf16', 'sd_model_checkpoint': 'b'}, 'b', ['a', 'b'], restore=False)
+    ev_active_dtype = run_override({'sd_unet_dtype': 'bf16', 'sd_model_checkpoint': 'a'}, ['a', 'b'], restore=False)
+    ev_active_vae_dt = run_override({'sd_vae_dtype': 'fp32', 'sd_model_checkpoint': 'a'}, ['a', 'b'], restore=True)
+    ev_cached_dtype = run_override({'sd_unet_dtype': 'bf16', 'sd_model_checkpoint': 'b'}, ['a', 'b'], restore=False)
+    ev_def_vae_dt = run_override({'sd_vae_dtype': 'fp32', 'sd_model_checkpoint': 'a'}, ['a', 'b'], restore=True, load_mode=sd_models.LOAD_MODE_DEFERRED, followup_load=True)
     checks['override_settings with load key before sd_model_checkpoint reloads active/cached checkpoints at most once and keeps sd_vae_dtype cheap'] = (
         ev_active_dtype.count(('full_load', 'a')) == 1
         and ev_active_vae_dt.count(('full_load', 'a')) == 0
-        and ev_active_vae_dt.count(('vae_dtype_reload',)) == 1
+        and ev_active_vae_dt.count(('vae_dtype_reload',)) == 2
         and ev_cached_dtype.count(('full_load', 'b')) == 1
+        and ev_def_vae_dt.count(('full_load', 'a')) == 1
+        and ev_def_vae_dt.count(('vae_dtype_reload',)) == 1
     )
     return checks
 

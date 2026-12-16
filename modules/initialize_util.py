@@ -236,7 +236,7 @@ def configure_opts_onchange():
             return None
         skip_start = shared.cmd_opts.skip_load_model_at_start or getattr(shared.opts, 'skip_load_model_at_start', False)
         if sd_models.model_data.sd_model is not None or not skip_start:
-            return sd_models.reload_model_weights_if_changed()
+            return sd_models.reload_model_weights_if_changed(reconcile=True)
         return None
 
     shared.opts.onchange("sd_model_checkpoint", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(sd_models.reload_model_weights))), call=False)

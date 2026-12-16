@@ -997,13 +997,15 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
 
             if k == 'sd_model_checkpoint':
                 prev_cached = next(
-                    (m for m in sd_models.model_data.loaded_sd_models if checkpoint is not None and m.filename == checkpoint.filename),
+                    (m for m in sd_models.model_data.loaded_sd_models if m.filename == checkpoint.filename),
                     None,
                 )
                 sd_models.reload_model_weights()
                 cur_model = sd_models.model_data.sd_model
                 if cur_model is not None and cur_model is not prev_cached:
                     # The freshly loaded checkpoint already picked up load options set so far.
+                    if getattr(opts, 'sd_vae_dtype', 'Automatic') != prev_vae_dtype:
+                        vae_dtype_reloaded = True
                     text_encoder = opts.sd_text_encoder
                     prev_unet_dtype = getattr(opts, 'sd_unet_dtype', 'Automatic')
                     prev_te_dtype = getattr(opts, 'sd_text_encoder_dtype', 'Automatic')

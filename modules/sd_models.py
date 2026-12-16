@@ -917,7 +917,7 @@ def load_settings_changed(model):
     if changed:
         return changed
     family = role_loader.native_diffusion_model(model.filename)
-    if role_loader.is_incomplete_multi_te_selection(model):
+    if model is model_data.sd_model and role_loader.is_incomplete_multi_te_selection(model):
         current = recorded['sd_text_encoder']
     elif family is None:
         current = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
@@ -950,7 +950,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
-                # In instant mode onchange reloads the active model;
+                # In instant mode onchange reloads the active model (mode switch reconciles via reload_model_weights_if_changed(reconcile=True));
                 # in deferred mode ("Load on Generation") onchange was skipped so we reconcile here on generate.
                 switched = loaded_model is not model_data.sd_model
                 check_settings = switched or is_deferred_load_mode()
@@ -1184,7 +1184,7 @@ def reload_model_weights(sd_model=None, info=None, forced_reload=False):
     return load_model(info, forced_reload=forced_reload)
 
 
-def reload_model_weights_if_changed(sd_model=None, info=None):
+def reload_model_weights_if_changed(sd_model=None, info=None, reconcile=False):
     if info is not None or model_data.sd_model is None or model_data._refiner_swapped:
         return reload_model_weights(sd_model=sd_model, info=info)
     if getattr(shared.opts, 'sd_model_checkpoint', None) != model_data._active_checkpoint_setting:
@@ -1195,7 +1195,7 @@ def reload_model_weights_if_changed(sd_model=None, info=None):
         getattr(shared.opts, 'reload_checkpoint_only_when_changed', False)
         or getattr(shared.cmd_opts, 'only_reload_changed_checkpoint', False)
     )
-    if not skip_enabled:
+    if not skip_enabled and not reconcile:
         return reload_model_weights(sd_model=sd_model, info=info)
     if load_settings_changed(model_data.sd_model) is not None:
         return reload_model_weights(sd_model=sd_model, info=info, forced_reload=True)
