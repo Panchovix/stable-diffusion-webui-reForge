@@ -22,33 +22,6 @@ from comfy.quant_ops import QUANT_ALGOS
 from modules_forge.args_parser import args
 
 
-def _matching_automatic_te_options(checkpoint_info):
-    """Return separate TE options under text_encoder roots matching checkpoint_info.model_name, excluding the checkpoint itself."""
-    from modules import sd_text_encoder
-
-    model_name = getattr(checkpoint_info, 'model_name', None)
-    if not model_name:
-        return []
-    ckpt_file = getattr(checkpoint_info, 'filename', None)
-    ckpt_real = os.path.realpath(ckpt_file) if ckpt_file else None
-    te_roots = tuple(os.path.join(root, '') for root in role_loader.role_roots('text_encoder'))
-    out = []
-    for opt in sd_text_encoder.text_encoder_options:
-        if getattr(opt, 'model_name', None) != model_name:
-            continue
-        te_info = getattr(opt, 'te_info', None)
-        te_file = getattr(te_info, 'filename', None)
-        if not te_file:
-            continue
-        te_real = os.path.realpath(te_file)
-        if ckpt_real and te_real == ckpt_real:
-            continue
-        if te_roots and not os.path.join(os.path.dirname(te_real), '').startswith(te_roots):
-            continue
-        out.append(opt)
-    return out
-
-
 def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
     if forge_objects is not None:
         forge_objects._te_fallback_notice = None
@@ -122,7 +95,7 @@ def maybe_override_text_encoder(forge_objects, checkpoint_info, family=None):
                 # the text encoder of the family, as a load by role picks it, never the first file of the list
                 selected_option = role_loader.text_encoder_option(family, checkpoint_info)
             elif text_encoder_option == 'Automatic' and checkpoint_info:
-                matching_options = _matching_automatic_te_options(checkpoint_info)
+                matching_options = sd_text_encoder.matching_automatic_te_options(checkpoint_info)
                 if not matching_options:
                     # Fallback: use the first available text encoder if none match
                     if sd_text_encoder.text_encoder_options:
@@ -964,7 +937,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         
         # If we're in Automatic mode and there's a matching separate TE under text_encoder roots, skip loading checkpoint CLIP
         if text_encoder_option == 'Automatic' and checkpoint_info:
-            matching_options = _matching_automatic_te_options(checkpoint_info)
+            matching_options = sd_text_encoder.matching_automatic_te_options(checkpoint_info)
             if matching_options:
                 should_skip_clip = True
                 print(f"Skipping checkpoint CLIP loading - will use separate TE: {matching_options[0].label}")

@@ -16,7 +16,7 @@ SDXL_B = "NoobAI-XL-Vpred-v1.0-b"
 def text_encoder_family_checks(tmpdir):
     import safetensors.torch
     import torch
-    from modules import paths, sd_text_encoder, shared, timer as timer_mod
+    from modules import paths, sd_models, sd_text_encoder, shared, timer as timer_mod
     from modules_forge import forge_loader, model_index, role_loader
 
     checks = {}
@@ -163,26 +163,64 @@ def text_encoder_family_checks(tmpdir):
                     contextlib.redirect_stdout(io.StringIO()):
                 forge_loader.load_model_for_a1111(timer_mod.Timer(), aio_ckpt, state_dict={})
 
-            # Classic root checkpoint also does not match itself as a separate TE
+            # Classic root checkpoint: get_text_encoder_option("Automatic") returns None and apply_text_encoder loads no second CLIP
             sdxl_ckpt = types.SimpleNamespace(filename=os.path.join(ckpt_dir, f"{SDXL}.safetensors"), model_name=SDXL, title=f"{SDXL}.safetensors")
-            classic_matches = forge_loader._matching_automatic_te_options(sdxl_ckpt)
+            fake_classic_model = types.SimpleNamespace(sd_checkpoint_info=sdxl_ckpt, _separate_te_loaded=False)
+            sd_text_encoder.current_text_encoder_option = None
+            sd_text_encoder.current_text_encoder = None
+            te_creations = []
+            with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}), \
+                    mock.patch.object(sd_models.model_data, "sd_model", fake_classic_model), \
+                    mock.patch.object(sd_text_encoder, "CheckpointTextEncoder", side_effect=lambda *a, **kw: te_creations.append(a)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                auto_classic_opt = sd_text_encoder.get_text_encoder_option("Automatic")
+                sd_text_encoder.apply_text_encoder()
+                classic_after_apply = sd_text_encoder.current_text_encoder
 
-            # Separate TE file with same stem inside models/text_encoders/ DOES still match
+            # Root AIO native checkpoint also gets None from get_text_encoder_option("Automatic") and loads no second CLIP
+            fake_aio_model = types.SimpleNamespace(sd_checkpoint_info=aio_ckpt, family=flux_fam, _separate_te_loaded=False)
+            with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}), \
+                    mock.patch.object(sd_models.model_data, "sd_model", fake_aio_model), \
+                    mock.patch.object(sd_text_encoder, "CheckpointTextEncoder", side_effect=lambda *a, **kw: te_creations.append(a)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                auto_aio_opt = sd_text_encoder.get_text_encoder_option("Automatic")
+                sd_text_encoder.apply_text_encoder()
+
+            # Separate TE file (and file symlink into external dir) inside models/text_encoders/ DOES still match
             sep_ckpt_path = os.path.join(ckpt_dir, "paired_model.safetensors")
             sep_te_path = os.path.join(te_dir, "paired_model.safetensors")
+            ext_dir = os.path.join(tmpdir, "external_disk")
+            os.makedirs(ext_dir, exist_ok=True)
+            ext_te_target = os.path.join(ext_dir, "symlinked_model_real.safetensors")
+            sym_ckpt_path = os.path.join(ckpt_dir, "symlinked_model.safetensors")
+            sym_te_path = os.path.join(te_dir, "symlinked_model.safetensors")
             safetensors.torch.save_file({"a": torch.zeros((2, 2))}, sep_ckpt_path)
             safetensors.torch.save_file({"b": torch.zeros((2, 2))}, sep_te_path)
+            safetensors.torch.save_file({"c": torch.zeros((2, 2))}, ext_te_target)
+            safetensors.torch.save_file({"d": torch.zeros((2, 2))}, sym_ckpt_path)
+            os.symlink(ext_te_target, sym_te_path)
             sd_text_encoder.list_text_encoders()
             paired_ckpt = types.SimpleNamespace(filename=sep_ckpt_path, model_name="paired_model", title="paired_model.safetensors")
-            paired_matches = forge_loader._matching_automatic_te_options(paired_ckpt)
+            sym_ckpt = types.SimpleNamespace(filename=sym_ckpt_path, model_name="symlinked_model", title="symlinked_model.safetensors")
+            with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}), \
+                    mock.patch.object(sd_models.model_data, "sd_model", types.SimpleNamespace(sd_checkpoint_info=paired_ckpt)):
+                paired_opt = sd_text_encoder.get_text_encoder_option("Automatic")
+            with mock.patch.dict(shared.opts.data, {"sd_text_encoder": "Automatic"}), \
+                    mock.patch.object(sd_models.model_data, "sd_model", types.SimpleNamespace(sd_checkpoint_info=sym_ckpt)):
+                sym_opt = sd_text_encoder.get_text_encoder_option("Automatic")
 
-            checks["root AIO native and classic checkpoints keep internal CLIP under Automatic, while matching files in text_encoders still match"] = (
+            checks["root AIO native and classic checkpoints keep single internal CLIP under Automatic and apply_text_encoder, while text_encoders files and symlinks still match"] = (
                 seen_output_clip == [True]
                 and len(native_aio) == 1
                 and native_aio[0].clip is aio_clip
-                and classic_matches == []
-                and len(paired_matches) == 1
-                and os.path.realpath(paired_matches[0].te_info.filename) == os.path.realpath(sep_te_path)
+                and auto_classic_opt is None
+                and classic_after_apply is None
+                and auto_aio_opt is None
+                and te_creations == []
+                and paired_opt is not None
+                and os.path.realpath(paired_opt.te_info.filename) == os.path.realpath(sep_te_path)
+                and sym_opt is not None
+                and os.path.realpath(sym_opt.te_info.filename) == os.path.realpath(ext_te_target)
             )
         finally:
             sd_text_encoder.current_text_encoder_option, sd_text_encoder.current_text_encoder = saved

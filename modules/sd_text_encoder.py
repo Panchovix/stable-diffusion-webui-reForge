@@ -616,6 +616,31 @@ def from_ui_value(value, previous=None):
     return items[0] if len(items) == 1 else " + ".join(items)
 
 
+def matching_automatic_te_options(checkpoint_info):
+    from modules_forge import role_loader
+
+    model_name = getattr(checkpoint_info, 'model_name', None)
+    if not model_name:
+        return []
+    ckpt_file = getattr(checkpoint_info, 'filename', None)
+    ckpt_real = os.path.realpath(ckpt_file) if ckpt_file else None
+    te_roots = tuple(os.path.join(root, '') for root in role_loader.role_roots('text_encoder'))
+    out = []
+    for opt in text_encoder_options:
+        if getattr(opt, 'model_name', None) != model_name:
+            continue
+        te_info = getattr(opt, 'te_info', None)
+        te_file = getattr(te_info, 'filename', None)
+        if not te_file:
+            continue
+        if ckpt_real and os.path.realpath(te_file) == ckpt_real:
+            continue
+        if te_roots and not os.path.join(os.path.realpath(os.path.dirname(te_file)), '').startswith(te_roots):
+            continue
+        out.append(opt)
+    return out
+
+
 def get_text_encoder_option(option=None, family=None):
     """Get text encoder option by name or automatic selection"""
     option = option or getattr(shared.opts, 'sd_text_encoder', 'Automatic')
@@ -624,11 +649,9 @@ def get_text_encoder_option(option=None, family=None):
         return None
         
     if option == "Automatic":
-        # Try to find a text encoder with matching name to current checkpoint
+        # Try to find a separate text encoder under text_encoder roots matching current checkpoint
         if shared.sd_model and hasattr(shared.sd_model, 'sd_checkpoint_info'):
-            checkpoint_name = shared.sd_model.sd_checkpoint_info.model_name
-            
-            matching_options = [x for x in text_encoder_options if x.model_name == checkpoint_name]
+            matching_options = matching_automatic_te_options(shared.sd_model.sd_checkpoint_info)
             if matching_options:
                 return matching_options[0]
                 
