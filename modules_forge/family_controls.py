@@ -1388,13 +1388,15 @@ def refresh(previous, *values, skip_unchanged=False):
             active_info = eff_info
             family = eff_family
             sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
+    title = getattr(active_info, 'title', None)
     key = (
-        getattr(active_info, 'title', None),
+        title,
         sd_models.selected_checkpoint_is_loaded(),
         getattr(shared.opts, 'sd_checkpoint_load_mode', None),
     )
     prev_key, session_snap, prev_acc_mode, is_initial = _unpack_state(previous)
-    fresh = prev_key != key
+    prev_title = prev_key[0] if isinstance(prev_key, tuple) else prev_key
+    fresh = prev_title != title
     acc_mode = accordion_state()
     if skip_unchanged and session_snap is not None:
         mode_changed = prev_acc_mode != acc_mode

@@ -357,9 +357,14 @@ def run_checks(data):
     saved_sd = sd_models.model_data.sd_model
     try:
         sd_models.model_data.sd_model = make_stub(flux3_neg_fam)
-        with mock.patch.dict(shared.opts.data, {"family_auto_apply_defaults": True}):
+        with mock.patch.dict(shared.opts.data, {"family_auto_apply_defaults": True, "sd_checkpoint_load_mode": sd_models.LOAD_MODE_INSTANT}):
             out_prev_none = call_refresh(None, "")
-            out_same = call_refresh("Flux3.safetensors [0]", "")
+            out_same = call_refresh(out_prev_none[family_controls.memo.state], "")
+            out_same_legacy = call_refresh("Flux3.safetensors [0]", "")
+            # Switching load_mode or transitioning loaded False->True on the SAME checkpoint must NOT overwrite user steps/cfg/shift
+            out_mode_switch = call_refresh(("Flux3.safetensors [0]", False, sd_models.LOAD_MODE_DEFERRED), "")
+            with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED}):
+                out_loaded_flip = call_refresh(("Flux3.safetensors [0]", False, sd_models.LOAD_MODE_DEFERRED), "")
             out_empty_neg = call_refresh("old.safetensors [1]", "   ")
             out_keep_neg = call_refresh("old.safetensors [1]", "keep my negative")
             sd_models.model_data.sd_model = make_stub(minimax_fam, title="MiniMaxH3.safetensors [0]", filename="/models/MiniMaxH3.safetensors")
@@ -380,6 +385,15 @@ def run_checks(data):
         and out_same[t_stp] == gr.update()
         and out_same[t_cfg] == gr.update()
         and out_same[t_neg] == gr.update()
+        and out_same_legacy[t_stp] == gr.update()
+        and out_mode_switch[t_stp] == gr.update()
+        and out_mode_switch[t_cfg] == gr.update()
+        and out_mode_switch[t_neg] == gr.update()
+        and "value" not in out_mode_switch[t_ctrl.shift]
+        and out_loaded_flip[t_stp] == gr.update()
+        and out_loaded_flip[t_cfg] == gr.update()
+        and out_loaded_flip[t_neg] == gr.update()
+        and "value" not in out_loaded_flip[t_ctrl.shift]
         and out_disabled[t_stp] == gr.update()
         and out_disabled[t_cfg] == gr.update()
         and out_disabled[t_neg] == gr.update()
