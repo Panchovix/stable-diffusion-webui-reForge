@@ -1,7 +1,9 @@
+import argparse
 import inspect
+from pathlib import Path
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, create_model
-from typing import Annotated, Any, Optional, Literal
+from typing import Annotated, Any, Optional, Literal, Union
 from inflection import underscore
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img
 from modules.shared import sd_upscalers, opts, parser
@@ -278,13 +280,24 @@ OptionsModel = create_model("Options", **fields)
 flags = {}
 _options = vars(parser)['_option_string_actions']
 for key in _options:
-    if(_options[key].dest != 'help'):
+    if _options[key].dest != 'help':
         flag = _options[key]
-        _type = str
-        if _options[key].default is not None:
-            _type = type(_options[key].default)
-        _type = NumberAsStr if _type is str else _type
-        flags.update({flag.dest: (Optional[_type] if flag.default is None else _type, Field(default=flag.default, description=flag.help))})
+        if flag.nargs in ('+', '*') or isinstance(flag, argparse._ExtendAction):
+            field_t = Optional[Union[list[NumberAsStr], NumberAsStr]]
+        elif flag.type is Path:
+            field_t = Optional[Union[NumberAsStr, Path]]
+        elif flag.default is not None:
+            _type = type(flag.default)
+            field_t = NumberAsStr if _type is str else _type
+        else:
+            if flag.type in (int, float):
+                _type = flag.type
+            elif isinstance(flag, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
+                _type = bool
+            else:
+                _type = NumberAsStr
+            field_t = Optional[_type]
+        flags.update({flag.dest: (field_t, Field(default=flag.default, description=flag.help))})
 
 FlagsModel = create_model("Flags", **flags)
 

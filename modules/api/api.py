@@ -1,6 +1,8 @@
 import base64
+import enum
 import io
 import os
+from pathlib import Path
 import time
 import datetime
 import uvicorn
@@ -1272,6 +1274,15 @@ class Api:
         return JSONResponse(jsonable_encoder({k: getattr(values, k) if k in values.model_fields_set else field.default for k, field in models.OptionsModel.model_fields.items()}))
 
     def set_config(self, req: dict[str, Any]):
+        for k, v in req.items():
+            if k not in shared.opts.data_labels:
+                raise HTTPException(status_code=422, detail=f"Unknown option: {k}")
+            info = shared.opts.data_labels[k]
+            if k == "sd_model_checkpoint" and v is not None and not isinstance(v, str):
+                raise HTTPException(status_code=422, detail="sd_model_checkpoint must be a string")
+            if hasattr(info, "default") and info.default is not None and not shared.opts.same_type(v, info.default):
+                raise HTTPException(status_code=422, detail=f"Invalid type for option {k}")
+
         message = family_controls.role_error(req)
         if message is not None:
             raise HTTPException(status_code=422, detail=message)
@@ -1294,66 +1305,67 @@ class Api:
                 or getattr(target_info, "filename", None) != getattr(current_info, "filename", None)
             )
         )
-        if checkpoint_switching:
-            pre_applied = []
-            for k, v in req.items():
-                if k in CHECKPOINT_LOAD_OPTIONS:
-                    had_key = k in shared.opts.data
-                    old_val = shared.opts.data.get(k)
-                    if shared.opts.set(k, v, is_api=True, run_callbacks=False):
-                        pre_applied.append((k, had_key, old_val))
-            try:
-                shared.opts.set("sd_model_checkpoint", checkpoint_name, is_api=True, run_callbacks=True)
-            except Exception:
-                for k, had_key, old_val in reversed(pre_applied):
-                    if had_key:
-                        shared.opts.data[k] = old_val
-                    else:
-                        shared.opts.data.pop(k, None)
-                raise
-            for k, v in req.items():
-                if k != "sd_model_checkpoint" and k not in CHECKPOINT_LOAD_OPTIONS:
-                    shared.opts.set(k, v, is_api=True)
-        else:
-            applied = []
-            try:
-                for k, v in req.items():
-                    if k not in shared.opts.data_labels:
-                        raise HTTPException(status_code=422, detail=f"Unknown option: {k!r}")
-                    had_key = k in shared.opts.data
-                    old_val = shared.opts.data.get(k)
-                    if shared.opts.set(k, v, is_api=True):
-                        applied.append((k, had_key, old_val))
-            except AssertionError as exc:
-                for k, had_key, old_val in reversed(applied):
-                    if had_key:
-                        shared.opts.data[k] = old_val
-                    else:
-                        shared.opts.data.pop(k, None)
-                raise HTTPException(status_code=403, detail=str(exc) or "Setting is frozen") from exc
-            except HTTPException:
-                for k, had_key, old_val in reversed(applied):
-                    if had_key:
-                        shared.opts.data[k] = old_val
-                    else:
-                        shared.opts.data.pop(k, None)
-                raise
-            except Exception:
-                for k, had_key, old_val in reversed(applied):
-                    if had_key:
-                        shared.opts.data[k] = old_val
-                    else:
-                        shared.opts.data.pop(k, None)
-                raise
 
-        shared.opts.save(shared.config_filename)
+        applied = []
+
+        def _apply_one(key, val, *, run_callbacks=True):
+            had_key = key in shared.opts.data
+            old_val = shared.opts.data.get(key)
+            changed = (
+                shared.opts.set(key, val, is_api=True)
+                if run_callbacks and not (checkpoint_switching and key == "sd_model_checkpoint")
+                else shared.opts.set(key, val, is_api=True, run_callbacks=run_callbacks)
+            )
+            if changed:
+                applied.append((key, had_key, old_val))
+
+        def _rollback():
+            for key, had_key, old_val in reversed(applied):
+                if had_key:
+                    shared.opts.data[key] = old_val
+                else:
+                    shared.opts.data.pop(key, None)
+
+        try:
+            if checkpoint_switching:
+                for k, v in req.items():
+                    if k in CHECKPOINT_LOAD_OPTIONS:
+                        _apply_one(k, v, run_callbacks=False)
+                _apply_one("sd_model_checkpoint", checkpoint_name, run_callbacks=True)
+                for k, v in req.items():
+                    if k != "sd_model_checkpoint" and k not in CHECKPOINT_LOAD_OPTIONS:
+                        _apply_one(k, v, run_callbacks=True)
+            else:
+                for k, v in req.items():
+                    _apply_one(k, v, run_callbacks=True)
+
+            shared.opts.save(shared.config_filename)
+        except AssertionError as exc:
+            _rollback()
+            raise HTTPException(status_code=403, detail=str(exc) or "Setting is frozen") from exc
+        except Exception:
+            _rollback()
+            raise
+
         return
 
     def get_cmd_flags(self):
-        redacted = dict(vars(shared.cmd_opts))
+        redacted = {}
+        for k, v in vars(shared.cmd_opts).items():
+            if isinstance(v, Path):
+                redacted[k] = str(v)
+            elif isinstance(v, list):
+                redacted[k] = [getattr(x, "value", str(x)) if not isinstance(x, (str, int, float, bool)) else x for x in v]
+            elif isinstance(v, enum.Enum):
+                redacted[k] = v.value
+            else:
+                redacted[k] = v
         for secret_key in ("api_auth", "gradio_auth", "gradio_auth_path", "ngrok", "tls_keyfile_password"):
             if redacted.get(secret_key):
                 redacted[secret_key] = "***"
+        ngrok_opts = redacted.get("ngrok_options")
+        if isinstance(ngrok_opts, dict) and ngrok_opts:
+            redacted["ngrok_options"] = {k: "***" for k in ngrok_opts}
         return redacted
 
     def get_samplers(self):
