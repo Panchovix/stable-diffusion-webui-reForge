@@ -996,7 +996,20 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             opts.set(k, v, is_api=True, run_callbacks=False)
 
             if k == 'sd_model_checkpoint':
+                prev_cached = next(
+                    (m for m in sd_models.model_data.loaded_sd_models if checkpoint is not None and m.filename == checkpoint.filename),
+                    None,
+                )
                 sd_models.reload_model_weights()
+                cur_model = sd_models.model_data.sd_model
+                if cur_model is not None and cur_model is not prev_cached:
+                    # The freshly loaded checkpoint already picked up load options set so far.
+                    text_encoder = opts.sd_text_encoder
+                    prev_unet_dtype = getattr(opts, 'sd_unet_dtype', 'Automatic')
+                    prev_te_dtype = getattr(opts, 'sd_text_encoder_dtype', 'Automatic')
+                    prev_vae_dtype = getattr(opts, 'sd_vae_dtype', 'Automatic')
+                    prev_attn_kernel = getattr(opts, 'attention_kernel', 'Automatic')
+                    prev_compile = getattr(opts, 'torch_compile', 'Command line')
 
             if k == 'sd_vae':
                 sd_vae.reload_vae_weights()

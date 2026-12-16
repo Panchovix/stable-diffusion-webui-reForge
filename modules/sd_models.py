@@ -917,7 +917,9 @@ def load_settings_changed(model):
     if changed:
         return changed
     family = role_loader.native_diffusion_model(model.filename)
-    if family is None:
+    if role_loader.is_incomplete_multi_te_selection(model):
+        current = recorded['sd_text_encoder']
+    elif family is None:
         current = getattr(shared.opts, 'sd_text_encoder', 'Automatic')
     else:
         try:
@@ -948,10 +950,10 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
-                # In instant mode onchange reloads the active model (unless waiting on multi-TE selection);
+                # In instant mode onchange reloads the active model;
                 # in deferred mode ("Load on Generation") onchange was skipped so we reconcile here on generate.
                 switched = loaded_model is not model_data.sd_model
-                check_settings = switched or is_deferred_load_mode() or not role_loader.is_incomplete_multi_te_selection(loaded_model)
+                check_settings = switched or is_deferred_load_mode()
                 changed = load_settings_changed(loaded_model) if check_settings else None
                 if changed:
                     print(f"Reloading {loaded_model.sd_checkpoint_info.title}: {changed}")
