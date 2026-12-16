@@ -235,15 +235,15 @@
 .controlnet_control_type_filter_group label {
     background: unset !important;
     border: unset !important;
-    margin-left: -10px !important;
 }
 
-.controlnet_control_type_filter_group > span {
+.controlnet_control_type_filter_group > span,
+.controlnet_control_type_filter_group > legend {
     display: none !important;
 }
 
 .controlnet_control_type_filter_group > .wrap {
-    margin-top: -20px !important;
+    margin-top: 0 !important;
 }
 
 .cnet-toolbutton {

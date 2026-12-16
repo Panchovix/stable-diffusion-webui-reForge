@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,8 @@ function runScriptJsChecks(scriptPath) {
         },
     };
     let currentTabContent = null;
+    let tabWrapperEl = null;
+    let currentTabBtn = null;
     class DummyMutationObserver {
         constructor(cb) { this.cb = cb; }
         observe() {}
@@ -52,6 +55,8 @@ function runScriptJsChecks(scriptPath) {
     appEl.querySelector = (sel) => {
         if (sel === "#txt2img_prompt") return null;
         if (sel === "#footer") return hasFooter ? footerEl : null;
+        if (sel === "#tabs > .tab-wrapper, #tabs > .tab-nav") return tabWrapperEl;
+        if (sel.includes('aria-selected="true"') && sel.includes("#tabs > .tab-wrapper")) return currentTabBtn;
         if (sel.includes(".tabitem")) return currentTabContent;
         return null;
     };
@@ -80,6 +85,46 @@ function runScriptJsChecks(scriptPath) {
             listeners["keydown"](ev);
         }
     }
+
+    // When #tabs > .tab-wrapper exists, script.js attaches an attribute observer and fires onUiTabChange on attribute-only tab switch
+    const tabBtn1 = { id: "tab_txt2img-button", textContent: "txt2img" };
+    const tabBtn2 = { id: "tab_img2img-button", textContent: "img2img" };
+    tabWrapperEl = { id: "tabs_wrapper", isConnected: true };
+    currentTabBtn = tabBtn1;
+    const tabChangeEvents = [];
+    ctx.onUiTabChange(() => { tabChangeEvents.push(ctx.uiCurrentTab); });
+    const tabObservers = [];
+    ctx.MutationObserver = class {
+        constructor(cb) {
+            this.cb = cb;
+            this.observed = [];
+            this.disconnected = false;
+            tabObservers.push(this);
+        }
+        observe(target, opts) { this.observed.push({ target, opts }); }
+        disconnect() { this.disconnected = true; }
+    };
+    observedCb([]);
+    assert.strictEqual(tabObservers.length, 1, "must attach attribute observer to #tabs > .tab-wrapper");
+    assert.strictEqual(tabObservers[0].observed.length, 1);
+    assert.strictEqual(tabObservers[0].observed[0].target, tabWrapperEl);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(tabObservers[0].observed[0].opts)), {
+        attributes: true,
+        attributeFilter: ["class", "aria-selected"],
+        subtree: true,
+    });
+    assert.strictEqual(ctx.uiCurrentTab, tabBtn1);
+    assert.deepStrictEqual(tabChangeEvents, [tabBtn1]);
+
+    // Reuse existing attribute observer while tabWrapperEl remains connected
+    observedCb([]);
+    assert.strictEqual(tabObservers.length, 1, "must not recreate attribute observer while #tabs > .tab-wrapper stays connected");
+
+    // Switching active tab and firing only the attribute observer (no childList mutation) updates uiCurrentTab and invokes onUiTabChange
+    currentTabBtn = tabBtn2;
+    tabObservers[0].cb([{ type: "attributes", attributeName: "aria-selected", target: tabBtn2 }]);
+    assert.strictEqual(ctx.uiCurrentTab, tabBtn2, "uiCurrentTab must update when attribute observer fires");
+    assert.deepStrictEqual(tabChangeEvents, [tabBtn1, tabBtn2], "onUiTabChange must fire without childList mutation");
 }
 
 function runUiJsChecks(uiJsPath) {
@@ -1673,7 +1718,36 @@ def ui_gradio4_checks():
         and saved_g_on == [res_g_on.infotexts[0]]
     )
 
+    checks["sd_forge_controlnet style.css avoids negative margins on controlnet_control_type_filter_group and hides legend"] = (
+        _check_controlnet_filter_group_css()
+    )
+
     return checks
+
+
+def _check_controlnet_filter_group_css():
+    css_path = os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet", "style.css")
+    with open(css_path, "r", encoding="utf-8") as f:
+        css_src = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.DOTALL)
+
+    found_wrap = False
+    found_label = False
+    found_legend_hidden = False
+    for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", css_src):
+        selectors = [re.sub(r"\s+", " ", s.strip()) for s in match.group(1).split(",")]
+        body = match.group(2)
+        if ".controlnet_control_type_filter_group > .wrap" in selectors:
+            found_wrap = True
+            if re.search(r"margin-top\s*:\s*-", body, re.IGNORECASE):
+                return False
+        if ".controlnet_control_type_filter_group label" in selectors:
+            found_label = True
+            if re.search(r"margin-left\s*:\s*-", body, re.IGNORECASE):
+                return False
+        if ".controlnet_control_type_filter_group > legend" in selectors and re.search(r"display\s*:\s*none\b", body, re.IGNORECASE):
+            found_legend_hidden = True
+
+    return found_wrap and found_label and found_legend_hidden
 
 
 def main():
@@ -1689,6 +1763,10 @@ def main():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")
     return 0 if all(checks.values()) else 1
+
+
+def test_controlnet_filter_group_css_no_negative_margins():
+    assert _check_controlnet_filter_group_css()
 
 
 def test_ui_gradio4_fixes():

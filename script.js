@@ -14,7 +14,7 @@ function gradioApp() {
  * Get the currently selected top-level UI tab button (e.g. the button that says "Extras").
  */
 function get_uiCurrentTab() {
-    return gradioApp().querySelector('#tabs > .tab-wrapper > [role=tablist] > button.selected, #tabs > .tab-wrapper > .overflow-menu button.selected, #tabs > .tab-nav > button.selected');
+    return gradioApp().querySelector('#tabs > .tab-wrapper > [role=tablist] > button.selected, #tabs > .tab-wrapper > [role=tablist] > button[aria-selected="true"], #tabs > .tab-wrapper > .overflow-menu button.selected, #tabs > .tab-wrapper > .overflow-menu button[aria-selected="true"], #tabs > .tab-nav > button.selected');
 }
 
 /**
@@ -51,6 +51,8 @@ var optionsChangedCallbacks = [];
 var optionsAvailableCallbacks = [];
 var uiAfterUpdateTimeout = null;
 var uiCurrentTab = null;
+var uiTabNavObserved = null;
+var uiTabNavObserver = null;
 
 /**
  * Register callback to be called at each UI update.
@@ -217,6 +219,28 @@ function scheduleAfterUiUpdateCallbacks() {
     }, 200);
 }
 
+function notifyUiTabChange() {
+    const newTab = get_uiCurrentTab();
+    if (newTab && (newTab !== uiCurrentTab)) {
+        uiCurrentTab = newTab;
+        executeCallbacks(uiTabChangeCallbacks);
+    }
+}
+
+function ensureTabChangeObserver() {
+    const tabNav = gradioApp().querySelector('#tabs > .tab-wrapper, #tabs > .tab-nav');
+    if (!tabNav) return;
+    if (tabNav === uiTabNavObserved && uiTabNavObserved.isConnected !== false) return;
+    if (uiTabNavObserver) {
+        uiTabNavObserver.disconnect();
+    }
+    uiTabNavObserved = tabNav;
+    uiTabNavObserver = new MutationObserver(function() {
+        notifyUiTabChange();
+    });
+    uiTabNavObserver.observe(tabNav, {attributes: true, attributeFilter: ['class', 'aria-selected'], subtree: true});
+}
+
 var executedOnLoaded = false;
 
 document.addEventListener("DOMContentLoaded", function() {
@@ -257,11 +281,8 @@ document.addEventListener("DOMContentLoaded", function() {
 
         executeCallbacks(uiUpdateCallbacks, relevant);
         scheduleAfterUiUpdateCallbacks();
-        const newTab = get_uiCurrentTab();
-        if (newTab && (newTab !== uiCurrentTab)) {
-            uiCurrentTab = newTab;
-            executeCallbacks(uiTabChangeCallbacks);
-        }
+        ensureTabChangeObserver();
+        notifyUiTabChange();
     });
     mutationObserver.observe(gradioApp(), {childList: true, subtree: true});
 });
