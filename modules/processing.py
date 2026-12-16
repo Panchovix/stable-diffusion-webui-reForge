@@ -758,7 +758,7 @@ class DecodedSamples(list):
 
 def decode_latent_batch(model, batch, target_device=None, check_for_nans=False):
     samples = DecodedSamples()
-    if isinstance(batch, torch.Tensor) and batch.shape[0] > 1:
+    if getattr(shared.opts, 'batch_seed_exact_parity', True) and isinstance(batch, torch.Tensor) and batch.shape[0] > 1:
         for i in range(batch.shape[0]):
             samples.append(decode_first_stage(model, batch[i:i + 1]).to(target_device)[0])
         return samples
@@ -996,6 +996,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             opts.set(k, v, is_api=True, run_callbacks=False)
 
             if k == 'sd_model_checkpoint':
+                prev_active = sd_models.model_data.sd_model
                 prev_cached = next(
                     (m for m in sd_models.model_data.loaded_sd_models if m.filename == checkpoint.filename),
                     None,
@@ -1004,7 +1005,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
                 cur_model = sd_models.model_data.sd_model
                 if cur_model is not None and cur_model is not prev_cached:
                     # The freshly loaded checkpoint already picked up load options set so far.
-                    if getattr(opts, 'sd_vae_dtype', 'Automatic') != prev_vae_dtype:
+                    if prev_cached is prev_active and getattr(opts, 'sd_vae_dtype', 'Automatic') != prev_vae_dtype:
                         vae_dtype_reloaded = True
                     text_encoder = opts.sd_text_encoder
                     prev_unet_dtype = getattr(opts, 'sd_unet_dtype', 'Automatic')

@@ -589,6 +589,127 @@ def run_batch_seed_reproducibility_checks():
         and got_unknown == ("EXP Heun 2 x0 SDE", "Normal")
     )
 
+    # =========================================================================
+    # 4. clasica#0: Non-SDE ancestral AlterSamplers honor p.rng.next() (ENSD / randn_source)
+    # =========================================================================
+    def run_sdxl_a1111_opts(prompts, negatives, seeds, sampler_label, *, randn_source="CPU", ensd=0, exact_parity=True, spy_rng=False):
+        sd_model, backbone, vae = make_sdxl_env()
+        p = processing.StableDiffusionProcessingTxt2Img(
+            sd_model=sd_model,
+            prompt=list(prompts),
+            negative_prompt=list(negatives),
+            seed=seeds[0],
+            batch_size=len(prompts),
+            n_iter=1,
+            steps=3,
+            cfg_scale=5.0,
+            sampler_name=sampler_label,
+            scheduler="Normal",
+            width=32,
+            height=32,
+        )
+        p.prompts = list(prompts)
+        p.negative_prompts = list(negatives)
+        p.seeds = list(seeds)
+        p.subseeds = [s + 1000 for s in seeds]
+        p.all_prompts = list(prompts)
+        p.all_negative_prompts = list(negatives)
+        p.all_seeds = list(seeds)
+        p.all_subseeds = list(p.subseeds)
+        p.iteration = 0
+        p.is_hr_pass = False
+        p.scripts = None
+        p.s_churn = 0.0
+        p.s_tmin = 0.0
+        p.s_tmax = float("inf")
+        p.s_noise = 1.0
+        rng_calls = []
+
+        with mock.patch.object(sd_models.model_data, "sd_model", sd_model), \
+                mock.patch.object(sd_models.model_data, "was_loaded_at_least_once", True), \
+                mock.patch.dict(shared.opts.data, {
+                    "sd_vae_decode_method": "Full",
+                    "pad_cond_uncond": False,
+                    "pad_cond_uncond_v0": False,
+                    "randn_source": randn_source,
+                    "eta_noise_seed_delta": ensd,
+                    "eta_ancestral": 1.0,
+                    "batch_seed_exact_parity": exact_parity,
+                }):
+            from modules import rng
+            p.setup_conds()
+            p.rng = rng.ImageRNG(
+                (4, p.height // 8, p.width // 8),
+                p.seeds,
+                subseeds=p.subseeds,
+                subseed_strength=0.0,
+            )
+            if spy_rng:
+                orig_next = p.rng.next
+
+                def counted_next():
+                    rng_calls.append(len(p.seeds))
+                    return orig_next()
+
+                p.rng.next = counted_next
+            x = p.rng.next()
+            sampler = sd_samplers.create_sampler(p.sampler_name, sd_model)
+            p.sampler = sampler
+            latents = sampler.sample(p, x, p.c, p.uc, steps=p.steps, image_conditioning=p.txt2img_image_conditioning(x))
+            decoded = processing.decode_latent_batch(sd_model, latents, target_device=torch.device("cpu"))
+        return torch.stack(list(decoded), dim=0), backbone, sd_model, rng_calls
+
+    ancestral_rng_ok = True
+    for s_anc in ("Euler A Comfy", "DPM++ 2S Ancestral Comfy"):
+        cpu_b2, _, _, rng_b2 = run_sdxl_a1111_opts([short_77, long_154], [neg_77, neg_77], [100, 101], s_anc, randn_source="CPU", ensd=0, spy_rng=True)
+        cpu_s0, _, _, _ = run_sdxl_a1111_opts([short_77], [neg_77], [100], s_anc, randn_source="CPU", ensd=0)
+        cpu_s1, _, _, _ = run_sdxl_a1111_opts([long_154], [neg_77], [101], s_anc, randn_source="CPU", ensd=0)
+        nv_b2, _, _, _ = run_sdxl_a1111_opts([short_77, long_154], [neg_77, neg_77], [100, 101], s_anc, randn_source="NV", ensd=0)
+        nv_s0, _, _, _ = run_sdxl_a1111_opts([short_77], [neg_77], [100], s_anc, randn_source="NV", ensd=0)
+        ensd_b2, _, _, _ = run_sdxl_a1111_opts([short_77, long_154], [neg_77, neg_77], [100, 101], s_anc, randn_source="CPU", ensd=31337)
+        ensd_s0, _, _, _ = run_sdxl_a1111_opts([short_77], [neg_77], [100], s_anc, randn_source="CPU", ensd=31337)
+        if (
+            len(rng_b2) <= 1  # initial x + step noises via TorchHijack -> p.rng.next()
+            or max(float((cpu_b2[0] - cpu_s0[0]).abs().max()), float((cpu_b2[1] - cpu_s1[0]).abs().max())) >= 1e-6
+            or float((nv_b2[0] - nv_s0[0]).abs().max()) >= 1e-6
+            or float((ensd_b2[0] - ensd_s0[0]).abs().max()) >= 1e-6
+            or torch.equal(cpu_b2, nv_b2)
+            or torch.equal(cpu_b2, ensd_b2)
+        ):
+            ancestral_rng_ok = False
+    checks["clasica#0: non-SDE ancestral AlterSamplers use TorchHijack -> p.rng.next() (honoring randn_source CPU/NV and ENSD) with 1:1 batch parity"] = ancestral_rng_ok
+
+    # =========================================================================
+    # 5. clasica#1: batch_seed_exact_parity option (opt-out batched execution)
+    # =========================================================================
+    from modules import shared_options
+    opt_info = shared_options.options_templates.get("batch_seed_exact_parity")
+    checks["clasica#1: batch_seed_exact_parity registered in shared_options with default True"] = (
+        opt_info is not None and opt_info.default is True
+    )
+
+    with mock.patch.dict(shared.opts.data, {"batch_seed_exact_parity": True}):
+        _, nat_bb_on, nat_vae_on, _ = run_native_family_case("Krea2", ["cat", "cat"], ["bad", "bad"], [100, 101], "Euler")
+        _, sdxl_bb_on, sdxl_m_on, _ = run_sdxl_a1111_opts([short_77, short_77], [neg_77, neg_77], [100, 101], "Euler", exact_parity=True)
+    with mock.patch.dict(shared.opts.data, {"batch_seed_exact_parity": False}):
+        _, nat_bb_off, nat_vae_off, _ = run_native_family_case("Krea2", ["cat", "cat"], ["bad", "bad"], [100, 101], "Euler")
+        _, nat_bb_het, nat_vae_het, _ = run_native_family_case("Krea2", ["cat", "a majestic mountain landscape with snow"], ["bad", "ugly blurry"], [100, 101], "Euler")
+        _, hr_bb_off, hr_vae_off, _ = run_native_family_case("Krea2", ["cat", "cat"], ["bad", "bad"], [100, 101], "Euler", enable_hr=True)
+        _, sdxl_bb_off, sdxl_m_off, _ = run_sdxl_a1111_opts([short_77, short_77], [neg_77, neg_77], [100, 101], "Euler", exact_parity=False)
+        _, sdxl_bb_het, sdxl_m_het, _ = run_sdxl_a1111_opts([short_77, long_154], [neg_77, neg_154], [100, 101], "Euler", exact_parity=False)
+        _, nativo_bb_off, nativo_vae_off = run_sdxl_nativo([short_77, short_77], [neg_77, neg_77], [100, 101], "Euler")
+
+    checks["clasica#1: batch_seed_exact_parity=False batches identical prompts (UNet/DiT & VAE) while keeping parallel_rows for _batch_row prompts"] = (
+        max(nat_bb_on.seen_batch_sizes) <= 2 and nat_vae_on.decode_batches == [1, 1]
+        and max(sdxl_bb_on.seen_batch_sizes) <= 2 and sdxl_m_on.decode_first_stage_batches == [1, 1]
+        and max(nat_bb_off.seen_batch_sizes) == 4 and nat_vae_off.decode_batches == [2]
+        and max(nat_bb_het.seen_batch_sizes) <= 2 and nat_vae_het.decode_batches == [2]
+        and max(hr_bb_off.seen_batch_sizes) == 4 and hr_vae_off.decode_batches == [2, 2]
+        and max(sdxl_bb_off.seen_batch_sizes) == 4 and sdxl_m_off.decode_first_stage_batches == [2]
+        and max(sdxl_bb_het.seen_batch_sizes) <= 2 and sdxl_m_het.decode_first_stage_batches == [2]
+        and max(nativo_bb_off.seen_batch_sizes) == 4 and nativo_vae_off.decode_batches == [2]
+    )
+
     return checks
 
 

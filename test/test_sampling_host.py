@@ -594,6 +594,61 @@ def run_processing_hook_checks():
         }
 
 
+def run_parallel_rows_multigpu_checks():
+    import torch
+    import comfy.conds
+    from modules_forge import sampling_host
+
+    seen = []
+
+    def fake_executor(model, conds, x_in, timestep, model_options):
+        seen.append((int(x_in.shape[0]), [float(c["cross_attn"].mean()) for c in (conds[0] or [])]))
+        return [torch.full_like(x_in, sum(float(c["cross_attn"].mean()) for c in side)) if side else None for side in conds]
+
+    x_in = torch.zeros((2, 4, 4, 4))
+    t_in = torch.tensor([10.0, 20.0])
+    opts = {"multigpu_clones": [object()]}
+
+    # has_rows=True must STILL split _batch_row conds even when multigpu_clones is present (clasica#2)
+    cond_rows = [
+        {
+            "cross_attn": torch.full((1, 2, 4), 3.0),
+            "model_conds": {"c_crossattn": comfy.conds.CONDCrossAttn(torch.full((1, 2, 4), 3.0))},
+            "_batch_row": 0,
+        },
+        {
+            "cross_attn": torch.full((1, 2, 4), 7.0),
+            "model_conds": {"c_crossattn": comfy.conds.CONDCrossAttn(torch.full((1, 2, 4), 7.0))},
+            "_batch_row": 1,
+        },
+    ]
+    out_split = sampling_host.parallel_rows_calc_cond_batch(fake_executor, None, [cond_rows, None], x_in, t_in, opts)
+    split_calls = list(seen)
+
+    seen.clear()
+    cond_shared = [
+        {
+            "cross_attn": torch.full((2, 2, 4), 5.0),
+            "model_conds": {"c_crossattn": comfy.conds.CONDCrossAttn(torch.full((2, 2, 4), 5.0))},
+        }
+    ]
+    out_unsplit = sampling_host.parallel_rows_calc_cond_batch(fake_executor, None, [cond_shared, None], x_in, t_in, opts)
+    unsplit_calls = list(seen)
+
+    return {
+        "clasica#2: parallel_rows_calc_cond_batch splits _batch_row conds even when multigpu_clones is in model_options": (
+            split_calls == [(1, [3.0]), (1, [7.0])]
+            and torch.equal(out_split[0][0:1], torch.full((1, 4, 4, 4), 3.0))
+            and torch.equal(out_split[0][1:2], torch.full((1, 4, 4, 4), 7.0))
+            and out_split[1] is None
+        ),
+        "clasica#2: parallel_rows_calc_cond_batch passes through unsplit with multigpu_clones when has_rows=False": (
+            unsplit_calls == [(2, [5.0])]
+            and torch.equal(out_unsplit[0], torch.full((2, 4, 4, 4), 5.0))
+        ),
+    }
+
+
 def main():
     sys.path.insert(0, ROOT)
     importlib.import_module("modules_forge.sampling_host")
@@ -610,6 +665,7 @@ def main():
         checks.update(run_sde_noise_checks())
         checks.update(run_native_sampler_checks())
         checks.update(run_processing_hook_checks())
+        checks.update(run_parallel_rows_multigpu_checks())
         checks.update(run_checks())
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)

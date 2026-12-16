@@ -243,16 +243,6 @@ class CFGDenoiser(torch.nn.Module):
         if self.sample_sigmas is not None:
             transformer_options["sample_sigmas"] = self.sample_sigmas
         model_options["transformer_options"] = transformer_options
-        if x.shape[0] > 1 and not is_edit_model:
-            from modules_forge import sampling_host
-            model_options = comfy.model_patcher.create_model_options_clone(model_options)
-            comfy.patcher_extension.add_wrapper_with_key(
-                comfy.patcher_extension.WrappersMP.CALC_COND_BATCH,
-                "parallel_rows",
-                sampling_host.parallel_rows_calc_cond_batch,
-                model_options,
-                is_model_options=True,
-            )
         model_options["sampler_pre_cfg_function"] = list(model_options.get("sampler_pre_cfg_function", [])) + [forge_sampler.edit_strength_pre_cfg]
         if opts.epsilon_scaling_enabled:
             model_options["sampler_post_cfg_function"] = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
@@ -272,6 +262,17 @@ class CFGDenoiser(torch.nn.Module):
         else:
             uncond_patched = forge_sampler.cond_from_a1111_to_patched_ldm(denoiser_params.text_uncond)
         cond_patched = forge_sampler.cond_from_a1111_to_patched_ldm_weighted(denoiser_params.text_cond, cond_composition)
+        has_batch_rows = any('_batch_row' in c for c in uncond_patched) or any('_batch_row' in c for c in cond_patched)
+        if x.shape[0] > 1 and not is_edit_model and (has_batch_rows or getattr(shared.opts, 'batch_seed_exact_parity', True)):
+            from modules_forge import sampling_host
+            model_options = comfy.model_patcher.create_model_options_clone(model_options)
+            comfy.patcher_extension.add_wrapper_with_key(
+                comfy.patcher_extension.WrappersMP.CALC_COND_BATCH,
+                "parallel_rows",
+                sampling_host.parallel_rows_calc_cond_batch,
+                model_options,
+                is_model_options=True,
+            )
         for kind, patched in (("uncond", uncond_patched), ("cond", cond_patched)):
             for i, c in enumerate(patched):
                 c['uuid'] = self.cond_uuids.setdefault((kind, i), uuid.uuid4())

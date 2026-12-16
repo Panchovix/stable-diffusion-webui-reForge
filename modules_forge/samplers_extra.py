@@ -681,10 +681,10 @@ def sample_dpmpp_sde_classic(model, x, sigmas, extra_args=None, callback=None, d
     s_noise = dpmpp_sde_og_s_noise
     r = dpmpp_sde_og_r
     
-    sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
-    seed = extra_args.get("seed", None)
-    noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     extra_args = {} if extra_args is None else extra_args
+    sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
+    noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
     sigma_fn = lambda t: t.neg().exp()
     t_fn = lambda sigma: sigma.log().neg()
@@ -726,10 +726,10 @@ def sample_dpmpp_sde(model, x, sigmas, extra_args=None, callback=None, disable=N
     s_noise = dpmpp_sde_og_s_noise
     r = dpmpp_sde_og_r
     
-    sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
-    seed = extra_args.get("seed", None)
-    noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     extra_args = {} if extra_args is None else extra_args
+    sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
+    noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
     model_sampling = model.inner_model.model_patcher.get_model_object('model_sampling')
     sigma_fn = partial(half_log_snr_to_sigma, model_sampling=model_sampling)
@@ -816,7 +816,7 @@ def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
         raise ValueError('solver_type must be \'heun\' or \'midpoint\'')
 
     extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
@@ -869,7 +869,7 @@ def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
         return x
 
     extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
@@ -1452,9 +1452,10 @@ def sample_dpmpp_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None, di
     if len(sigmas) <= 1:
         return x
 
-    sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
-    noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=extra_args.get("seed", None), cpu=True) if noise_sampler is None else noise_sampler
     extra_args = {} if extra_args is None else extra_args
+    sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
+    noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     
     temp = [0]
     def post_cfg_function(args):
@@ -1518,7 +1519,7 @@ def sample_dpmpp_3m_sde_cfg_pp(model, x, sigmas, extra_args=None, callback=None,
         return x
 
     extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max()
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
@@ -1658,7 +1659,7 @@ def sample_dpmpp_2m_sde_dy(
     gamma = 2**0.5 - 1
 
     extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max() * (gamma + 1)
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
@@ -1734,7 +1735,7 @@ def sample_dpmpp_3m_sde_dy(
     gamma = 2**0.5 - 1
 
     extra_args = {} if extra_args is None else extra_args
-    seed = extra_args.get("seed", None)
+    seed = extra_args.get("brownian_seed", extra_args.get("seed", None))
     sigma_min, sigma_max = sigmas[sigmas > 0].min(), sigmas.max() * (gamma + 1)
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max, seed=seed, cpu=True) if noise_sampler is None else noise_sampler
     s_in = x.new_ones([x.shape[0]])
@@ -2826,26 +2827,36 @@ def sample_custom(model, x, sigmas, extra_args=None, callback=None, disable=None
 _vendored = comfy.k_diffusion.sampling
 
 
+def _with_brownian_seed(extra_args, noise_sampler):
+    if noise_sampler is None and extra_args is not None and "seed" not in extra_args and "brownian_seed" in extra_args:
+        return {**extra_args, "seed": extra_args["brownian_seed"]}
+    return extra_args
+
+
 def sample_dpmpp_sde_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None, r=1 / 2):
     from modules_forge import sampling_host
+    extra_args = _with_brownian_seed(extra_args, noise_sampler)
     with sampling_host.comfy_sde_noise():
         return _vendored.sample_dpmpp_sde_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler, r=r)
 
 
 def sample_dpmpp_2m_sde_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None, solver_type='midpoint'):
     from modules_forge import sampling_host
+    extra_args = _with_brownian_seed(extra_args, noise_sampler)
     with sampling_host.comfy_sde_noise():
         return _vendored.sample_dpmpp_2m_sde_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler, solver_type=solver_type)
 
 
 def sample_dpmpp_2m_sde_heun_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None, solver_type='heun'):
     from modules_forge import sampling_host
+    extra_args = _with_brownian_seed(extra_args, noise_sampler)
     with sampling_host.comfy_sde_noise():
         return _vendored.sample_dpmpp_2m_sde_heun_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler, solver_type=solver_type)
 
 
 def sample_dpmpp_3m_sde_gpu(model, x, sigmas, extra_args=None, callback=None, disable=None, eta=1., s_noise=1., noise_sampler=None):
     from modules_forge import sampling_host
+    extra_args = _with_brownian_seed(extra_args, noise_sampler)
     with sampling_host.comfy_sde_noise():
         return _vendored.sample_dpmpp_3m_sde_gpu(model, x, sigmas, extra_args=extra_args, callback=callback, disable=disable, eta=eta, s_noise=s_noise, noise_sampler=noise_sampler)
 

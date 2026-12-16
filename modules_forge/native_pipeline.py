@@ -383,9 +383,11 @@ def upscale(p, family, vae, latent, firstpass_image=None):
         if firstpass_image is not None:
             src_images = [firstpass_image.convert('RGB')]
         else:
+            from modules import shared
+            exact_parity = bool(getattr(shared.opts, 'batch_seed_exact_parity', True))
             decoded = (
                 torch.cat([decode(vae, latent[i:i + 1]) for i in range(latent.shape[0])], dim=0)
-                if not getattr(latent, 'is_nested', False) and latent.shape[0] > 1
+                if exact_parity and not getattr(latent, 'is_nested', False) and latent.shape[0] > 1
                 else decode(vae, latent)
             )
             pixels = images(p, decoded).movedim(1, -1).cpu().numpy()
@@ -1772,9 +1774,10 @@ def generate(p):
         samples = call('trim_video_latent', recipe('trim_video_latent'), {'samples': samples}, p.trim_latent)['samples']
     if audio:
         return DecodedSamples(waves(p, family, objects, samples))
+    exact_parity = bool(getattr(shared.opts, 'batch_seed_exact_parity', True))
     pixels = (
         torch.cat([decode(vae, samples[i:i + 1], family.decode_tiled) for i in range(samples.shape[0])], dim=0)
-        if not getattr(samples, 'is_nested', False) and samples.shape[0] > 1
+        if exact_parity and not getattr(samples, 'is_nested', False) and samples.shape[0] > 1
         else decode(vae, samples, family.decode_tiled)
     )
     pixels = post_decode(p, family, pixels)

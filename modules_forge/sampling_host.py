@@ -75,19 +75,83 @@ def comfy_sde_noise(seeds=None, *, restore_torchsde=True):
             brownian_interval._randn = replaced
 
 
-def prepare_batch_noise(latent_image, seed, seeds=None):
+def _slerp_noise(val, low, high):
+    import torch
+
+    val = float(val)
+    if val == 0.0:
+        return low
+    if val == 1.0:
+        return high
+    orig_shape = low.shape
+    orig_dtype = low.dtype
+    low_f = low.reshape(orig_shape[0], -1).to(torch.float32)
+    high_f = high.reshape(orig_shape[0], -1).to(torch.float32)
+    low_norm = torch.linalg.vector_norm(low_f, dim=1, keepdim=True)
+    high_norm = torch.linalg.vector_norm(high_f, dim=1, keepdim=True)
+    zero_norm = (low_norm < 1e-8) | (high_norm < 1e-8)
+    low_unit = low_f / low_norm.clamp_min(1e-8)
+    high_unit = high_f / high_norm.clamp_min(1e-8)
+    dot = (low_unit * high_unit).sum(dim=1, keepdim=True).clamp(-1.0, 1.0)
+    omega = torch.acos(dot)
+    so = torch.sin(omega)
+    linear = (1.0 - val) * low_f + val * high_f
+    slerp_out = (torch.sin((1.0 - val) * omega) / so.clamp_min(1e-6)) * low_f + (torch.sin(val * omega) / so.clamp_min(1e-6)) * high_f
+    use_linear = zero_norm | (dot > 0.9995) | (so.abs() < 1e-6)
+    res = torch.where(use_linear, linear, slerp_out)
+    return res.reshape(orig_shape).to(dtype=orig_dtype)
+
+
+def prepare_batch_noise(latent_image, seed, seeds=None, subseeds=None, subseed_strength=0.0):
     import torch
     import comfy.nested_tensor
     import comfy.sample
 
+    strength = float(subseed_strength or 0.0)
+    has_subseeds = subseeds is not None and (not isinstance(subseeds, (list, tuple)) or len(subseeds) > 0)
+    if not has_subseeds or not strength:
+        if not seeds or len(seeds) <= 1:
+            return comfy.sample.prepare_noise(latent_image, int(seeds[0]) if seeds else seed)
+        if getattr(latent_image, "is_nested", False):
+            tensors = latent_image.unbind()
+            if any(t.shape[0] != len(seeds) for t in tensors):
+                return comfy.sample.prepare_noise(latent_image, int(seeds[0]))
+            per_seed = [
+                comfy.sample.prepare_noise(comfy.nested_tensor.NestedTensor([t[i:i + 1] for t in tensors]), int(s)).unbind()
+                for i, s in enumerate(seeds)
+            ]
+            return comfy.nested_tensor.NestedTensor([
+                torch.cat([item[stream_idx] for item in per_seed], dim=0)
+                for stream_idx in range(len(tensors))
+            ])
+        if latent_image.shape[0] != len(seeds):
+            return comfy.sample.prepare_noise(latent_image, int(seeds[0]))
+        return torch.cat([comfy.sample.prepare_noise(latent_image[i:i + 1], int(s)) for i, s in enumerate(seeds)], dim=0)
+
+    sub_list = [int(s) for s in subseeds] if isinstance(subseeds, (list, tuple)) else [int(subseeds)]
+
+    def blend_single(lat, s, sub_s):
+        noise = comfy.sample.prepare_noise(lat, int(s))
+        subnoise = comfy.sample.prepare_noise(lat, int(sub_s))
+        if getattr(lat, "is_nested", False):
+            return comfy.nested_tensor.NestedTensor([
+                _slerp_noise(strength, n, sn) for n, sn in zip(noise.unbind(), subnoise.unbind())
+            ])
+        return _slerp_noise(strength, noise, subnoise)
+
     if not seeds or len(seeds) <= 1:
-        return comfy.sample.prepare_noise(latent_image, int(seeds[0]) if seeds else seed)
+        s0 = int(seeds[0]) if seeds else seed
+        return blend_single(latent_image, s0, sub_list[0])
     if getattr(latent_image, "is_nested", False):
         tensors = latent_image.unbind()
         if any(t.shape[0] != len(seeds) for t in tensors):
-            return comfy.sample.prepare_noise(latent_image, int(seeds[0]))
+            return blend_single(latent_image, int(seeds[0]), sub_list[0])
         per_seed = [
-            comfy.sample.prepare_noise(comfy.nested_tensor.NestedTensor([t[i:i + 1] for t in tensors]), int(s)).unbind()
+            blend_single(
+                comfy.nested_tensor.NestedTensor([t[i:i + 1] for t in tensors]),
+                int(s),
+                sub_list[i] if i < len(sub_list) else sub_list[0],
+            ).unbind()
             for i, s in enumerate(seeds)
         ]
         return comfy.nested_tensor.NestedTensor([
@@ -95,8 +159,11 @@ def prepare_batch_noise(latent_image, seed, seeds=None):
             for stream_idx in range(len(tensors))
         ])
     if latent_image.shape[0] != len(seeds):
-        return comfy.sample.prepare_noise(latent_image, int(seeds[0]))
-    return torch.cat([comfy.sample.prepare_noise(latent_image[i:i + 1], int(s)) for i, s in enumerate(seeds)], dim=0)
+        return blend_single(latent_image, int(seeds[0]), sub_list[0])
+    return torch.cat([
+        blend_single(latent_image[i:i + 1], int(s), sub_list[i] if i < len(sub_list) else sub_list[0])
+        for i, s in enumerate(seeds)
+    ], dim=0)
 
 
 def native_prepare_sampling(executor, model, noise_shape, conds, model_options=None, force_full_load=False, force_offload=False):
@@ -214,7 +281,7 @@ def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_
     has_rows = any(isinstance(x, dict) and '_batch_row' in x for cond in conds if cond is not None for x in cond)
     if getattr(x_in, 'is_nested', False) or x_in.shape[0] <= 1:
         return executor(model, conds, x_in, timestep, model_options)
-    if 'multigpu_clones' in model_options:
+    if not has_rows and 'multigpu_clones' in model_options:
         return executor(model, conds, x_in, timestep, model_options)
     if not has_rows and any(isinstance(x, dict) and 'default' in x for cond in conds if cond is not None for x in cond):
         return executor(model, conds, x_in, timestep, model_options)
@@ -375,7 +442,7 @@ class NativeDenoiser:
 
 def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, scheduler=None, sigmas=None, denoise=1.0,
                   cfg, denoise_mask=None, noise=None, callback=None, interruptible=True, preview=None, guider=None, p=None,
-                  downscale_ratio_temporal=None, seeds=None):
+                  downscale_ratio_temporal=None, seeds=None, subseeds=None, subseed_strength=0.0):
     import comfy.model_management
     import comfy.model_patcher
     import comfy.nested_tensor
@@ -400,7 +467,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     from modules_forge import multigpu
     unet = multigpu.apply_cfg_split(p, unet)
     if noise is None:
-        noise = prepare_batch_noise(latent, seed, seeds)
+        noise = prepare_batch_noise(latent, seed, seeds, subseeds=subseeds, subseed_strength=subseed_strength)
     if sigmas is None:
         sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler_name)
 
@@ -417,7 +484,8 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
                                                  native_prepare_sampling, guider.model_options, is_model_options=True)
     has_batch_rows = any(isinstance(d, (list, tuple)) and len(d) > 1 and isinstance(d[1], dict) and '_batch_row' in d[1]
                          for side in (positive, negative) if isinstance(side, (list, tuple)) for d in side)
-    if (not getattr(latent, 'is_nested', False) and latent.shape[0] > 1) or has_batch_rows:
+    exact_parity = bool(getattr(shared.opts, 'batch_seed_exact_parity', True))
+    if (exact_parity and not getattr(latent, 'is_nested', False) and latent.shape[0] > 1) or has_batch_rows:
         comfy.patcher_extension.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.CALC_COND_BATCH, "parallel_rows",
                                                      parallel_rows_calc_cond_batch, guider.model_options, is_model_options=True)
     denoiser = NativeDenoiser(p, len(sigmas) - 1, (len(sigmas) - 1) * (2 if second_order(sampler_name) else 1))
@@ -462,7 +530,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
 Stage = collections.namedtuple("Stage", ["unet", "positive", "negative", "cfg", "sampler", "sigmas", "transform", "guider"], defaults=[None, None])
 
 
-def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None, preview=None, seeds=None):
+def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callback=None, p=None, preview=None, seeds=None, subseeds=None, subseed_strength=0.0):
     import torch
     import comfy.nested_tensor
     from modules import shared
@@ -475,9 +543,10 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
             latent = stage.transform(latent)
         if index > 0:
             noise = comfy.nested_tensor.NestedTensor([torch.zeros_like(t) for t in latent.unbind()]) if latent.is_nested else torch.zeros_like(latent)
+        stage_kw = {"subseeds": subseeds if index == 0 else None, "subseed_strength": subseed_strength if index == 0 else 0.0}
         latent = sample_native(stage.unet, stage.positive, stage.negative, latent, seed=seed, seeds=seeds, sampler=stage.sampler,
                                steps=len(stage.sigmas) - 1, sigmas=stage.sigmas, cfg=stage.cfg, denoise_mask=denoise_mask,
-                               noise=noise, callback=callback, preview=preview, guider=stage.guider, p=p)
+                               noise=noise, callback=callback, preview=preview, guider=stage.guider, p=p, **stage_kw)
         if shared.state.interrupted or shared.state.skipped:
             break
     return latent
@@ -486,7 +555,7 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
 def sample_processing(p, mode):
     import torch
     import comfy.samplers
-    from modules import extra_networks, prompt_parser, sd_models, sd_samplers, sd_samplers_kdiffusion, sd_schedulers
+    from modules import extra_networks, prompt_parser, sd_models, sd_samplers, sd_samplers_kdiffusion, sd_schedulers, shared
     from modules.processing import DecodedSamples
     from modules_forge import lora_hooks, sampling_link
 
@@ -625,11 +694,22 @@ def sample_processing(p, mode):
 
     from modules_forge import vae_nan
     seed = None if p.seed is None else p.seeds[0]
-    samples = sample_stages(stages(), latent, seed=seed, seeds=getattr(p, "seeds", None), noise=noise, denoise_mask=mask, p=p)
+    samples = sample_stages(
+        stages(),
+        latent,
+        seed=seed,
+        seeds=getattr(p, "seeds", None),
+        subseeds=getattr(p, "subseeds", None),
+        subseed_strength=float(getattr(p, "subseed_strength", 0.0) or 0.0),
+        noise=noise,
+        denoise_mask=mask,
+        p=p,
+    )
     vae = p.sd_model.forge_objects.vae
+    exact_parity = bool(getattr(shared.opts, "batch_seed_exact_parity", True))
     decode_fn = (
         (lambda: torch.cat([vae.decode(samples[i:i + 1]) for i in range(samples.shape[0])], dim=0))
-        if isinstance(samples, torch.Tensor) and not getattr(samples, "is_nested", False) and samples.shape[0] > 1
+        if exact_parity and isinstance(samples, torch.Tensor) and not getattr(samples, "is_nested", False) and samples.shape[0] > 1
         else (lambda: vae.decode(samples))
     )
     images = vae_nan.decode_with_nan_fallback(vae, decode_fn, label="vae").movedim(-1, 1)
