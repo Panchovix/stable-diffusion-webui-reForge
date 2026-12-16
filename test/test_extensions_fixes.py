@@ -28,6 +28,7 @@ def extensions_checks():
     from comfy import controlnet as comfy_controlnet
     from comfy import model_management
     from modules import devices, modelloader, shared
+    from modules_forge import forge_memory
     from modules_forge.unet_patcher import UnetPatcher
 
     checks = {}
@@ -344,6 +345,59 @@ def extensions_checks():
     checks["UnetPatcher warns on CFG modifier collision and guards uniform_grad_mode when sys.meta_path is None"] = (
         len(notices) == 1 and meta_guard_ok
     )
+
+    # 10. NeverOOM cross-tab & Reload UI state reconciliation + non-CUDA device guard
+    saved_vram = model_management.vram_state
+    saved_active = neveroom_mod._unet_neveroom_active
+    saved_orig = neveroom_mod._original_vram_state
+    saved_vae_cfg = (
+        forge_memory.VAE_ALWAYS_TILED,
+        forge_memory.VAE_ENCODE_TILE_SIZE_X,
+        forge_memory.VAE_ENCODE_TILE_SIZE_Y,
+        forge_memory.VAE_DECODE_TILE_SIZE_X,
+        forge_memory.VAE_DECODE_TILE_SIZE_Y,
+    )
+    try:
+        model_management.vram_state = model_management.VRAMState.NORMAL_VRAM
+        neveroom_mod._unet_neveroom_active = False
+        neveroom_mod._original_vram_state = None
+        tab_a = neveroom_mod.NeverOOMForForge()
+        tab_b = neveroom_mod.NeverOOMForForge()
+        with mock.patch.object(model_management, "unload_all_models") as unload_mock, redirect_stdout(io.StringIO()):
+            tab_a.process(types.SimpleNamespace(), True, False, 512, 64)
+            after_tab_a = (model_management.vram_state, neveroom_mod._original_vram_state, unload_mock.call_count)
+            # Enabling on tab B must NOT clobber _original_vram_state with NO_VRAM
+            tab_b.process(types.SimpleNamespace(), True, False, 512, 64)
+            after_tab_b_on = (model_management.vram_state, neveroom_mod._original_vram_state, unload_mock.call_count)
+            # Reload UI creates a fresh instance; running with UNet NeverOOM off must restore NORMAL_VRAM
+            tab_reloaded = neveroom_mod.NeverOOMForForge()
+            tab_reloaded.process(types.SimpleNamespace(), False, False, 512, 64)
+            after_reload_off = (model_management.vram_state, neveroom_mod._unet_neveroom_active, unload_mock.call_count)
+
+        with mock.patch.object(torch.cuda, "is_available", return_value=True), \
+             mock.patch.object(devices, "device", torch.device("mps")), \
+             mock.patch.object(torch.cuda, "get_device_properties", side_effect=AssertionError("must not query CUDA properties for non-CUDA device")):
+            enc_fallback = tab_reloaded.get_rcmd_enc_tsize()
+            dec_fallback = tab_reloaded.get_rcmd_dec_tsize()
+
+        checks["NeverOOM reconciles UNet state across tabs/reloads without clobbering original_vram_state and guards non-CUDA devices"] = (
+            after_tab_a == (model_management.VRAMState.NO_VRAM, model_management.VRAMState.NORMAL_VRAM, 1)
+            and after_tab_b_on == (model_management.VRAMState.NO_VRAM, model_management.VRAMState.NORMAL_VRAM, 1)
+            and after_reload_off == (model_management.VRAMState.NORMAL_VRAM, False, 2)
+            and enc_fallback == 512
+            and dec_fallback == 64
+        )
+    finally:
+        model_management.vram_state = saved_vram
+        neveroom_mod._unet_neveroom_active = saved_active
+        neveroom_mod._original_vram_state = saved_orig
+        (
+            forge_memory.VAE_ALWAYS_TILED,
+            forge_memory.VAE_ENCODE_TILE_SIZE_X,
+            forge_memory.VAE_ENCODE_TILE_SIZE_Y,
+            forge_memory.VAE_DECODE_TILE_SIZE_X,
+            forge_memory.VAE_DECODE_TILE_SIZE_Y,
+        ) = saved_vae_cfg
 
     return checks
 

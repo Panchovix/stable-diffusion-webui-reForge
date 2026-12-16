@@ -53,6 +53,14 @@ def _commit_and_push(writer, filename, content, message, branch="main"):
     return _git(["rev-parse", "HEAD"], cwd=writer)
 
 
+def _commit_local(repo_dir, filename, content, message):
+    with open(os.path.join(repo_dir, filename), "w", encoding="utf-8") as f:
+        f.write(content)
+    _git(["add", filename], cwd=repo_dir)
+    _git(["commit", "-m", message], cwd=repo_dir)
+    return _git(["rev-parse", "HEAD"], cwd=repo_dir)
+
+
 def _clone_repo(remote, dest, branch=None):
     cmd = ["clone"]
     if branch is not None:
@@ -275,6 +283,109 @@ def test_git_terminal_prompt_disabled_on_check_and_fetch():
         assert reset_envs == [None], f"unexpected reset env: {observed}"
 
 
+def test_ahead_repo_reports_ahead_and_refuses_reset():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        local1 = _commit_local(clone, "file.txt", "local v2\n", "local ahead")
+
+        ext = _make_extension(clone)
+        ext.check_updates()
+        assert ext.can_update is False
+        assert ext.status == "ahead"
+
+        # Empty ls-remote fallback also detects ahead via tracking ref
+        orig_repo = extensions.Repo
+
+        class EmptyLsRemoteGit(orig_repo.GitCommandWrapperType):
+            def ls_remote(self, *args, **kwargs):
+                return ""
+
+        class EmptyLsRemoteRepo(orig_repo):
+            GitCommandWrapperType = EmptyLsRemoteGit
+
+        extensions.Repo = EmptyLsRemoteRepo
+        try:
+            ext.check_updates()
+        finally:
+            extensions.Repo = orig_repo
+        assert ext.can_update is False
+        assert ext.status == "ahead"
+
+        raised = False
+        try:
+            ext.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == local1
+        assert open(os.path.join(clone, "file.txt"), encoding="utf-8").read() == "local v2\n"
+
+
+def test_diverged_repo_reports_diverged_and_refuses_reset():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        local1 = _commit_local(clone, "local.txt", "local work\n", "local diverge")
+        _commit_and_push(writer, "remote.txt", "remote work\n", "remote diverge", branch="main")
+
+        ext = _make_extension(clone)
+        # Even before fetching remote commit, fetch_and_reset_hard must fetch, detect divergence, and refuse wiping local1
+        raised = False
+        try:
+            ext.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == local1
+        assert os.path.isfile(os.path.join(clone, "local.txt"))
+
+        # Now remote commit is local, so check_updates reports diverged
+        ext.check_updates()
+        assert ext.can_update is False
+        assert ext.status == "diverged"
+
+
+def test_dirty_tracked_repo_refuses_reset_but_allows_filemode_only():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        rev1 = _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        rev2 = _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+
+        tracked = os.path.join(clone, "file.txt")
+        with open(tracked, "w", encoding="utf-8") as f:
+            f.write("dirty local edit\n")
+
+        ext = _make_extension(clone)
+        raised = False
+        try:
+            ext.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev1
+        assert open(tracked, encoding="utf-8").read() == "dirty local edit\n"
+
+        # Filemode-only change with clean content must still update cleanly
+        with open(tracked, "w", encoding="utf-8") as f:
+            f.write("v1\n")
+        os.chmod(tracked, 0o755)
+        ext.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev2
+
+
 def main():
     tests = [
         test_fresh_clone_remote_advances_no_fetch_head,
@@ -285,6 +396,9 @@ def main():
         test_custom_branch_name_reforge,
         test_detached_head_reads_repo_info_and_checks_updates,
         test_git_terminal_prompt_disabled_on_check_and_fetch,
+        test_ahead_repo_reports_ahead_and_refuses_reset,
+        test_diverged_repo_reports_diverged_and_refuses_reset,
+        test_dirty_tracked_repo_refuses_reset_but_allows_filemode_only,
     ]
     failed = 0
     for fn in tests:

@@ -24,6 +24,17 @@ def _parse_bool(val: Any) -> bool:
     return str(val).strip().lower() in ("true", "1", "yes")
 
 
+def _claim_sampler_cfg_owner(p, owner_name, written_keys, had_existing_cfg_fn=False):
+    prev = getattr(p, "_sampler_cfg_owner", None)
+    if prev is not None:
+        prev_owner, prev_keys = prev
+        if prev_owner != owner_name and (had_existing_cfg_fn or any(k in p.extra_generation_params for k in prev_keys)):
+            for k in prev_keys:
+                p.extra_generation_params.pop(k, None)
+            print(f"Notice: {owner_name} replaced {prev_owner} as the active sampler_cfg_function modifier; dropped {prev_owner} infotext parameters")
+    p._sampler_cfg_owner = (owner_name, tuple(written_keys))
+
+
 def _set_freeu_xyz(p, x: Any, xs: Any, *, field: str):
     if not hasattr(p, "_freeu_xyz"):
         p._freeu_xyz = {}
@@ -379,6 +390,7 @@ class ClassicUnetTweaksForForge(scripts.Script):
             return
 
         seeds = getattr(p, "seeds", None) or [getattr(p, "seed", 0)]
+        had_existing_cfg_fn = p.sd_model.forge_objects.unet.model_options.get("sampler_cfg_function") is not None
         p.sd_model.forge_objects.unet = opModelSamplerLatentMegaModifier(
             p.sd_model.forge_objects.unet,
             sharpness_multiplier if sharpness_enabled else 0.0,
@@ -445,6 +457,7 @@ class ClassicUnetTweaksForForge(scripts.Script):
                 "latent_modifier_dynamic_enabled": True,
                 "latent_modifier_dyn_cfg_augmentation": dyn_cfg_augmentation,
             })
+        _claim_sampler_cfg_owner(p, "LatentModifier", extra_params.keys(), had_existing_cfg_fn)
         p.extra_generation_params.update(extra_params)
 
     def process_before_every_sampling(self, p, *script_args, **kwargs):

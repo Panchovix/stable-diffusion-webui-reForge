@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -442,6 +444,96 @@ def test_cfg_guidance_consolidation_and_api_aliases():
         assert exc.status_code == 422
 
 
+def test_rescale_cfg_no_false_notice_and_cfg_owner_cleanup():
+    import comfy.model_sampling
+    from modules_forge.unet_patcher import UnetPatcher
+
+    def _make_unet_patcher():
+        ms = type("DiscreteEPS", (comfy.model_sampling.ModelSamplingDiscrete, comfy.model_sampling.EPS), {})()
+
+        class _Dummy(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.model_sampling = ms
+                self.model_config = types.SimpleNamespace(unet_config={"model_channels": 320}, sampling_settings={})
+                self.latent_format = types.SimpleNamespace(process_in=lambda x: x, process_out=lambda x: x)
+
+        cpu = torch.device("cpu")
+        return UnetPatcher(_Dummy(), load_device=cpu, offload_device=cpu)
+
+    cfg_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_cfg_guidance")
+    cfg_mod = _load_module("test_cfg_guidance_owner", os.path.join(cfg_root, "scripts", "cfg_guidance.py"), extra_sys_path=cfg_root)
+    cut_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_classic_unet_tweaks")
+    cut_mod = _load_module("test_cut_owner", os.path.join(cut_root, "scripts", "classic_unet_tweaks.py"), extra_sys_path=cut_root)
+
+    cfg_script = cfg_mod.CfgGuidanceForForge()
+    cut_script = cut_mod.ClassicUnetTweaksForForge()
+
+    # 1. Normal non-flow RescaleCFG alone produces zero false self-override notice
+    p_solo = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=_make_unet_patcher())),
+        extra_generation_params={},
+    )
+    buf_solo = io.StringIO()
+    with contextlib.redirect_stdout(buf_solo):
+        cfg_script.apply_rescale_cfg(p_solo, enabled=True, version="Normal", multiplier=0.7)
+    assert "overriding sampler_cfg_function" not in buf_solo.getvalue(), buf_solo.getvalue()
+    assert p_solo.extra_generation_params == {
+        "rescale_cfg_enabled": True,
+        "rescale_cfg_version": "Normal",
+        "rescale_cfg_multiplier": 0.7,
+    }
+
+    # 2. DynamicThresholding followed by Normal RescaleCFG prints one real collision notice (not self-override) and drops dynthres_* infotext keys
+    p_dt_res = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=_make_unet_patcher())),
+        extra_generation_params={},
+    )
+    buf_dt_res = io.StringIO()
+    with contextlib.redirect_stdout(buf_dt_res):
+        cfg_script.apply_dynamic_thresholding(
+            p_dt_res,
+            True, False, 7.0, 0.99, "Constant", 0.0, "Constant", 0.0, 1.0, "enable", "MEAN", "AD", 1.0,
+        )
+        cfg_script.apply_rescale_cfg(p_dt_res, enabled=True, version="Normal", multiplier=0.65)
+    out_dt_res = buf_dt_res.getvalue()
+    assert out_dt_res.count("overriding sampler_cfg_function") == 1, out_dt_res
+    assert "safe_rescale_cfg" not in out_dt_res, out_dt_res
+    assert "RescaleCFG replaced DynamicThresholding" in out_dt_res, out_dt_res
+    assert all(not k.startswith("dynthres_") for k in p_dt_res.extra_generation_params), p_dt_res.extra_generation_params
+    assert p_dt_res.extra_generation_params == {
+        "rescale_cfg_enabled": True,
+        "rescale_cfg_version": "Normal",
+        "rescale_cfg_multiplier": 0.65,
+    }
+
+    # 3. LatentModifier followed by DynamicThresholding drops latent_modifier_* infotext keys
+    p_lm_dt = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=_make_unet_patcher())),
+        extra_generation_params={},
+        seeds=[42],
+    )
+    buf_lm_dt = io.StringIO()
+    with contextlib.redirect_stdout(buf_lm_dt):
+        cut_script.apply_latent_modifier(
+            p_lm_dt,
+            True, 1.5, "anisotropic", "None",
+            False, 0.0, "reinhard", 100.0, 0.0,
+            False, "gaussian", "add", 0.0, 100, "subtract", 0.0, 0.0,
+            False, 127, 0.0, "hard_clamp", 5.0, 0.0,
+            False, "None",
+        )
+        assert "latent_modifier_sharpness_enabled" in p_lm_dt.extra_generation_params
+        cfg_script.apply_dynamic_thresholding(
+            p_lm_dt,
+            True, True, 7.0, 0.99, "Constant", 0.0, "Constant", 0.0, 1.0, "enable", "MEAN", "AD", 1.0,
+        )
+    out_lm_dt = buf_lm_dt.getvalue()
+    assert "DynamicThresholding replaced LatentModifier" in out_lm_dt, out_lm_dt
+    assert all(not k.startswith("latent_modifier_") for k in p_lm_dt.extra_generation_params), p_lm_dt.extra_generation_params
+    assert p_lm_dt.extra_generation_params["dynthres_enabled"] is True
+
+
 def main():
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
     with tempfile.TemporaryDirectory() as data:
@@ -459,6 +551,7 @@ def main():
             test_dynamic_thresholding_flow_bf16,
             test_dit_guidance_slg_and_nag,
             test_cfg_guidance_consolidation_and_api_aliases,
+            test_rescale_cfg_no_false_notice_and_cfg_owner_cleanup,
         ]
         for fn in tests:
             fn()

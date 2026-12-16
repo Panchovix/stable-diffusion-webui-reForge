@@ -6,13 +6,30 @@ from modules import scripts
 from comfy import model_management
 from modules_forge import forge_memory
 
+_unet_neveroom_active = False
+_original_vram_state = None
+
 
 class NeverOOMForForge(scripts.Script):
     sorting_priority = 18
 
-    def __init__(self):
-        self.previous_unet_enabled = False
-        self.original_vram_state = model_management.vram_state
+    @property
+    def previous_unet_enabled(self):
+        return _unet_neveroom_active
+
+    @previous_unet_enabled.setter
+    def previous_unet_enabled(self, value):
+        global _unet_neveroom_active
+        _unet_neveroom_active = bool(value)
+
+    @property
+    def original_vram_state(self):
+        return model_management.vram_state if _original_vram_state is None else _original_vram_state
+
+    @original_vram_state.setter
+    def original_vram_state(self, value):
+        global _original_vram_state
+        _original_vram_state = value
 
     def title(self):
         return "Never OOM Integrated"
@@ -25,7 +42,7 @@ class NeverOOMForForge(scripts.Script):
     pkuliyi2015/multidiffusion-upscaler-for-automatic1111
     """
     def get_rcmd_enc_tsize(self):
-        if torch.cuda.is_available() and devices.device not in ['cpu', devices.cpu]:
+        if torch.cuda.is_available() and getattr(devices.device, "type", None) == "cuda":
             total_memory = torch.cuda.get_device_properties(devices.device).total_memory // 2**20
             if   total_memory > 16*1000: ENCODER_TILE_SIZE = 3072
             elif total_memory > 12*1000: ENCODER_TILE_SIZE = 2048
@@ -35,7 +52,7 @@ class NeverOOMForForge(scripts.Script):
         return ENCODER_TILE_SIZE
 
     def get_rcmd_dec_tsize(self):
-        if torch.cuda.is_available() and devices.device not in ['cpu', devices.cpu]:
+        if torch.cuda.is_available() and getattr(devices.device, "type", None) == "cuda":
             total_memory = torch.cuda.get_device_properties(devices.device).total_memory // 2**20
             if   total_memory > 30*1000: DECODER_TILE_SIZE = 256
             elif total_memory > 16*1000: DECODER_TILE_SIZE = 192
@@ -54,7 +71,9 @@ class NeverOOMForForge(scripts.Script):
         return unet_enabled, vae_enabled, encoder_tile_size, decoder_tile_size
 
     def process(self, p, *script_args, **kwargs):
+        global _unet_neveroom_active, _original_vram_state
         unet_enabled, vae_enabled, encoder_tile_size, decoder_tile_size = script_args
+        unet_enabled = bool(unet_enabled)
 
         if unet_enabled:
             print('NeverOOM Enabled for UNet (always maximize offload)')
@@ -68,15 +87,17 @@ class NeverOOMForForge(scripts.Script):
         forge_memory.VAE_ALWAYS_TILED = vae_enabled
         forge_memory.VAE_ENCODE_TILE_SIZE_X = forge_memory.VAE_ENCODE_TILE_SIZE_Y = encoder_tile_size
         forge_memory.VAE_DECODE_TILE_SIZE_X = forge_memory.VAE_DECODE_TILE_SIZE_Y = decoder_tile_size
-        if self.previous_unet_enabled != unet_enabled:
+        if _unet_neveroom_active != unet_enabled:
             model_management.unload_all_models()
             if unet_enabled:
-                self.original_vram_state = model_management.vram_state
+                _original_vram_state = model_management.vram_state
                 model_management.vram_state = model_management.VRAMState.NO_VRAM
             else:
-                model_management.vram_state = self.original_vram_state
+                if _original_vram_state is not None:
+                    model_management.vram_state = _original_vram_state
+                _original_vram_state = None
             print(f'VRAM State Changed To {model_management.vram_state.name}')
-            self.previous_unet_enabled = unet_enabled
+            _unet_neveroom_active = unet_enabled
 
         return
     

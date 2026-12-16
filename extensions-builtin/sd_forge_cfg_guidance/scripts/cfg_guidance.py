@@ -64,6 +64,17 @@ def _parse_bool(value):
     return str(value).strip().lower() in ("true", "1", "yes", "on")
 
 
+def _claim_sampler_cfg_owner(p, owner_name, written_keys, had_existing_cfg_fn=False):
+    prev = getattr(p, "_sampler_cfg_owner", None)
+    if prev is not None:
+        prev_owner, prev_keys = prev
+        if prev_owner != owner_name and (had_existing_cfg_fn or any(k in p.extra_generation_params for k in prev_keys)):
+            for k in prev_keys:
+                p.extra_generation_params.pop(k, None)
+            print(f"Notice: {owner_name} replaced {prev_owner} as the active sampler_cfg_function modifier; dropped {prev_owner} infotext parameters")
+    p._sampler_cfg_owner = (owner_name, tuple(written_keys))
+
+
 def _set_mahiro_xyz(p, x: Any, xs: Any, *, field: str):
     p._mahiro_xyz = {**(getattr(p, "_mahiro_xyz", None) or {}), field: x}
 
@@ -770,6 +781,7 @@ class CfgGuidanceForForge(scripts.Script):
         interpolate_phi = float(params["interpolate_phi"])
 
         unet = p.sd_model.forge_objects.unet
+        had_existing_cfg_fn = unet.model_options.get("sampler_cfg_function") is not None
         if simple_mode:
             unet = opDynamicThresholdingSimpleNode(unet, mimic_scale, threshold_percentile)[0]
         else:
@@ -780,14 +792,14 @@ class CfgGuidanceForForge(scripts.Script):
             )[0]
 
         p.sd_model.forge_objects.unet = unet
-        p.extra_generation_params.update({
+        extra_params = {
             "dynthres_enabled": True,
             "dynthres_simple_mode": simple_mode,
             "dynthres_mimic_scale": mimic_scale,
             "dynthres_threshold_percentile": threshold_percentile,
-        })
+        }
         if not simple_mode:
-            p.extra_generation_params.update({
+            extra_params.update({
                 "dynthres_mimic_mode": mimic_mode,
                 "dynthres_mimic_scale_min": mimic_scale_min,
                 "dynthres_cfg_mode": cfg_mode,
@@ -798,6 +810,8 @@ class CfgGuidanceForForge(scripts.Script):
                 "dynthres_variability_measure": variability_measure,
                 "dynthres_interpolate_phi": interpolate_phi,
             })
+        _claim_sampler_cfg_owner(p, "DynamicThresholding", extra_params.keys(), had_existing_cfg_fn)
+        p.extra_generation_params.update(extra_params)
 
     def apply_rescale_cfg(self, p, enabled=False, version="Normal", multiplier=0.7):
         xyz = getattr(p, "_rescale_xyz", {})
@@ -811,6 +825,7 @@ class CfgGuidanceForForge(scripts.Script):
             return
 
         unet = p.sd_model.forge_objects.unet.clone()
+        had_existing_cfg_fn = unet.model_options.get("sampler_cfg_function") is not None
         multiplier = float(multiplier)
         if version == "Alternative":
             unet = AltRescaleCFG().patch(unet, multiplier)[0]
@@ -840,13 +855,16 @@ class CfgGuidanceForForge(scripts.Script):
                     x_rescaled = x_cfg * (ro_pos / ro_cfg)
                     x_final = multiplier * x_rescaled + (1.0 - multiplier) * x_cfg
                     return x_orig - (x - x_final * sigma / (sigma * sigma + 1.0) ** 0.5)
+                unet.model_options.pop("sampler_cfg_function", None)
                 unet.set_model_sampler_cfg_function(safe_rescale_cfg)
         p.sd_model.forge_objects.unet = unet
-        p.extra_generation_params.update({
+        extra_params = {
             "rescale_cfg_enabled": True,
             "rescale_cfg_version": version,
             "rescale_cfg_multiplier": multiplier,
-        })
+        }
+        _claim_sampler_cfg_owner(p, "RescaleCFG", extra_params.keys(), had_existing_cfg_fn)
+        p.extra_generation_params.update(extra_params)
 
     def apply_apg(self, p, *args):
         if len(args) < 8:
