@@ -601,13 +601,14 @@ class ControlNetForForgeOfficial(scripts.Script):
         }
 
         # The unit's mode is an enum by now (external_code.to_processing_unit); a string from elsewhere still counts.
-        if unit.control_mode in (external_code.ControlMode.CONTROL, external_code.ControlMode.CONTROL.value):
-            params.model.positive_advanced_weighting = soft_weighting.copy()
-            params.model.negative_advanced_weighting = zero_weighting.copy()
+        if getattr(params.preprocessor, 'show_control_mode', True):
+            if unit.control_mode in (external_code.ControlMode.CONTROL, external_code.ControlMode.CONTROL.value):
+                params.model.positive_advanced_weighting = soft_weighting.copy()
+                params.model.negative_advanced_weighting = zero_weighting.copy()
 
-        if unit.control_mode in (external_code.ControlMode.PROMPT, external_code.ControlMode.PROMPT.value):
-            params.model.positive_advanced_weighting = soft_weighting.copy()
-            params.model.negative_advanced_weighting = soft_weighting.copy()
+            if unit.control_mode in (external_code.ControlMode.PROMPT, external_code.ControlMode.PROMPT.value):
+                params.model.positive_advanced_weighting = soft_weighting.copy()
+                params.model.negative_advanced_weighting = soft_weighting.copy()
 
         if is_hr_pass and params.preprocessor.use_soft_projection_in_hr_fix:
             params.model.positive_advanced_weighting = soft_weighting.copy()

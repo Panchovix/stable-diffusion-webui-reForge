@@ -865,15 +865,21 @@ class IPAdapterApply:
                 patch_kwargs["number"] += 1
             set_model_patch_replace(work_model, patch_kwargs, ("middle", 0))
         else:
-            if any(x < 0 for x in target_blocks):
+            def _scale_weight(weight_val, factor):
+                if isinstance(weight_val, list):
+                    return [w * factor for w in weight_val]
+                return weight_val * factor
+
+            if any(x < 0 for x in target_blocks) and not isinstance(self.weight, list):
                 logger.debug(f"IPAdapter setting weight_type to linear due to negative weight(s)")
                 patch_kwargs["weight_type"] = "linear"
             bw_index = 0
             for id in [4,5,7,8]: # id of input_blocks that have cross attention
                 block_indices = range(2) if id in [4, 5] else range(10) # transformer_depth
                 for index in block_indices:
-                    patch_kwargs["weight"] = self.weight * target_blocks[bw_index]
-                    logger.debug(f"IPAdapter Patch IN{id:02}-{index:02} @ {self.weight * target_blocks[bw_index]}")
+                    scaled = _scale_weight(self.weight, target_blocks[bw_index])
+                    patch_kwargs["weight"] = scaled
+                    logger.debug(f"IPAdapter Patch IN{id:02}-{index:02} @ {scaled}")
                     set_model_patch_replace(work_model, patch_kwargs, ("input", id, index))
                     patch_kwargs["number"] += 1
                 bw_index += 1
@@ -882,16 +888,18 @@ class IPAdapterApply:
             for id in range(6): # id of output_blocks that have cross attention
                 block_indices = range(2) if id in [3, 4, 5] else range(10) # transformer_depth
                 for index in block_indices:
-                    patch_kwargs["weight"] = self.weight * target_blocks[bw_index]
-                    logger.debug(f"IPAdapter Patch OUT{id:02}-{index:02} @ {self.weight * target_blocks[bw_index]}")
+                    scaled = _scale_weight(self.weight, target_blocks[bw_index])
+                    patch_kwargs["weight"] = scaled
+                    logger.debug(f"IPAdapter Patch OUT{id:02}-{index:02} @ {scaled}")
                     set_model_patch_replace(work_model, patch_kwargs, ("output", id, index))
                     patch_kwargs["number"] += 1
                 bw_index += 1
                 
             bw_index = 4    
             for index in range(10):
-                patch_kwargs["weight"] = self.weight * target_blocks[bw_index]
-                logger.debug(f"IPAdapter Patch MID0-{index:02} @ {self.weight * target_blocks[bw_index]}")
+                scaled = _scale_weight(self.weight, target_blocks[bw_index])
+                patch_kwargs["weight"] = scaled
+                logger.debug(f"IPAdapter Patch MID0-{index:02} @ {scaled}")
                 set_model_patch_replace(work_model, patch_kwargs, ("middle", 0, index))
                 patch_kwargs["number"] += 1
             

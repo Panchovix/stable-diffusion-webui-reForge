@@ -243,12 +243,12 @@ class IPAdapterPatcher(ControlModelPatcher):
         else:
             cond = dict(cond)
 
-        if self.positive_advanced_weighting is None:
+        if isinstance(self.positive_advanced_weighting, (list, tuple)):
+            weight = list(self.positive_advanced_weighting)
+            cond["weight_type"] = "advanced"
+        else:
             weight = self.strength
             cond["weight_type"] = "original"
-        else:
-            weight = self.positive_advanced_weighting
-            cond["weight_type"] = "advanced"
 
         unet = opIPAdapterApply(
             ipadapter=self.ip_adapter,

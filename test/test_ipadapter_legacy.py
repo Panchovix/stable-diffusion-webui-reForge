@@ -144,6 +144,104 @@ def ipadapter_legacy_checks():
         and "weight_type" not in legacy_clip_plus
     )
 
+    # 5) IP-Adapter ignores dict soft_weighting (non-Balanced Control Mode) and handles list advanced_weighting on SD1.5 & SDXL
+    soft_dict = {"input": [0.5] * 12, "middle": [1.0], "output": [0.5] * 12}
+    std_sd15_kv = {
+        "image_proj": std_sd15["image_proj"],
+        "ip_adapter": {
+            "1.to_k_ip.weight": torch.zeros((768, 768), dtype=torch.float32),
+            "1.to_v_ip.weight": torch.zeros((768, 768), dtype=torch.float32),
+        },
+    }
+
+    patcher_std_dict = ipa_mod.IPAdapterPatcher(std_sd15_kv, "ip-adapter_sd15_dict_test.safetensors")
+    patcher_std_dict.strength = 0.75
+    patcher_std_dict.positive_advanced_weighting = soft_dict
+    proc_std_dict = make_process()
+    patcher_std_dict.process_before_every_sampling(proc_std_dict, legacy_clip_std, None)
+    attn2_std_dict = proc_std_dict.sd_model.forge_objects.unet.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
+    # Invoke one SD1.5 attn2 patch directly to prove no AssertionError on dict weight
+    first_patch = next(iter(attn2_std_dict.values()))
+    q_dummy = torch.zeros((2, 16, 768), dtype=torch.float32)
+    kv_dummy = torch.zeros((2, 4, 768), dtype=torch.float32)
+    patch_out_dict = first_patch(
+        q_dummy, kv_dummy, kv_dummy,
+        {"cond_or_uncond": [0, 1], "n_heads": 8, "original_shape": (2, 4, 4, 4), "sigmas": torch.tensor([1.0]), "transformer_index": 0},
+    )
+
+    patcher_xl_dict = ipa_mod.IPAdapterPatcher(plus_sdxl, "ip-adapter-plus_sdxl_vit-h.safetensors")
+    patcher_xl_dict.strength = 0.8
+    patcher_xl_dict.positive_advanced_weighting = soft_dict
+    proc_xl_dict = make_process()
+    patcher_xl_dict.process_before_every_sampling(proc_xl_dict, legacy_clip_plus, None)
+    attn2_xl_dict = proc_xl_dict.sd_model.forge_objects.unet.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
+
+    # Legitimate list advanced_weighting on SDXL scales element-wise without TypeError
+    patcher_xl_list = ipa_mod.IPAdapterPatcher(plus_sdxl, "ip-adapter-plus_sdxl_vit-h.safetensors")
+    patcher_xl_list.positive_advanced_weighting = [0.6] * 70
+    patcher_xl_list.target_blocks = ",".join(["0.5"] * 11)
+    proc_xl_list = make_process()
+    patcher_xl_list.process_before_every_sampling(proc_xl_list, legacy_clip_plus, None)
+    attn2_xl_list = proc_xl_list.sd_model.forge_objects.unet.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
+
+    # ControlNet UI resets control_mode to Balanced when show_control_mode is False, and controlnet.py skips soft_weighting
+    from unittest import mock
+    from lib_controlnet import external_code, global_state
+    from lib_controlnet.controlnet_ui.controlnet_ui_group import ControlNetUiGroup
+    cn_script_path = os.path.join(CN_ROOT, "scripts", "controlnet.py")
+    cn_spec = importlib.util.spec_from_file_location("test_cn_script_ipa", cn_script_path)
+    cn_mod = importlib.util.module_from_spec(cn_spec)
+    cn_spec.loader.exec_module(cn_mod)
+
+    fake_preproc = types.SimpleNamespace(
+        name="ip-adapter_clip_sd15",
+        show_control_mode=False,
+        use_soft_projection_in_hr_fix=False,
+        process_before_every_sampling=lambda p, c, m, *a, **k: (c, m),
+    )
+    with mock.patch.object(global_state, "get_preprocessor", return_value=fake_preproc), \
+         mock.patch.object(global_state, "get_filtered_controlnet_names", return_value=["None"]):
+        _, cm_upd = ControlNetUiGroup.model_changed("IP-Adapter", "ip-adapter_clip_sd15")
+
+    seen_adv = []
+    fake_model = types.SimpleNamespace(
+        strength=1.0, start_percent=0.0, end_percent=1.0,
+        positive_advanced_weighting=None, negative_advanced_weighting=None,
+        advanced_frame_weighting=None, advanced_sigma_weighting=None,
+        target_blocks=None, control_type=None,
+        process_before_every_sampling=lambda p, c, m, *a, **k: seen_adv.append(fake_model.positive_advanced_weighting),
+    )
+    fake_unit = external_code.ControlNetUnit(
+        enabled=True,
+        control_mode=external_code.ControlMode.CONTROL,
+        weight=0.7,
+        guidance_start=0.0,
+        guidance_end=1.0,
+    )
+    fake_params = types.SimpleNamespace(
+        unit=fake_unit,
+        model=fake_model,
+        preprocessor=fake_preproc,
+        unet_model_class=None,
+        control_cond=torch.zeros((1, 3, 8, 8)),
+        control_mask=None,
+        control_cond_for_hr_fix=None,
+        control_mask_for_hr_fix=None,
+    )
+    cn_inst = cn_mod.ControlNetForForgeOfficial()
+    fake_p = types.SimpleNamespace(is_hr_pass=False, iteration=0, batch_size=1, sd_model=types.SimpleNamespace(is_sdxl=True))
+    cn_inst.process_unit_before_every_sampling(fake_p, fake_unit, fake_params)
+
+    checks["IP-Adapter survives non-Balanced Control Mode (dict soft_weighting), supports list advanced_weighting on SDXL, and ControlNet resets/skips control_mode when hidden"] = (
+        len(attn2_std_dict) == 16
+        and patch_out_dict.shape == q_dummy.shape
+        and len(attn2_xl_dict) > 0
+        and len(attn2_xl_list) > 0
+        and cm_upd.get("visible") is False
+        and cm_upd.get("value") == external_code.ControlMode.BALANCED.value
+        and seen_adv == [None]
+    )
+
     return checks
 
 

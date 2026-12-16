@@ -791,9 +791,11 @@ class ControlNetUiGroup(object):
         from modules_forge import native_pipeline
         preprocessor = global_state.get_preprocessor(module)
         native = native_pipeline.applies(sd_models.model_data.sd_model)
+        show_mode = preprocessor is not None and preprocessor.show_control_mode and not native
+        cm_update = gr.update(visible=True) if show_mode else gr.update(visible=False, value=external_code.ControlMode.BALANCED.value)
         return (
             gr.update(choices=global_state.get_filtered_controlnet_names(type_filter)),
-            gr.update(visible=preprocessor is not None and preprocessor.show_control_mode and not native),
+            cm_update,
         )
 
     def register_model_changed(self, settings_json):
@@ -865,6 +867,8 @@ class ControlNetUiGroup(object):
             if pp:
                 slider_resolution_kwargs['visible'] = False
 
+            show_mode = preprocessor.show_control_mode and not native
+            cm_update = gr.update(visible=True) if show_mode else gr.update(visible=False, value=external_code.ControlMode.BALANCED.value)
             grs = [
                 gr.update(**slider_resolution_kwargs),
                 gr.update(**preprocessor.slider_1.gradio_update_kwargs.copy()),
@@ -872,7 +876,7 @@ class ControlNetUiGroup(object):
                 gr.update(visible=True),
                 gr.update(visible=not preprocessor.do_not_need_model),
                 gr.update(visible=not preprocessor.do_not_need_model),
-                gr.update(visible=preprocessor.show_control_mode and not native),
+                cm_update,
             ]
 
             return grs
