@@ -58,7 +58,7 @@ def kohya_infotext_checks():
         len(script.kohya_infotext_fields) == len(components) == 8
         and [comp for comp, _ in script.kohya_infotext_fields] == list(components)
         and restored == {
-            "Enabled": True,
+            "Enable Kohya HRFix": True,
             "Block Number": 4,
             "Downscale Factor": 1.75,
             "Start Percent": 0.1,

@@ -192,6 +192,8 @@ def test_classic_unet_tweaks_consolidation():
     with gr.Blocks():
         controls = script.ui()
     assert len(controls) == 48
+    unet_labels = [getattr(c, "label", None) for c in controls if getattr(c, "label", None)]
+    assert len(unet_labels) == len(set(unet_labels)), f"Duplicate labels in Classic UNet Tweaks: {unet_labels}"
     for idx in feature_gate.GATES["Classic UNet Tweaks"].enabled:
         assert isinstance(controls[idx], gr.Checkbox), f"Index {idx} is not a Checkbox"
 
@@ -362,6 +364,17 @@ def test_cfg_guidance_consolidation_and_api_aliases():
     with gr.Blocks():
         controls = script.ui()
     assert len(controls) == 56
+    cfg_labels = [getattr(c, "label", None) for c in controls if getattr(c, "label", None)]
+    assert len(cfg_labels) == len(set(cfg_labels)), f"Duplicate labels in CFG & Guidance: {cfg_labels}"
+    from modules.ui_loadsave import UiLoadsave
+    with tempfile.TemporaryDirectory() as td_cfg:
+        ls = UiLoadsave(os.path.join(td_cfg, "ui-config.json"))
+        for comp in controls:
+            ls.add_component("customscript/cfg_guidance.py/txt2img/" + (getattr(comp, "label", None) or ""), comp)
+        # SLG Start/End (idx 31, 32) and NAG Start/End (idx 37, 38) keep independent defaults
+        assert controls[31].value == 0.01 and controls[32].value == 0.15
+        assert controls[37].value == 0.0 and controls[38].value == 1.0
+        assert controls[37].step == 0.01 and controls[38].step == 0.01
     assert isinstance(controls[39], gr.Checkbox)
     assert isinstance(controls[40], gr.Radio)
 

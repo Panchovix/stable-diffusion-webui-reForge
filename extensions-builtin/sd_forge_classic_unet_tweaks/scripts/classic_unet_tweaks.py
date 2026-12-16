@@ -53,7 +53,7 @@ class ClassicUnetTweaksForForge(scripts.Script):
         with gr.Accordion(open=False, label=self.title()):
             with gr.Tabs():
                 with gr.Tab("FreeU"):
-                    freeu_enabled = gr.Checkbox(label="Enabled", value=False)
+                    freeu_enabled = gr.Checkbox(label="Enable FreeU", value=False)
                     freeu_b1 = gr.Slider(label="B1", minimum=0, maximum=2, step=0.01, value=1.01)
                     freeu_b2 = gr.Slider(label="B2", minimum=0, maximum=2, step=0.01, value=1.02)
                     freeu_s1 = gr.Slider(label="S1", minimum=0, maximum=4, step=0.01, value=0.99)
@@ -63,19 +63,19 @@ class ClassicUnetTweaksForForge(scripts.Script):
                         freeu_end = gr.Slider(label="End step", minimum=0.0, maximum=1.0, step=0.01, value=1.0)
 
                 with gr.Tab("SelfAttentionGuidance (SAG)"):
-                    sag_enabled = gr.Checkbox(label="Enabled", value=False)
+                    sag_enabled = gr.Checkbox(label="Enable SAG", value=False)
                     sag_scale = gr.Slider(label="Scale", minimum=-2.0, maximum=5.0, step=0.01, value=0.5)
                     sag_blur_sigma = gr.Slider(label="Blur Sigma", minimum=0.0, maximum=10.0, step=0.01, value=2.0)
 
                 with gr.Tab("HyperTile"):
-                    hypertile_enabled = gr.Checkbox(label="Enabled", value=False)
+                    hypertile_enabled = gr.Checkbox(label="Enable HyperTile", value=False)
                     hypertile_tile_size = gr.Slider(label="Tile Size", minimum=1, maximum=2048, step=1, value=256)
                     hypertile_swap_size = gr.Slider(label="Swap Size", minimum=1, maximum=128, step=1, value=2)
                     hypertile_max_depth = gr.Slider(label="Max Depth", minimum=0, maximum=10, step=1, value=0)
                     hypertile_scale_depth = gr.Checkbox(label="Scale Depth", value=False)
 
                 with gr.Tab("Kohya HRFix"):
-                    kohya_enabled = gr.Checkbox(label="Enabled", value=False)
+                    kohya_enabled = gr.Checkbox(label="Enable Kohya HRFix", value=False)
                     kohya_block_number = gr.Slider(label="Block Number", value=3, minimum=1, maximum=32, step=1)
                     kohya_downscale_factor = gr.Slider(label="Downscale Factor", value=2.0, minimum=0.1, maximum=9.0, step=0.001)
                     kohya_start_percent = gr.Slider(label="Start Percent", value=0.0, minimum=0.0, maximum=1.0, step=0.001)

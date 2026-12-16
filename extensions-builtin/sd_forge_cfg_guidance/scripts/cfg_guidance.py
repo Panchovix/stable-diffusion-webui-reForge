@@ -386,7 +386,7 @@ class CfgGuidanceForForge(scripts.Script):
                 with gr.Tab("DynamicThresholding (CFG-Fix)"):
                     with gr.Row():
                         dt_enabled = gr.Checkbox(
-                            label="Enabled",
+                            label="Enable Dynamic Thresholding",
                             value=False,
                             info="Enable Dynamic Thresholding for the current generation",
                         )
@@ -512,7 +512,7 @@ class CfgGuidanceForForge(scripts.Script):
                     with gr.Tabs():
                         with gr.Tab("Skip Layer Guidance (SLG)"):
                             with gr.Row():
-                                slg_enabled = gr.Checkbox(label="Enabled", value=False)
+                                slg_enabled = gr.Checkbox(label="Enable Skip Layer Guidance", value=False)
                                 slg_mode = gr.Radio(
                                     label="Mode",
                                     choices=["Full (CFG+SLG)", "Simple (Uncond only)"],
@@ -525,18 +525,18 @@ class CfgGuidanceForForge(scripts.Script):
                                 slg_scale = gr.Slider(label="Scale", minimum=0.0, maximum=10.0, step=0.1, value=3.0)
                                 slg_rescaling_scale = gr.Slider(label="Rescaling scale", minimum=0.0, maximum=10.0, step=0.01, value=0.0)
                             with gr.Row():
-                                slg_start_percent = gr.Slider(label="Start percent", minimum=0.0, maximum=1.0, step=0.001, value=0.01)
-                                slg_end_percent = gr.Slider(label="End percent", minimum=0.0, maximum=1.0, step=0.001, value=0.15)
+                                slg_start_percent = gr.Slider(label="SLG Start percent", minimum=0.0, maximum=1.0, step=0.001, value=0.01)
+                                slg_end_percent = gr.Slider(label="SLG End percent", minimum=0.0, maximum=1.0, step=0.001, value=0.15)
 
                         with gr.Tab("Normalized Attention Guidance (NAG)"):
-                            nag_enabled = gr.Checkbox(label="Enabled", value=False)
+                            nag_enabled = gr.Checkbox(label="Enable Normalized Attention Guidance", value=False)
                             with gr.Row():
                                 nag_scale = gr.Slider(label="NAG Scale", minimum=0.0, maximum=50.0, step=0.1, value=5.0)
                                 nag_alpha = gr.Slider(label="NAG Alpha", minimum=0.0, maximum=1.0, step=0.01, value=0.5)
                                 nag_tau = gr.Slider(label="NAG Tau", minimum=1.0, maximum=10.0, step=0.01, value=1.5)
                             with gr.Row():
-                                nag_start_percent = gr.Slider(label="Start percent", minimum=0.0, maximum=1.0, step=0.01, value=0.0)
-                                nag_end_percent = gr.Slider(label="End percent", minimum=0.0, maximum=1.0, step=0.01, value=1.0)
+                                nag_start_percent = gr.Slider(label="NAG Start percent", minimum=0.0, maximum=1.0, step=0.01, value=0.0)
+                                nag_end_percent = gr.Slider(label="NAG End percent", minimum=0.0, maximum=1.0, step=0.01, value=1.0)
 
                 with gr.Tab("Advanced Model Sampling"):
                     gr.HTML("<p><i>Adjust the settings for Advanced Model Sampling.</i></p>")
