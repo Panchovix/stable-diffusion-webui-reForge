@@ -59,11 +59,12 @@ def run_checks():
         family_hints.RECIPES['qwen_edit'] == {'function': 'qwen.text_encode_qwen_image_edit', 'applies_to': 'encode'}
         and qwen_family.recipes == ('qwen_edit_plus', 'qwen_edit', 'style_ref')
         and qwen_family.defaults == {'recipes': {'qwen_edit_plus': {}}}
-        and list(qwen_family.variants) == ['edit_2509', 'edit']
+        and list(qwen_family.variants) == ['edit_2509', 'edit_2511', 'edit']
         and family_controls.detect_variant(qwen_family, 'qwen_image_edit_2509_fp8.safetensors') == 'edit_2509'
+        and family_controls.detect_variant(qwen_family, 'Qwen-Image-Edit-2511.safetensors') == 'edit_2511'
         and family_controls.detect_variant(qwen_family, 'qwen_image_edit_fp8.safetensors') == 'edit'
         and family_controls.detect_variant(qwen_family, 'qwen_image_fp8_e4m3fn.safetensors') == 'None'
-        and all(family_ui.takes_references(qwen_family, v) for v in ('None', 'edit_2509', 'edit'))
+        and all(family_ui.takes_references(qwen_family, v) for v in ('None', 'edit_2509', 'edit_2511', 'edit'))
     )
 
     # Without reference_images: normal plain encode
@@ -144,6 +145,22 @@ def run_checks():
     pos_style, _ = (prompt_route.flat(x) for x in sched_style)
     checks['style_ref recipe applies reference_latents_method when enabled on QwenImage'] = (
         pos_style[0][1].get('reference_latents_method') == 'index_timestep_zero'
+    )
+
+    # edit_2511 variant defaults include qwen_edit_plus + style_ref index_timestep_zero
+    defaults_2511 = family_controls.family_defaults(qwen_family, 'edit_2511')
+    p_2511 = make_p(images=(img1, img2), variant_recipes=defaults_2511['recipes'])
+    clip_2511 = FakeClip()
+    sched_2511 = native_pipeline.conds(p_2511, clip_2511, 'edit together', 'bad', 4)
+    pos_2511, neg_2511 = (prompt_route.flat(x) for x in sched_2511)
+    checks['edit_2511 variant enables qwen_edit_plus and style_ref index_timestep_zero by default'] = (
+        family_controls.detect_variant(qwen_family, 'qwen_image_edit_2511_fp8.safetensors') == 'edit_2511'
+        and defaults_2511 == {'recipes': {'qwen_edit_plus': {}, 'style_ref': {'reference_latents_method': 'index_timestep_zero'}}}
+        and 'Picture 1:' in clip_2511.seen[0][0]
+        and 'Picture 2:' in clip_2511.seen[0][0]
+        and len(pos_2511[0][1]['reference_latents']) == 2
+        and pos_2511[0][1].get('reference_latents_method') == 'index_timestep_zero'
+        and neg_2511[0][1].get('reference_latents_method') == 'index_timestep_zero'
     )
 
     failed = [name for name, ok in checks.items() if not ok]

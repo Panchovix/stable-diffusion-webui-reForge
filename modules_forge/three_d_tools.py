@@ -18,6 +18,90 @@ _THREED_FOLDER_HINTS = {
 }
 
 
+def _map_comfy_sampler(name: str | None) -> str | None:
+    import comfy.samplers
+    from modules import sd_samplers
+    from modules_forge import native_pipeline
+
+    raw = str(name or "").strip()
+    if not raw:
+        return None
+
+    valid = set(comfy.samplers.KSampler.SAMPLERS)
+    if raw in valid:
+        return raw
+    low = raw.lower()
+    if low in valid:
+        return low
+
+    canonical = sd_samplers.samplers_map.get(low)
+    if canonical is None:
+        for s in getattr(sd_samplers, "all_samplers", ()):
+            if s.name.lower() == low or any(a.lower() == low for a in (s.aliases or ())):
+                canonical = s.name
+                break
+    cand = native_pipeline.sampler_name(canonical or raw)
+    if cand in valid:
+        return cand
+
+    if low == "unipc" and "uni_pc" in valid:
+        return "uni_pc"
+    norm = low.replace(" ", "_")
+    if norm in valid:
+        return norm
+    return None
+
+
+def resolve_comfy_sampler(name: str | None, default: str = "euler") -> str:
+    """Resolve a ComfyUI or A1111 sampler name strictly to comfy.samplers.KSampler.SAMPLERS."""
+    import comfy.samplers
+
+    mapped = _map_comfy_sampler(name)
+    if mapped is not None:
+        return mapped
+    valid = set(comfy.samplers.KSampler.SAMPLERS)
+    return default if default in valid else comfy.samplers.KSampler.SAMPLERS[0]
+
+
+def _map_comfy_scheduler(name: str | None) -> str | None:
+    import comfy.samplers
+    from modules import sd_schedulers
+    from modules_forge import native_pipeline
+
+    raw = str(name or "").strip()
+    if not raw:
+        return None
+
+    valid = set(comfy.samplers.KSampler.SCHEDULERS)
+    if raw in valid:
+        return raw
+    low = raw.lower()
+    if low in valid:
+        return low
+
+    for s in getattr(sd_schedulers, "schedulers", ()):
+        keys = {s.name.lower(), s.label.lower(), *(a.lower() for a in (s.aliases or ()))}
+        if low in keys:
+            cand = native_pipeline.scheduler_name(s.name)
+            return cand if cand in valid else None
+
+    norm = low.replace(" ", "_")
+    if norm in valid:
+        return norm
+    return None
+
+
+def resolve_comfy_scheduler(name: str | None, default: str = "simple") -> str:
+    """Resolve a ComfyUI or A1111 scheduler name/label strictly to comfy.samplers.KSampler.SCHEDULERS."""
+    import comfy.samplers
+
+    mapped = _map_comfy_scheduler(name)
+    if mapped is not None:
+        return mapped
+    valid = set(comfy.samplers.KSampler.SCHEDULERS)
+    return default if default in valid else comfy.samplers.KSampler.SCHEDULERS[0]
+
+
 def list_3d_models(tool: str) -> list[tuple[str, str]]:
     """Return sorted [(filename, real_path)] discovered for a 3D/multi-view pipeline key."""
     from modules_forge import family_hints, model_index
@@ -259,6 +343,20 @@ def run_hunyuan3d(
     from modules_forge import dynamic_vram, family_hints, mesh_export, sr_tools, vae_nan, vision_tools
 
     resolved_model = resolve_3d_model("hunyuan3d", model_path)
+    resolved_sampler = resolve_comfy_sampler(sampler_name)
+    resolved_scheduler = resolve_comfy_scheduler(scheduler)
+
+    # Run BiRefNet background removal before caching the 3D model so BiRefNet never evicts it from _LOADED_TOOL.
+    img_t, mask_t = _extract_image_and_mask(image, auto_remove_bg=auto_remove_bg)
+    prep_front = _crop_to_mask(img_t, mask_t, size=518, pad_factor=1.1, bg=1.0)
+    preview_pil = vision_tools.tensor_to_pil_list(prep_front)[0]
+
+    ordered_views = [("front", prep_front)]
+    for side in ("left", "back", "right"):
+        side_img = (views or {}).get(side)
+        if side_img is not None:
+            st, sm = _extract_image_and_mask(side_img, auto_remove_bg=auto_remove_bg)
+            ordered_views.append((side, _crop_to_mask(st, sm, size=518, pad_factor=1.1, bg=1.0)))
 
     def _loader(p: str) -> dict[str, Any]:
         vae_nan.sync_disable_mmap()
@@ -277,17 +375,6 @@ def run_hunyuan3d(
     patcher, vae, cv = bundle["model"], bundle["vae"], bundle["clip_vision"]
 
     try:
-        img_t, mask_t = _extract_image_and_mask(image, auto_remove_bg=auto_remove_bg)
-        prep_front = _crop_to_mask(img_t, mask_t, size=518, pad_factor=1.1, bg=1.0)
-        preview_pil = vision_tools.tensor_to_pil_list(prep_front)[0]
-
-        ordered_views = [("front", prep_front)]
-        for side in ("left", "back", "right"):
-            side_img = (views or {}).get(side)
-            if side_img is not None:
-                st, sm = _extract_image_and_mask(side_img, auto_remove_bg=auto_remove_bg)
-                ordered_views.append((side, _crop_to_mask(st, sm, size=518, pad_factor=1.1, bg=1.0)))
-
         if len(ordered_views) == 1:
             embeds = cv.encode_image(prep_front).last_hidden_state
         else:
@@ -315,8 +402,8 @@ def run_hunyuan3d(
             noise=noise,
             steps=max(1, int(steps)),
             cfg=float(cfg),
-            sampler_name=sampler_name,
-            scheduler=scheduler,
+            sampler_name=resolved_sampler,
+            scheduler=resolved_scheduler,
             positive=positive,
             negative=negative,
             latent_image=empty,
@@ -423,6 +510,14 @@ def run_trellis2(
         except FileNotFoundError:
             res_tex_vae = None
     res_cv = _resolve_clip_vision_path(clip_vision_path, arch="dinov3_large", tokens=("dino_v3_vit_l", "dino_v3_vitl", "dinov3_large"))
+    resolved_sampler = resolve_comfy_sampler(sampler_name)
+    resolved_scheduler = resolve_comfy_scheduler(scheduler)
+
+    # Run BiRefNet background removal before caching the 3D model so BiRefNet never evicts it from _LOADED_TOOL.
+    target_res = 1024 if int(resolution) >= 1024 else 512
+    img_t, mask_t = _extract_image_and_mask(image, mask=mask, auto_remove_bg=auto_remove_bg)
+    prep = _crop_to_mask(img_t, mask_t, size=1024, pad_factor=1.0, bg=0.0)
+    preview_pil = vision_tools.tensor_to_pil_list(prep)[0]
 
     def _loader(p: str) -> dict[str, Any]:
         vae_nan.sync_disable_mmap()
@@ -437,11 +532,6 @@ def run_trellis2(
     patcher, shape_vae, tex_vae, cv = bundle["model"], bundle["shape_vae"], bundle["tex_vae"], bundle["clip_vision"]
 
     try:
-        target_res = 1024 if int(resolution) >= 1024 else 512
-        img_t, mask_t = _extract_image_and_mask(image, mask=mask, auto_remove_bg=auto_remove_bg)
-        prep = _crop_to_mask(img_t, mask_t, size=1024, pad_factor=1.0, bg=0.0)
-        preview_pil = vision_tools.tensor_to_pil_list(prep)[0]
-
         cond_512, cond_1024 = _trellis_dinov3_encode(cv, prep)
         pos_base = [[cond_512, {"embeds": cond_1024}]]
         neg_base = [[torch.zeros_like(cond_512), {"embeds": torch.zeros_like(cond_1024)}]]
@@ -457,8 +547,8 @@ def run_trellis2(
             noise=noise_ss,
             steps=max(1, int(steps)),
             cfg=float(cfg),
-            sampler_name=sampler_name,
-            scheduler=scheduler,
+            sampler_name=resolved_sampler,
+            scheduler=resolved_scheduler,
             positive=pos_base,
             negative=neg_base,
             latent_image=empty_ss,
@@ -490,8 +580,8 @@ def run_trellis2(
             noise=noise_shape,
             steps=max(1, int(steps)),
             cfg=float(cfg),
-            sampler_name=sampler_name,
-            scheduler=scheduler,
+            sampler_name=resolved_sampler,
+            scheduler=resolved_scheduler,
             positive=_trellis_with_extras(pos_base, shape_extras),
             negative=_trellis_with_extras(neg_base, shape_extras),
             latent_image=empty_shape,
@@ -522,8 +612,8 @@ def run_trellis2(
                 noise=noise_shape_hr,
                 steps=max(1, int(steps)),
                 cfg=float(cfg),
-                sampler_name=sampler_name,
-                scheduler=scheduler,
+                sampler_name=resolved_sampler,
+                scheduler=resolved_scheduler,
                 positive=_trellis_with_extras(pos_base, shape_extras),
                 negative=_trellis_with_extras(neg_base, shape_extras),
                 latent_image=empty_shape_hr,
@@ -559,8 +649,8 @@ def run_trellis2(
                 noise=noise_tex,
                 steps=max(1, int(steps)),
                 cfg=float(cfg),
-                sampler_name=sampler_name,
-                scheduler=scheduler,
+                sampler_name=resolved_sampler,
+                scheduler=resolved_scheduler,
                 positive=_trellis_with_extras(pos_base, tex_extras),
                 negative=_trellis_with_extras(neg_base, tex_extras),
                 latent_image=empty_tex,
@@ -638,6 +728,13 @@ def run_triposplat(
         exclude=("wan", "hunyuan", "seedvr", "relay", "trellis", "triposplat"),
     )
     res_cv = _resolve_clip_vision_path(clip_vision_path, arch="dinov3_vith", tokens=("dino_v3_vit_h", "dino_v3_vith", "dinov3_vith"))
+    resolved_sampler = resolve_comfy_sampler(sampler_name)
+    resolved_scheduler = resolve_comfy_scheduler(scheduler)
+
+    # Run BiRefNet background removal before caching the 3D model so BiRefNet never evicts it from _LOADED_TOOL.
+    img_t, mask_t = _extract_image_and_mask(image, mask=mask, auto_remove_bg=auto_remove_bg)
+    prepared = _triposplat_preprocess(img_t, mask_t, erode_radius=int(erode_radius), size=int(preprocess_size))
+    preview_pil = vision_tools.tensor_to_pil_list(prepared)[0]
 
     def _loader(p: str) -> dict[str, Any]:
         vae_nan.sync_disable_mmap()
@@ -652,10 +749,6 @@ def run_triposplat(
     patcher, splat_vae, ref_vae, cv = bundle["model"], bundle["splat_vae"], bundle["ref_vae"], bundle["clip_vision"]
 
     try:
-        img_t, mask_t = _extract_image_and_mask(image, mask=mask, auto_remove_bg=auto_remove_bg)
-        prepared = _triposplat_preprocess(img_t, mask_t, erode_radius=int(erode_radius), size=int(preprocess_size))
-        preview_pil = vision_tools.tensor_to_pil_list(prepared)[0]
-
         comfy.model_management.load_model_gpu(cv.patcher)
         cv_dev = cv.load_device
         mean = torch.tensor([0.485, 0.456, 0.406], device=cv_dev).view(1, 3, 1, 1)
@@ -678,8 +771,8 @@ def run_triposplat(
             noise=noise,
             steps=max(1, int(steps)),
             cfg=float(cfg),
-            sampler_name=sampler_name,
-            scheduler=scheduler,
+            sampler_name=resolved_sampler,
+            scheduler=resolved_scheduler,
             positive=positive,
             negative=negative,
             latent_image=empty_nested,
@@ -749,6 +842,8 @@ def run_sv3d(
     from modules_forge import dynamic_vram, media, mesh_export, vae_nan, vision_tools
 
     resolved_model = resolve_3d_model("sv3d", model_path)
+    resolved_sampler = resolve_comfy_sampler(sampler_name)
+    resolved_scheduler = resolve_comfy_scheduler(scheduler, default="karras")
 
     def _loader(p: str) -> dict[str, Any]:
         vae_nan.sync_disable_mmap()
@@ -796,8 +891,8 @@ def run_sv3d(
             noise=noise,
             steps=max(1, int(steps)),
             cfg=float(cfg),
-            sampler_name=sampler_name,
-            scheduler=scheduler,
+            sampler_name=resolved_sampler,
+            scheduler=resolved_scheduler,
             positive=positive,
             negative=negative,
             latent_image=empty,

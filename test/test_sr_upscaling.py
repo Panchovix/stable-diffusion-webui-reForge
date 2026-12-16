@@ -347,6 +347,44 @@ def run_checks() -> dict[str, bool]:
             and bool(grad_seen) and all(not g for g in grad_seen)
         )
 
+    # 3g. medios#3: _resolve_supir_base_checkpoint skips SD1.5/Flux to pick SDXL and raises FileNotFoundError when none exist
+    from modules import sd_models
+
+    supir_ckpts_mixed = {
+        "sd15.safetensors": types.SimpleNamespace(filename="/m/sd15.safetensors"),
+        "flux.safetensors": types.SimpleNamespace(filename="/m/flux.safetensors"),
+        "sdxl.safetensors": types.SimpleNamespace(filename="/m/sdxl.safetensors"),
+    }
+    supir_index_mixed = {
+        os.path.realpath("/m/sd15.safetensors"): {"role": "checkpoint", "cls": "SD15"},
+        os.path.realpath("/m/flux.safetensors"): {"role": "checkpoint", "cls": "Flux"},
+        os.path.realpath("/m/sdxl.safetensors"): {"role": "checkpoint", "cls": "SDXL"},
+    }
+    supir_ckpts_no_sdxl = {
+        "sd15.safetensors": types.SimpleNamespace(filename="/m/sd15.safetensors"),
+        "flux.safetensors": types.SimpleNamespace(filename="/m/flux.safetensors"),
+    }
+    supir_index_no_sdxl = {
+        os.path.realpath("/m/sd15.safetensors"): {"role": "checkpoint", "cls": "SD15"},
+        os.path.realpath("/m/flux.safetensors"): {"role": "checkpoint", "cls": "Flux"},
+    }
+    with mock.patch.object(sd_models, "checkpoints_list", supir_ckpts_mixed), \
+         mock.patch.object(model_index, "index", return_value=supir_index_mixed):
+        picked_sdxl = sr_tools._resolve_supir_base_checkpoint()
+        picked_sdxl_auto = sr_tools._resolve_supir_base_checkpoint("Automatic")
+    try:
+        with mock.patch.object(sd_models, "checkpoints_list", supir_ckpts_no_sdxl), \
+             mock.patch.object(model_index, "index", return_value=supir_index_no_sdxl):
+            sr_tools._resolve_supir_base_checkpoint()
+            supir_no_sdxl_err = None
+    except FileNotFoundError as exc:
+        supir_no_sdxl_err = str(exc)
+    checks["_resolve_supir_base_checkpoint selects SDXL over SD1.5/Flux and raises FileNotFoundError without SDXL"] = (
+        picked_sdxl == "/m/sdxl.safetensors"
+        and picked_sdxl_auto == "/m/sdxl.safetensors"
+        and supir_no_sdxl_err == "SUPIR requires an SDXL base checkpoint in models/Stable-diffusion"
+    )
+
     # 4. Extras UI classes
     ext_classes = (
         postprocessing_sr_tools.ScriptPostprocessingSeedVR2,

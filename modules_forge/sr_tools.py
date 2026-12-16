@@ -874,10 +874,8 @@ def _resolve_supir_base_checkpoint(explicit: str | None = None) -> str:
     entries = model_index.index()
     for fp in candidates:
         ent = entries.get(os.path.realpath(fp), {})
-        if ent.get("role") == "checkpoint":
+        if ent.get("role") == "checkpoint" and ent.get("cls") == "SDXL":
             return fp
-    if candidates:
-        return candidates[0]
     raise FileNotFoundError("SUPIR requires an SDXL base checkpoint in models/Stable-diffusion")
 
 

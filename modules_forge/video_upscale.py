@@ -180,11 +180,20 @@ def videos(p, family, pixels, convert):
     wanted = requested(p)
     if wanted is not None and not stopped():
         out = []
-        for x in pixels:
-            frames = apply(p, family, x, convert)
-            if frames is None:
-                break
-            out.append(frames)
-        else:
-            return out, wanted
+        try:
+            for x in pixels:
+                frames = apply(p, family, x, convert)
+                if frames is None:
+                    break
+                out.append(frames)
+            else:
+                return out, wanted
+        except Exception as e:
+            from modules import devices, errors
+            from modules_forge import dynamic_vram
+
+            out.clear()
+            errors.display(e, f'Warning: video upscaling ({wanted[0]}) failed, keeping decoded frames')
+            dynamic_vram.after_stage()
+            devices.torch_gc()
     return [convert(x) for x in pixels], None

@@ -301,12 +301,144 @@ def run_checks() -> dict[str, bool]:
             and os.path.isfile(sv_path) and sv_decoded == 4 and len(cfg_fns) == 1
         )
 
+    # 4e. medios#1: A1111 <-> Comfy sampler/scheduler translation (strictly KSampler, never NATIVE_EXTRA_SAMPLERS)
+    import comfy.samplers
+    from modules_forge import sampling_host
+
+    ks_samplers = set(comfy.samplers.KSampler.SAMPLERS)
+    ks_schedulers = set(comfy.samplers.KSampler.SCHEDULERS)
+    extra_only = set(sampling_host.NATIVE_EXTRA_SAMPLERS) - ks_samplers
+    sampler_map_ok = (
+        three_d_tools.resolve_comfy_sampler("euler") == "euler"
+        and three_d_tools.resolve_comfy_sampler("Euler") == "euler"
+        and three_d_tools.resolve_comfy_sampler("DPM++ 2M") == "dpmpp_2m"
+        and three_d_tools.resolve_comfy_sampler("dpmpp_2m") == "dpmpp_2m"
+        and three_d_tools.resolve_comfy_sampler("DPM++ 2M SDE") == "dpmpp_2m_sde"
+        and three_d_tools.resolve_comfy_sampler("Euler a") == "euler_ancestral"
+        and three_d_tools.resolve_comfy_sampler("Euler A2") == "euler"
+        and three_d_tools.resolve_comfy_sampler("DPM++ SDE CFG++") == "euler"
+        and all(three_d_tools.resolve_comfy_sampler(name) in ks_samplers and three_d_tools.resolve_comfy_sampler(name) not in extra_only for name in extra_only)
+        and three_d_tools.resolve_comfy_sampler("NonExistentSampler") == "euler"
+    )
+    scheduler_map_ok = (
+        three_d_tools.resolve_comfy_scheduler("simple") == "simple"
+        and three_d_tools.resolve_comfy_scheduler("Simple") == "simple"
+        and three_d_tools.resolve_comfy_scheduler("karras") == "karras"
+        and three_d_tools.resolve_comfy_scheduler("Karras") == "karras"
+        and three_d_tools.resolve_comfy_scheduler("SGM Uniform") == "sgm_uniform"
+        and three_d_tools.resolve_comfy_scheduler("Automatic") == "normal"
+        and three_d_tools.resolve_comfy_scheduler("Align Your Steps") == "simple"
+        and three_d_tools.resolve_comfy_scheduler("NonExistentScheduler") == "simple"
+    )
+
+    seen_sample_args: list[tuple[str, str]] = []
+
+    def _recording_sample(model, noise, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, **kw):
+        seen_sample_args.append((sampler_name, scheduler))
+        return torch.zeros_like(latent_image)
+
+    with tempfile.TemporaryDirectory() as td_out, mock.patch.dict(shared.opts.data, {"outdir_3d_samples": td_out, "outdir_samples": ""}):
+        with mock.patch.object(three_d_tools, "resolve_3d_model", return_value="/m/hy.safetensors"), mock.patch.object(
+            comfy.sd, "load_checkpoint_guess_config", return_value=(hy_patcher, None, hy_vae, hy_cv)
+        ), mock.patch.object(comfy.sample, "prepare_noise", side_effect=lambda x, s: x), mock.patch.object(
+            comfy.sample, "sample", side_effect=_recording_sample
+        ):
+            vt.unload_vision_models()
+            three_d_tools.run_hunyuan3d(
+                sample_rgb, steps=2, octree_resolution=20, threshold=0.0,
+                sampler_name="DPM++ 2M", scheduler="Karras",
+            )
+        with mock.patch.object(three_d_tools, "resolve_3d_model", return_value="/m/sv3d.safetensors"), mock.patch.object(
+            comfy.sd, "load_checkpoint_guess_config", return_value=(_SvPatcher(), None, sv_vae, sv_cv)
+        ), mock.patch.object(comfy.sample, "prepare_noise", side_effect=lambda x, s: x), mock.patch.object(
+            comfy.sample, "sample", side_effect=_recording_sample
+        ):
+            vt.unload_vision_models()
+            three_d_tools.run_sv3d(
+                sample_rgb, width=64, height=64, video_frames=4, cfg=3.0, min_cfg=1.0, steps=2,
+                sampler_name="DPM++ 2M SDE", scheduler="Automatic",
+            )
+    checks["medios#1: A1111 sampler/scheduler names translate strictly to ComfyUI KSampler names"] = (
+        sampler_map_ok and scheduler_map_ok
+        and seen_sample_args == [("dpmpp_2m", "karras"), ("dpmpp_2m_sde", "normal")]
+    )
+
+    # 4f. medios#2: BiRefNet auto_remove_bg runs BEFORE loading 3D model so _LOADED_TOOL retains the 3D model
+    birefnet_calls: list[str] = []
+
+    def _mock_birefnet(imgs, model_path=None, output_mode="rgba"):
+        birefnet_calls.append(output_mode)
+        vt.get_cached_tool_model("birefnet", "/m/birefnet.safetensors", lambda p: types.SimpleNamespace(patcher=None))
+        mask_img = Image.new("L", imgs[0].size, 255)
+        return ([imgs[0]], [mask_img], {"model": "birefnet.safetensors"})
+
+    with tempfile.TemporaryDirectory() as td_out, mock.patch.dict(shared.opts.data, {"outdir_3d_samples": td_out, "outdir_samples": ""}), mock.patch.object(
+        vt, "run_birefnet", side_effect=_mock_birefnet
+    ):
+        with mock.patch.object(three_d_tools, "resolve_3d_model", return_value="/m/hy.safetensors"), mock.patch.object(
+            comfy.sd, "load_checkpoint_guess_config", return_value=(hy_patcher, None, hy_vae, hy_cv)
+        ), mock.patch.object(comfy.sample, "prepare_noise", side_effect=lambda x, s: x), mock.patch.object(
+            comfy.sample, "sample", side_effect=_hy_sample
+        ):
+            vt.unload_vision_models()
+            three_d_tools.run_hunyuan3d(
+                sample_rgb,
+                views={"left": sample_rgb, "back": sample_rgb, "right": sample_rgb},
+                steps=2,
+                octree_resolution=20,
+                threshold=0.0,
+                auto_remove_bg=True,
+            )
+            hy_loaded_key = (vt._LOADED_TOOL.get("key") or (None,))[0]
+
+        with mock.patch.object(three_d_tools, "resolve_3d_model", return_value="/m/tr2.safetensors"), mock.patch(
+            "modules_forge.sr_tools._resolve_vae_path", side_effect=["/m/shape_vae.safetensors", "/m/tex_vae.safetensors"]
+        ), mock.patch.object(three_d_tools, "_resolve_clip_vision_path", return_value="/m/dino3l.safetensors"), mock.patch(
+            "modules_forge.sr_tools._load_diffusion_only", return_value=tr_patcher
+        ), mock.patch(
+            "modules_forge.sr_tools._load_vae_with_metadata", side_effect=[tr_shape_vae, tr_tex_vae]
+        ), mock.patch("comfy.clip_vision.load", return_value=tr_cv), mock.patch(
+            "comfy.model_management.load_model_gpu", lambda *a, **k: None
+        ), mock.patch.object(comfy.sample, "prepare_noise", side_effect=lambda x, s: x), mock.patch.object(
+            comfy.sample, "sample", side_effect=_mock_sample
+        ):
+            three_d_tools.run_trellis2(
+                sample_rgb, resolution=512, generate_texture=True, steps=2, auto_remove_bg=True
+            )
+            tr_loaded_key = (vt._LOADED_TOOL.get("key") or (None,))[0]
+
+        with mock.patch.object(three_d_tools, "resolve_3d_model", return_value="/m/ts.safetensors"), mock.patch(
+            "modules_forge.sr_tools._resolve_vae_path", side_effect=["/m/ts_vae.safetensors", "/m/flux2_vae.safetensors"]
+        ), mock.patch.object(three_d_tools, "_resolve_clip_vision_path", return_value="/m/dino3h.safetensors"), mock.patch(
+            "modules_forge.sr_tools._load_diffusion_only", return_value=types.SimpleNamespace()
+        ), mock.patch(
+            "modules_forge.sr_tools._load_vae_with_metadata", side_effect=[ts_splat_vae, ts_ref_vae]
+        ), mock.patch("comfy.clip_vision.load", return_value=ts_cv), mock.patch(
+            "comfy.model_management.load_model_gpu", lambda *a, **k: None
+        ), mock.patch(
+            "comfy.model_management.load_models_gpu", lambda *a, **k: None
+        ), mock.patch.object(comfy.sample, "prepare_noise", side_effect=lambda x, s: x), mock.patch.object(
+            comfy.sample, "sample", side_effect=_mock_sample
+        ):
+            three_d_tools.run_triposplat(
+                sample_rgb, num_gaussians=32768, steps=2, auto_remove_bg=True
+            )
+            ts_loaded_key = (vt._LOADED_TOOL.get("key") or (None,))[0]
+
+    checks["medios#2: BiRefNet auto_remove_bg runs before caching 3D model so _LOADED_TOOL retains hunyuan3d/trellis2/triposplat"] = (
+        len(birefnet_calls) == 6
+        and hy_loaded_key == "hunyuan3d"
+        and tr_loaded_key == "trellis2"
+        and ts_loaded_key == "triposplat"
+    )
+
     # 5. Real UI build: tab_3d isolated without ScriptRunner/#3d_prompt/#3d_extra_tabs + send_to_3d
     demo = ui.create_ui()
     cfg = demo.get_config_file()
     comps = cfg["components"]
     elems = {c.get("props", {}).get("elem_id") for c in comps}
     comp_by_elem = {c.get("props", {}).get("elem_id"): c["id"] for c in comps if c.get("props", {}).get("elem_id")}
+    comp_props = {c.get("props", {}).get("elem_id"): c.get("props", {}) for c in comps if c.get("props", {}).get("elem_id")}
     deps = cfg["dependencies"]
     expected_sends = {"txt2img_send_to_3d", "img2img_send_to_3d", "video_send_to_3d", "extras_send_to_3d"}
     sends_ok = all(
@@ -314,6 +446,42 @@ def run_checks() -> dict[str, bool]:
         and any(d.get("targets") == [(comp_by_elem[elem], "click")] for d in deps)
         and any("switch_to_3d" in (d.get("js") or "") for d in deps if d.get("trigger_after") is not None)
         for elem in expected_sends
+    )
+
+    sampler_raw = comp_props["threed_sampler"].get("choices") or []
+    scheduler_raw = comp_props["threed_scheduler"].get("choices") or []
+    sampler_labels = [c[0] if isinstance(c, (tuple, list)) else c for c in sampler_raw]
+    sampler_vals = [c[1] if isinstance(c, (tuple, list)) else c for c in sampler_raw]
+    scheduler_labels = [c[0] if isinstance(c, (tuple, list)) else c for c in scheduler_raw]
+    scheduler_vals = [c[1] if isinstance(c, (tuple, list)) else c for c in scheduler_raw]
+
+    pipe_dep = next(d for d in deps if d.get("targets") == [(comp_by_elem["threed_pipeline"], "change")])
+    sched_out_idx = pipe_dep["outputs"].index(comp_by_elem["threed_scheduler"])
+    pipe_fn = demo.fns[pipe_dep["id"]].fn
+    sv3d_sched = pipe_fn("sv3d")[sched_out_idx]["value"]
+    hy_sched = pipe_fn("hunyuan3d")[sched_out_idx]["value"]
+    tr_sched = pipe_fn("trellis2")[sched_out_idx]["value"]
+    sp_sched = pipe_fn("triposplat")[sched_out_idx]["value"]
+
+    sampler_mapped = [three_d_tools._map_comfy_sampler(v) for v in sampler_vals]
+    scheduler_mapped = [three_d_tools._map_comfy_scheduler(v) for v in scheduler_vals]
+
+    checks["medios#1: ui_3d builds deduplicated Comfy sampler/scheduler choices and updates scheduler to karras on SV3D"] = (
+        len(sampler_vals) == len(set(sampler_vals))
+        and len(sampler_labels) == len(set(sampler_labels))
+        and len(sampler_mapped) == len(set(sampler_mapped))
+        and all(m in ks_samplers for m in sampler_mapped)
+        and not ({"euler", "Euler"} <= set(sampler_labels))
+        and not ({"Euler A2", "DPM++ SDE CFG++", "Restart", "Euler Dy"} & set(sampler_labels))
+        and len(scheduler_vals) == len(set(scheduler_vals))
+        and len(scheduler_labels) == len(set(scheduler_labels))
+        and len(scheduler_mapped) == len(set(scheduler_mapped))
+        and all(m in ks_schedulers for m in scheduler_mapped)
+        and not ({"simple", "Simple"} <= set(scheduler_labels))
+        and three_d_tools._map_comfy_sampler(comp_props["threed_sampler"].get("value")) == "euler"
+        and three_d_tools._map_comfy_scheduler(comp_props["threed_scheduler"].get("value")) == "simple"
+        and three_d_tools._map_comfy_scheduler(sv3d_sched) == "karras"
+        and tuple(three_d_tools._map_comfy_scheduler(x) for x in (hy_sched, tr_sched, sp_sched)) == ("simple", "simple", "simple")
     )
     checks["real ui.create_ui builds isolated tab_3d with gr.Model3D, send_to_3d, and outdir_3d_samples"] = (
         {"tab_3d", "threed_model3d", "threed_video", "threed_image", "threed_generate"} <= elems

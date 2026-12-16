@@ -185,9 +185,48 @@ def run_3d_webui(
         )
 
 
+def _build_sampler_choices() -> list[str]:
+    import comfy.samplers
+
+    choices: list[str] = ["Euler"]
+    seen = {"euler"}
+    pool = list(getattr(sd_samplers, "visible_samplers", lambda: ())() or getattr(sd_samplers, "samplers", ()) or ())
+    for s in pool:
+        mapped = three_d_tools._map_comfy_sampler(getattr(s, "name", None))
+        if mapped and mapped not in seen:
+            seen.add(mapped)
+            choices.append(s.name)
+    if len(choices) == 1:
+        for name in comfy.samplers.KSampler.SAMPLERS:
+            if name not in seen:
+                seen.add(name)
+                choices.append(name)
+    return choices
+
+
+def _build_scheduler_choices() -> list[str]:
+    import comfy.samplers
+
+    choices: list[str] = ["Simple"]
+    seen = {"simple"}
+    for s in getattr(sd_schedulers, "schedulers", ()) or ():
+        if getattr(s, "name", "").lower() == "automatic":
+            continue
+        mapped = three_d_tools._map_comfy_scheduler(getattr(s, "name", None) or getattr(s, "label", None))
+        if mapped and mapped not in seen:
+            seen.add(mapped)
+            choices.append(getattr(s, "label", None) or mapped)
+    if len(choices) == 1:
+        for name in comfy.samplers.KSampler.SCHEDULERS:
+            if name not in seen:
+                seen.add(name)
+                choices.append(name)
+    return choices
+
+
 def create_ui() -> gr.Blocks:
-    sampler_choices = ["euler"] + [s.name for s in getattr(sd_samplers, "samplers", []) if s.name != "euler"]
-    scheduler_choices = ["simple"] + [s.label for s in getattr(sd_schedulers, "schedulers", []) if getattr(s, "label", "") != "simple"]
+    sampler_choices = _build_sampler_choices()
+    scheduler_choices = _build_scheduler_choices()
     init_models = _model_choices("hunyuan3d")
 
     with gr.Blocks(analytics_enabled=False) as threed_interface:
@@ -233,8 +272,8 @@ def create_ui() -> gr.Blocks:
                     cfg = gr.Slider(minimum=0.0, maximum=20.0, step=0.1, value=5.5, label="CFG Scale", elem_id="threed_cfg")
                     seed = gr.Number(value=42, precision=0, label="Seed", elem_id="threed_seed")
                 with gr.Row():
-                    sampler_name = gr.Dropdown(choices=sampler_choices, value="euler", label="Sampler", elem_id="threed_sampler")
-                    scheduler = gr.Dropdown(choices=scheduler_choices, value="simple", label="Scheduler", elem_id="threed_scheduler")
+                    sampler_name = gr.Dropdown(choices=sampler_choices, value=sampler_choices[0], label="Sampler", elem_id="threed_sampler")
+                    scheduler = gr.Dropdown(choices=scheduler_choices, value=scheduler_choices[0], label="Scheduler", elem_id="threed_scheduler")
 
                 with gr.Group(visible=True, elem_id="threed_hunyuan_group") as hy_group:
                     with gr.Row():
@@ -275,11 +314,15 @@ def create_ui() -> gr.Blocks:
                 info_html = gr.HTML(elem_id="threed_info")
                 html_log = gr.HTML(elem_id="threed_html_log", elem_classes="html-log")
 
+        karras_choice = next((c for c in scheduler_choices if three_d_tools._map_comfy_scheduler(c) == "karras"), scheduler_choices[0])
+
         def _on_pipeline_change(pipe_val: str):
             tool = _normalize_pipeline(pipe_val)
             choices = _model_choices(tool)
+            sched_default = karras_choice if tool == "sv3d" else scheduler_choices[0]
             return (
                 gr.update(choices=choices, value=choices[0]),
+                gr.update(value=sched_default),
                 gr.update(visible=(tool == "hunyuan3d")),
                 gr.update(visible=(tool == "trellis2")),
                 gr.update(visible=(tool == "triposplat")),
@@ -289,7 +332,7 @@ def create_ui() -> gr.Blocks:
         pipeline.change(
             fn=_on_pipeline_change,
             inputs=[pipeline],
-            outputs=[model_dropdown, hy_group, tr_group, sp_group, sv_group],
+            outputs=[model_dropdown, scheduler, hy_group, tr_group, sp_group, sv_group],
             show_progress=False,
         )
 

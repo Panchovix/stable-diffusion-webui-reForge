@@ -402,6 +402,7 @@ HINTS = {
         'defaults': {'recipes': {'qwen_edit_plus': {}}},
         'variants': {
             'edit_2509': {'match': '2509', 'defaults': {'recipes': {'qwen_edit_plus': {}}}},
+            'edit_2511': {'match': '2511', 'defaults': {'recipes': {'qwen_edit_plus': {}, 'style_ref': {'reference_latents_method': 'index_timestep_zero'}}}},
             'edit': {'match': 'edit', 'defaults': {'recipes': {'qwen_edit': {}, 'qwen_edit_plus': None}}},
         },
         'smoke_verified': True,

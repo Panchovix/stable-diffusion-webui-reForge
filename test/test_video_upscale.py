@@ -177,6 +177,37 @@ def run_checks():
         torch.equal(skipped.native_frames[0], native_pipeline.frames_uint8(x)) and skipped.video_upscaled is None and torch.equal(skipped_gallery[0], x[0].movedim(-1, 0))
         and len(per_frame.calls) == calls + 3 and torch.equal(interrupted.native_frames[0], native_pipeline.frames_uint8(x)) and interrupted.video_upscaled is None)
 
+    from modules import devices, errors
+    from modules_forge import dynamic_vram
+
+    oom_q = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=family), video_upscaler="Fake spandrel", video_upscale_by=2.0)
+    gc_calls = []
+    after_stage_calls = []
+    displayed = []
+    with mock.patch.object(video_upscale, "apply", side_effect=RuntimeError("CUDA out of memory")), \
+            mock.patch.object(dynamic_vram, "after_stage", side_effect=lambda: after_stage_calls.append(True)), \
+            mock.patch.object(devices, "torch_gc", side_effect=lambda: gc_calls.append(True)), \
+            mock.patch.object(errors, "display", side_effect=lambda exc, task, **kw: displayed.append((type(exc), str(exc), task))):
+        fallback_frames, fallback_info = video_upscale.videos(oom_q, family, video, native_pipeline.frames_uint8)
+        oom_gallery = native_pipeline.images(oom_q, video)
+    try:
+        video_upscale.apply(p("Missing", 2.0), family, x)
+        direct_missing_err = None
+    except ValueError as e:
+        direct_missing_err = str(e)
+    checks["medios#4: OOM/RuntimeError inside videos() frees memory and preserves decoded frames with upscaled_info=None while apply() still raises ValueError"] = (
+        fallback_info is None
+        and len(fallback_frames) == 1
+        and torch.equal(fallback_frames[0], native_pipeline.frames_uint8(x))
+        and oom_q.video_upscaled is None
+        and torch.equal(oom_q.native_frames[0], native_pipeline.frames_uint8(x))
+        and torch.equal(oom_gallery[0], x[0].movedim(-1, 0))
+        and len(after_stage_calls) == 2
+        and len(gc_calls) == 2
+        and len(displayed) == 2 and displayed[0][:2] == (RuntimeError, "CUDA out of memory")
+        and direct_missing_err is not None and "'Missing' not found" in direct_missing_err
+    )
+
     real_with_model = video_upscale.with_model
     freed = []
     half = x.half()
