@@ -15,12 +15,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # X/Y/Z plot intentionally pairs a Textbox and a Dropdown under the same axis label.
 WHITELISTED_CUSTOMSCRIPT_DUPLICATES = {
-    "customscript/xyz_grid.py/txt2img/X values/value",
-    "customscript/xyz_grid.py/txt2img/Y values/value",
-    "customscript/xyz_grid.py/txt2img/Z values/value",
-    "customscript/xyz_grid.py/img2img/X values/value",
-    "customscript/xyz_grid.py/img2img/Y values/value",
-    "customscript/xyz_grid.py/img2img/Z values/value",
+    "customscript/xyz_grid.py/txt2img/X values/value": ("Textbox", "Dropdown"),
+    "customscript/xyz_grid.py/txt2img/Y values/value": ("Textbox", "Dropdown"),
+    "customscript/xyz_grid.py/txt2img/Z values/value": ("Textbox", "Dropdown"),
+    "customscript/xyz_grid.py/img2img/X values/value": ("Textbox", "Dropdown"),
+    "customscript/xyz_grid.py/img2img/Y values/value": ("Textbox", "Dropdown"),
+    "customscript/xyz_grid.py/img2img/Z values/value": ("Textbox", "Dropdown"),
 }
 
 
@@ -64,7 +64,7 @@ def run_checks() -> dict[str, bool]:
 
     unexpected_dups = {
         k: v for k, v in sorted(seen_first.items())
-        if len(v) > 1 and k not in WHITELISTED_CUSTOMSCRIPT_DUPLICATES
+        if len(v) > 1 and tuple(item[0] for item in v) != WHITELISTED_CUSTOMSCRIPT_DUPLICATES.get(k)
     }
     if unexpected_dups:
         for k, v in unexpected_dups.items():

@@ -137,6 +137,7 @@ def run_checks():
                 else:
                     os.environ[k] = v
     else:
+        print(f"SKIP upstream ComfyUI easycache recipe parity check (missing {clone_dir})")
         clone_problems = 0
 
     checks["contract registers 9 easycache copies (local_delta=null) + 2 local funcs without runtime comfy_api or changing families"] = (

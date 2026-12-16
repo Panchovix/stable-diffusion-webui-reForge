@@ -175,13 +175,19 @@ def run_checks():
             and len(conn_keys) == 190
             and not any(k.startswith("net.anima_v2_connector.") for k in clean_keys)
         )
+    else:
+        print(f"SKIP real v2 bundle header check (missing {REAL_V2_BUNDLE})")
     if os.path.isfile(REAL_QWEN35_4B):
         hdr_q = _read_header(REAL_QWEN35_4B)
         real_headers_ok &= anima38b.is_qwen35_4b_header(hdr_q)
+    else:
+        print(f"SKIP real Qwen3.5 4B header check (missing {REAL_QWEN35_4B})")
     if os.path.isfile(REAL_V1_ADAPTER):
         with mock.patch.object(role_loader, "role_roots", return_value=[os.path.dirname(REAL_V1_ADAPTER)]):
             found_adapters = anima38b.find_adapters()
         real_headers_ok &= os.path.basename(REAL_V1_ADAPTER) in found_adapters
+    else:
+        print(f"SKIP real v1 adapter discovery check (missing {REAL_V1_ADAPTER})")
 
     checks["C1: bundle detection, clean splitting, error guard, and local checkpoint header checks"] = (
         anima38b.is_v2_bundle(raw_sd, meta)

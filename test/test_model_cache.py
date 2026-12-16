@@ -216,11 +216,15 @@ def cache_checks():
         and res_inc_sw is not sdxl_b and ('teardown', 'sdxl_b') in seen_inc_sw and ('load', 'sdxl_b') in seen_inc_sw)
 
     # Switching Load on Generation -> Instant without generating reconciles pending dtype/TE/VAE changes on active model
-    from modules import initialize_util
-    from modules_forge import main_thread
+    from modules import initialize_util, ui_tempdir
+    from modules_forge import main_thread, vae_nan
     saved_onchanges = {k: item.onchange for k, item in shared.opts.data_labels.items()}
     try:
-        initialize_util.configure_opts_onchange()
+        with mock.patch.object(ui_tempdir, 'on_tmpdir_changed', lambda: None), \
+                mock.patch.object(shared, 'reload_gradio_theme', lambda: None), \
+                mock.patch.object(vae_nan, 'sync_disable_mmap', lambda: None), \
+                mock.patch.object(vae_nan, 'sync_upcast_attn', lambda: None):
+            initialize_util.configure_opts_onchange()
         mode_cb = shared.opts.data_labels['sd_checkpoint_load_mode'].onchange
 
         def run_mode_switch(opts_patch, vae_file=None):

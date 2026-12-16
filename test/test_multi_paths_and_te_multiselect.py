@@ -391,7 +391,7 @@ def run_all_checks(data):
             and after1 == "TE: clip_l"
             and upd1.get("value") == ["TE: clip_l"]
             and after2 == "TE: clip_l + TE: t5xxl_fp8"
-            and upd2.get("value") == ["TE: clip_l", "TE: t5xxl_fp8"]
+            and upd2 == gr.skip()
         )
 
     return checks

@@ -334,18 +334,20 @@ def settings_reload_checks():
         and "3 settings changed" in msg2
     )
 
-    # 4. UiSettings.next_model_revision skips unchanged state and increments when model changes
+    # 4. UiSettings.next_model_revision skips unchanged/unrelated edits and increments when model/VAE/TE/load_mode state changes
     rev_ui = ui_settings.UiSettings()
     with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "a.safetensors", "dit_checkpoints": True}, clear=True), \
             mock.patch.object(sd_models.model_data, "sd_model", None):
         rev_ui._last_model_state = rev_ui._current_model_state()
         same_upd = rev_ui.next_model_revision()
+        shared.opts.data["samples_format"] = "webp"
+        unrelated_upd = rev_ui.next_model_revision()
         shared.opts.data["sd_vae"] = "some_vae.safetensors"
-        vae_only_upd = rev_ui.next_model_revision()
+        vae_changed_val = rev_ui.next_model_revision()
         shared.opts.data["sd_model_checkpoint"] = "b.safetensors"
         ckpt_changed_val = rev_ui.next_model_revision()
-    checks["UiSettings.next_model_revision skips VAE/TE-only edits and bumps revision when checkpoint state changes"] = (
-        isinstance(same_upd, dict) and isinstance(vae_only_upd, dict) and ckpt_changed_val == "1"
+    checks["UiSettings.next_model_revision skips unrelated edits and bumps revision when model or VAE state changes"] = (
+        isinstance(same_upd, dict) and isinstance(unrelated_upd, dict) and vae_changed_val == "1" and ckpt_changed_val == "2"
     )
     return checks
 

@@ -77,11 +77,11 @@ def _check_token_counter_bindings_and_js():
 
     ui_token_lines = [line for line in ui_src.splitlines() if "toprow.token_button.click" in line or "toprow.negative_token_button.click" in line]
     assert len(ui_token_lines) == 4
-    assert all("show_progress=False" in line for line in ui_token_lines)
+    assert all('show_progress="hidden"' in line for line in ui_token_lines)
 
     media_token_lines = [line for line in media_src.splitlines() if "toprow.token_button.click" in line or "toprow.negative_token_button.click" in line]
     assert len(media_token_lines) == 2
-    assert all("show_progress=False" in line for line in media_token_lines)
+    assert all('show_progress="hidden"' in line for line in media_token_lines)
 
     assert "function recalculate_all_prompt_tokens()" in js_src
 
@@ -149,6 +149,7 @@ def _check_alter_sampler_resolves_dynamic_scheduler():
     )
 
     dummy = object.__new__(forge_alter_samplers.AlterSampler)
+    dummy.config = None
     dummy.sampler_name = "res_multistep"
     dummy.scheduler_name = "Test Dynamic Sched"
     dummy.model = fake_model

@@ -27,8 +27,8 @@ def family_checks(checks):
 
     txt2img = scripts.scripts_txt2img.script("Family").family
     kinds = [type(x).__name__ for x in txt2img.inputs]
-    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Dropdown", "Slider", "Checkbox", "Slider", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Checkbox", "Number", "Number", "Number", "Image", "Image", "Image"]
-    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", None, "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", None, None, None, None, "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics", None, None, None, None]
+    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Dropdown", "Slider", "Checkbox", "Slider", "Dropdown", "Dropdown", "Slider", "Textbox", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Checkbox", "Number", "Number", "Number", "Image", "Image", "Image"]
+    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", None, "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", None, None, None, None, None, None, None, None, "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics", None, None, None, None]
 
     made = {}
     with gr.Blocks():
@@ -1052,8 +1052,8 @@ def tabs1_bugfix_checks(checks):
             self.forge_objects_after_applying_lora = types.SimpleNamespace(vae=vae)
             self.first_stage_model = vae.first_stage_model
 
-    embedded_vae = types.SimpleNamespace(first_stage_model="embedded_fs")
-    fallback_vae = types.SimpleNamespace(first_stage_model="fallback_fs")
+    embedded_vae = types.SimpleNamespace(first_stage_model=types.SimpleNamespace(name="embedded_fs"))
+    fallback_vae = types.SimpleNamespace(first_stage_model=types.SimpleNamespace(name="fallback_fs"))
     fam_embedded = types.SimpleNamespace(name="StableAudio", label="Stable Audio Open", roles={})
     fam_with_fallback = types.SimpleNamespace(name="ACEStep15", label="ACE-Step 1.5", roles={"vae": "ace_1.5_vae"})
 

@@ -481,14 +481,21 @@ def _check_adetailer():
 
 
 def run_checks():
-    for path in (ROOT, PRE_ROOT, CN_ROOT, ADETAILER_ROOT):
+    paths = [ROOT, PRE_ROOT, CN_ROOT]
+    has_adetailer = os.path.isdir(ADETAILER_ROOT)
+    if has_adetailer:
+        paths.append(ADETAILER_ROOT)
+    for path in paths:
         if path not in sys.path:
             sys.path.insert(0, path)
 
     importlib.import_module("modules.gradio_extensions")
     checks = {}
     checks.update(_check_controlnet())
-    checks.update(_check_adetailer())
+    if has_adetailer:
+        checks.update(_check_adetailer())
+    else:
+        print(f"SKIP ADetailer RPC checks (missing {ADETAILER_ROOT})")
 
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():

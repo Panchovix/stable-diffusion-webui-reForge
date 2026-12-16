@@ -103,7 +103,7 @@ def native_checks():
     checks["no callback and no conditioning_modifiers: the reforge_hooks wrapper of CFGGuider runs every predict_noise and gives the latent without the wrapper, euler, euler_ancestral and heun"] = (
         all(same.values()) and run()[1].step == 3)
     checks["total_steps of params.denoiser doubles the steps for the samplers with the second_order option of the A1111 table, a sampler object keeps the steps"] = (
-        {name for name in comfy.samplers.SAMPLER_NAMES if sampling_host.second_order(name)} == {"heun", "dpm_2", "dpm_2_ancestral", "dpmpp_2s_ancestral", "dpmpp_sde"}
+        {name for name in comfy.samplers.SAMPLER_NAMES if sampling_host.second_order(name)} == {"heun", "dpm_2", "dpm_2_ancestral", "dpmpp_2s_ancestral", "dpmpp_sde", "dpmpp_sde_gpu"}
         and [(d.steps, d.total_steps) for d in (run(sampler=name)[1] for name in ("euler", "heun"))] == [(3, 3), (3, 6)]
         and (lambda d: (d.steps, d.total_steps))(run(sampler=comfy.samplers.sampler_object("heun"))[1]) == (3, 3))
 
