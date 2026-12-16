@@ -193,10 +193,14 @@ def run_checks() -> dict[str, bool]:
         and "access-control-allow-origin" not in {k.lower() for k in r_untrusted.headers.keys()}
     )
 
-    # 5. sysinfo redacts --api-auth/--gradio-auth (including abbreviations and =value) and excludes COMMANDLINE_ARGS from Environment
+    # 5. sysinfo redacts --api-auth/--gradio-auth/--ngrok/--ngrok-options (including repeated abbreviations and =value) and excludes COMMANDLINE_ARGS
+    import json
     fake_argv = [
         "launch.py",
         "--api",
+        "--api-au",
+        "first_api:first_abbr_pass",
+        "--api-au=first_eq:first_eq_pass",
         "--api-auth",
         "sep_api:sep_pass",
         "--api-auth=eq_api:eq_pass",
@@ -205,10 +209,18 @@ def run_checks() -> dict[str, bool]:
         "sep_g:sep_gpass",
         "--gradio-auth=eq_g:eq_gpass",
         "--gradio-auth-path=/tmp/auth.txt",
+        "--ngrok",
+        "ng_tok_1",
+        "--ngrok-options",
+        '{"basic_auth":"ng_u:ng_pass"}',
+        "--ngrok-o={\"authtoken\":\"ng_tok_2\"}",
+        "--ngrok-region",
+        "us",
     ]
     with mock.patch.object(sys, "argv", fake_argv), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "api_auth", "abbr_api:abbr_pass", create=True), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth", "sep_g:sep_gpass", create=True), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "ngrok", "ng_tok_1", create=True), \
          mock.patch.dict(os.environ, {"COMMANDLINE_ARGS": "--api --api-auth env_u:env_secret --gradio-auth=env_g:env_gsecret"}):
         redacted_argv = sysinfo.get_argv()
         env_info = sysinfo.get_environment()
@@ -218,12 +230,28 @@ def run_checks() -> dict[str, bool]:
              mock.patch.object(sysinfo, "get_config", return_value={}):
             sysinfo_dict = sysinfo.get_dict()
 
-    joined_argv = " ".join(redacted_argv)
-    env_serialized = repr(sysinfo_dict.get("Environment", {}))
-    checks["sysinfo redacts --api-auth/--gradio-auth (including abbreviations) and does not leak COMMANDLINE_ARGS in Environment"] = (
+    full_serialized = json.dumps(sysinfo_dict)
+    all_secrets = (
+        "first_abbr_pass",
+        "first_eq_pass",
+        "sep_pass",
+        "eq_pass",
+        "abbr_pass",
+        "sep_gpass",
+        "eq_gpass",
+        "ng_tok_1",
+        "ng_pass",
+        "ng_tok_2",
+        "env_secret",
+        "env_gsecret",
+    )
+    checks["sysinfo redacts auth and ngrok flags (including repeated abbreviations) and does not leak COMMANDLINE_ARGS in Environment"] = (
         redacted_argv == [
             "launch.py",
             "--api",
+            "--api-au",
+            "<hidden>",
+            "--api-au=<hidden>",
             "--api-auth",
             "<hidden>",
             "--api-auth=<hidden>",
@@ -232,12 +260,17 @@ def run_checks() -> dict[str, bool]:
             "<hidden>",
             "--gradio-auth=<hidden>",
             "--gradio-auth-path=/tmp/auth.txt",
+            "--ngrok",
+            "<hidden>",
+            "--ngrok-options",
+            "<hidden>",
+            "--ngrok-o=<hidden>",
+            "--ngrok-region",
+            "us",
         ]
         and "COMMANDLINE_ARGS" not in env_info
         and "COMMANDLINE_ARGS" not in sysinfo_dict.get("Environment", {})
-        and all(secret not in joined_argv for secret in ("sep_pass", "eq_pass", "abbr_pass", "sep_gpass", "eq_gpass"))
-        and "env_secret" not in env_serialized
-        and "env_gsecret" not in env_serialized
+        and all(secret not in full_serialized for secret in all_secrets)
     )
 
     return checks

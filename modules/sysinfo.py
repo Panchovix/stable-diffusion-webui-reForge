@@ -137,10 +137,15 @@ def get_argv():
         s for s in (
             getattr(shared_cmd_options.cmd_opts, "gradio_auth", None),
             getattr(shared_cmd_options.cmd_opts, "api_auth", None),
+            getattr(shared_cmd_options.cmd_opts, "ngrok", None),
         )
-        if s
+        if isinstance(s, str) and s
     }
-    secret_flags = ("--gradio-auth", "--api-auth")
+    secret_flags = ("--gradio-auth", "--api-auth", "--ngrok", "--ngrok-options")
+
+    def is_secret_flag(arg):
+        return len(arg) > len("--api") and any(flag.startswith(arg) for flag in secret_flags)
+
     hide_next = False
 
     for v in sys.argv:
@@ -149,7 +154,7 @@ def get_argv():
             hide_next = False
             continue
 
-        if v in secret_flags:
+        if is_secret_flag(v):
             res.append(v)
             hide_next = True
             continue
@@ -160,7 +165,7 @@ def get_argv():
 
         if "=" in v:
             flag, val = v.split("=", 1)
-            if flag in secret_flags or val in secrets:
+            if is_secret_flag(flag) or val in secrets:
                 res.append(f"{flag}=<hidden>")
                 continue
 
