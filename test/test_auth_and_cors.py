@@ -193,40 +193,51 @@ def run_checks() -> dict[str, bool]:
         and "access-control-allow-origin" not in {k.lower() for k in r_untrusted.headers.keys()}
     )
 
-    # 5. sysinfo.get_argv redacts --api-auth and --gradio-auth in both separate-arg and --flag=value forms
+    # 5. sysinfo redacts --api-auth/--gradio-auth (including abbreviations and =value) and excludes COMMANDLINE_ARGS from Environment
     fake_argv = [
         "launch.py",
         "--api",
         "--api-auth",
         "sep_api:sep_pass",
         "--api-auth=eq_api:eq_pass",
+        "--api-au=abbr_api:abbr_pass",
         "--gradio-auth",
         "sep_g:sep_gpass",
         "--gradio-auth=eq_g:eq_gpass",
         "--gradio-auth-path=/tmp/auth.txt",
     ]
     with mock.patch.object(sys, "argv", fake_argv), \
-         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "api_auth", "sep_api:sep_pass", create=True), \
-         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth", "sep_g:sep_gpass", create=True):
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "api_auth", "abbr_api:abbr_pass", create=True), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth", "sep_g:sep_gpass", create=True), \
+         mock.patch.dict(os.environ, {"COMMANDLINE_ARGS": "--api --api-auth env_u:env_secret --gradio-auth=env_g:env_gsecret"}):
         redacted_argv = sysinfo.get_argv()
+        env_info = sysinfo.get_environment()
+        with mock.patch.object(sysinfo, "get_packages", return_value=[]), \
+             mock.patch.object(sysinfo, "get_torch_sysinfo", return_value={}), \
+             mock.patch.object(sysinfo, "get_extensions", return_value=[]), \
+             mock.patch.object(sysinfo, "get_config", return_value={}):
+            sysinfo_dict = sysinfo.get_dict()
 
     joined_argv = " ".join(redacted_argv)
-    checks["sysinfo.get_argv redacts --api-auth and --gradio-auth in both separate and --flag=value forms"] = (
+    env_serialized = repr(sysinfo_dict.get("Environment", {}))
+    checks["sysinfo redacts --api-auth/--gradio-auth (including abbreviations) and does not leak COMMANDLINE_ARGS in Environment"] = (
         redacted_argv == [
             "launch.py",
             "--api",
             "--api-auth",
             "<hidden>",
             "--api-auth=<hidden>",
+            "--api-au=<hidden>",
             "--gradio-auth",
             "<hidden>",
             "--gradio-auth=<hidden>",
             "--gradio-auth-path=/tmp/auth.txt",
         ]
-        and "sep_pass" not in joined_argv
-        and "eq_pass" not in joined_argv
-        and "sep_gpass" not in joined_argv
-        and "eq_gpass" not in joined_argv
+        and "COMMANDLINE_ARGS" not in env_info
+        and "COMMANDLINE_ARGS" not in sysinfo_dict.get("Environment", {})
+        and all(secret not in joined_argv for secret in ("sep_pass", "eq_pass", "abbr_pass", "sep_gpass", "eq_gpass"))
+        and "env_secret" not in env_serialized
+        and "env_gsecret" not in env_serialized
     )
 
     return checks

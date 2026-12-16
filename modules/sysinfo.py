@@ -24,7 +24,6 @@ environment_whitelist = {
     "XFORMERS_PACKAGE",
     "CLIP_PACKAGE",
     "OPENCLIP_PACKAGE",
-    "COMMANDLINE_ARGS",
     "IGNORE_CMD_ARGS_ERRORS",
 }
 
@@ -134,21 +133,36 @@ def get_environment():
 
 def get_argv():
     res = []
-    secret_flags = ("--gradio-auth=", "--api-auth=")
+    secrets = {
+        s for s in (
+            getattr(shared_cmd_options.cmd_opts, "gradio_auth", None),
+            getattr(shared_cmd_options.cmd_opts, "api_auth", None),
+        )
+        if s
+    }
+    secret_flags = ("--gradio-auth", "--api-auth")
+    hide_next = False
 
     for v in sys.argv:
-        if shared_cmd_options.cmd_opts.gradio_auth and shared_cmd_options.cmd_opts.gradio_auth == v:
+        if hide_next:
+            res.append("<hidden>")
+            hide_next = False
+            continue
+
+        if v in secret_flags:
+            res.append(v)
+            hide_next = True
+            continue
+
+        if v in secrets:
             res.append("<hidden>")
             continue
 
-        if shared_cmd_options.cmd_opts.api_auth and shared_cmd_options.cmd_opts.api_auth == v:
-            res.append("<hidden>")
-            continue
-
-        matched_prefix = next((flag for flag in secret_flags if v.startswith(flag)), None)
-        if matched_prefix is not None:
-            res.append(f"{matched_prefix}<hidden>")
-            continue
+        if "=" in v:
+            flag, val = v.split("=", 1)
+            if flag in secret_flags or val in secrets:
+                res.append(f"{flag}=<hidden>")
+                continue
 
         res.append(v)
 
