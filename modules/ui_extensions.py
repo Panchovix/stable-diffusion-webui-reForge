@@ -113,9 +113,6 @@ def check_updates(id_task, disable_list):
 
         try:
             ext.check_updates()
-        except FileNotFoundError as e:
-            if 'FETCH_HEAD' not in str(e):
-                raise
         except Exception:
             with lock:
                 errors.report(f"Error checking updates for {ext.name}", exc_info=True)

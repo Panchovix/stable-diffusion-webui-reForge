@@ -190,35 +190,77 @@ class Extension:
 
         return res
 
+    def _resolve_remote_ref(self, repo):
+        if not repo.head.is_detached:
+            tracking = repo.active_branch.tracking_branch()
+            if tracking is not None:
+                return tracking.remote_name, tracking.remote_head
+
+        remote_name = repo.remote().name
+        remote_branch = self.branch
+        if not repo.head.is_detached and not remote_branch:
+            remote_branch = repo.active_branch.name
+        return remote_name, remote_branch
+
     def check_updates(self):
         repo = Repo(self.path)
-        branch_name = f'{repo.remote().name}/{self.branch}'
-        for fetch in repo.remote().fetch(dry_run=True):
-            if self.branch and fetch.name != branch_name:
-                continue
-            if fetch.flags != fetch.HEAD_UPTODATE:
-                self.can_update = True
-                self.status = "new commits"
-                return
+        remote_name, remote_branch = self._resolve_remote_ref(repo)
+        refspec = f"refs/heads/{remote_branch}" if remote_branch else "HEAD"
 
         try:
-            origin = repo.rev_parse(branch_name)
-            if repo.head.commit != origin:
-                self.can_update = True
-                self.status = "behind HEAD"
-                return
+            ls_out = repo.git.ls_remote(remote_name, refspec)
         except Exception:
             self.can_update = False
             self.status = "unknown (remote error)"
             return
 
-        self.can_update = False
-        self.status = "latest"
+        remote_sha = None
+        for line in (ls_out or "").splitlines():
+            parts = line.strip().split()
+            if parts:
+                remote_sha = parts[0]
+                break
+
+        if not remote_sha:
+            if remote_branch:
+                try:
+                    origin = repo.rev_parse(f"{remote_name}/{remote_branch}")
+                    if repo.head.commit != origin:
+                        self.can_update = True
+                        self.status = "behind HEAD"
+                    else:
+                        self.can_update = False
+                        self.status = "latest"
+                    return
+                except Exception:
+                    pass
+            self.can_update = False
+            self.status = "unknown (remote error)"
+            return
+
+        local_sha = repo.head.commit.hexsha
+        if remote_sha == local_sha:
+            self.can_update = False
+            self.status = "latest"
+            return
+
+        behind_local_tracking = False
+        if remote_branch:
+            try:
+                tracking_commit = repo.rev_parse(f"{remote_name}/{remote_branch}")
+                behind_local_tracking = tracking_commit.hexsha == remote_sha
+            except Exception:
+                behind_local_tracking = False
+
+        self.can_update = True
+        self.status = "behind HEAD" if behind_local_tracking else "new commits"
+        return
 
     def fetch_and_reset_hard(self, commit=None):
         repo = Repo(self.path)
         if commit is None:
-            commit = f'{repo.remote().name}/{self.branch}'
+            remote_name, remote_branch = self._resolve_remote_ref(repo)
+            commit = f"{remote_name}/{remote_branch}" if remote_branch else f"{remote_name}/HEAD"
         # Fix: `error: Your local changes to the following files would be overwritten by merge`,
         # because WSL2 Docker set 755 file permissions instead of 644, this results to the error.
         repo.git.fetch(all=True)
