@@ -32,14 +32,14 @@ class ScriptPostprocessingBackgroundRemoval(scripts_postprocessing.ScriptPostpro
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model",
+                    label="BiRefNet Model",
                     choices=choices,
                     value="Automatic",
                     allow_custom_value=True,
                     elem_id=self.elem_id("model"),
                 )
                 output_mode = gr.Dropdown(
-                    label="Output mode",
+                    label="BiRefNet Output mode",
                     choices=["rgba", "mask"],
                     value="rgba",
                     elem_id=self.elem_id("output_mode"),
@@ -82,7 +82,7 @@ class ScriptPostprocessingDetection(scripts_postprocessing.ScriptPostprocessing)
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model",
+                    label="RT-DETR Model",
                     choices=choices,
                     value="Automatic",
                     allow_custom_value=True,
@@ -149,7 +149,7 @@ class ScriptPostprocessingDepthGeometry(scripts_postprocessing.ScriptPostprocess
                     elem_id=self.elem_id("backend"),
                 )
                 model_name = gr.Dropdown(
-                    label="Model",
+                    label="Depth & Geometry Model",
                     choices=choices,
                     value="Automatic",
                     allow_custom_value=True,
@@ -225,7 +225,7 @@ class ScriptPostprocessingSAM3(scripts_postprocessing.ScriptPostprocessing):
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model",
+                    label="SAM 3 Model",
                     choices=choices,
                     value="Automatic",
                     allow_custom_value=True,
@@ -238,7 +238,7 @@ class ScriptPostprocessingSAM3(scripts_postprocessing.ScriptPostprocessing):
                     elem_id=self.elem_id("prompt"),
                 )
                 output_mode = gr.Dropdown(
-                    label="Output mode",
+                    label="SAM 3 Output mode",
                     choices=["cutout", "mask", "overlay", "individual_masks"],
                     value="cutout",
                     elem_id=self.elem_id("output_mode"),
@@ -313,7 +313,7 @@ class ScriptPostprocessingSAM3DBody(scripts_postprocessing.ScriptPostprocessing)
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model",
+                    label="SAM3D Body Model",
                     choices=choices,
                     value="Automatic",
                     allow_custom_value=True,

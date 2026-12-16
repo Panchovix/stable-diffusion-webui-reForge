@@ -29,7 +29,7 @@ class ScriptPostprocessingSeedVR2(scripts_postprocessing.ScriptPostprocessing):
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model", choices=choices, value="Automatic", allow_custom_value=True, elem_id=self.elem_id("model")
+                    label="SeedVR2 Model", choices=choices, value="Automatic", allow_custom_value=True, elem_id=self.elem_id("model")
                 )
                 color_correction = gr.Dropdown(
                     label="Color correction", choices=["lab", "wavelet", "adain", "none"], value="lab", elem_id=self.elem_id("color")
@@ -42,10 +42,10 @@ class ScriptPostprocessingSeedVR2(scripts_postprocessing.ScriptPostprocessing):
                     minimum=0, maximum=4096, step=64, value=0, label="Max resolution (0=unlimited)", elem_id=self.elem_id("max_res")
                 )
                 steps = gr.Slider(
-                    minimum=1, maximum=4, step=1, value=1, label="Steps", elem_id=self.elem_id("steps")
+                    minimum=1, maximum=4, step=1, value=1, label="SeedVR2 Steps", elem_id=self.elem_id("steps")
                 )
                 seed = gr.Number(
-                    label="Seed", value=42, precision=0, elem_id=self.elem_id("seed")
+                    label="SeedVR2 Seed", value=42, precision=0, elem_id=self.elem_id("seed")
                 )
         return {
             "enable": enable,
@@ -85,7 +85,7 @@ class ScriptPostprocessingSDX4Upscaler(scripts_postprocessing.ScriptPostprocessi
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model", choices=choices, value="Automatic", allow_custom_value=True, elem_id=self.elem_id("model")
+                    label="SD x4 Model", choices=choices, value="Automatic", allow_custom_value=True, elem_id=self.elem_id("model")
                 )
                 scale_ratio = gr.Slider(
                     minimum=1.0, maximum=4.0, step=0.25, value=4.0, label="Scale ratio", elem_id=self.elem_id("scale")
@@ -94,12 +94,12 @@ class ScriptPostprocessingSDX4Upscaler(scripts_postprocessing.ScriptPostprocessi
                     minimum=0.0, maximum=1.0, step=0.01, value=0.0, label="Noise augmentation", elem_id=self.elem_id("noise_aug")
                 )
             with FormRow():
-                prompt = gr.Textbox(label="Prompt", value="", elem_id=self.elem_id("prompt"))
-                negative_prompt = gr.Textbox(label="Negative prompt", value="", elem_id=self.elem_id("neg_prompt"))
+                prompt = gr.Textbox(label="SD x4 Prompt", value="", elem_id=self.elem_id("prompt"))
+                negative_prompt = gr.Textbox(label="SD x4 Negative prompt", value="", elem_id=self.elem_id("neg_prompt"))
             with FormRow():
-                steps = gr.Slider(minimum=1, maximum=50, step=1, value=20, label="Steps", elem_id=self.elem_id("steps"))
-                cfg = gr.Slider(minimum=1.0, maximum=15.0, step=0.5, value=7.0, label="CFG", elem_id=self.elem_id("cfg"))
-                seed = gr.Number(label="Seed", value=42, precision=0, elem_id=self.elem_id("seed"))
+                steps = gr.Slider(minimum=1, maximum=50, step=1, value=20, label="SD x4 Steps", elem_id=self.elem_id("steps"))
+                cfg = gr.Slider(minimum=1.0, maximum=15.0, step=0.5, value=7.0, label="SD x4 CFG", elem_id=self.elem_id("cfg"))
+                seed = gr.Number(label="SD x4 Seed", value=42, precision=0, elem_id=self.elem_id("seed"))
         return {
             "enable": enable,
             "model_name": model_name,
@@ -142,7 +142,7 @@ class ScriptPostprocessingPiD(scripts_postprocessing.ScriptPostprocessing):
         with InputAccordion(False, label=self.name, elem_id=self.elem_id("enabled")) as enable:
             with FormRow():
                 model_name = gr.Dropdown(
-                    label="Model", choices=choices, value="Automatic", allow_custom_value=True, elem_id=self.elem_id("model")
+                    label="PiD Model", choices=choices, value="Automatic", allow_custom_value=True, elem_id=self.elem_id("model")
                 )
                 latent_format = gr.Dropdown(
                     label="Encoder latent format", choices=["flux", "sd3", "sdxl", "qwenimage"], value="flux", elem_id=self.elem_id("fmt")
@@ -151,9 +151,9 @@ class ScriptPostprocessingPiD(scripts_postprocessing.ScriptPostprocessing):
                     minimum=0.0, maximum=1.0, step=0.01, value=0.0, label="Degrade sigma", elem_id=self.elem_id("sigma")
                 )
             with FormRow():
-                prompt = gr.Textbox(label="Prompt", value="", elem_id=self.elem_id("prompt"))
-                steps = gr.Slider(minimum=1, maximum=16, step=1, value=4, label="Steps", elem_id=self.elem_id("steps"))
-                seed = gr.Number(label="Seed", value=42, precision=0, elem_id=self.elem_id("seed"))
+                prompt = gr.Textbox(label="PiD Prompt", value="", elem_id=self.elem_id("prompt"))
+                steps = gr.Slider(minimum=1, maximum=16, step=1, value=4, label="PiD Steps", elem_id=self.elem_id("steps"))
+                seed = gr.Number(label="PiD Seed", value=42, precision=0, elem_id=self.elem_id("seed"))
         return {
             "enable": enable,
             "model_name": model_name,
@@ -207,12 +207,12 @@ class ScriptPostprocessingSUPIR(scripts_postprocessing.ScriptPostprocessing):
                 strength_end = gr.Slider(
                     minimum=0.0, maximum=2.0, step=0.05, value=1.0, label="Strength end", elem_id=self.elem_id("s_end")
                 )
-                steps = gr.Slider(minimum=5, maximum=50, step=1, value=20, label="Steps", elem_id=self.elem_id("steps"))
-                cfg = gr.Slider(minimum=1.0, maximum=15.0, step=0.5, value=5.0, label="CFG", elem_id=self.elem_id("cfg"))
-                seed = gr.Number(label="Seed", value=42, precision=0, elem_id=self.elem_id("seed"))
+                steps = gr.Slider(minimum=5, maximum=50, step=1, value=20, label="SUPIR Steps", elem_id=self.elem_id("steps"))
+                cfg = gr.Slider(minimum=1.0, maximum=15.0, step=0.5, value=5.0, label="SUPIR CFG", elem_id=self.elem_id("cfg"))
+                seed = gr.Number(label="SUPIR Seed", value=42, precision=0, elem_id=self.elem_id("seed"))
             with FormRow():
-                prompt = gr.Textbox(label="Prompt", value="", elem_id=self.elem_id("prompt"))
-                negative_prompt = gr.Textbox(label="Negative prompt", value="lowres, blurry, ugly", elem_id=self.elem_id("neg_prompt"))
+                prompt = gr.Textbox(label="SUPIR Prompt", value="", elem_id=self.elem_id("prompt"))
+                negative_prompt = gr.Textbox(label="SUPIR Negative prompt", value="lowres, blurry, ugly", elem_id=self.elem_id("neg_prompt"))
         return {
             "enable": enable,
             "model_name": model_name,
