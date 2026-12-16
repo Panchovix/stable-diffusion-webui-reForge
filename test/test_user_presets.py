@@ -300,6 +300,61 @@ def run_checks():
             and recovered.get("BadTypes") == {"sampler_name": "Euler"}
         )
 
+    # 6b. Corrupt presets.json backup & refusal to overwrite on mutators, while empty/whitespace initializes cleanly
+    corrupt_guard_ok = True
+    for corrupt_payload in ("{corrupt json", "[1, 2, 3]", '{"version": 1, "presets": ["bad"]}'):
+        with tempfile.TemporaryDirectory() as c_dir:
+            c_path = user_presets.presets_path(data_dir=c_dir)
+            with open(c_path, "w", encoding="utf-8") as f:
+                f.write(corrupt_payload)
+            if user_presets.load_presets(data_dir=c_dir) != {}:
+                corrupt_guard_ok = False
+            if user_presets.ensure_starter_presets(data_dir=c_dir, only_if_missing_file=True) != []:
+                corrupt_guard_ok = False
+            if any(".corrupt." in fn for fn in os.listdir(c_dir)):
+                corrupt_guard_ok = False
+
+            for mut_fn in (
+                lambda: user_presets.upsert_preset("GuardTest", {"steps": 20}, data_dir=c_dir),
+                lambda: user_presets.rename_preset("Anima", "Anima2", data_dir=c_dir),
+                lambda: user_presets.delete_preset("Anima", data_dir=c_dir),
+                lambda: user_presets.ensure_starter_presets(data_dir=c_dir, only_if_missing_file=False),
+            ):
+                raised = False
+                try:
+                    mut_fn()
+                except RuntimeError:
+                    raised = True
+                if not raised:
+                    corrupt_guard_ok = False
+                with open(c_path, "r", encoding="utf-8") as f:
+                    if f.read() != corrupt_payload:
+                        corrupt_guard_ok = False
+
+            baks = sorted(fn for fn in os.listdir(c_dir) if fn.startswith("presets.json.corrupt.") and fn.endswith(".bak"))
+            if len(baks) != 4:
+                corrupt_guard_ok = False
+            for bak in baks:
+                with open(os.path.join(c_dir, bak), "r", encoding="utf-8") as f:
+                    if f.read() != corrupt_payload:
+                        corrupt_guard_ok = False
+
+    for empty_payload in ("", "   \n\t "):
+        with tempfile.TemporaryDirectory() as e_dir:
+            e_path = user_presets.presets_path(data_dir=e_dir)
+            with open(e_path, "w", encoding="utf-8") as f:
+                f.write(empty_payload)
+            if user_presets.load_presets(data_dir=e_dir) != {}:
+                corrupt_guard_ok = False
+            user_presets.upsert_preset("Fresh", {"steps": 20}, data_dir=e_dir)
+            added_starters = user_presets.ensure_starter_presets(data_dir=e_dir, only_if_missing_file=False)
+            if any(".corrupt." in fn for fn in os.listdir(e_dir)):
+                corrupt_guard_ok = False
+            if user_presets.get_preset("Fresh", data_dir=e_dir) != {"steps": 20} or "Anima" not in added_starters:
+                corrupt_guard_ok = False
+
+    checks["mutators back up corrupt presets.json and refuse overwrite while empty/whitespace files initialize cleanly"] = corrupt_guard_ok
+
     # 7. Real ui.create_ui() integration, hidden tabs resilience, and Gradio callback execution
     modelloader.load_upscalers()
     extensions.list_extensions()
@@ -406,6 +461,41 @@ def run_checks():
             and user_presets.get_preset("EditorDup") is None
             and user_presets.get_preset("EditorRen") is None
         )
+
+    # Verify inline UI handlers catch RuntimeError from corrupt presets.json cleanly and show status
+    inline_save_deps = [d for d in deps if qb.inline_save_btn._id in [t[0] for t in d.get("targets", [])]]
+    inline_del_deps = [d for d in deps if qb.inline_delete_btn._id in [t[0] for t in d.get("targets", [])]]
+    inline_starters_deps = [d for d in deps if qb.inline_starters_btn._id in [t[0] for t in d.get("targets", [])]]
+    with tempfile.TemporaryDirectory() as ui_corrupt_dir:
+        corrupt_ui_file = os.path.join(ui_corrupt_dir, "presets.json")
+        with open(corrupt_ui_file, "w", encoding="utf-8") as f:
+            f.write("{corrupt inline")
+        with mock.patch.object(user_presets, "presets_path", return_value=corrupt_ui_file):
+            res_qs_err = demo_full.fns[save_deps[0]["id"]].fn("QuickCorrupt", "None", "txt2img", *([None] * n_cap))
+
+            in_save_inputs = [getattr(demo_full.blocks[cid], "value", "") for cid in inline_save_deps[0]["inputs"]]
+            in_save_inputs[0] = "None"
+            in_save_inputs[1] = "InlineCorrupt"
+            res_in_save_err = demo_full.fns[inline_save_deps[0]["id"]].fn(*in_save_inputs)
+
+            res_in_del_err = demo_full.fns[inline_del_deps[0]["id"]].fn("InlineCorrupt", "InlineCorrupt")
+            res_in_starters_err = demo_full.fns[inline_starters_deps[0]["id"]].fn()
+
+        corrupt_ui_after = open(corrupt_ui_file, "r", encoding="utf-8").read()
+        ui_baks = [fn for fn in os.listdir(ui_corrupt_dir) if fn.startswith("presets.json.corrupt.") and fn.endswith(".bak")]
+
+    checks["inline UI handlers (quick_save, save_inline_preset, delete_inline_preset, add_starters_inline) handle corrupt RuntimeError via status"] = (
+        len(res_qs_err) == len(save_deps[0]["outputs"])
+        and "preset-status-error" in str(res_qs_err[-1])
+        and len(res_in_save_err) == len(inline_save_deps[0]["outputs"])
+        and "preset-status-error" in str(res_in_save_err[-1])
+        and len(res_in_del_err) == len(inline_del_deps[0]["outputs"])
+        and "preset-status-error" in str(res_in_del_err[-1])
+        and len(res_in_starters_err) == len(inline_starters_deps[0]["outputs"])
+        and "preset-status-error" in str(res_in_starters_err[-1])
+        and corrupt_ui_after == "{corrupt inline"
+        and len(ui_baks) == 4
+    )
     live_tab_targets = [(t, f) for t, cmap in user_presets.tabs.items() for f in cmap.keys()]
 
     # Hidden tabs combinations:

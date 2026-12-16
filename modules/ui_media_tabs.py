@@ -511,6 +511,7 @@ def create_tab(tabname):
                 inputs=tab.inputs,
                 outputs=tab.outputs,
                 show_progress=False,
+                trigger_mode="multiple",
             )
 
             tab.submit_events = [

@@ -15,7 +15,7 @@ from PIL import Image, PngImagePlugin  # noqa: F401
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call, wrap_gradio_call, wrap_gradio_call_no_job # noqa: F401
 
 from modules import gradio_extensions, sd_schedulers  # noqa: F401
-from modules import sd_models, script_callbacks, ui_extensions, deepbooru, extra_networks, ui_common, ui_postprocessing, ui_3d, progress, ui_loadsave, shared_items, ui_settings, timer, sysinfo, ui_checkpoint_merger, scripts, sd_samplers, processing, ui_extra_networks, ui_toprow
+from modules import errors, sd_models, script_callbacks, ui_extensions, deepbooru, extra_networks, ui_common, ui_postprocessing, ui_3d, progress, ui_loadsave, shared_items, ui_settings, timer, sysinfo, ui_checkpoint_merger, scripts, sd_samplers, processing, ui_extra_networks, ui_toprow
 from modules.ui_components import FormRow, FormGroup, ToolButton, FormHTML, InputAccordion, ResizeHandleRow
 from modules.paths import script_path, data_path
 from modules.ui_common import create_refresh_button
@@ -387,25 +387,32 @@ def _register_consolidated_boot_load(demo, load_hooks, show_progress_on=None):
 
         merged = [gr.skip() for _ in boot_outputs]
         for hook, idxs in zip(active_hooks, hook_input_indices):
-            hook_args = [padded[i] for i in idxs]
-            res = hook["fn"](request, *hook_args) if hook.get("takes_request") else hook["fn"](*hook_args)
-            if _is_skip_update(res):
-                continue
-            hook_outputs = hook["outputs"]
-            if isinstance(res, dict) and res and all(isinstance(k, gr.blocks.Block) for k in res):
-                for comp, val in res.items():
-                    out_idx = output_idx_by_id.get(comp._id)
-                    if out_idx is not None:
-                        merged[out_idx] = _merge_boot_update(merged[out_idx], val)
-            elif isinstance(res, dict) and not res and len(hook_outputs) > 1:
-                continue
-            elif len(hook_outputs) == 1:
-                out_idx = output_idx_by_id[hook_outputs[0]._id]
-                merged[out_idx] = _merge_boot_update(merged[out_idx], res)
-            else:
-                for comp, val in zip(hook_outputs, res):
-                    out_idx = output_idx_by_id[comp._id]
+            try:
+                hook_args = [padded[i] for i in idxs]
+                res = hook["fn"](request, *hook_args) if hook.get("takes_request") else hook["fn"](*hook_args)
+                if _is_skip_update(res):
+                    continue
+                hook_outputs = hook["outputs"]
+                staged = []
+                if isinstance(res, dict) and res and all(isinstance(k, gr.blocks.Block) for k in res):
+                    for comp, val in res.items():
+                        out_idx = output_idx_by_id.get(comp._id)
+                        if out_idx is not None:
+                            staged.append((out_idx, val))
+                elif isinstance(res, dict) and not res and len(hook_outputs) > 1:
+                    continue
+                elif len(hook_outputs) == 1:
+                    out_idx = output_idx_by_id[hook_outputs[0]._id]
+                    staged.append((out_idx, res))
+                else:
+                    for comp, val in zip(hook_outputs, res):
+                        out_idx = output_idx_by_id[comp._id]
+                        staged.append((out_idx, val))
+                for out_idx, val in staged:
                     merged[out_idx] = _merge_boot_update(merged[out_idx], val)
+            except Exception as e:
+                hook_name = getattr(hook.get("fn"), "__name__", None) or repr(hook.get("fn"))
+                errors.display(e, f"boot load hook {hook_name}")
 
         return merged[0] if len(merged) == 1 else merged
 
@@ -600,6 +607,7 @@ def create_ui():
                 inputs=txt2img_inputs,
                 outputs=txt2img_outputs,
                 show_progress=False,
+                trigger_mode="multiple",
             )
 
             toprow.prompt.submit(**txt2img_args).then(**output_panel.media_args)
@@ -971,6 +979,7 @@ def create_ui():
                     output_panel.html_log,
                 ],
                 show_progress=False,
+                trigger_mode="multiple",
             )
 
             interrogate_args = dict(

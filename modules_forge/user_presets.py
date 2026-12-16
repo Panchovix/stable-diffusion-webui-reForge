@@ -2,8 +2,10 @@ import copy
 import html
 import json
 import os
+import shutil
 import sys
 import tempfile
+import time
 import types
 
 import gradio as gr
@@ -508,8 +510,21 @@ def _validate_name(name):
     return clean
 
 
-def load_presets(data_dir=None):
-    """Load user-defined presets from presets.json, recovering safely on corrupt/empty files."""
+def _backup_corrupt_presets(path):
+    """Copy a corrupt presets.json to a timestamped .bak file without overwriting existing backups."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    base = f"{path}.corrupt.{stamp}"
+    candidate = f"{base}.bak"
+    counter = 1
+    while os.path.exists(candidate):
+        candidate = f"{base}_{counter}.bak"
+        counter += 1
+    shutil.copyfile(path, candidate)
+    return candidate
+
+
+def load_presets(data_dir=None, strict=False):
+    """Load user-defined presets from presets.json, recovering safely on corrupt/empty files unless strict=True."""
     path = presets_path(data_dir=data_dir)
     if not os.path.isfile(path):
         return {}
@@ -520,11 +535,30 @@ def load_presets(data_dir=None):
             return {}
         raw = json.loads(text)
     except Exception as exc:
+        if strict:
+            bak_path = _backup_corrupt_presets(path)
+            raise RuntimeError(
+                f"Refusing to overwrite corrupt presets.json (backup saved to {bak_path}): {exc}"
+            ) from exc
         print(f"Warning: could not load presets from {path}: {exc}", file=sys.stderr)
         return {}
 
     if not isinstance(raw, dict):
+        if strict:
+            bak_path = _backup_corrupt_presets(path)
+            raise RuntimeError(
+                f"Refusing to overwrite corrupt presets.json (backup saved to {bak_path}): expected JSON object, got {type(raw).__name__}"
+            )
         print(f"Warning: ignoring invalid presets root type in {path}", file=sys.stderr)
+        return {}
+
+    if "presets" in raw and not isinstance(raw["presets"], dict):
+        if strict:
+            bak_path = _backup_corrupt_presets(path)
+            raise RuntimeError(
+                f"Refusing to overwrite corrupt presets.json (backup saved to {bak_path}): invalid 'presets' field type {type(raw['presets']).__name__}"
+            )
+        print(f"Warning: ignoring invalid 'presets' field type in {path}", file=sys.stderr)
         return {}
 
     entries = raw["presets"] if isinstance(raw.get("presets"), dict) and set(raw.keys()) <= {"version", "presets"} else raw
@@ -595,7 +629,7 @@ def upsert_preset(name, payload, data_dir=None):
     clean = _validate_name(name)
     if not isinstance(payload, dict):
         raise ValueError("Preset payload must be a dictionary.")
-    presets = load_presets(data_dir=data_dir)
+    presets = load_presets(data_dir=data_dir, strict=True)
     normalized = normalize_preset(payload)
     presets[clean] = normalized
     save_presets(presets, data_dir=data_dir)
@@ -619,7 +653,7 @@ def rename_preset(old_name, new_name, data_dir=None):
     """Rename an existing preset cleanly without losing its settings."""
     src = _validate_name(old_name)
     dst = _validate_name(new_name)
-    presets = load_presets(data_dir=data_dir)
+    presets = load_presets(data_dir=data_dir, strict=True)
     if src not in presets:
         raise KeyError(f"Preset {src!r} does not exist.")
     if src != dst and dst in presets:
@@ -643,7 +677,7 @@ def delete_preset(name, data_dir=None):
     clean = name.strip()
     if not clean or clean == NONE_CHOICE:
         return False
-    presets = load_presets(data_dir=data_dir)
+    presets = load_presets(data_dir=data_dir, strict=True)
     if clean not in presets:
         return False
     del presets[clean]
@@ -662,7 +696,7 @@ def ensure_starter_presets(data_dir=None, only_if_missing_file=False, overwrite=
     path = presets_path(data_dir=data_dir)
     if only_if_missing_file and os.path.isfile(path):
         return []
-    presets = load_presets(data_dir=data_dir)
+    presets = load_presets(data_dir=data_dir, strict=True)
     added = []
     for name, payload in STARTER_PRESETS.items():
         if overwrite or name not in presets:
@@ -1797,7 +1831,11 @@ def bind_demo(demo, settings, load_hooks=None):
             )
             if existing and "target_tabs" in existing:
                 preset_data["target_tabs"] = existing["target_tabs"]
-            upsert_preset(target, preset_data)
+            try:
+                upsert_preset(target, preset_data)
+            except RuntimeError as exc:
+                msg = _format_status(str(exc), is_error=True)
+                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *[msg for _ in status_targets]]
             _persist_active_preset(target, save_config=True)
 
             msg = _format_status(f"Saved '{target}'" + (f" ({chosen_tab})" if chosen_tab else ""))
@@ -1927,7 +1965,15 @@ def bind_demo(demo, settings, load_hooks=None):
                     raise gr.Error("Enter a valid preset name (cannot be empty or 'None').")
                 existing = get_preset(target) if target == (selected_name or "").strip() else None
                 payload = _inline_form_to_payload(existing, *form_vals)
-                saved = upsert_preset(target, payload)
+                try:
+                    saved = upsert_preset(target, payload)
+                except RuntimeError as exc:
+                    msg = _format_status(str(exc), is_error=True)
+                    return [
+                        *[gr.update() for _ in sync_dropdowns],
+                        *[gr.update() for _ in inline_fields],
+                        *[msg for _ in status_targets],
+                    ]
                 _persist_active_preset(target, save_config=True)
                 msg = _format_status(f"Saved '{target}' ({len(saved)} fields)")
                 return [
@@ -1964,7 +2010,15 @@ def bind_demo(demo, settings, load_hooks=None):
                         *_inline_values_from_preset(None, "", with_choices=False),
                         *[_format_status("Select a preset to delete.", is_error=True) for _ in status_targets],
                     ]
-                ok = delete_preset(target)
+                try:
+                    ok = delete_preset(target)
+                except RuntimeError as exc:
+                    msg = _format_status(str(exc), is_error=True)
+                    return [
+                        *[gr.update() for _ in sync_dropdowns],
+                        *[gr.update() for _ in inline_fields],
+                        *[msg for _ in status_targets],
+                    ]
                 msg = _format_status(f"Deleted '{target}'" if ok else f"Preset '{target}' not found.", is_error=not ok)
                 return [
                     *refresh_dropdown_updates(selected=NONE_CHOICE),
@@ -1980,7 +2034,12 @@ def bind_demo(demo, settings, load_hooks=None):
             )
 
             def add_starters_inline():
-                added = ensure_starter_presets()
+                try:
+                    added = ensure_starter_presets()
+                except RuntimeError as exc:
+                    msg = _format_status(str(exc), is_error=True)
+                    outputs = [*sync_dropdowns, *status_targets]
+                    return _gradio_return(outputs, [*[gr.update() for _ in sync_dropdowns], *[msg for _ in status_targets]])
                 label = f"Added starter presets: {', '.join(added)}" if added else "All starter presets already exist"
                 msg = _format_status(label)
                 outputs = [*sync_dropdowns, *status_targets]

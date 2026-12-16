@@ -5,7 +5,6 @@ from typing import Optional
 import gradio as gr
 
 from modules import errors, ui_common, shared, script_callbacks, scripts, sd_models, sysinfo, timer, shared_items
-from modules.call_queue import wrap_gradio_call_no_job
 from modules.options import options_section
 from modules.shared import opts
 from modules.ui_components import FormRow
@@ -245,20 +244,42 @@ class UiSettings:
 
         try:
             opts.save(shared.config_filename)
-        except RuntimeError:
+        except (RuntimeError, AssertionError, OSError) as e:
+            if isinstance(e, OSError):
+                errors.display(e, "saving settings")
             return opts.dumpjson(include_comments=False), f'{len(changed)} settings changed without save: {", ".join(changed)}.'
         return opts.dumpjson(include_comments=False), f'{len(changed)} settings changed{": " if changed else ""}{", ".join(changed)}.'
 
     def run_settings_single(self, value, key):
         raw_value = value
         value = from_ui_value(key, value)
+
+        def _reject_or_skip():
+            if raw_value != to_ui_value(key, getattr(opts, key)):
+                return get_value_for_setting(key), gr.skip()
+            return gr.skip(), gr.skip()
+
         if not opts.same_type(value, opts.data_labels[key].default):
-            return gr.skip(), gr.skip()
+            return _reject_or_skip()
 
-        if value is None or not opts.set(key, value):
-            return gr.skip(), gr.skip()
+        if value is None:
+            return _reject_or_skip()
 
-        opts.save(shared.config_filename)
+        try:
+            changed = opts.set(key, value)
+        except (AssertionError, RuntimeError) as e:
+            errors.display(e, f"changing setting {key}")
+            return _reject_or_skip()
+
+        if not changed:
+            return _reject_or_skip()
+
+        try:
+            opts.save(shared.config_filename)
+        except OSError as e:
+            errors.display(e, "saving settings")
+        except (RuntimeError, AssertionError):
+            pass
 
         new_ui_value = to_ui_value(key, getattr(opts, key))
         if isinstance(raw_value, list) and new_ui_value == raw_value:
@@ -605,13 +626,13 @@ class UiSettings:
             return state
 
         if in_demo(self.submit) and in_demo(self.result):
-            _wrapped_submit = wrap_gradio_call_no_job(
-                lambda *args: (*self.run_settings(*args), self.next_model_revision()),
-                extra_outputs=[gr.update(), gr.update()],
-            )
-
             def _on_settings_submit(request: Optional[gr.Request], *args):
-                res = _wrapped_submit(*args)
+                try:
+                    text_settings, result = self.run_settings(*args)
+                    res = (text_settings, result, self.next_model_revision())
+                except Exception as e:
+                    errors.display(e, "applying settings")
+                    return gr.update(), f"<div class='error'>{html.escape(str(e))}</div>", gr.skip()
                 if getattr(request, "session_hash", None):
                     state = _get_session_state(request)
                     for key, submitted_val, comp in zip(opts.data_labels.keys(), args, self.components):

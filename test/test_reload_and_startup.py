@@ -230,7 +230,8 @@ def reload_if_changed_checks():
 
 
 def settings_reload_checks():
-    from modules import initialize_util, options, sd_models, sd_vae, shared, ui_settings
+    import gradio as gr
+    from modules import errors, initialize_util, options, sd_models, sd_vae, shared, ui_settings
 
     checks = {}
 
@@ -348,6 +349,106 @@ def settings_reload_checks():
         ckpt_changed_val = rev_ui.next_model_revision()
     checks["UiSettings.next_model_revision skips unrelated edits and bumps revision when model or VAE state changes"] = (
         isinstance(same_upd, dict) and isinstance(unrelated_upd, dict) and vae_changed_val == "1" and ckpt_changed_val == "2"
+    )
+
+    # 5. Apply settings submit routes errors to result (not model_revision), run_settings handles save AssertionError/OSError,
+    #    and run_settings_single reverts rejected edits cleanly.
+    with mock.patch.dict(shared.opts.data, {"samples_format": "png", "samples_save": True}, clear=False):
+        err_ui = ui_settings.UiSettings()
+        err_ui.component_dict = {}
+        err_ui.component_snapshots = {}
+        err_ui.quicksettings_list = []
+        err_ui.quicksettings_names = {}
+        with gr.Blocks() as err_demo:
+            err_ui.dummy_component = gr.Label(visible=False)
+            err_ui.submit = gr.Button("Apply settings")
+            err_ui.result = gr.HTML()
+            err_ui.text_settings = gr.Textbox(value="{}", visible=False)
+            err_ui.model_revision = gr.Textbox(value="0", visible=False)
+            fmt_comp = ui_settings.create_setting_component("samples_format")
+            err_ui.component_dict["samples_format"] = fmt_comp
+            err_ui.component_snapshots["samples_format"] = getattr(fmt_comp, "_initial_setting_snapshot", None)
+            err_ui.components = [err_ui.component_dict.get(k, err_ui.dummy_component) for k in shared.opts.data_labels.keys()]
+            err_ui.add_functionality(err_demo)
+
+        err_cfg = err_demo.get_config_file()
+        sub_dep = next(d for d in err_cfg["dependencies"] if [err_ui.submit._id, "click"] in [list(t) for t in d.get("targets", [])])
+        sub_fn = err_demo.fns[sub_dep["id"]].fn
+        displayed_errs = []
+        bad_args = [12345 if k == "samples_format" else None for k in shared.opts.data_labels.keys()]
+        with mock.patch.object(errors, "display", side_effect=lambda e, task, **kw: displayed_errs.append((type(e).__name__, str(e), task))):
+            err_res = sub_fn(gr.Request(session_hash="err_sess"), *bad_args)
+            with mock.patch.object(err_ui, "run_settings", side_effect=RuntimeError("boom <xss> & fail")):
+                rt_res = sub_fn(gr.Request(session_hash="err_sess"), *bad_args)
+
+        err_routing_ok = (
+            len(err_res) == 3
+            and err_res[0] == gr.update()
+            and isinstance(err_res[1], str) and "<div class='error'>" in err_res[1] and "Bad value for setting samples_format" in err_res[1]
+            and err_res[2] == gr.skip()
+            and err_ui._model_rev == 0
+            and len(rt_res) == 3
+            and rt_res[0] == gr.update()
+            and rt_res[1] == "<div class='error'>boom &lt;xss&gt; &amp; fail</div>"
+            and rt_res[2] == gr.skip()
+            and len(displayed_errs) == 2
+        )
+
+    # run_settings handles opts.save AssertionError and OSError
+    save_err_ui = ui_settings.UiSettings()
+    save_err_ui.dummy_component = object()
+    keys_all = list(shared.opts.data_labels.keys())
+    save_err_ui.components = [save_err_ui.dummy_component for _ in keys_all]
+    save_args = [shared.opts.data.get(k, shared.opts.data_labels[k].default) for k in keys_all]
+    save_displayed = []
+    with mock.patch.object(errors, "display", side_effect=lambda e, task, **kw: save_displayed.append((type(e).__name__, task))):
+        with mock.patch.object(shared.opts, "save", side_effect=AssertionError("saving settings is disabled")):
+            _j1, msg_assert = save_err_ui.run_settings(*save_args)
+        with mock.patch.object(shared.opts, "save", side_effect=OSError("disk full")):
+            _j2, msg_os = save_err_ui.run_settings(*save_args)
+    run_settings_save_ok = (
+        "without save" in msg_assert
+        and "without save" in msg_os
+        and save_displayed == [("OSError", "saving settings")]
+    )
+
+    # run_settings_single reverts rejected edits and handles opts.set/save exceptions
+    single_ui = ui_settings.UiSettings()
+    single_displayed = []
+    with mock.patch.dict(shared.opts.data, {"samples_save": True, "samples_format": "png", "sd_model_checkpoint": "a.safetensors"}, clear=False), \
+            mock.patch.object(errors, "display", side_effect=lambda e, task, **kw: single_displayed.append((type(e).__name__, task))):
+        # 1) same_type failure -> reverts to True, gr.skip() for settings_json
+        r_type_val, r_type_json = single_ui.run_settings_single("not_a_bool", "samples_save")
+        # 2) None value when current is non-None -> reverts to True
+        r_none_val, r_none_json = single_ui.run_settings_single(None, "samples_save")
+        # 3) opts.set returns False -> reverts to "png"
+        with mock.patch.object(shared.opts, "set", return_value=False):
+            r_false_val, r_false_json = single_ui.run_settings_single("webp", "samples_format")
+        # 4) opts.set raises AssertionError -> caught, logged, reverts to "png"
+        with mock.patch.object(shared.opts, "set", side_effect=AssertionError("frozen setting")):
+            r_assert_val, r_assert_json = single_ui.run_settings_single("jpg", "samples_format")
+        # 5) unchanged no-op -> keeps (gr.skip(), gr.skip())
+        r_noop_val, r_noop_json = single_ui.run_settings_single("png", "samples_format")
+        # 6) opts.save raises AssertionError / OSError after successful set -> returns updated value and JSON cleanly
+        with mock.patch.object(shared.opts, "save", side_effect=AssertionError("saving disabled")):
+            r_save_assert_val, r_save_assert_json = single_ui.run_settings_single("jpg", "samples_format")
+        with mock.patch.object(shared.opts, "save", side_effect=OSError("read only")):
+            r_save_os_val, r_save_os_json = single_ui.run_settings_single("webp", "samples_format")
+
+    single_revert_ok = (
+        isinstance(r_type_val, dict) and r_type_val.get("value") is True and r_type_json == gr.skip()
+        and isinstance(r_none_val, dict) and r_none_val.get("value") is True and r_none_json == gr.skip()
+        and isinstance(r_false_val, dict) and r_false_val.get("value") == "png" and r_false_json == gr.skip()
+        and isinstance(r_assert_val, dict) and r_assert_val.get("value") == "png" and r_assert_json == gr.skip()
+        and r_noop_val == gr.skip() and r_noop_json == gr.skip()
+        and isinstance(r_save_assert_val, dict) and r_save_assert_val.get("value") == "jpg" and isinstance(r_save_assert_json, str)
+        and isinstance(r_save_os_val, dict) and r_save_os_val.get("value") == "webp" and isinstance(r_save_os_json, str)
+        and ("AssertionError", "changing setting samples_format") in single_displayed
+        and ("OSError", "saving settings") in single_displayed
+    )
+
+    checks["Apply settings error routing, opts.save AssertionError/OSError handling, and run_settings_single revert behavior"] = (
+        err_routing_ok and run_settings_save_ok and single_revert_ok
     )
     return checks
 

@@ -293,6 +293,12 @@ document.addEventListener("DOMContentLoaded", function() {
  * Alt/Option+Enter to skip a generation
  * Esc to interrupt a generation
  */
+var ctrlEnterObserver = null;
+
+function isSubmitBoxButtonVisible(btn) {
+    return Boolean(btn && btn.style && btn.style.display && btn.style.display !== 'none');
+}
+
 document.addEventListener('keydown', function(e) {
     const isEnter = e.key === 'Enter' || e.keyCode === 13;
     const isCtrlKey = e.metaKey || e.ctrlKey;
@@ -304,23 +310,40 @@ document.addEventListener('keydown', function(e) {
 
     const generateButton = tabContent.querySelector('button[id$=_generate]');
     const interruptButton = tabContent.querySelector('button[id$=_interrupt]');
+    const interruptingButton = tabContent.querySelector('button[id$=_interrupting]');
     const skipButton = tabContent.querySelector('button[id$=_skip]');
 
     if (isCtrlKey && isEnter && generateButton) {
-        if (interruptButton && interruptButton.style.display && interruptButton.style.display !== 'none') {
-            interruptButton.click();
-            const callback = (mutationList) => {
+        if (ctrlEnterObserver) {
+            ctrlEnterObserver.disconnect();
+            ctrlEnterObserver = null;
+        }
+        const interruptVisible = isSubmitBoxButtonVisible(interruptButton);
+        const interruptingVisible = isSubmitBoxButtonVisible(interruptingButton);
+        if (interruptVisible || interruptingVisible) {
+            const observedButtons = [interruptButton, interruptingButton, skipButton].filter(Boolean);
+            const allHidden = () => observedButtons.every(btn => !isSubmitBoxButtonVisible(btn));
+            const observer = new MutationObserver((mutationList) => {
                 for (const mutation of mutationList) {
                     if (mutation.type === 'attributes' && mutation.attributeName === 'style') {
-                        if (interruptButton.style.display === 'none') {
-                            generateButton.click();
+                        if (allHidden()) {
                             observer.disconnect();
+                            if (ctrlEnterObserver === observer) {
+                                ctrlEnterObserver = null;
+                            }
+                            generateButton.click();
+                            break;
                         }
                     }
                 }
-            };
-            const observer = new MutationObserver(callback);
-            observer.observe(interruptButton, {attributes: true});
+            });
+            ctrlEnterObserver = observer;
+            for (const btn of observedButtons) {
+                observer.observe(btn, {attributes: true});
+            }
+            if (interruptVisible) {
+                interruptButton.click();
+            }
         } else {
             generateButton.click();
         }

@@ -124,6 +124,62 @@ def _check_consolidated_helper():
     return True
 
 
+def _check_consolidated_boot_hook_isolation():
+    from modules import errors, ui
+
+    with gr.Blocks() as demo:
+        out_before = gr.Textbox(value="init_before")
+        out_fail_only = gr.Textbox(value="init_fail")
+        out_shared = gr.Slider(value=1.0, visible=False)
+        out_after = gr.Textbox(value="init_after")
+
+        def hook_before():
+            return [gr.update(value="before_ok"), gr.update(visible=True)]
+
+        def hook_boom():
+            raise RuntimeError("boom in boot hook")
+
+        def hook_partial_boom():
+            yield gr.update(value="tainted")
+            raise RuntimeError("boom mid merge")
+
+        def hook_after():
+            return [gr.update(value="after_ok"), gr.update(value=9.0)]
+
+        ui._register_consolidated_boot_load(
+            demo,
+            [
+                {"fn": hook_before, "inputs": [], "outputs": [out_before, out_shared]},
+                {"fn": hook_boom, "inputs": [], "outputs": [out_fail_only, out_shared]},
+                {"fn": hook_partial_boom, "inputs": [], "outputs": [out_shared, out_fail_only]},
+                {"fn": hook_after, "inputs": [], "outputs": [out_after, out_shared]},
+            ],
+        )
+
+    cfg = demo.get_config_file()
+    load_dep = next(d for d in cfg["dependencies"] if any(t[1] == "load" for t in d.get("targets", [])))
+    displayed = []
+
+    async def _run():
+        ss = SessionState(demo)
+        res = await demo.process_api(block_fn=demo.fns[load_dep["id"]], inputs=[], state=ss)
+        return res["data"]
+
+    with mock.patch.object(errors, "display", side_effect=lambda e, task, **kw: displayed.append((str(e), task))):
+        data = asyncio.run(_run())
+
+    out_map = dict(zip(load_dep["outputs"], data))
+    assert out_map[out_before._id].get("value") == "before_ok"
+    assert _is_skip(out_map[out_fail_only._id]), "failing hook's own output must remain gr.skip()"
+    assert out_map[out_shared._id].get("visible") is True
+    assert out_map[out_shared._id].get("value") == 9.0
+    assert out_map[out_after._id].get("value") == "after_ok"
+    assert len(displayed) == 2
+    assert "boom in boot hook" in displayed[0][0] and "hook_boom" in displayed[0][1]
+    assert "boom mid merge" in displayed[1][0] and "hook_partial_boom" in displayed[1][1]
+    return True
+
+
 def _check_extensions_lazy_select():
     from modules import extensions, ui_extensions
 
@@ -401,6 +457,7 @@ def _check_full_ui_and_family_controls():
 def run_checks():
     checks = {
         "consolidated boot helper deduplicates inputs/outputs, merges overlapping updates, and forwards gr.Request": _check_consolidated_helper(),
+        "consolidated boot helper isolates failing hooks without aborting sibling hooks": _check_consolidated_boot_hook_isolation(),
         "ui_extensions registers zero ui.load handlers and loads Backup/Restore via lazy .select": _check_extensions_lazy_select(),
         "full ui.create_ui consolidates to 1 backend demo.load, lazy-loads Extensions, and skips >90% unchanged family_controls outputs across transitions": _check_full_ui_and_family_controls(),
     }
