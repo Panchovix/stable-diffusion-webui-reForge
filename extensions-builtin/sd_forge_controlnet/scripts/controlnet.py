@@ -1,11 +1,12 @@
 import os
+from copy import copy
 from typing import Dict, Optional, Tuple, List, Union
 
 import cv2
 import torch
 
 import modules.scripts as scripts
-from modules import shared, script_callbacks, masking, images
+from modules import shared, script_callbacks, masking, images, errors
 from modules.ui_components import InputAccordion
 from modules.api.api import decode_base64_to_image
 import gradio as gr
@@ -229,47 +230,78 @@ class ControlNetForForgeOfficial(scripts.Script):
             input_image = np.stack(input_image, axis=2)
         return input_image
 
+    @staticmethod
+    def _gallery_paths(gallery) -> List[str]:
+        paths = []
+        for item in gallery or []:
+            path = item.get('name') if isinstance(item, dict) else item
+            if path:
+                paths.append(path)
+        return paths
+
+    @staticmethod
+    def _read_bgr_as_rgb(path: str, kind: str = "image") -> Optional[np.ndarray]:
+        raw = cv2.imread(path) if path else None
+        if raw is None:
+            logger.warning(f"Failed to read ControlNet {kind}: {path}")
+            return None
+        if raw.ndim == 2:
+            raw = HWC3(raw)
+        elif raw.shape[2] >= 3:
+            raw = raw[:, :, :3][:, :, ::-1]
+        return np.ascontiguousarray(raw).copy()
+
+    def _load_batch_pairs(self, image_paths: List[str], mask_paths: List[str]) -> List[List[Optional[np.ndarray]]]:
+        image_list = []
+        for idx, img_path in enumerate(image_paths):
+            logger.info(f'Try to read image: {img_path}')
+            img = self._read_bgr_as_rgb(img_path, kind="image")
+            if img is None:
+                continue
+            mask = None
+            if mask_paths:
+                mask_path = mask_paths[idx] if len(mask_paths) >= len(image_paths) else mask_paths[0]
+                mask = self._read_bgr_as_rgb(mask_path, kind="mask")
+            image_list.append([img, mask])
+        if not image_list:
+            raise ValueError("ControlNet batch input produced no readable images.")
+        return image_list
+
     def get_input_data(self, p, unit, preprocessor, h, w):
         logger.info(f'ControlNet Input Mode: {unit.input_mode}')
         image_list = []
         resize_mode = unit.resize_mode
 
         if unit.input_mode == InputMode.MERGE:
-            for idx, item in enumerate(unit.batch_input_gallery):
-                img_path = item['name']
-                logger.info(f'Try to read image: {img_path}')
-                img = np.ascontiguousarray(cv2.imread(img_path)[:, :, ::-1]).copy()
-                mask = None
-                if len(unit.batch_mask_gallery) > 0:
-                    if len(unit.batch_mask_gallery) >= len(unit.batch_input_gallery):
-                        mask_path = unit.batch_mask_gallery[idx]['name']
-                    else:
-                        mask_path = unit.batch_mask_gallery[0]['name']
-                    mask = np.ascontiguousarray(cv2.imread(mask_path)[:, :, ::-1]).copy()
-                if img is not None:
-                    image_list.append([img, mask])
+            image_paths = self._gallery_paths(
+                getattr(unit, "batch_input_gallery", None)
+                or getattr(unit, "multi_inputs_gallery", None)
+            )
+            mask_paths = self._gallery_paths(getattr(unit, "batch_mask_gallery", None))
+            image_list = self._load_batch_pairs(image_paths, mask_paths)
         elif unit.input_mode == InputMode.BATCH:
-            image_list = []
-            image_extensions = ['.jpg', '.jpeg', '.png', '.bmp']
-            batch_image_files = shared.listfiles(unit.batch_image_dir)
-            for batch_modifier in getattr(unit, 'batch_modifiers', []):
-                batch_image_files = batch_modifier(batch_image_files, p)
-            for idx, filename in enumerate(batch_image_files):
-                if any(filename.lower().endswith(ext) for ext in image_extensions):
-                    img_path = os.path.join(unit.batch_image_dir, filename)
-                    logger.info(f'Try to read image: {img_path}')
-                    img = np.ascontiguousarray(cv2.imread(img_path)[:, :, ::-1]).copy()
-                    mask = None
-                    if unit.batch_mask_dir:
-                        batch_mask_files = shared.listfiles(unit.batch_mask_dir)
-                        if len(batch_mask_files) >= len(batch_image_files):
-                            mask_path = batch_mask_files[idx]
-                        else:
-                            mask_path = batch_mask_files[0]
-                        mask_path = os.path.join(unit.batch_mask_dir, mask_path)
-                        mask = np.ascontiguousarray(cv2.imread(mask_path)[:, :, ::-1]).copy()
-                    if img is not None:
-                        image_list.append([img, mask])
+            if getattr(unit, "batch_input_gallery", None):
+                image_paths = self._gallery_paths(unit.batch_input_gallery)
+                mask_paths = self._gallery_paths(getattr(unit, "batch_mask_gallery", None))
+                image_list = self._load_batch_pairs(image_paths, mask_paths)
+            else:
+                image_extensions = ('.jpg', '.jpeg', '.png', '.bmp')
+                if not unit.batch_image_dir:
+                    raise ValueError("ControlNet batch input is enabled, but no batch images or directory were provided.")
+                batch_image_files = shared.listfiles(unit.batch_image_dir)
+                for batch_modifier in getattr(unit, 'batch_modifiers', []):
+                    batch_image_files = batch_modifier(batch_image_files, p)
+                image_paths = [
+                    path for path in batch_image_files
+                    if path.lower().endswith(image_extensions)
+                ]
+                mask_paths = []
+                if unit.batch_mask_dir:
+                    try:
+                        mask_paths = shared.listfiles(unit.batch_mask_dir)
+                    except FileNotFoundError:
+                        logger.warning(f"ControlNet batch mask directory not found: {unit.batch_mask_dir}")
+                image_list = self._load_batch_pairs(image_paths, mask_paths)
         else:
             a1111_i2i_image = getattr(p, "init_images", [None])[0]
             a1111_i2i_mask = getattr(p, "image_mask", None)
@@ -483,6 +515,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         if len(control_masks) > 0:
             params.control_mask = []
             params.control_mask_for_hr_fix = []
+            mask_alignment_indices = [i % len(control_masks) for i in range(p.batch_size * p.n_iter)]
 
             for input_mask in control_masks:
                 fill_border = preprocessor.fill_mask_with_one_when_resize_and_fill
@@ -497,9 +530,9 @@ class ControlNetForForgeOfficial(scripts.Script):
                     control_mask_for_hr_fix = numpy_to_pytorch(control_mask_for_hr_fix).movedim(-1, 1)[:, :1]
                     params.control_mask_for_hr_fix.append(control_mask_for_hr_fix)
 
-            params.control_mask = torch.cat(params.control_mask, dim=0)[alignment_indices].contiguous()
+            params.control_mask = torch.cat(params.control_mask, dim=0)[mask_alignment_indices].contiguous()
             if has_high_res_fix:
-                params.control_mask_for_hr_fix = torch.cat(params.control_mask_for_hr_fix, dim=0)[alignment_indices].contiguous()
+                params.control_mask_for_hr_fix = torch.cat(params.control_mask_for_hr_fix, dim=0)[mask_alignment_indices].contiguous()
             else:
                 params.control_mask_for_hr_fix = params.control_mask
 
@@ -652,14 +685,15 @@ class ControlNetForForgeOfficial(scripts.Script):
         native = native_pipeline.applies(p.sd_model)
         for i, unit in enumerate(units):
             union_type = external_code.union_control_type_from_value(unit.union_control_type)
-            params = self.current_params[i]
+            params = self.current_params.get(i)
             if union_type == ControlNetUnionControlType.UNKNOWN or (params is not None and self.union_control_type(unit, params.model, params.preprocessor) is not None):
                 continue
             if params is not None:
                 where = f'on {native_pipeline.label(p.sd_model.family)}' if native else 'is not a union ControlNet'
                 logger.info(f'ControlNet {unit.model} {where}: the union control type {union_type.value} does not apply')
             key = Infotext.unit_prefix(i)
-            p.extra_generation_params[key] = p.extra_generation_params[key].replace(f', {field_to_displaytext("union_control_type")}: {unit.union_control_type}', '')
+            if key in p.extra_generation_params:
+                p.extra_generation_params[key] = p.extra_generation_params[key].replace(f', {field_to_displaytext("union_control_type")}: {unit.union_control_type}', '')
 
     @staticmethod
     def native_problem(p, unit: ControlNetUnit, preprocessor) -> Optional[str]:
@@ -775,21 +809,30 @@ class ControlNetForForgeOfficial(scripts.Script):
     def process(self, p, *args, **kwargs):
         self.current_params = {}
         enabled_units = self.get_enabled_units(args)
-        Infotext.write_infotext(enabled_units, p)
+        infotext_units = []
         for i, unit in enumerate(enabled_units):
-            self.bound_check_params(unit)
-            preprocessor = global_state.get_preprocessor(unit.module)
-            if native_pipeline.applies(p.sd_model):
-                reason, label = self.native_problem(p, unit, preprocessor), None
-            else:
-                reason, label = self.patch_problem(unit, preprocessor), global_state.loaded_model_class() or 'this model'
-            if reason is not None:
-                self.native_skip(p, unit, reason, label)
-                self.current_params[i] = None
+            pre_setup_unit = copy(unit)
+            try:
+                self.bound_check_params(unit)
+                preprocessor = global_state.get_preprocessor(unit.module)
+                if native_pipeline.applies(p.sd_model):
+                    reason, label = self.native_problem(p, unit, preprocessor), None
+                else:
+                    reason, label = self.patch_problem(unit, preprocessor), global_state.loaded_model_class() or 'this model'
+                if reason is not None:
+                    self.native_skip(p, unit, reason, label)
+                    self.current_params[i] = None
+                    infotext_units.append(pre_setup_unit)
+                    continue
+                params = ControlNetCachedParameters()
+                self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
+                self.current_params[i] = params
+                infotext_units.append(pre_setup_unit)
+            except Exception as e:
+                errors.display(e, f"ControlNet unit {i} setup")
+                infotext_units.append(ControlNetUnit(enabled=False))
                 continue
-            params = ControlNetCachedParameters()
-            self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
-            self.current_params[i] = params
+        Infotext.write_infotext(infotext_units, p)
         self.drop_unused_union_types(p, enabled_units)
         return
 
@@ -798,22 +841,34 @@ class ControlNetForForgeOfficial(scripts.Script):
         native = native_pipeline.applies(p.sd_model)
         if native:
             p.native_controlnets = []
+        current_params = getattr(self, "current_params", {})
         for i, unit in enumerate(self.get_enabled_units(args)):
-            if self.current_params[i] is None:
+            params = current_params.get(i)
+            if params is None:
                 continue
-            if native:
-                if not self.native_unit(p, unit, self.current_params[i], *args, **kwargs):
-                    self.current_params[i] = None
+            try:
+                if native:
+                    if not self.native_unit(p, unit, params, *args, **kwargs):
+                        current_params[i] = None
+                    continue
+                self.process_unit_before_every_sampling(p, unit, params, *args, **kwargs)
+            except Exception as e:
+                errors.display(e, f"ControlNet unit {i} before sampling")
                 continue
-            self.process_unit_before_every_sampling(p, unit, self.current_params[i], *args, **kwargs)
         return
 
     @torch.no_grad()
     def postprocess_batch_list(self, p, pp, *args, **kwargs):
+        current_params = getattr(self, "current_params", {})
         for i, unit in enumerate(self.get_enabled_units(args)):
-            if self.current_params[i] is None:
+            params = current_params.get(i)
+            if params is None:
                 continue
-            self.process_unit_after_every_sampling(p, unit, self.current_params[i], pp, *args, **kwargs)
+            try:
+                self.process_unit_after_every_sampling(p, unit, params, pp, *args, **kwargs)
+            except Exception as e:
+                errors.display(e, f"ControlNet unit {i} postprocess")
+                continue
         return
 
     def postprocess(self, p, processed, *args):

@@ -167,9 +167,15 @@ def get_unique_axis0(data):
 
 def read_image(img_path: str) -> str:
     """Read image from specified path and return a base64 string."""
-    img = cv2.imread(img_path)
-    _, bytes = cv2.imencode(".png", img)
-    encoded_image = base64.b64encode(bytes).decode("utf-8")
+    img = cv2.imread(img_path) if img_path else None
+    if img is None:
+        if not img_path or not os.path.exists(img_path):
+            raise FileNotFoundError(f"ControlNet image not found: {img_path}")
+        raise ValueError(f"Failed to decode ControlNet image: {img_path}")
+    ok, encoded_bytes = cv2.imencode(".png", img)
+    if not ok:
+        raise ValueError(f"Failed to encode ControlNet image: {img_path}")
+    encoded_image = base64.b64encode(encoded_bytes).decode("utf-8")
     return encoded_image
 
 
@@ -181,7 +187,7 @@ def read_image_dir(img_dir: str, suffixes=('.png', '.jpg', '.jpeg', '.webp')) ->
             img_path = os.path.join(img_dir, filename)
             try:
                 images.append(read_image(img_path))
-            except IOError:
+            except (IOError, ValueError):
                 logger.error(f"Error opening {img_path}")
     return images
 
