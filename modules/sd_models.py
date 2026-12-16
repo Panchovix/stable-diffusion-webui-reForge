@@ -637,29 +637,19 @@ def force_memory_deallocation():
         print(f"Clearing {len(checkpoints_loaded)} cached state dictionaries")
         checkpoints_loaded.clear()
     
-    # 3. Clear checkpoints_list references to only keep essential information
-    for key in list(checkpoints_list):
-        info = checkpoints_list[key]
-        if hasattr(info, 'metadata') and info.metadata:
-            # Save only minimal metadata to preserve functionality
-            minimal_metadata = {}
-            if 'ss_sd_model_name' in info.metadata:
-                minimal_metadata['ss_sd_model_name'] = info.metadata['ss_sd_model_name']
-            info.metadata = minimal_metadata
-    
-    # 4. Clear torch CUDA caches
+    # 3. Clear torch CUDA caches
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
     
-    # 5. Run several garbage collection passes
+    # 4. Run several garbage collection passes
     for i in range(3):
         count = gc.collect()
         if count == 0:
             break
         print(f"GC pass {i+1}: collected {count} objects")
     
-    # 6. Report memory change
+    # 5. Report memory change
     post_mem = process.memory_info().rss
     mem_diff = (post_mem - pre_mem) / (1024 * 1024)
     print(f"Memory change: {mem_diff:.2f} MB ({post_mem/(1024*1024*1024):.2f} GB total)")
@@ -1205,7 +1195,12 @@ def reload_model_weights_if_changed(sd_model=None, info=None, reconcile=False):
         load_settings = getattr(model_data.sd_model, 'load_settings', None)
         recorded_vae = load_settings.get('vae_file') if isinstance(load_settings, dict) and 'vae_file' in load_settings else sd_vae.loaded_vae_file
         if vae_file != recorded_vae and vae_file != getattr(model_data.sd_model, 'vae_rejected', None):
-            sd_vae.reload_vae_weights(model_data.sd_model)
+            try:
+                sd_vae.reload_vae_weights(model_data.sd_model)
+            except Exception as e:
+                errors.display(e, f"loading the VAE of {model_data.sd_model.sd_checkpoint_info.title}")
+            if isinstance(load_settings, dict):
+                load_settings['vae_file'] = vae_file
     return model_data.sd_model
 
 
@@ -1215,6 +1210,12 @@ def unload_model_weights(model=None):
         model = model_data.sd_model
         
     if model is None:
+        from modules_forge import vision_tools
+        if vision_tools._LOADED_TOOL.get("obj") is not None or vision_tools._LOTUS_VAE_CACHE.get("vae") is not None:
+            vision_tools.unload_vision_models()
+            model_management.soft_empty_cache(force=True)
+            gc.collect()
+            return "Unloaded cached vision tool models"
         return "No model is currently loaded"
         
     print(f"Unloading model weights for {model.sd_checkpoint_info.title}")
@@ -1224,7 +1225,9 @@ def unload_model_weights(model=None):
     finally:
         forge_memory.drop_unloaded_models()
         from modules import face_restoration_utils
+        from modules_forge import vision_tools
         face_restoration_utils.offload_face_restorers()
+        vision_tools.unload_vision_models()
     
     model_management.soft_empty_cache(force=True)
     gc.collect()

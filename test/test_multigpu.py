@@ -873,6 +873,120 @@ def check_apply_component_devices_reapplies_attention():
     assert sd_model.attention_kernel == "pytorch"
 
 
+def check_native_model_retarget_syncs_and_drops_refs():
+    import gc
+    import weakref
+    from modules import sd_text_encoder, shared
+    from modules_forge import forge_loader, forge_model, multigpu
+
+    dev0 = torch.device("cuda", 0)
+    dev1 = torch.device("cuda", 1)
+
+    class FakeClipPatcher(FakePatcher):
+        def __init__(self, device_str="cuda:0"):
+            super().__init__(device_str)
+            self.model = torch.nn.Linear(2, 2)
+            self.patches = {}
+
+        def add_callback_with_key(self, *args, **kwargs):
+            return None
+
+    class FakeClip:
+        def __init__(self, patcher):
+            self.patcher = patcher
+            self.cond_stage_model = patcher.model
+
+        def clone(self):
+            return FakeClip(self.patcher)
+
+    old_unet = _fake_patcher("cuda:0")
+    old_diffusion_model = old_unet.model.diffusion_model
+    old_clip_patcher = FakeClipPatcher("cuda:0")
+    old_clip = FakeClip(old_clip_patcher)
+    old_clip_mod = old_clip.cond_stage_model
+
+    forge_objects = forge_loader.ForgeSD(old_unet, old_clip, None, None)
+    sd_model = forge_model.NativeModel(types.SimpleNamespace(latent_channels=4), forge_objects)
+    sd_model.load_settings = {}
+    assert sd_model.model.diffusion_model is old_diffusion_model
+    assert sd_model.cond_stage_model is old_clip
+
+    old_unet_ref = weakref.ref(old_unet)
+    old_diff_ref = weakref.ref(old_diffusion_model)
+    old_clip_ref = weakref.ref(old_clip)
+    old_clip_patcher_ref = weakref.ref(old_clip_patcher)
+    old_clip_mod_ref = weakref.ref(old_clip_mod)
+
+    deactivated = []
+
+    class FakeActiveTE:
+        def __init__(self, clip_model):
+            self.clip_model = clip_model
+
+        def deactivate(self):
+            deactivated.append(self.clip_model)
+
+    active_te = FakeActiveTE(old_clip)
+    saved_te = sd_text_encoder.current_text_encoder
+    try:
+        sd_text_encoder.current_text_encoder = active_te
+        del forge_objects, old_unet, old_diffusion_model, old_clip, old_clip_patcher, old_clip_mod
+
+        with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0, dev1]), \
+             mock.patch.object(multigpu, "_ACTIVE_PRIMARY_DEVICE", dev0), \
+             mock.patch("comfy.model_management.get_torch_device", return_value=dev0), \
+             mock.patch.dict(shared.opts.data, {"sd_unet_device": "gpu:1", "sd_text_encoder_device": "gpu:1", "sd_vae_device": "Default"}):
+            changed = multigpu.apply_component_devices(sd_model)
+
+        assert changed is True
+        new_unet = sd_model.forge_objects.unet
+        new_clip = sd_model.forge_objects.clip
+        assert new_unet.load_device == dev1
+        assert new_clip.patcher.load_device == dev1
+        assert sd_model.model.diffusion_model is new_unet.model.diffusion_model
+        assert sd_model.cond_stage_model is new_clip
+        assert active_te.clip_model is new_clip
+
+        active_te.deactivate()
+        assert deactivated == [new_clip]
+        del new_unet, new_clip
+        deactivated.clear()
+        gc.collect()
+
+        assert old_diff_ref() is None
+        assert old_unet_ref() is None
+        assert old_clip_ref() is None
+        assert old_clip_patcher_ref() is None
+        assert old_clip_mod_ref() is None
+
+        # Classic model with separate TE also updates current_text_encoder.clip_model
+        classic_unet = _fake_patcher("cuda:0")
+        classic_clip = FakeClip(FakeClipPatcher("cuda:0"))
+        classic_objects = forge_loader.ForgeSD(classic_unet, classic_clip, None, None)
+        classic_model = types.SimpleNamespace(
+            forge_objects=classic_objects,
+            forge_objects_original=classic_objects.shallow_copy(),
+            forge_objects_after_applying_lora=classic_objects.shallow_copy(),
+            model=types.SimpleNamespace(diffusion_model=classic_unet.model.diffusion_model),
+            cond_stage_model=object(),
+            load_settings={},
+        )
+        classic_te = FakeActiveTE(classic_clip)
+        sd_text_encoder.current_text_encoder = classic_te
+        with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0, dev1]), \
+             mock.patch.object(multigpu, "_ACTIVE_PRIMARY_DEVICE", dev0), \
+             mock.patch("comfy.model_management.get_torch_device", return_value=dev0), \
+             mock.patch.object(forge_loader, "rebuild_classic_clip_wrappers") as rebuild_mock, \
+             mock.patch.dict(shared.opts.data, {"sd_unet_device": "Default", "sd_text_encoder_device": "gpu:1", "sd_vae_device": "Default"}):
+            classic_changed = multigpu.apply_component_devices(classic_model)
+        assert classic_changed is True
+        assert rebuild_mock.call_count == 1
+        assert classic_te.clip_model is classic_model.forge_objects.clip
+        assert classic_te.clip_model is not classic_clip
+    finally:
+        sd_text_encoder.current_text_encoder = saved_te
+
+
 def check_inference_mode_preserves_classic_and_ordinary_models():
     import torch.nn.functional as F
     import comfy.model_management
@@ -986,6 +1100,7 @@ CHECKS = [
     check_quantized_offload_under_inference_mode,
     check_release_dynamic_pins_and_component_unload,
     check_apply_component_devices_reapplies_attention,
+    check_native_model_retarget_syncs_and_drops_refs,
     check_inference_mode_preserves_classic_and_ordinary_models,
 ]
 

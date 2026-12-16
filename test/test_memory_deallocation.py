@@ -41,6 +41,35 @@ def run_checks():
         torch.__future__.set_swap_module_params_on_conversion(previous)
     print('module.to with swapped params:', error)
     checks['module.to swaps the parameters'] = error is None and module[0].weight.dtype == torch.float64
+
+    from unittest import mock
+    import safetensors.torch
+
+    raw_metadata = {
+        'ss_sd_model_name': 'test-model',
+        'sd_merge_recipe': '{"type": "webui", "multiplier": 0.5}',
+        'sd_merge_models': '{"abc": {"name": "base.safetensors"}}',
+        'modelspec.title': 'Merged Test Model',
+        'custom_user_key': 'preserve-me',
+    }
+    expected_metadata = {
+        'ss_sd_model_name': 'test-model',
+        'sd_merge_recipe': {'type': 'webui', 'multiplier': 0.5},
+        'sd_merge_models': {'abc': {'name': 'base.safetensors'}},
+        'modelspec.title': 'Merged Test Model',
+        'custom_user_key': 'preserve-me',
+    }
+    with tempfile.TemporaryDirectory() as ckpt_dir:
+        ckpt_path = os.path.join(ckpt_dir, 'merged_check.safetensors')
+        safetensors.torch.save_file({'weight': torch.zeros(1)}, ckpt_path, metadata=raw_metadata)
+        info = sd_models.CheckpointInfo(ckpt_path)
+        before_metadata = dict(info.metadata)
+        with mock.patch.dict(sd_models.checkpoints_list, {info.title: info}, clear=False), \
+                mock.patch.dict(sd_models.checkpoint_aliases, {i: info for i in info.ids}, clear=False):
+            sd_models.force_memory_deallocation()
+    checks['force_memory_deallocation preserves CheckpointInfo.metadata'] = (
+        before_metadata == expected_metadata and info.metadata == expected_metadata
+    )
     return checks
 
 

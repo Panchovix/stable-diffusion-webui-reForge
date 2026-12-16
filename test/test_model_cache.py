@@ -227,7 +227,7 @@ def cache_checks():
             initialize_util.configure_opts_onchange()
         mode_cb = shared.opts.data_labels['sd_checkpoint_load_mode'].onchange
 
-        def run_mode_switch(opts_patch, vae_file=None):
+        def run_mode_switch(opts_patch, vae_file=None, reload_vae_exc=None, switch_via_opts_set=False):
             ev = []
             active_m = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic', sd_vae_dtype='fp16')
             active_m.load_settings['vae_file'] = None
@@ -246,11 +246,13 @@ def cache_checks():
 
             def _reload_vae(m=None):
                 ev.append(('vae_reload', m.sd_checkpoint_info.title if m is not None else None))
+                if reload_vae_exc is not None:
+                    raise reload_vae_exc
                 if m is not None and isinstance(getattr(m, 'load_settings', None), dict):
                     m.load_settings['vae_file'] = vae_file
 
             base_opts = {
-                'sd_checkpoint_load_mode': sd_models.LOAD_MODE_INSTANT,
+                'sd_checkpoint_load_mode': sd_models.LOAD_MODE_DEFERRED if switch_via_opts_set else sd_models.LOAD_MODE_INSTANT,
                 'sd_model_checkpoint': 'a',
                 'sd_unet_dtype': 'fp16',
                 'sd_text_encoder': 'Automatic',
@@ -260,6 +262,8 @@ def cache_checks():
                 'sd_checkpoints_limit': 3,
             }
             base_opts.update(opts_patch)
+            displayed = []
+            set_ok = None
             with contextlib.ExitStack() as stack:
                 for cm in (
                     mock.patch.object(main_thread, 'run_and_wait_result', lambda fn, *a, **kw: fn(*a, **kw)),
@@ -287,12 +291,20 @@ def cache_checks():
                     mock.patch.object(sd_vae, 'load_vae', lambda m, vf, vs: None),
                     mock.patch.object(script_callbacks, 'model_loaded_callback', lambda m: None),
                     mock.patch.object(sd_text_encoder, 'apply_text_encoder', lambda: None),
+                    mock.patch.object(sd_models.errors, 'display', side_effect=lambda exc, msg: displayed.append((exc, msg))),
                     mock.patch.dict(shared.opts.data, base_opts),
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
                     stack.enter_context(cm)
-                mode_cb()
+                if switch_via_opts_set:
+                    set_ok = shared.opts.set('sd_checkpoint_load_mode', sd_models.LOAD_MODE_INSTANT)
+                    final_mode = shared.opts.sd_checkpoint_load_mode
+                else:
+                    mode_cb()
+                    final_mode = shared.opts.sd_checkpoint_load_mode
                 final_m = sd_models.model_data.sd_model
+            if reload_vae_exc is not None or switch_via_opts_set:
+                return ev, final_m, displayed, set_ok, final_mode
             return ev, final_m
 
         ev_sw_dtype, m_sw_dtype = run_mode_switch({'sd_unet_dtype': 'bf16'})
@@ -302,6 +314,22 @@ def cache_checks():
             ev_sw_dtype.count(('full_load', 'a')) == 1 and m_sw_dtype.load_settings['sd_unet_dtype'] == 'bf16'
             and ev_sw_vae.count(('full_load', 'a')) == 0 and ev_sw_vae == [('vae_reload', 'a')] and m_sw_vae.load_settings['vae_file'] == '/models/new.vae.safetensors'
             and ev_sw_noop == [] and m_sw_noop.load_settings['sd_unet_dtype'] == 'fp16'
+        )
+
+        vae_err = RuntimeError('bad vae during mode switch')
+        ev_vae_fail, m_vae_fail, disp_fail, _, _ = run_mode_switch({}, vae_file='/models/broken.vae.safetensors', reload_vae_exc=vae_err)
+        ev_set_fail, m_set_fail, disp_set_fail, set_ok, final_mode = run_mode_switch(
+            {}, vae_file='/models/broken.vae.safetensors', reload_vae_exc=vae_err, switch_via_opts_set=True,
+        )
+        checks['model cache: failing VAE during Load on Generation to Instant mode switch displays via errors.display, does not abort mode_cb/Options.set, and records vae_file'] = (
+            ev_vae_fail == [('vae_reload', 'a')]
+            and disp_fail == [(vae_err, 'loading the VAE of a')]
+            and m_vae_fail.load_settings['vae_file'] == '/models/broken.vae.safetensors'
+            and ev_set_fail == [('vae_reload', 'a')]
+            and disp_set_fail == [(vae_err, 'loading the VAE of a')]
+            and m_set_fail.load_settings['vae_file'] == '/models/broken.vae.safetensors'
+            and set_ok is True
+            and final_mode == sd_models.LOAD_MODE_INSTANT
         )
     finally:
         for k, cb in saved_onchanges.items():

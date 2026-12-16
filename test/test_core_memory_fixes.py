@@ -820,6 +820,65 @@ def core_memory_checks():
 
     checks["composite_tiles_on_gpu defaults False, blends non-multiple tiles smoothly, and handles bf16 fallback"] = _composite_tiles_checks()
 
+    from modules_forge import vision_tools
+
+    saved_tool = dict(vision_tools._LOADED_TOOL)
+    saved_lotus = dict(vision_tools._LOTUS_VAE_CACHE)
+    orig_sd_model = sd_models.model_data.sd_model
+    try:
+        vision_tools._LOADED_TOOL.update({"key": ("birefnet", "/tmp/b.safetensors"), "obj": object(), "patchers": ()})
+        vision_tools._LOTUS_VAE_CACHE.update({"path": "/tmp/lotus_vae.safetensors", "vae": types.SimpleNamespace(patcher=None)})
+        with mock.patch.object(sd_models.model_data, "sd_model", types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(title="ckpt_vis"))), \
+                mock.patch("modules.sd_models.model_management.unload_all_models"), \
+                mock.patch("modules.sd_models.forge_memory.drop_unloaded_models"), \
+                mock.patch("modules.face_restoration_utils.offload_face_restorers"), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache"), \
+                mock.patch.object(vision_tools, "unload_vision_models", wraps=vision_tools.unload_vision_models) as spy_unload_loaded:
+            res_loaded = sd_models.unload_model_weights()
+        loaded_ok = (
+            spy_unload_loaded.call_count == 1
+            and "ckpt_vis" in res_loaded
+            and vision_tools._LOADED_TOOL == {"key": None, "obj": None, "patchers": ()}
+            and vision_tools._LOTUS_VAE_CACHE == {"path": None, "vae": None}
+        )
+
+        vision_tools._LOADED_TOOL.update({"key": ("sam3", "/tmp/s.safetensors"), "obj": object(), "patchers": ()})
+        vision_tools._LOTUS_VAE_CACHE.update({"path": None, "vae": None})
+        with mock.patch.object(sd_models.model_data, "sd_model", None), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache"), \
+                mock.patch.object(vision_tools, "unload_vision_models", wraps=vision_tools.unload_vision_models) as spy_unload_tool:
+            sd_models.unload_model_weights()
+        tool_only_ok = (
+            spy_unload_tool.call_count == 1
+            and vision_tools._LOADED_TOOL == {"key": None, "obj": None, "patchers": ()}
+        )
+
+        vision_tools._LOADED_TOOL.update({"key": None, "obj": None, "patchers": ()})
+        vision_tools._LOTUS_VAE_CACHE.update({"path": "/tmp/lotus_vae.safetensors", "vae": types.SimpleNamespace(patcher=None)})
+        with mock.patch.object(sd_models.model_data, "sd_model", None), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache"), \
+                mock.patch.object(vision_tools, "unload_vision_models", wraps=vision_tools.unload_vision_models) as spy_unload_lotus:
+            sd_models.unload_model_weights()
+        lotus_only_ok = (
+            spy_unload_lotus.call_count == 1
+            and vision_tools._LOTUS_VAE_CACHE == {"path": None, "vae": None}
+        )
+
+        with mock.patch.object(sd_models.model_data, "sd_model", None), \
+                mock.patch.object(vision_tools, "unload_vision_models") as spy_noop:
+            res_empty = sd_models.unload_model_weights()
+        noop_ok = spy_noop.call_count == 0 and res_empty == "No model is currently loaded"
+    finally:
+        vision_tools._LOADED_TOOL.clear()
+        vision_tools._LOADED_TOOL.update(saved_tool)
+        vision_tools._LOTUS_VAE_CACHE.clear()
+        vision_tools._LOTUS_VAE_CACHE.update(saved_lotus)
+        sd_models.model_data.sd_model = orig_sd_model
+
+    checks["unload_model_weights unloads cached vision_tools models both with active model and when model is None"] = (
+        loaded_ok and tool_only_ok and lotus_only_ok and noop_ok
+    )
+
     return checks
 
 

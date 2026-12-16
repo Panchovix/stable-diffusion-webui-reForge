@@ -588,7 +588,7 @@ def apply_component_devices(sd_model) -> bool:
                 forge_loader.apply_attention_override(new_unet)
                 sd_model.attention_kernel = getattr(new_unet, "attention_kernel", None)
                 _update_forge_holders(sd_model, "unet", new_unet)
-                if not is_native and getattr(sd_model, "model", None) is not None and hasattr(sd_model.model, "diffusion_model"):
+                if getattr(sd_model, "model", None) is not None and hasattr(sd_model.model, "diffusion_model"):
                     sd_model.model.diffusion_model = new_unet.model.diffusion_model
                 sd_model.compile_state = None
                 torch_compile.mark(
@@ -607,8 +607,13 @@ def apply_component_devices(sd_model) -> bool:
                     base_offload_override=comfy.model_management.text_encoder_offload_device(),
                 )
                 _update_forge_holders(sd_model, "clip", new_clip)
-                if not is_native and new_clip.cond_stage_model is not cur_clip.cond_stage_model:
+                if is_native:
+                    sd_model.cond_stage_model = new_clip
+                elif new_clip.cond_stage_model is not cur_clip.cond_stage_model:
                     forge_loader.rebuild_classic_clip_wrappers(sd_model)
+                from modules import sd_text_encoder
+                if getattr(sd_text_encoder, "current_text_encoder", None) is not None and getattr(sd_text_encoder.current_text_encoder, "clip_model", None) is cur_clip:
+                    sd_text_encoder.current_text_encoder.clip_model = new_clip
                 changed = True
 
         if need_vae:
