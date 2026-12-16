@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import importlib
+import io
 import os
 import subprocess
 import sys
@@ -14,11 +16,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def run_checks() -> dict[str, bool]:
+    import urllib.error
     import gradio as gr
     from fastapi import HTTPException
     from fastapi.testclient import TestClient
     from gradio.routes import App
-    from modules import initialize_util, shared, ui, ui_extra_networks
+    from modules import initialize_util, shared, sysinfo, ui, ui_extra_networks
     from modules.api import api as api_module
 
     checks: dict[str, bool] = {}
@@ -29,10 +32,7 @@ def run_checks() -> dict[str, bool]:
         if auth_pairs is not None:
             demo.auth = auth_pairs
         app = App.create_app(demo)
-        app.user_middleware = [
-            x for x in app.user_middleware
-            if x.cls.__name__ not in ("CORSMiddleware", "CustomCORSMiddleware")
-        ]
+        initialize_util.strip_gradio_cors(app)
         initialize_util.configure_cors_middleware(app)
         app.build_middleware_stack()
         ui.setup_ui_api(app)
@@ -99,12 +99,22 @@ def run_checks() -> dict[str, bool]:
     finally:
         os.unlink(auth_file)
 
-    # 3. --api-auth alone does NOT block WebUI routes, and api_middleware preserves HTTPException headers
+    # 3. --api-auth alone does NOT block WebUI routes; api_middleware preserves HTTPException headers but ignores foreign exception .headers
     demo3, app3 = _build_app(auth_pairs=None, with_api_middleware=True)
 
     @app3.get("/_test/basic-challenge")
     def _basic_challenge():
         raise HTTPException(status_code=401, detail="API auth required", headers={"WWW-Authenticate": "Basic"})
+
+    @app3.get("/_test/foreign-headers-error")
+    def _foreign_headers_error():
+        raise urllib.error.HTTPError(
+            "http://remote.example/resource",
+            404,
+            "Not Found",
+            {"Content-Length": "9999", "Set-Cookie": "upstream=evil", "X-Upstream": "leak"},
+            None,
+        )
 
     with mock.patch.object(shared, "demo", demo3), \
          mock.patch.object(shared.cmd_opts, "gradio_auth", None, create=True), \
@@ -115,27 +125,37 @@ def run_checks() -> dict[str, bool]:
         r3_sysinfo = client3.get("/internal/sysinfo")
         r3_en = client3.get("/sd_extra_networks/metadata?page=lora&item=missing")
         r3_hdr = client3.get("/_test/basic-challenge")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            r3_foreign = client3.get("/_test/foreign-headers-error")
+        r3_foreign_hdrs = {k.lower() for k in r3_foreign.headers.keys()}
+        r3_foreign_json = r3_foreign.json()
 
-    checks["--api-auth alone leaves WebUI routes open and api_middleware preserves HTTPException headers"] = (
+    checks["--api-auth alone leaves WebUI routes open, api_middleware preserves HTTPException headers and ignores non-HTTPException .headers"] = (
         r3_sysinfo.status_code == 200
         and r3_en.status_code != 401
         and r3_hdr.status_code == 401
         and r3_hdr.headers.get("www-authenticate") == "Basic"
+        and r3_foreign.status_code == 500
+        and r3_foreign_json.get("error") == "HTTPError"
+        and "set-cookie" not in r3_foreign_hdrs
+        and "x-upstream" not in r3_foreign_hdrs
     )
 
-    # 4. Gradio 6 CustomCORSMiddleware is stripped by webui.py filter; arbitrary Origin is NOT reflected on LAN host
+    # 4. initialize_util.strip_gradio_cors strips Gradio 6 CustomCORSMiddleware so arbitrary Origin is NOT reflected on LAN host
     with gr.Blocks() as raw_demo:
         gr.Textbox(label="cors-probe")
     raw_app = App.create_app(raw_demo)
+    ui.setup_ui_api(raw_app)
     had_custom_cors = any(x.cls.__name__ == "CustomCORSMiddleware" for x in raw_app.user_middleware)
-    filtered_mw = [x for x in raw_app.user_middleware if x.cls.__name__ not in ("CORSMiddleware", "CustomCORSMiddleware")]
-    raw_app.user_middleware = filtered_mw
+    unstripped_client = TestClient(raw_app, base_url="http://192.168.1.50:7860")
+    r_unstripped_evil = unstripped_client.get("/internal/ping", headers={"Origin": "https://evil.example"})
+
+    initialize_util.strip_gradio_cors(raw_app)
     with mock.patch.object(shared.cmd_opts, "cors_allow_origins", None, create=True), \
          mock.patch.object(shared.cmd_opts, "cors_allow_origins_regex", None, create=True):
-        initialize_util.configure_cors_middleware(raw_app)
         raw_app.middleware_stack = None
+        initialize_util.configure_cors_middleware(raw_app)
         raw_app.build_middleware_stack()
-        ui.setup_ui_api(raw_app)
         cors_client = TestClient(raw_app, base_url="http://192.168.1.50:7860")
         r_evil = cors_client.get("/internal/ping", headers={"Origin": "https://evil.example"})
         r_preflight = cors_client.options(
@@ -147,10 +167,7 @@ def run_checks() -> dict[str, bool]:
     with gr.Blocks() as allow_demo:
         gr.Textbox(label="cors-allow-probe")
     allow_app = App.create_app(allow_demo)
-    allow_app.user_middleware = [
-        x for x in allow_app.user_middleware
-        if x.cls.__name__ not in ("CORSMiddleware", "CustomCORSMiddleware")
-    ]
+    initialize_util.strip_gradio_cors(allow_app)
     with mock.patch.object(shared.cmd_opts, "cors_allow_origins", "https://trusted.example", create=True), \
          mock.patch.object(shared.cmd_opts, "cors_allow_origins_regex", None, create=True):
         initialize_util.configure_cors_middleware(allow_app)
@@ -161,19 +178,55 @@ def run_checks() -> dict[str, bool]:
         r_trusted = allow_client.get("/internal/ping", headers={"Origin": "https://trusted.example"})
         r_untrusted = allow_client.get("/internal/ping", headers={"Origin": "https://evil.example"})
 
-    # Verify webui.py actually strips CustomCORSMiddleware
     with open(os.path.join(ROOT, "webui.py"), "r", encoding="utf-8") as f:
         webui_src = f.read()
 
-    checks["Gradio 6 CustomCORSMiddleware is stripped so arbitrary origins are not reflected on non-localhost hosts"] = (
+    checks["initialize_util.strip_gradio_cors strips Gradio 6 CustomCORSMiddleware so arbitrary origins are not reflected on non-localhost hosts"] = (
         had_custom_cors
-        and not any(x.cls.__name__ == "CustomCORSMiddleware" for x in filtered_mw)
-        and "CustomCORSMiddleware" in webui_src
+        and r_unstripped_evil.headers.get("access-control-allow-origin") == "https://evil.example"
+        and not any(x.cls.__name__ == "CustomCORSMiddleware" for x in raw_app.user_middleware)
+        and "initialize_util.strip_gradio_cors(app)" in webui_src
         and r_evil.status_code == 200
         and "access-control-allow-origin" not in {k.lower() for k in r_evil.headers.keys()}
         and r_preflight.status_code == 400
         and r_trusted.headers.get("access-control-allow-origin") == "https://trusted.example"
         and "access-control-allow-origin" not in {k.lower() for k in r_untrusted.headers.keys()}
+    )
+
+    # 5. sysinfo.get_argv redacts --api-auth and --gradio-auth in both separate-arg and --flag=value forms
+    fake_argv = [
+        "launch.py",
+        "--api",
+        "--api-auth",
+        "sep_api:sep_pass",
+        "--api-auth=eq_api:eq_pass",
+        "--gradio-auth",
+        "sep_g:sep_gpass",
+        "--gradio-auth=eq_g:eq_gpass",
+        "--gradio-auth-path=/tmp/auth.txt",
+    ]
+    with mock.patch.object(sys, "argv", fake_argv), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "api_auth", "sep_api:sep_pass", create=True), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth", "sep_g:sep_gpass", create=True):
+        redacted_argv = sysinfo.get_argv()
+
+    joined_argv = " ".join(redacted_argv)
+    checks["sysinfo.get_argv redacts --api-auth and --gradio-auth in both separate and --flag=value forms"] = (
+        redacted_argv == [
+            "launch.py",
+            "--api",
+            "--api-auth",
+            "<hidden>",
+            "--api-auth=<hidden>",
+            "--gradio-auth",
+            "<hidden>",
+            "--gradio-auth=<hidden>",
+            "--gradio-auth-path=/tmp/auth.txt",
+        ]
+        and "sep_pass" not in joined_argv
+        and "eq_pass" not in joined_argv
+        and "sep_gpass" not in joined_argv
+        and "eq_gpass" not in joined_argv
     )
 
     return checks

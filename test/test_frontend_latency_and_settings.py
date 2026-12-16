@@ -559,6 +559,7 @@ def _check_webui_run_history_launch():
         "initialize_util": types.SimpleNamespace(
             get_gradio_auth_creds=lambda: [],
             gradio_server_name=lambda: "127.0.0.1",
+            strip_gradio_cors=lambda _app: None,
             setup_middleware=lambda _app: None,
         ),
         "startup_timer": types.SimpleNamespace(

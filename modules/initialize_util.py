@@ -773,6 +773,13 @@ def setup_middleware(app):
     app.build_middleware_stack()  # rebuild middleware stack on-the-fly
 
 
+def strip_gradio_cors(app):
+    app.user_middleware = [
+        x for x in app.user_middleware
+        if x.cls.__name__ not in ('CORSMiddleware', 'CustomCORSMiddleware')
+    ]
+
+
 def configure_cors_middleware(app):
     from starlette.middleware.cors import CORSMiddleware
     from modules.shared_cmd_options import cmd_opts

@@ -134,6 +134,7 @@ def get_environment():
 
 def get_argv():
     res = []
+    secret_flags = ("--gradio-auth=", "--api-auth=")
 
     for v in sys.argv:
         if shared_cmd_options.cmd_opts.gradio_auth and shared_cmd_options.cmd_opts.gradio_auth == v:
@@ -142,6 +143,11 @@ def get_argv():
 
         if shared_cmd_options.cmd_opts.api_auth and shared_cmd_options.cmd_opts.api_auth == v:
             res.append("<hidden>")
+            continue
+
+        matched_prefix = next((flag for flag in secret_flags if v.startswith(flag)), None)
+        if matched_prefix is not None:
+            res.append(f"{matched_prefix}<hidden>")
             continue
 
         res.append(v)

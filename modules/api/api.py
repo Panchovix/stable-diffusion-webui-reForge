@@ -320,7 +320,7 @@ def api_middleware(app: FastAPI):
         return JSONResponse(
             status_code=vars(e).get('status_code', 500),
             content=jsonable_encoder(err),
-            headers=getattr(e, 'headers', None),
+            headers=e.headers if isinstance(e, StarletteHTTPException) else None,
         )
 
     app.middleware_stack = None

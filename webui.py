@@ -176,10 +176,7 @@ def webui_worker():
         # an attacker to trick the user into opening a malicious HTML page, which makes a request to the
         # running web ui and do whatever the attacker wants, including installing an extension and
         # running its code. We disable this here. Suggested by RyotaK.
-        app.user_middleware = [
-            x for x in app.user_middleware
-            if x.cls.__name__ not in ('CORSMiddleware', 'CustomCORSMiddleware')
-        ]
+        initialize_util.strip_gradio_cors(app)
 
         initialize_util.setup_middleware(app)
 
