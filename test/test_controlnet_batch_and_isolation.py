@@ -547,6 +547,8 @@ def run_checks() -> dict[str, bool]:
             and len(input_list) == 2
             and tuple(input_list[0][0][0, 0].tolist()) == (210, 30, 10)
             and tuple(input_list[1][0][0, 0].tolist()) == (20, 190, 40)
+            and tuple(input_list[0][1][0, 0].tolist()) == (255, 0, 0)
+            and tuple(input_list[1][1][0, 0].tolist()) == (0, 255, 0)
             and params_gal.control_cond.shape == (2, 3, 16, 16)
             and params_gal.control_mask.shape == (2, 1, 16, 16)
             and len(mixed_list) == 2
@@ -836,6 +838,125 @@ def run_checks() -> dict[str, bool]:
             and len(merge_list) == 1
             and tuple(merge_list[0][0][0, 0].tolist()) == (33, 66, 99)
             and merge_list[0][1] is None
+        )
+
+    # 7. Batch Folder accepts .webp/.tif/.tiff and mixed .png+.webp masks 1:1, and warns when mask dir has only unsupported files
+    with tempfile.TemporaryDirectory() as td:
+        imgs3 = os.path.join(td, "imgs")
+        masks_webp = os.path.join(td, "masks_webp")
+        masks_tif = os.path.join(td, "masks_tif")
+        masks_mixed = os.path.join(td, "masks_mixed")
+        masks_gif_only = os.path.join(td, "masks_gif")
+        for d in (imgs3, masks_webp, masks_tif, masks_mixed, masks_gif_only):
+            os.makedirs(d)
+
+        _save_png(os.path.join(imgs3, "01.png"), (200, 10, 10))
+        _save_png(os.path.join(imgs3, "02.png"), (10, 200, 10))
+        _save_png(os.path.join(imgs3, "03.png"), (10, 10, 200))
+
+        for name, val in (("01.webp", 60), ("02.WEBP", 120), ("03.webp", 200)):
+            Image.new("RGB", (16, 16), color=(val, val, val)).save(os.path.join(masks_webp, name), format="WEBP", lossless=True)
+        for name, val in (("01.tif", 70), ("02.tiff", 140), ("03.TIF", 210)):
+            Image.new("RGB", (16, 16), color=(val, val, val)).save(os.path.join(masks_tif, name), format="TIFF")
+        _save_png(os.path.join(masks_mixed, "01.png"), (60, 60, 60))
+        Image.new("RGB", (16, 16), color=(120, 120, 120)).save(os.path.join(masks_mixed, "02.webp"), format="WEBP", lossless=True)
+        Image.new("RGB", (16, 16), color=(200, 200, 200)).save(os.path.join(masks_mixed, "03.tiff"), format="TIFF")
+        Image.new("RGB", (16, 16), color=(90, 90, 90)).save(os.path.join(masks_gif_only, "01.gif"), format="GIF")
+
+        u_webp = external_code.ControlNetUnit(enabled=True, input_mode=InputMode.BATCH, batch_image_dir=imgs3, batch_mask_dir=masks_webp, module="none", model="None")
+        u_tif = external_code.ControlNetUnit(enabled=True, input_mode=InputMode.BATCH, batch_image_dir=imgs3, batch_mask_dir=masks_tif, module="none", model="None")
+        u_mixed = external_code.ControlNetUnit(enabled=True, input_mode=InputMode.BATCH, batch_image_dir=imgs3, batch_mask_dir=masks_mixed, module="none", model="None")
+        u_gif = external_code.ControlNetUnit(enabled=True, input_mode=InputMode.BATCH, batch_image_dir=imgs3, batch_mask_dir=masks_gif_only, module="none", model="None")
+
+        webp_list, _ = cn_script.get_input_data(make_p(), u_webp, DummyPrep(), 16, 16)
+        tif_list, _ = cn_script.get_input_data(make_p(), u_tif, DummyPrep(), 16, 16)
+        mixed_mask_list, _ = cn_script.get_input_data(make_p(), u_mixed, DummyPrep(), 16, 16)
+
+        handler_gif = _ListHandler()
+        cn_mod.logger.addHandler(handler_gif)
+        try:
+            gif_list, _ = cn_script.get_input_data(make_p(), u_gif, DummyPrep(), 16, 16)
+        finally:
+            cn_mod.logger.removeHandler(handler_gif)
+
+        checks["Batch Folder accepts .webp/.tif/.tiff and mixed masks 1:1 and warns on unsupported-only mask dir"] = (
+            len(webp_list) == 3
+            and [int(pair[1][0, 0, 0]) for pair in webp_list] == [60, 120, 200]
+            and len(tif_list) == 3
+            and [int(pair[1][0, 0, 0]) for pair in tif_list] == [70, 140, 210]
+            and len(mixed_mask_list) == 3
+            and [int(pair[1][0, 0, 0]) for pair in mixed_mask_list] == [60, 120, 200]
+            and len(gif_list) == 3
+            and all(pair[1] is None for pair in gif_list)
+            and any(r.levelno == logging.WARNING and "no mask images" in r.getMessage() for r in handler_gif.records)
+        )
+
+    # 8. process() reuses cached enabled_units across hooks (Multi-Inputs file removed after process) and hires-only failure keeps already-applied unit active
+    with tempfile.TemporaryDirectory() as td:
+        multi_file = os.path.join(td, "multi_live.png")
+        _save_png(multi_file, (90, 140, 190))
+        u_multi_live = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.MERGE,
+            multi_inputs_gallery=[{"name": multi_file}],
+            module="none",
+            model="m_multi [1]",
+            weight=1.0,
+        )
+        u_simple_live = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.SIMPLE,
+            image={"image": img_ok_arr, "mask": np.zeros_like(img_ok_arr)},
+            module="none",
+            model="m_simple [2]",
+            weight=0.5,
+        )
+        cn_script_stable = cn_mod.ControlNetForForgeOfficial()
+        p_stable = make_p()
+        seen_before = []
+        seen_post = []
+        with mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()), \
+             mock.patch.object(cn_script_stable, "process_unit_after_click_generate", side_effect=ok_setup), \
+             mock.patch.object(cn_script_stable, "process_unit_before_every_sampling", side_effect=lambda p, u, pr, *a, **kw: seen_before.append((u.model, u.weight, pr.model.name))), \
+             mock.patch.object(cn_script_stable, "process_unit_after_every_sampling", side_effect=lambda p, u, pr, pp, *a, **kw: seen_post.append((u.model, u.weight, pr.model.name))):
+            cn_script_stable.process(p_stable, u_multi_live, u_simple_live)
+            os.remove(multi_file)
+            cn_script_stable.process_before_every_sampling(p_stable, u_multi_live, u_simple_live)
+            cn_script_stable.postprocess_batch_list(p_stable, None, u_multi_live, u_simple_live)
+            cn_script_stable.postprocess(p_stable, None, u_multi_live, u_simple_live)
+
+        # Hires-only failure preserves already-applied unit for next iteration
+        cn_script_hr = cn_mod.ControlNetForForgeOfficial()
+        p_hr = make_p()
+        hr_calls = []
+        call_num = {"n": 0}
+
+        def fail_second_pass(p, u, pr, *a, **kw):
+            if u.model == "m_hr [1]":
+                call_num["n"] += 1
+                if call_num["n"] == 2:
+                    raise RuntimeError("hires-only boom")
+            hr_calls.append((call_num["n"], u.model))
+
+        u_hr_flaky = external_code.ControlNetUnit(enabled=True, module="none", model="m_hr [1]")
+        u_hr_ok = external_code.ControlNetUnit(enabled=True, module="none", model="m_ok [2]")
+        err_buf_hr = io.StringIO()
+        with mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()), \
+             mock.patch.object(cn_script_hr, "process_unit_after_click_generate", side_effect=ok_setup), \
+             mock.patch.object(cn_script_hr, "process_unit_before_every_sampling", side_effect=fail_second_pass), \
+             contextlib.redirect_stderr(err_buf_hr):
+            cn_script_hr.process(p_hr, u_hr_flaky, u_hr_ok)
+            cn_script_hr.process_before_every_sampling(p_hr, u_hr_flaky, u_hr_ok)  # it0 base: ok -> applied=True
+            cn_script_hr.process_before_every_sampling(p_hr, u_hr_flaky, u_hr_ok)  # it0 hires: raises
+            cn_script_hr.process_before_every_sampling(p_hr, u_hr_flaky, u_hr_ok)  # it1 base: still active
+
+        checks["cached enabled_units prevents Multi-Inputs index drift across hooks and hires-only failure keeps already-applied unit active"] = (
+            seen_before == [("m_multi [1]", 1.0, "m_multi [1]"), ("m_simple [2]", 0.5, "m_simple [2]")]
+            and seen_post == [("m_multi [1]", 1.0, "m_multi [1]"), ("m_simple [2]", 0.5, "m_simple [2]")]
+            and cn_script_stable.enabled_units is None
+            and hr_calls == [(1, "m_hr [1]"), (1, "m_ok [2]"), (2, "m_ok [2]"), (3, "m_hr [1]"), (3, "m_ok [2]")]
+            and cn_script_hr.current_params.get(0) is not None
+            and "ControlNet 0" in p_hr.extra_generation_params
         )
 
     return checks

@@ -305,10 +305,13 @@ class ControlNetForForgeOfficial(scripts.Script):
                 ]
                 mask_paths = []
                 if unit.batch_mask_dir:
+                    mask_files = shared.listfiles(unit.batch_mask_dir)
                     mask_paths = [
-                        path for path in shared.listfiles(unit.batch_mask_dir)
-                        if path.lower().endswith(image_extensions)
+                        path for path in mask_files
+                        if path.lower().endswith(image_extensions + ('.webp', '.tif', '.tiff'))
                     ]
+                    if mask_files and not mask_paths:
+                        logger.warning(f"ControlNet batch mask directory has no mask images, the unit runs without masks: {unit.batch_mask_dir}")
                 image_list = self._load_batch_pairs(image_paths, mask_paths)
         else:
             a1111_i2i_image = getattr(p, "init_images", [None])[0]
@@ -817,8 +820,8 @@ class ControlNetForForgeOfficial(scripts.Script):
 
     @torch.no_grad()
     def process(self, p, *args, **kwargs):
-        self.current_params = {}
-        enabled_units = self.get_enabled_units(args)
+        self.current_params, self.enabled_units = {}, None
+        self.enabled_units = enabled_units = self.get_enabled_units(args)
         Infotext.write_infotext(enabled_units, p)
         for i, unit in enumerate(enabled_units):
             try:
@@ -848,7 +851,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         if native:
             p.native_controlnets = []
         current_params = getattr(self, "current_params", {})
-        for i, unit in enumerate(self.get_enabled_units(args)):
+        for i, unit in enumerate(getattr(self, "enabled_units", None) or self.get_enabled_units(args)):
             params = current_params.get(i)
             if params is None:
                 continue
@@ -858,17 +861,19 @@ class ControlNetForForgeOfficial(scripts.Script):
                         current_params[i] = None
                     continue
                 self.process_unit_before_every_sampling(p, unit, params, *args, **kwargs)
+                params.applied = True
             except Exception as e:
                 errors.display(e, f"ControlNet unit {i} before sampling")
-                current_params[i] = None
-                p.extra_generation_params.pop(Infotext.unit_prefix(i), None)
+                if not getattr(params, "applied", False):
+                    current_params[i] = None
+                    p.extra_generation_params.pop(Infotext.unit_prefix(i), None)
                 continue
         return
 
     @torch.no_grad()
     def postprocess_batch_list(self, p, pp, *args, **kwargs):
         current_params = getattr(self, "current_params", {})
-        for i, unit in enumerate(self.get_enabled_units(args)):
+        for i, unit in enumerate(getattr(self, "enabled_units", None) or self.get_enabled_units(args)):
             params = current_params.get(i)
             if params is None:
                 continue
@@ -880,7 +885,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         return
 
     def postprocess(self, p, processed, *args):
-        self.current_params = {}
+        self.current_params, self.enabled_units = {}, None
         return
 
 
