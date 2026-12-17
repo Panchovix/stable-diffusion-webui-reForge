@@ -1,11 +1,13 @@
 import os
 import logging
+import stat
+import threading
 from typing import Optional, Dict, Any
 from dataclasses import dataclass
 
 import torch
 
-from modules import model_dirs, script_callbacks, shared, paths
+from modules import catalog_scan, model_dirs, script_callbacks, shared, paths
 from modules.timer import Timer
 import comfy.utils
 import comfy.model_detection
@@ -13,6 +15,7 @@ import comfy.sd
 from comfy.sd import CLIP
 
 # Global state for text encoder management
+_CATALOG_LOCK = threading.RLock()
 text_encoder_options = []
 # a folder of text encoder files loads as one encoder, as ComfyUI's Dual, Triple and Quadruple CLIP loaders
 FOLDER_PARTS = {2: 'L+G', 3: 'L+G+T5', 4: 'L+G+T5+Llama'}
@@ -81,6 +84,8 @@ def _is_clip_g_keys(keys):
 
 
 def _extract_sdxl_te_from_file(path, slot, full_sd=None):
+    if full_sd is None:
+        model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
     if slot == "clip_l":
         prefixes = ("conditioner.embedders.0.transformer.", "conditioner.embedders.0.model.")
     else:
@@ -139,6 +144,8 @@ def _te_load_options(te_dtype):
 
 
 def _reload_sdxl_extracted_dual_clip(filenames, embedding_directory, te_opts=None, disable_dynamic=False):
+    for path in filenames:
+        model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
         clip = _load_sdxl_dual_clip(list(filenames), embedding_directory, disable_dynamic=disable_dynamic)
         if getattr(clip, "cond_stage_model", None) is not None:
@@ -148,6 +155,9 @@ def _reload_sdxl_extracted_dual_clip(filenames, embedding_directory, te_opts=Non
 
 def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
     from modules_forge import vae_nan
+
+    for path in filenames:
+        model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
 
     vae_nan.sync_disable_mmap()
     metas = []
@@ -206,6 +216,7 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
 
 
 def _reload_checkpoint_extracted_clip(filename, disable_dynamic=False):
+    model_dirs.ensure_file_volume_available(filename, label="text encoder", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
         info = TextEncoderInfo(filename=filename, title=os.path.basename(filename), model_name=os.path.splitext(os.path.basename(filename))[0])
         loader = CheckpointTextEncoder(info, family=None)
@@ -223,6 +234,8 @@ class CheckpointTextEncoder(SdTextEncoder):
         self.family = family
         
     def _load_standalone_clip(self, filenames, timer):
+        for path in filenames:
+            model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
         if self.family is not None:
             from modules_forge import role_loader
             self.clip_model = role_loader.load_text_encoders(filenames, self.family)
@@ -257,8 +270,11 @@ class CheckpointTextEncoder(SdTextEncoder):
         timer = Timer()
         
         try:
+            target_files = self.te_info.filenames or [self.te_info.filename]
+            for path in target_files:
+                model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
             if self.te_info.filenames or self.family is not None:
-                return self._load_standalone_clip(self.te_info.filenames or [self.te_info.filename], timer)
+                return self._load_standalone_clip(target_files, timer)
             if self.te_info.filename.lower().endswith('.gguf'):
                 from modules_forge import role_loader
                 role_loader.reject(self.te_info.filename)
@@ -401,122 +417,318 @@ def gguf_text_encoder(path):
 
 def list_text_encoders():
     """Scan for available text encoder files and update the options list"""
-    text_encoder_options.clear()
-    
+    global text_encoder_options
+
+    build_seq = catalog_scan.begin_catalog_build("text_encoder")
+    prev_options = list(text_encoder_options)
+
     # Look in the same directory as checkpoints and dedicated text encoder directory
     cli_ckpts = model_dirs.cmd_dir_list("ckpt_dir")
     default_ckpt_dirs = [] if cli_ckpts else [os.path.join(paths.models_path, "Stable-diffusion")]
-    
+    extra_ckpt_dirs = [*cli_ckpts, *model_dirs.extra_setting_dirs("extra_ckpt_dirs")]
+
     # Add dedicated text encoder directory
     te_dir = os.path.join(paths.models_path, "text_encoders")
-    if not model_dirs.probe_path(te_dir, check_write=False, role="text_encoder").ok:
+    te_probe = model_dirs.probe_path(te_dir, check_write=False, role="text_encoder")
+    if te_probe.code == "missing":
         if model_dirs.safe_makedirs_if_available(te_dir, label="text_encoder dir"):
-            model_dirs.invalidate_probe_cache()
+            model_dirs.invalidate_probe_cache(clear_scan_state=False)
 
-    available_default_ckpts = model_dirs.filter_available_dirs(default_ckpt_dirs, role="checkpoint", warn=False)
-    available_extra_ckpts = model_dirs.filter_available_dirs(
-        [*cli_ckpts, *model_dirs.extra_setting_dirs("extra_ckpt_dirs")],
-        role="checkpoint",
-    )
-    available_default_te = model_dirs.filter_available_dirs([te_dir], role="text_encoder", warn=False)
-    available_extra_te = model_dirs.filter_available_dirs(model_dirs.text_encoders_dirs(), role="text_encoder")
+    extra_te_dirs = model_dirs.text_encoders_dirs()
 
-    checkpoint_dirs = model_dirs.dedupe_real([
-        *available_default_ckpts,
-        *available_extra_ckpts,
-        *available_default_te,
-        *available_extra_te,
-    ])
-    
-    seen_files = set()
-    for checkpoint_dir in checkpoint_dirs:
-        try:
-            # Use shared.walk_files for recursive scanning like checkpoints do
-            for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
-                try:
-                    if os.path.islink(full_path) and not os.path.exists(full_path):
-                        continue
-                    if not os.path.isfile(full_path):
-                        continue
-                    real_path = os.path.realpath(full_path)
-                except OSError as exc:
-                    logging.warning("[sd_text_encoder] Skipping unreadable file '%s': %s", full_path, exc)
-                    continue
-                if real_path in seen_files:
-                    continue
-                if full_path.lower().endswith('.gguf'):
-                    try:
-                        if not gguf_text_encoder(full_path):
-                            continue
-                    except OSError as exc:
-                        logging.warning("[sd_text_encoder] Skipping unreadable GGUF '%s': %s", full_path, exc)
-                        continue
-                seen_files.add(real_path)
+    origin_specs = {}
+    ordered_origins = []
 
-                # Extract model name from filename for matching
-                filename = os.path.basename(full_path)
-                model_name = os.path.splitext(filename)[0]
+    def _add_origin(raw_path, *, role, is_te_root, is_extra):
+        if not raw_path:
+            return
+        key = catalog_scan.normalize_origin_key(raw_path)
+        if not key:
+            return
+        existing = origin_specs.get(key)
+        if existing is None:
+            origin_specs[key] = {
+                "raw": raw_path,
+                "role": role,
+                "is_te_root": is_te_root,
+                "is_extra": is_extra,
+            }
+            ordered_origins.append(raw_path)
+        else:
+            if is_te_root:
+                existing["is_te_root"] = True
+                existing["role"] = "text_encoder"
+            if is_extra:
+                existing["is_extra"] = True
 
-                # For files in subdirectories, include the subdirectory in the title
-                rel_path = os.path.relpath(full_path, checkpoint_dir)
-                rel_dir = os.path.dirname(rel_path)
-                if rel_dir and rel_dir != '.':
-                    title = f"TE: {rel_dir}/{model_name}"
-                else:
-                    title = f"TE: {model_name}"
+    for d in default_ckpt_dirs:
+        _add_origin(d, role="checkpoint", is_te_root=False, is_extra=False)
+    for d in extra_ckpt_dirs:
+        _add_origin(d, role="checkpoint", is_te_root=False, is_extra=True)
+    _add_origin(te_dir, role="text_encoder", is_te_root=True, is_extra=False)
+    for d in extra_te_dirs:
+        _add_origin(d, role="text_encoder", is_te_root=True, is_extra=True)
 
-                te_info = TextEncoderInfo(
-                    filename=full_path,
-                    title=title,
-                    model_name=model_name
-                )
+    opts = getattr(shared, "opts", None)
+    skip_hidden = not getattr(opts, "list_hidden_files", True)
+    loose_exts = (".safetensors", ".ckpt", ".pth", ".bin", ".gguf")
+    part_exts = (".safetensors", ".ckpt", ".pth", ".bin")
 
-                option = CheckpointTextEncoderOption(te_info)
-                text_encoder_options.append(option)
-        except OSError as exc:
-            logging.warning("[sd_text_encoder] Skipping unreadable directory '%s': %s", checkpoint_dir, exc)
-            continue
-    
-    te_roots = model_dirs.dedupe_real([*available_default_te, *available_extra_te])
+    def _te_worker(origin, heartbeat, gen):
+        spec = origin_specs.get(origin) or {"raw": origin, "role": "text_encoder", "is_te_root": False, "is_extra": False}
+        heartbeat()
+        st = model_dirs._probe_path_sync(origin, origin, check_write=False, role=spec["role"], fresh_mounts=False)
+        heartbeat()
+        if not st.ok:
+            return catalog_scan.OriginScanResult(
+                scope="text_encoder",
+                origin=origin,
+                status="unavailable",
+                items=(),
+                generation=gen,
+                detail=st.detail,
+                code=st.code,
+                error_count=1 if st.code != "missing" else 0,
+                failed_subpaths=(origin,) if st.code != "missing" else (),
+                resolved_origin=st.resolved,
+            )
 
-    part_exts = ('.safetensors', '.ckpt', '.pth', '.bin')
-    for root in te_roots:
-        try:
-            root_names = sorted(os.listdir(root))
-        except OSError as exc:
-            logging.warning("[sd_text_encoder] Skipping unreadable text encoder directory '%s': %s", root, exc)
-            continue
-        for name in root_names:
-            folder = os.path.join(root, name)
+        walked_files, errs = catalog_scan.walk_origin_files(
+            st.normalized,
+            heartbeat,
+            allowed_extensions=loose_exts,
+            skip_hidden=skip_hidden,
+            follow_symlinks=True,
+        )
+        raw_count = len(walked_files)
+        items = []
+        for full_path in walked_files:
+            heartbeat()
             try:
-                if os.path.islink(folder) and not model_dirs.is_symlink_target_available(folder):
-                    continue
-                if not os.path.isdir(folder):
-                    continue
-                folder_entries = os.listdir(folder)
+                real_path = os.path.realpath(full_path)
             except OSError as exc:
-                logging.warning("[sd_text_encoder] Skipping unreadable text encoder folder '%s': %s", folder, exc)
+                st_err = model_dirs._classify_oserror(exc, full_path, full_path)
+                errs.append((full_path, st_err.code, st_err.detail))
+                logging.warning("[sd_text_encoder] Skipping unreadable file '%s': %s", full_path, exc)
                 continue
-            files = []
-            for entry_name in folder_entries:
-                path = os.path.join(folder, entry_name)
+            if full_path.lower().endswith(".gguf"):
                 try:
-                    if os.path.islink(path) and not model_dirs.is_symlink_target_available(path):
-                        continue
-                    if not os.path.isfile(path):
-                        continue
-                    if path.lower().endswith(part_exts) or (path.lower().endswith('.gguf') and gguf_text_encoder(path)):
-                        files.append(path)
+                    is_gguf_te = gguf_text_encoder(full_path)
                 except OSError as exc:
-                    logging.warning("[sd_text_encoder] Skipping unreadable text encoder file '%s': %s", path, exc)
+                    st_err = model_dirs._classify_oserror(exc, full_path, full_path)
+                    errs.append((full_path, st_err.code, st_err.detail))
+                    logging.warning("[sd_text_encoder] Skipping unreadable GGUF '%s': %s", full_path, exc)
                     continue
-            files.sort()
-            if len(files) in FOLDER_PARTS:
-                text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} ({FOLDER_PARTS[len(files)]})", model_name=name, filenames=files)))
+                heartbeat()
+                if not is_gguf_te:
+                    continue
+            items.append(("loose", st.normalized, full_path, real_path))
+            heartbeat()
+
+        if spec["is_te_root"]:
+            heartbeat()
+            try:
+                child_dirs = []
+                with os.scandir(st.normalized) as it:
+                    for entry in it:
+                        heartbeat()
+                        child_dirs.append((entry.name, os.path.join(st.normalized, entry.name), entry))
+                child_dirs.sort(key=lambda pair: pair[0])
+            except OSError as exc:
+                st_err = model_dirs._classify_oserror(exc, st.normalized, st.normalized)
+                errs.append((st.normalized, st_err.code, st_err.detail))
+                logging.warning("[sd_text_encoder] Skipping unreadable text encoder directory '%s': %s", st.normalized, exc)
+                child_dirs = []
+
+            for name, folder, entry in child_dirs:
+                heartbeat()
+                try:
+                    if entry.is_symlink() and not model_dirs.is_symlink_target_available(folder):
+                        continue
+                    fst = entry.stat(follow_symlinks=True)
+                    if not stat.S_ISDIR(fst.st_mode):
+                        continue
+                except OSError as exc:
+                    st_err = model_dirs._classify_oserror(exc, folder, folder)
+                    errs.append((folder, st_err.code, st_err.detail))
+                    logging.warning("[sd_text_encoder] Skipping unreadable text encoder folder '%s': %s", folder, exc)
+                    continue
+
+                bundle_files = []
+                try:
+                    with os.scandir(folder) as fit:
+                        for fentry in fit:
+                            heartbeat()
+                            fpath = os.path.join(folder, fentry.name)
+                            try:
+                                if fentry.is_symlink() and not model_dirs.is_symlink_target_available(fpath):
+                                    continue
+                                fstat = fentry.stat(follow_symlinks=True)
+                                if not stat.S_ISREG(fstat.st_mode):
+                                    continue
+                                lower_p = fpath.lower()
+                                if lower_p.endswith(part_exts):
+                                    bundle_files.append(fpath)
+                                elif lower_p.endswith(".gguf"):
+                                    is_gguf_te = gguf_text_encoder(fpath)
+                                    heartbeat()
+                                    if is_gguf_te:
+                                        bundle_files.append(fpath)
+                            except OSError as exc:
+                                st_err = model_dirs._classify_oserror(exc, fpath, fpath)
+                                errs.append((fpath, st_err.code, st_err.detail))
+                                logging.warning("[sd_text_encoder] Skipping unreadable text encoder file '%s': %s", fpath, exc)
+                                continue
+                except OSError as exc:
+                    st_err = model_dirs._classify_oserror(exc, folder, folder)
+                    errs.append((folder, st_err.code, st_err.detail))
+                    logging.warning("[sd_text_encoder] Skipping unreadable text encoder folder '%s': %s", folder, exc)
+                    continue
+
+                bundle_files.sort()
+                if len(bundle_files) in FOLDER_PARTS:
+                    try:
+                        bundle_key = tuple(os.path.realpath(f) for f in bundle_files)
+                    except OSError as exc:
+                        st_err = model_dirs._classify_oserror(exc, folder, folder)
+                        errs.append((folder, st_err.code, st_err.detail))
+                        logging.warning("[sd_text_encoder] Skipping unreadable text encoder bundle '%s': %s", folder, exc)
+                        continue
+                    items.append(("bundle", name, tuple(bundle_files), bundle_key))
+                    heartbeat()
+
+        root_failed = any(p == st.normalized or p == origin for p, _c, _d in errs)
+        res = catalog_scan._classify_origin_result(
+            "text_encoder",
+            origin,
+            gen,
+            items,
+            errs,
+            resolved_origin=st.resolved,
+        )
+        if errs and not root_failed and raw_count > 0 and res.status == "error":
+            res = catalog_scan.OriginScanResult(
+                scope=res.scope,
+                origin=res.origin,
+                status="partial_error",
+                items=res.items,
+                generation=res.generation,
+                detail=res.detail,
+                code=res.code,
+                error_count=res.error_count,
+                failed_subpaths=res.failed_subpaths,
+                resolved_origin=res.resolved_origin,
+            )
+        return res
+
+    scan_results = catalog_scan.scan_origins(
+        "text_encoder",
+        ordered_origins,
+        _te_worker,
+        warn_unavailable=False,
+        prune_others=True,
+    )
+
+    new_options = []
+    seen_files = set()
+    seen_bundles = set()
+    busy_origins = []
+
+    for res in scan_results:
+        spec = origin_specs.get(res.origin)
+        if res.status == "unavailable":
+            if spec and (spec["is_extra"] or res.code != "missing"):
+                model_dirs._warn_once(
+                    model_dirs.PathStatus(spec["raw"], res.origin, res.code, False, res.detail, role=spec["role"]),
+                    context="model dir",
+                )
+            continue
+        if res.status == "timeout" and res.code == "pool_busy":
+            busy_origins.append(res.origin)
+            continue
+        if res.status not in ("ok", "partial_error"):
+            continue
+        for item in res.items:
+            if item[0] != "loose":
+                continue
+            _, checkpoint_dir, full_path, real_path = item
+            if real_path in seen_files:
+                continue
+            seen_files.add(real_path)
+
+            filename = os.path.basename(full_path)
+            model_name = os.path.splitext(filename)[0]
+
+            rel_path = os.path.relpath(full_path, checkpoint_dir)
+            rel_dir = os.path.dirname(rel_path)
+            if rel_dir and rel_dir != '.':
+                title = f"TE: {rel_dir}/{model_name}"
+            else:
+                title = f"TE: {model_name}"
+
+            te_info = TextEncoderInfo(
+                filename=full_path,
+                title=title,
+                model_name=model_name,
+            )
+            te_info._realpath = real_path
+            new_options.append(CheckpointTextEncoderOption(te_info))
+
+    for res in scan_results:
+        if res.status not in ("ok", "partial_error"):
+            continue
+        for item in res.items:
+            if item[0] != "bundle":
+                continue
+            _, name, files_tuple, bundle_key = item
+            if bundle_key in seen_bundles:
+                continue
+            seen_bundles.add(bundle_key)
+            files_list = list(files_tuple)
+            bundle_info = TextEncoderInfo(
+                filename=files_list[0],
+                title=f"TE: {name} ({FOLDER_PARTS[len(files_list)]})",
+                model_name=name,
+                filenames=files_list,
+            )
+            bundle_info._bundle_key = bundle_key
+            new_options.append(CheckpointTextEncoderOption(bundle_info))
+
+    if busy_origins:
+        for prev_opt in prev_options:
+            info = getattr(prev_opt, "te_info", None)
+            if info is None or not getattr(info, "filename", None):
+                continue
+            target_paths = list(info.filenames) if getattr(info, "filenames", None) else [info.filename]
+            if not all(
+                model_dirs.matching_root(p, busy_origins) is not None
+                and model_dirs.is_path_volume_available(p, fresh=False)
+                for p in target_paths
+            ):
+                continue
+            if getattr(info, "filenames", None):
+                b_key = getattr(info, "_bundle_key", None) or tuple(target_paths)
+                if b_key in seen_bundles:
+                    continue
+                seen_bundles.add(b_key)
+                new_options.append(prev_opt)
+            else:
+                real_p = getattr(info, "_realpath", None) or info.filename
+                if real_p in seen_files:
+                    continue
+                seen_files.add(real_p)
+                new_options.append(prev_opt)
 
     # Allow extensions to add their own text encoder options
-    new_options = script_callbacks.list_text_encoders_callback()
-    text_encoder_options.extend(new_options)
+    callback_options = script_callbacks.list_text_encoders_callback()
+    new_options.extend(callback_options)
+
+    def _publish_text_encoders():
+        global text_encoder_options
+        with _CATALOG_LOCK:
+            text_encoder_options = new_options
+
+    catalog_scan.publish_catalog_if_latest("text_encoder", build_seq, _publish_text_encoders)
 
 
 def _resolve_single_te_option(token):
@@ -592,7 +804,7 @@ def _is_bundle_te_label(label):
 def _label_te_model(label):
     opt = _resolve_single_te_option(label)
     info = getattr(opt, "te_info", None) if opt is not None else None
-    if info is None or not info.filename or not os.path.isfile(info.filename):
+    if info is None or not info.filename or not model_dirs.is_path_volume_available(info.filename, fresh=False) or not os.path.isfile(info.filename):
         return None
     from modules_forge import model_index
     entry = model_index.scan(info.filename)

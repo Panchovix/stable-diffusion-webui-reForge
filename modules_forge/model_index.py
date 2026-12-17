@@ -1,12 +1,16 @@
 import ast
 import contextlib
+import errno
 import functools
 import json
 import logging
 import os
 import struct
+import tempfile
+import threading
 
 logger = logging.getLogger(__name__)
+_LAST_SCAN_OSERROR = threading.local()
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -73,36 +77,53 @@ def roots(roles=None):
     return list(found.values())
 
 
-def files(root_list):
-    from modules import model_dirs
+def _candidate_roots(roles=None):
+    from modules import catalog_scan, model_dirs
+
+    candidates = []
+    extra_roles = {}
+    for role, folders in FOLDERS.items():
+        if roles is not None and role not in roles:
+            continue
+        for folder in folders:
+            candidates.append(os.path.join(paths.models_path, folder))
+        for extra in model_dirs.extra_dirs_for_role(role):
+            candidates.append(extra)
+            key = catalog_scan.normalize_origin_key(extra)
+            if key and key not in extra_roles:
+                extra_roles[key] = (extra, role)
+    return model_dirs.dedupe_real(candidates), extra_roles
+
+
+def files(root_list, *, prune_others=False):
+    from modules import catalog_scan
+
+    def _build_file_entry(origin, raw_item, heartbeat, resolved_origin):
+        path, st = raw_item
+        if st.st_size <= 0:
+            return None
+        heartbeat()
+        real = os.path.realpath(path)
+        heartbeat()
+        return (real, path, st.st_size, st.st_mtime_ns)
 
     found = {}
-    for root in root_list:
-        def _on_walk_error(err, _root=root):
-            logger.warning("[model_index] Skipping unreadable directory while scanning '%s': %s", _root, err)
-
-        try:
-            for base, dirs, names in os.walk(root, followlinks=True, onerror=_on_walk_error):
-                dirs[:] = [
-                    d for d in sorted(dirs)
-                    if not os.path.islink(os.path.join(base, d)) or model_dirs.is_symlink_target_available(os.path.join(base, d))
-                ]
-                for name in sorted(names):
-                    path = os.path.join(base, name)
-                    if not name.lower().endswith(EXTENSIONS):
-                        continue
-                    try:
-                        if os.path.islink(path) and not model_dirs.is_symlink_target_available(path):
-                            continue
-                        stat = os.stat(path)
-                        real = os.path.realpath(path)
-                    except OSError:
-                        continue
-                    if stat.st_size > 0:
-                        found.setdefault(real, (path, stat.st_size, stat.st_mtime_ns))
-        except OSError as exc:
-            logger.warning("[model_index] Failed scanning directory '%s': %s", root, exc)
+    scan_results = catalog_scan.scan_file_origins(
+        "model_index",
+        list(root_list),
+        allowed_extensions=EXTENSIONS,
+        collect_stat=True,
+        follow_symlinks=True,
+        warn_unavailable=False,
+        prune_others=prune_others,
+        entry_builder=_build_file_entry,
+        task_key_extra="files",
+    )
+    for res in scan_results:
+        if res.status not in ("ok", "partial_error"):
             continue
+        for real, path, size, mtime in res.items:
+            found.setdefault(real, (path, size, mtime))
     return found
 
 
@@ -257,10 +278,13 @@ def detect(path, header, base):
 
 
 def scan(path):
+    _LAST_SCAN_OSERROR.exc = None
     if not path.lower().endswith(HEADERS):
         return {'format': 'pickle', 'role': 'unknown', 'prefix': None}
+    from modules import model_dirs
     entry = {'format': 'unknown', 'role': 'unknown', 'prefix': None}
     try:
+        model_dirs.ensure_file_volume_available(path, label="model", fresh=False)
         with open(path, 'rb', buffering=0) as f:
             head = read_exact(f, 8)
             if head[:4] == b'GGUF':
@@ -277,6 +301,9 @@ def scan(path):
             header = json.loads(read_exact(f, size))
         entry.update(format='safetensors', header=8 + size)
         entry.update(detect(path, header, 8 + size))
+    except OSError as e:
+        _LAST_SCAN_OSERROR.exc = e
+        entry['error'] = f'{type(e).__name__}: {e}'
     except Exception as e:
         entry['error'] = f'{type(e).__name__}: {e}'
     return entry
@@ -288,7 +315,10 @@ def stamp():
 
 
 def index(root_list=None, cache_file=None):
-    from modules import model_dirs
+    from modules import catalog_scan, model_dirs
+
+    build_scope = "model_index" if root_list is None else None
+    build_seq = catalog_scan.begin_catalog_build(build_scope) if build_scope is not None else 0
 
     raw_cache_file = cache_file or os.path.join(cache.cache_dir, 'model_index.json')
     raw_cache_str = str(raw_cache_file).strip() if raw_cache_file else ""
@@ -310,11 +340,84 @@ def index(root_list=None, cache_file=None):
 
     known = saved.get('files', {}) if saved.get('stamp') == stamp() else {}
     entries, fresh = {}, False
-    for real, (path, size, mtime) in files(roots() if root_list is None else root_list).items():
-        entry = known.get(real)
-        if entry is None or (entry['size'], entry['mtime']) != (size, mtime):
-            entry, fresh = dict(scan(path), size=size, mtime=mtime), True
-        entries[real] = dict(entry, path=real, file=path)
+    os_error_prefixes = (
+        "OSError:",
+        "PermissionError:",
+        "TimeoutError:",
+        "FileNotFoundError:",
+        "IsADirectoryError:",
+        "NotADirectoryError:",
+    )
+
+    def _build_index_entry(origin, raw_item, heartbeat, resolved_origin):
+        path, st = raw_item
+        if st.st_size <= 0:
+            return None
+        heartbeat()
+        real = os.path.realpath(path)
+        heartbeat()
+        size, mtime = st.st_size, st.st_mtime_ns
+        cached = known.get(real)
+        if cached is not None and (cached['size'], cached['mtime']) == (size, mtime):
+            return (real, path, cached, False)
+        _LAST_SCAN_OSERROR.exc = None
+        scanned = dict(scan(path), size=size, mtime=mtime)
+        heartbeat()
+        orig_os_err = getattr(_LAST_SCAN_OSERROR, "exc", None)
+        _LAST_SCAN_OSERROR.exc = None
+        if orig_os_err is not None:
+            raise orig_os_err
+        err_msg = scanned.get('error')
+        if isinstance(err_msg, str) and err_msg.startswith(os_error_prefixes):
+            raise OSError(errno.EIO, err_msg, path)
+        return (real, path, scanned, True)
+
+    if root_list is None:
+        target_roots, extra_roles = _candidate_roots()
+        prune_flag = True
+    else:
+        target_roots, extra_roles = list(root_list), {}
+        prune_flag = False
+
+    scan_results = catalog_scan.scan_file_origins(
+        "model_index",
+        target_roots,
+        allowed_extensions=EXTENSIONS,
+        collect_stat=True,
+        follow_symlinks=True,
+        warn_unavailable=False,
+        prune_others=prune_flag,
+        entry_builder=_build_index_entry,
+        task_key_extra="index",
+    )
+
+    busy_origins = []
+    for res in scan_results:
+        if res.status == "unavailable" and res.origin in extra_roles:
+            raw_extra, role_name = extra_roles[res.origin]
+            model_dirs._warn_once(
+                model_dirs.PathStatus(raw_extra, res.origin, res.code, False, res.detail, role=role_name),
+                context="model dir",
+            )
+            continue
+        if res.status == "timeout" and res.code == "pool_busy":
+            busy_origins.append(res.origin)
+            continue
+        if res.status not in ("ok", "partial_error"):
+            continue
+        for real, path, entry, is_fresh in res.items:
+            if real in entries:
+                continue
+            if is_fresh:
+                fresh = True
+            entries[real] = dict(entry, path=real, file=path)
+
+    if busy_origins:
+        for real, cached in known.items():
+            if real in entries:
+                continue
+            if model_dirs.matching_root(real, busy_origins) is not None and model_dirs.is_path_volume_available(real, fresh=False):
+                entries[real] = dict(cached, path=real, file=cached.get('file', real))
     if fresh:
         if foreign_cache or not cache_name:
             if raw_cache_str:
@@ -330,18 +433,30 @@ def index(root_list=None, cache_file=None):
                     if created:
                         model_dirs.probe_path(cache_dir, check_write=False, role="model_index cache", force_refresh=True)
                     validated_write_path = os.path.join(write_st.normalized, cache_name)
-                    tmp_file = validated_write_path + '.tmp'
+                    tmp_file = None
                     try:
-                        with open(tmp_file, 'w', encoding='utf-8') as f:
+                        fd, tmp_file = tempfile.mkstemp(prefix=".model_index-", suffix=".tmp", dir=write_st.normalized)
+                        with os.fdopen(fd, 'w', encoding='utf-8') as f:
                             json.dump({'stamp': stamp(), 'files': {**known, **entries}}, f)
-                        os.replace(tmp_file, validated_write_path)
+
+                        def _commit_cache():
+                            nonlocal tmp_file
+                            os.replace(tmp_file, validated_write_path)
+                            tmp_file = None
+
+                        if build_scope is not None:
+                            catalog_scan.publish_catalog_if_latest(build_scope, build_seq, _commit_cache)
+                        else:
+                            _commit_cache()
                     except OSError as exc:
                         logger.warning("[model_index] Could not write model index cache '%s': %s", validated_write_path, exc)
-                        try:
-                            if os.path.exists(tmp_file):
-                                os.remove(tmp_file)
-                        except OSError:
-                            pass
+                    finally:
+                        if tmp_file:
+                            try:
+                                if os.path.exists(tmp_file):
+                                    os.remove(tmp_file)
+                            except OSError:
+                                pass
             else:
                 model_dirs._warn_once(write_st, context="model_index cache")
     return entries
@@ -437,6 +552,11 @@ def control_header(path, mtime):
 
 
 def control_file(path):
+    from modules import model_dirs
+    try:
+        model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
+    except OSError:
+        return None
     return attempt(lambda: control_header(path, os.stat(path).st_mtime_ns))
 
 

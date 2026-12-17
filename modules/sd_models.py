@@ -11,7 +11,7 @@ from omegaconf import OmegaConf, ListConfig
 from urllib import request
 import gc
 
-from modules import paths, shared, model_dirs, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
+from modules import catalog_scan, paths, shared, model_dirs, modelloader, devices, script_callbacks, sd_vae, errors, hashes, sd_models_config, sd_models_xl, cache, extra_networks, processing, lowvram, sd_hijack, patches
 from modules.timer import Timer
 import numpy as np
 from modules_forge import forge_loader
@@ -103,6 +103,7 @@ def validate_and_fix_vae(sd_model):
 model_dir = "Stable-diffusion"
 model_path = os.path.abspath(os.path.join(paths.models_path, model_dir))
 
+_CATALOG_LOCK = threading.RLock()
 checkpoints_list = {}
 checkpoint_aliases = {}
 checkpoint_alisases = checkpoint_aliases  # for compatibility with old name
@@ -118,25 +119,28 @@ class ModelType(enum.Enum):
 
 
 def replace_key(d, key, new_key, value):
-    keys = list(d.keys())
-
-    d[new_key] = value
-
-    if key not in keys:
+    global checkpoints_list
+    with _CATALOG_LOCK:
+        is_live_catalog = d is checkpoints_list
+        src = checkpoints_list if is_live_catalog else d
+        keys = list(src.keys())
+        if key not in keys:
+            new_d = dict(src)
+            new_d[new_key] = value
+        else:
+            index = keys.index(key)
+            keys[index] = new_key
+            new_d = {k: (value if k == new_key else src[k]) for k in keys}
+        if is_live_catalog:
+            checkpoints_list = new_d
+            return checkpoints_list
+        d.clear()
+        d.update(new_d)
         return d
-
-    index = keys.index(key)
-    keys[index] = new_key
-
-    new_d = {k: d[k] for k in keys}
-
-    d.clear()
-    d.update(new_d)
-    return d
 
 
 class CheckpointInfo:
-    def __init__(self, filename):
+    def __init__(self, filename, *, raise_on_oserror=False):
         self.filename = filename
         abspath = os.path.abspath(filename)
 
@@ -145,8 +149,14 @@ class CheckpointInfo:
         rel = model_dirs.relpath_from_roots(abspath, [*model_dirs.ckpt_extra_dirs(), model_path])
         name = rel if rel is not None else os.path.basename(filename)
 
+        file_read_error = []
+
         def read_metadata():
-            metadata = read_metadata_from_safetensors(filename)
+            try:
+                metadata = read_metadata_from_safetensors(filename)
+            except OSError as exc:
+                file_read_error.append(exc)
+                raise
             self.modelspec_thumbnail = metadata.pop('modelspec.thumbnail', None)
 
             return metadata
@@ -154,14 +164,35 @@ class CheckpointInfo:
         self.metadata = {}
         if self.is_safetensors:
             try:
-                self.metadata = cache.cached_data_for_file('safetensors-metadata', "checkpoint/" + name, filename, read_metadata) or {}
+                cached_meta = cache.cached_data_for_file('safetensors-metadata', "checkpoint/" + name, filename, read_metadata)
+                if cached_meta is None and raise_on_oserror:
+                    os.stat(filename)
+                self.metadata = cached_meta or {}
+            except OSError as e:
+                if file_read_error:
+                    if raise_on_oserror:
+                        raise file_read_error[0]
+                    errors.display(file_read_error[0], f"reading metadata for {filename}")
+                else:
+                    if raise_on_oserror:
+                        os.stat(filename)
+                    errors.display(e, f"reading metadata for {filename}")
+                    if raise_on_oserror:
+                        try:
+                            self.metadata = read_metadata() or {}
+                        except OSError:
+                            raise
+                        except Exception as meta_exc:
+                            errors.display(meta_exc, f"reading metadata for {filename}")
             except Exception as e:
                 errors.display(e, f"reading metadata for {filename}")
 
-        self.hash = model_hash(filename)
+        self.hash = model_hash(filename, raise_on_error=raise_on_oserror)
         try:
             self.sha256 = hashes.sha256_from_cache(self.filename, f"checkpoint/{name}")
         except OSError as exc:
+            if raise_on_oserror:
+                os.stat(self.filename)
             log.warning("[sd_models] Failed reading cached sha256 mtime for '%s': %s", self.filename, exc)
             self.sha256 = None
         self.shorthash = self.sha256[0:10] if self.sha256 else None
@@ -182,9 +213,16 @@ class CheckpointInfo:
             family_ui.tag(self)
 
     def register(self):
-        checkpoints_list[self.title] = self
-        for id in self.ids:
-            checkpoint_aliases[id] = self
+        global checkpoints_list, checkpoint_aliases, checkpoint_alisases
+        with _CATALOG_LOCK:
+            new_ckpts = dict(checkpoints_list)
+            new_ckpts[self.title] = self
+            new_aliases = dict(checkpoint_aliases)
+            for id in self.ids:
+                new_aliases[id] = self
+            checkpoints_list = new_ckpts
+            checkpoint_aliases = new_aliases
+            checkpoint_alisases = new_aliases
 
     def calculate_shorthash(self):
         self.sha256 = hashes.sha256(self.filename, f"checkpoint/{self.name}")
@@ -205,8 +243,9 @@ class CheckpointInfo:
         self.short_title = f'{self.name_for_extra} [{self.shorthash}]'
         family_ui.tag(self)
 
-        replace_key(checkpoints_list, old_title, self.title, self)
-        self.register()
+        with _CATALOG_LOCK:
+            replace_key(checkpoints_list, old_title, self.title, self)
+            self.register()
 
         return self.shorthash
 
@@ -230,7 +269,8 @@ def setup_model():
 
 
 def checkpoint_tiles(use_short=False):
-    return [x.short_title if use_short else x.title for x in checkpoints_list.values()]
+    ckpts = checkpoints_list
+    return [x.short_title if use_short else x.title for x in ckpts.values()]
 
 
 def _safe_realpath(path):
@@ -254,8 +294,10 @@ def _wrap_storage_read_error(path, exc):
 
 
 def list_models():
-    checkpoints_list.clear()
-    checkpoint_aliases.clear()
+    global checkpoints_list, checkpoint_aliases, checkpoint_alisases
+
+    build_seq = catalog_scan.begin_catalog_build("checkpoint")
+    prev_checkpoints = checkpoints_list
 
     cmd_ckpt = shared.cmd_opts.ckpt
     cmd_ckpt_exists = False
@@ -274,16 +316,61 @@ def list_models():
         model_url = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
 
     ckpt_dirs = model_dirs.ckpt_extra_dirs()
-    available_ckpt_dirs = model_dirs.filter_available_dirs(ckpt_dirs, role="checkpoint")
     diff_dirs = model_dirs.diffusion_models_dirs()
-    model_list = modelloader.load_models(
-        model_path=model_path,
-        model_url=None,
-        command_path=available_ckpt_dirs,
-        ext_filter=[".ckpt", ".safetensors"],
-        download_name="NoobAI-XL-v1.1.safetensors",
-        ext_blacklist=[".vae.ckpt", ".vae.safetensors"],
+    origins = [model_path, *ckpt_dirs]
+
+    extra_origin_raw = {}
+    for raw_d in ckpt_dirs:
+        k = catalog_scan.normalize_origin_key(raw_d)
+        if k and k not in extra_origin_raw:
+            extra_origin_raw[k] = raw_d
+    default_mp_key = catalog_scan.normalize_origin_key(model_path)
+
+    def _build_ckpt_entry(origin, full_path, heartbeat, resolved_origin):
+        heartbeat()
+        real = os.path.realpath(full_path)
+        heartbeat()
+        ckpt_info = CheckpointInfo(full_path, raise_on_oserror=True)
+        ckpt_info._realpath = real
+        heartbeat()
+        return (real, full_path, ckpt_info)
+
+    scan_results = catalog_scan.scan_file_origins(
+        "checkpoint",
+        origins,
+        allowed_extensions=[".ckpt", ".safetensors"],
+        excluded_suffixes=[".vae.ckpt", ".vae.safetensors"],
+        skip_hidden=not getattr(shared.opts, "list_hidden_files", True),
+        warn_unavailable=False,
+        prune_others=True,
+        entry_builder=_build_ckpt_entry,
+        task_key_extra="checkpoint_info",
     )
+
+    scanned_ckpts = []
+    seen_scanned_real = set()
+    busy_origins = []
+    for res in scan_results:
+        if res.status == "unavailable":
+            if res.origin in extra_origin_raw:
+                model_dirs._warn_once(
+                    model_dirs.PathStatus(extra_origin_raw[res.origin], res.origin, res.code, False, res.detail, role="checkpoint"),
+                    context="model dir",
+                )
+            elif res.origin == default_mp_key and res.code != "missing":
+                model_dirs._warn_once(
+                    model_dirs.PathStatus(model_path, res.origin, res.code, False, res.detail, role="checkpoint"),
+                    context="model dir",
+                )
+            continue
+        if res.status == "timeout" and res.code == "pool_busy":
+            busy_origins.append(res.origin)
+            continue
+        if res.status in ("ok", "partial_error"):
+            for real_file, full_path, ckpt_info in res.items:
+                if real_file not in seen_scanned_real:
+                    seen_scanned_real.add(real_file)
+                    scanned_ckpts.append((real_file, full_path, ckpt_info))
 
     entries = {}
     dit_entries = []
@@ -292,27 +379,59 @@ def list_models():
         entries = model_index.index()
         # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
         rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
-        model_list = [filename for filename in model_list if _safe_realpath(filename) not in rejected]
+        scanned_ckpts = [item for item in scanned_ckpts if item[0] not in rejected]
         dit_entries = model_index.diffusion_models(entries)
 
-    if model_url is not None and len(model_list) == 0:
-        offline_roots = [
-            *model_dirs.unavailable_dirs(ckpt_dirs, role="checkpoint"),
-            *model_dirs.unavailable_dirs(diff_dirs, role="diffusion_model"),
-        ]
-        mp_status = model_dirs.probe_path(model_path, check_write=False, role="checkpoint")
-        if not mp_status.ok and mp_status.code != "missing":
-            offline_roots.append(mp_status)
-        if offline_roots:
-            offline_desc = ", ".join(f"{st.raw} [{st.code}]" for st in offline_roots)
-            msg = f"[sd_models] Skipping automatic default checkpoint download because configured model directories are currently unavailable: {offline_desc}"
+    downloaded_models = []
+    if model_url is not None and len(scanned_ckpts) == 0:
+        offline_reasons = []
+        for res in scan_results:
+            if res.status == "ok":
+                continue
+            if (
+                res.status == "unavailable"
+                and res.code == "missing"
+                and res.origin == default_mp_key
+                and res.origin not in extra_origin_raw
+            ):
+                continue
+            code_desc = res.code if res.code and res.code != "ok" else res.status
+            disp = extra_origin_raw.get(res.origin, res.origin)
+            offline_reasons.append(f"{disp} [{code_desc}]")
+
+        for st in model_dirs.unavailable_dirs(diff_dirs, role="diffusion_model"):
+            offline_reasons.append(f"{st.raw} [{st.code}]")
+
+        if shared.opts.dit_checkpoints:
+            for h in catalog_scan.has_unhealthy_origins("model_index", diff_dirs):
+                code_desc = h.code if h.code and h.code != "ok" else h.status
+                offline_reasons.append(f"{h.origin} [{code_desc}]")
+            default_diff_dirs = [
+                os.path.join(paths.models_path, "diffusion_models"),
+                os.path.join(paths.models_path, "unet"),
+            ]
+            for h in catalog_scan.has_unhealthy_origins("model_index", default_diff_dirs):
+                if h.status == "unavailable" and h.code == "missing":
+                    continue
+                code_desc = h.code if h.code and h.code != "ok" else h.status
+                offline_reasons.append(f"{h.origin} [{code_desc}]")
+
+        offline_reasons = list(dict.fromkeys(offline_reasons))
+        if offline_reasons:
+            offline_desc = ", ".join(offline_reasons)
+            msg = f"[sd_models] Skipping automatic default checkpoint download because configured model directories are currently unavailable or failed scanning: {offline_desc}"
             log.warning(msg)
             print(msg, file=sys.stderr)
             model_url = None
         elif dit_entries:
             model_url = None
         else:
-            model_list = modelloader.load_models(
+            available_ckpt_dirs = [
+                extra_origin_raw[res.origin]
+                for res in scan_results
+                if res.status == "ok" and res.origin in extra_origin_raw
+            ]
+            downloaded_models = modelloader.load_models(
                 model_path=model_path,
                 model_url=model_url,
                 command_path=available_ckpt_dirs,
@@ -321,29 +440,24 @@ def list_models():
                 ext_blacklist=[".vae.ckpt", ".vae.safetensors"],
             )
 
+    new_checkpoints_list = {}
+    new_checkpoint_aliases = {}
+    registered_real_by_title = {}
     seen_real = set()
 
-    def _register_ckpt(filename, family=None):
-        try:
-            real = os.path.realpath(filename)
-        except OSError as exc:
-            log.warning("[sd_models] Skipping unreadable checkpoint '%s': %s", filename, exc)
-            return None
+    def _register_ckpt_info(checkpoint_info, real, family=None):
         if real in seen_real:
             return None
         seen_real.add(real)
-        try:
-            checkpoint_info = CheckpointInfo(filename)
-        except OSError as exc:
-            log.warning("[sd_models] Skipping unreadable checkpoint '%s': %s", filename, exc)
-            return None
+        checkpoint_info._realpath = real
         if family is not None:
             checkpoint_info.family = family
             family_ui.tag(checkpoint_info)
-        if checkpoint_info.title in checkpoints_list:
-            existing_real = _safe_realpath(checkpoints_list[checkpoint_info.title].filename)
+        if checkpoint_info.title in new_checkpoints_list:
+            existing_real = registered_real_by_title.get(checkpoint_info.title)
             if existing_real == real:
                 return None
+            filename = checkpoint_info.filename
             root = model_dirs.matching_root(os.path.abspath(filename), [*ckpt_dirs, model_path, *diff_dirs])
             tag_name = os.path.basename(os.path.normpath(root)) if root else os.path.basename(os.path.dirname(os.path.abspath(filename)))
             if tag_name and not checkpoint_info.name.startswith((f"{tag_name}/", f"{tag_name}\\")):
@@ -352,31 +466,128 @@ def list_models():
                 base_name = f"{os.path.basename(os.path.dirname(os.path.abspath(filename)))}/{checkpoint_info.name}"
             checkpoint_info.apply_display_name(base_name)
             idx = 2
-            while checkpoint_info.title in checkpoints_list:
+            while checkpoint_info.title in new_checkpoints_list:
                 checkpoint_info.apply_display_name(f"{base_name}#{idx}")
                 idx += 1
-        checkpoint_info.register()
+        new_checkpoints_list[checkpoint_info.title] = checkpoint_info
+        registered_real_by_title[checkpoint_info.title] = real
+        for id_val in checkpoint_info.ids:
+            new_checkpoint_aliases[id_val] = checkpoint_info
         return checkpoint_info
 
+    def _register_ckpt_into(filename, family=None):
+        try:
+            real = os.path.realpath(filename)
+        except OSError as exc:
+            log.warning("[sd_models] Skipping unreadable checkpoint '%s': %s", filename, exc)
+            return None
+        if real in seen_real:
+            return None
+        try:
+            checkpoint_info = CheckpointInfo(filename)
+        except OSError as exc:
+            log.warning("[sd_models] Skipping unreadable checkpoint '%s': %s", filename, exc)
+            return None
+        return _register_ckpt_info(checkpoint_info, real, family=family)
+
+    cmd_ckpt_title = None
     if cmd_ckpt_exists:
-        checkpoint_info = _register_ckpt(cmd_ckpt)
+        checkpoint_info = _register_ckpt_into(cmd_ckpt)
         if checkpoint_info is not None:
-            shared.opts.data['sd_model_checkpoint'] = checkpoint_info.title
+            cmd_ckpt_title = checkpoint_info.title
     elif cmd_ckpt is not None and cmd_ckpt != shared.default_sd_model_file:
         print(f"Checkpoint in --ckpt argument not found (Possible it was moved to {model_path}: {cmd_ckpt}", file=sys.stderr)
 
-    for filename in model_list:
-        _register_ckpt(filename)
+    for real_file, _full_path, ckpt_info in scanned_ckpts:
+        _register_ckpt_info(ckpt_info, real_file)
 
-    if shared.opts.dit_checkpoints:
-        listed = {_safe_realpath(info.filename) for info in checkpoints_list.values()}
-        for entry in dit_entries:
-            if entry['path'] in listed:
+    for filename in downloaded_models:
+        _register_ckpt_into(filename)
+
+    if busy_origins:
+        for prev_info in prev_checkpoints.values():
+            if model_dirs.matching_root(prev_info.filename, busy_origins) is None:
                 continue
-            _register_ckpt(entry['file'], family=model_index.family(entry))
+            if not model_dirs.is_path_volume_available(prev_info.filename, fresh=False):
+                continue
+            prev_real = getattr(prev_info, "_realpath", None) or prev_info.filename
+            if prev_real in seen_real:
+                continue
+            seen_real.add(prev_real)
+            if prev_info.title not in new_checkpoints_list:
+                new_checkpoints_list[prev_info.title] = prev_info
+                registered_real_by_title[prev_info.title] = prev_real
+                for id_val in prev_info.ids:
+                    new_checkpoint_aliases[id_val] = prev_info
+
+    if shared.opts.dit_checkpoints and dit_entries:
+        pending_dit = [entry for entry in dit_entries if entry['path'] not in seen_real]
+        if pending_dit:
+            dit_by_origin = {}
+            dit_origin_order = []
+            default_diff_roots = [
+                os.path.join(paths.models_path, "diffusion_models"),
+                os.path.join(paths.models_path, "unet"),
+            ]
+            all_diff_roots = [*diff_dirs, *default_diff_roots]
+            for entry in pending_dit:
+                raw_origin = model_dirs.matching_root(entry['file'], all_diff_roots) or os.path.dirname(os.path.abspath(entry['file']))
+                norm_origin = catalog_scan.normalize_origin_key(raw_origin)
+                if norm_origin not in dit_by_origin:
+                    dit_by_origin[norm_origin] = []
+                    dit_origin_order.append(raw_origin)
+                dit_by_origin[norm_origin].append(entry)
+
+            def _dit_ckpt_worker(origin, heartbeat, gen):
+                built = []
+                errs = []
+                for entry in dit_by_origin.get(origin, ()):
+                    heartbeat()
+                    fpath = entry['file']
+                    try:
+                        ckpt_info = CheckpointInfo(fpath, raise_on_oserror=True)
+                        ckpt_info._realpath = entry['path']
+                        built.append((entry['path'], ckpt_info, model_index.family(entry)))
+                    except OSError as exc:
+                        st_err = model_dirs._classify_oserror(exc, fpath, fpath)
+                        errs.append((fpath, st_err.code, st_err.detail))
+                        log.warning("[sd_models] Skipping unreadable diffusion checkpoint '%s': %s", fpath, exc)
+                    heartbeat()
+                return catalog_scan._classify_origin_result("checkpoint_dit", origin, gen, built, errs)
+
+            dit_results = catalog_scan.scan_origins(
+                "checkpoint_dit",
+                dit_origin_order,
+                _dit_ckpt_worker,
+                warn_unavailable=False,
+                prune_others=True,
+                task_key_extra="dit_ckpt_info",
+            )
+            for res in dit_results:
+                if res.status not in ("ok", "partial_error"):
+                    continue
+                for real_path, ckpt_info, fam in res.items:
+                    _register_ckpt_info(ckpt_info, real_path, family=fam)
+        else:
+            catalog_scan.prune_removed_origins("checkpoint_dit", [])
+    else:
+        catalog_scan.prune_removed_origins("checkpoint_dit", [])
+
+    def _publish_checkpoints():
+        global checkpoints_list, checkpoint_aliases, checkpoint_alisases
+        with _CATALOG_LOCK:
+            checkpoints_list = new_checkpoints_list
+            checkpoint_aliases = new_checkpoint_aliases
+            checkpoint_alisases = new_checkpoint_aliases
+        if cmd_ckpt_title is not None:
+            shared.opts.data['sd_model_checkpoint'] = cmd_ckpt_title
+
+    published = catalog_scan.publish_catalog_if_latest("checkpoint", build_seq, _publish_checkpoints)
+    if not published:
+        return
 
     selected_ckpt = getattr(shared.opts, 'sd_model_checkpoint', None)
-    if selected_ckpt and selected_ckpt not in checkpoint_aliases and get_closet_checkpoint_match(selected_ckpt) is None:
+    if selected_ckpt and selected_ckpt not in new_checkpoint_aliases and get_closet_checkpoint_match(selected_ckpt) is None:
         log.warning(
             "[sd_models] Configured checkpoint '%s' is currently unavailable or not found in active model directories; keeping setting unchanged.",
             selected_ckpt,
@@ -390,23 +601,25 @@ def get_closet_checkpoint_match(search_string):
     if not search_string:
         return None
 
-    checkpoint_info = checkpoint_aliases.get(search_string, None)
+    aliases = checkpoint_aliases
+    ckpts = checkpoints_list
+    checkpoint_info = aliases.get(search_string, None)
     if checkpoint_info is not None:
         return checkpoint_info
 
-    found = sorted([info for info in checkpoints_list.values() if search_string in info.title], key=lambda x: len(x.title))
+    found = sorted([info for info in ckpts.values() if search_string in info.title], key=lambda x: len(x.title))
     if found:
         return found[0]
 
     search_string_without_checksum = re.sub(re_strip_checksum, '', search_string)
-    found = sorted([info for info in checkpoints_list.values() if search_string_without_checksum in info.title], key=lambda x: len(x.title))
+    found = sorted([info for info in ckpts.values() if search_string_without_checksum in info.title], key=lambda x: len(x.title))
     if found:
         return found[0]
 
     return None
 
 
-def model_hash(filename):
+def model_hash(filename, *, raise_on_error=False):
     """old hash that only looks at a small part of the file and is prone to collisions"""
 
     try:
@@ -418,8 +631,12 @@ def model_hash(filename):
             m.update(file.read(0x10000))
             return m.hexdigest()[0:8]
     except FileNotFoundError:
+        if raise_on_error:
+            raise
         return 'NOFILE'
     except OSError as exc:
+        if raise_on_error:
+            raise
         log.warning("[sd_models] Failed reading model hash for '%s': %s", filename, exc)
         return None
 
@@ -427,12 +644,26 @@ def model_hash(filename):
 def select_checkpoint():
     """Raises `FileNotFoundError` if no checkpoints are found."""
     model_checkpoint = shared.opts.sd_model_checkpoint
+    aliases = checkpoint_aliases
+    ckpts = checkpoints_list
 
-    checkpoint_info = checkpoint_aliases.get(model_checkpoint, None)
+    checkpoint_info = aliases.get(model_checkpoint, None)
     if checkpoint_info is not None:
-        return checkpoint_info
+        if model_dirs.is_path_volume_available(checkpoint_info.filename, fresh=True):
+            return checkpoint_info
+        log.warning(
+            "[sd_models] Configured checkpoint '%s' (%s) is on an unavailable or timed-out volume; searching for an available fallback without changing settings.",
+            model_checkpoint,
+            checkpoint_info.filename,
+        )
 
-    if len(checkpoints_list) == 0:
+    available_fallback = None
+    for candidate in ckpts.values():
+        if model_dirs.is_path_volume_available(candidate.filename, fresh=True):
+            available_fallback = candidate
+            break
+
+    if available_fallback is None:
         error_message = "No checkpoints found. When searching for checkpoints, looked at:"
         if shared.cmd_opts.ckpt is not None:
             ckpt_disp = shared.cmd_opts.ckpt if model_dirs.is_foreign_or_uri_path(shared.cmd_opts.ckpt) else os.path.abspath(shared.cmd_opts.ckpt)
@@ -446,11 +677,10 @@ def select_checkpoint():
         error_message += "Can't run without a checkpoint. Find and place a .ckpt or .safetensors file into any of those locations."
         raise FileNotFoundError(error_message)
 
-    checkpoint_info = next(iter(checkpoints_list.values()))
     if model_checkpoint is not None:
-        print(f"Checkpoint {model_checkpoint} not found; loading fallback {checkpoint_info.title}", file=sys.stderr)
+        print(f"Checkpoint {model_checkpoint} not found or unavailable; loading fallback {available_fallback.title}", file=sys.stderr)
 
-    return checkpoint_info
+    return available_fallback
 
 
 checkpoint_dict_replacements_sd1 = {
@@ -516,6 +746,8 @@ def read_metadata_from_safetensors(filename):
                         res[k] = json.loads(v)
                     except Exception:
                         pass
+        except OSError:
+            raise
         except Exception:
              errors.report(f"Error reading metadata from file: {filename}", exc_info=True)
 
@@ -769,6 +1001,8 @@ disable_checkpoint_caching = True  # Global flag to completely disable checkpoin
 
 def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
     global disable_checkpoint_caching
+
+    model_dirs.ensure_file_volume_available(checkpoint_info.filename, label="checkpoint", fresh=True)
 
     try:
         sd_model_hash = checkpoint_info.calculate_shorthash()
@@ -1043,6 +1277,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     global model_data
 
     checkpoint_info = checkpoint_info or select_checkpoint()
+    model_dirs.ensure_file_volume_available(checkpoint_info.filename, label="checkpoint", fresh=True)
     role_loader.reject(checkpoint_info.filename)
     timer = Timer()
 

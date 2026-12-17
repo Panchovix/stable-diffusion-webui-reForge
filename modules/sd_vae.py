@@ -1,13 +1,14 @@
 import logging
 import os
 import collections
+import threading
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 import torch
 
-from modules import paths, shared, model_dirs, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
+from modules import catalog_scan, paths, shared, model_dirs, devices, script_callbacks, sd_models, extra_networks, lowvram, sd_hijack, hashes
 from comfy import diffusers_convert
 from modules_forge import family_ui
 
@@ -17,7 +18,9 @@ from copy import deepcopy
 
 vae_path = os.path.abspath(os.path.join(paths.models_path, "VAE"))
 vae_ignore_keys = {"model_ema.decay", "model_ema.num_updates"}
+_CATALOG_LOCK = threading.RLock()
 vae_dict = {}
+_vae_realpaths = {}
 
 
 base_vae = None
@@ -254,67 +257,182 @@ def get_filename(filepath):
 
 
 def refresh_vae_list():
-    vae_dict.clear()
+    global vae_dict, _vae_realpaths
 
-    ckpt_roots = model_dirs.filter_available_dirs(model_dirs.ckpt_extra_dirs(), role="checkpoint")
-    vae_roots = model_dirs.filter_available_dirs(model_dirs.vae_dirs(), role="vae")
+    build_seq = catalog_scan.begin_catalog_build("vae")
+    prev_vae_dict = vae_dict
+    prev_vae_realpaths = _vae_realpaths
 
-    root_patterns = []
-    for default_root, default_role, patterns in (
-        (sd_models.model_path, "checkpoint", ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')),
-        (vae_path, "vae", ('**/*.ckpt', '**/*.pt', '**/*.safetensors')),
-    ):
-        st = model_dirs.probe_path(default_root, check_write=False, role=default_role)
-        if st.ok:
-            root_patterns.append((st.normalized, patterns))
-        elif st.code != "missing":
-            model_dirs._warn_once(st, context="vae dir")
+    origin_specs = {}
+    ordered_origins = []
 
-    for ckpt_root in ckpt_roots:
-        root_patterns.append((ckpt_root, ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')))
-    for extra_vae_root in vae_roots:
-        root_patterns.append((extra_vae_root, ('**/*.ckpt', '**/*.pt', '**/*.safetensors')))
+    def _add_origin(raw_path, *, mode, role, is_extra):
+        if not raw_path:
+            return
+        key = catalog_scan.normalize_origin_key(raw_path)
+        if not key:
+            return
+        existing = origin_specs.get(key)
+        if existing is None:
+            origin_specs[key] = {
+                "raw": raw_path,
+                "mode": mode,
+                "role": role,
+                "is_extra": is_extra,
+            }
+            ordered_origins.append(raw_path)
+        else:
+            if mode == "vae":
+                existing["mode"] = "vae"
+                existing["role"] = "vae"
+            if is_extra:
+                existing["is_extra"] = True
 
-    seen_real = set()
-    for root, patterns in root_patterns:
-        candidates = []
-        for pattern in patterns:
+    _add_origin(sd_models.model_path, mode="ckpt_inline", role="checkpoint", is_extra=False)
+    _add_origin(vae_path, mode="vae", role="vae", is_extra=False)
+    for ckpt_root in model_dirs.ckpt_extra_dirs():
+        _add_origin(ckpt_root, mode="ckpt_inline", role="checkpoint", is_extra=True)
+    for extra_vae_root in model_dirs.vae_dirs():
+        _add_origin(extra_vae_root, mode="vae", role="vae", is_extra=True)
+
+    inline_suffixes = (".vae.ckpt", ".vae.pt", ".vae.safetensors")
+
+    def _vae_worker(origin, heartbeat, gen):
+        spec = origin_specs.get(origin) or {"raw": origin, "mode": "vae", "role": "vae", "is_extra": False}
+        heartbeat()
+        st = model_dirs._probe_path_sync(origin, origin, check_write=False, role=spec["role"], fresh_mounts=False)
+        heartbeat()
+        if not st.ok:
+            return catalog_scan.OriginScanResult(
+                scope="vae",
+                origin=origin,
+                status="unavailable",
+                items=(),
+                generation=gen,
+                detail=st.detail,
+                code=st.code,
+                error_count=1 if st.code != "missing" else 0,
+                failed_subpaths=(origin,) if st.code != "missing" else (),
+                resolved_origin=st.resolved,
+            )
+        items, errs = catalog_scan.walk_origin_files(
+            st.normalized,
+            heartbeat,
+            allowed_extensions=(".ckpt", ".pt", ".safetensors"),
+            follow_symlinks=True,
+        )
+        root_failed = any(p == st.normalized or p == origin for p, _c, _d in errs)
+        raw_count = len(items)
+        if spec["mode"] == "ckpt_inline":
+            items = [p for p in items if p.lower().endswith(inline_suffixes)]
+        built_items = []
+        for filepath in sorted(items):
+            heartbeat()
             try:
-                candidates.extend(glob.iglob(os.path.join(root, pattern), recursive=True))
-            except OSError as exc:
-                logger.warning("[sd_vae] Skipping unreadable VAE directory '%s' (pattern '%s'): %s", root, pattern, exc)
-        for filepath in sorted(candidates):
-            try:
-                if os.path.islink(filepath) and not model_dirs.is_symlink_target_available(filepath):
-                    logger.debug("[sd_vae] Skipping unavailable VAE symlink: %s", filepath)
-                    continue
-                if not os.path.isfile(filepath):
-                    continue
                 real = os.path.realpath(filepath)
                 if real != os.path.abspath(filepath) and not model_dirs.is_path_volume_available(real, fresh=False):
                     logger.debug("[sd_vae] Skipping VAE inside unavailable symlink target: %s -> %s", filepath, real)
                     continue
             except OSError as exc:
+                st_err = model_dirs._classify_oserror(exc, filepath, filepath)
+                errs.append((filepath, st_err.code, st_err.detail))
                 logger.warning("[sd_vae] Skipping unreadable VAE file '%s': %s", filepath, exc)
                 continue
+            built_items.append((real, filepath))
+            heartbeat()
+        res = catalog_scan._classify_origin_result(
+            "vae",
+            origin,
+            gen,
+            built_items,
+            errs,
+            resolved_origin=st.resolved,
+        )
+        if errs and not root_failed and raw_count > 0 and res.status == "error":
+            res = catalog_scan.OriginScanResult(
+                scope=res.scope,
+                origin=res.origin,
+                status="partial_error",
+                items=res.items,
+                generation=res.generation,
+                detail=res.detail,
+                code=res.code,
+                error_count=res.error_count,
+                failed_subpaths=res.failed_subpaths,
+                resolved_origin=res.resolved_origin,
+            )
+        return res
+
+    scan_results = catalog_scan.scan_origins(
+        "vae",
+        ordered_origins,
+        _vae_worker,
+        warn_unavailable=False,
+        prune_others=True,
+    )
+
+    new_vae_dict = {}
+    new_vae_realpaths = {}
+    seen_real = set()
+    busy_origins = []
+    for res in scan_results:
+        spec = origin_specs.get(res.origin)
+        if res.status == "unavailable":
+            if spec and (spec["is_extra"] or res.code != "missing"):
+                model_dirs._warn_once(
+                    model_dirs.PathStatus(spec["raw"], res.origin, res.code, False, res.detail, role=spec["role"]),
+                    context="vae dir",
+                )
+            continue
+        if res.status == "timeout" and res.code == "pool_busy":
+            busy_origins.append(res.origin)
+            continue
+        if res.status not in ("ok", "partial_error"):
+            continue
+        root = res.origin
+        for real, filepath in res.items:
             if real in seen_real:
                 continue
             seen_real.add(real)
             name = get_filename(filepath)
-            if name in vae_dict:
+            if name in new_vae_dict:
                 root_tag = os.path.basename(os.path.normpath(root)) or "extra"
                 rel = model_dirs.relpath_from_roots(os.path.abspath(filepath), [root])
                 alt = f"{root_tag}/{rel or name}"
-                if alt in vae_dict:
-                    alt = f"{root_tag}/{len(vae_dict)}_{name}"
+                if alt in new_vae_dict:
+                    alt = f"{root_tag}/{len(new_vae_dict)}_{name}"
                 name = alt
-            vae_dict[name] = filepath
+            new_vae_dict[name] = filepath
+            new_vae_realpaths[filepath] = real
 
-    vae_dict.update(dict(sorted(vae_dict.items(), key=lambda item: shared.natural_sort_key(item[0]))))
+    if busy_origins:
+        for prev_name, prev_path in prev_vae_dict.items():
+            matched_root = model_dirs.matching_root(prev_path, busy_origins)
+            if matched_root is None or not model_dirs.is_path_volume_available(prev_path, fresh=False):
+                continue
+            real = prev_vae_realpaths.get(prev_path, prev_path)
+            if real in seen_real:
+                continue
+            seen_real.add(real)
+            if prev_name not in new_vae_dict:
+                new_vae_dict[prev_name] = prev_path
+                new_vae_realpaths[prev_path] = real
+
+    sorted_vae_dict = dict(sorted(new_vae_dict.items(), key=lambda item: shared.natural_sort_key(item[0])))
+
+    def _publish_vaes():
+        global vae_dict, _vae_realpaths
+        with _CATALOG_LOCK:
+            vae_dict = sorted_vae_dict
+            _vae_realpaths = new_vae_realpaths
+
+    published = catalog_scan.publish_catalog_if_latest("vae", build_seq, _publish_vaes)
+    if not published:
+        return
 
     opts = getattr(shared, "opts", None)
     selected_vae = getattr(opts, "sd_vae", None) if opts is not None else None
-    if selected_vae and selected_vae not in ("Automatic", "auto", "None") and selected_vae not in vae_dict:
+    if selected_vae and selected_vae not in ("Automatic", "auto", "None") and selected_vae not in sorted_vae_dict:
         try:
             role_match = family_ui.role_file("vae", selected_vae)
         except Exception:
@@ -327,12 +445,14 @@ def refresh_vae_list():
 
 
 def find_vae(name):
-    return next((path for filename, path in vae_dict.items() if name and os.path.splitext(filename)[0] == name), None) or family_ui.role_file('vae', name)
+    current_vaes = vae_dict
+    return next((path for filename, path in current_vaes.items() if name and os.path.splitext(filename)[0] == name), None) or family_ui.role_file('vae', name)
 
 
 def find_vae_near_checkpoint(checkpoint_file):
+    current_vaes = vae_dict
     checkpoint_path = os.path.basename(checkpoint_file).rsplit('.', 1)[0]
-    for vae_file in vae_dict.values():
+    for vae_file in current_vaes.values():
         if os.path.basename(vae_file).startswith(checkpoint_path):
             return vae_file
 
@@ -357,8 +477,16 @@ def resolve_vae_from_setting() -> VaeResolution:
     if shared.opts.sd_vae == "None":
         return VaeResolution()
 
-    vae_from_options = vae_dict.get(shared.opts.sd_vae, None) or family_ui.role_file('vae', shared.opts.sd_vae)
+    current_vaes = vae_dict
+    vae_from_options = current_vaes.get(shared.opts.sd_vae, None) or family_ui.role_file('vae', shared.opts.sd_vae)
     if vae_from_options is not None:
+        if not model_dirs.is_path_volume_available(vae_from_options, fresh=True):
+            logger.warning(
+                "[sd_vae] Ignoring configured VAE '%s' (%s): volume is unavailable or timed out; keeping setting unchanged.",
+                shared.opts.sd_vae,
+                vae_from_options,
+            )
+            return VaeResolution(resolved=False)
         return VaeResolution(vae_from_options, 'specified in settings')
 
     if not is_automatic():
@@ -374,8 +502,16 @@ def resolve_vae_from_user_metadata(checkpoint_file) -> VaeResolution:
         if vae_metadata == "None":
             return VaeResolution()
 
-        vae_from_metadata = vae_dict.get(vae_metadata, None)
+        current_vaes = vae_dict
+        vae_from_metadata = current_vaes.get(vae_metadata, None)
         if vae_from_metadata is not None:
+            if not model_dirs.is_path_volume_available(vae_from_metadata, fresh=True):
+                logger.warning(
+                    "[sd_vae] Ignoring user-metadata VAE '%s' (%s): volume is unavailable or timed out.",
+                    vae_metadata,
+                    vae_from_metadata,
+                )
+                return VaeResolution(resolved=False)
             return VaeResolution(vae_from_metadata, "from user metadata")
 
     return VaeResolution(resolved=False)
@@ -384,6 +520,12 @@ def resolve_vae_from_user_metadata(checkpoint_file) -> VaeResolution:
 def resolve_vae_near_checkpoint(checkpoint_file) -> VaeResolution:
     vae_near_checkpoint = find_vae_near_checkpoint(checkpoint_file)
     if vae_near_checkpoint is not None and (not shared.opts.sd_vae_overrides_per_model_preferences or is_automatic()):
+        if not model_dirs.is_path_volume_available(vae_near_checkpoint, fresh=True):
+            logger.warning(
+                "[sd_vae] Ignoring VAE near checkpoint '%s': volume is unavailable or timed out.",
+                vae_near_checkpoint,
+            )
+            return VaeResolution(resolved=False)
         return VaeResolution(vae_near_checkpoint, 'found near the checkpoint')
 
     return VaeResolution(resolved=False)
@@ -423,6 +565,9 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
     global vae_dict, base_vae, loaded_vae_file
     from modules_forge import forge_model, role_loader
     # save_settings = False
+
+    if vae_file:
+        model_dirs.ensure_file_volume_available(vae_file, label="VAE", fresh=True)
 
     cache_enabled = shared.opts.sd_vae_checkpoint_cache > 0
     keep_rejected_notice = bool(vae_file and vae_file == getattr(model, 'vae_rejected', None))
@@ -507,8 +652,11 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
         # If vae used is not in dict, update it
         # It will be removed on refresh though
         vae_opt = get_filename(vae_file)
-        if vae_opt not in vae_dict:
-            vae_dict[vae_opt] = vae_file
+        with _CATALOG_LOCK:
+            if vae_opt not in vae_dict:
+                updated_vaes = dict(vae_dict)
+                updated_vaes[vae_opt] = vae_file
+                vae_dict = updated_vaes
 
     elif loaded_vae_file:
         restore_base_vae(model)
@@ -523,6 +671,7 @@ def _reload_external_vae(filename, disable_dynamic=False):
     from comfy import sd as ldm_sd
     from modules_forge import forge_loader, multigpu, qwen2d_vae
 
+    model_dirs.ensure_file_volume_available(filename, label="VAE", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
         vae_opt = forge_loader.vae_dtype_option()
         dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
@@ -756,6 +905,8 @@ def reload_vae_dtype():
                     path = role_loader.vae_file(family, "vae", sd_model.sd_checkpoint_info)
                 except Exception:
                     path = None
+            if path:
+                model_dirs.ensure_file_volume_available(path, label="VAE", fresh=True)
             if path and os.path.isfile(path):
                 forge_vae = getattr(getattr(sd_model, "forge_objects", None), "vae", None)
                 patcher = getattr(forge_vae, "patcher", None) if forge_vae is not None else None

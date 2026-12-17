@@ -29,49 +29,92 @@ def load_models(model_path: str, model_url: str = None, command_path: str | list
     @param hash_prefix: the expected sha256 of the model_url
     @return: A list of paths containing the desired model(s)
     """
-    from modules import model_dirs
+    from modules import catalog_scan, model_dirs
 
     output = []
     places = []
     seen_places = set()
+    had_origin_error = False
 
-    def _add_available_place(path, *, warn=True):
+    def _add_place(path):
         if not path:
             return
-        st = model_dirs.probe_path(path, check_write=False)
-        if not st.ok:
-            if warn:
-                model_dirs._warn_once(st, context="model dir")
-            return
-        key = st.resolved or st.normalized
-        if key not in seen_places:
+        key = catalog_scan.normalize_origin_key(path)
+        if key and key not in seen_places:
             seen_places.add(key)
-            places.append(st.normalized)
+            places.append(path)
 
     cmd_paths = list(command_path) if isinstance(command_path, (list, tuple)) else ([command_path] if command_path is not None else [])
-    available_cmd_paths = model_dirs.filter_available_dirs(
-        [cpath for cpath in cmd_paths if cpath and cpath != model_path],
-        warn=True,
-    )
-    for cpath in available_cmd_paths:
-        pretrained_path = os.path.join(cpath, 'experiments/pretrained_models')
-        if model_dirs.probe_path(pretrained_path, check_write=False).ok:
-            print(f"Appending path: {pretrained_path}")
-            _add_available_place(pretrained_path, warn=False)
-        else:
-            _add_available_place(cpath, warn=False)
+    cmd_candidates = [cpath for cpath in cmd_paths if cpath and cpath != model_path]
+    extra_origin_raw = {}
 
+    for cpath in cmd_candidates:
+        k = catalog_scan.normalize_origin_key(cpath)
+        if k and k not in extra_origin_raw:
+            extra_origin_raw[k] = cpath
+        _add_place(cpath)
+
+    default_mp_key = catalog_scan.normalize_origin_key(model_path) if model_path else ""
     if model_path:
-        mp_status = model_dirs.probe_path(model_path, check_write=False)
-        if mp_status.ok:
-            _add_available_place(mp_status.normalized, warn=False)
-        elif mp_status.code != "missing":
-            model_dirs._warn_once(mp_status, context="model dir")
+        _add_place(model_path)
 
     seen_files = set()
-    for place in places:
-        try:
-            for full_path in shared.walk_files(place, allowed_extensions=ext_filter):
+    ok_places = []
+    if places:
+        opts = getattr(shared, "opts", None)
+        skip_hidden = not getattr(opts, "list_hidden_files", True)
+        ext_key = tuple(sorted({e.lower() for e in ext_filter})) if ext_filter is not None else None
+        excl_key = tuple(sorted({s.lower() for s in ext_blacklist})) if ext_blacklist is not None else ()
+        task_key_extra = ("modelloader", ext_key, excl_key, bool(skip_hidden))
+
+        def _worker(origin, heartbeat, gen):
+            heartbeat()
+            scan_st = None
+            if origin in extra_origin_raw:
+                pretrained_path = os.path.join(origin, 'experiments/pretrained_models')
+                pre_st = model_dirs._probe_path_sync(
+                    pretrained_path,
+                    pretrained_path,
+                    check_write=False,
+                    role="modelloader",
+                    fresh_mounts=False,
+                )
+                heartbeat()
+                if pre_st.ok:
+                    print(f"Appending path: {pretrained_path}")
+                    scan_st = pre_st
+            if scan_st is None:
+                scan_st = model_dirs._probe_path_sync(
+                    origin,
+                    origin,
+                    check_write=False,
+                    role="modelloader",
+                    fresh_mounts=False,
+                )
+                heartbeat()
+            if not scan_st.ok:
+                return catalog_scan.OriginScanResult(
+                    scope="modelloader",
+                    origin=origin,
+                    status="unavailable",
+                    items=(),
+                    generation=gen,
+                    detail=scan_st.detail,
+                    code=scan_st.code,
+                    error_count=1 if scan_st.code != "missing" else 0,
+                    failed_subpaths=(origin,) if scan_st.code != "missing" else (),
+                    resolved_origin=scan_st.resolved,
+                )
+            raw_items, errs = catalog_scan.walk_origin_files(
+                scan_st.normalized,
+                heartbeat,
+                allowed_extensions=ext_filter,
+                excluded_suffixes=ext_blacklist,
+                skip_hidden=skip_hidden,
+            )
+            built_items = []
+            for full_path in raw_items:
+                heartbeat()
                 try:
                     if os.path.islink(full_path) and not os.path.exists(full_path):
                         print(f"Skipping broken symlink: {full_path}")
@@ -79,22 +122,60 @@ def load_models(model_path: str, model_url: str = None, command_path: str | list
                     if ext_blacklist is not None and any(full_path.endswith(x) for x in ext_blacklist):
                         continue
                     real_file = os.path.realpath(full_path)
-                    if real_file not in seen_files:
-                        seen_files.add(real_file)
-                        output.append(full_path)
+                    built_items.append((real_file, full_path))
                 except OSError as exc:
+                    st_err = model_dirs._classify_oserror(exc, full_path, full_path)
+                    errs.append((full_path, st_err.code, st_err.detail))
                     logger.warning("[modelloader] Skipping unreadable file '%s': %s", full_path, exc)
-                    continue
-        except OSError as exc:
-            logger.warning("[modelloader] Failed scanning model directory '%s': %s", place, exc)
-            continue
-        except Exception as exc:
-            logger.warning("[modelloader] Unexpected error scanning model directory '%s': %s", place, exc)
-            continue
+                heartbeat()
+            return catalog_scan._classify_origin_result(
+                "modelloader",
+                origin,
+                gen,
+                built_items,
+                errs,
+                resolved_origin=scan_st.resolved,
+            )
+
+        scan_results = catalog_scan.scan_origins(
+            "modelloader",
+            places,
+            _worker,
+            warn_unavailable=False,
+            task_key_extra=task_key_extra,
+        )
+        for res in scan_results:
+            is_extra = res.origin in extra_origin_raw
+            if res.status == "unavailable":
+                if is_extra:
+                    model_dirs._warn_once(
+                        model_dirs.PathStatus(extra_origin_raw[res.origin], res.origin, res.code, False, res.detail, role="modelloader"),
+                        context="model dir",
+                    )
+                    had_origin_error = True
+                elif res.origin == default_mp_key and res.code != "missing":
+                    model_dirs._warn_once(
+                        model_dirs.PathStatus(model_path, res.origin, res.code, False, res.detail, role="modelloader"),
+                        context="model dir",
+                    )
+                    had_origin_error = True
+                continue
+            if res.status != "ok":
+                had_origin_error = True
+            else:
+                ok_places.append(res.origin)
+            if res.status not in ("ok", "partial_error"):
+                continue
+            for real_file, full_path in res.items:
+                if real_file not in seen_files:
+                    seen_files.add(real_file)
+                    output.append(full_path)
 
     if model_url is not None and len(output) == 0:
-        if download_name is not None:
-            download_dir = places[0] if places else model_path
+        if had_origin_error:
+            logger.warning("[modelloader] Skipping automatic model download because one or more configured model directories failed or timed out during scan.")
+        elif download_name is not None:
+            download_dir = ok_places[0] if ok_places else model_path
             if download_dir:
                 dl_status = model_dirs.probe_path(download_dir, check_write=True)
                 if dl_status.ok:
@@ -120,6 +201,7 @@ def friendly_name(file: str):
 
 
 def load_upscalers():
+    from modules import catalog_scan
     from modules.esrgan_model   import UpscalerESRGAN
     from modules.rcan_model     import UpscalerRCAN
     from modules.plksr_model    import UpscalerPLKSR
@@ -134,7 +216,7 @@ def load_upscalers():
     from modules.rtx_vsr_model  import UpscalerRTXVSR
     from modules.spandrel_model import UpscalerSpandrel
 
-    del shared.sd_upscalers
+    build_seq = catalog_scan.begin_catalog_build("upscaler")
 
     upscaler_classes = [
         (UpscalerESRGAN,   'esrgan_models_path'),
@@ -186,12 +268,17 @@ def load_upscalers():
             seen_names.add(scaler.name)
             all_scalers.append(scaler)
 
-    shared.sd_upscalers = [
+    new_upscalers = [
         *UpscalerNone().scalers,
         *UpscalerLanczos().scalers,
         *UpscalerNearest().scalers,
         *sorted(all_scalers, key=lambda s: s.name.lower()),
     ]
+
+    def _publish_upscalers():
+        shared.sd_upscalers = new_upscalers
+
+    catalog_scan.publish_catalog_if_latest("upscaler", build_seq, _publish_upscalers)
 
 
 _spandrel_extra_init_state = None
@@ -215,6 +302,9 @@ def _init_spandrel_extra_archs() -> None:
 
 
 def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *, expected_architecture: str | None = None) -> spandrel.ImageModelDescriptor:
+    from modules import model_dirs
+
+    model_dirs.ensure_file_volume_available(os.fspath(path), label="upscaler", fresh=True)
     _init_spandrel_extra_archs()
 
     with torch.inference_mode(False), torch.no_grad():

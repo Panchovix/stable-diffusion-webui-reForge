@@ -25,14 +25,21 @@ class SdVersion(enum.Enum):
 
 
 class NetworkOnDisk:
-    def __init__(self, name, filename):
+    def __init__(self, name, filename, *, hash_lookup: dict | None = None):
         self.name = name
         self.filename = filename
+        self._hash_lookup = hash_lookup
         self.metadata = {}
         self.is_safetensors = os.path.splitext(filename)[1].lower() == ".safetensors"
 
+        file_read_error: list[OSError] = []
+
         def read_metadata():
-            metadata = sd_models.read_metadata_from_safetensors(filename)
+            try:
+                metadata = sd_models.read_metadata_from_safetensors(filename)
+            except OSError as exc:
+                file_read_error.append(exc)
+                raise
             raw_covers = metadata.pop('ssmd_cover_images', None)
             if raw_covers:
                 try:
@@ -44,7 +51,23 @@ class NetworkOnDisk:
 
         if self.is_safetensors:
             try:
-                self.metadata = cache.cached_data_for_file('safetensors-metadata', "lora/" + self.name, filename, read_metadata) or {}
+                cached_meta = cache.cached_data_for_file('safetensors-metadata', "lora/" + self.name, filename, read_metadata)
+                if cached_meta is None:
+                    # cached_data_for_file returns None if os.path.getmtime(filename) failed with OSError
+                    os.stat(filename)
+                self.metadata = cached_meta or {}
+            except OSError as e:
+                if file_read_error:
+                    raise file_read_error[0]
+                # Distinguish storage errors on the LoRA file itself from an unavailable cache directory
+                os.stat(filename)
+                errors.display(e, f"reading lora {filename}")
+                try:
+                    self.metadata = read_metadata() or {}
+                except OSError:
+                    raise
+                except Exception as meta_exc:
+                    errors.display(meta_exc, f"reading lora {filename}")
             except Exception as e:
                 errors.display(e, f"reading lora {filename}")
 
@@ -72,9 +95,11 @@ class NetworkOnDisk:
             try:
                 cached_hash = hashes.sha256_from_cache(self.filename, "lora/" + self.name, use_addnet_hash=self.is_safetensors)
             except OSError as e:
+                # Re-raise if the LoRA file itself failed stat/read; swallow only cache-dir failures
+                os.stat(self.filename)
                 errors.display(e, f"reading cached hash for lora {filename}")
                 cached_hash = None
-        self.set_hash(cached_hash or '')
+        self.set_hash(cached_hash or '', hash_lookup=hash_lookup)
 
         self.sd_version = self.detect_version()
         self.family = self.detect_family()
@@ -103,13 +128,19 @@ class NetworkOnDisk:
         key = re.sub(r"[^0-9a-z]", "", base.lower())
         return next((cls.__name__ for cls in comfy.supported_models.models if cls.__name__.lower() == key), base)
 
-    def set_hash(self, v):
+    def set_hash(self, v, *, hash_lookup: dict | None = None):
         self.hash = v
         self.shorthash = self.hash[0:12]
 
         if self.shorthash:
-            import networks
-            networks.available_network_hash_lookup[self.shorthash] = self
+            if hash_lookup is not None:
+                hash_lookup[self.shorthash] = self
+            else:
+                import networks
+                with networks._CATALOG_LOCK:
+                    updated_lookup = dict(networks.available_network_hash_lookup)
+                    updated_lookup[self.shorthash] = self
+                    networks.available_network_hash_lookup = updated_lookup
 
     def read_hash(self):
         if not self.hash:

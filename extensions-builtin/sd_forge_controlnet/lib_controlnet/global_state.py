@@ -1,9 +1,11 @@
+import errno
 import logging
 import os.path
 import stat
+import threading
 from collections import OrderedDict
 
-from modules import model_dirs, shared, sd_models
+from modules import catalog_scan, model_dirs, shared, sd_models
 from lib_controlnet.enums import StableDiffusionVersion
 from modules_forge.shared import controlnet_dir, supported_preprocessors
 
@@ -47,10 +49,9 @@ def traverse_all_files(curr_path, model_list):
     return model_list
 
 
-def get_all_models(sort_by, filter_by, path):
+def _build_models_from_fileinfos(sort_by, filter_by, fileinfos):
     res = OrderedDict()
-    fileinfos = traverse_all_files(path, [])
-    filter_by = filter_by.strip(" ")
+    filter_by = (filter_by or "").strip(" ")
     if len(filter_by) != 0:
         fileinfos = [x for x in fileinfos if filter_by.lower()
                      in os.path.basename(x[0]).lower()]
@@ -74,6 +75,12 @@ def get_all_models(sort_by, filter_by, path):
     return res
 
 
+def get_all_models(sort_by, filter_by, path):
+    fileinfos = traverse_all_files(path, [])
+    return _build_models_from_fileinfos(sort_by, filter_by, fileinfos)
+
+
+_CATALOG_LOCK = threading.RLock()
 controlnet_filename_dict = {'None': 'model.safetensors'}
 controlnet_names = ['None']
 
@@ -110,8 +117,14 @@ def fits_loaded_family(controlnet_name):
     # by the model class the model index finds in the file, by the name as before when it finds none, and a native
     # family takes no file it does not find a class for
     from modules_forge import model_index, native_pipeline
+    cn_map = controlnet_filename_dict
+    path = cn_map.get(controlnet_name)
+    if not path:
+        return False
+    if controlnet_name != 'None' and not model_dirs.is_path_volume_available(path, fresh=False):
+        return False
     loaded = loaded_model_class()
-    found = model_index.control_file(controlnet_filename_dict[controlnet_name]) if loaded is not None else None
+    found = model_index.control_file(path) if loaded is not None else None
     if found is not None and found.get('patch') is not None:
         return found['patch'] in (getattr(getattr(sd_models.model_data.sd_model, 'family', None), 'recipes', None) or ())
     if found is None or found.get('family') is None:
@@ -120,13 +133,20 @@ def fits_loaded_family(controlnet_name):
 
 
 def get_family_controlnet_names():
+    names = controlnet_names
     if loaded_model_class() is None:
-        return list(controlnet_names)
-    return [x for x in controlnet_names if x == 'None' or fits_loaded_family(x)]
+        return list(names)
+    return [x for x in names if x == 'None' or fits_loaded_family(x)]
 
 
 def get_controlnet_filename(controlnet_name):
-    return controlnet_filename_dict[controlnet_name]
+    cn_map = controlnet_filename_dict
+    path = cn_map.get(controlnet_name)
+    if path is None:
+        raise FileNotFoundError(f"ControlNet model '{controlnet_name}' not found in active ControlNet directories.")
+    if controlnet_name != 'None' and not model_dirs.is_path_volume_available(path, fresh=False):
+        model_dirs.ensure_file_volume_available(path, label="ControlNet model", fresh=True)
+    return path
 
 
 def get_all_preprocessor_names():
@@ -161,8 +181,9 @@ def get_filtered_controlnet_names(tag):
     model_filename_filters = []
     for p in filtered_preprocessors.values():
         model_filename_filters += p.model_filename_filters
+    names = controlnet_names
     return [
-        x for x in controlnet_names
+        x for x in names
         if x == 'None' or (
             (any(f.lower() in x.lower() for f in model_filename_filters) or 'union' in x.lower()) and
             fits_loaded_family(x)
@@ -173,27 +194,86 @@ def get_filtered_controlnet_names(tag):
 def update_controlnet_filenames():
     global controlnet_filename_dict, controlnet_names
 
-    controlnet_filename_dict = {'None': 'model.safetensors'}
-    controlnet_names = ['None']
+    build_seq = catalog_scan.begin_catalog_build("controlnet")
+    prev_cn_dict = controlnet_filename_dict
 
-    from modules_forge import role_loader
-    default_cn_paths = model_dirs.filter_available_dirs([controlnet_dir], role="controlnet", warn=False)
-    extra_cn_paths = model_dirs.filter_available_dirs(model_dirs.controlnet_extra_dirs(), role="controlnet")
+    from modules import paths as paths_mod
+    from modules_forge import model_index
+
     # the model patches of models/model_patches and --model-patches-dir are units of their family too
-    patch_paths = model_dirs.filter_available_dirs(role_loader.role_roots('model_patch'), role="model_patch")
-    paths = model_dirs.dedupe_real([*default_cn_paths, *extra_cn_paths, *patch_paths])
+    default_patch_dirs = [os.path.join(paths_mod.models_path, folder) for folder in model_index.FOLDERS.get('model_patch', ())]
+    candidate_paths = model_dirs.dedupe_real([
+        controlnet_dir,
+        *model_dirs.controlnet_extra_dirs(),
+        *default_patch_dirs,
+        *model_dirs.extra_dirs_for_role('model_patch'),
+    ])
 
-    for path in paths:
-        sort_by = shared.opts.data.get("control_net_models_sort_models_by", "name")
-        filter_by = shared.opts.data.get("control_net_models_name_filter", "")
-        try:
-            found = get_all_models(sort_by, filter_by, path)
-        except OSError as exc:
-            logger.warning("[controlnet] Failed scanning ControlNet directory '%s': %s", path, exc)
+    sort_by = shared.opts.data.get("control_net_models_sort_models_by", "name")
+    filter_by = (shared.opts.data.get("control_net_models_name_filter", "") or "").strip(" ")
+    filter_lower = filter_by.lower()
+
+    def _build_cn_entry(origin, raw_item, heartbeat, resolved_origin):
+        filename, fstat = raw_item
+        base = os.path.basename(filename)
+        if filter_lower and filter_lower not in base.lower():
+            return None
+        name = os.path.splitext(base)[0]
+        # Prevent a hypothetical "None.pt" from being listed.
+        if name == "None":
+            return None
+        heartbeat()
+        mhash = sd_models.model_hash(filename, raise_on_error=True)
+        heartbeat()
+        if mhash is None:
+            raise OSError(errno.EIO, f"Failed reading ControlNet model hash for '{filename}'", filename)
+        return (filename, fstat.st_mtime, name + f" [{mhash}]")
+
+    scan_results = catalog_scan.scan_file_origins(
+        "controlnet",
+        candidate_paths,
+        allowed_extensions=CN_MODEL_EXTS,
+        collect_stat=True,
+        warn_unavailable=True,
+        prune_others=True,
+        entry_builder=_build_cn_entry,
+        task_key_extra=("cn", filter_lower),
+    )
+
+    new_dict = {'None': 'model.safetensors'}
+    busy_origins = []
+    for res in scan_results:
+        if res.status == "timeout" and res.code == "pool_busy":
+            busy_origins.append(res.origin)
             continue
-        controlnet_filename_dict.update(found)
+        if res.status not in ("ok", "partial_error"):
+            continue
+        built = list(res.items)
+        if sort_by == "name":
+            built.sort(key=lambda x: os.path.basename(x[0]))
+        elif sort_by == "date":
+            built.sort(key=lambda x: -x[1])
+        elif sort_by == "path name":
+            built.sort(key=lambda x: x[0])
+        for filename, _mtime, display_key in built:
+            new_dict[display_key] = filename
 
-    controlnet_names = list(controlnet_filename_dict.keys())
+    if busy_origins:
+        for prev_name, prev_path in prev_cn_dict.items():
+            if prev_name == 'None' or prev_name in new_dict:
+                continue
+            if model_dirs.matching_root(prev_path, busy_origins) is not None and model_dirs.is_path_volume_available(prev_path, fresh=False):
+                new_dict[prev_name] = prev_path
+
+    new_names = list(new_dict.keys())
+
+    def _publish_controlnet():
+        global controlnet_filename_dict, controlnet_names
+        with _CATALOG_LOCK:
+            controlnet_filename_dict = new_dict
+            controlnet_names = new_names
+
+    catalog_scan.publish_catalog_if_latest("controlnet", build_seq, _publish_controlnet)
     return
 
 

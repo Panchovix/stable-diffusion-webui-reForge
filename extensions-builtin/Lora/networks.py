@@ -3,6 +3,7 @@ import gradio as gr
 import logging
 import os
 import re
+import threading
 
 import lora_patches
 import oft_adapters
@@ -11,9 +12,11 @@ import network
 import torch
 from typing import Union
 
-from modules import devices, model_dirs, shared, sd_models, errors, scripts
+from modules import catalog_scan, devices, model_dirs, shared, sd_models, errors, scripts
 import comfy.sd
 from modules_forge import lora_hooks, unet_patcher
+
+_CATALOG_LOCK = threading.RLock()
 
 
 def load_lora_state_dict(filename):
@@ -68,6 +71,7 @@ def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filen
 
 
 def load_network(name, network_on_disk):
+    model_dirs.ensure_file_volume_available(network_on_disk.filename, label="LoRA", fresh=True)
     net = network.Network(name, network_on_disk)
     net.mtime = os.path.getmtime(network_on_disk.filename)
 
@@ -90,20 +94,29 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
 
     loaded_networks.clear()
 
+    cur_networks = available_networks
+    cur_aliases = available_network_aliases
+    cur_forbidden = forbidden_network_aliases
     unavailable_networks = []
     for name in names:
-        if name.lower() in forbidden_network_aliases and available_networks.get(name) is None:
+        if name.lower() in cur_forbidden and cur_networks.get(name) is None:
             unavailable_networks.append(name)
-        elif available_network_aliases.get(name) is None:
+        elif cur_aliases.get(name) is None:
             unavailable_networks.append(name)
 
     if unavailable_networks:
         update_available_networks_by_names(unavailable_networks)
 
-    networks_on_disk = [available_networks.get(name, None) if name.lower() in forbidden_network_aliases else available_network_aliases.get(name, None) for name in names]
+    cur_networks = available_networks
+    cur_aliases = available_network_aliases
+    cur_forbidden = forbidden_network_aliases
+    networks_on_disk = [cur_networks.get(name, None) if name.lower() in cur_forbidden else cur_aliases.get(name, None) for name in names]
     if any(x is None for x in networks_on_disk):
         list_available_networks()
-        networks_on_disk = [available_networks.get(name, None) if name.lower() in forbidden_network_aliases else available_network_aliases.get(name, None) for name in names]
+        cur_networks = available_networks
+        cur_aliases = available_network_aliases
+        cur_forbidden = forbidden_network_aliases
+        networks_on_disk = [cur_networks.get(name, None) if name.lower() in cur_forbidden else cur_aliases.get(name, None) for name in names]
 
     unet_mults = unet_multipliers if unet_multipliers is not None else [1.0] * len(names)
     te_mults = te_multipliers if te_multipliers is not None else [1.0] * len(names)
@@ -112,6 +125,14 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
     compiled_lora_targets = []
     for i, (network_on_disk, name) in enumerate(zip(networks_on_disk, names)):
         if network_on_disk is None:
+            failed_to_load_networks.append(name)
+            continue
+        if not model_dirs.is_path_volume_available(network_on_disk.filename, fresh=True):
+            logging.warning(
+                "[lora] Skipping LoRA '%s' at '%s': volume or origin is currently unavailable or timed out.",
+                name,
+                network_on_disk.filename,
+            )
             failed_to_load_networks.append(name)
             continue
         try:
@@ -246,55 +267,142 @@ def network_MultiheadAttention_load_state_dict(self, *args, **kwargs):
     pass
 
 
-def process_network_files(names: list[str] | None = None):
+def _scan_network_entries(names: list[str] | None = None, *, prune_others: bool = False):
     seen_files = set()
-    candidates = []
-    for root in model_dirs.filter_available_dirs(model_dirs.lora_dirs(), role="lora"):
-        try:
-            for filename in shared.walk_files(root, allowed_extensions=[".pt", ".ckpt", ".safetensors"]):
-                try:
-                    if os.path.islink(filename) and not os.path.exists(filename):
-                        continue
-                    real = os.path.realpath(filename)
-                except OSError as exc:
-                    logging.warning("[lora] Skipping unreadable LoRA file '%s': %s", filename, exc)
-                    continue
-                if real in seen_files:
-                    continue
-                seen_files.add(real)
-                candidates.append((root, filename))
-        except OSError as exc:
-            logging.warning("[lora] Failed scanning LoRA directory '%s': %s", root, exc)
+    entries = []
+    busy_origins = []
+    opts = getattr(shared, "opts", None)
+    skip_hidden = not getattr(opts, "list_hidden_files", True)
+    names_set = set(names) if names else None
+
+    def _build_lora_entry(origin, filename, heartbeat, resolved_origin):
+        base_name = os.path.splitext(os.path.basename(filename))[0]
+        if names_set is not None and base_name not in names_set:
+            return None
+        heartbeat()
+        if os.path.islink(filename) and not os.path.exists(filename):
+            return None
+        real = os.path.realpath(filename)
+        heartbeat()
+        local_hash_lookup = {}
+        entry = network.NetworkOnDisk(base_name, filename, hash_lookup=local_hash_lookup)
+        entry._realpath = real
+        heartbeat()
+        return (origin, filename, real, entry)
+
+    task_key_extra = ("lora_names", tuple(sorted(names_set))) if names_set is not None else "lora_full"
+    scan_results = catalog_scan.scan_file_origins(
+        "lora",
+        model_dirs.lora_dirs(),
+        allowed_extensions=[".pt", ".ckpt", ".safetensors"],
+        skip_hidden=skip_hidden,
+        warn_unavailable=True,
+        prune_others=prune_others,
+        entry_builder=_build_lora_entry,
+        task_key_extra=task_key_extra,
+    )
+    for res in scan_results:
+        if res.status == "timeout" and res.code == "pool_busy":
+            busy_origins.append(res.origin)
             continue
-    for root, filename in candidates:
-        try:
-            if os.path.isdir(filename):
+        if res.status not in ("ok", "partial_error"):
+            continue
+        for root, filename, real, entry in res.items:
+            if real in seen_files:
                 continue
-        except OSError as exc:
-            logging.warning("[lora] Skipping unreadable LoRA path '%s': %s", filename, exc)
-            continue
-        name = os.path.splitext(os.path.basename(filename))[0]
-        # if names is provided, only load networks with names in the list
-        if names and name not in names:
-            continue
-        try:
-            if name in available_networks and os.path.realpath(available_networks[name].filename) != os.path.realpath(filename):
-                rel = model_dirs.relpath_from_roots(os.path.abspath(filename), [root])
-                root_tag = os.path.basename(os.path.normpath(root)) or "extra"
-                alt = os.path.splitext(f"{root_tag}/{rel or os.path.basename(filename)}")[0]
-                name = alt if alt not in available_networks else f"{alt}_{len(available_networks)}"
-            entry = network.NetworkOnDisk(name, filename)
-        except OSError:  # should catch FileNotFoundError and PermissionError etc.
-            errors.report(f"Failed to load network {name} from {filename}", exc_info=True)
-            continue
+            seen_files.add(real)
+            entries.append((root, filename, real, entry))
+    return entries, busy_origins
 
-        available_networks[name] = entry
 
-        if entry.alias in available_network_aliases:
-            forbidden_network_aliases[entry.alias.lower()] = 1
+def _entry_realpath(entry) -> str:
+    return getattr(entry, "_realpath", None) or entry.filename
 
-        available_network_aliases[name] = entry
-        available_network_aliases[entry.alias] = entry
+
+def _populate_network_dicts(
+    built_entries,
+    target_networks,
+    target_aliases,
+    target_hash_lookup,
+    target_forbidden,
+):
+    for root, filename, real, entry in built_entries:
+        name = entry.name
+        if name in target_networks and _entry_realpath(target_networks[name]) != real:
+            rel = model_dirs.relpath_from_roots(os.path.abspath(filename), [root])
+            root_tag = os.path.basename(os.path.normpath(root)) or "extra"
+            alt = os.path.splitext(f"{root_tag}/{rel or os.path.basename(filename)}")[0]
+            new_name = alt if alt not in target_networks else f"{alt}_{len(target_networks)}"
+            old_name = entry.name
+            entry.name = new_name
+            if 'ss_output_name' not in entry.metadata and entry.alias == old_name:
+                entry.alias = new_name
+            name = new_name
+
+        target_networks[name] = entry
+        if entry.shorthash:
+            target_hash_lookup[entry.shorthash] = entry
+
+        if entry.alias in target_aliases:
+            if _entry_realpath(target_aliases[entry.alias]) != real:
+                target_forbidden[entry.alias.lower()] = 1
+
+        target_aliases[name] = entry
+        target_aliases[entry.alias] = entry
+
+
+def process_network_files(names: list[str] | None = None):
+    global available_networks, available_network_aliases, available_network_hash_lookup, forbidden_network_aliases
+
+    is_full = names is None
+    build_seq = catalog_scan.begin_catalog_build("lora") if is_full else 0
+    built_entries, _busy_origins = _scan_network_entries(names=names, prune_others=is_full)
+    with _CATALOG_LOCK:
+        base_networks = dict(available_networks)
+        base_aliases = dict(available_network_aliases)
+        base_hash_lookup = dict(available_network_hash_lookup)
+        base_forbidden = dict(forbidden_network_aliases)
+
+    staged_networks = dict(base_networks)
+    staged_aliases = dict(base_aliases)
+    staged_hash_lookup = dict(base_hash_lookup)
+    staged_forbidden = dict(base_forbidden)
+    _populate_network_dicts(
+        built_entries,
+        staged_networks,
+        staged_aliases,
+        staged_hash_lookup,
+        staged_forbidden,
+    )
+
+    def _publish_merge():
+        global available_networks, available_network_aliases, available_network_hash_lookup, forbidden_network_aliases
+        with _CATALOG_LOCK:
+            new_networks = dict(available_networks)
+            new_aliases = dict(available_network_aliases)
+            new_hash_lookup = dict(available_network_hash_lookup)
+            new_forbidden = dict(forbidden_network_aliases)
+            for k, v in staged_networks.items():
+                if k not in base_networks or base_networks[k] is not v:
+                    new_networks[k] = v
+            for k, v in staged_aliases.items():
+                if k not in base_aliases or base_aliases[k] is not v:
+                    new_aliases[k] = v
+            for k, v in staged_hash_lookup.items():
+                if k not in base_hash_lookup or base_hash_lookup[k] is not v:
+                    new_hash_lookup[k] = v
+            for k, v in staged_forbidden.items():
+                if k not in base_forbidden:
+                    new_forbidden[k] = v
+            available_networks = new_networks
+            available_network_aliases = new_aliases
+            available_network_hash_lookup = new_hash_lookup
+            forbidden_network_aliases = new_forbidden
+
+    if is_full:
+        catalog_scan.publish_catalog_if_latest("lora", build_seq, _publish_merge)
+    else:
+        _publish_merge()
 
 
 def update_available_networks_by_names(names: list[str]):
@@ -302,18 +410,60 @@ def update_available_networks_by_names(names: list[str]):
 
 
 def list_available_networks():
-    available_networks.clear()
-    available_network_aliases.clear()
-    forbidden_network_aliases.clear()
-    available_network_hash_lookup.clear()
-    forbidden_network_aliases.update({"none": 1, "Addams": 1})
+    global available_networks, available_network_aliases, available_network_hash_lookup, forbidden_network_aliases
+
+    build_seq = catalog_scan.begin_catalog_build("lora")
+    prev_networks = available_networks
 
     if shared.cmd_opts.lora_dir:
-        if not model_dirs.probe_path(shared.cmd_opts.lora_dir, check_write=False, role="lora").ok:
+        lora_probe = model_dirs.probe_path(shared.cmd_opts.lora_dir, check_write=False, role="lora")
+        if lora_probe.code == "missing":
             if model_dirs.safe_makedirs_if_available(shared.cmd_opts.lora_dir, label="lora dir"):
-                model_dirs.invalidate_probe_cache()
+                model_dirs.invalidate_probe_cache(clear_scan_state=False)
 
-    process_network_files()
+    built_entries, busy_origins = _scan_network_entries(names=None, prune_others=True)
+    new_networks = {}
+    new_aliases = {}
+    new_hash_lookup = {}
+    new_forbidden = {"none": 1, "Addams": 1}
+    _populate_network_dicts(
+        built_entries,
+        new_networks,
+        new_aliases,
+        new_hash_lookup,
+        new_forbidden,
+    )
+
+    if busy_origins:
+        seen_real = {_entry_realpath(entry) for entry in new_networks.values()}
+        for prev_name, prev_entry in prev_networks.items():
+            if model_dirs.matching_root(prev_entry.filename, busy_origins) is None:
+                continue
+            if not model_dirs.is_path_volume_available(prev_entry.filename, fresh=False):
+                continue
+            prev_real = _entry_realpath(prev_entry)
+            if prev_real in seen_real:
+                continue
+            seen_real.add(prev_real)
+            if prev_name not in new_networks:
+                new_networks[prev_name] = prev_entry
+                if prev_entry.alias in new_aliases:
+                    if _entry_realpath(new_aliases[prev_entry.alias]) != prev_real:
+                        new_forbidden[prev_entry.alias.lower()] = 1
+                new_aliases[prev_name] = prev_entry
+                new_aliases[prev_entry.alias] = prev_entry
+                if prev_entry.shorthash:
+                    new_hash_lookup[prev_entry.shorthash] = prev_entry
+
+    def _publish_networks():
+        global available_networks, available_network_aliases, available_network_hash_lookup, forbidden_network_aliases
+        with _CATALOG_LOCK:
+            available_networks = new_networks
+            available_network_aliases = new_aliases
+            available_network_hash_lookup = new_hash_lookup
+            forbidden_network_aliases = new_forbidden
+
+    catalog_scan.publish_catalog_if_latest("lora", build_seq, _publish_networks)
 
 
 re_network_name = re.compile(r"(.*)\s*\([0-9a-fA-F]+\)")
