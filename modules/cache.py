@@ -18,8 +18,12 @@ def dump_cache():
     pass
 
 def make_cache(subsection: str) -> diskcache.Cache:
+    from modules import model_dirs
+
+    target_dir = os.path.join(cache_dir, subsection)
+    target_dir = model_dirs.validate_output_dir(target_dir, label="cache dir", create=False).normalized
     return diskcache.Cache(
-        os.path.join(cache_dir, subsection),
+        target_dir,
         size_limit=2**32,  # 4 GB, culling oldest first
         disk_min_file_size=2**18,  # keep up to 256KB in Sqlite
     )
@@ -97,7 +101,10 @@ def cached_data_for_file(subsection, title, filename, func):
     """
 
     existing_cache = cache(subsection)
-    ondisk_mtime = os.path.getmtime(filename)
+    try:
+        ondisk_mtime = os.path.getmtime(filename)
+    except OSError:
+        return None
 
     entry = existing_cache.get(title)
     if entry:

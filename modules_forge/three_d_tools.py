@@ -365,6 +365,7 @@ def run_hunyuan3d(
     import comfy.sd
     from modules_forge import dynamic_vram, family_hints, mesh_export, sr_tools, vae_nan, vision_tools
 
+    mesh_export.resolve_3d_outdir(outdir, create=False)
     resolved_model = resolve_3d_model("hunyuan3d", model_path)
     resolved_sampler = resolve_comfy_sampler(sampler_name)
     resolved_scheduler = resolve_comfy_scheduler(scheduler)
@@ -519,6 +520,7 @@ def run_trellis2(
     import comfy.sample
     from modules_forge import dynamic_vram, family_hints, mesh_export, sr_tools, vae_nan, vision_tools
 
+    mesh_export.resolve_3d_outdir(outdir, create=False)
     resolved_model = resolve_3d_model("trellis2", model_path)
     res_shape_vae = sr_tools._resolve_vae_path(
         shape_vae_path,
@@ -745,6 +747,7 @@ def run_triposplat(
     import comfy.sample
     from modules_forge import dynamic_vram, family_hints, mesh_export, sr_tools, vae_nan, vision_tools
 
+    mesh_export.resolve_3d_outdir(outdir, create=False)
     resolved_model = resolve_3d_model("triposplat", model_path)
     res_splat_vae = sr_tools._resolve_vae_path(
         vae_path,
@@ -873,6 +876,7 @@ def run_sv3d(
     import comfy.utils
     from modules_forge import dynamic_vram, media, mesh_export, vae_nan, vision_tools
 
+    mesh_export.resolve_3d_outdir(outdir, create=False)
     resolved_model = resolve_3d_model("sv3d", model_path)
     resolved_sampler = resolve_comfy_sampler(sampler_name)
     resolved_scheduler = resolve_comfy_scheduler(scheduler, default="karras")

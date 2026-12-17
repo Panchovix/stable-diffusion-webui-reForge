@@ -7,7 +7,7 @@ from contextlib import nullcontext
 
 import gradio as gr
 
-from modules import call_queue, shared, ui_tempdir, util
+from modules import call_queue, model_dirs, shared, ui_tempdir, util
 from modules.infotext_utils import image_from_url_text
 import modules.images
 from modules.ui_components import ToolButton
@@ -96,7 +96,7 @@ def save_files(js_data, images, do_make_zip, index):
         images = [images[index]]
         start_index = index
 
-    os.makedirs(shared.opts.outdir_save, exist_ok=True)
+    path = model_dirs.validate_output_dir(path, label="saved outputs", create=True).normalized
 
     fields = [
         "prompt",
@@ -111,7 +111,7 @@ def save_files(js_data, images, do_make_zip, index):
         "sd_model_name",
         "sd_model_hash",
     ]
-    logfile_path = os.path.join(shared.opts.outdir_save, "log.csv")
+    logfile_path = os.path.join(path, "log.csv")
 
     # NOTE: ensure csv integrity when fields are added by
     # updating headers and padding with delimiters where needed

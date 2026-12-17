@@ -300,7 +300,9 @@ def save(result, path):
 def _truncate_stem(path, filename, ext_len):
     fullfn_without_extension = os.path.join(path, filename)
     if hasattr(os, 'statvfs'):
-        max_name_len = os.statvfs(path).f_namemax
+        from modules import model_dirs
+
+        max_name_len = model_dirs.safe_statvfs_namemax(path, default=255)
         limit = max_name_len - max(4, ext_len)
         if len(path) + 1 < limit:
             return fullfn_without_extension[:limit]
@@ -309,7 +311,7 @@ def _truncate_stem(path, filename, ext_len):
 
 
 def next_sample_stem(p, image, seed, prompt, ext=''):
-    from modules import images, shared
+    from modules import images, model_dirs, shared
 
     opts = shared.opts
     path = getattr(p, 'outpath_samples', None) or opts.outdir_samples or opts.outdir_txt2img_samples
@@ -317,7 +319,7 @@ def next_sample_stem(p, image, seed, prompt, ext=''):
     if opts.save_to_dirs:
         dirname = namegen.apply(opts.directories_filename_pattern or "[prompt_words]").lstrip(' ').rstrip('\\ /')
         path = os.path.join(path, dirname)
-    os.makedirs(path, exist_ok=True)
+    path = model_dirs.validate_output_dir(path, label="media output", create=True).normalized
 
     if seed is None:
         file_decoration = ""
@@ -348,10 +350,10 @@ def next_sample_stem(p, image, seed, prompt, ext=''):
 
 
 def temp_file(result):
-    from modules import shared
+    from modules import model_dirs, shared
 
     folder = shared.opts.temp_dir or os.environ.get('GRADIO_TEMP_DIR') or tempfile.gettempdir()
-    os.makedirs(folder, exist_ok=True)
+    folder = model_dirs.validate_output_dir(folder, label="media temp", create=True).normalized
     with tempfile.NamedTemporaryFile(dir=folder, suffix=extension(result), delete=False) as file:
         return file.name
 

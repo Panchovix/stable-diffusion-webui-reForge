@@ -2,11 +2,19 @@ import os
 
 from PIL import Image
 
-from modules import shared, images, devices, scripts, scripts_postprocessing, ui_common, infotext_utils
+from modules import shared, images, devices, scripts, scripts_postprocessing, ui_common, infotext_utils, model_dirs
 from modules.shared import opts
 
 
 def run_postprocessing(extras_mode, image, image_folder, input_dir, output_dir, show_extras_results, *args, save_output: bool = True):
+    if extras_mode == 2 and output_dir != '':
+        outpath = output_dir
+    else:
+        outpath = opts.outdir_samples or opts.outdir_extras_samples
+
+    if save_output:
+        model_dirs.validate_output_dir(outpath, label="extras output", create=False)
+
     devices.torch_gc()
 
     shared.state.begin(job="extras")
@@ -33,11 +41,6 @@ def run_postprocessing(extras_mode, image, image_folder, input_dir, output_dir, 
         else:
             assert image, 'image not selected'
             yield image, None
-
-    if extras_mode == 2 and output_dir != '':
-        outpath = output_dir
-    else:
-        outpath = opts.outdir_samples or opts.outdir_extras_samples
 
     infotext = ''
 

@@ -247,7 +247,11 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_vae_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(sd_vae.reload_vae_dtype))), call=False)
     shared.opts.onchange("disable_mmap_load_safetensors", lambda: vae_nan.sync_disable_mmap(), call=False)
     shared.opts.onchange("upcast_attn", lambda: vae_nan.sync_upcast_attn(), call=False)
-    shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed)
+    shared.opts.onchange("temp_dir", ui_tempdir.on_tmpdir_changed, call=False)
+    try:
+        ui_tempdir.on_tmpdir_changed()
+    except OSError as exc:
+        errors.display(exc, "initializing configured temp_dir")
     for _outdir_key in ui_tempdir.OUTPUT_AND_TEMP_DIR_OPTIONS:
         if _outdir_key != "temp_dir":
             shared.opts.onchange(_outdir_key, ui_tempdir.on_allowed_dirs_changed, call=False)

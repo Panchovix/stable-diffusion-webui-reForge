@@ -593,9 +593,12 @@ def save_presets(data, data_dir=None):
             continue
         cleaned[clean_name] = normalize_preset(raw_entry)
 
+    from modules import model_dirs
+
     path = presets_path(data_dir=data_dir)
     parent = os.path.dirname(path) or "."
-    os.makedirs(parent, exist_ok=True)
+    parent = model_dirs.validate_output_dir(parent, label="presets dir", create=True).normalized
+    path = os.path.join(parent, os.path.basename(path))
     payload = {"version": SCHEMA_VERSION, "presets": cleaned}
 
     fd, tmp_path = tempfile.mkstemp(prefix=".presets-", suffix=".tmp", dir=parent)

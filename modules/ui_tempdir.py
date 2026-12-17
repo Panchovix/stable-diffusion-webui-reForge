@@ -10,7 +10,7 @@ import gradio.routes
 import gradio.utils
 from PIL import Image, PngImagePlugin
 
-from modules import paths_internal, shared
+from modules import model_dirs, paths_internal, shared
 
 Savedfile = namedtuple("Savedfile", ["name"])
 
@@ -44,6 +44,13 @@ def _strip_query(filename: os.PathLike | str) -> str:
     return str(filename).rsplit("?", 1)[0]
 
 
+def _safe_realpath(path: str) -> str:
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return path
+
+
 def collect_configured_output_dirs() -> list[str]:
     opts = getattr(shared, "opts", None)
     raw_dirs = [
@@ -60,10 +67,27 @@ def collect_configured_output_dirs() -> list[str]:
     resolved: list[str] = []
     seen: set[str] = set()
     for entry in raw_dirs:
-        if not isinstance(entry, str) or not entry.strip():
+        if not isinstance(entry, str):
             continue
-        abs_dir = os.path.abspath(os.path.expanduser(entry.strip()))
-        for candidate in (abs_dir, os.path.realpath(abs_dir)):
+        cleaned = entry.strip()
+        if not cleaned or model_dirs.is_foreign_or_uri_path(cleaned):
+            continue
+        st = model_dirs.probe_path(cleaned, check_write=False, role="allowed_output_dir")
+        if not st.ok:
+            if st.code == "missing" and st.ancestor:
+                st_w = model_dirs.probe_path(cleaned, check_write=True, role="allowed_output_dir")
+                if st_w.code == "ok_creatable":
+                    st = st_w
+                else:
+                    continue
+            else:
+                continue
+        candidates: list[str] = []
+        if st.normalized:
+            candidates.append(os.path.abspath(st.normalized))
+        if st.resolved:
+            candidates.append(st.resolved)
+        for candidate in candidates:
             if candidate not in seen:
                 seen.add(candidate)
                 resolved.append(candidate)
@@ -93,7 +117,7 @@ def register_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike):
     if reg is None:
         reg = set()
         setattr(gradio_app, "_reforge_registered_files", reg)
-    real_path = gradio.utils.abspath(os.path.realpath(str(abs_path)))
+    real_path = gradio.utils.abspath(_safe_realpath(str(abs_path)))
     reg.update((abs_path, str(abs_path), real_path, str(real_path)))
 
 
@@ -103,7 +127,7 @@ def check_tmp_file(gradio_app: gr.Blocks, filename: os.PathLike) -> bool:
     clean = _strip_query(filename)
     abs_path = gradio.utils.abspath(clean)
     abs_str = str(abs_path)
-    real_path = gradio.utils.abspath(os.path.realpath(abs_str))
+    real_path = gradio.utils.abspath(_safe_realpath(abs_str))
     real_str = str(real_path)
     reg = getattr(gradio_app, "_reforge_registered_files", None)
     if reg and (abs_path in reg or abs_str in reg or real_path in reg or real_str in reg):
@@ -126,11 +150,11 @@ def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, name
             register_tmp_file(shared.demo, clean_saved)
             return clean_saved
 
-    if shared.opts.temp_dir:
-        dir = shared.opts.temp_dir
+    use_user_temp = bool(shared.opts.temp_dir)
+    if use_user_temp:
+        dir = model_dirs.validate_output_dir(shared.opts.temp_dir, label="temp dir", create=True).normalized
     else:
-        dir = cache_dir
-        os.makedirs(dir, exist_ok=True)
+        dir = model_dirs.validate_output_dir(cache_dir, label="temp dir", create=True).normalized
 
     use_metadata = False
     metadata = PngImagePlugin.PngInfo()
@@ -264,34 +288,45 @@ def on_allowed_dirs_changed():
 
 
 def on_tmpdir_changed():
-    if shared.opts.temp_dir != "":
-        os.makedirs(shared.opts.temp_dir, exist_ok=True)
+    temp_dir = shared.opts.temp_dir
+    if temp_dir:
+        temp_dir = model_dirs.validate_output_dir(temp_dir, label="temp dir", create=True).normalized
     if shared.demo is None:
         return
     sync_gradio_allowed_paths(shared.demo)
-    if shared.opts.temp_dir != "":
-        register_tmp_file(shared.demo, os.path.join(shared.opts.temp_dir, "x"))
+    if temp_dir:
+        register_tmp_file(shared.demo, os.path.join(temp_dir, "x"))
 
 
 def cleanup_tmpdr(user_dir=True):
     folders = []
     temp_dir = shared.opts.temp_dir
-    if user_dir and temp_dir != "" and os.path.isdir(temp_dir):
-        folders.append((temp_dir, (".png",)))
+    if user_dir and temp_dir:
+        st_user = model_dirs.probe_path(temp_dir, check_write=True, role="temp_dir", force_refresh=True)
+        if st_user.code == "ok":
+            folders.append((st_user.normalized, (".png",)))
     # only the folder launch_utils sets by default: a GRADIO_TEMP_DIR set by the user may be shared
     default = paths_internal.default_gradio_temp_dir
-    if os.environ.get("GRADIO_TEMP_DIR") == default and os.path.isdir(default):
-        folders.append((default, (".png", ".mp4", ".flac")))
+    if os.environ.get("GRADIO_TEMP_DIR") == default:
+        st_default = model_dirs.probe_path(default, check_write=True, role="gradio_temp_dir", force_refresh=True)
+        if st_default.code == "ok":
+            folders.append((st_default.normalized, (".png", ".mp4", ".flac")))
 
-    for temp_dir, extensions in folders:
-        for root, _, files in os.walk(temp_dir, topdown=False):
-            for name in files:
-                _, extension = os.path.splitext(name)
-                if extension not in extensions:
-                    continue
+    for folder, extensions in folders:
+        try:
+            for root, _, files in os.walk(folder, topdown=False, onerror=lambda _err: None):
+                for name in files:
+                    _, extension = os.path.splitext(name)
+                    if extension not in extensions:
+                        continue
 
-                filename = os.path.join(root, name)
-                os.remove(filename)
+                    filename = os.path.join(root, name)
+                    try:
+                        os.remove(filename)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
 
 def is_gradio_temp_path(path: str) -> bool:

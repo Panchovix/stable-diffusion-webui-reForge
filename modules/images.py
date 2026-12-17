@@ -21,7 +21,7 @@ import string
 import json
 import hashlib
 
-from modules import sd_samplers, shared, script_callbacks, errors, stealth_infotext
+from modules import sd_samplers, shared, script_callbacks, errors, stealth_infotext, model_dirs
 from modules.paths_internal import roboto_ttf_file
 from modules.shared import opts
 
@@ -703,7 +703,7 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
         dirname = namegen.apply(opts.directories_filename_pattern or "[prompt_words]").lstrip(' ').rstrip('\\ /')
         path = os.path.join(path, dirname)
 
-    os.makedirs(path, exist_ok=True)
+    path = model_dirs.validate_output_dir(path, label="image output", create=True).normalized
 
     if forced_filename is None:
         if short_filename or seed is None:
@@ -765,7 +765,7 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
 
     fullfn_without_extension, extension = os.path.splitext(params.filename)
     if hasattr(os, 'statvfs'):
-        max_name_len = os.statvfs(path).f_namemax
+        max_name_len = model_dirs.safe_statvfs_namemax(path, default=255)
         fullfn_without_extension = fullfn_without_extension[:max_name_len - max(4, len(extension))]
         params.filename = fullfn_without_extension + extension
         fullfn = params.filename

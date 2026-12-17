@@ -436,10 +436,24 @@ def save_glb(
     ])
     if filepath is None:
         return glb
-    os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
-    with open(filepath, "wb") as f:
+    from modules import model_dirs
+
+    raw_filepath = os.fspath(filepath)
+    if not isinstance(raw_filepath, str):
+        raw_filepath = str(raw_filepath)
+    raw_stripped = raw_filepath.strip()
+    if not raw_stripped or model_dirs.is_foreign_or_uri_path(raw_stripped):
+        model_dirs.validate_output_dir(raw_stripped, label="3D GLB output", create=True)
+    if model_dirs.is_posix_double_slash_unc(raw_stripped):
+        raw_parent = os.path.dirname(raw_stripped) or raw_stripped
+        model_dirs.validate_output_dir(raw_parent, label="3D GLB output", create=True)
+    norm_filepath = model_dirs.normalize_config_path(raw_stripped)
+    parent = os.path.dirname(norm_filepath) or "."
+    validated_dir = model_dirs.validate_output_dir(parent, label="3D GLB output", create=True).normalized
+    target_path = os.path.normpath(os.path.join(validated_dir, os.path.basename(norm_filepath)))
+    with open(target_path, "wb") as f:
         f.write(glb)
-    return filepath
+    return target_path
 
 
 def gaussian_splat_to_ply_bytes(
@@ -482,10 +496,13 @@ def validate_3d_api_outdir(outdir: str) -> str:
     if not isinstance(outdir, str) or not outdir.strip():
         raise ValueError("Invalid outdir")
 
-    from modules import paths_internal, shared
+    from modules import model_dirs, paths_internal, shared
 
     if getattr(getattr(shared, "cmd_opts", None), "hide_ui_dir_config", False):
         raise ValueError("Custom outdir is disabled when --hide-ui-dir-config is enabled")
+
+    if model_dirs.is_foreign_or_uri_path(outdir.strip()):
+        raise ValueError(f"Unsupported outdir path format: {outdir!r}")
 
     real_target = os.path.realpath(os.path.abspath(outdir))
     opts = getattr(shared, "opts", None)
@@ -497,17 +514,23 @@ def validate_3d_api_outdir(outdir: str) -> str:
         getattr(paths_internal, "default_output_dir", None),
         os.path.join(paths_internal.data_path, "outputs") if getattr(paths_internal, "data_path", None) else None,
     ):
-        if isinstance(val, str) and val.strip():
+        if isinstance(val, str) and val.strip() and not model_dirs.is_foreign_or_uri_path(val.strip()):
             candidates.append(val)
     allowed_extra = getattr(cmd_opts, "gradio_allowed_path", None)
-    if isinstance(allowed_extra, str) and allowed_extra.strip():
+    if isinstance(allowed_extra, str) and allowed_extra.strip() and not model_dirs.is_foreign_or_uri_path(allowed_extra.strip()):
         candidates.append(allowed_extra)
     elif isinstance(allowed_extra, (list, tuple)):
         for item in allowed_extra:
-            if isinstance(item, str) and item.strip():
+            if isinstance(item, str) and item.strip() and not model_dirs.is_foreign_or_uri_path(item.strip()):
                 candidates.append(item)
 
-    allowed_roots = [os.path.realpath(os.path.abspath(c)) for c in candidates]
+    allowed_roots: list[str] = []
+    for c in candidates:
+        abs_c = os.path.abspath(c)
+        try:
+            allowed_roots.append(os.path.realpath(abs_c))
+        except OSError:
+            allowed_roots.append(abs_c)
     for root in allowed_roots:
         try:
             if os.path.commonpath([root, real_target]) == root:
@@ -518,18 +541,19 @@ def validate_3d_api_outdir(outdir: str) -> str:
     raise ValueError(f"outdir {outdir!r} is outside allowed output directories")
 
 
-def resolve_3d_outdir(outdir: str | None = None) -> str:
+def resolve_3d_outdir(outdir: str | None = None, *, create: bool = True) -> str:
     """Resolve output directory for 3D artifacts using Saving media settings."""
-    if outdir:
-        os.makedirs(outdir, exist_ok=True)
-        return outdir
-    from modules import paths_internal, shared
+    from modules import model_dirs
 
-    configured = getattr(getattr(shared, "opts", None), "outdir_3d_samples", None)
-    shared_override = getattr(getattr(shared, "opts", None), "outdir_samples", None)
-    target = shared_override or configured or os.path.join(paths_internal.default_output_dir, "3d")
-    os.makedirs(target, exist_ok=True)
-    return target
+    if outdir:
+        target = outdir
+    else:
+        from modules import paths_internal, shared
+
+        configured = getattr(getattr(shared, "opts", None), "outdir_3d_samples", None)
+        shared_override = getattr(getattr(shared, "opts", None), "outdir_samples", None)
+        target = shared_override or configured or os.path.join(paths_internal.default_output_dir, "3d")
+    return model_dirs.validate_output_dir(target, label="3D output", create=create).normalized
 
 
 def save_3d_artifact(data_bytes: bytes, ext: str, prefix: str, outdir: str | None = None) -> str:

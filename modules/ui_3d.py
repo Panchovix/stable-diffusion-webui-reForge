@@ -8,7 +8,7 @@ import traceback
 
 import gradio as gr
 
-from modules import call_queue, sd_samplers, sd_schedulers, util
+from modules import call_queue, sd_samplers, sd_schedulers, shared, util
 import modules.infotext_utils as parameters_copypaste
 from modules.ui_common import folder_symbol, refresh_symbol
 from modules.ui_components import ResizeHandleRow, ToolButton
@@ -344,8 +344,18 @@ def create_ui() -> gr.Blocks:
             show_progress=False,
         )
 
+        def _open_3d_folder():
+            if getattr(getattr(shared, "cmd_opts", None), "hide_ui_dir_config", False):
+                return
+            try:
+                target = mesh_export.resolve_3d_outdir(create=False)
+            except OSError as exc:
+                gr.Warning(str(exc))
+                return
+            util.open_folder(target)
+
         open_folder_btn.click(
-            fn=lambda: util.open_folder(mesh_export.resolve_3d_outdir()),
+            fn=_open_3d_folder,
             inputs=[],
             outputs=[],
             show_progress=False,

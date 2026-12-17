@@ -9,7 +9,7 @@ from contextlib import closing
 import gradio as gr
 
 import modules.infotext_utils as parameters_copypaste
-from modules import call_queue, processing, progress, scripts, sd_models, shared, ui_common, ui_extra_networks, ui_toprow
+from modules import call_queue, model_dirs, processing, progress, scripts, sd_models, shared, ui_common, ui_extra_networks, ui_toprow
 from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call
 from modules.infotext_utils import PasteField, create_override_settings_dict
 from modules.shared import opts
@@ -75,7 +75,7 @@ def save_media(tabname, js_data, do_make_zip, index):
         paths = [paths[idx]]
 
     outdir = shared.opts.outdir_save
-    os.makedirs(outdir, exist_ok=True)
+    outdir = model_dirs.validate_output_dir(outdir, label="saved media", create=True).normalized
     saved_paths = []
     rel_names = []
     for src in paths:

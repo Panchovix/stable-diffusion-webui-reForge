@@ -18,7 +18,7 @@ from skimage import exposure
 from typing import Any
 
 import modules.sd_hijack
-from modules import devices, prompt_parser, masking, sd_samplers, lowvram, infotext_utils, extra_networks, sd_vae_approx, scripts, sd_samplers_common, errors, rng, profiling
+from modules import devices, prompt_parser, masking, sd_samplers, lowvram, infotext_utils, extra_networks, sd_vae_approx, scripts, sd_samplers_common, errors, rng, profiling, model_dirs
 from modules.rng import slerp # noqa: F401
 from modules.sd_hijack import model_hijack
 from modules.sd_samplers_common import images_tensor_to_samples, decode_first_stage, approximation_indexes
@@ -938,9 +938,55 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
 role_options = ('sd_text_encoder', 'sd_vae', 'sd_audio_vae', 'sd_latent_upscaler', 'sd_clip_vision', 'sd_audio_encoder')
 
 
+def _effective_processing_opt(p, key: str):
+    overrides = getattr(p, "override_settings", None)
+    if isinstance(overrides, dict) and key in overrides:
+        return overrides[key]
+    return getattr(opts, key, None)
+
+
+def _validate_processing_output_dirs(p) -> None:
+    """Validate enabled output directories before model loading or sampling."""
+    overrides = getattr(p, "override_settings", None)
+    if isinstance(overrides, dict) and "samples_save" in overrides:
+        save_samples_enabled = (
+            bool(overrides["samples_save"])
+            and not bool(getattr(p, "do_not_save_samples", False))
+            and (bool(_effective_processing_opt(p, "save_incomplete_images")) or (not state.interrupted and not state.skipped))
+        )
+    else:
+        save_samples_fn = getattr(p, "save_samples", None)
+        save_samples_enabled = bool(save_samples_fn()) if callable(save_samples_fn) else False
+
+    outpath_samples = getattr(p, "outpath_samples", None)
+    if save_samples_enabled and outpath_samples:
+        model_dirs.validate_output_dir(outpath_samples, label="samples output", create=False)
+
+    grid_save = bool(_effective_processing_opt(p, "grid_save"))
+    grid_only_if_multiple = bool(_effective_processing_opt(p, "grid_only_if_multiple"))
+    do_not_save_grid = bool(getattr(p, "do_not_save_grid", False))
+    batch_size = int(getattr(p, "batch_size", 1) or 1)
+    n_iter = int(getattr(p, "n_iter", 1) or 1)
+    outpath_grids = getattr(p, "outpath_grids", None)
+    if grid_save and not do_not_save_grid and (batch_size * n_iter > 1 or not grid_only_if_multiple) and outpath_grids:
+        model_dirs.validate_output_dir(outpath_grids, label="grid output", create=False)
+
+    save_init_img = bool(_effective_processing_opt(p, "save_init_img"))
+    outdir_init_images = _effective_processing_opt(p, "outdir_init_images")
+    if getattr(p, "init_images", None) and save_init_img and outdir_init_images:
+        model_dirs.validate_output_dir(outdir_init_images, label="init image output", create=False)
+
+    if isinstance(p, StableDiffusionProcessingImg2Img):
+        dump_folder = getattr(shared.cmd_opts, "dump_mask", None)
+        if dump_folder:
+            model_dirs.validate_output_dir(dump_folder, label="mask dump", create=False)
+
+
 def process_images(p: StableDiffusionProcessing) -> Processed:
     if p.scripts is not None:
         p.scripts.before_process(p)
+
+    _validate_processing_output_dirs(p)
 
     from modules_forge import easycache_option
     multigpu.sync_thread_device()
@@ -1965,7 +2011,7 @@ def dump_mask(p):
     folder = getattr(shared.cmd_opts, 'dump_mask', None)
     if not folder:
         return
-    os.makedirs(folder, exist_ok=True)
+    folder = model_dirs.validate_output_dir(folder, label="mask dump", create=True).normalized
     index = len([name for name in os.listdir(folder) if name.endswith('-init.png')])
     if p.init_images and isinstance(p.init_images[0], Image.Image):
         p.init_images[0].save(os.path.join(folder, f'{index:05}-init.png'))
