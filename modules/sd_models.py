@@ -991,7 +991,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         unload_first_loaded_model()
     
     from modules_forge import vision_tools
-    in_active_job = getattr(shared.state, "job_count", 0) > 0
+    in_active_job = getattr(shared.state, "job_count", 0) != 0
     skip_vision_unload = (
         same_checkpoint_reload
         or SkipWritingToConfig.skip

@@ -955,10 +955,13 @@ def core_memory_checks():
         _run_load(fake_ckpt_info, forced_reload=True, loaded_list=[existing_same])
         keep_on_same_forced_ok = vision_tools.has_cached_models()
 
-        # c) Active job keeps cached ControlNet preprocessor across checkpoint reload, but still unloads standalone 3D/SR tools
+        # c) Active job (both job_count=-1 from state.begin() and job_count>0) keeps cached ControlNet preprocessor across checkpoint reload, but still unloads standalone 3D/SR tools
+        with mock.patch.object(shared.state, "job_count", -1):
+            _run_load(fake_ckpt_info)
+            keep_prep_in_begin_job_ok = vision_tools.has_cached_models()
         with mock.patch.object(shared.state, "job_count", 1):
             _run_load(fake_ckpt_info)
-            keep_prep_in_job_ok = vision_tools.has_cached_models()
+            keep_prep_in_job_ok = keep_prep_in_begin_job_ok and vision_tools.has_cached_models()
             vision_tools._LOADED_TOOL.update({"key": ("trellis2", "/tmp/tr.safetensors"), "obj": object(), "patchers": ()})
             _run_load(fake_ckpt_info)
             unload_3d_in_job_ok = not vision_tools.has_cached_models()

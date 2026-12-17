@@ -305,10 +305,16 @@ class ControlNetForForgeOfficial(scripts.Script):
                 ]
                 mask_paths = []
                 if unit.batch_mask_dir:
+                    mask_extensions = (
+                        '.bmp', '.dib', '.jpeg', '.jpg', '.jpe', '.jfif', '.jp2',
+                        '.png', '.webp', '.avif', '.pbm', '.pgm', '.ppm', '.pxm',
+                        '.pnm', '.pfm', '.sr', '.ras', '.tif', '.tiff', '.exr',
+                        '.hdr', '.pic',
+                    )
                     mask_files = shared.listfiles(unit.batch_mask_dir)
                     mask_paths = [
                         path for path in mask_files
-                        if path.lower().endswith(image_extensions + ('.webp', '.tif', '.tiff'))
+                        if path.lower().endswith(mask_extensions)
                     ]
                     if mask_files and not mask_paths:
                         logger.warning(f"ControlNet batch mask directory has no mask images, the unit runs without masks: {unit.batch_mask_dir}")

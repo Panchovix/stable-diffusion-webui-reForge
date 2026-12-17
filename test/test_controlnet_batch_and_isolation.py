@@ -860,7 +860,7 @@ def run_checks() -> dict[str, bool]:
             Image.new("RGB", (16, 16), color=(val, val, val)).save(os.path.join(masks_tif, name), format="TIFF")
         _save_png(os.path.join(masks_mixed, "01.png"), (60, 60, 60))
         Image.new("RGB", (16, 16), color=(120, 120, 120)).save(os.path.join(masks_mixed, "02.webp"), format="WEBP", lossless=True)
-        Image.new("RGB", (16, 16), color=(200, 200, 200)).save(os.path.join(masks_mixed, "03.tiff"), format="TIFF")
+        Image.new("RGB", (16, 16), color=(200, 200, 200)).save(os.path.join(masks_mixed, "03.jfif"), format="JPEG")
         Image.new("RGB", (16, 16), color=(90, 90, 90)).save(os.path.join(masks_gif_only, "01.gif"), format="GIF")
 
         u_webp = external_code.ControlNetUnit(enabled=True, input_mode=InputMode.BATCH, batch_image_dir=imgs3, batch_mask_dir=masks_webp, module="none", model="None")

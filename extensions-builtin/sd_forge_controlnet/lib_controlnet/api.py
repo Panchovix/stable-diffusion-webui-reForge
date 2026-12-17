@@ -115,18 +115,15 @@ def controlnet_api(_: gr.Blocks, app: FastAPI):
 
             json_acceptor = JsonAcceptor()
 
-            from modules_forge import vision_tools
-
-            with vision_tools.active_tool_scope():
-                results.append(
-                    processor_module(
-                        img,
-                        resolution=controlnet_processor_res,
-                        slider_1=controlnet_threshold_a,
-                        slider_2=controlnet_threshold_b,
-                        json_pose_callback=json_acceptor.accept,
-                    )
+            results.append(
+                processor_module(
+                    img,
+                    resolution=controlnet_processor_res,
+                    slider_1=controlnet_threshold_a,
+                    slider_2=controlnet_threshold_b,
+                    json_pose_callback=json_acceptor.accept,
                 )
+            )
 
             if "openpose" in controlnet_module:
                 assert json_acceptor.value is not None
