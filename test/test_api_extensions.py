@@ -15,10 +15,10 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def make_git_extension(data):
+def make_git_extension(data, name="git-extension", detached=False):
     import git
 
-    path = os.path.join(data, "extensions", "git-extension")
+    path = os.path.join(data, "extensions", name)
     os.makedirs(path)
     repo = git.Repo.init(path)
     with open(os.path.join(path, "README.md"), "w") as f:
@@ -26,7 +26,10 @@ def make_git_extension(data):
     repo.index.add(["README.md"])
     author = git.Actor("test", "test@example.com")
     commit = repo.index.commit("init", author=author, committer=author)
-    repo.create_remote("origin", "https://example.com/git-extension")
+    repo.create_remote("origin", f"https://example.com/{name}")
+    if detached:
+        repo.head.reference = commit
+        repo.head.reset(index=True, working_tree=True)
     return commit
 
 
@@ -40,6 +43,7 @@ def run_checks(data):
     from modules_forge import args_parser, family_controls
 
     commit = make_git_extension(data)
+    detached_commit = make_git_extension(data, name="detached-extension", detached=True)
     app = FastAPI()
     api_inst = types.SimpleNamespace(queue_lock=threading.Lock(), _pil_b64_str=api.Api._pil_b64_str)
     app.add_api_route("/sdapi/v1/extensions", lambda: api.Api.get_extensions_list(None), methods=["GET"], response_model=list[models.ExtensionItem])
@@ -49,11 +53,19 @@ def run_checks(data):
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.get("/sdapi/v1/extensions")
-    items = [item for item in response.json() if item.get("name") == "git-extension"] if response.status_code == 200 else []
+    payload = response.json() if response.status_code == 200 else []
+    items = [item for item in payload if item.get("name") == "git-extension"]
+    detached_items = [item for item in payload if item.get("name") == "detached-extension"]
     checks = {
         "GET /sdapi/v1/extensions answers 200 with a git extension": response.status_code == 200,
         "the git extension is listed with its commit hash": len(items) == 1 and items[0]["commit_hash"] == commit.hexsha,
         "commit_date is the commit timestamp as a string": len(items) == 1 and items[0]["commit_date"] == str(commit.committed_date),
+        "detached-HEAD git extension validates with branch=None": (
+            len(detached_items) == 1
+            and detached_items[0]["branch"] is None
+            and detached_items[0]["commit_hash"] == detached_commit.hexsha
+            and detached_items[0]["commit_date"] == str(detached_commit.committed_date)
+        ),
     }
 
     # GET /sdapi/v1/cmd-flags preserves A1111 NumberAsStr contract for default=None scalars (port, disable_tls_verify, default_device, reserve_vram)
