@@ -301,7 +301,7 @@ def list_extensions(settings_file):
     if disable_all_extensions != 'none' or args.disable_extra_extensions or args.disable_all_extensions or not os.path.isdir(extensions_dir):
         return []
 
-    return [x for x in os.listdir(extensions_dir) if x not in disabled_extensions]
+    return [x for x in os.listdir(extensions_dir) if x not in disabled_extensions and os.path.isdir(os.path.join(extensions_dir, x))]
 
 
 def list_extensions_builtin(settings_file):
@@ -322,7 +322,7 @@ def list_extensions_builtin(settings_file):
     if disable_all_extensions != 'none' or args.disable_extra_extensions or args.disable_all_extensions or not os.path.isdir(extensions_builtin_dir):
         return []
 
-    return [x for x in os.listdir(extensions_builtin_dir) if x not in disabled_extensions]
+    return [x for x in os.listdir(extensions_builtin_dir) if x not in disabled_extensions and os.path.isdir(os.path.join(extensions_builtin_dir, x))]
 
 
 def run_extensions_installers(settings_file):

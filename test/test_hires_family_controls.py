@@ -751,6 +751,115 @@ def _run_ui_api_xyz_prompt_checks(checks):
         and (req_override.hr_shift, req_override.hr_mu_by_resolution, req_override.hr_ztsnr) == (2.25, False, True)
     )
 
+    # 6d-bis. Real FastAPI TestClient POST /sdapi/v1/txt2img with infotext + enable_hr on Krea2 & Anima
+    # Verifies UI sentinel strings ("Use same sampler"/"Use same scheduler"/"Use same checkpoint") never leak to native_pipeline.check().
+    import threading
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules_forge import feature_gate, native_pipeline
+
+    app_hr = FastAPI()
+    api.Api(app_hr, threading.Lock())
+
+    class _StopBeforeEncode(Exception):
+        pass
+
+    def _stop_encode(*_a, **_kw):
+        raise _StopBeforeEncode()
+
+    hr_probe_records = []
+
+    def _visit_hr_p(p):
+        rec = {
+            "family": p.sd_model.family.name,
+            "enable_hr": p.enable_hr,
+            "hr_sampler_name": p.hr_sampler_name,
+            "hr_scheduler": p.hr_scheduler,
+            "hr_checkpoint_name": p.hr_checkpoint_name,
+            "hr_shift": p.hr_shift,
+        }
+        with mock.patch.object(feature_gate, "check_video", _stop_encode):
+            try:
+                native_pipeline.generate(p)
+                rec["result"] = "unexpected_return"
+            except _StopBeforeEncode:
+                rec["result"] = "ok"
+            except ValueError as exc:
+                rec["result"] = str(exc)
+        hr_probe_records.append(rec)
+        return types.SimpleNamespace(images=[], js=lambda: "{}")
+
+    hr_infotext = (
+        "a cat\nNegative prompt: blur\n"
+        "Steps: 8, Sampler: Euler, Schedule type: Simple, CFG scale: 4, Seed: 7, Size: 512x512, "
+        "Hires upscale: 1.5, Hires upscaler: Latent, Hires Mu: 0.7166666666666667"
+    )
+    hr_infotext_explicit = (
+        "a cat\nNegative prompt: blur\n"
+        "Steps: 8, Sampler: Euler, Schedule type: Simple, CFG scale: 4, Seed: 7, Size: 512x512, "
+        "Hires upscale: 1.5, Hires upscaler: Latent, Hires sampler: Heun, Hires schedule type: Karras"
+    )
+    hr_cases = (
+        ("omitted", {"infotext": hr_infotext}),
+        ("only_sampler_null", {"infotext": hr_infotext, "hr_sampler_name": None}),
+        ("only_scheduler_null", {"infotext": hr_infotext, "hr_scheduler": None}),
+        ("both_null", {"infotext": hr_infotext, "hr_sampler_name": None, "hr_scheduler": None}),
+        ("direct_sentinels", {"infotext": None, "hr_sampler_name": "Use same sampler", "hr_scheduler": "Use same scheduler", "hr_checkpoint_name": "Use same checkpoint"}),
+        ("explicit_req", {"infotext": hr_infotext, "hr_sampler_name": "Heun", "hr_scheduler": "Karras"}),
+        ("explicit_infotext", {"infotext": hr_infotext_explicit}),
+        ("invalid_explicit", {"infotext": hr_infotext, "hr_sampler_name": "DefinitelyInvalidSampler"}),
+        ("disabled", {"infotext": hr_infotext, "enable_hr": False}),
+    )
+    hr_api_ok = True
+    try:
+        with TestClient(app_hr) as client_hr, mock.patch.object(api, "process_images", _visit_hr_p):
+            for fam_name in ("Krea2", "Anima"):
+                fam_obj = families.describe(next(c for c in comfy.supported_models.models if c.__name__ == fam_name))
+                sd_models.model_data.sd_model = types.SimpleNamespace(
+                    family=fam_obj,
+                    sd_checkpoint_info=types.SimpleNamespace(filename="/m/synth.safetensors", title="synth.safetensors"),
+                )
+                for case_name, overrides in hr_cases:
+                    payload = {
+                        "enable_hr": True,
+                        "hr_scale": 2.0,
+                        "sampler_name": "Euler",
+                        "scheduler": "Simple",
+                        "save_images": False,
+                        "send_images": False,
+                        **overrides,
+                    }
+                    resp = client_hr.post("/sdapi/v1/txt2img", json=payload)
+                    if resp.status_code != 200 or not hr_probe_records:
+                        hr_api_ok = False
+                        continue
+                    rec = hr_probe_records[-1]
+                    params_out = resp.json().get("parameters") or {}
+                    if case_name == "invalid_explicit":
+                        if "DefinitelyInvalidSampler" not in rec["result"]:
+                            hr_api_ok = False
+                    elif case_name in ("explicit_req", "explicit_infotext"):
+                        if rec["result"] != "ok" or (rec["hr_sampler_name"], rec["hr_scheduler"]) != ("Heun", "Karras"):
+                            hr_api_ok = False
+                    else:
+                        if (
+                            rec["result"] != "ok"
+                            or rec["hr_sampler_name"] is not None
+                            or rec["hr_scheduler"] is not None
+                            or rec["hr_checkpoint_name"] is not None
+                            or rec["hr_shift"] is not None
+                        ):
+                            hr_api_ok = False
+                        if case_name in ("omitted", "only_sampler_null", "only_scheduler_null", "both_null"):
+                            if params_out.get("hr_sampler_name") == "Use same sampler" or params_out.get("hr_scheduler") == "Use same scheduler":
+                                hr_api_ok = False
+    finally:
+        sd_models.model_data.sd_model = None
+
+    checks["POST /sdapi/v1/txt2img normalizes UI Hires sentinels on infotext and direct calls while preserving explicit overrides and rejecting invalid samplers"] = (
+        hr_api_ok and len(hr_probe_records) == 2 * len(hr_cases)
+    )
+
     # 6e. XYZ grid axes
     xyz_mod = load_module("xyz_grid_hr_tested", "scripts", "xyz_grid.py")
     axis_labels = [ax.label for ax in xyz_mod.axis_options]

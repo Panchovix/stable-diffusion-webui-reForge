@@ -121,6 +121,7 @@ How the classes without hints for every part load by role:
 | `QwenImage` | Qwen-Image, image | loads, smoke-verified |
 | `QwenImage21` | Qwen-Image 2.1, image | loads, smoke-verified |
 | `JoyImage` | JoyImage Edit, image editing | loads, smoke-verified |
+| `Ideogram46` | Ideogram 4.6, image and multi-reference editing with diff snapback and Magic Prompt LoRA | generates natively (BF16 and INT8 ConvRot) |
 | `Ideogram4` | Ideogram 4, image | loads, smoke-verified |
 | `Krea2` | Krea 2, image | generates natively, verified against ComfyUI |
 | `MOSSImage` | MOSS-Image, image | generates natively, verified against ComfyUI |

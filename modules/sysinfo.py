@@ -139,10 +139,12 @@ def get_argv():
             getattr(shared_cmd_options.cmd_opts, "gradio_auth_path", None),
             getattr(shared_cmd_options.cmd_opts, "api_auth", None),
             getattr(shared_cmd_options.cmd_opts, "ngrok", None),
+            getattr(shared_cmd_options.cmd_opts, "tls_keyfile", None),
+            getattr(shared_cmd_options.cmd_opts, "tls_keyfile_password", None),
         )
         if isinstance(s, str) and s
     }
-    secret_flags = ("--gradio-auth", "--gradio-auth-path", "--api-auth", "--ngrok", "--ngrok-options")
+    secret_flags = ("--gradio-auth", "--gradio-auth-path", "--api-auth", "--ngrok", "--ngrok-options", "--tls-keyfile", "--tls-keyfile-password")
 
     def is_secret_flag(arg):
         return len(arg) > len("--api") and any(flag.startswith(arg) for flag in secret_flags)

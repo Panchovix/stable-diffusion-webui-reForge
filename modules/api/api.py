@@ -569,6 +569,12 @@ class Api:
 
             return value
 
+        ui_hires_sentinels = {
+            "hr_checkpoint_name": "Use same checkpoint",
+            "hr_sampler_name": "Use same sampler",
+            "hr_scheduler": "Use same scheduler",
+        }
+
         for field in possible_fields:
             if not field.api:
                 continue
@@ -578,6 +584,8 @@ class Api:
 
             value = get_field_value(field, params)
             if value is not None:
+                if field.api in ui_hires_sentinels and value == ui_hires_sentinels[field.api]:
+                    continue
                 setattr(request, field.api, value)
 
         for label, name in (('Frames', 'frames'), ('FPS', 'fps'), ('Video upscaler', 'video_upscaler'), ('Video upscale by', 'video_upscale_by'), ('Duration', 'duration'), ('Lyrics', 'lyrics')):
@@ -646,6 +654,9 @@ class Api:
 
         populate = txt2imgreq.model_copy(update={  # Override __init__ params
             "sampler_name": validate_sampler_name(sampler),
+            "hr_checkpoint_name": None if txt2imgreq.hr_checkpoint_name == "Use same checkpoint" else txt2imgreq.hr_checkpoint_name,
+            "hr_sampler_name": None if txt2imgreq.hr_sampler_name == "Use same sampler" else txt2imgreq.hr_sampler_name,
+            "hr_scheduler": None if txt2imgreq.hr_scheduler == "Use same scheduler" else txt2imgreq.hr_scheduler,
             "do_not_save_samples": not txt2imgreq.save_images,
             "do_not_save_grid": not txt2imgreq.save_images,
         })
@@ -1407,7 +1418,7 @@ class Api:
                 redacted[k] = v.value
             else:
                 redacted[k] = v
-        for secret_key in ("api_auth", "gradio_auth", "gradio_auth_path", "ngrok", "tls_keyfile_password"):
+        for secret_key in ("api_auth", "gradio_auth", "gradio_auth_path", "ngrok", "tls_keyfile", "tls_keyfile_password"):
             if redacted.get(secret_key):
                 redacted[secret_key] = "***"
         ngrok_opts = redacted.get("ngrok_options")

@@ -217,6 +217,12 @@ def run_checks() -> dict[str, bool]:
         "--ngrok-options",
         '{"basic_auth":"ng_u:ng_pass"}',
         "--ngrok-o={\"authtoken\":\"ng_tok_2\"}",
+        "--tls-keyfile",
+        "/tmp/sep_priv.key",
+        "--tls-keyfile=/tmp/eq_priv.key",
+        "--tls-key=/tmp/abbr_priv.key",
+        "--tls-keyfile-password",
+        "tls_pass_1",
         "--ngrok-region",
         "us",
     ]
@@ -225,6 +231,8 @@ def run_checks() -> dict[str, bool]:
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth", "sep_g:sep_gpass", create=True), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth_path", "/tmp/sep_auth.txt", create=True), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "ngrok", "ng_tok_1", create=True), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "tls_keyfile", "/tmp/sep_priv.key", create=True), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "tls_keyfile_password", "tls_pass_1", create=True), \
          mock.patch.dict(os.environ, {"COMMANDLINE_ARGS": "--api --api-auth env_u:env_secret --gradio-auth=env_g:env_gsecret"}):
         redacted_argv = sysinfo.get_argv()
         env_info = sysinfo.get_environment()
@@ -249,10 +257,14 @@ def run_checks() -> dict[str, bool]:
         "ng_tok_1",
         "ng_pass",
         "ng_tok_2",
+        "/tmp/sep_priv.key",
+        "/tmp/eq_priv.key",
+        "/tmp/abbr_priv.key",
+        "tls_pass_1",
         "env_secret",
         "env_gsecret",
     )
-    checks["sysinfo redacts auth and ngrok flags (including repeated abbreviations) and does not leak COMMANDLINE_ARGS in Environment"] = (
+    checks["sysinfo redacts auth, ngrok, and tls-keyfile flags (including repeated abbreviations) and does not leak COMMANDLINE_ARGS in Environment"] = (
         redacted_argv == [
             "launch.py",
             "--api",
@@ -275,12 +287,48 @@ def run_checks() -> dict[str, bool]:
             "--ngrok-options",
             "<hidden>",
             "--ngrok-o=<hidden>",
+            "--tls-keyfile",
+            "<hidden>",
+            "--tls-keyfile=<hidden>",
+            "--tls-key=<hidden>",
+            "--tls-keyfile-password",
+            "<hidden>",
             "--ngrok-region",
             "us",
         ]
         and "COMMANDLINE_ARGS" not in env_info
         and "COMMANDLINE_ARGS" not in sysinfo_dict.get("Environment", {})
         and all(secret not in full_serialized for secret in all_secrets)
+    )
+
+    # 6. /sdapi/v1/cmd-flags redacts tls_keyfile and tls_keyfile_password
+    from modules.api import api as api_mod
+    with mock.patch.object(shared.cmd_opts, "tls_keyfile", "/tmp/secret_priv.key", create=True), \
+         mock.patch.object(shared.cmd_opts, "tls_keyfile_password", "secret_pw", create=True):
+        cmd_flags_out = api_mod.Api.get_cmd_flags(None)
+    checks["API get_cmd_flags redacts tls_keyfile and tls_keyfile_password"] = (
+        cmd_flags_out.get("tls_keyfile") == "***"
+        and cmd_flags_out.get("tls_keyfile_password") == "***"
+    )
+
+    # 7. launch_utils.list_extensions and list_extensions_builtin ignore non-directory files (e.g. put extensions here.txt)
+    from modules import launch_utils
+    with tempfile.TemporaryDirectory() as ext_td:
+        ext_dir = os.path.join(ext_td, "extensions")
+        builtin_dir = os.path.join(ext_td, "extensions-builtin")
+        os.makedirs(os.path.join(ext_dir, "real_ext"))
+        os.makedirs(os.path.join(builtin_dir, "real_builtin"))
+        with open(os.path.join(ext_dir, "put extensions here.txt"), "w", encoding="utf8") as fh:
+            fh.write("placeholder\n")
+        with open(os.path.join(builtin_dir, "README.txt"), "w", encoding="utf8") as fh:
+            fh.write("readme\n")
+        absent_cfg = os.path.join(ext_td, "absent.json")
+        with mock.patch.object(launch_utils, "extensions_dir", ext_dir), \
+             mock.patch.object(launch_utils, "extensions_builtin_dir", builtin_dir):
+            listed_ext = launch_utils.list_extensions(absent_cfg)
+            listed_builtin = launch_utils.list_extensions_builtin(absent_cfg)
+    checks["launch_utils.list_extensions and list_extensions_builtin return only extension directories"] = (
+        listed_ext == ["real_ext"] and listed_builtin == ["real_builtin"]
     )
 
     return checks
