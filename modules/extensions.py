@@ -7,8 +7,6 @@ import subprocess
 import threading
 import re
 
-import git
-
 from modules import shared, errors, cache, scripts
 from modules.gitpython_hack import Repo
 from modules.paths_internal import extensions_dir, extensions_builtin_dir, script_path  # noqa: F401
@@ -217,7 +215,7 @@ class Extension:
         return int(status)
 
     def _has_local_changes(self, repo):
-        base = ("-c", "core.fileMode=false", "diff", "--quiet", "--ignore-cr-at-eol", "--ignore-submodules=all")
+        base = ("-c", "core.fileMode=false", "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol", "--ignore-submodules=all")
         return self._git_rc(repo, *base, "HEAD") != 0 or self._git_rc(repo, *base, "--cached", "HEAD") != 0
 
     def _unpushed_commits(self, repo):
@@ -256,32 +254,29 @@ class Extension:
                 if not candidate_shas:
                     return count
 
-                proc = repo.git.execute(
-                    [repo.git.GIT_PYTHON_GIT_EXECUTABLE, "cat-file", "--batch-check=%(objecttype) %(objectname)"],
-                    istream=subprocess.PIPE,
-                    as_process=True,
+                run_env = {**os.environ, **repo.git.environment(), "GIT_NO_LAZY_FETCH": "1"}
+                proc = subprocess.run(
+                    [
+                        repo.git.GIT_PYTHON_GIT_EXECUTABLE,
+                        "rev-list",
+                        "--count",
+                        "--ignore-missing",
+                        "HEAD",
+                        "--stdin",
+                        "--not",
+                        "--remotes",
+                        "--tags",
+                    ],
+                    cwd=repo.working_tree_dir or self.path,
+                    input="".join(f"^{sha}\n" for sha in candidate_shas),
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
                 )
-                try:
-                    out_bytes, _ = proc.communicate(("\n".join(candidate_shas) + "\n").encode("ascii"))
-                    rc = proc.returncode
-                finally:
-                    proc._terminate()
-
-                valid_reflog_shas = []
-                if rc == 0 and out_bytes:
-                    for line in out_bytes.decode("utf-8", errors="replace").splitlines():
-                        parts = line.split()
-                        if len(parts) == 2 and parts[0] == "commit":
-                            valid_reflog_shas.append(parts[1])
-
-                if not valid_reflog_shas:
-                    return count
-
-                return int(
-                    repo.git.rev_list("--count", "HEAD", "--not", "--remotes", "--tags", *valid_reflog_shas).strip()
-                    or "0"
-                )
+                return int(proc.stdout.strip() or "0")
         except Exception:
+            errors.report(f"Error checking unpushed commits for extension {self.name}", exc_info=True)
             return 1
 
     def _is_ancestor_no_fetch(self, repo, anc_ref, desc_ref):

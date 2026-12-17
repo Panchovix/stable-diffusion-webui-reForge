@@ -736,6 +736,101 @@ def test_submodule_gitlink_update_does_not_block_subsequent_update():
         assert open(sub_worktree_file, encoding="utf-8").read() == "local sub edit\n"
 
 
+def test_diff_drivers_do_not_hide_or_invent_local_changes():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # 1) textconv returning constant output must NOT hide real tracked edits
+        t1 = os.path.join(tmpdir, "t1")
+        t2 = os.path.join(tmpdir, "t2")
+        os.makedirs(t1, exist_ok=True)
+        os.makedirs(t2, exist_ok=True)
+        remote1, writer1 = _init_remote_and_writer(t1, branch="main")
+        _commit_and_push(writer1, "data.dat", "v1\n", "rev1", branch="main")
+        clone1 = os.path.join(tmpdir, "clone_textconv")
+        _clone_repo(remote1, clone1)
+        _commit_and_push(writer1, "data.dat", "v2\n", "rev2", branch="main")
+
+        with open(os.path.join(clone1, ".git", "info", "attributes"), "a", encoding="utf-8") as f:
+            f.write("*.dat diff=const\n")
+        _git(["config", "diff.const.textconv", "sh -c 'echo constant'"], cwd=clone1)
+        with open(os.path.join(clone1, "data.dat"), "w", encoding="utf-8") as f:
+            f.write("local real edit\n")
+
+        ext1 = _make_extension(clone1)
+        ext1.check_updates()
+        assert ext1.can_update is False, f"textconv hid local edit: {ext1.status}"
+        assert ext1.status == "local changes", ext1.status
+        refused = False
+        try:
+            ext1.fetch_and_reset_hard()
+        except RuntimeError:
+            refused = True
+        assert refused, "expected fetch_and_reset_hard to refuse with textconv-masked local edit"
+        assert open(os.path.join(clone1, "data.dat"), encoding="utf-8").read() == "local real edit\n"
+
+        # 2) diff.external without trustExitCode must NOT turn CRLF-only clone into false local changes
+        remote2, writer2 = _init_remote_and_writer(t2, branch="main")
+        _commit_and_push(writer2, "file.txt", "line1\nline2\n", "rev1", branch="main")
+        clone2 = os.path.join(tmpdir, "clone_extdiff")
+        _clone_repo(remote2, clone2)
+        rev2 = _commit_and_push(writer2, "file.txt", "line1\nline2\nline3\n", "rev2", branch="main")
+
+        _git(["config", "diff.external", "sh -c 'exit 0'"], cwd=clone2)
+        with open(os.path.join(clone2, "file.txt"), "wb") as f:
+            f.write(b"line1\r\nline2\r\n")
+
+        ext2 = _make_extension(clone2)
+        ext2.check_updates()
+        assert ext2.can_update is True, f"diff.external invented local changes on CRLF-only clone: {ext2.status}"
+        assert ext2.status == "new commits", ext2.status
+        ext2.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone2) == rev2
+
+
+def test_unpushed_commits_stdin_handles_pruned_reflog_many_shas_and_logs_errors():
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        r1 = _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        # Force-push a rewritten commit upstream so clone's HEAD (r1) is no longer in refs/remotes
+        _git(["checkout", "--orphan", "rewritten"], cwd=writer)
+        with open(os.path.join(writer, "file.txt"), "w", encoding="utf-8") as f:
+            f.write("rewritten\n")
+        _git(["add", "file.txt"], cwd=writer)
+        _git(["commit", "-m", "rewritten"], cwd=writer)
+        r_new = _git(["rev-parse", "HEAD"], cwd=writer)
+        _git(["push", "--force", "origin", "rewritten:main"], cwd=writer)
+        _git(["fetch", "origin"], cwd=clone)
+
+        # Inject a pruned/missing SHA into the remote reflog alongside >1000 synthetic SHAs and r1
+        reflog_path = os.path.join(clone, ".git", "logs", "refs", "remotes", "origin", "main")
+        pruned_sha = "deadbeef" * 5
+        lines = []
+        prev = "0" * 40
+        for i in range(1050):
+            cur = f"{i + 1:040x}"
+            lines.append(f"{prev} {cur} Test <t@t> 1700000000 +0000\tfetch: synthetic\n")
+            prev = cur
+        lines.append(f"{pruned_sha} {r1} Test <t@t> 1700000001 +0000\tfetch: old\n")
+        lines.append(f"{r1} {r_new} Test <t@t> 1700000002 +0000\tfetch: forced-update\n")
+        with open(reflog_path, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+
+        ext = _make_extension(clone)
+        ext.check_updates()
+        assert ext.can_update is True, f"expected updateable after stdin reflog check: {ext.status}"
+        assert ext.status == "behind HEAD", ext.status
+
+        # Verify fail-closed + errors.report on subprocess error
+        with mock.patch.object(extensions.subprocess, "run", side_effect=OSError("boom")), \
+             mock.patch.object(extensions.errors, "report") as spy_report:
+            with extensions.Repo(clone) as repo:
+                assert ext._unpushed_commits(repo) == 1
+        assert spy_report.call_count == 1
+
+
 def main():
     tests = [
         test_fresh_clone_remote_advances_no_fetch_head,
@@ -756,6 +851,8 @@ def main():
         test_partial_clone_blob_none_check_updates_no_lazy_fetch,
         test_detached_head_pinned_tag_updates_and_unpushed_local_refuses,
         test_submodule_gitlink_update_does_not_block_subsequent_update,
+        test_diff_drivers_do_not_hide_or_invent_local_changes,
+        test_unpushed_commits_stdin_handles_pruned_reflog_many_shas_and_logs_errors,
     ]
     failed = 0
     for fn in tests:
