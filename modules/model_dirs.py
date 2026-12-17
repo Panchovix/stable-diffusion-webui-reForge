@@ -179,7 +179,10 @@ def _probe_worker_loop() -> None:
                 if task.mount_root and _HUNG_MOUNT_ROOTS.get(task.mount_root) is task:
                     _HUNG_MOUNT_ROOTS.pop(task.mount_root, None)
                 if result is not None and task.gen == _CACHE_GENERATION:
-                    _PROBE_CACHE[task.cache_key] = (time.monotonic(), result)
+                    if result.code in ("missing", "ok_creatable"):
+                        _PROBE_CACHE.pop(task.cache_key, None)
+                    else:
+                        _PROBE_CACHE[task.cache_key] = (time.monotonic(), result)
             task.event.set()
 
 

@@ -791,6 +791,48 @@ def run_all_checks(data):
         check_cli_uri_and_hide_dir_config(data)
     )
 
+    # 11. Instant missing->ok discovery, stale ok eviction after rename+force_refresh, and disconnected cache dir LoRA resilience
+    ephemeral_dir = os.path.join(data, "ephemeral_dir")
+    ephemeral_renamed = os.path.join(data, "ephemeral_dir_renamed")
+    st_before_create = model_dirs.probe_path(ephemeral_dir, check_write=False)
+    os.makedirs(ephemeral_dir, exist_ok=True)
+    st_after_create = model_dirs.probe_path(ephemeral_dir, check_write=False)
+    os.rename(ephemeral_dir, ephemeral_renamed)
+    st_after_rename_forced = model_dirs.probe_path(ephemeral_dir, check_write=False, force_refresh=True)
+    st_after_rename_normal = model_dirs.probe_path(ephemeral_dir, check_write=False)
+
+    cache_off_vol = os.path.join(data, "cache_off_vol")
+    os.makedirs(cache_off_vol, exist_ok=True)
+    lora_healthy_dir = os.path.join(data, "lora_cache_drop_ok")
+    lora_healthy_file = os.path.join(lora_healthy_dir, "survives_cache_drop.safetensors")
+    write_st(lora_healthy_file)
+    orig_caches = dict(cache.caches)
+    try:
+        cache.caches.clear()
+        with mock.patch.object(model_dirs, "_FSTAB_MOUNTPOINTS_OVERRIDE", [cache_off_vol]), \
+             mock.patch.object(model_dirs, "_ACTIVE_MOUNTS_OVERRIDE", []), \
+             mock.patch.object(cache, "cache_dir", os.path.join(cache_off_vol, "cache")), \
+             mock.patch.dict(shared.opts.data, {"extra_lora_dirs": lora_healthy_dir}):
+            lora_networks.list_available_networks()
+            lora_found_with_dead_cache = "survives_cache_drop" in lora_networks.available_networks
+            if lora_found_with_dead_cache:
+                lora_networks.available_networks["survives_cache_drop"].read_hash()
+            read_hash_ok = lora_found_with_dead_cache and bool(lora_networks.available_networks["survives_cache_drop"].hash)
+            no_fallback_cache_dir = not os.path.exists(os.path.join(cache_off_vol, "cache"))
+    finally:
+        cache.caches.clear()
+        cache.caches.update(orig_caches)
+
+    checks["missing probe is not cached, force_refresh evicts stale ok, and disconnected cache dir still lists & hashes healthy LoRAs"] = (
+        st_before_create.code == "missing"
+        and st_after_create.ok
+        and st_after_rename_forced.code == "missing"
+        and st_after_rename_normal.code == "missing"
+        and lora_found_with_dead_cache
+        and read_hash_ok
+        and no_fallback_cache_dir
+    )
+
     return checks
 
 

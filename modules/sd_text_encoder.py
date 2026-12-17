@@ -452,11 +452,11 @@ def list_text_encoders():
                         logging.warning("[sd_text_encoder] Skipping unreadable GGUF '%s': %s", full_path, exc)
                         continue
                 seen_files.add(real_path)
-                    
-                # Extract model name from filename for matching  
+
+                # Extract model name from filename for matching
                 filename = os.path.basename(full_path)
                 model_name = os.path.splitext(filename)[0]
-                
+
                 # For files in subdirectories, include the subdirectory in the title
                 rel_path = os.path.relpath(full_path, checkpoint_dir)
                 rel_dir = os.path.dirname(rel_path)
@@ -464,13 +464,13 @@ def list_text_encoders():
                     title = f"TE: {rel_dir}/{model_name}"
                 else:
                     title = f"TE: {model_name}"
-                
+
                 te_info = TextEncoderInfo(
                     filename=full_path,
                     title=title,
                     model_name=model_name
                 )
-                
+
                 option = CheckpointTextEncoderOption(te_info)
                 text_encoder_options.append(option)
         except OSError as exc:

@@ -67,11 +67,14 @@ class NetworkOnDisk:
 
         self.hash = None
         self.shorthash = None
-        self.set_hash(
-            self.metadata.get('sshs_model_hash') or
-            hashes.sha256_from_cache(self.filename, "lora/" + self.name, use_addnet_hash=self.is_safetensors) or
-            ''
-        )
+        cached_hash = self.metadata.get('sshs_model_hash')
+        if not cached_hash:
+            try:
+                cached_hash = hashes.sha256_from_cache(self.filename, "lora/" + self.name, use_addnet_hash=self.is_safetensors)
+            except OSError as e:
+                errors.display(e, f"reading cached hash for lora {filename}")
+                cached_hash = None
+        self.set_hash(cached_hash or '')
 
         self.sd_version = self.detect_version()
         self.family = self.detect_family()

@@ -1,5 +1,6 @@
 import hashlib
 import os.path
+import sqlite3
 
 from modules import shared
 import modules.cache
@@ -20,17 +21,20 @@ def calculate_sha256(filename):
 
 
 def sha256_from_cache(filename, title, use_addnet_hash=False):
-    hashes = cache("hashes-addnet") if use_addnet_hash else cache("hashes")
     try:
+        hashes = cache("hashes-addnet") if use_addnet_hash else cache("hashes")
         ondisk_mtime = os.path.getmtime(filename)
-    except FileNotFoundError:
+        if title not in hashes:
+            return None
+        cached_entry = hashes[title]
+    except (OSError, sqlite3.Error):
         return None
 
-    if title not in hashes:
+    if not isinstance(cached_entry, dict):
         return None
 
-    cached_sha256 = hashes[title].get("sha256", None)
-    cached_mtime = hashes[title].get("mtime", 0)
+    cached_sha256 = cached_entry.get("sha256", None)
+    cached_mtime = cached_entry.get("mtime", 0)
 
     if ondisk_mtime > cached_mtime or cached_sha256 is None:
         return None
@@ -39,7 +43,10 @@ def sha256_from_cache(filename, title, use_addnet_hash=False):
 
 
 def sha256(filename, title, use_addnet_hash=False):
-    hashes = cache("hashes-addnet") if use_addnet_hash else cache("hashes")
+    try:
+        hashes = cache("hashes-addnet") if use_addnet_hash else cache("hashes")
+    except (OSError, sqlite3.Error):
+        hashes = None
 
     sha256_value = sha256_from_cache(filename, title, use_addnet_hash)
     if sha256_value is not None:
@@ -56,12 +63,15 @@ def sha256(filename, title, use_addnet_hash=False):
         sha256_value = calculate_sha256(filename)
     print(f"{sha256_value}")
 
-    hashes[title] = {
-        "mtime": os.path.getmtime(filename),
-        "sha256": sha256_value,
-    }
-
-    dump_cache()
+    if hashes is not None:
+        try:
+            hashes[title] = {
+                "mtime": os.path.getmtime(filename),
+                "sha256": sha256_value,
+            }
+            dump_cache()
+        except (OSError, sqlite3.Error):
+            pass
 
     return sha256_value
 
