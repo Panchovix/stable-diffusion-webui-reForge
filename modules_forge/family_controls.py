@@ -1,5 +1,6 @@
 import math
 import os
+import re
 import types
 
 import gradio as gr
@@ -36,6 +37,7 @@ clip_options = {}
 watched = []
 memo = types.SimpleNamespace(state=None, accordion_mode=None)
 _header_sampling_cache = {}
+_variant_header_cache = {}
 _class_sampling_cache = {}
 _baseline_cache = {}
 _STATE_MARKER = '__family_controls_state__'
@@ -49,6 +51,7 @@ def reset():
     clip_options.clear()
     watched.clear()
     _header_sampling_cache.clear()
+    _variant_header_cache.clear()
     _class_sampling_cache.clear()
     _baseline_cache.clear()
     memo.state = None
@@ -471,9 +474,63 @@ def checkpoint_sampling_profile(checkpoint=None):
     return empty
 
 
+def _safetensors_header_keys(filename):
+    if not filename or not isinstance(filename, str):
+        return None
+    if not filename.lower().endswith(('.safetensors', '.sft')):
+        return None
+    if not os.path.isfile(filename):
+        return None
+    real = os.path.realpath(filename)
+    try:
+        st = os.stat(real)
+        cache_key = (real, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    cached = _variant_header_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    keys = frozenset()
+    try:
+        import json
+        import struct
+        with open(real, 'rb') as f:
+            raw_len = f.read(8)
+            if len(raw_len) == 8:
+                hdr_len = struct.unpack('<Q', raw_len)[0]
+                if 0 < hdr_len <= 100 * 1024 * 1024:
+                    hdr = json.loads(f.read(hdr_len))
+                    if isinstance(hdr, dict):
+                        keys = frozenset(k for k in hdr.keys() if k != '__metadata__')
+    except Exception:
+        keys = frozenset()
+    _variant_header_cache[cache_key] = keys
+    return keys
+
+
 def detect_variant(family, name):
-    name = os.path.basename(name or '').lower()
-    return next((key for key, spec in (family.variants or {}).items() if spec.get('match') and spec['match'] in name), 'None')
+    variants = (family.variants or {}) if family is not None else {}
+    if not variants:
+        return 'None'
+    if any(spec.get('header_key') for spec in variants.values()):
+        hdr_keys = _safetensors_header_keys(name)
+        if hdr_keys:
+            for key, spec in variants.items():
+                hkey = spec.get('header_key')
+                if not hkey:
+                    continue
+                suffix = '.' + hkey
+                if hkey in hdr_keys or any(k.endswith(suffix) for k in hdr_keys):
+                    return key
+    base = os.path.basename(name or '').lower()
+    for key, spec in variants.items():
+        pattern = spec.get('match_regex')
+        if pattern:
+            if re.search(pattern, base):
+                return key
+        elif spec.get('match') and spec['match'] in base:
+            return key
+    return 'None'
 
 
 def family_defaults(family, variant):
@@ -1389,14 +1446,21 @@ def refresh(previous, *values, skip_unchanged=False):
             family = eff_family
             sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
     title = getattr(active_info, 'title', None)
+    ident = getattr(active_info, 'filename', None) or title
     key = (
-        title,
+        ident,
         sd_models.selected_checkpoint_is_loaded(),
         getattr(shared.opts, 'sd_checkpoint_load_mode', None),
     )
     prev_key, session_snap, prev_acc_mode, is_initial = _unpack_state(previous)
-    prev_title = prev_key[0] if isinstance(prev_key, tuple) else prev_key
-    fresh = prev_title != title
+    prev_ident = prev_key[0] if isinstance(prev_key, tuple) else prev_key
+    fresh = prev_ident != ident
+
+    def _was_hidden(comp):
+        if comp is None:
+            return False
+        known = (session_snap or {}).get(getattr(comp, '_id', id(comp))) or _component_baseline(comp)
+        return known.get('visible', True) is False
     acc_mode = accordion_state()
     if skip_unchanged and session_snap is not None:
         mode_changed = prev_acc_mode != acc_mode
@@ -1481,11 +1545,13 @@ def refresh(previous, *values, skip_unchanged=False):
         put(c.expert_split, gr.update(visible=dual is not None, **({'value': 'sigma'} if fresh else {})))
         put(c.expert_boundary, gr.update(visible=dual is not None, **({'value': float(dual['boundary'])} if fresh and dual is not None and 'boundary' in dual else {})))
         put(c.low_noise_cfg, gr.update(visible=dual is not None, **({'value': 0.0} if fresh else {})))
-        put(c.dual_connector, gr.update(visible=conn_visible, choices=conn_choices, **({'value': conn_default} if fresh else {})))
+        reset_conn = fresh or (conn_visible and c.dual_connector is not None and _was_hidden(c.dual_connector))
+        put(c.dual_connector, gr.update(visible=conn_visible, choices=conn_choices, **({'value': conn_default} if reset_conn else {})))
         put(c.dual_connector_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
         put(c.dual_connector_negative, gr.update(visible=conn_visible, **({'value': False} if fresh else {})))
         put(c.dual_connector_neg_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
-        put(c.mosstard_source, gr.update(visible=mt_visible, choices=mt_choices, **({'value': mt_default} if fresh else {})))
+        reset_mt = fresh or (mt_visible and c.mosstard_source is not None and _was_hidden(c.mosstard_source))
+        put(c.mosstard_source, gr.update(visible=mt_visible, choices=mt_choices, **({'value': mt_default} if reset_mt else {})))
         put(c.mosstard_mix, gr.update(visible=mt_visible, **({'value': 'concat'} if fresh else {})))
         put(c.mosstard_strength, gr.update(visible=mt_visible, **({'value': 1.0} if fresh else {})))
         put(c.mosstard_extra, gr.update(visible=mt_visible, **({'value': ''} if fresh else {})))
@@ -1500,7 +1566,7 @@ def refresh(previous, *values, skip_unchanged=False):
         put(c.music, gr.update(visible=audio and MUSIC_RECIPE in v.family.recipes))
         if c.audio_recipes is not None:
             out.update(recipe_ui.refresh_updates(c.audio_recipes, v.family if audio else None, chosen_variant, fresh=fresh))
-        put(tab.seed_extra, gr.update(visible=True) if v.family is None else gr.update(visible=False, value=False))
+        put(tab.seed_extra, gr.update(visible=True))
         video = c.video is not None and v.family is not None and v.family.kind in VIDEO_KINDS
         put(c.video, gr.update(visible=video))
         for component in (c.frames, c.fps, c.duration):

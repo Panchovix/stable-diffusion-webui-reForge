@@ -324,7 +324,9 @@ def _check_full_ui_and_family_controls():
     assert out_anima[txt_c.shift].get("label") == "Shift (flow)"
     assert out_anima[txt_c.shift].get("value") == 3.0
     assert out_anima[txt_c.defaults].get("visible") is True
-    assert out_anima[txt_tab.seed_extra].get("visible") is False
+    assert _is_skip(out_anima[txt_tab.seed_extra])
+    with mock.patch.object(anima38b, "find_adapters", return_value={}):
+        assert family_controls.refresh(st1, *_watched_vals())[txt_tab.seed_extra].get("visible") is True
     assert _is_skip(out_anima[txt_c.video])
     assert _is_skip(out_anima[txt_c.audio])
     assert _is_skip(out_anima[txt_c.mosstard_source])
@@ -404,7 +406,7 @@ def _check_full_ui_and_family_controls():
     assert out_sdxl[vid_c.video_mode_boxes["first_frame"]].get("visible") is False
     assert out_sdxl[txt_c.accordion].get("visible") is False
     assert out_sdxl[txt_c.defaults].get("visible") is False
-    assert out_sdxl[txt_tab.seed_extra].get("visible") is True
+    assert _is_skip(out_sdxl[txt_tab.seed_extra])
     for comp in family_controls.clip_options.values():
         assert out_sdxl[comp].get("interactive") is True
 
@@ -415,6 +417,7 @@ def _check_full_ui_and_family_controls():
     out_full = family_controls.refresh(None, *_watched_vals())
     assert out_full[txt_c.accordion].get("visible") is False
     assert out_full[txt_c.video].get("visible") is False
+    assert out_full[txt_tab.seed_extra].get("visible") is True
 
     # 5. GPU environment (`multigpu.has_gpu() == True`) ALSO consolidates into ONE single backend demo.load!
     with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[torch.device("cuda", 0)]):

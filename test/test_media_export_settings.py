@@ -354,24 +354,68 @@ def run_checks(data):
         vals = [neg_text if comp is t_neg else None for comp in family_controls.watched]
         return family_controls.refresh(previous, *vals)
 
+    def call_refresh_ui(previous, neg_text=""):
+        vals = [neg_text if comp is t_neg else None for comp in family_controls.watched]
+        return family_controls.refresh_ui(previous, *vals)
+
+    from modules_forge import anima38b
+
+    anima_fam = families.describe(by_name["Anima"])
     saved_sd = sd_models.model_data.sd_model
     try:
         sd_models.model_data.sd_model = make_stub(flux3_neg_fam)
         with mock.patch.dict(shared.opts.data, {"family_auto_apply_defaults": True, "sd_checkpoint_load_mode": sd_models.LOAD_MODE_INSTANT}):
             out_prev_none = call_refresh(None, "")
             out_same = call_refresh(out_prev_none[family_controls.memo.state], "")
-            out_same_legacy = call_refresh("Flux3.safetensors [0]", "")
+            out_same_legacy = call_refresh("/models/Flux3.safetensors", "")
             # Switching load_mode or transitioning loaded False->True on the SAME checkpoint must NOT overwrite user steps/cfg/shift
-            out_mode_switch = call_refresh(("Flux3.safetensors [0]", False, sd_models.LOAD_MODE_DEFERRED), "")
-            with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED}):
-                out_loaded_flip = call_refresh(("Flux3.safetensors [0]", False, sd_models.LOAD_MODE_DEFERRED), "")
-            out_empty_neg = call_refresh("old.safetensors [1]", "   ")
-            out_keep_neg = call_refresh("old.safetensors [1]", "keep my negative")
+            out_mode_switch = call_refresh(("/models/Flux3.safetensors", False, sd_models.LOAD_MODE_DEFERRED), "")
+            with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED}), \
+                    mock.patch.object(sd_models, "selected_checkpoint_is_loaded", return_value=True):
+                out_loaded_flip = call_refresh(("/models/Flux3.safetensors", False, sd_models.LOAD_MODE_DEFERRED), "")
+            loaded_flip_key = out_loaded_flip[family_controls.memo.state]
+            # First load of an unhashed checkpoint in Load on Generation: calculate_shorthash changes title, filename stays identical -> preserves user edits
+            sd_models.model_data.sd_model = make_stub(flux3_neg_fam, title="Flux3.safetensors", filename="/models/Flux3.safetensors")
+            with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED}), \
+                    mock.patch.object(sd_models, "selected_checkpoint_is_loaded", return_value=False):
+                out_unhashed = call_refresh(None, "")
+            sd_models.model_data.sd_model = make_stub(flux3_neg_fam, title="Flux3.safetensors [abcd1234]", filename="/models/Flux3.safetensors")
+            with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED}), \
+                    mock.patch.object(sd_models, "selected_checkpoint_is_loaded", return_value=True):
+                out_hash_flip = call_refresh(out_unhashed[family_controls.memo.state], "")
+            hash_flip_key = out_hash_flip[family_controls.memo.state]
+            out_empty_neg = call_refresh("/models/old.safetensors", "   ")
+            out_keep_neg = call_refresh("/models/old.safetensors", "keep my negative")
             sd_models.model_data.sd_model = make_stub(minimax_fam, title="MiniMaxH3.safetensors [0]", filename="/models/MiniMaxH3.safetensors")
-            out_vid_fam = call_refresh("Flux3.safetensors [0]", "")
+            out_vid_fam = call_refresh("/models/Flux3.safetensors", "")
         sd_models.model_data.sd_model = make_stub(flux3_neg_fam)
         with mock.patch.dict(shared.opts.data, {"family_auto_apply_defaults": False}):
-            out_disabled = call_refresh("old.safetensors [1]", "")
+            out_disabled = call_refresh("/models/old.safetensors", "")
+
+        # Anima v2 bundled in Load on Generation: hidden -> visible dual_connector resets to 'Automatic', explicit 'Off' preserved on subsequent refresh
+        anima_info_unhashed = types.SimpleNamespace(title="anima_v2.safetensors", filename="/models/anima_v2.safetensors")
+        anima_info_hashed = types.SimpleNamespace(title="anima_v2.safetensors [beef1234]", filename="/models/anima_v2.safetensors")
+        anima_sampling = comfy.model_sampling.ModelSamplingDiscreteFlow()
+        anima_sampling.shift = 3.0
+        anima_loaded_unet = types.SimpleNamespace(get_model_object=lambda k: anima_sampling, is_bundled_v2=True)
+        anima_loaded_stub = types.SimpleNamespace(
+            family=anima_fam,
+            sd_checkpoint_info=anima_info_hashed,
+            forge_objects=types.SimpleNamespace(unet=anima_loaded_unet),
+            forge_objects_original=types.SimpleNamespace(unet=anima_loaded_unet),
+        )
+        with mock.patch.dict(shared.opts.data, {"family_auto_apply_defaults": True, "sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED}), \
+                mock.patch.object(anima38b, "find_adapters", return_value={}), \
+                mock.patch.object(anima38b, "has_bundled_v2", side_effect=lambda u: bool(getattr(u, "is_bundled_v2", False))):
+            sd_models.model_data.sd_model = None
+            with mock.patch.object(family_controls, "effective", return_value=(anima_info_unhashed, anima_fam, None)), \
+                    mock.patch.object(sd_models, "selected_checkpoint_is_loaded", return_value=False):
+                out_anima_def = call_refresh_ui(None, "")
+            sd_models.model_data.sd_model = anima_loaded_stub
+            with mock.patch.object(family_controls, "effective", return_value=(anima_info_hashed, anima_fam, anima_sampling)), \
+                    mock.patch.object(sd_models, "selected_checkpoint_is_loaded", return_value=True):
+                out_anima_loaded = call_refresh_ui(out_anima_def[family_controls.memo.state], "")
+                out_anima_keep_off = call_refresh_ui(out_anima_loaded[family_controls.memo.state], "")
     finally:
         sd_models.model_data.sd_model = saved_sd
         family_controls.reset()
@@ -390,10 +434,16 @@ def run_checks(data):
         and out_mode_switch[t_cfg] == gr.update()
         and out_mode_switch[t_neg] == gr.update()
         and "value" not in out_mode_switch[t_ctrl.shift]
+        and loaded_flip_key == ("/models/Flux3.safetensors", True, sd_models.LOAD_MODE_DEFERRED)
         and out_loaded_flip[t_stp] == gr.update()
         and out_loaded_flip[t_cfg] == gr.update()
         and out_loaded_flip[t_neg] == gr.update()
         and "value" not in out_loaded_flip[t_ctrl.shift]
+        and hash_flip_key == ("/models/Flux3.safetensors", True, sd_models.LOAD_MODE_DEFERRED)
+        and out_hash_flip[t_stp] == gr.update()
+        and out_hash_flip[t_cfg] == gr.update()
+        and out_hash_flip[t_neg] == gr.update()
+        and "value" not in out_hash_flip[t_ctrl.shift]
         and out_disabled[t_stp] == gr.update()
         and out_disabled[t_cfg] == gr.update()
         and out_disabled[t_neg] == gr.update()
@@ -410,6 +460,16 @@ def run_checks(data):
         and out_keep_neg[t_neg] == gr.update()
         and out_vid_fam[v_stp] == gr.update(value=20)
         and out_vid_fam[v_cfg] == gr.update(value=1.0)
+    )
+    checks["Anima v2 bundled hidden->visible dual_connector resets to 'Automatic' on deferred load while preserving explicit 'Off'"] = (
+        out_anima_def[t_ctrl.dual_connector] == gr.skip()
+        and out_anima_loaded[t_ctrl.dual_connector].get("visible") is True
+        and out_anima_loaded[t_ctrl.dual_connector].get("value") == "Automatic"
+        and out_anima_loaded[t_ctrl.dual_connector].get("choices") == ["Automatic", "Off"]
+        and out_anima_loaded[t_stp] == gr.skip()
+        and out_anima_loaded[t_cfg] == gr.skip()
+        and "value" not in out_anima_loaded[t_ctrl.shift]
+        and out_anima_keep_off[t_ctrl.dual_connector] == gr.skip()
     )
 
     # 6. video_upscaler_default

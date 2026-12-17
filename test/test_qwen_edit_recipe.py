@@ -155,6 +155,8 @@ def run_checks():
     pos_2511, neg_2511 = (prompt_route.flat(x) for x in sched_2511)
     checks['edit_2511 variant enables qwen_edit_plus and style_ref index_timestep_zero by default'] = (
         family_controls.detect_variant(qwen_family, 'qwen_image_edit_2511_fp8.safetensors') == 'edit_2511'
+        and family_controls.detect_variant(qwen_family, 'qwen_image_edit_2511_fp8mixed.safetensors') == 'edit_2511'
+        and family_controls.detect_variant(qwen_family, 'qwen-2511.safetensors') == 'edit_2511'
         and defaults_2511 == {'recipes': {'qwen_edit_plus': {}, 'style_ref': {'reference_latents_method': 'index_timestep_zero'}}}
         and 'Picture 1:' in clip_2511.seen[0][0]
         and 'Picture 2:' in clip_2511.seen[0][0]
@@ -162,6 +164,40 @@ def run_checks():
         and pos_2511[0][1].get('reference_latents_method') == 'index_timestep_zero'
         and neg_2511[0][1].get('reference_latents_method') == 'index_timestep_zero'
     )
+
+    # Structural header detection (__index_timestep_zero__) + numeric boundary guard against dates like 20251105
+    import json
+    import struct
+
+    def _write_fake_st(path, keys):
+        hdr = {k: {'dtype': 'F32', 'shape': [1], 'data_offsets': [0, 4]} for k in keys}
+        raw = json.dumps(hdr).encode('utf-8')
+        with open(path, 'wb') as f:
+            f.write(struct.pack('<Q', len(raw)))
+            f.write(raw)
+            f.write(b'\x00\x00\x00\x00')
+
+    with tempfile.TemporaryDirectory() as st_dir:
+        renamed_bare = os.path.join(st_dir, 'my_custom_qwen.safetensors')
+        renamed_prefixed = os.path.join(st_dir, 'my_prefixed_qwen.safetensors')
+        renamed_plain = os.path.join(st_dir, 'my_plain_qwen.safetensors')
+        dated_on_disk = os.path.join(st_dir, 'qwen_image_20251105_merge.safetensors')
+        _write_fake_st(renamed_bare, ['img_in.weight', '__index_timestep_zero__'])
+        _write_fake_st(renamed_prefixed, ['model.diffusion_model.img_in.weight', 'model.diffusion_model.__index_timestep_zero__'])
+        _write_fake_st(renamed_plain, ['model.diffusion_model.img_in.weight'])
+        _write_fake_st(dated_on_disk, ['model.diffusion_model.img_in.weight'])
+
+        checks['edit_2511 rejects date substrings like 20251105 and auto-detects renamed checkpoints via __index_timestep_zero__ header key'] = (
+            qwen_family.variants['edit_2511'].get('header_key') == '__index_timestep_zero__'
+            and family_controls.detect_variant(qwen_family, 'qwen_image_20251105_merge.safetensors') == 'None'
+            and family_controls.detect_variant(qwen_family, 'qwen_image_edit_20251105.safetensors') == 'edit'
+            and family_controls.detect_variant(qwen_family, dated_on_disk) == 'None'
+            and family_controls.detect_variant(qwen_family, renamed_plain) == 'None'
+            and family_controls.detect_variant(qwen_family, renamed_bare) == 'edit_2511'
+            and family_controls.detect_variant(qwen_family, renamed_bare) == 'edit_2511'
+            and family_controls.detect_variant(qwen_family, renamed_prefixed) == 'edit_2511'
+            and len(family_controls._variant_header_cache) >= 3
+        )
 
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
