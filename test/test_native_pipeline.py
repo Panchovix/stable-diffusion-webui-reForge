@@ -5413,6 +5413,18 @@ def run_checks():
         and len(n7_out) == 2
     )
 
+    # Seed resize in native_pipeline emits notice + 'No effect on this family' containing 'Seed resize'
+    p_sr_on = toy_p(["cat"], name="Anima", seeds=[100], seed_resize_from_w=512, seed_resize_from_h=512)
+    p_sr_off = toy_p(["cat"], name="Anima", seeds=[100], seed_resize_from_w=0, seed_resize_from_h=0)
+    _, _, sr_lines_on = toy_generate(p_sr_on)
+    _, _, sr_lines_off = toy_generate(p_sr_off)
+    checks["native_pipeline emits notice and 'No effect on this family' containing 'Seed resize' when seed_resize_from_w/h > 0"] = (
+        "Seed resize" in (p_sr_on.extra_generation_params.get("No effect on this family") or "")
+        and any("does not support seed resize" in line for line in sr_lines_on)
+        and "Seed resize" not in (p_sr_off.extra_generation_params.get("No effect on this family") or "")
+        and not any("does not support seed resize" in line for line in sr_lines_off)
+    )
+
     return checks
 
 

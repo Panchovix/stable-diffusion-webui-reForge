@@ -710,6 +710,60 @@ def run_batch_seed_reproducibility_checks():
         and max(nativo_bb_off.seen_batch_sizes) == 4 and nativo_vae_off.decode_batches == [2]
     )
 
+    # =========================================================================
+    # 6. uses_ensd metadata on forge_alter_samplers matches ENSD sensitivity
+    # =========================================================================
+    from modules import sd_samplers_common
+
+    def _ensd_flag(name):
+        return sd_samplers_common.is_sampler_using_eta_noise_seed_delta(
+            types.SimpleNamespace(sampler_name=name, eta=None, sampler=None)
+        )
+
+    ensd_true_samplers = (
+        "Euler A Comfy",
+        "Euler A Comfy RF",
+        "Euler A2",
+        "Euler A Turbo",
+        "DPM++ 2S Ancestral Comfy",
+        "DPM++ 2S Ancestral Comfy RF",
+        "DPM++ 2S Ancestral CFG++",
+        "DPM++ 2S Ancestral CFG++ Dyn",
+        "DPM++ 2S Ancestral CFG++ Intern",
+        "Euler Ancestral CFG++",
+        "Euler DY CFG++",
+        "Euler SMEA DY CFG++",
+        "Euler A DY CFG++",
+        "DPM++ 2M DY CFG++",
+        "DPM++ 2M DY",
+        "DPM++ 3M DY",
+        "DPM++ 3M SDE DY",
+        "DDPM",
+        "ER SDE",
+        "SA-Solver",
+        "SA-Solver-Pece",
+        "RES Multistep Ancestral",
+        "RES Multistep Ancestral CFG++",
+        "Kohaku_LoNyu_Yog",
+        "SEEDS 2 DP",
+        "SEEDS 3 DP",
+        "EXP Heun 2 x0 SDE",
+    )
+    ensd_false_samplers = (
+        "Euler Comfy",
+        "DPM++ 2M Comfy",
+        "UniPC Comfy",
+        "DPM++ SDE Comfy",
+        "DPM++ 2M SDE Comfy",
+        "DPM++ 3M SDE Comfy",
+        "HeunPP2",
+        "RES Solver",
+    )
+    checks["forge_alter_samplers sets uses_ensd=True on ENSD-sensitive alter samplers and False on deterministic/Brownian ones"] = (
+        all(_ensd_flag(s) is True for s in ensd_true_samplers)
+        and all(_ensd_flag(s) is False for s in ensd_false_samplers)
+    )
+
     return checks
 
 

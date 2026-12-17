@@ -263,6 +263,7 @@ def cache_checks():
             }
             base_opts.update(opts_patch)
             displayed = []
+            warnings = []
             set_ok = None
             with contextlib.ExitStack() as stack:
                 for cm in (
@@ -292,6 +293,7 @@ def cache_checks():
                     mock.patch.object(script_callbacks, 'model_loaded_callback', lambda m: None),
                     mock.patch.object(sd_text_encoder, 'apply_text_encoder', lambda: None),
                     mock.patch.object(sd_models.errors, 'display', side_effect=lambda exc, msg: displayed.append((exc, msg))),
+                    mock.patch.object(sd_models.family_ui, 'notify_warning', side_effect=lambda msg: warnings.append(msg)),
                     mock.patch.dict(shared.opts.data, base_opts),
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
@@ -304,7 +306,7 @@ def cache_checks():
                     final_mode = shared.opts.sd_checkpoint_load_mode
                 final_m = sd_models.model_data.sd_model
             if reload_vae_exc is not None or switch_via_opts_set:
-                return ev, final_m, displayed, set_ok, final_mode
+                return ev, final_m, displayed, warnings, set_ok, final_mode
             return ev, final_m
 
         ev_sw_dtype, m_sw_dtype = run_mode_switch({'sd_unet_dtype': 'bf16'})
@@ -317,16 +319,19 @@ def cache_checks():
         )
 
         vae_err = RuntimeError('bad vae during mode switch')
-        ev_vae_fail, m_vae_fail, disp_fail, _, _ = run_mode_switch({}, vae_file='/models/broken.vae.safetensors', reload_vae_exc=vae_err)
-        ev_set_fail, m_set_fail, disp_set_fail, set_ok, final_mode = run_mode_switch(
+        ev_vae_fail, m_vae_fail, disp_fail, warn_fail, _, _ = run_mode_switch({}, vae_file='/models/broken.vae.safetensors', reload_vae_exc=vae_err)
+        ev_set_fail, m_set_fail, disp_set_fail, warn_set_fail, set_ok, final_mode = run_mode_switch(
             {}, vae_file='/models/broken.vae.safetensors', reload_vae_exc=vae_err, switch_via_opts_set=True,
         )
-        checks['model cache: failing VAE during Load on Generation to Instant mode switch displays via errors.display, does not abort mode_cb/Options.set, and records vae_file'] = (
+        expected_warn = f"Notice: failed to load VAE for a ({vae_err}). Keeping the previous VAE"
+        checks['model cache: failing VAE during Load on Generation to Instant mode switch displays via errors.display and family_ui.notify_warning, does not abort mode_cb/Options.set, and records vae_file'] = (
             ev_vae_fail == [('vae_reload', 'a')]
             and disp_fail == [(vae_err, 'loading the VAE of a')]
+            and warn_fail == [expected_warn]
             and m_vae_fail.load_settings['vae_file'] == '/models/broken.vae.safetensors'
             and ev_set_fail == [('vae_reload', 'a')]
             and disp_set_fail == [(vae_err, 'loading the VAE of a')]
+            and warn_set_fail == [expected_warn]
             and m_set_fail.load_settings['vae_file'] == '/models/broken.vae.safetensors'
             and set_ok is True
             and final_mode == sd_models.LOAD_MODE_INSTANT

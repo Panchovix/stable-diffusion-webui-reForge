@@ -1298,7 +1298,8 @@ def split_expert_sigmas(sigmas, boundary, split_mode='sigma'):
     return sigmas_high, sigmas_low, split_step
 
 
-def _propagate_script_patches(high_unet, low_unet):
+def _propagate_script_patches(high_unet, low_unet, *, propagate_model_sampling=False):
+    import torch
     import comfy.utils
     from modules_forge import torch_compile
 
@@ -1362,13 +1363,31 @@ def _propagate_script_patches(high_unet, low_unet):
     for ak, av in (getattr(high_unet, 'attachments', None) or {}).items():
         low_unet.attachments[ak] = av.on_model_patcher_clone() if hasattr(av, 'on_model_patcher_clone') else av
 
+    high_model = getattr(high_unet, 'model', None)
+    high_module_ids = set()
+    if high_model is not None:
+        high_module_ids.add(id(high_model))
+        if isinstance(high_model, torch.nn.Module):
+            high_module_ids.update(id(m) for m in high_model.modules())
+        else:
+            dm = getattr(high_model, 'diffusion_model', None)
+            if dm is not None:
+                high_module_ids.add(id(dm))
+                if isinstance(dm, torch.nn.Module):
+                    high_module_ids.update(id(m) for m in dm.modules())
+
     for ok, ov in (getattr(high_unet, 'object_patches', None) or {}).items():
-        if ok == 'model_sampling':
+        if ok == 'model_sampling' and not propagate_model_sampling:
+            continue
+        if ok == 'diffusion_model' or str(ok).startswith('diffusion_model.'):
+            continue
+        self_obj = getattr(ov, '__self__', None)
+        if self_obj is not None and id(self_obj) in high_module_ids:
             continue
         low_unet.object_patches[ok] = ov
 
 
-def prepare_low_expert(p, family, variant=None, tiling=False, script_unet=None):
+def prepare_low_expert(p, family, variant=None, tiling=False, script_unet=None, propagate_model_sampling=False):
     import os
     import types
     from modules import shared
@@ -1389,7 +1408,12 @@ def prepare_low_expert(p, family, variant=None, tiling=False, script_unet=None):
     low_cfg = float(raw_low_cfg) if raw_low_cfg is not None and float(raw_low_cfg) > 0 else p.cfg_scale
     low_path, low_unet = role_loader.load_dual_expert(p.sd_model, expert_name, family, shared.opts.sd_unet_dtype)
     cold_start(low_unet)
-    _propagate_script_patches(script_unet if script_unet is not None else getattr(getattr(p.sd_model, 'forge_objects', None), 'unet', None), low_unet)
+    low_unet = shift(p, family, low_unet, variant, silent=True)
+    _propagate_script_patches(
+        script_unet if script_unet is not None else getattr(getattr(p.sd_model, 'forge_objects', None), 'unet', None),
+        low_unet,
+        propagate_model_sampling=propagate_model_sampling,
+    )
     low_loras = getattr(p, '_low_expert_loras', None) or []
     if low_loras:
         import networks
@@ -1402,7 +1426,6 @@ def prepare_low_expert(p, family, variant=None, tiling=False, script_unet=None):
     low_hook_specs = getattr(p, '_low_expert_hook_specs', None) or []
     if low_hook_specs:
         low_unet = lora_hooks.install_on_unet(low_unet, low_hook_specs)
-    low_unet = shift(p, family, low_unet, variant, silent=True)
     low_unet = apply_unet_tiling(recipes(p, family, low_unet, silent=True), tiling)
     p._dual_expert_info = {
         'Low-noise expert': os.path.basename(low_path),
@@ -1831,6 +1854,9 @@ def generate(p):
         no_effect(p, 'Tiling')
         p.extra_generation_params['Tiling'] = None
         tiling = False
+    if (getattr(p, 'seed_resize_from_w', 0) or 0) > 0 and (getattr(p, 'seed_resize_from_h', 0) or 0) > 0:
+        notice(p, f'{label(family)} does not support seed resize: Resize seed from width/height is ignored')
+        no_effect(p, 'Seed resize')
     vae = apply_vae_tiling(objects.vae, tiling)
     cold_start(objects.unet)
     if audio:
@@ -1881,11 +1907,13 @@ def generate(p):
             made_audio = audio_latent(p, family, variant) if audio else {}
             latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
+        pre_script_ms = p.sd_model.forge_objects.unet.object_patches.get('model_sampling')
         if p.scripts is not None:
             p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
         high_script_unet = p.sd_model.forge_objects.unet
+        ams_replaced_ms = high_script_unet.object_patches.get('model_sampling') is not pre_script_ms
         unet = apply_unet_tiling(recipes(p, family, high_script_unet), tiling)
-        dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet)
+        dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet, propagate_model_sampling=ams_replaced_ms)
         if per_group_audio:
             import comfy.sample
             from modules_forge import sampling_host

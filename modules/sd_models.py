@@ -987,6 +987,10 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     while len(model_data.loaded_sd_models) >= shared.opts.sd_checkpoints_limit:
         unload_first_loaded_model()
     
+    from modules_forge import vision_tools
+    if vision_tools.has_cached_models():
+        vision_tools.unload_vision_models()
+
     # Force memory deallocation
     force_memory_deallocation()
     timer.record("memory cleanup")
@@ -1199,6 +1203,7 @@ def reload_model_weights_if_changed(sd_model=None, info=None, reconcile=False):
                 sd_vae.reload_vae_weights(model_data.sd_model)
             except Exception as e:
                 errors.display(e, f"loading the VAE of {model_data.sd_model.sd_checkpoint_info.title}")
+                family_ui.notify_warning(f"Notice: failed to load VAE for {model_data.sd_model.sd_checkpoint_info.title} ({e}). Keeping the previous VAE")
             if isinstance(load_settings, dict):
                 load_settings['vae_file'] = vae_file
     return model_data.sd_model
@@ -1211,7 +1216,7 @@ def unload_model_weights(model=None):
         
     if model is None:
         from modules_forge import vision_tools
-        if vision_tools._LOADED_TOOL.get("obj") is not None or vision_tools._LOTUS_VAE_CACHE.get("vae") is not None:
+        if vision_tools.has_cached_models():
             vision_tools.unload_vision_models()
             model_management.soft_empty_cache(force=True)
             gc.collect()

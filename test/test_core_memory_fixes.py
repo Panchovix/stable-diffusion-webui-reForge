@@ -846,10 +846,12 @@ def core_memory_checks():
         vision_tools._LOTUS_VAE_CACHE.update({"path": None, "vae": None})
         with mock.patch.object(sd_models.model_data, "sd_model", None), \
                 mock.patch("modules.sd_models.model_management.soft_empty_cache"), \
+                mock.patch.object(vision_tools, "has_cached_models", wraps=vision_tools.has_cached_models) as spy_has_tool, \
                 mock.patch.object(vision_tools, "unload_vision_models", wraps=vision_tools.unload_vision_models) as spy_unload_tool:
             sd_models.unload_model_weights()
         tool_only_ok = (
-            spy_unload_tool.call_count == 1
+            spy_has_tool.call_count == 1
+            and spy_unload_tool.call_count == 1
             and vision_tools._LOADED_TOOL == {"key": None, "obj": None, "patchers": ()}
         )
 
@@ -857,17 +859,70 @@ def core_memory_checks():
         vision_tools._LOTUS_VAE_CACHE.update({"path": "/tmp/lotus_vae.safetensors", "vae": types.SimpleNamespace(patcher=None)})
         with mock.patch.object(sd_models.model_data, "sd_model", None), \
                 mock.patch("modules.sd_models.model_management.soft_empty_cache"), \
+                mock.patch.object(vision_tools, "has_cached_models", wraps=vision_tools.has_cached_models) as spy_has_lotus, \
                 mock.patch.object(vision_tools, "unload_vision_models", wraps=vision_tools.unload_vision_models) as spy_unload_lotus:
             sd_models.unload_model_weights()
         lotus_only_ok = (
-            spy_unload_lotus.call_count == 1
+            spy_has_lotus.call_count == 1
+            and spy_unload_lotus.call_count == 1
             and vision_tools._LOTUS_VAE_CACHE == {"path": None, "vae": None}
         )
 
         with mock.patch.object(sd_models.model_data, "sd_model", None), \
+                mock.patch.object(vision_tools, "has_cached_models", wraps=vision_tools.has_cached_models) as spy_has_empty, \
                 mock.patch.object(vision_tools, "unload_vision_models") as spy_noop:
             res_empty = sd_models.unload_model_weights()
-        noop_ok = spy_noop.call_count == 0 and res_empty == "No model is currently loaded"
+        noop_ok = spy_has_empty.call_count == 1 and spy_noop.call_count == 0 and res_empty == "No model is currently loaded"
+
+        # load_model unloads cached vision/3D/SR models before loading a new checkpoint
+        load_order = []
+        vision_tools._LOADED_TOOL.update({"key": ("hunyuan3d", "/tmp/hy.safetensors"), "obj": object(), "patchers": ()})
+        vision_tools._LOTUS_VAE_CACHE.update({"path": None, "vae": None})
+        orig_unload_vis = vision_tools.unload_vision_models
+
+        def spy_vis_unload():
+            load_order.append("unload_vision")
+            return orig_unload_vis()
+
+        def fake_load_a1111(*args, **kwargs):
+            load_order.append("load_checkpoint")
+            return types.SimpleNamespace(
+                sd_checkpoint_info=fake_ckpt_info,
+                forge_objects=types.SimpleNamespace(),
+                load_settings={},
+                _separate_te_loaded=True,
+            )
+
+        fake_ckpt_info = types.SimpleNamespace(
+            filename="/tmp/new_ckpt.safetensors",
+            title="new_ckpt.safetensors",
+            short_title="new_ckpt",
+            sha256="0" * 64,
+            is_safetensors=True,
+        )
+        with mock.patch.object(sd_models.model_data, "loaded_sd_models", []), \
+                mock.patch.object(sd_models.model_data, "sd_model", None), \
+                mock.patch.object(sd_models.model_data, "set_sd_model", lambda m, already_loaded=False: None), \
+                mock.patch.object(sd_models.role_loader, "reject", lambda path: None), \
+                mock.patch.object(sd_models.role_loader, "native_diffusion_model", lambda path: None), \
+                mock.patch.object(sd_models, "force_memory_deallocation", lambda: load_order.append("force_dealloc")), \
+                mock.patch.object(sd_models, "get_checkpoint_state_dict", lambda info, timer: ({}, None)), \
+                mock.patch.object(sd_models, "get_empty_cond", lambda m: None), \
+                mock.patch.object(sd_models.sd_vae, "delete_base_vae", lambda: None), \
+                mock.patch.object(sd_models.sd_vae, "clear_loaded_vae", lambda: None), \
+                mock.patch.object(sd_models.sd_vae, "resolve_vae", lambda filename: types.SimpleNamespace(tuple=lambda: (None, "none"))), \
+                mock.patch.object(sd_models.sd_vae, "load_vae", lambda m, vf, vs: None), \
+                mock.patch.object(sd_models.script_callbacks, "model_loaded_callback", lambda m: None), \
+                mock.patch.object(sd_models.forge_loader, "load_model_for_a1111", side_effect=fake_load_a1111), \
+                mock.patch.object(vision_tools, "has_cached_models", wraps=vision_tools.has_cached_models) as spy_load_has, \
+                mock.patch.object(vision_tools, "unload_vision_models", side_effect=spy_vis_unload):
+            sd_models.load_model(fake_ckpt_info)
+
+        load_unloads_vision_ok = (
+            spy_load_has.call_count == 1
+            and load_order[:3] == ["unload_vision", "force_dealloc", "load_checkpoint"]
+            and not vision_tools.has_cached_models()
+        )
     finally:
         vision_tools._LOADED_TOOL.clear()
         vision_tools._LOADED_TOOL.update(saved_tool)
@@ -875,8 +930,8 @@ def core_memory_checks():
         vision_tools._LOTUS_VAE_CACHE.update(saved_lotus)
         sd_models.model_data.sd_model = orig_sd_model
 
-    checks["unload_model_weights unloads cached vision_tools models both with active model and when model is None"] = (
-        loaded_ok and tool_only_ok and lotus_only_ok and noop_ok
+    checks["unload_model_weights and load_model use vision_tools.has_cached_models() and unload cached vision/3D/SR models before checkpoint loads"] = (
+        loaded_ok and tool_only_ok and lotus_only_ok and noop_ok and load_unloads_vision_ok
     )
 
     return checks

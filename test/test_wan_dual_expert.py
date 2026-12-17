@@ -781,6 +781,118 @@ def run_checks():
         and all(k in script_calls for k in ("cfg", "post_cfg", "outer_wrapper"))
     )
 
+    # nativas#1c: object_patches blocks diffusion_model.* and bound high-model methods, propagates AMS model_sampling only when replaced by script, and does not accumulate patches across consecutive runs
+    high_guard = high_patcher.clone()
+    low_guard = low_patcher.clone()
+    unrelated_helper = types.SimpleNamespace(fn=lambda x: x)
+
+    class _UnrelatedObj:
+        def helper(self):
+            return "ok"
+
+    unrelated_bound = _UnrelatedObj().helper
+    high_guard.add_object_patch("diffusion_model", object())
+    high_guard.add_object_patch("diffusion_model.proj", object())
+    high_guard.add_object_patch("bound_high_model", high_guard.model.apply_model)
+    high_guard.add_object_patch("bound_high_submod", high_guard.model.diffusion_model.proj.forward)
+    high_guard.add_object_patch("safe_bound", unrelated_bound)
+    high_guard.add_object_patch("safe_val", unrelated_helper)
+    high_guard.add_object_patch("model_sampling", object())
+    native_pipeline._propagate_script_patches(high_guard, low_guard, propagate_model_sampling=False)
+    guard_blocked_ok = (
+        "diffusion_model" not in low_guard.object_patches
+        and "diffusion_model.proj" not in low_guard.object_patches
+        and "bound_high_model" not in low_guard.object_patches
+        and "bound_high_submod" not in low_guard.object_patches
+        and "model_sampling" not in low_guard.object_patches
+        and low_guard.object_patches.get("safe_bound") == unrelated_bound
+        and low_guard.object_patches.get("safe_val") is unrelated_helper
+    )
+
+    low_guard_ms = low_patcher.clone()
+    native_pipeline._propagate_script_patches(high_guard, low_guard_ms, propagate_model_sampling=True)
+    guard_ms_ok = low_guard_ms.object_patches.get("model_sampling") is high_guard.object_patches["model_sampling"]
+
+    # End-to-end AMS propagation vs shift-only + 2 consecutive generations without patch accumulation
+    ams_ms_obj = type(
+        "FakeAMSSampling",
+        (comfy.model_sampling.ModelSamplingDiscreteFlow, comfy.model_sampling.CONST),
+        {},
+    )(high_patcher.model.model_config)
+    ams_ms_obj.set_parameters(shift=9.0, multiplier=1000)
+
+    class _CloneOnlyScripts:
+        def process_before_every_sampling(self, p, **kw):
+            u = p.sd_model.forge_objects.unet.clone()
+            u.set_model_sampler_post_cfg_function(script_post_cfg_fn)
+            u.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.APPLY_MODEL, "gen_wrap", script_apply_wrapper)
+            p.sd_model.forge_objects.unet = u
+
+    class _AMSScripts:
+        def process_before_every_sampling(self, p, **kw):
+            u = p.sd_model.forge_objects.unet.clone()
+            u.add_object_patch("model_sampling", ams_ms_obj)
+            p.sd_model.forge_objects.unet = u
+
+    base_low_cached = low_patcher.clone()
+    sd_ams = make_sd_model()
+    orig_high_fo = sd_ams.forge_objects
+    captured_runs = []
+
+    def spy_stages_ams(stages, *args, **kwargs):
+        stages_list = list(stages)
+        captured_runs.append((stages_list[0].unet, stages_list[-1].unet))
+        return orig_sample_stages(stages_list, *args, **kwargs)
+
+    orig_dec_3, orig_img_3 = native_pipeline.decode, native_pipeline.images
+    native_pipeline.decode = lambda *a, **kw: torch.zeros([1, 17, 48, 64, 3])
+    native_pipeline.images = lambda *a, **kw: [Image.new("RGB", (64, 48))]
+    try:
+        with (
+            mock.patch.object(role_loader, "load_dual_expert", side_effect=lambda sd, nm, fam, dt: ("/models/low.safetensors", base_low_cached.clone())),
+            mock.patch.object(sampling_host, "sample_stages", side_effect=spy_stages_ams),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            # Run 1 (shift=7.0, no AMS script replacement)
+            sd_ams.forge_objects = orig_high_fo.shallow_copy()
+            p_run1 = make_p(sd_ams, low_noise_expert="low_expert.safetensors", shift=7.0, scripts=_CloneOnlyScripts())
+            native_pipeline.generate(p_run1)
+
+            # Run 2 (consecutive generation with same cached base_low_cached)
+            sd_ams.forge_objects = orig_high_fo.shallow_copy()
+            p_run2 = make_p(sd_ams, low_noise_expert="low_expert.safetensors", shift=7.0, scripts=_CloneOnlyScripts())
+            native_pipeline.generate(p_run2)
+
+            # Run 3 (shift=7.0 + AMS script replaces model_sampling)
+            sd_ams.forge_objects = orig_high_fo.shallow_copy()
+            p_run3 = make_p(sd_ams, low_noise_expert="low_expert.safetensors", shift=7.0, scripts=_AMSScripts())
+            native_pipeline.generate(p_run3)
+    finally:
+        native_pipeline.decode, native_pipeline.images = orig_dec_3, orig_img_3
+
+    (hi_r1, lo_r1), (hi_r2, lo_r2), (hi_r3, lo_r3) = captured_runs
+    ms_shift_separate_ok = (
+        lo_r1.object_patches.get("model_sampling") is not None
+        and lo_r1.object_patches.get("model_sampling") is not hi_r1.object_patches.get("model_sampling")
+        and getattr(lo_r1.get_model_object("model_sampling"), "shift", None) == 7.0
+    )
+    ms_ams_propagated_ok = (
+        hi_r3.object_patches.get("model_sampling") is ams_ms_obj
+        and lo_r3.object_patches.get("model_sampling") is ams_ms_obj
+    )
+    no_accum_ok = (
+        len(lo_r1.model_options.get("sampler_post_cfg_function", [])) == 1
+        and len(lo_r2.model_options.get("sampler_post_cfg_function", [])) == 1
+        and len(lo_r1.wrappers.get(comfy.patcher_extension.WrappersMP.APPLY_MODEL, {}).get("gen_wrap", [])) == 1
+        and len(lo_r2.wrappers.get(comfy.patcher_extension.WrappersMP.APPLY_MODEL, {}).get("gen_wrap", [])) == 1
+        and base_low_cached.object_patches == {}
+        and base_low_cached.wrappers == {}
+        and base_low_cached.model_options.get("sampler_post_cfg_function") is None
+    )
+    checks["nativas#1c: _propagate_script_patches blocks diffusion_model.*/bound high-model methods, propagates AMS model_sampling only on script replacement, and avoids patch accumulation across consecutive runs"] = (
+        guard_blocked_ok and guard_ms_ok and ms_shift_separate_ok and ms_ams_propagated_ok and no_accum_ok
+    )
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

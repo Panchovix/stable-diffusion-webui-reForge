@@ -574,6 +574,14 @@ def apply_component_devices(sd_model) -> bool:
     is_native = isinstance(sd_model, forge_model.NativeModel)
     try:
         if need_unet:
+            cached_dual = getattr(sd_model, "_dual_expert_cache", None)
+            if cached_dual is not None:
+                try:
+                    with forge_memory.match_inference_mode(cached_dual[1]):
+                        forge_memory.unload_patcher(cached_dual[1])
+                except Exception:
+                    pass
+                sd_model._dual_expert_cache = None
             with forge_memory.match_inference_mode(cur_unet):
                 forge_memory.unload_patcher(cur_unet)
                 new_unet = select_model_device(
@@ -598,6 +606,11 @@ def apply_component_devices(sd_model) -> bool:
                 changed = True
 
         if need_te:
+            try:
+                from modules_forge import anima38b
+                anima38b.clear_cache()
+            except Exception:
+                pass
             with forge_memory.match_inference_mode(cur_clip):
                 forge_memory.unload_patcher(cur_clip.patcher)
                 new_clip = select_clip_device(

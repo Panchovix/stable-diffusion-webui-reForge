@@ -1082,6 +1082,80 @@ def check_inference_mode_preserves_classic_and_ordinary_models():
             comfy.model_management.current_loaded_models.clear()
 
 
+def check_retarget_clears_dual_expert_and_anima38b_cache():
+    from modules import shared
+    from modules_forge import anima38b, forge_loader, forge_memory, multigpu
+
+    dev0, dev1 = torch.device("cuda:0"), torch.device("cuda:1")
+    unet = _fake_patcher("cuda:0")
+    dual_patcher = _fake_patcher("cuda:0")
+
+    class _RetargetClipPatcher(FakePatcher):
+        def __init__(self, dev_str):
+            super().__init__(dev_str)
+            self.model = torch.nn.Linear(2, 2)
+            self.patches = {}
+
+        def add_callback_with_key(self, *args, **kwargs):
+            return None
+
+    class _RetargetClip:
+        def __init__(self, patcher):
+            self.patcher = patcher
+            self.cond_stage_model = patcher.model
+
+        def clone(self):
+            return _RetargetClip(self.patcher)
+
+    clip = _RetargetClip(_RetargetClipPatcher("cuda:0"))
+    objs = forge_loader.ForgeSD(unet, clip, None, None)
+    sd_model = types.SimpleNamespace(
+        forge_objects=objs,
+        forge_objects_original=objs.shallow_copy(),
+        forge_objects_after_applying_lora=objs.shallow_copy(),
+        model=types.SimpleNamespace(diffusion_model=unet.model.diffusion_model),
+        cond_stage_model=clip,
+        load_settings={},
+        _dual_expert_cache=(("key",), dual_patcher),
+    )
+
+    unloaded = []
+    orig_unload = forge_memory.unload_patcher
+
+    def spy_unload(p):
+        unloaded.append(p)
+        return orig_unload(p)
+
+    # 1. UNet retarget unloads & clears _dual_expert_cache without calling anima38b.clear_cache
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0, dev1]), \
+         mock.patch.object(multigpu, "_ACTIVE_PRIMARY_DEVICE", dev0), \
+         mock.patch("comfy.model_management.get_torch_device", return_value=dev0), \
+         mock.patch("comfy.model_management.text_encoder_device", return_value=dev0), \
+         mock.patch.object(forge_memory, "unload_patcher", side_effect=spy_unload), \
+         mock.patch.object(anima38b, "clear_cache") as clear_anima_mock, \
+         mock.patch.dict(shared.opts.data, {"sd_unet_device": "gpu:1", "sd_text_encoder_device": "Default", "sd_vae_device": "Default"}):
+        changed_unet = multigpu.apply_component_devices(sd_model)
+    assert changed_unet is True
+    assert dual_patcher in unloaded
+    assert sd_model._dual_expert_cache is None
+    assert clear_anima_mock.call_count == 0
+
+    # 2. TE retarget calls anima38b.clear_cache() without touching _dual_expert_cache
+    keep_dual = (("keep",), _fake_patcher("cuda:1"))
+    sd_model._dual_expert_cache = keep_dual
+    with mock.patch.object(multigpu, "visible_gpu_devices", return_value=[dev0, dev1]), \
+         mock.patch.object(multigpu, "_ACTIVE_PRIMARY_DEVICE", dev0), \
+         mock.patch("comfy.model_management.get_torch_device", return_value=dev0), \
+         mock.patch("comfy.model_management.text_encoder_device", return_value=dev0), \
+         mock.patch.object(forge_loader, "rebuild_classic_clip_wrappers"), \
+         mock.patch.object(anima38b, "clear_cache") as clear_anima_mock2, \
+         mock.patch.dict(shared.opts.data, {"sd_unet_device": "gpu:1", "sd_text_encoder_device": "gpu:1", "sd_vae_device": "Default"}):
+        changed_te = multigpu.apply_component_devices(sd_model)
+    assert changed_te is True
+    assert clear_anima_mock2.call_count == 1
+    assert sd_model._dual_expert_cache is keep_dual
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -1102,6 +1176,7 @@ CHECKS = [
     check_apply_component_devices_reapplies_attention,
     check_native_model_retarget_syncs_and_drops_refs,
     check_inference_mode_preserves_classic_and_ordinary_models,
+    check_retarget_clears_dual_expert_and_anima38b_cache,
 ]
 
 
