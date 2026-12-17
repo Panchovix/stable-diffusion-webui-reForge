@@ -1302,8 +1302,6 @@ class Api:
         frozen_sections = [s.strip() for s in raw_frozen_sections.split(",")] if raw_frozen_sections is not None else None
         raw_frozen_keys = getattr(shared.cmd_opts, "freeze_specific_settings", None)
         frozen_keys = [s.strip() for s in raw_frozen_keys.split(",")] if raw_frozen_keys is not None else None
-        hide_ui_dir_config = getattr(shared.cmd_opts, "hide_ui_dir_config", False)
-        restricted_opts = getattr(shared.opts, "restricted_opts", ())
 
         for k, v in req.items():
             info = shared.opts.data_labels[k]
@@ -1313,7 +1311,7 @@ class Api:
                 continue
             comp_args = getattr(info, "component_args", None)
             if isinstance(comp_args, dict) and comp_args.get("visible", True) is False:
-                raise HTTPException(status_code=403, detail=f"not possible to set '{k}' because it is restricted")
+                continue
             section = getattr(info, "section", None)
             if frozen_sections is not None and section:
                 section_key, section_name = section[0], section[1]
@@ -1326,11 +1324,6 @@ class Api:
                 raise HTTPException(
                     status_code=403,
                     detail=f"not possible to set '{k}' because this setting is frozen with --freeze-specific-settings",
-                )
-            if hide_ui_dir_config and k in restricted_opts:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"not possible to set '{k}' because it is restricted with --hide_ui_dir_config",
                 )
 
         ckpt_opt = shared.opts.data_labels.get("sd_model_checkpoint")

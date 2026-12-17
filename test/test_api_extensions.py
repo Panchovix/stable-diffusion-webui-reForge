@@ -245,6 +245,32 @@ def run_checks(data):
         and r_frozen_save.status_code == 403
     )
 
+    hidden_info = shared.OptionInfo("", "hidden", component_args={"visible": False}, section=("test-frozen", "Test frozen"))
+    with mock.patch.object(shared, "config_filename", cfg_file), \
+         mock.patch.dict(shared.opts.data_labels, {"test_hidden_opt": hidden_info}), \
+         mock.patch.dict(shared.opts.data, {"outdir_samples": "", "temp_dir": "", "show_progress_in_title": True}, clear=False), \
+         mock.patch.object(shared.cmd_opts, "hide_ui_dir_config", True, create=True), \
+         mock.patch.object(shared.cmd_opts, "freeze_settings_in_sections", "test-frozen", create=True):
+        r_ignored = client.post(
+            "/sdapi/v1/options",
+            json={
+                "test_hidden_opt": "x",
+                "outdir_samples": "/tmp/elsewhere",
+                "temp_dir": "/tmp/other_tmp",
+                "show_progress_in_title": False,
+            },
+        )
+        after_ignored = (
+            shared.opts.data.get("test_hidden_opt"),
+            shared.opts.data.get("outdir_samples"),
+            shared.opts.data.get("temp_dir"),
+            shared.opts.data.get("show_progress_in_title"),
+        )
+    checks["POST /sdapi/v1/options ignores hidden and --hide-ui-dir-config restricted options with 200 and applies the rest"] = (
+        r_ignored.status_code == 200
+        and after_ignored == (None, "", "", False)
+    )
+
     # POST /sdapi/v1/threed/run rejects unknown sampler / scheduler with 422 before running tool
     from PIL import Image
     from modules_forge import three_d_tools
