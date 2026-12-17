@@ -540,6 +540,7 @@ def hr_generation(p):
     stashed = _pristine_alphas.get(id(p))
     base_alphas = stashed[1] if (stashed is not None and stashed[0]() is model) else prev_alphas
     hr_ms = None
+    modifiers = (getattr(getattr(getattr(model, 'forge_objects', None), 'unet', None), 'model_options', None) or {}).get('alphas_cumprod_modifiers', [])
     want_ztsnr = bool(hr_ztsnr)
 
     try:
@@ -568,6 +569,15 @@ def hr_generation(p):
                 _generations[id(p)] = (weakref.ref(model), hr_ms, weakref.ref(raw_pristine))
             else:
                 _generations.pop(id(p), None)
+
+        if modifiers and getattr(model, 'alphas_cumprod', None) is not None:
+            alphas = model.alphas_cumprod
+            for modifier in modifiers:
+                alphas = modifier(alphas)
+            hr_ms = copy.deepcopy(hr_ms if hr_ms is not None else raw_pristine)
+            ModelSamplingDiscrete.set_sigmas(hr_ms, (((1 - alphas) / alphas) ** 0.5).to(table_device(), torch.float32))
+            model.alphas_cumprod = alphas
+            _generations[id(p)] = (weakref.ref(model), hr_ms, weakref.ref(raw_pristine))
 
         if isinstance(getattr(p, 'extra_generation_params', None), dict):
             p.extra_generation_params['Hires Zero Terminal SNR'] = want_ztsnr

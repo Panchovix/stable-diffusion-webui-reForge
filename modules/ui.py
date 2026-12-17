@@ -681,7 +681,7 @@ def create_ui():
                 PasteField(hr_prompt, "Hires prompt", api="hr_prompt"),
                 PasteField(hr_negative_prompt, "Hires negative prompt", api="hr_negative_prompt"),
                 PasteField(hr_cfg, "Hires CFG Scale", api="hr_cfg"),
-                PasteField(hr_shift, lambda d: d.get("Hires Shift", d.get("Hires Mu")), api="hr_shift"),
+                PasteField(hr_shift, "Hires Shift", api="hr_shift"),
                 PasteField(hr_mu_by_resolution, _pasted_tristate("Hires Mu by resolution"), api=None),
                 PasteField(hr_ztsnr, _pasted_tristate("Hires Zero Terminal SNR"), api=None),
                 PasteField(hr_prompts_container, lambda d: gr.update(visible=True) if d.get("Hires prompt", "") != "" or d.get("Hires negative prompt", "") != "" else gr.update()),

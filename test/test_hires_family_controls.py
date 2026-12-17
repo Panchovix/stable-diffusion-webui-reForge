@@ -157,8 +157,18 @@ def _run_native_checks(checks):
     p_bad_mu = hires_p("Anima", 64, 64, shift=4.0, hr_shift=6.0, hr_mu_by_resolution=True)
     seen_bad_mu, lines_bad_mu = toy_generate(p_bad_mu)
 
+    p_bad_mu_false_ztsnr = hires_p("Anima", 64, 64, shift=4.0, hr_mu_by_resolution=False, hr_ztsnr=True)
+    seen_bad_mu_false_ztsnr, lines_bad_mu_false_ztsnr = toy_generate(p_bad_mu_false_ztsnr)
+
     p_no_shift = hires_p("Anima", 64, 64, model_type=comfy.model_base.ModelType.EPS, hr_shift=5.0)
     _, lines_no_shift = toy_generate(p_no_shift)
+
+    from PIL import Image
+    p_firstpass = hires_p(
+        "Anima", 64, 64, shift=4.0, hr_shift=6.0,
+        firstpass_image=Image.new("RGB", (32, 32), (128, 128, 128)),
+    )
+    seen_firstpass, lines_firstpass = toy_generate(p_firstpass)
 
     checks["native Anima/MOSS flow: base shift + hr_shift=6.0 uses distinct sigmas and records both Shift and Hires Shift; hr_shift=None inherits cleanly"] = (
         len(seen_moss_ovr) == 7
@@ -183,8 +193,18 @@ def _run_native_checks(checks):
         and seen_bad_mu[4:] == flow_sigmas("Anima", 6.0, 3, 0.5)
         and "Hires Mu by resolution" in (p_bad_mu.extra_generation_params.get("No effect on this family") or "")
         and any("does not support Mu by resolution" in ln for ln in lines_bad_mu)
+        and seen_bad_mu_false_ztsnr[4:] == flow_sigmas("Anima", 4.0, 3, 0.5)
+        and "Hires Mu by resolution" in (p_bad_mu_false_ztsnr.extra_generation_params.get("No effect on this family") or "")
+        and "Hires Zero Terminal SNR" in (p_bad_mu_false_ztsnr.extra_generation_params.get("No effect on this family") or "")
+        and any("does not support Mu by resolution" in ln for ln in lines_bad_mu_false_ztsnr)
+        and any("does not use Zero Terminal SNR in hires fix" in ln for ln in lines_bad_mu_false_ztsnr)
+        and "Hires Shift" not in p_bad_mu_false_ztsnr.extra_generation_params
         and "Hires Shift" in (p_no_shift.extra_generation_params.get("No effect on this family") or "")
         and any("takes no shift in hires fix" in ln for ln in lines_no_shift)
+        and seen_firstpass == flow_sigmas("Anima", 6.0, 3, 0.5)
+        and p_firstpass.extra_generation_params.get("Shift") == 4.0
+        and p_firstpass.extra_generation_params.get("Hires Shift") == 6.0
+        and not any("shift" in ln.lower() for ln in lines_firstpass)
     )
 
     # 2. Native Krea2 Raw (mu_by_resolution)
@@ -214,11 +234,13 @@ def _run_native_checks(checks):
         and "Hires Mu by resolution" not in p_def.extra_generation_params
         and seen_hr_mu[:4] == flux_sigmas(first_mu, 32, 4, 1.0)
         and seen_hr_mu[4:] == flux_sigmas(1.25, 64, 3, 0.5)
-        and p_hr_mu.extra_generation_params.get("Hires Mu") == 1.25
+        and p_hr_mu.extra_generation_params.get("Hires Shift") == 1.25
+        and "Hires Mu" not in p_hr_mu.extra_generation_params
         and "Hires Mu by resolution" not in p_hr_mu.extra_generation_params
         and seen_hr_off[:4] == flux_sigmas(first_mu, 32, 4, 1.0)
         and seen_hr_off[4:] == flux_sigmas(1.15, 64, 3, 0.5)
-        and p_hr_off.extra_generation_params.get("Hires Mu") == 1.15
+        and p_hr_off.extra_generation_params.get("Hires Shift") == 1.15
+        and "Hires Mu" not in p_hr_off.extra_generation_params
         and p_hr_off.extra_generation_params.get("Hires Mu by resolution") is False
         and seen_hr_on[:4] == flux_sigmas(1.15, 32, 4, 1.0)
         and seen_hr_on[4:] == flux_sigmas(hires_mu, 64, 3, 0.5)
@@ -422,6 +444,34 @@ def _run_classic_checks(checks):
                 hr_ms4 = m4.forge_objects.unet.get_model_object("model_sampling")
                 builtin_on_ok = (base_tbl4.sigma_max.item() < 50.0 and hr_tbl4.sigma_max.item() > 1000.0 and hasattr(hr_tbl4, "ztsnr_anchor") and hr_ms4.zsnr is True)
         builtin_on_clean = torch.allclose(m4.alphas_cumprod, orig_ac4) and id(p4) not in sampling_link._generations
+
+        # 5d. Non-ztsnr discrete model with alphas_cumprod_modifier + hr_ztsnr=False
+        m5, orig_ac5 = make_vpred_model(builtin_ztsnr=False)
+        m5.parameterization = "eps"
+        m5.forge_objects.unet.model_options["alphas_cumprod_modifiers"] = [lambda ac: ac * 0.5]
+        m5.forge_objects_original.unet.model_options["alphas_cumprod_modifiers"] = [lambda ac: ac * 0.5]
+        expected_ac5 = orig_ac5 * 0.5
+        expected_sigmas5 = ((1.0 - expected_ac5) / expected_ac5) ** 0.5
+        p5 = types.SimpleNamespace(sd_model=m5, ztsnr=False, hr_ztsnr=False, extra_generation_params={}, comments=[])
+        sd_models.model_data.loaded_sd_models = [m5]
+        with sampling_link.generation(p5):
+            base_mod_ok = torch.allclose(m5.alphas_cumprod, expected_ac5)
+            with sampling_link.hr_generation(p5):
+                hr_ac_ok = torch.allclose(m5.alphas_cumprod, expected_ac5)
+                m5.forge_objects = types.SimpleNamespace(unet=m5.forge_objects_original.unet.clone())
+                sampling_link.patch_unet(p5, hooks=False)
+                hr_ms5 = m5.forge_objects.unet.get_model_object("model_sampling")
+                hr_sigmas_ok = torch.allclose(hr_ms5.sigmas.cpu(), expected_sigmas5)
+            after_hr_mod_ok = (
+                torch.allclose(m5.alphas_cumprod, expected_ac5)
+                and "model_sampling" not in m5.forge_objects.unet.object_patches
+            )
+        mod_clean = (
+            torch.allclose(m5.alphas_cumprod, orig_ac5)
+            and id(p5) not in sampling_link._generations
+            and id(p5) not in sampling_link._pristine_alphas
+            and "model_sampling" not in m5.forge_objects.unet.object_patches
+        )
     finally:
         sd_models.model_data.loaded_sd_models = orig_loaded
 
@@ -445,6 +495,11 @@ def _run_classic_checks(checks):
         and builtin_off_clean
         and builtin_on_ok
         and builtin_on_clean
+        and base_mod_ok
+        and hr_ac_ok
+        and hr_sigmas_ok
+        and after_hr_mod_ok
+        and mod_clean
     )
 
 
@@ -646,11 +701,13 @@ def _run_ui_api_xyz_prompt_checks(checks):
     f_hr_ztsnr = txt_fields[txt_tab.hr_ztsnr]
 
     info_shift = "a cat\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512, Hires Shift: 6.5, Hires Mu by resolution: True, Hires Zero Terminal SNR: False"
-    info_mu = "a cat\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512, Hires Mu: 1.35, Hires Mu by resolution: False, Hires Zero Terminal SNR: True"
+    info_mu = "a cat\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512, Hires Shift: 1.35, Hires Mu by resolution: False, Hires Zero Terminal SNR: True"
+    info_auto_mu = "a cat\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512, Hires Mu: 1.4479166666666667"
     info_bare = "a cat\nSteps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512"
 
     p_params_shift = infotext_utils.parse_generation_parameters(info_shift)
     p_params_mu = infotext_utils.parse_generation_parameters(info_mu)
+    p_params_auto_mu = infotext_utils.parse_generation_parameters(info_auto_mu)
     p_params_bare = infotext_utils.parse_generation_parameters(info_bare)
 
     req_shift = models.StableDiffusionTxt2ImgProcessingAPI(infotext=info_shift)
@@ -658,6 +715,9 @@ def _run_ui_api_xyz_prompt_checks(checks):
 
     req_mu = models.StableDiffusionTxt2ImgProcessingAPI(infotext=info_mu)
     api.Api.apply_infotext(None, req_mu, "txt2img")
+
+    req_auto_mu = models.StableDiffusionTxt2ImgProcessingAPI(infotext=info_auto_mu)
+    api.Api.apply_infotext(None, req_auto_mu, "txt2img")
 
     req_bare = models.StableDiffusionTxt2ImgProcessingAPI(infotext=info_bare)
     api.Api.apply_infotext(None, req_bare, "txt2img")
@@ -667,27 +727,33 @@ def _run_ui_api_xyz_prompt_checks(checks):
     )
     api.Api.apply_infotext(None, req_override, "txt2img")
 
-    checks["PasteField and API apply_infotext round-trip Hires Shift, Hires Mu, Hires Mu by resolution, Hires Zero Terminal SNR with absent=None"] = (
+    read_pf = lambda f, d: f.function(d) if f.function else d.get(f.label)
+    checks["PasteField and API apply_infotext round-trip Hires Shift, Hires Mu by resolution, Hires Zero Terminal SNR while auto Hires Mu leaves hr_shift=None"] = (
         f_hr_shift.api == "hr_shift"
+        and f_hr_shift.label == "Hires Shift"
+        and f_hr_shift.function is None
         and f_hr_mu.api is None
         and f_hr_ztsnr.api is None
-        and f_hr_shift.function(p_params_shift) == "6.5"
-        and f_hr_shift.function(p_params_mu) == "1.35"
-        and f_hr_shift.function(p_params_bare) is None
-        and f_hr_mu.function(p_params_shift) == "Enabled"
-        and f_hr_mu.function(p_params_mu) == "Disabled"
-        and f_hr_mu.function(p_params_bare) is None
-        and f_hr_ztsnr.function(p_params_shift) == "Disabled"
-        and f_hr_ztsnr.function(p_params_mu) == "Enabled"
-        and f_hr_ztsnr.function(p_params_bare) is None
+        and read_pf(f_hr_shift, p_params_shift) == "6.5"
+        and read_pf(f_hr_shift, p_params_mu) == "1.35"
+        and read_pf(f_hr_shift, p_params_auto_mu) is None
+        and read_pf(f_hr_shift, p_params_bare) is None
+        and read_pf(f_hr_mu, p_params_shift) == "Enabled"
+        and read_pf(f_hr_mu, p_params_mu) == "Disabled"
+        and read_pf(f_hr_mu, p_params_bare) is None
+        and read_pf(f_hr_ztsnr, p_params_shift) == "Disabled"
+        and read_pf(f_hr_ztsnr, p_params_mu) == "Enabled"
+        and read_pf(f_hr_ztsnr, p_params_bare) is None
         and (req_shift.hr_shift, req_shift.hr_mu_by_resolution, req_shift.hr_ztsnr) == (6.5, True, False)
         and (req_mu.hr_shift, req_mu.hr_mu_by_resolution, req_mu.hr_ztsnr) == (1.35, False, True)
+        and (req_auto_mu.hr_shift, req_auto_mu.hr_mu_by_resolution, req_auto_mu.hr_ztsnr) == (None, None, None)
         and (req_bare.hr_shift, req_bare.hr_mu_by_resolution, req_bare.hr_ztsnr) == (None, None, None)
         and (req_override.hr_shift, req_override.hr_mu_by_resolution, req_override.hr_ztsnr) == (2.25, False, True)
     )
 
     # 6e. XYZ grid axes
     xyz_mod = load_module("xyz_grid_hr_tested", "scripts", "xyz_grid.py")
+    axis_labels = [ax.label for ax in xyz_mod.axis_options]
     axes = {ax.label: ax for ax in xyz_mod.axis_options}
     p_xyz = types.SimpleNamespace(hr_shift=None, hr_mu_by_resolution=None, hr_ztsnr=None)
     axes["Hires Shift"].apply(p_xyz, 5.5, [5.5])
@@ -699,6 +765,7 @@ def _run_ui_api_xyz_prompt_checks(checks):
         and isinstance(axes["Hires Zero Terminal SNR"], xyz_mod.AxisOptionTxt2Img)
         and axes["Hires Mu by resolution"].choices() == ["False", "True"]
         and axes["Hires Zero Terminal SNR"].choices() == ["False", "True"]
+        and axis_labels.index("Text Encoder") < axis_labels.index("UNet dtype") < axis_labels.index("Attention kernel") < axis_labels.index("Hires Shift") < axis_labels.index("Hires Mu by resolution") < axis_labels.index("Hires Zero Terminal SNR")
         and p_xyz.hr_shift == 5.5
         and p_xyz.hr_mu_by_resolution is False
         and p_xyz.hr_ztsnr is True

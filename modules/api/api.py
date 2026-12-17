@@ -587,14 +587,6 @@ class Api:
                 except (ValueError, TypeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid value for {name}: {params[label]!r}") from exc
 
-        if 'hr_shift' in type(request).model_fields and 'hr_shift' not in set_fields and getattr(request, 'hr_shift', None) is None:
-            raw_hr_shift = params.get('Hires Shift', params.get('Hires Mu'))
-            if raw_hr_shift is not None:
-                try:
-                    request.hr_shift = float(raw_hr_shift)
-                except (ValueError, TypeError) as exc:
-                    raise HTTPException(status_code=422, detail=f"Invalid value for hr_shift: {raw_hr_shift!r}") from exc
-
         for label, name in (('Hires Mu by resolution', 'hr_mu_by_resolution'), ('Hires Zero Terminal SNR', 'hr_ztsnr')):
             if name in type(request).model_fields and name not in set_fields and params.get(label) is not None:
                 raw_bool = params[label]
