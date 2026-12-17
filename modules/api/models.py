@@ -1,4 +1,5 @@
 import argparse
+import enum
 import inspect
 from pathlib import Path
 
@@ -277,29 +278,43 @@ for key, metadata in opts.data_labels.items():
 
 OptionsModel = create_model("Options", **fields)
 
-flags = {}
-_options = vars(parser)['_option_string_actions']
-for key in _options:
-    if _options[key].dest != 'help':
-        flag = _options[key]
-        if flag.nargs in ('+', '*') or isinstance(flag, argparse._ExtendAction):
-            field_t = Optional[Union[list[NumberAsStr], NumberAsStr]]
-        elif flag.type is Path:
-            field_t = Optional[Union[NumberAsStr, Path]]
-        elif flag.default is not None:
-            _type = type(flag.default)
-            field_t = NumberAsStr if _type is str else _type
+def _flag_field_type(flag):
+    enum_type = flag.type if isinstance(flag.type, type) and issubclass(flag.type, enum.Enum) else getattr(flag, "_enum", None)
+    if not (isinstance(enum_type, type) and issubclass(enum_type, enum.Enum)):
+        enum_type = type(flag.default) if isinstance(flag.default, enum.Enum) else None
+    is_path = flag.type is Path or isinstance(flag.default, Path)
+    is_list = (
+        flag.nargs not in (None, '?', 0)
+        or isinstance(flag, (argparse._ExtendAction, argparse._AppendAction))
+        or isinstance(flag.default, list)
+    )
+    if is_list:
+        if enum_type is not None:
+            item_t = Union[NumberAsStr, enum_type]
+        elif is_path:
+            item_t = Union[NumberAsStr, Path]
         else:
-            if flag.type in (int, float):
-                _type = flag.type
-            elif isinstance(flag, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
-                _type = bool
-            else:
-                _type = NumberAsStr
-            field_t = Optional[_type]
-        flags.update({flag.dest: (field_t, Field(default=flag.default, description=flag.help))})
+            item_t = NumberAsStr
+        return Optional[Union[list[item_t], item_t]]
+    if is_path:
+        return Optional[Union[NumberAsStr, Path]]
+    if enum_type is not None:
+        return Optional[Union[NumberAsStr, enum_type]]
+    if flag.default is not None:
+        _type = type(flag.default)
+        return NumberAsStr if _type is str else _type
+    return Optional[NumberAsStr]
 
-FlagsModel = create_model("Flags", **flags)
+
+def _build_flags_model(arg_parser):
+    flags = {}
+    for flag in vars(arg_parser)['_option_string_actions'].values():
+        if flag.dest != 'help':
+            flags[flag.dest] = (_flag_field_type(flag), Field(default=flag.default, description=flag.help))
+    return create_model("Flags", **flags)
+
+
+FlagsModel = _build_flags_model(parser)
 
 class SamplerItem(BaseModel):
     name: str = Field(title="Name")

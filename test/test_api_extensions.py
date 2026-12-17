@@ -1,8 +1,13 @@
+import argparse
+import base64
+import enum
 import importlib
+from io import BytesIO
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 from pathlib import Path
 from unittest import mock
@@ -36,10 +41,11 @@ def run_checks(data):
 
     commit = make_git_extension(data)
     app = FastAPI()
-    api_inst = types.SimpleNamespace()
+    api_inst = types.SimpleNamespace(queue_lock=threading.Lock(), _pil_b64_str=api.Api._pil_b64_str)
     app.add_api_route("/sdapi/v1/extensions", lambda: api.Api.get_extensions_list(None), methods=["GET"], response_model=list[models.ExtensionItem])
     app.add_api_route("/sdapi/v1/cmd-flags", lambda: api.Api.get_cmd_flags(api_inst), methods=["GET"], response_model=models.FlagsModel)
     app.add_api_route("/sdapi/v1/options", lambda req=Body(...): api.Api.set_config(api_inst, req), methods=["POST"])
+    app.add_api_route("/sdapi/v1/threed/run", lambda req=Body(...): api.Api.threed_run_api(api_inst, req), methods=["POST"])
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.get("/sdapi/v1/extensions")
@@ -50,12 +56,15 @@ def run_checks(data):
         "commit_date is the commit timestamp as a string": len(items) == 1 and items[0]["commit_date"] == str(commit.committed_date),
     }
 
-    # GET /sdapi/v1/cmd-flags handles multi-dir lists, Path, PerformanceFeature lists, nullable ints/bools, and ngrok_options redaction
+    # GET /sdapi/v1/cmd-flags preserves A1111 NumberAsStr contract for default=None scalars (port, disable_tls_verify, default_device, reserve_vram)
+    # while validating multi-dir lists, nargs=2, action="append", Path, Enum, and redacting ngrok_options
     orig_ngrok_opts = {"authtoken": "secret_token", "basic_auth": "user:secret_pass"}
     with mock.patch.object(shared.cmd_opts, "ckpt_dir", "/tmp/ckpts_primary", create=True), \
          mock.patch.object(shared.cmd_opts, "diffusion_models_dir", ["/tmp/dm1", "/tmp/dm2"], create=True), \
+         mock.patch.object(shared.cmd_opts, "styles_file", ["/tmp/s1.csv", "/tmp/s2.csv"], create=True), \
          mock.patch.object(shared.cmd_opts, "controlnet_dir", Path("/tmp/cn_models"), create=True), \
          mock.patch.object(shared.cmd_opts, "fast", [args_parser.PerformanceFeature.Fp16Accumulation, args_parser.PerformanceFeature.AutoTune], create=True), \
+         mock.patch.object(shared.cmd_opts, "port", 7741, create=True), \
          mock.patch.object(shared.cmd_opts, "default_device", 1, create=True), \
          mock.patch.object(shared.cmd_opts, "reserve_vram", 1.5, create=True), \
          mock.patch.object(shared.cmd_opts, "disable_tls_verify", False, create=True), \
@@ -69,21 +78,66 @@ def run_checks(data):
         flags_resp = client.get("/sdapi/v1/cmd-flags")
 
     flags_body = flags_resp.json() if flags_resp.status_code == 200 else {}
-    direct_path_model = models.FlagsModel.model_validate({**flags_body, "controlnet_dir": Path("/tmp/cn_models")})
-    checks["GET /sdapi/v1/cmd-flags validates multi-dir, Path, PerformanceFeature, nullable int/bool, and redacts ngrok_options"] = (
+    direct_path_model = models.FlagsModel.model_validate({
+        **flags_body,
+        "controlnet_dir": Path("/tmp/cn_models"),
+        "fast": [args_parser.PerformanceFeature.Fp16Accumulation, args_parser.PerformanceFeature.AutoTune],
+        "port": 7741,
+        "disable_tls_verify": False,
+    })
+
+    class SampleMode(enum.Enum):
+        ALPHA = "alpha"
+        BETA = "beta"
+
+    custom_parser = argparse.ArgumentParser(add_help=False)
+    custom_parser.add_argument("--pair", nargs=2, default=None)
+    custom_parser.add_argument("--tag", action="append", default=None)
+    custom_parser.add_argument("--root", type=Path, default=None)
+    custom_parser.add_argument("--mode", type=SampleMode, default=None)
+    custom_parser.add_argument("--preview", action=args_parser.EnumAction, type=args_parser.LatentPreviewMethod, default=args_parser.LatentPreviewMethod.Auto)
+    custom_parser.add_argument("--port", type=int, default=None)
+    custom_parser.add_argument("--disable-tls-verify", action="store_false", default=None)
+    CustomFlags = models._build_flags_model(custom_parser)
+    custom_validated = CustomFlags.model_validate({
+        "pair": ["left", 2],
+        "tag": ["t1", "t2"],
+        "root": Path("/tmp/root"),
+        "mode": SampleMode.ALPHA,
+        "preview": args_parser.LatentPreviewMethod.TAESD,
+        "port": 7741,
+        "disable_tls_verify": False,
+    })
+    custom_dumped = custom_validated.model_dump(mode="json")
+
+    checks["GET /sdapi/v1/cmd-flags preserves NumberAsStr for port/disable_tls_verify while supporting lists/nargs=2/append/Path/Enum and ngrok redaction"] = (
         flags_resp.status_code == 200
         and flags_body.get("ckpt_dir") == "/tmp/ckpts_primary"
         and flags_body.get("diffusion_models_dir") == ["/tmp/dm1", "/tmp/dm2"]
+        and flags_body.get("styles_file") == ["/tmp/s1.csv", "/tmp/s2.csv"]
         and flags_body.get("controlnet_dir") == "/tmp/cn_models"
         and flags_body.get("fast") == ["fp16_accumulation", "autotune"]
-        and flags_body.get("default_device") == 1
-        and flags_body.get("reserve_vram") == 1.5
-        and flags_body.get("disable_tls_verify") is False
+        and flags_body.get("port") == "7741"
+        and flags_body.get("default_device") == "1"
+        and flags_body.get("reserve_vram") == "1.5"
+        and flags_body.get("disable_tls_verify") == "False"
         and all(flags_body.get(k) == "***" for k in ("api_auth", "gradio_auth", "gradio_auth_path", "ngrok"))
         and flags_direct.get("tls_keyfile_password") == "***"
         and flags_body.get("ngrok_options") == {"authtoken": "***", "basic_auth": "***"}
         and orig_ngrok_opts == {"authtoken": "secret_token", "basic_auth": "user:secret_pass"}
         and direct_path_model.controlnet_dir == Path("/tmp/cn_models")
+        and direct_path_model.port == "7741"
+        and direct_path_model.disable_tls_verify == "False"
+        and direct_path_model.model_dump(mode="json")["fast"] == ["fp16_accumulation", "autotune"]
+        and custom_dumped == {
+            "pair": ["left", "2"],
+            "tag": ["t1", "t2"],
+            "root": "/tmp/root",
+            "mode": "alpha",
+            "preview": "taesd",
+            "port": "7741",
+            "disable_tls_verify": "False",
+        }
     )
 
     # POST /sdapi/v1/options: validation before mutation + 403/422 + full rollback
@@ -134,7 +188,16 @@ def run_checks(data):
         and state_after_unknown == ("ckpt_a", "Automatic")
     )
 
-    # Frozen setting -> 403 + rollback on both normal and checkpoint_switching paths
+    # Frozen setting -> 403 BEFORE checkpoint load on both --freeze-specific-settings and --freeze-settings-in-sections
+    checkpoint_load_calls = 0
+
+    def spy_set(k, v, is_api=False, run_callbacks=True):
+        nonlocal checkpoint_load_calls
+        if k == "sd_model_checkpoint":
+            checkpoint_load_calls += 1
+        setattr(shared.opts, k, v)
+        return True
+
     with mock.patch.object(shared, "config_filename", cfg_file), \
          mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "ckpt_a", "sd_vae": "Automatic", "samples_format": "png", "show_progress_in_title": True}, clear=False), \
          mock.patch.object(shared.cmd_opts, "freeze_specific_settings", "samples_format", create=True), \
@@ -144,13 +207,24 @@ def run_checks(data):
         r_frozen_normal = client.post("/sdapi/v1/options", json={"show_progress_in_title": False, "samples_format": "jpg"})
         after_frozen_normal = (shared.opts.data.get("show_progress_in_title"), shared.opts.data.get("samples_format"))
 
-        def switch_then_freeze_set(k, v, is_api=False, run_callbacks=True):
-            setattr(shared.opts, k, v)
-            return True
-
-        with mock.patch.object(shared.opts, "set", side_effect=switch_then_freeze_set):
+        with mock.patch.object(shared.opts, "set", side_effect=spy_set):
             r_frozen_ckpt = client.post("/sdapi/v1/options", json={"sd_model_checkpoint": "ckpt_b", "sd_vae": "None", "samples_format": "jpg"})
         after_frozen_ckpt = (
+            shared.opts.data.get("sd_model_checkpoint"),
+            shared.opts.data.get("sd_vae"),
+            shared.opts.data.get("samples_format"),
+        )
+
+    samples_section_key = shared.opts.data_labels["samples_format"].section[0]
+    with mock.patch.object(shared, "config_filename", cfg_file), \
+         mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "ckpt_a", "sd_vae": "Automatic", "samples_format": "png"}, clear=False), \
+         mock.patch.object(shared.cmd_opts, "freeze_settings_in_sections", samples_section_key, create=True), \
+         mock.patch.object(sd_models, "checkpoint_aliases", aliases), \
+         mock.patch.object(sd_models.model_data, "sd_model", types.SimpleNamespace(sd_checkpoint_info=ckpt_a)), \
+         mock.patch.object(family_controls, "role_error", return_value=None), \
+         mock.patch.object(shared.opts, "set", side_effect=spy_set):
+        r_frozen_section = client.post("/sdapi/v1/options", json={"sd_model_checkpoint": "ckpt_b", "sd_vae": "None", "samples_format": "jpg"})
+        after_frozen_section = (
             shared.opts.data.get("sd_model_checkpoint"),
             shared.opts.data.get("sd_vae"),
             shared.opts.data.get("samples_format"),
@@ -160,12 +234,42 @@ def run_checks(data):
          mock.patch.object(shared.cmd_opts, "freeze_settings", True, create=True):
         r_frozen_save = client.post("/sdapi/v1/options", json={})
 
-    checks["POST /sdapi/v1/options handles frozen settings with 403 and full rollback"] = (
+    checks["POST /sdapi/v1/options rejects frozen specific/section settings with 403 before triggering any checkpoint load"] = (
         r_frozen_normal.status_code == 403
         and after_frozen_normal == (True, "png")
         and r_frozen_ckpt.status_code == 403
         and after_frozen_ckpt == ("ckpt_a", "Automatic", "png")
+        and r_frozen_section.status_code == 403
+        and after_frozen_section == ("ckpt_a", "Automatic", "png")
+        and checkpoint_load_calls == 0
         and r_frozen_save.status_code == 403
+    )
+
+    # POST /sdapi/v1/threed/run rejects unknown sampler / scheduler with 422 before running tool
+    from PIL import Image
+    from modules_forge import three_d_tools
+
+    buf = BytesIO()
+    Image.new("RGB", (8, 8), (120, 140, 160)).save(buf, format="PNG")
+    img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    seen_3d_calls = []
+
+    def fake_run_hy(*args, **kwargs):
+        seen_3d_calls.append((kwargs.get("sampler_name"), kwargs.get("scheduler")))
+        return ("/tmp/out.glb", b"glb", None, {"ok": True})
+
+    with mock.patch.object(three_d_tools, "run_hunyuan3d", side_effect=fake_run_hy):
+        r_3d_bad_sampler_a2 = client.post("/sdapi/v1/threed/run", json={"tool": "hunyuan3d", "image": img_b64, "sampler_name": "Euler A2"})
+        r_3d_bad_sampler_junk = client.post("/sdapi/v1/threed/run", json={"tool": "hunyuan3d", "image": img_b64, "sampler_name": "garbage"})
+        r_3d_bad_sched = client.post("/sdapi/v1/threed/run", json={"tool": "hunyuan3d", "image": img_b64, "scheduler": "Align Your Steps"})
+        r_3d_valid = client.post("/sdapi/v1/threed/run", json={"tool": "hunyuan3d", "image": img_b64, "sampler_name": "DPM++ 2M", "scheduler": "Karras"})
+
+    checks["POST /sdapi/v1/threed/run returns 422 on unknown sampler/scheduler and passes validated names to runner"] = (
+        r_3d_bad_sampler_a2.status_code == 422
+        and r_3d_bad_sampler_junk.status_code == 422
+        and r_3d_bad_sched.status_code == 422
+        and r_3d_valid.status_code == 200
+        and seen_3d_calls == [("dpmpp_2m", "karras")]
     )
 
     return checks

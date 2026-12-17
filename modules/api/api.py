@@ -1082,6 +1082,11 @@ class Api:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         try:
+            sampler_name = three_d_tools.validate_comfy_sampler(req.get("sampler_name"))
+            scheduler = three_d_tools.validate_comfy_scheduler(
+                req.get("scheduler"),
+                default="karras" if tool == "sv3d" else "simple",
+            )
             with self.queue_lock:
                 if tool == "hunyuan3d":
                     out_path, raw_bytes, preview_pil, info = three_d_tools.run_hunyuan3d(
@@ -1097,8 +1102,8 @@ class Api:
                         algorithm=str(req.get("algorithm", "surface net")),
                         steps=int(req.get("steps", 30)),
                         cfg=float(req.get("cfg", 5.5)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "simple")),
+                        sampler_name=sampler_name,
+                        scheduler=scheduler,
                         seed=int(req.get("seed", 42)),
                         auto_remove_bg=bool(req.get("auto_remove_bg", False)),
                         outdir=outdir,
@@ -1116,8 +1121,8 @@ class Api:
                         generate_texture=bool(req.get("generate_texture", True)),
                         steps=int(req.get("steps", 12)),
                         cfg=float(req.get("cfg", 7.5)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "simple")),
+                        sampler_name=sampler_name,
+                        scheduler=scheduler,
                         seed=int(req.get("seed", 42)),
                         auto_remove_bg=bool(req.get("auto_remove_bg", True)),
                         outdir=outdir,
@@ -1136,8 +1141,8 @@ class Api:
                         num_gaussians=int(req.get("num_gaussians", 262144)),
                         steps=int(req.get("steps", 20)),
                         cfg=float(req.get("cfg", 5.0)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "simple")),
+                        sampler_name=sampler_name,
+                        scheduler=scheduler,
                         seed=int(req.get("seed", 42)),
                         auto_remove_bg=bool(req.get("auto_remove_bg", True)),
                         outdir=outdir,
@@ -1155,8 +1160,8 @@ class Api:
                         fps=float(req.get("fps", 7.0)),
                         steps=int(req.get("steps", 20)),
                         cfg=float(req.get("cfg", 2.5)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "karras")),
+                        sampler_name=sampler_name,
+                        scheduler=scheduler,
                         seed=int(req.get("seed", 42)),
                         outdir=outdir,
                     )
@@ -1290,6 +1295,44 @@ class Api:
         if checkpoint_name is not None and checkpoint_name not in sd_models.checkpoint_aliases:
             raise RuntimeError(f"model {checkpoint_name!r} not found")
 
+        if getattr(shared.cmd_opts, "freeze_settings", False):
+            raise HTTPException(status_code=403, detail="changing settings is disabled")
+
+        raw_frozen_sections = getattr(shared.cmd_opts, "freeze_settings_in_sections", None)
+        frozen_sections = [s.strip() for s in raw_frozen_sections.split(",")] if raw_frozen_sections is not None else None
+        raw_frozen_keys = getattr(shared.cmd_opts, "freeze_specific_settings", None)
+        frozen_keys = [s.strip() for s in raw_frozen_keys.split(",")] if raw_frozen_keys is not None else None
+        hide_ui_dir_config = getattr(shared.cmd_opts, "hide_ui_dir_config", False)
+        restricted_opts = getattr(shared.opts, "restricted_opts", ())
+
+        for k, v in req.items():
+            info = shared.opts.data_labels[k]
+            if v == shared.opts.data.get(k, getattr(info, "default", None)):
+                continue
+            if getattr(info, "do_not_save", False) or getattr(info, "restrict_api", False):
+                continue
+            comp_args = getattr(info, "component_args", None)
+            if isinstance(comp_args, dict) and comp_args.get("visible", True) is False:
+                raise HTTPException(status_code=403, detail=f"not possible to set '{k}' because it is restricted")
+            section = getattr(info, "section", None)
+            if frozen_sections is not None and section:
+                section_key, section_name = section[0], section[1]
+                if section_key in frozen_sections:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"not possible to set '{k}' because settings in section '{section_name}' ({section_key}) are frozen with --freeze-settings-in-sections",
+                    )
+            if frozen_keys is not None and k in frozen_keys:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"not possible to set '{k}' because this setting is frozen with --freeze-specific-settings",
+                )
+            if hide_ui_dir_config and k in restricted_opts:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"not possible to set '{k}' because it is restricted with --hide_ui_dir_config",
+                )
+
         ckpt_opt = shared.opts.data_labels.get("sd_model_checkpoint")
         target_info = sd_models.checkpoint_aliases.get(checkpoint_name) if checkpoint_name is not None else None
         current_info = getattr(sd_models.model_data.sd_model, "sd_checkpoint_info", None)
@@ -1311,11 +1354,7 @@ class Api:
         def _apply_one(key, val, *, run_callbacks=True):
             had_key = key in shared.opts.data
             old_val = shared.opts.data.get(key)
-            changed = (
-                shared.opts.set(key, val, is_api=True)
-                if run_callbacks and not (checkpoint_switching and key == "sd_model_checkpoint")
-                else shared.opts.set(key, val, is_api=True, run_callbacks=run_callbacks)
-            )
+            changed = shared.opts.set(key, val, is_api=True, run_callbacks=run_callbacks)
             if changed:
                 applied.append((key, had_key, old_val))
 
