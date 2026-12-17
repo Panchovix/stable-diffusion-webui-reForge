@@ -1,7 +1,9 @@
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import types
 from unittest import mock
 
@@ -85,7 +87,7 @@ def _check_token_counter_bindings_and_js():
 
     assert "function recalculate_all_prompt_tokens()" in js_src
 
-    node_bin = subprocess.run(["which", "node"], capture_output=True, text=True).stdout.strip()
+    node_bin = shutil.which("node")
     if node_bin:
         js_harness = r"""
 const fs = require("fs");
@@ -123,6 +125,8 @@ assert.deepStrictEqual(clicked, ["txt2img_pos", "video_pos"]);
 """
         res = subprocess.run([node_bin, "-e", js_harness, js_path], capture_output=True, text=True, check=True)
         assert res.returncode == 0
+    else:
+        print("SKIP (1 JS harness check omitted): node not found in PATH")
 
 
 def _check_alter_sampler_resolves_dynamic_scheduler():
@@ -165,11 +169,30 @@ def _check_alter_sampler_resolves_dynamic_scheduler():
 
 
 def main():
+    checks = (
+        ("_check_update_token_counter_tooltip_and_models", _check_update_token_counter_tooltip_and_models),
+        ("_check_token_counter_bindings_and_js", _check_token_counter_bindings_and_js),
+        ("_check_alter_sampler_resolves_dynamic_scheduler", _check_alter_sampler_resolves_dynamic_scheduler),
+    )
+    results = {}
     with tempfile.TemporaryDirectory() as data:
         _bootstrap_cpu(data)
-        _check_update_token_counter_tooltip_and_models()
-        _check_token_counter_bindings_and_js()
-        _check_alter_sampler_resolves_dynamic_scheduler()
+        for name, fn in checks:
+            try:
+                fn()
+                results[name] = (True, None)
+            except Exception as exc:
+                results[name] = (False, f"{type(exc).__name__}: {exc}")
+                traceback.print_exc()
+    for name, (ok, err) in results.items():
+        if ok:
+            print(f"ok    {name}")
+        else:
+            print(f"FAIL  {name} ({err})")
+    failed = sum(not ok for ok, _ in results.values())
+    if failed:
+        print(f"test_token_counter_ux: FAILED ({failed}/{len(results)})")
+        return 1
     print("test_token_counter_ux: ALL PASSED")
     return 0
 

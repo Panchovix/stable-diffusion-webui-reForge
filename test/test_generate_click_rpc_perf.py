@@ -3,12 +3,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import traceback
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CN_ROOT = os.path.join(ROOT, "extensions-builtin", "sd_forge_controlnet")
 PRE_ROOT = os.path.join(ROOT, "extensions-builtin", "forge_legacy_preprocessors")
 ADETAILER_ROOT = os.path.join(os.path.dirname(ROOT), "ext-forks", "ADetailer-reForge")
+ADETAILER_CHECK_COUNT = 9
 
 
 def _block_fns(demo):
@@ -482,7 +484,8 @@ def _check_adetailer():
 
 def run_checks():
     paths = [ROOT, PRE_ROOT, CN_ROOT]
-    has_adetailer = os.path.isdir(ADETAILER_ROOT)
+    adetailer_pkg_dir = os.path.join(ADETAILER_ROOT, "lib_adetailer")
+    has_adetailer = os.path.isdir(adetailer_pkg_dir)
     if has_adetailer:
         paths.append(ADETAILER_ROOT)
     for path in paths:
@@ -491,15 +494,25 @@ def run_checks():
 
     importlib.import_module("modules.gradio_extensions")
     checks = {}
-    checks.update(_check_controlnet())
-    if has_adetailer:
-        checks.update(_check_adetailer())
-    else:
-        print(f"SKIP ADetailer RPC checks (missing {ADETAILER_ROOT})")
+    try:
+        try:
+            checks.update(_check_controlnet())
+        except Exception as exc:
+            checks[f"ControlNet RPC checks: raised {type(exc).__name__}: {exc}"] = False
+            traceback.print_exc()
+        if has_adetailer:
+            try:
+                checks.update(_check_adetailer())
+            except Exception as exc:
+                checks[f"ADetailer RPC checks: raised {type(exc).__name__}: {exc}"] = False
+                traceback.print_exc()
+        else:
+            print(f"SKIP ({ADETAILER_CHECK_COUNT} ADetailer checks omitted): missing {adetailer_pkg_dir}")
+    finally:
+        for name, ok in checks.items():
+            print(f"{'ok  ' if ok else 'FAIL'} {name}")
 
     failed = [name for name, ok in checks.items() if not ok]
-    for name, ok in checks.items():
-        print(f"{'ok  ' if ok else 'FAIL'} {name}")
     return len(failed)
 
 

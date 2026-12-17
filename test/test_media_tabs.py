@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import traceback
 import types
 from unittest import mock
 
@@ -1316,22 +1317,34 @@ def run_checks():
     from modules import scripts, ui
 
     checks = {}
-    checks["runners: load_scripts makes scripts_video and scripts_audio"] = isinstance(scripts.scripts_video, scripts.ScriptRunner) and isinstance(scripts.scripts_audio, scripts.ScriptRunner)
-    demo = ui.create_ui()
-    family_checks(checks)
-    runner_checks(checks, demo)
-    ui_checks(checks, demo)
-    video_mode_checks(checks)
-    audio_recipe_checks(checks)
-    tabs1_bugfix_checks(checks)
-    tabs2_bugfix_checks(checks)
-    model_selector_checks(checks, demo)
-    generation_checks(checks)
-    token_length_checks(checks)
-    opt_in_checks(checks, demo)
-
-    for name, ok in checks.items():
-        print(f"{'ok' if ok else 'FAIL'}  {name}")
+    try:
+        checks["runners: load_scripts makes scripts_video and scripts_audio"] = isinstance(scripts.scripts_video, scripts.ScriptRunner) and isinstance(scripts.scripts_audio, scripts.ScriptRunner)
+        demo = ui.create_ui()
+        groups = (
+            ("family_checks", lambda: family_checks(checks)),
+            ("runner_checks", lambda: runner_checks(checks, demo)),
+            ("ui_checks", lambda: ui_checks(checks, demo)),
+            ("video_mode_checks", lambda: video_mode_checks(checks)),
+            ("audio_recipe_checks", lambda: audio_recipe_checks(checks)),
+            ("tabs1_bugfix_checks", lambda: tabs1_bugfix_checks(checks)),
+            ("tabs2_bugfix_checks", lambda: tabs2_bugfix_checks(checks)),
+            ("model_selector_checks", lambda: model_selector_checks(checks, demo)),
+            ("generation_checks", lambda: generation_checks(checks)),
+            ("token_length_checks", lambda: token_length_checks(checks)),
+            ("opt_in_checks", lambda: opt_in_checks(checks, demo)),
+        )
+        for group_name, fn in groups:
+            try:
+                fn()
+            except Exception as exc:
+                checks[f"{group_name}: raised {type(exc).__name__}: {exc}"] = False
+                traceback.print_exc()
+    except Exception as exc:
+        checks[f"run_checks setup: raised {type(exc).__name__}: {exc}"] = False
+        traceback.print_exc()
+    finally:
+        for name, ok in checks.items():
+            print(f"{'ok' if ok else 'FAIL'}  {name}")
     return sum(not ok for ok in checks.values())
 
 

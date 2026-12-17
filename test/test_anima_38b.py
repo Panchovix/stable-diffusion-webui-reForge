@@ -164,7 +164,17 @@ def run_checks():
     except RuntimeError as e:
         missing_conn_err = str(e)
 
+    checks["C1: bundle detection, clean splitting, and error guard"] = (
+        anima38b.is_v2_bundle(raw_sd, meta)
+        and not anima38b.is_v2_bundle({"net.blocks.0.weight": torch.zeros(2, 2)}, {})
+        and set(clean_sd) == {"net.blocks.0.weight"}
+        and set(conn_sd) == {"semantic_resampler.query_tokens", "quality_anchor.layer_mix_logits"}
+        and missing_conn_err is not None and "no connector tensors" in missing_conn_err
+    )
+
     real_headers_ok = True
+    local_headers_checked = 0
+    local_headers_omitted = 0
     if os.path.isfile(REAL_V2_BUNDLE):
         hdr_v2 = _read_header(REAL_V2_BUNDLE)
         meta_v2 = hdr_v2.get("__metadata__") or {}
@@ -175,28 +185,38 @@ def run_checks():
             and len(conn_keys) == 190
             and not any(k.startswith("net.anima_v2_connector.") for k in clean_keys)
         )
+        local_headers_checked += 1
     else:
-        print(f"SKIP real v2 bundle header check (missing {REAL_V2_BUNDLE})")
+        local_headers_omitted += 1
+        print(f"SKIP (1 check omitted): real v2 bundle header check (missing {REAL_V2_BUNDLE})")
     if os.path.isfile(REAL_QWEN35_4B):
         hdr_q = _read_header(REAL_QWEN35_4B)
         real_headers_ok &= anima38b.is_qwen35_4b_header(hdr_q)
+        local_headers_checked += 1
     else:
-        print(f"SKIP real Qwen3.5 4B header check (missing {REAL_QWEN35_4B})")
+        local_headers_omitted += 1
+        print(f"SKIP (1 check omitted): real Qwen3.5 4B header check (missing {REAL_QWEN35_4B})")
     if os.path.isfile(REAL_V1_ADAPTER):
         with mock.patch.object(role_loader, "role_roots", return_value=[os.path.dirname(REAL_V1_ADAPTER)]):
             found_adapters = anima38b.find_adapters()
         real_headers_ok &= os.path.basename(REAL_V1_ADAPTER) in found_adapters
+        local_headers_checked += 1
     else:
-        print(f"SKIP real v1 adapter discovery check (missing {REAL_V1_ADAPTER})")
+        local_headers_omitted += 1
+        print(f"SKIP (1 check omitted): real v1 adapter discovery check (missing {REAL_V1_ADAPTER})")
 
-    checks["C1: bundle detection, clean splitting, error guard, and local checkpoint header checks"] = (
-        anima38b.is_v2_bundle(raw_sd, meta)
-        and not anima38b.is_v2_bundle({"net.blocks.0.weight": torch.zeros(2, 2)}, {})
-        and set(clean_sd) == {"net.blocks.0.weight"}
-        and set(conn_sd) == {"semantic_resampler.query_tokens", "quality_anchor.layer_mix_logits"}
-        and missing_conn_err is not None and "no connector tensors" in missing_conn_err
-        and real_headers_ok
-    )
+    local_headers_total = local_headers_checked + local_headers_omitted
+    if local_headers_checked == 0:
+        unit = "check" if local_headers_omitted == 1 else "checks"
+        checks["C1b: local checkpoint header checks"] = (
+            "SKIP",
+            f"SKIP ({local_headers_omitted} local header {unit} omitted): C1b: local checkpoint header checks (no local checkpoint files found)",
+        )
+    elif local_headers_omitted == 0:
+        checks["C1b: local checkpoint header checks"] = real_headers_ok
+    else:
+        unit = "check" if local_headers_omitted == 1 else "checks"
+        checks[f"C1b: local checkpoint header checks ({local_headers_checked}/{local_headers_total} checked; {local_headers_omitted} local header {unit} omitted)"] = real_headers_ok
 
     # C2: QualityAnchoredSemanticConnectorV2 synthetic forward, timestep sensitivity, and strength=0 parity
     native_adapter = make_tiny_llm_adapter(model_dim=64, num_heads=1, num_layers=6)
@@ -604,9 +624,15 @@ def run_checks():
         and ckpt[1] is anima_family
     )
 
-    failed = [name for name, ok in checks.items() if not ok]
-    for name, ok in checks.items():
-        print(f"{'ok' if ok else 'FAIL'}  {name}")
+    failed = []
+    for name, outcome in checks.items():
+        if isinstance(outcome, tuple) and len(outcome) == 2 and outcome[0] == "SKIP":
+            print(outcome[1])
+        else:
+            ok = bool(outcome)
+            if not ok:
+                failed.append(name)
+            print(f"{'ok' if ok else 'FAIL'}  {name}")
     return len(failed)
 
 

@@ -343,12 +343,23 @@ def settings_reload_checks():
         same_upd = rev_ui.next_model_revision()
         shared.opts.data["samples_format"] = "webp"
         unrelated_upd = rev_ui.next_model_revision()
+        rev_after_unrelated = rev_ui._model_rev
         shared.opts.data["sd_vae"] = "some_vae.safetensors"
         vae_changed_val = rev_ui.next_model_revision()
+        shared.opts.data["sd_text_encoder"] = "t5xxl.safetensors"
+        te_changed_val = rev_ui.next_model_revision()
+        shared.opts.data["sd_checkpoint_load_mode"] = "Load on Generation"
+        load_mode_changed_val = rev_ui.next_model_revision()
         shared.opts.data["sd_model_checkpoint"] = "b.safetensors"
         ckpt_changed_val = rev_ui.next_model_revision()
-    checks["UiSettings.next_model_revision skips unrelated edits and bumps revision when model or VAE state changes"] = (
-        isinstance(same_upd, dict) and isinstance(unrelated_upd, dict) and vae_changed_val == "1" and ckpt_changed_val == "2"
+    checks["UiSettings.next_model_revision skips unrelated edits and bumps revision when model, VAE, TE, or load_mode state changes"] = (
+        same_upd == gr.skip()
+        and unrelated_upd == gr.skip()
+        and rev_after_unrelated == 0
+        and vae_changed_val == "1"
+        and te_changed_val == "2"
+        and load_mode_changed_val == "3"
+        and ckpt_changed_val == "4"
     )
 
     # 5. Apply settings submit routes errors to result (not model_revision), run_settings handles save AssertionError/OSError,

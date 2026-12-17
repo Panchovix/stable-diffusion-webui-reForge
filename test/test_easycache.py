@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COMFYUI_CLONE_DIR = "/var/tmp/sd-refs/comfyui-head"
 
 
 def make_toy_base_model(kind="dit", channels=4):
@@ -119,7 +120,20 @@ def run_checks():
         level == "ok"
         for level, _ in recipes_check.verify_local(contract_recipes, os.path.join(ROOT, "modules_forge", "comfy_recipes"))
     )
-    clone_dir = "/var/tmp/sd-refs/comfyui-head"
+    checks["contract registers 9 easycache copies (local_delta=null) + 2 local funcs without runtime comfy_api or changing families"] = (
+        first_line == "from __future__ import annotations"
+        and "comfy_api" not in sys.modules
+        and all(k in contract_recipes and contract_recipes[k].get("local_delta") is None for k in expected_copies)
+        and contract_recipes.get("easycache.easycache", {}).get("kind") == "local"
+        and contract_recipes.get("easycache.lazycache", {}).get("kind") == "local"
+        and local_ok
+        and family_hints.RECIPES["easycache"]["universal"] is True
+        and family_hints.RECIPES["lazycache"]["universal"] is True
+        and all("easycache" not in h.get("recipes", ()) and "lazycache" not in h.get("recipes", ()) for h in family_hints.HINTS.values())
+    )
+
+    clone_dir = COMFYUI_CLONE_DIR
+    upstream_parity_count = len(expected_copies)
     if os.path.isdir(clone_dir):
         saved_git_env = {k: os.environ.get(k) for k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")}
         os.environ["GIT_CONFIG_COUNT"] = "1"
@@ -136,22 +150,14 @@ def run_checks():
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+        checks[f"upstream ComfyUI easycache recipe parity ({upstream_parity_count} copies verified against comfyui-head)"] = (
+            clone_problems == 0
+        )
     else:
-        print(f"SKIP upstream ComfyUI easycache recipe parity check (missing {clone_dir})")
-        clone_problems = 0
-
-    checks["contract registers 9 easycache copies (local_delta=null) + 2 local funcs without runtime comfy_api or changing families"] = (
-        first_line == "from __future__ import annotations"
-        and "comfy_api" not in sys.modules
-        and all(k in contract_recipes and contract_recipes[k].get("local_delta") is None for k in expected_copies)
-        and contract_recipes.get("easycache.easycache", {}).get("kind") == "local"
-        and contract_recipes.get("easycache.lazycache", {}).get("kind") == "local"
-        and local_ok
-        and clone_problems == 0
-        and family_hints.RECIPES["easycache"]["universal"] is True
-        and family_hints.RECIPES["lazycache"]["universal"] is True
-        and all("easycache" not in h.get("recipes", ()) and "lazycache" not in h.get("recipes", ()) for h in family_hints.HINTS.values())
-    )
+        checks["upstream ComfyUI easycache recipe parity"] = (
+            "SKIP",
+            f"SKIP ({upstream_parity_count} upstream parity checks omitted): comfyui-head not found at {clone_dir}",
+        )
 
     # Helper to run native sampling with various latent shapes (4D DiT, 5D video, AV list)
     sigmas_8 = torch.tensor([14.0, 10.0, 7.0, 5.0, 3.0, 2.0, 1.0, 0.5, 0.0])
@@ -660,9 +666,15 @@ def run_checks():
         and req_rec.recipes == {"easycache": {"reuse_threshold": 0.25}}
     )
 
-    failed = [name for name, ok in checks.items() if not ok]
-    for name, ok in checks.items():
-        print(f"{'ok' if ok else 'FAIL'}  {name}")
+    failed = []
+    for name, outcome in checks.items():
+        if isinstance(outcome, tuple) and len(outcome) == 2 and outcome[0] == "SKIP":
+            print(outcome[1])
+        else:
+            ok = bool(outcome)
+            if not ok:
+                failed.append(name)
+            print(f"{'ok' if ok else 'FAIL'}  {name}")
     return len(failed)
 
 
