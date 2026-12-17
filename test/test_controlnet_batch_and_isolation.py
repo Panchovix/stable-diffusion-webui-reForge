@@ -46,6 +46,7 @@ def run_checks() -> dict[str, bool]:
             sys.path.insert(0, p)
 
     from lib_controlnet import external_code, global_state, infotext as cn_infotext, utils as cn_utils
+    from lib_controlnet.controlnet_ui.controlnet_ui_group import ControlNetUiGroup
     from lib_controlnet.enums import InputMode
 
     cn_path = os.path.join(CN_ROOT, "scripts", "controlnet.py")
@@ -172,7 +173,7 @@ def run_checks() -> dict[str, bool]:
     expected_u1_infotext = cn_infotext.serialize_unit(
         external_code.ControlNetUnit(enabled=True, module="canny", model="plain1 [2]")
     )
-    checks["ext_controlnet#1: unit 0 setup failure is isolated, infotext has ONLY ControlNet 1, no KeyError across phases"] = (
+    checks["unit 0 setup failure is isolated, infotext has only ControlNet 1, no KeyError across phases"] = (
         setup_seen == ["plain0 [1]", "plain1 [2]"]
         and 0 not in cn_script.current_params
         and 1 in cn_script.current_params
@@ -184,7 +185,7 @@ def run_checks() -> dict[str, bool]:
         and "ControlNet unit 0 setup" in err_buf1.getvalue()
     )
 
-    # 2. Per-unit failure isolation during process_before_every_sampling() and postprocess_batch_list() (SD + native)
+    # 2. Per-unit failure isolation during process_before_every_sampling() (SD + native) removes failed unit infotext & disables postprocess; postprocess failure is also isolated
     cn_script2 = cn_mod.ControlNetForForgeOfficial()
     u_a = external_code.ControlNetUnit(enabled=True, module="canny", model="m0 [1]")
     u_b = external_code.ControlNetUnit(enabled=True, module="canny", model="m1 [2]")
@@ -196,17 +197,15 @@ def run_checks() -> dict[str, bool]:
         params.control_cond_for_hr_fix = params.control_cond
 
     before_runs = []
-    post_runs = []
+    post_after_before_fail = []
 
     def fail0_before(p, unit, params, *args, **kwargs):
         if unit.model == "m0 [1]":
             raise RuntimeError("before sampling failed")
         before_runs.append(unit.model)
 
-    def fail0_after(p, unit, params, pp, *args, **kwargs):
-        if unit.model == "m0 [1]":
-            raise RuntimeError("postprocess failed")
-        post_runs.append(unit.model)
+    def record_after(p, unit, params, pp, *args, **kwargs):
+        post_after_before_fail.append(unit.model)
 
     p2 = make_p()
     err_buf2 = io.StringIO()
@@ -215,14 +214,37 @@ def run_checks() -> dict[str, bool]:
          mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()), \
          mock.patch.object(cn_script2, "process_unit_after_click_generate", side_effect=ok_setup), \
          mock.patch.object(cn_script2, "process_unit_before_every_sampling", side_effect=fail0_before), \
-         mock.patch.object(cn_script2, "process_unit_after_every_sampling", side_effect=fail0_after), \
+         mock.patch.object(cn_script2, "process_unit_after_every_sampling", side_effect=record_after), \
          contextlib.redirect_stderr(err_buf2):
         cn_script2.process(p2, u_a, u_b)
+        had_cn0_before_sampling = "ControlNet 0" in p2.extra_generation_params
         cn_script2.process_before_every_sampling(p2, u_a, u_b)
         cn_script2.postprocess_batch_list(p2, types.SimpleNamespace(), u_a, u_b)
 
+    cn_script_post = cn_mod.ControlNetForForgeOfficial()
+    post_runs = []
+
+    def fail0_after(p, unit, params, pp, *args, **kwargs):
+        if unit.model == "m0 [1]":
+            raise RuntimeError("postprocess failed")
+        post_runs.append(unit.model)
+
+    p_post = make_p()
+    err_buf_post = io.StringIO()
+    with mock.patch.object(global_state, "controlnet_filename_dict", {"None": "none", "m0 [1]": "/x/m0.safetensors", "m1 [2]": "/x/m1.safetensors"}), \
+         mock.patch.object(model_index, "control_file", return_value=None), \
+         mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()), \
+         mock.patch.object(cn_script_post, "process_unit_after_click_generate", side_effect=ok_setup), \
+         mock.patch.object(cn_script_post, "process_unit_before_every_sampling", return_value=None), \
+         mock.patch.object(cn_script_post, "process_unit_after_every_sampling", side_effect=fail0_after), \
+         contextlib.redirect_stderr(err_buf_post):
+        cn_script_post.process(p_post, u_a, u_b)
+        cn_script_post.process_before_every_sampling(p_post, u_a, u_b)
+        cn_script_post.postprocess_batch_list(p_post, types.SimpleNamespace(), u_a, u_b)
+
     native_runs = []
     native_p = make_p()
+    native_p.extra_generation_params = {"ControlNet 0": "u0", "ControlNet 1": "u1"}
     native_p.sd_model = types.SimpleNamespace(
         family=types.SimpleNamespace(sampling_mode="native", label="Flux", name="flux", recipes=()),
         is_sdxl=False,
@@ -245,18 +267,24 @@ def run_checks() -> dict[str, bool]:
          contextlib.redirect_stderr(err_buf_native):
         cn_script_native.process_before_every_sampling(native_p, u_a, u_b)
 
-    checks["ext_controlnet#1: unit 0 failure in before_sampling/postprocess/native_unit does not block unit 1"] = (
-        before_runs == ["m1 [2]"]
-        and post_runs == ["m1 [2]"]
-        and "ControlNet 0" in p2.extra_generation_params
+    checks["unit 0 failure in before_sampling removes infotext, clears current_params[0], skips postprocess, and isolates sibling unit (SD + native)"] = (
+        had_cn0_before_sampling
+        and before_runs == ["m1 [2]"]
+        and post_after_before_fail == ["m1 [2]"]
+        and cn_script2.current_params.get(0) is None
+        and "ControlNet 0" not in p2.extra_generation_params
         and "ControlNet 1" in p2.extra_generation_params
         and "ControlNet unit 0 before sampling" in err_buf2.getvalue()
-        and "ControlNet unit 0 postprocess" in err_buf2.getvalue()
         and native_runs == ["m1 [2]"]
+        and cn_script_native.current_params.get(0) is None
+        and "ControlNet 0" not in native_p.extra_generation_params
+        and "ControlNet 1" in native_p.extra_generation_params
         and "ControlNet unit 0 before sampling" in err_buf_native.getvalue()
+        and post_runs == ["m1 [2]"]
+        and "ControlNet unit 0 postprocess" in err_buf_post.getvalue()
     )
 
-    # 3. native_skip (reason is not None) still sets current_params[0]=None, preserves infotext for skipped unit, and runs unit 1
+    # 3. native_skip (reason is not None) sets current_params[0]=None, preserves infotext key order (ControlNet 0 before No effect on this family), strips union type, runs unit 1
     cn_script_skip = cn_mod.ControlNetForForgeOfficial()
     u_patch = external_code.ControlNetUnit(enabled=True, module="canny", model="lllite [1]", union_control_type="Hard Edge")
     u_plain = external_code.ControlNetUnit(enabled=True, module="canny", model="plain [2]")
@@ -274,16 +302,150 @@ def run_checks() -> dict[str, bool]:
         cn_script_skip.process(p_skip, u_patch, u_plain)
         cn_script_skip.process_before_every_sampling(p_skip, u_patch, u_plain)
 
-    checks["ext_controlnet#1: native_skip sets current_params[0]=None, strips union type on ControlNet 0, runs unit 1"] = (
+    skip_param_keys = list(p_skip.extra_generation_params.keys())
+    checks["native_skip preserves infotext key order (ControlNet 0 before No effect on this family), strips union type, runs unit 1"] = (
         cn_script_skip.current_params.get(0) is None
         and cn_script_skip.current_params.get(1) is not None
         and skip_before == ["plain [2]"]
         and p_skip.extra_generation_params.get("ControlNet 0") == cn_infotext.serialize_unit(external_code.ControlNetUnit(enabled=True, module="canny", model="lllite [1]"))
         and "ControlNet 1" in p_skip.extra_generation_params
+        and "No effect on this family" in p_skip.extra_generation_params
+        and skip_param_keys.index("ControlNet 0") < skip_param_keys.index("No effect on this family")
+        and skip_param_keys.index("ControlNet 1") < skip_param_keys.index("No effect on this family")
     )
 
-    # 4. InputMode.BATCH with batch_input_gallery + batch_mask_gallery (Batch Upload tab path)
+    # 3b. Failed unit during setup (e.g. missing model after preprocessor ran) does not leak a detect map into extra_result_images
+    cn_script_dm = cn_mod.ControlNetForForgeOfficial()
+    img_fail_arr = np.full((16, 16, 3), (220, 10, 10), dtype=np.uint8)
+    img_ok_arr = np.full((16, 16, 3), (10, 220, 40), dtype=np.uint8)
+    u_missing_model = external_code.ControlNetUnit(
+        enabled=True,
+        module="canny",
+        model="None",
+        image={"image": img_fail_arr, "mask": np.zeros_like(img_fail_arr)},
+        save_detected_map=True,
+    )
+    u_valid_model = external_code.ControlNetUnit(
+        enabled=True,
+        module="canny",
+        model="ok_model [1]",
+        image={"image": img_ok_arr, "mask": np.zeros_like(img_ok_arr)},
+        save_detected_map=True,
+    )
+    p_dm = make_p()
+    err_buf_dm = io.StringIO()
+    with mock.patch.object(global_state, "controlnet_filename_dict", {"None": "none", "ok_model [1]": "/x/ok.safetensors"}), \
+         mock.patch.object(global_state, "get_controlnet_filename", return_value="/x/ok.safetensors"), \
+         mock.patch.object(model_index, "control_file", return_value=None), \
+         mock.patch.object(global_state, "get_preprocessor", return_value=prep_needs_model), \
+         mock.patch.object(cn_mod, "load_control_model", return_value=DummyModel("ok_model [1]")), \
+         contextlib.redirect_stderr(err_buf_dm):
+        cn_script_dm.process(p_dm, u_missing_model, u_valid_model)
+
+    checks["failed setup unit with missing model does not leak detect map into extra_result_images"] = (
+        0 not in cn_script_dm.current_params
+        and 1 in cn_script_dm.current_params
+        and "ControlNet 0" not in p_dm.extra_generation_params
+        and "ControlNet 1" in p_dm.extra_generation_params
+        and len(p_dm.extra_result_images) == 1
+        and tuple(p_dm.extra_result_images[0][0, 0].tolist()) == (10, 220, 40)
+        and "ControlNet unit 0 setup" in err_buf_dm.getvalue()
+    )
+
+    # 3c. Multi-Inputs unit with unreadable/nonexistent/corrupt file in get_enabled_units / process is isolated so sibling valid unit still applies
     with tempfile.TemporaryDirectory() as td:
+        missing_multi = os.path.join(td, "missing_multi.png")
+        corrupt_multi = os.path.join(td, "corrupt_multi.png")
+        with open(corrupt_multi, "wb") as f:
+            f.write(b"not-a-valid-image")
+
+        u_bad_merge_missing = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.MERGE,
+            multi_inputs_gallery=[{"name": missing_multi}],
+            module="none",
+            model="None",
+        )
+        u_bad_merge_corrupt = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.MERGE,
+            multi_inputs_gallery=[{"name": corrupt_multi}],
+            module="none",
+            model="None",
+        )
+        u_sibling = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.SIMPLE,
+            image={"image": img_ok_arr, "mask": np.zeros_like(img_ok_arr)},
+            module="none",
+            model="None",
+        )
+
+        cn_script_multi = cn_mod.ControlNetForForgeOfficial()
+        multi_before = []
+        multi_post = []
+        p_multi = make_p()
+        err_buf_multi = io.StringIO()
+        with mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()), \
+             mock.patch.object(cn_script_multi, "process_unit_before_every_sampling", side_effect=lambda p, u, pr, *a, **kw: multi_before.append(u)), \
+             mock.patch.object(cn_script_multi, "process_unit_after_every_sampling", side_effect=lambda p, u, pr, pp, *a, **kw: multi_post.append(u)), \
+             contextlib.redirect_stderr(err_buf_multi):
+            unfolded_enabled = cn_script_multi.get_enabled_units((u_bad_merge_missing, u_bad_merge_corrupt, u_sibling))
+            cn_script_multi.process(p_multi, u_bad_merge_missing, u_bad_merge_corrupt, u_sibling)
+            cn_script_multi.process_before_every_sampling(p_multi, u_bad_merge_missing, u_bad_merge_corrupt, u_sibling)
+            cn_script_multi.postprocess_batch_list(p_multi, types.SimpleNamespace(), u_bad_merge_missing, u_bad_merge_corrupt, u_sibling)
+
+        checks["multi-inputs unit with nonexistent or corrupt file is isolated in get_enabled_units and process while sibling unit applies"] = (
+            len(unfolded_enabled) == 1
+            and unfolded_enabled[0] is u_sibling
+            and 0 in cn_script_multi.current_params
+            and len(cn_script_multi.current_params) == 1
+            and len(multi_before) == 1
+            and multi_before[0] is u_sibling
+            and len(multi_post) == 1
+            and multi_post[0] is u_sibling
+            and "ControlNet 0" in p_multi.extra_generation_params
+            and "ControlNet 1" not in p_multi.extra_generation_params
+            and "ControlNet unit 0 multi-inputs" in err_buf_multi.getvalue()
+            and "ControlNet unit 1 multi-inputs" in err_buf_multi.getvalue()
+        )
+
+    # 3d. UI tab binding separates InputMode.BATCH (Batch Folder) and InputMode.BATCH_UPLOAD (Batch Upload)
+    class _DummyTab:
+        def __init__(self):
+            self.fn = None
+            self.outputs = None
+
+        def select(self, fn=None, inputs=None, outputs=None, **kwargs):
+            self.fn = fn
+            self.outputs = outputs
+
+    fake_ui_group = types.SimpleNamespace(
+        upload_tab=_DummyTab(),
+        batch_tab=_DummyTab(),
+        batch_upload_tab=_DummyTab(),
+        multi_inputs_upload_tab=_DummyTab(),
+        input_mode="input_mode_state",
+    )
+    ControlNetUiGroup.register_input_mode_sync([fake_ui_group])
+    checks["UI tab sync binds batch_tab to InputMode.BATCH and batch_upload_tab to InputMode.BATCH_UPLOAD"] = (
+        fake_ui_group.upload_tab.fn() is InputMode.SIMPLE
+        and fake_ui_group.batch_tab.fn() is InputMode.BATCH
+        and fake_ui_group.batch_upload_tab.fn() is InputMode.BATCH_UPLOAD
+        and fake_ui_group.multi_inputs_upload_tab.fn() is InputMode.MERGE
+        and external_code.ControlNetUnit.from_dict({"input_mode": "batch_upload"}).input_mode is InputMode.BATCH_UPLOAD
+    )
+
+    # 4. Batch Upload (InputMode.BATCH_UPLOAD) vs Batch Folder (InputMode.BATCH) precedence and API fallback
+    with tempfile.TemporaryDirectory() as td:
+        folder_imgs = os.path.join(td, "folder_imgs")
+        folder_masks = os.path.join(td, "folder_masks")
+        os.makedirs(folder_imgs)
+        os.makedirs(folder_masks)
+
+        _save_png(os.path.join(folder_imgs, "f0.png"), (15, 25, 235))
+        _save_png(os.path.join(folder_masks, "fm0.png"), (111, 111, 111))
+
         g_img0 = os.path.join(td, "g0.png")
         g_img1 = os.path.join(td, "g1.png")
         g_mask0 = os.path.join(td, "m0.png")
@@ -296,7 +458,35 @@ def run_checks() -> dict[str, bool]:
         with open(g_bad, "wb") as f:
             f.write(b"not-a-valid-png")
 
-        # 4a. 1:1 gallery + mask gallery with empty batch_image_dir
+        prep = DummyPrep()
+
+        # 4a. InputMode.BATCH with BOTH batch_image_dir (+ batch_mask_dir) AND leftover batch_input_gallery uses folder + folder masks
+        u_folder_wins = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.BATCH,
+            batch_image_dir=folder_imgs,
+            batch_mask_dir=folder_masks,
+            batch_input_gallery=[{"name": g_img0}, {"name": g_img1}],
+            batch_mask_gallery=[{"name": g_mask0}, {"name": g_mask1}],
+            module="none",
+            model="None",
+        )
+        folder_wins_list, _ = cn_script.get_input_data(make_p(), u_folder_wins, prep, 16, 16)
+
+        # 4b. InputMode.BATCH_UPLOAD with BOTH batch_image_dir AND batch_input_gallery uses gallery + gallery masks
+        u_upload_wins = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.BATCH_UPLOAD,
+            batch_image_dir=folder_imgs,
+            batch_mask_dir=folder_masks,
+            batch_input_gallery=[{"name": g_img0}, {"name": g_img1}],
+            batch_mask_gallery=[{"name": g_mask0}, {"name": g_mask1}],
+            module="none",
+            model="None",
+        )
+        upload_wins_list, _ = cn_script.get_input_data(make_p(), u_upload_wins, prep, 16, 16)
+
+        # 4c. API compatibility: InputMode.BATCH with empty batch_image_dir and batch_input_gallery still reads gallery
         u_gallery = external_code.ControlNetUnit(
             enabled=True,
             input_mode=InputMode.BATCH,
@@ -309,16 +499,15 @@ def run_checks() -> dict[str, bool]:
         )
         p_gal = make_p()
         p_gal.batch_size = 2
-        prep = DummyPrep()
         input_list, _ = cn_script.get_input_data(p_gal, u_gallery, prep, 16, 16)
         params_gal = cn_mod.ControlNetCachedParameters()
         with mock.patch.object(global_state, "get_preprocessor", return_value=prep):
             cn_script.process_unit_after_click_generate(p_gal, u_gallery, params_gal)
 
-        # 4b. Single mask broadcast + corrupt mask skipped + corrupt image skipped in gallery
+        # 4d. Single mask broadcast + corrupt image skipped in gallery
         u_gallery_mixed = external_code.ControlNetUnit(
             enabled=True,
-            input_mode=InputMode.BATCH,
+            input_mode=InputMode.BATCH_UPLOAD,
             batch_input_gallery=[{"name": g_img0}, {"name": g_bad}, {"name": g_img1}],
             batch_mask_gallery=[{"name": g_mask0}],
             module="none",
@@ -331,22 +520,33 @@ def run_checks() -> dict[str, bool]:
         finally:
             cn_mod.logger.removeHandler(handler_gal)
 
+        # 4e. Single image with corrupt mask raises ValueError (no silent mask drop)
         u_gallery_corrupt_mask = external_code.ControlNetUnit(
             enabled=True,
-            input_mode=InputMode.BATCH,
+            input_mode=InputMode.BATCH_UPLOAD,
             batch_input_gallery=[{"name": g_img0}],
             batch_mask_gallery=[{"name": g_bad}],
             module="none",
             model="None",
         )
-        corrupt_mask_list, _ = cn_script.get_input_data(make_p(), u_gallery_corrupt_mask, prep, 16, 16)
+        corrupt_mask_err = None
+        try:
+            cn_script.get_input_data(make_p(), u_gallery_corrupt_mask, prep, 16, 16)
+        except Exception as exc:
+            corrupt_mask_err = exc
 
-        checks["ext_controlnet#2: InputMode.BATCH reads batch_input_gallery & batch_mask_gallery in RGB, broadcasts/skips corrupt safely"] = (
-            len(input_list) == 2
+        checks["Batch Folder vs Batch Upload precedence, API gallery fallback, broadcast, and single corrupt mask raises ValueError"] = (
+            len(folder_wins_list) == 1
+            and tuple(folder_wins_list[0][0][0, 0].tolist()) == (15, 25, 235)
+            and tuple(folder_wins_list[0][1][0, 0].tolist()) == (111, 111, 111)
+            and len(upload_wins_list) == 2
+            and tuple(upload_wins_list[0][0][0, 0].tolist()) == (210, 30, 10)
+            and tuple(upload_wins_list[1][0][0, 0].tolist()) == (20, 190, 40)
+            and tuple(upload_wins_list[0][1][0, 0].tolist()) == (255, 0, 0)
+            and tuple(upload_wins_list[1][1][0, 0].tolist()) == (0, 255, 0)
+            and len(input_list) == 2
             and tuple(input_list[0][0][0, 0].tolist()) == (210, 30, 10)
             and tuple(input_list[1][0][0, 0].tolist()) == (20, 190, 40)
-            and tuple(input_list[0][1][0, 0].tolist()) == (255, 0, 0)
-            and tuple(input_list[1][1][0, 0].tolist()) == (0, 255, 0)
             and params_gal.control_cond.shape == (2, 3, 16, 16)
             and params_gal.control_mask.shape == (2, 1, 16, 16)
             and len(mixed_list) == 2
@@ -355,8 +555,130 @@ def run_checks() -> dict[str, bool]:
             and tuple(mixed_list[0][1][0, 0].tolist()) == (255, 0, 0)
             and tuple(mixed_list[1][1][0, 0].tolist()) == (255, 0, 0)
             and any(r.levelno == logging.WARNING and g_bad in r.getMessage() for r in handler_gal.records)
-            and len(corrupt_mask_list) == 1
-            and corrupt_mask_list[0][1] is None
+            and isinstance(corrupt_mask_err, ValueError)
+        )
+
+    # 4f. Corrupt mask in 3-image batch folder skips pair cleanly without misalignment; non-image files in mask dir filtered out; nonexistent batch_mask_dir raises FileNotFoundError
+    with tempfile.TemporaryDirectory() as td:
+        imgs3 = os.path.join(td, "imgs3")
+        masks_corrupt = os.path.join(td, "masks_corrupt")
+        masks_nonimg = os.path.join(td, "masks_nonimg")
+        missing_masks = os.path.join(td, "does_not_exist_masks")
+        os.makedirs(imgs3)
+        os.makedirs(masks_corrupt)
+        os.makedirs(masks_nonimg)
+
+        _save_png(os.path.join(imgs3, "01_r.png"), (200, 10, 10))
+        _save_png(os.path.join(imgs3, "02_g.png"), (10, 200, 10))
+        _save_png(os.path.join(imgs3, "03_b.png"), (10, 10, 200))
+
+        _save_png(os.path.join(masks_corrupt, "01_m0.png"), (50, 50, 50))
+        with open(os.path.join(masks_corrupt, "02_m1_corrupt.png"), "wb") as f:
+            f.write(b"corrupt-mask-bytes")
+        _save_png(os.path.join(masks_corrupt, "03_m2.png"), (180, 180, 180))
+
+        with open(os.path.join(masks_nonimg, "00_readme.txt"), "w", encoding="utf-8") as f:
+            f.write("not a mask")
+        with open(os.path.join(masks_nonimg, "Thumbs.db"), "wb") as f:
+            f.write(b"thumbs")
+        _save_png(os.path.join(masks_nonimg, "01_m0.png"), (40, 40, 40))
+        _save_png(os.path.join(masks_nonimg, "02_m1.png"), (120, 120, 120))
+        _save_png(os.path.join(masks_nonimg, "03_m2.png"), (220, 220, 220))
+
+        imgs1 = os.path.join(td, "imgs1")
+        masks1_corrupt = os.path.join(td, "masks1_corrupt")
+        os.makedirs(imgs1)
+        os.makedirs(masks1_corrupt)
+        _save_png(os.path.join(imgs1, "01_r.png"), (200, 10, 10))
+        with open(os.path.join(masks1_corrupt, "01_bad.png"), "wb") as f:
+            f.write(b"corrupt-single-mask")
+
+        u_corrupt_mid = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.BATCH,
+            batch_image_dir=imgs3,
+            batch_mask_dir=masks_corrupt,
+            module="none",
+            model="None",
+        )
+        p_corrupt_mid = make_p()
+        p_corrupt_mid.batch_size = 2
+        corrupt_mid_list, _ = cn_script.get_input_data(p_corrupt_mid, u_corrupt_mid, DummyPrep(), 16, 16)
+        params_corrupt_mid = cn_mod.ControlNetCachedParameters()
+        with mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()):
+            cn_script.process_unit_after_click_generate(p_corrupt_mid, u_corrupt_mid, params_corrupt_mid)
+
+        u_single_corrupt_mask_dir = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.BATCH,
+            batch_image_dir=imgs1,
+            batch_mask_dir=masks1_corrupt,
+            module="none",
+            model="None",
+        )
+        single_corrupt_dir_err = None
+        try:
+            cn_script.get_input_data(make_p(), u_single_corrupt_mask_dir, DummyPrep(), 16, 16)
+        except Exception as exc:
+            single_corrupt_dir_err = exc
+
+        u_nonimg_masks = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.BATCH,
+            batch_image_dir=imgs3,
+            batch_mask_dir=masks_nonimg,
+            module="none",
+            model="None",
+        )
+        nonimg_mask_list, _ = cn_script.get_input_data(make_p(), u_nonimg_masks, DummyPrep(), 16, 16)
+
+        u_missing_mask_dir = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.BATCH,
+            batch_image_dir=imgs3,
+            batch_mask_dir=missing_masks,
+            module="none",
+            model="None",
+        )
+        missing_mask_dir_err = None
+        try:
+            cn_script.get_input_data(make_p(), u_missing_mask_dir, DummyPrep(), 16, 16)
+        except Exception as exc:
+            missing_mask_dir_err = exc
+
+        # Verify nonexistent batch_mask_dir is isolated per unit in process() instead of silently running without masks
+        cn_script_miss_mask = cn_mod.ControlNetForForgeOfficial()
+        p_miss_mask = make_p()
+        err_buf_miss_mask = io.StringIO()
+        u_good_after_miss = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.SIMPLE,
+            image={"image": img_ok_arr, "mask": np.zeros_like(img_ok_arr)},
+            module="none",
+            model="None",
+        )
+        with mock.patch.object(global_state, "get_preprocessor", return_value=DummyPrep()), \
+             contextlib.redirect_stderr(err_buf_miss_mask):
+            cn_script_miss_mask.process(p_miss_mask, u_missing_mask_dir, u_good_after_miss)
+
+        checks["corrupt mask skips pair without misalignment, non-image mask files filtered, nonexistent batch_mask_dir raises FileNotFoundError and is isolated"] = (
+            len(corrupt_mid_list) == 2
+            and tuple(corrupt_mid_list[0][0][0, 0].tolist()) == (200, 10, 10)
+            and tuple(corrupt_mid_list[0][1][0, 0].tolist()) == (50, 50, 50)
+            and tuple(corrupt_mid_list[1][0][0, 0].tolist()) == (10, 10, 200)
+            and tuple(corrupt_mid_list[1][1][0, 0].tolist()) == (180, 180, 180)
+            and params_corrupt_mid.control_cond.shape == (2, 3, 16, 16)
+            and params_corrupt_mid.control_mask.shape == (2, 1, 16, 16)
+            and isinstance(single_corrupt_dir_err, ValueError)
+            and len(nonimg_mask_list) == 3
+            and [tuple(pair[0][0, 0].tolist()) for pair in nonimg_mask_list] == [(200, 10, 10), (10, 200, 10), (10, 10, 200)]
+            and [tuple(pair[1][0, 0].tolist()) for pair in nonimg_mask_list] == [(40, 40, 40), (120, 120, 120), (220, 220, 220)]
+            and isinstance(missing_mask_dir_err, FileNotFoundError)
+            and 0 not in cn_script_miss_mask.current_params
+            and 1 in cn_script_miss_mask.current_params
+            and "ControlNet 0" not in p_miss_mask.extra_generation_params
+            and "ControlNet 1" in p_miss_mask.extra_generation_params
+            and "ControlNet unit 0 setup" in err_buf_miss_mask.getvalue()
         )
 
     # 5. InputMode.BATCH with relative batch_image_dir/batch_mask_dir, listfiles called once for masks, corrupt skipped, empty mask dir safe, all-unreadable raises ValueError
@@ -430,7 +752,7 @@ def run_checks() -> dict[str, bool]:
             # All unreadable gallery raises ValueError
             u_bad_gal = external_code.ControlNetUnit(
                 enabled=True,
-                input_mode=InputMode.BATCH,
+                input_mode=InputMode.BATCH_UPLOAD,
                 batch_input_gallery=[{"name": os.path.join("bad_only", "broken.png")}],
                 module="none",
                 model="None",
@@ -443,7 +765,7 @@ def run_checks() -> dict[str, bool]:
         finally:
             os.chdir(orig_cwd)
 
-        checks["ext_controlnet#2: relative batch dirs work without prefix duplication, mask listfiles called once, corrupt skipped, empty mask dir & all-unreadable guarded"] = (
+        checks["relative batch dirs work without prefix duplication, mask listfiles called once, corrupt skipped, empty mask dir and all-unreadable guarded"] = (
             len(rel_list) == 2
             and tuple(rel_list[0][0][0, 0].tolist()) == (120, 40, 200)
             and tuple(rel_list[0][1][0, 0].tolist()) == (200, 200, 200)
@@ -456,12 +778,14 @@ def run_checks() -> dict[str, bool]:
             and isinstance(bad_gal_err, ValueError)
         )
 
-    # 6. Direct InputMode.MERGE fallback in get_input_data & lib_controlnet/utils.py read_image guards
+    # 6. Direct InputMode.MERGE prioritizes multi_inputs_gallery over batch_input_gallery, falls back cleanly, and read_image guards missing/corrupt
     with tempfile.TemporaryDirectory() as td:
         ok_png = os.path.join(td, "ok.png")
+        multi_png = os.path.join(td, "multi.png")
         bad_png = os.path.join(td, "corrupt.png")
         missing_png = os.path.join(td, "missing.png")
         _save_png(ok_png, (33, 66, 99))
+        _save_png(multi_png, (177, 88, 44))
         with open(bad_png, "wb") as f:
             f.write(b"not-a-png")
 
@@ -482,6 +806,17 @@ def run_checks() -> dict[str, bool]:
 
         decoded_arr = np.asarray(mod_api.decode_base64_to_image(encoded))
 
+        u_merge_priority = external_code.ControlNetUnit(
+            enabled=True,
+            input_mode=InputMode.MERGE,
+            multi_inputs_gallery=[{"name": multi_png}],
+            batch_input_gallery=[{"name": ok_png}],
+            batch_mask_gallery=[],
+            module="none",
+            model="None",
+        )
+        merge_priority_list, _ = cn_script.get_input_data(make_p(), u_merge_priority, DummyPrep(), 16, 16)
+
         u_merge_direct = external_code.ControlNetUnit(
             enabled=True,
             input_mode=InputMode.MERGE,
@@ -492,10 +827,12 @@ def run_checks() -> dict[str, bool]:
         )
         merge_list, _ = cn_script.get_input_data(make_p(), u_merge_direct, DummyPrep(), 16, 16)
 
-        checks["ext_controlnet#2: read_image raises FileNotFoundError/ValueError on missing/corrupt and InputMode.MERGE direct path guards cv2.imread"] = (
+        checks["read_image raises FileNotFoundError/ValueError on missing/corrupt and InputMode.MERGE prioritizes multi_inputs_gallery and guards cv2.imread"] = (
             isinstance(miss_err, FileNotFoundError)
             and isinstance(corrupt_err, ValueError)
             and tuple(decoded_arr[0, 0, :3].tolist()) == (33, 66, 99)
+            and len(merge_priority_list) == 1
+            and tuple(merge_priority_list[0][0][0, 0].tolist()) == (177, 88, 44)
             and len(merge_list) == 1
             and tuple(merge_list[0][0][0, 0].tolist()) == (33, 66, 99)
             and merge_list[0][1] is None

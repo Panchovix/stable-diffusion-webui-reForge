@@ -1,5 +1,4 @@
 import os
-from copy import copy
 from typing import Dict, Optional, Tuple, List, Union
 
 import cv2
@@ -180,13 +179,18 @@ class ControlNetForForgeOfficial(scripts.Script):
         ]
         units = [unit for unit in units if unit is not None]
         assert all(isinstance(unit, ControlNetUnit) for unit in units)
-        return [
-            simple_unit
-            for unit in units
-            # Unfolds multi-inputs units.
-            for simple_unit in try_unfold_unit(unit)
-            if simple_unit.enabled
-        ]
+        enabled_units = []
+        for i, unit in enumerate(units):
+            try:
+                # Unfolds multi-inputs units.
+                unfolded = try_unfold_unit(unit)
+            except Exception as e:
+                errors.display(e, f"ControlNet unit {i} multi-inputs")
+                continue
+            enabled_units.extend(
+                simple_unit for simple_unit in unfolded if simple_unit.enabled
+            )
+        return enabled_units
 
     @staticmethod
     def try_crop_image_with_a1111_mask(
@@ -262,6 +266,8 @@ class ControlNetForForgeOfficial(scripts.Script):
             if mask_paths:
                 mask_path = mask_paths[idx] if len(mask_paths) >= len(image_paths) else mask_paths[0]
                 mask = self._read_bgr_as_rgb(mask_path, kind="mask")
+                if mask is None:
+                    continue
             image_list.append([img, mask])
         if not image_list:
             raise ValueError("ControlNet batch input produced no readable images.")
@@ -274,14 +280,16 @@ class ControlNetForForgeOfficial(scripts.Script):
 
         if unit.input_mode == InputMode.MERGE:
             image_paths = self._gallery_paths(
-                getattr(unit, "batch_input_gallery", None)
-                or getattr(unit, "multi_inputs_gallery", None)
+                getattr(unit, "multi_inputs_gallery", None)
+                or getattr(unit, "batch_input_gallery", None)
             )
             mask_paths = self._gallery_paths(getattr(unit, "batch_mask_gallery", None))
             image_list = self._load_batch_pairs(image_paths, mask_paths)
-        elif unit.input_mode == InputMode.BATCH:
-            if getattr(unit, "batch_input_gallery", None):
-                image_paths = self._gallery_paths(unit.batch_input_gallery)
+        elif unit.input_mode in (InputMode.BATCH, InputMode.BATCH_UPLOAD):
+            if unit.input_mode == InputMode.BATCH_UPLOAD or (
+                not unit.batch_image_dir and getattr(unit, "batch_input_gallery", None)
+            ):
+                image_paths = self._gallery_paths(getattr(unit, "batch_input_gallery", None))
                 mask_paths = self._gallery_paths(getattr(unit, "batch_mask_gallery", None))
                 image_list = self._load_batch_pairs(image_paths, mask_paths)
             else:
@@ -297,10 +305,10 @@ class ControlNetForForgeOfficial(scripts.Script):
                 ]
                 mask_paths = []
                 if unit.batch_mask_dir:
-                    try:
-                        mask_paths = shared.listfiles(unit.batch_mask_dir)
-                    except FileNotFoundError:
-                        logger.warning(f"ControlNet batch mask directory not found: {unit.batch_mask_dir}")
+                    mask_paths = [
+                        path for path in shared.listfiles(unit.batch_mask_dir)
+                        if path.lower().endswith(image_extensions)
+                    ]
                 image_list = self._load_batch_pairs(image_paths, mask_paths)
         else:
             a1111_i2i_image = getattr(p, "init_images", [None])[0]
@@ -479,6 +487,7 @@ class ControlNetForForgeOfficial(scripts.Script):
             hr_option = HiResFixOption.BOTH
 
         alignment_indices = [i % len(preprocessor_outputs) for i in range(p.batch_size * p.n_iter)]
+        staged_extra_result_images = []
         def attach_extra_result_image(img: np.ndarray, is_high_res: bool = False):
             if shared.opts.data.get("control_net_no_detectmap", False):
                 return
@@ -486,7 +495,7 @@ class ControlNetForForgeOfficial(scripts.Script):
                 (is_high_res and hr_option.high_res_enabled) or
                 (not is_high_res and hr_option.low_res_enabled)
             ) and unit.save_detected_map:
-                p.extra_result_images.append(img)
+                staged_extra_result_images.append(img)
 
         if preprocessor_output_is_image:
             params.control_cond = []
@@ -551,6 +560,7 @@ class ControlNetForForgeOfficial(scripts.Script):
 
         params.preprocessor.process_after_running_preprocessors(process=p, params=params, **kwargs)
         params.model.process_after_running_preprocessors(process=p, params=params, **kwargs)
+        p.extra_result_images.extend(staged_extra_result_images)
 
         logger.info(f"Current ControlNet {type(params.model).__name__}: {model_filename}")
         return
@@ -809,9 +819,8 @@ class ControlNetForForgeOfficial(scripts.Script):
     def process(self, p, *args, **kwargs):
         self.current_params = {}
         enabled_units = self.get_enabled_units(args)
-        infotext_units = []
+        Infotext.write_infotext(enabled_units, p)
         for i, unit in enumerate(enabled_units):
-            pre_setup_unit = copy(unit)
             try:
                 self.bound_check_params(unit)
                 preprocessor = global_state.get_preprocessor(unit.module)
@@ -822,17 +831,14 @@ class ControlNetForForgeOfficial(scripts.Script):
                 if reason is not None:
                     self.native_skip(p, unit, reason, label)
                     self.current_params[i] = None
-                    infotext_units.append(pre_setup_unit)
                     continue
                 params = ControlNetCachedParameters()
                 self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
                 self.current_params[i] = params
-                infotext_units.append(pre_setup_unit)
             except Exception as e:
                 errors.display(e, f"ControlNet unit {i} setup")
-                infotext_units.append(ControlNetUnit(enabled=False))
+                p.extra_generation_params.pop(Infotext.unit_prefix(i), None)
                 continue
-        Infotext.write_infotext(infotext_units, p)
         self.drop_unused_union_types(p, enabled_units)
         return
 
@@ -854,6 +860,8 @@ class ControlNetForForgeOfficial(scripts.Script):
                 self.process_unit_before_every_sampling(p, unit, params, *args, **kwargs)
             except Exception as e:
                 errors.display(e, f"ControlNet unit {i} before sampling")
+                current_params[i] = None
+                p.extra_generation_params.pop(Infotext.unit_prefix(i), None)
                 continue
         return
 

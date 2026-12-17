@@ -79,6 +79,9 @@ class InputMode(Enum):
     # Input is a directory. N generations. Each generation takes 1 input image
     # from the directory.
     BATCH = "batch"
+    # Input is a gallery of uploaded images. N generations. Each generation takes 1
+    # input image from the gallery.
+    BATCH_UPLOAD = "batch_upload"
     # Input is a directory. 1 generation. Each generation takes N input image
     # from the directory.
     MERGE = "merge"

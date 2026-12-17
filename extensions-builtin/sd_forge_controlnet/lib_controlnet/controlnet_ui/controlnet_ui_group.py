@@ -1351,12 +1351,13 @@ class ControlNetUiGroup(object):
 
         for ui_group in ui_groups:
             batch_fn = lambda: InputMode.BATCH
+            batch_upload_fn = lambda: InputMode.BATCH_UPLOAD
             simple_fn = lambda: InputMode.SIMPLE
             merge_fn = lambda: InputMode.MERGE
             for input_tab, fn in (
                 (ui_group.upload_tab, simple_fn),
                 (ui_group.batch_tab, batch_fn),
-                (ui_group.batch_upload_tab, batch_fn),
+                (ui_group.batch_upload_tab, batch_upload_fn),
                 (ui_group.multi_inputs_upload_tab, merge_fn),
             ):
                 # Sync input_mode.
