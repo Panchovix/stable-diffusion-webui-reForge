@@ -1,7 +1,7 @@
 import html
 import sys
 
-from modules import script_callbacks, scripts, ui_components
+from modules import model_dirs, script_callbacks, scripts, ui_components
 from modules.options import OptionHTML, OptionInfo
 
 
@@ -34,6 +34,7 @@ def sd_vae_items():
 def refresh_vae_list():
     import modules.sd_vae
 
+    model_dirs.invalidate_probe_cache()
     modules.sd_vae.refresh_vae_list()
 
 
@@ -64,6 +65,7 @@ def sd_text_encoder_items():
 def refresh_text_encoder_list():
     import modules.sd_text_encoder
 
+    model_dirs.invalidate_probe_cache()
     modules.sd_text_encoder.list_text_encoders()
 
 
@@ -74,12 +76,14 @@ def list_checkpoint_tiles(use_short=False):
 
 def refresh_checkpoints():
     import modules.sd_models
+    model_dirs.invalidate_probe_cache()
     return modules.sd_models.list_models()
 
 
 def refresh_dit_checkpoints():
     import modules.ui_extra_networks
 
+    model_dirs.invalidate_probe_cache()
     refresh_checkpoints()
     modules.ui_extra_networks.refresh_allowed_dirs()
 
@@ -87,6 +91,7 @@ def refresh_dit_checkpoints():
 def refresh_extra_ckpt_dirs():
     import modules.ui_extra_networks
 
+    model_dirs.invalidate_probe_cache()
     refresh_checkpoints()
     refresh_vae_list()
     refresh_text_encoder_list()
@@ -94,20 +99,24 @@ def refresh_extra_ckpt_dirs():
 
 
 def refresh_extra_diffusion_dirs():
+    model_dirs.invalidate_probe_cache()
     refresh_dit_checkpoints()
 
 
 def refresh_extra_te_dirs():
+    model_dirs.invalidate_probe_cache()
     refresh_text_encoder_list()
 
 
 def refresh_extra_vae_dirs():
+    model_dirs.invalidate_probe_cache()
     refresh_vae_list()
 
 
 def refresh_extra_lora_dirs():
     import modules.ui_extra_networks
 
+    model_dirs.invalidate_probe_cache()
     networks_mod = sys.modules.get("networks")
     if networks_mod is not None and hasattr(networks_mod, "list_available_networks"):
         networks_mod.list_available_networks()
@@ -117,6 +126,7 @@ def refresh_extra_lora_dirs():
 def refresh_extra_role_dirs():
     import modules.ui_extra_networks
 
+    model_dirs.invalidate_probe_cache()
     modules.ui_extra_networks.refresh_allowed_dirs()
     global_state = sys.modules.get("lib_controlnet.global_state")
     if global_state is not None and hasattr(global_state, "update_controlnet_filenames"):

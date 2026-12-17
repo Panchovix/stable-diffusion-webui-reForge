@@ -17,7 +17,21 @@ from modules_forge import lora_hooks, unet_patcher
 
 
 def load_lora_state_dict(filename):
-    return lora_hooks.load_lora_state_dict_cached(filename)
+    try:
+        model_dirs.ensure_file_volume_available(filename, label="LoRA", fresh=True)
+        return lora_hooks.load_lora_state_dict_cached(filename)
+    except FileNotFoundError as exc:
+        msg = f"LoRA file missing or disconnected (drive may be unmounted): '{filename}' ({exc})"
+        logging.warning("[lora] %s", msg)
+        if getattr(exc, "errno", None) is not None:
+            raise FileNotFoundError(exc.errno, msg, filename) from exc
+        raise FileNotFoundError(msg) from exc
+    except OSError as exc:
+        msg = f"Storage/read failure loading LoRA '{filename}' (drive disconnected, unavailable, or unreadable): {exc}"
+        logging.warning("[lora] %s", msg)
+        if getattr(exc, "errno", None) is not None:
+            raise OSError(exc.errno, msg, filename) from exc
+        raise OSError(msg) from exc
 
 
 def convert_diffusers_name_to_compvis(key, is_sd2):
@@ -91,47 +105,65 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         list_available_networks()
         networks_on_disk = [available_networks.get(name, None) if name.lower() in forbidden_network_aliases else available_network_aliases.get(name, None) for name in names]
 
+    unet_mults = unet_multipliers if unet_multipliers is not None else [1.0] * len(names)
+    te_mults = te_multipliers if te_multipliers is not None else [1.0] * len(names)
+
     failed_to_load_networks = []
+    compiled_lora_targets = []
     for i, (network_on_disk, name) in enumerate(zip(networks_on_disk, names)):
         if network_on_disk is None:
             failed_to_load_networks.append(name)
             continue
         try:
             net = load_network(name, network_on_disk)
+            network_on_disk.read_hash()
+        except OSError as e:
+            logging.warning(
+                "[lora] LoRA '%s' at '%s' is missing or unreadable (drive may be disconnected): %s",
+                name,
+                network_on_disk.filename,
+                e,
+            )
+            errors.display(e, f"loading network {network_on_disk.filename} (missing/disconnected)")
+            failed_to_load_networks.append(name)
+            continue
         except Exception as e:
             errors.display(e, f"loading network {network_on_disk.filename}")
+            failed_to_load_networks.append(name)
             continue
         net.mentioned_name = name
-        network_on_disk.read_hash()
         loaded_networks.append(net)
+        if i < len(unet_mults) and i < len(te_mults):
+            compiled_lora_targets.append([network_on_disk.filename, unet_mults[i], te_mults[i]])
 
     if failed_to_load_networks:
-        print(f"Networks not found: {', '.join(failed_to_load_networks)}")
-
-    compiled_lora_targets = []
-    for a, b, c in zip(networks_on_disk, unet_multipliers, te_multipliers):
-        if a is not None:
-            compiled_lora_targets.append([a.filename, b, c])
+        print(f"Networks not found or unavailable: {', '.join(failed_to_load_networks)}")
 
     compiled_lora_targets_hash = str(compiled_lora_targets)
 
     if current_sd.current_lora_hash == compiled_lora_targets_hash:
         return
 
-    current_sd.current_lora_hash = compiled_lora_targets_hash
     current_sd.forge_objects.unet = current_sd.forge_objects_original.unet
     current_sd.forge_objects.clip = current_sd.forge_objects_original.clip
 
     current_sd.lora_matched_keys = {}
+    applied_targets = []
     for filename, strength_model, strength_clip in compiled_lora_targets:
-        lora_sd = load_lora_state_dict(filename)
+        try:
+            lora_sd = load_lora_state_dict(filename)
+        except OSError as e:
+            errors.display(e, f"loading LoRA weights {filename}")
+            continue
         before = patch_count(current_sd.forge_objects)
         current_sd.forge_objects.unet, current_sd.forge_objects.clip = load_lora_for_models(
             current_sd.forge_objects.unet, current_sd.forge_objects.clip, lora_sd, strength_model, strength_clip, filename=filename)
         current_sd.lora_matched_keys[filename] = patch_count(current_sd.forge_objects) - before
+        applied_targets.append([filename, strength_model, strength_clip])
         if getattr(current_sd, 'family', None) is not None:
             print(f"LoRA {os.path.basename(filename)}: {current_sd.lora_matched_keys[filename]} keys match the model")
 
+    current_sd.current_lora_hash = str(applied_targets)
     current_sd.forge_objects_after_applying_lora = current_sd.forge_objects.shallow_copy()
     return
 
@@ -217,28 +249,40 @@ def network_MultiheadAttention_load_state_dict(self, *args, **kwargs):
 def process_network_files(names: list[str] | None = None):
     seen_files = set()
     candidates = []
-    for root in model_dirs.lora_dirs():
-        if not os.path.isdir(root):
+    for root in model_dirs.filter_available_dirs(model_dirs.lora_dirs(), role="lora"):
+        try:
+            for filename in shared.walk_files(root, allowed_extensions=[".pt", ".ckpt", ".safetensors"]):
+                try:
+                    if os.path.islink(filename) and not os.path.exists(filename):
+                        continue
+                    real = os.path.realpath(filename)
+                except OSError as exc:
+                    logging.warning("[lora] Skipping unreadable LoRA file '%s': %s", filename, exc)
+                    continue
+                if real in seen_files:
+                    continue
+                seen_files.add(real)
+                candidates.append((root, filename))
+        except OSError as exc:
+            logging.warning("[lora] Failed scanning LoRA directory '%s': %s", root, exc)
             continue
-        for filename in shared.walk_files(root, allowed_extensions=[".pt", ".ckpt", ".safetensors"]):
-            real = os.path.realpath(filename)
-            if real in seen_files:
-                continue
-            seen_files.add(real)
-            candidates.append((root, filename))
     for root, filename in candidates:
-        if os.path.isdir(filename):
+        try:
+            if os.path.isdir(filename):
+                continue
+        except OSError as exc:
+            logging.warning("[lora] Skipping unreadable LoRA path '%s': %s", filename, exc)
             continue
         name = os.path.splitext(os.path.basename(filename))[0]
         # if names is provided, only load networks with names in the list
         if names and name not in names:
             continue
-        if name in available_networks and os.path.realpath(available_networks[name].filename) != os.path.realpath(filename):
-            rel = model_dirs.relpath_from_roots(os.path.abspath(filename), [root])
-            root_tag = os.path.basename(os.path.normpath(root)) or "extra"
-            alt = os.path.splitext(f"{root_tag}/{rel or os.path.basename(filename)}")[0]
-            name = alt if alt not in available_networks else f"{alt}_{len(available_networks)}"
         try:
+            if name in available_networks and os.path.realpath(available_networks[name].filename) != os.path.realpath(filename):
+                rel = model_dirs.relpath_from_roots(os.path.abspath(filename), [root])
+                root_tag = os.path.basename(os.path.normpath(root)) or "extra"
+                alt = os.path.splitext(f"{root_tag}/{rel or os.path.basename(filename)}")[0]
+                name = alt if alt not in available_networks else f"{alt}_{len(available_networks)}"
             entry = network.NetworkOnDisk(name, filename)
         except OSError:  # should catch FileNotFoundError and PermissionError etc.
             errors.report(f"Failed to load network {name} from {filename}", exc_info=True)
@@ -265,10 +309,9 @@ def list_available_networks():
     forbidden_network_aliases.update({"none": 1, "Addams": 1})
 
     if shared.cmd_opts.lora_dir:
-        try:
-            os.makedirs(shared.cmd_opts.lora_dir, exist_ok=True)
-        except OSError:
-            pass
+        if not model_dirs.probe_path(shared.cmd_opts.lora_dir, check_write=False, role="lora").ok:
+            if model_dirs.safe_makedirs_if_available(shared.cmd_opts.lora_dir, label="lora dir"):
+                model_dirs.invalidate_probe_cache()
 
     process_network_files()
 

@@ -29,54 +29,83 @@ def load_models(model_path: str, model_url: str = None, command_path: str | list
     @param hash_prefix: the expected sha256 of the model_url
     @return: A list of paths containing the desired model(s)
     """
+    from modules import model_dirs
+
     output = []
+    places = []
+    seen_places = set()
 
-    try:
-        places = []
-        seen_places = set()
+    def _add_available_place(path, *, warn=True):
+        if not path:
+            return
+        st = model_dirs.probe_path(path, check_write=False)
+        if not st.ok:
+            if warn:
+                model_dirs._warn_once(st, context="model dir")
+            return
+        key = st.resolved or st.normalized
+        if key not in seen_places:
+            seen_places.add(key)
+            places.append(st.normalized)
 
-        def _add_place(path):
-            if not path:
-                return
-            real = os.path.realpath(path)
-            if real not in seen_places:
-                seen_places.add(real)
-                places.append(path)
+    cmd_paths = list(command_path) if isinstance(command_path, (list, tuple)) else ([command_path] if command_path is not None else [])
+    available_cmd_paths = model_dirs.filter_available_dirs(
+        [cpath for cpath in cmd_paths if cpath and cpath != model_path],
+        warn=True,
+    )
+    for cpath in available_cmd_paths:
+        pretrained_path = os.path.join(cpath, 'experiments/pretrained_models')
+        if model_dirs.probe_path(pretrained_path, check_write=False).ok:
+            print(f"Appending path: {pretrained_path}")
+            _add_available_place(pretrained_path, warn=False)
+        else:
+            _add_available_place(cpath, warn=False)
 
-        cmd_paths = list(command_path) if isinstance(command_path, (list, tuple)) else ([command_path] if command_path is not None else [])
-        for cpath in cmd_paths:
-            if not cpath or cpath == model_path:
-                continue
-            pretrained_path = os.path.join(cpath, 'experiments/pretrained_models')
-            if os.path.exists(pretrained_path):
-                print(f"Appending path: {pretrained_path}")
-                _add_place(pretrained_path)
-            elif os.path.exists(cpath):
-                _add_place(cpath)
+    if model_path:
+        mp_status = model_dirs.probe_path(model_path, check_write=False)
+        if mp_status.ok:
+            _add_available_place(mp_status.normalized, warn=False)
+        elif mp_status.code != "missing":
+            model_dirs._warn_once(mp_status, context="model dir")
 
-        _add_place(model_path)
-
-        seen_files = set()
-        for place in places:
+    seen_files = set()
+    for place in places:
+        try:
             for full_path in shared.walk_files(place, allowed_extensions=ext_filter):
-                if os.path.islink(full_path) and not os.path.exists(full_path):
-                    print(f"Skipping broken symlink: {full_path}")
+                try:
+                    if os.path.islink(full_path) and not os.path.exists(full_path):
+                        print(f"Skipping broken symlink: {full_path}")
+                        continue
+                    if ext_blacklist is not None and any(full_path.endswith(x) for x in ext_blacklist):
+                        continue
+                    real_file = os.path.realpath(full_path)
+                    if real_file not in seen_files:
+                        seen_files.add(real_file)
+                        output.append(full_path)
+                except OSError as exc:
+                    logger.warning("[modelloader] Skipping unreadable file '%s': %s", full_path, exc)
                     continue
-                if ext_blacklist is not None and any(full_path.endswith(x) for x in ext_blacklist):
-                    continue
-                real_file = os.path.realpath(full_path)
-                if real_file not in seen_files:
-                    seen_files.add(real_file)
-                    output.append(full_path)
+        except OSError as exc:
+            logger.warning("[modelloader] Failed scanning model directory '%s': %s", place, exc)
+            continue
+        except Exception as exc:
+            logger.warning("[modelloader] Unexpected error scanning model directory '%s': %s", place, exc)
+            continue
 
-        if model_url is not None and len(output) == 0:
-            if download_name is not None:
-                output.append(load_file_from_url(model_url, model_dir=places[0], file_name=download_name, hash_prefix=hash_prefix))
-            else:
-                output.append(model_url)
-
-    except Exception:
-        pass
+    if model_url is not None and len(output) == 0:
+        if download_name is not None:
+            download_dir = places[0] if places else model_path
+            if download_dir:
+                dl_status = model_dirs.probe_path(download_dir, check_write=True)
+                if dl_status.ok:
+                    try:
+                        output.append(load_file_from_url(model_url, model_dir=download_dir, file_name=download_name, hash_prefix=hash_prefix))
+                    except Exception as exc:
+                        logger.warning("[modelloader] Failed downloading '%s' into '%s': %s", download_name, download_dir, exc)
+                else:
+                    model_dirs._warn_once(dl_status, context="model download dir")
+        else:
+            output.append(model_url)
 
     return output
 

@@ -405,66 +405,112 @@ def list_text_encoders():
     
     # Look in the same directory as checkpoints and dedicated text encoder directory
     cli_ckpts = model_dirs.cmd_dir_list("ckpt_dir")
-    checkpoint_dirs = list(cli_ckpts) if cli_ckpts else [os.path.join(paths.models_path, "Stable-diffusion")]
+    default_ckpt_dirs = [] if cli_ckpts else [os.path.join(paths.models_path, "Stable-diffusion")]
     
     # Add dedicated text encoder directory
     te_dir = os.path.join(paths.models_path, "text_encoders")
-    if not os.path.exists(te_dir):
-        try:
-            os.makedirs(te_dir, exist_ok=True)
-        except Exception:
-            pass  # Ignore if we can't create the directory
-    checkpoint_dirs = model_dirs.dedupe_real([*checkpoint_dirs, *model_dirs.extra_setting_dirs("extra_ckpt_dirs"), te_dir, *model_dirs.text_encoders_dirs()])
+    if not model_dirs.probe_path(te_dir, check_write=False, role="text_encoder").ok:
+        if model_dirs.safe_makedirs_if_available(te_dir, label="text_encoder dir"):
+            model_dirs.invalidate_probe_cache()
+
+    available_default_ckpts = model_dirs.filter_available_dirs(default_ckpt_dirs, role="checkpoint", warn=False)
+    available_extra_ckpts = model_dirs.filter_available_dirs(
+        [*cli_ckpts, *model_dirs.extra_setting_dirs("extra_ckpt_dirs")],
+        role="checkpoint",
+    )
+    available_default_te = model_dirs.filter_available_dirs([te_dir], role="text_encoder", warn=False)
+    available_extra_te = model_dirs.filter_available_dirs(model_dirs.text_encoders_dirs(), role="text_encoder")
+
+    checkpoint_dirs = model_dirs.dedupe_real([
+        *available_default_ckpts,
+        *available_extra_ckpts,
+        *available_default_te,
+        *available_extra_te,
+    ])
     
     seen_files = set()
     for checkpoint_dir in checkpoint_dirs:
-        if not os.path.exists(checkpoint_dir):
-            continue
-            
-        # Use shared.walk_files for recursive scanning like checkpoints do
-        for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
-            if not os.path.isfile(full_path):
-                continue
-            real_path = os.path.realpath(full_path)
-            if real_path in seen_files:
-                continue
-            if full_path.lower().endswith('.gguf') and not gguf_text_encoder(full_path):
-                continue
-            seen_files.add(real_path)
+        try:
+            # Use shared.walk_files for recursive scanning like checkpoints do
+            for full_path in shared.walk_files(checkpoint_dir, allowed_extensions=['.safetensors', '.ckpt', '.pth', '.bin', '.gguf']):
+                try:
+                    if os.path.islink(full_path) and not os.path.exists(full_path):
+                        continue
+                    if not os.path.isfile(full_path):
+                        continue
+                    real_path = os.path.realpath(full_path)
+                except OSError as exc:
+                    logging.warning("[sd_text_encoder] Skipping unreadable file '%s': %s", full_path, exc)
+                    continue
+                if real_path in seen_files:
+                    continue
+                if full_path.lower().endswith('.gguf'):
+                    try:
+                        if not gguf_text_encoder(full_path):
+                            continue
+                    except OSError as exc:
+                        logging.warning("[sd_text_encoder] Skipping unreadable GGUF '%s': %s", full_path, exc)
+                        continue
+                seen_files.add(real_path)
+                    
+                # Extract model name from filename for matching  
+                filename = os.path.basename(full_path)
+                model_name = os.path.splitext(filename)[0]
                 
-            # Extract model name from filename for matching  
-            filename = os.path.basename(full_path)
-            model_name = os.path.splitext(filename)[0]
-            
-            # For files in subdirectories, include the subdirectory in the title
-            rel_path = os.path.relpath(full_path, checkpoint_dir)
-            rel_dir = os.path.dirname(rel_path)
-            if rel_dir and rel_dir != '.':
-                title = f"TE: {rel_dir}/{model_name}"
-            else:
-                title = f"TE: {model_name}"
-            
-            te_info = TextEncoderInfo(
-                filename=full_path,
-                title=title,
-                model_name=model_name
-            )
-            
-            option = CheckpointTextEncoderOption(te_info)
-            text_encoder_options.append(option)
+                # For files in subdirectories, include the subdirectory in the title
+                rel_path = os.path.relpath(full_path, checkpoint_dir)
+                rel_dir = os.path.dirname(rel_path)
+                if rel_dir and rel_dir != '.':
+                    title = f"TE: {rel_dir}/{model_name}"
+                else:
+                    title = f"TE: {model_name}"
+                
+                te_info = TextEncoderInfo(
+                    filename=full_path,
+                    title=title,
+                    model_name=model_name
+                )
+                
+                option = CheckpointTextEncoderOption(te_info)
+                text_encoder_options.append(option)
+        except OSError as exc:
+            logging.warning("[sd_text_encoder] Skipping unreadable directory '%s': %s", checkpoint_dir, exc)
+            continue
     
-    te_roots = model_dirs.dedupe_real([te_dir, *model_dirs.text_encoders_dirs()])
+    te_roots = model_dirs.dedupe_real([*available_default_te, *available_extra_te])
 
     part_exts = ('.safetensors', '.ckpt', '.pth', '.bin')
     for root in te_roots:
-        for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        try:
+            root_names = sorted(os.listdir(root))
+        except OSError as exc:
+            logging.warning("[sd_text_encoder] Skipping unreadable text encoder directory '%s': %s", root, exc)
+            continue
+        for name in root_names:
             folder = os.path.join(root, name)
-            files = sorted(
-                path
-                for path in (os.path.join(folder, x) for x in os.listdir(folder))
-                if os.path.isfile(path)
-                and (path.lower().endswith(part_exts) or (path.lower().endswith('.gguf') and gguf_text_encoder(path)))
-            ) if os.path.isdir(folder) else []
+            try:
+                if os.path.islink(folder) and not model_dirs.is_symlink_target_available(folder):
+                    continue
+                if not os.path.isdir(folder):
+                    continue
+                folder_entries = os.listdir(folder)
+            except OSError as exc:
+                logging.warning("[sd_text_encoder] Skipping unreadable text encoder folder '%s': %s", folder, exc)
+                continue
+            files = []
+            for entry_name in folder_entries:
+                path = os.path.join(folder, entry_name)
+                try:
+                    if os.path.islink(path) and not model_dirs.is_symlink_target_available(path):
+                        continue
+                    if not os.path.isfile(path):
+                        continue
+                    if path.lower().endswith(part_exts) or (path.lower().endswith('.gguf') and gguf_text_encoder(path)):
+                        files.append(path)
+                except OSError as exc:
+                    logging.warning("[sd_text_encoder] Skipping unreadable text encoder file '%s': %s", path, exc)
+                    continue
+            files.sort()
             if len(files) in FOLDER_PARTS:
                 text_encoder_options.append(CheckpointTextEncoderOption(TextEncoderInfo(filename=files[0], title=f"TE: {name} ({FOLDER_PARTS[len(files)]})", model_name=name, filenames=files)))
 

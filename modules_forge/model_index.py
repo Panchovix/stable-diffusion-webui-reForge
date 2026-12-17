@@ -2,8 +2,11 @@ import ast
 import contextlib
 import functools
 import json
+import logging
 import os
 import struct
+
+logger = logging.getLogger(__name__)
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -55,28 +58,51 @@ def roots(roles=None):
     for role, folders in FOLDERS.items():
         if roles is not None and role not in roles:
             continue
-        extra = model_dirs.extra_dirs_for_role(role)
-        for root in [os.path.join(paths.models_path, folder) for folder in folders] + extra:
-            if os.path.isdir(root):
-                found.setdefault(os.path.realpath(root), root)
+        default_candidates = [os.path.join(paths.models_path, folder) for folder in folders]
+        extra_candidates = model_dirs.extra_dirs_for_role(role)
+        available = [
+            *model_dirs.filter_available_dirs(default_candidates, role=role, warn=False),
+            *model_dirs.filter_available_dirs(extra_candidates, role=role, warn=True),
+        ]
+        for root in available:
+            try:
+                key = os.path.realpath(root)
+            except OSError:
+                key = root
+            found.setdefault(key, root)
     return list(found.values())
 
 
 def files(root_list):
+    from modules import model_dirs
+
     found = {}
     for root in root_list:
-        for base, dirs, names in os.walk(root, followlinks=True):
-            dirs.sort()
-            for name in sorted(names):
-                path = os.path.join(base, name)
-                if not name.lower().endswith(EXTENSIONS):
-                    continue
-                try:
-                    stat = os.stat(path)
-                except OSError:
-                    continue
-                if stat.st_size > 0:
-                    found.setdefault(os.path.realpath(path), (path, stat.st_size, stat.st_mtime_ns))
+        def _on_walk_error(err, _root=root):
+            logger.warning("[model_index] Skipping unreadable directory while scanning '%s': %s", _root, err)
+
+        try:
+            for base, dirs, names in os.walk(root, followlinks=True, onerror=_on_walk_error):
+                dirs[:] = [
+                    d for d in sorted(dirs)
+                    if not os.path.islink(os.path.join(base, d)) or model_dirs.is_symlink_target_available(os.path.join(base, d))
+                ]
+                for name in sorted(names):
+                    path = os.path.join(base, name)
+                    if not name.lower().endswith(EXTENSIONS):
+                        continue
+                    try:
+                        if os.path.islink(path) and not model_dirs.is_symlink_target_available(path):
+                            continue
+                        stat = os.stat(path)
+                        real = os.path.realpath(path)
+                    except OSError:
+                        continue
+                    if stat.st_size > 0:
+                        found.setdefault(real, (path, stat.st_size, stat.st_mtime_ns))
+        except OSError as exc:
+            logger.warning("[model_index] Failed scanning directory '%s': %s", root, exc)
+            continue
     return found
 
 
@@ -262,12 +288,26 @@ def stamp():
 
 
 def index(root_list=None, cache_file=None):
-    cache_file = cache_file or os.path.join(cache.cache_dir, 'model_index.json')
-    try:
-        with open(cache_file, encoding='utf-8') as f:
-            saved = json.load(f)
-    except (OSError, ValueError):
-        saved = {}
+    from modules import model_dirs
+
+    raw_cache_file = cache_file or os.path.join(cache.cache_dir, 'model_index.json')
+    raw_cache_str = str(raw_cache_file).strip() if raw_cache_file else ""
+    foreign_cache = not raw_cache_str or model_dirs.is_foreign_or_uri_path(raw_cache_str)
+    norm_cache_file = "" if foreign_cache else model_dirs.normalize_config_path(raw_cache_str)
+    cache_dir = "" if foreign_cache else (os.path.dirname(norm_cache_file) or ".")
+    cache_name = "" if foreign_cache else os.path.basename(norm_cache_file)
+
+    saved = {}
+    if not foreign_cache and cache_name:
+        load_st = model_dirs.probe_path(cache_dir, check_write=False, role="model_index cache")
+        if load_st.ok:
+            validated_read_path = os.path.join(load_st.normalized, cache_name)
+            try:
+                with open(validated_read_path, encoding='utf-8') as f:
+                    saved = json.load(f)
+            except (OSError, ValueError):
+                saved = {}
+
     known = saved.get('files', {}) if saved.get('stamp') == stamp() else {}
     entries, fresh = {}, False
     for real, (path, size, mtime) in files(roots() if root_list is None else root_list).items():
@@ -276,10 +316,34 @@ def index(root_list=None, cache_file=None):
             entry, fresh = dict(scan(path), size=size, mtime=mtime), True
         entries[real] = dict(entry, path=real, file=path)
     if fresh:
-        os.makedirs(os.path.dirname(cache_file), exist_ok=True)
-        with open(cache_file + '.tmp', 'w', encoding='utf-8') as f:
-            json.dump({'stamp': stamp(), 'files': {**known, **entries}}, f)
-        os.replace(cache_file + '.tmp', cache_file)
+        if foreign_cache or not cache_name:
+            if raw_cache_str:
+                model_dirs._warn_once(
+                    model_dirs.probe_path(raw_cache_str, check_write=True, role="model_index cache"),
+                    context="model_index cache",
+                )
+        else:
+            write_st = model_dirs.probe_path(cache_dir, check_write=True, role="model_index cache")
+            if write_st.ok:
+                created = write_st.code == "ok_creatable"
+                if not created or model_dirs.safe_makedirs_if_available(cache_dir, label="model_index cache"):
+                    if created:
+                        model_dirs.probe_path(cache_dir, check_write=False, role="model_index cache", force_refresh=True)
+                    validated_write_path = os.path.join(write_st.normalized, cache_name)
+                    tmp_file = validated_write_path + '.tmp'
+                    try:
+                        with open(tmp_file, 'w', encoding='utf-8') as f:
+                            json.dump({'stamp': stamp(), 'files': {**known, **entries}}, f)
+                        os.replace(tmp_file, validated_write_path)
+                    except OSError as exc:
+                        logger.warning("[model_index] Could not write model index cache '%s': %s", validated_write_path, exc)
+                        try:
+                            if os.path.exists(tmp_file):
+                                os.remove(tmp_file)
+                        except OSError:
+                            pass
+            else:
+                model_dirs._warn_once(write_st, context="model_index cache")
     return entries
 
 

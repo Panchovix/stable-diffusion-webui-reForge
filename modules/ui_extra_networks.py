@@ -8,7 +8,7 @@ from typing import Optional, Union
 from contextlib import nullcontext
 from dataclasses import dataclass
 
-from modules import shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
+from modules import model_dirs, shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
 from modules.images import read_info_from_image, save_image_with_geninfo
 import gradio as gr
 import json
@@ -54,9 +54,19 @@ def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) 
     def _get_tree(_paths: list[str], _root: str):
         _res = {}
         for path in _paths:
-            relpath = os.path.relpath(path, _root)
-            if os.path.isdir(path):
-                dir_items = os.listdir(path)
+            try:
+                relpath = os.path.relpath(path, _root)
+            except ValueError:
+                relpath = path
+            try:
+                is_dir = os.path.isdir(path)
+            except OSError:
+                continue
+            if is_dir:
+                try:
+                    dir_items = os.listdir(path)
+                except OSError:
+                    continue
                 # Ignore empty directories.
                 if not dir_items:
                     continue
@@ -84,8 +94,13 @@ def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) 
     # the value can be an empty dict if the directory is empty. We want these
     # placeholders for empty dirs so we can inform the user later.
     for path in paths:
+        if not path or model_dirs.is_foreign_or_uri_path(str(path)):
+            continue
         root = os.path.dirname(path)
-        relpath = os.path.relpath(path, root)
+        try:
+            relpath = os.path.relpath(path, root)
+        except ValueError:
+            relpath = path
         # Wrap the path in a list since that is what the `_get_tree` expects.
         tree = _get_tree([path], root)
         if tree:
@@ -105,19 +120,38 @@ def register_page(page):
 
 def refresh_allowed_dirs():
     allowed_dirs.clear()
-    allowed_dirs.update(set(sum([x.allowed_directories_for_previews() for x in extra_pages], [])))
+    for page in extra_pages:
+        try:
+            allowed_dirs.update(page.allowed_directories_for_previews())
+        except OSError:
+            continue
 
 
 def fetch_file(filename: str = ""):
     from starlette.responses import FileResponse
 
-    if not os.path.isfile(filename):
+    try:
+        if not filename or model_dirs.is_foreign_or_uri_path(filename) or not model_dirs.is_path_volume_available(filename, fresh=False):
+            raise HTTPException(status_code=404, detail="File not found")
+        if not os.path.isfile(filename):
+            raise HTTPException(status_code=404, detail="File not found")
+        resolved_file = Path(filename).resolve()
+    except OSError:
         raise HTTPException(status_code=404, detail="File not found")
 
-    resolved_file = Path(filename).resolve()
     abs_file = Path(os.path.normpath(os.path.abspath(filename)))
-    allowed_resolved = [Path(x).resolve() for x in allowed_dirs]
-    allowed_abs = [Path(os.path.normpath(os.path.abspath(x))) for x in allowed_dirs]
+    allowed_resolved = []
+    allowed_abs = []
+    for x in allowed_dirs:
+        if not x or model_dirs.is_foreign_or_uri_path(str(x)):
+            continue
+        st = model_dirs.probe_path(str(x), check_write=False, role="preview_dir")
+        if not st.ok:
+            continue
+        if st.resolved:
+            allowed_resolved.append(Path(st.resolved))
+        if st.normalized:
+            allowed_abs.append(Path(os.path.normpath(os.path.abspath(st.normalized))))
     if not (any(d in resolved_file.parents for d in allowed_resolved) or any(d in abs_file.parents for d in allowed_abs)):
         raise HTTPException(status_code=403, detail="File cannot be fetched: must be in one of directories registered by extra pages.")
 
@@ -498,7 +532,7 @@ class ExtraNetworksPage:
         res = ""
 
         # Setup the tree dictionary.
-        roots = self.allowed_directories_for_previews()
+        roots = model_dirs.filter_available_dirs(self.allowed_directories_for_previews(), warn=False)
         tree_items = {v["filename"]: ExtraNetworksItem(v) for v in self.items.values()}
         tree = get_tree([os.path.abspath(x) for x in roots], items=tree_items)
 
@@ -546,12 +580,20 @@ class ExtraNetworksPage:
         """Generates HTML for displaying folders."""
 
         subdirs = {}
-        for parentdir in [os.path.abspath(x) for x in self.allowed_directories_for_previews()]:
-            for root, dirs, _ in sorted(os.walk(parentdir, followlinks=True), key=lambda x: shared.natural_sort_key(x[0])):
+        for parentdir in [os.path.abspath(x) for x in model_dirs.filter_available_dirs(self.allowed_directories_for_previews(), warn=False)]:
+            try:
+                walk_entries = sorted(os.walk(parentdir, followlinks=True, onerror=lambda _err: None), key=lambda x: shared.natural_sort_key(x[0]))
+            except OSError:
+                continue
+            for root, dirs, _ in walk_entries:
                 for dirname in sorted(dirs, key=shared.natural_sort_key):
                     x = os.path.join(root, dirname)
 
-                    if not os.path.isdir(x):
+                    try:
+                        if not os.path.isdir(x):
+                            continue
+                        is_empty = len(os.listdir(x)) == 0
+                    except OSError:
                         continue
 
                     subdir = os.path.abspath(x)[len(parentdir):]
@@ -563,7 +605,6 @@ class ExtraNetworksPage:
                         while subdir.startswith(os.path.sep):
                             subdir = subdir[1:]
 
-                    is_empty = len(os.listdir(x)) == 0
                     if not is_empty and not subdir.endswith(os.path.sep):
                         subdir = subdir + os.path.sep
 

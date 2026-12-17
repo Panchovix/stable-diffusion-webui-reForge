@@ -1,28 +1,49 @@
+import logging
 import os.path
 import stat
 from collections import OrderedDict
 
-from modules import shared, sd_models
+from modules import model_dirs, shared, sd_models
 from lib_controlnet.enums import StableDiffusionVersion
 from modules_forge.shared import controlnet_dir, supported_preprocessors
 
 from typing import Dict, Tuple, List
 
+logger = logging.getLogger(__name__)
+
 CN_MODEL_EXTS = [".pt", ".pth", ".ckpt", ".safetensors", ".bin", ".patch"]
 
 
 def traverse_all_files(curr_path, model_list):
-    f_list = [
-        (os.path.join(curr_path, entry.name), entry.stat())
-        for entry in os.scandir(curr_path)
-        if os.path.isdir(curr_path)
-    ]
+    f_list = []
+    try:
+        if not os.path.isdir(curr_path):
+            return model_list
+        with os.scandir(curr_path) as it:
+            for entry in it:
+                full_path = os.path.join(curr_path, entry.name)
+                try:
+                    if entry.is_symlink() and not model_dirs.is_symlink_target_available(full_path):
+                        logger.warning("[controlnet] Skipping unavailable symlink '%s'", full_path)
+                        continue
+                    fstat = entry.stat()
+                except OSError as exc:
+                    logger.warning("[controlnet] Skipping unreadable entry '%s': %s", full_path, exc)
+                    continue
+                f_list.append((full_path, fstat))
+    except OSError as exc:
+        logger.warning("[controlnet] Skipping unreadable directory '%s': %s", curr_path, exc)
+
     for f_info in f_list:
         fname, fstat = f_info
         if os.path.splitext(fname)[1] in CN_MODEL_EXTS:
             model_list.append(f_info)
         elif stat.S_ISDIR(fstat.st_mode):
-            model_list = traverse_all_files(fname, model_list)
+            try:
+                model_list = traverse_all_files(fname, model_list)
+            except OSError as exc:
+                logger.warning("[controlnet] Skipping unreadable subdirectory '%s': %s", fname, exc)
+                continue
     return model_list
 
 
@@ -45,7 +66,10 @@ def get_all_models(sort_by, filter_by, path):
         name = os.path.splitext(os.path.basename(filename))[0]
         # Prevent a hypothetical "None.pt" from being listed.
         if name != "None":
-            res[name + f" [{sd_models.model_hash(filename)}]"] = filename
+            mhash = sd_models.model_hash(filename)
+            if mhash is None:
+                continue
+            res[name + f" [{mhash}]"] = filename
 
     return res
 
@@ -152,17 +176,21 @@ def update_controlnet_filenames():
     controlnet_filename_dict = {'None': 'model.safetensors'}
     controlnet_names = ['None']
 
-    ext_dirs = (shared.opts.data.get("control_net_models_path", None), getattr(shared.cmd_opts, 'controlnet_dir', None))
-    extra_lora_paths = (extra_lora_path for extra_lora_path in ext_dirs
-                        if extra_lora_path is not None and os.path.exists(extra_lora_path))
     from modules_forge import role_loader
+    default_cn_paths = model_dirs.filter_available_dirs([controlnet_dir], role="controlnet", warn=False)
+    extra_cn_paths = model_dirs.filter_available_dirs(model_dirs.controlnet_extra_dirs(), role="controlnet")
     # the model patches of models/model_patches and --model-patches-dir are units of their family too
-    paths = [controlnet_dir, *extra_lora_paths, *(path for path in role_loader.role_roots('model_patch') if os.path.isdir(path))]
+    patch_paths = model_dirs.filter_available_dirs(role_loader.role_roots('model_patch'), role="model_patch")
+    paths = model_dirs.dedupe_real([*default_cn_paths, *extra_cn_paths, *patch_paths])
 
     for path in paths:
         sort_by = shared.opts.data.get("control_net_models_sort_models_by", "name")
         filter_by = shared.opts.data.get("control_net_models_name_filter", "")
-        found = get_all_models(sort_by, filter_by, path)
+        try:
+            found = get_all_models(sort_by, filter_by, path)
+        except OSError as exc:
+            logger.warning("[controlnet] Failed scanning ControlNet directory '%s': %s", path, exc)
+            continue
         controlnet_filename_dict.update(found)
 
     controlnet_names = list(controlnet_filename_dict.keys())

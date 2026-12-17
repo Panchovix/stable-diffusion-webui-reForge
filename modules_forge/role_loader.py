@@ -276,10 +276,19 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
 
 def role_roots(role):
     from modules import model_dirs, paths
-    extra = model_dirs.extra_dirs_for_role(role)
+    default_candidates = [os.path.join(paths.models_path, folder) for folder in model_index.FOLDERS[role]]
+    extra_candidates = model_dirs.extra_dirs_for_role(role)
+    available = [
+        *model_dirs.filter_available_dirs(default_candidates, role=role, warn=False),
+        *model_dirs.filter_available_dirs(extra_candidates, role=role, warn=True),
+    ]
     seen = {}
-    for root in [os.path.join(paths.models_path, folder) for folder in model_index.FOLDERS[role]] + extra:
-        seen.setdefault(os.path.realpath(root), None)
+    for root in available:
+        try:
+            real = os.path.realpath(root)
+        except OSError:
+            real = root
+        seen.setdefault(real, None)
     return list(seen.keys())
 
 

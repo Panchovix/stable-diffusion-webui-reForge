@@ -627,13 +627,40 @@ class UiSettings:
             return state
 
         if in_demo(self.submit) and in_demo(self.result):
+            model_dirs_status_comp = self.component_dict.get("model_dirs_status")
+            include_dirs_status = (
+                not getattr(shared.cmd_opts, "hide_ui_dir_config", False)
+                and in_demo(model_dirs_status_comp)
+                and model_dirs_status_comp != self.dummy_component
+            )
+            path_status_keys = ()
+            if include_dirs_status:
+                from modules import model_dirs, ui_tempdir
+                path_status_keys = tuple(dict.fromkeys((
+                    *model_dirs.ROLE_EXTRA_OPTS.values(),
+                    "control_net_models_path",
+                    "control_net_modules_path",
+                    *ui_tempdir.OUTPUT_AND_TEMP_DIR_OPTIONS,
+                )))
+
             def _on_settings_submit(request: Optional[gr.Request], *args):
+                before_paths = tuple(opts.data.get(k, "") for k in path_status_keys) if include_dirs_status else ()
                 try:
                     text_settings, result = self.run_settings(*args)
-                    res = (text_settings, result, self.next_model_revision())
+                    model_rev = self.next_model_revision()
                 except Exception as e:
                     errors.display(e, "applying settings")
+                    if include_dirs_status:
+                        return gr.update(), f"<div class='error'>{html.escape(str(e))}</div>", gr.skip(), gr.skip()
                     return gr.update(), f"<div class='error'>{html.escape(str(e))}</div>", gr.skip()
+
+                status_update = gr.skip()
+                if include_dirs_status:
+                    after_paths = tuple(opts.data.get(k, "") for k in path_status_keys)
+                    if after_paths != before_paths:
+                        from modules import model_dirs
+                        status_update = model_dirs.status_html(force_refresh=True)
+
                 if getattr(request, "session_hash", None):
                     state = _get_session_state(request)
                     for key, submitted_val, comp in zip(opts.data_labels.keys(), args, self.components):
@@ -644,14 +671,22 @@ class UiSettings:
                         cur_val = _setting_ui_value(key)
                         if from_ui_value(key, submitted_val) == from_ui_value(key, cur_val):
                             state["vals"][key] = _clone_snapshot_data(cur_val)
-                    if res and isinstance(res[0], str):
+                    if include_dirs_status and isinstance(status_update, str):
+                        state["vals"]["model_dirs_status"] = status_update
+                    if isinstance(text_settings, str):
                         state["json"] = opts.dumpjson(include_comments=False)
-                return res
 
+                if include_dirs_status:
+                    return text_settings, result, model_rev, status_update
+                return text_settings, result, model_rev
+
+            submit_outputs = [self.text_settings, self.result, self.model_revision]
+            if include_dirs_status:
+                submit_outputs.append(model_dirs_status_comp)
             self.submit.click(
                 fn=_on_settings_submit,
                 inputs=self.components,
-                outputs=[self.text_settings, self.result, self.model_revision],
+                outputs=submit_outputs,
             )
 
         model_refresh_keys = {

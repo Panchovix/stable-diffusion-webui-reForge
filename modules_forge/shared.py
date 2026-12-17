@@ -3,6 +3,7 @@ import os
 import comfy.utils
 import argparse
 
+from modules import model_dirs
 from modules.paths_internal import data_path, models_path
 from pathlib import Path
 
@@ -11,13 +12,13 @@ parser = argparse.ArgumentParser()
 
 parser.add_argument(
     "--controlnet-dir",
-    type=Path,
+    type=str,
     help="Path to directory with ControlNet models",
     default=None,
 )
 parser.add_argument(
     "--controlnet-preprocessor-models-dir",
-    type=Path,
+    type=str,
     help="Path to directory with annotator model directories",
     default=None,
 )
@@ -31,8 +32,14 @@ cmd_opts = parser.parse_known_args()[0]
 
 
 def _read_control_net_modules_path(settings_file):
+    if not settings_file or model_dirs.is_foreign_or_uri_path(str(settings_file)):
+        return None
+    norm_settings = model_dirs.normalize_config_path(str(settings_file))
+    settings_dir = os.path.dirname(norm_settings) or "."
+    if not model_dirs.probe_path(settings_dir, check_write=False, role="settings").ok:
+        return None
     try:
-        with open(settings_file, "r", encoding="utf-8") as f:
+        with open(norm_settings, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError, TypeError):
         return None
@@ -46,24 +53,30 @@ def _read_control_net_modules_path(settings_file):
 
 
 if cmd_opts.controlnet_dir:
-    controlnet_dir = str(cmd_opts.controlnet_dir)
+    controlnet_dir = model_dirs.normalize_config_path(str(cmd_opts.controlnet_dir))
 else:
     controlnet_dir = os.path.join(models_path, 'ControlNet')
-os.makedirs(controlnet_dir, exist_ok=True)
+if not model_dirs.probe_path(controlnet_dir, check_write=False, role="controlnet").ok:
+    if model_dirs.safe_makedirs_if_available(controlnet_dir, label="controlnet dir"):
+        model_dirs.invalidate_probe_cache()
 
 settings_file = cmd_opts.ui_settings_file or os.path.join(data_path, 'config.json')
 modules_path_override = _read_control_net_modules_path(settings_file)
 
 if modules_path_override:
-    preprocessor_dir = modules_path_override
+    preprocessor_dir = model_dirs.normalize_config_path(modules_path_override)
 elif cmd_opts.controlnet_preprocessor_models_dir:
-    preprocessor_dir = str(cmd_opts.controlnet_preprocessor_models_dir)
+    preprocessor_dir = model_dirs.normalize_config_path(str(cmd_opts.controlnet_preprocessor_models_dir))
 else:
     preprocessor_dir = os.path.join(models_path, 'ControlNetPreprocessor')
-os.makedirs(preprocessor_dir, exist_ok=True)
+if not model_dirs.probe_path(preprocessor_dir, check_write=False, role="controlnet_preprocessor").ok:
+    if model_dirs.safe_makedirs_if_available(preprocessor_dir, label="controlnet preprocessor dir"):
+        model_dirs.invalidate_probe_cache()
 
 diffusers_dir = os.path.join(models_path, 'diffusers')
-os.makedirs(diffusers_dir, exist_ok=True)
+if not model_dirs.probe_path(diffusers_dir, check_write=False, role="diffusers").ok:
+    if model_dirs.safe_makedirs_if_available(diffusers_dir, label="diffusers dir"):
+        model_dirs.invalidate_probe_cache()
 
 supported_preprocessors = {}
 supported_control_models = []

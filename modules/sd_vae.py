@@ -1,6 +1,9 @@
+import logging
 import os
 import collections
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 import torch
 
@@ -253,13 +256,20 @@ def get_filename(filepath):
 def refresh_vae_list():
     vae_dict.clear()
 
-    ckpt_roots = [d for d in model_dirs.ckpt_extra_dirs() if os.path.isdir(d)]
-    vae_roots = [d for d in model_dirs.vae_dirs() if os.path.isdir(d)]
+    ckpt_roots = model_dirs.filter_available_dirs(model_dirs.ckpt_extra_dirs(), role="checkpoint")
+    vae_roots = model_dirs.filter_available_dirs(model_dirs.vae_dirs(), role="vae")
 
-    root_patterns = [
-        (sd_models.model_path, ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')),
-        (vae_path, ('**/*.ckpt', '**/*.pt', '**/*.safetensors')),
-    ]
+    root_patterns = []
+    for default_root, default_role, patterns in (
+        (sd_models.model_path, "checkpoint", ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')),
+        (vae_path, "vae", ('**/*.ckpt', '**/*.pt', '**/*.safetensors')),
+    ):
+        st = model_dirs.probe_path(default_root, check_write=False, role=default_role)
+        if st.ok:
+            root_patterns.append((st.normalized, patterns))
+        elif st.code != "missing":
+            model_dirs._warn_once(st, context="vae dir")
+
     for ckpt_root in ckpt_roots:
         root_patterns.append((ckpt_root, ('**/*.vae.ckpt', '**/*.vae.pt', '**/*.vae.safetensors')))
     for extra_vae_root in vae_roots:
@@ -269,9 +279,24 @@ def refresh_vae_list():
     for root, patterns in root_patterns:
         candidates = []
         for pattern in patterns:
-            candidates += glob.iglob(os.path.join(root, pattern), recursive=True)
+            try:
+                candidates.extend(glob.iglob(os.path.join(root, pattern), recursive=True))
+            except OSError as exc:
+                logger.warning("[sd_vae] Skipping unreadable VAE directory '%s' (pattern '%s'): %s", root, pattern, exc)
         for filepath in sorted(candidates):
-            real = os.path.realpath(filepath)
+            try:
+                if os.path.islink(filepath) and not model_dirs.is_symlink_target_available(filepath):
+                    logger.debug("[sd_vae] Skipping unavailable VAE symlink: %s", filepath)
+                    continue
+                if not os.path.isfile(filepath):
+                    continue
+                real = os.path.realpath(filepath)
+                if real != os.path.abspath(filepath) and not model_dirs.is_path_volume_available(real, fresh=False):
+                    logger.debug("[sd_vae] Skipping VAE inside unavailable symlink target: %s -> %s", filepath, real)
+                    continue
+            except OSError as exc:
+                logger.warning("[sd_vae] Skipping unreadable VAE file '%s': %s", filepath, exc)
+                continue
             if real in seen_real:
                 continue
             seen_real.add(real)
@@ -286,6 +311,19 @@ def refresh_vae_list():
             vae_dict[name] = filepath
 
     vae_dict.update(dict(sorted(vae_dict.items(), key=lambda item: shared.natural_sort_key(item[0]))))
+
+    opts = getattr(shared, "opts", None)
+    selected_vae = getattr(opts, "sd_vae", None) if opts is not None else None
+    if selected_vae and selected_vae not in ("Automatic", "auto", "None") and selected_vae not in vae_dict:
+        try:
+            role_match = family_ui.role_file("vae", selected_vae)
+        except Exception:
+            role_match = None
+        if role_match is None:
+            logger.warning(
+                "[sd_vae] Configured VAE '%s' is currently unavailable or not found in active VAE directories; keeping setting unchanged.",
+                selected_vae,
+            )
 
 
 def find_vae(name):
@@ -353,6 +391,9 @@ def resolve_vae_near_checkpoint(checkpoint_file) -> VaeResolution:
 
 def resolve_vae(checkpoint_file) -> VaeResolution:
     if shared.cmd_opts.vae_path is not None:
+        if not model_dirs.is_path_volume_available(shared.cmd_opts.vae_path, fresh=True):
+            logger.warning("[sd_vae] Ignoring --vae-path '%s': volume is not mounted or path is unavailable.", shared.cmd_opts.vae_path)
+            return VaeResolution(resolved=False)
         return VaeResolution(shared.cmd_opts.vae_path, 'from commandline argument')
 
     if shared.opts.sd_vae_overrides_per_model_preferences and not is_automatic():

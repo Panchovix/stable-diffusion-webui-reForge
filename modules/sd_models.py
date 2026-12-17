@@ -154,12 +154,16 @@ class CheckpointInfo:
         self.metadata = {}
         if self.is_safetensors:
             try:
-                self.metadata = cache.cached_data_for_file('safetensors-metadata', "checkpoint/" + name, filename, read_metadata)
+                self.metadata = cache.cached_data_for_file('safetensors-metadata', "checkpoint/" + name, filename, read_metadata) or {}
             except Exception as e:
                 errors.display(e, f"reading metadata for {filename}")
 
         self.hash = model_hash(filename)
-        self.sha256 = hashes.sha256_from_cache(self.filename, f"checkpoint/{name}")
+        try:
+            self.sha256 = hashes.sha256_from_cache(self.filename, f"checkpoint/{name}")
+        except OSError as exc:
+            log.warning("[sd_models] Failed reading cached sha256 mtime for '%s': %s", self.filename, exc)
+            self.sha256 = None
         self.shorthash = self.sha256[0:10] if self.sha256 else None
         self.apply_display_name(name)
 
@@ -169,7 +173,9 @@ class CheckpointInfo:
         self.model_name = os.path.splitext(name.replace("/", "_").replace("\\", "_"))[0]
         self.title = name if self.shorthash is None else f'{name} [{self.shorthash}]'
         self.short_title = self.name_for_extra if self.shorthash is None else f'{self.name_for_extra} [{self.shorthash}]'
-        self.ids = [self.hash, self.model_name, self.title, name, self.name_for_extra, f'{name} [{self.hash}]']
+        self.ids = [self.model_name, self.title, name, self.name_for_extra]
+        if self.hash:
+            self.ids = [self.hash, *self.ids, f'{name} [{self.hash}]']
         if self.shorthash:
             self.ids += [self.shorthash, self.sha256, f'{self.name} [{self.shorthash}]', f'{self.name_for_extra} [{self.shorthash}]']
         if getattr(self, 'family', None) is not None:
@@ -217,11 +223,34 @@ except Exception:
 def setup_model():
     """called once at startup to do various one-time tasks related to SD models"""
 
-    os.makedirs(model_path, exist_ok=True)
+    if model_dirs.probe_path(model_path, check_write=False, role="checkpoint").ok:
+        return
+    model_dirs.validate_output_dir(model_path, label="checkpoint dir", create=True)
+    model_dirs.invalidate_probe_cache()
 
 
 def checkpoint_tiles(use_short=False):
     return [x.short_title if use_short else x.title for x in checkpoints_list.values()]
+
+
+def _safe_realpath(path):
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return path
+
+
+def _wrap_storage_read_error(path, exc):
+    msg = f"Storage/read failure while loading weights from '{path}' (drive disconnected, unavailable, or unreadable): {exc}"
+    if getattr(exc, "errno", None) is not None:
+        return OSError(exc.errno, msg, path)
+    if isinstance(exc, FileNotFoundError):
+        return FileNotFoundError(msg)
+    if isinstance(exc, PermissionError):
+        return PermissionError(msg)
+    if isinstance(exc, TimeoutError):
+        return TimeoutError(msg)
+    return OSError(msg)
 
 
 def list_models():
@@ -229,31 +258,93 @@ def list_models():
     checkpoint_aliases.clear()
 
     cmd_ckpt = shared.cmd_opts.ckpt
-    if shared.cmd_opts.no_download_sd_model or cmd_ckpt != shared.sd_model_file or os.path.exists(cmd_ckpt):
+    cmd_ckpt_exists = False
+    if cmd_ckpt and not model_dirs.is_foreign_or_uri_path(cmd_ckpt):
+        if not model_dirs.is_path_volume_available(cmd_ckpt, fresh=True):
+            log.warning("[sd_models] Skipping --ckpt '%s': volume is not mounted or path is unavailable.", cmd_ckpt)
+        else:
+            try:
+                cmd_ckpt_exists = os.path.exists(cmd_ckpt)
+            except OSError as exc:
+                log.warning("[sd_models] Cannot access --ckpt path '%s': %s", cmd_ckpt, exc)
+
+    if shared.cmd_opts.no_download_sd_model or cmd_ckpt != shared.sd_model_file or cmd_ckpt_exists:
         model_url = None
-        expected_sha256 = None
     else:
         model_url = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
 
     ckpt_dirs = model_dirs.ckpt_extra_dirs()
-    model_list = modelloader.load_models(model_path=model_path, model_url=model_url, command_path=ckpt_dirs, ext_filter=[".ckpt", ".safetensors"], download_name="NoobAI-XL-v1.1.safetensors", ext_blacklist=[".vae.ckpt", ".vae.safetensors"])
+    available_ckpt_dirs = model_dirs.filter_available_dirs(ckpt_dirs, role="checkpoint")
+    diff_dirs = model_dirs.diffusion_models_dirs()
+    model_list = modelloader.load_models(
+        model_path=model_path,
+        model_url=None,
+        command_path=available_ckpt_dirs,
+        ext_filter=[".ckpt", ".safetensors"],
+        download_name="NoobAI-XL-v1.1.safetensors",
+        ext_blacklist=[".vae.ckpt", ".vae.safetensors"],
+    )
+
+    entries = {}
+    dit_entries = []
+    if shared.opts.dit_checkpoints:
+        from modules_forge import model_index
+        entries = model_index.index()
+        # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
+        rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
+        model_list = [filename for filename in model_list if _safe_realpath(filename) not in rejected]
+        dit_entries = model_index.diffusion_models(entries)
+
+    if model_url is not None and len(model_list) == 0:
+        offline_roots = [
+            *model_dirs.unavailable_dirs(ckpt_dirs, role="checkpoint"),
+            *model_dirs.unavailable_dirs(diff_dirs, role="diffusion_model"),
+        ]
+        mp_status = model_dirs.probe_path(model_path, check_write=False, role="checkpoint")
+        if not mp_status.ok and mp_status.code != "missing":
+            offline_roots.append(mp_status)
+        if offline_roots:
+            offline_desc = ", ".join(f"{st.raw} [{st.code}]" for st in offline_roots)
+            msg = f"[sd_models] Skipping automatic default checkpoint download because configured model directories are currently unavailable: {offline_desc}"
+            log.warning(msg)
+            print(msg, file=sys.stderr)
+            model_url = None
+        elif dit_entries:
+            model_url = None
+        else:
+            model_list = modelloader.load_models(
+                model_path=model_path,
+                model_url=model_url,
+                command_path=available_ckpt_dirs,
+                ext_filter=[".ckpt", ".safetensors"],
+                download_name="NoobAI-XL-v1.1.safetensors",
+                ext_blacklist=[".vae.ckpt", ".vae.safetensors"],
+            )
 
     seen_real = set()
 
     def _register_ckpt(filename, family=None):
-        real = os.path.realpath(filename)
+        try:
+            real = os.path.realpath(filename)
+        except OSError as exc:
+            log.warning("[sd_models] Skipping unreadable checkpoint '%s': %s", filename, exc)
+            return None
         if real in seen_real:
             return None
         seen_real.add(real)
-        checkpoint_info = CheckpointInfo(filename)
+        try:
+            checkpoint_info = CheckpointInfo(filename)
+        except OSError as exc:
+            log.warning("[sd_models] Skipping unreadable checkpoint '%s': %s", filename, exc)
+            return None
         if family is not None:
             checkpoint_info.family = family
             family_ui.tag(checkpoint_info)
         if checkpoint_info.title in checkpoints_list:
-            existing_real = os.path.realpath(checkpoints_list[checkpoint_info.title].filename)
+            existing_real = _safe_realpath(checkpoints_list[checkpoint_info.title].filename)
             if existing_real == real:
                 return None
-            root = model_dirs.matching_root(os.path.abspath(filename), [*ckpt_dirs, model_path, *model_dirs.diffusion_models_dirs()])
+            root = model_dirs.matching_root(os.path.abspath(filename), [*ckpt_dirs, model_path, *diff_dirs])
             tag_name = os.path.basename(os.path.normpath(root)) if root else os.path.basename(os.path.dirname(os.path.abspath(filename)))
             if tag_name and not checkpoint_info.name.startswith((f"{tag_name}/", f"{tag_name}\\")):
                 base_name = f"{tag_name}/{checkpoint_info.name}"
@@ -267,30 +358,29 @@ def list_models():
         checkpoint_info.register()
         return checkpoint_info
 
-    if os.path.exists(cmd_ckpt):
+    if cmd_ckpt_exists:
         checkpoint_info = _register_ckpt(cmd_ckpt)
         if checkpoint_info is not None:
             shared.opts.data['sd_model_checkpoint'] = checkpoint_info.title
     elif cmd_ckpt is not None and cmd_ckpt != shared.default_sd_model_file:
         print(f"Checkpoint in --ckpt argument not found (Possible it was moved to {model_path}: {cmd_ckpt}", file=sys.stderr)
 
-    entries = {}
-    if shared.opts.dit_checkpoints:
-        from modules_forge import model_index
-        entries = model_index.index()
-        # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
-        rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
-        model_list = [filename for filename in model_list if os.path.realpath(filename) not in rejected]
-
     for filename in model_list:
         _register_ckpt(filename)
 
     if shared.opts.dit_checkpoints:
-        listed = {os.path.realpath(info.filename) for info in checkpoints_list.values()}
-        for entry in model_index.diffusion_models(entries):
+        listed = {_safe_realpath(info.filename) for info in checkpoints_list.values()}
+        for entry in dit_entries:
             if entry['path'] in listed:
                 continue
             _register_ckpt(entry['file'], family=model_index.family(entry))
+
+    selected_ckpt = getattr(shared.opts, 'sd_model_checkpoint', None)
+    if selected_ckpt and selected_ckpt not in checkpoint_aliases and get_closet_checkpoint_match(selected_ckpt) is None:
+        log.warning(
+            "[sd_models] Configured checkpoint '%s' is currently unavailable or not found in active model directories; keeping setting unchanged.",
+            selected_ckpt,
+        )
 
 
 re_strip_checksum = re.compile(r"\s*\[[^]]+]\s*$")
@@ -329,6 +419,9 @@ def model_hash(filename):
             return m.hexdigest()[0:8]
     except FileNotFoundError:
         return 'NOFILE'
+    except OSError as exc:
+        log.warning("[sd_models] Failed reading model hash for '%s': %s", filename, exc)
+        return None
 
 
 def select_checkpoint():
@@ -342,10 +435,14 @@ def select_checkpoint():
     if len(checkpoints_list) == 0:
         error_message = "No checkpoints found. When searching for checkpoints, looked at:"
         if shared.cmd_opts.ckpt is not None:
-            error_message += f"\n - file {os.path.abspath(shared.cmd_opts.ckpt)}"
+            ckpt_disp = shared.cmd_opts.ckpt if model_dirs.is_foreign_or_uri_path(shared.cmd_opts.ckpt) else os.path.abspath(shared.cmd_opts.ckpt)
+            error_message += f"\n - file {ckpt_disp}"
         error_message += f"\n - directory {model_path}"
         for ckpt_dir in model_dirs.ckpt_extra_dirs():
-            error_message += f"\n - directory {os.path.abspath(ckpt_dir)}"
+            dir_disp = ckpt_dir if model_dirs.is_foreign_or_uri_path(ckpt_dir) else os.path.abspath(ckpt_dir)
+            st = model_dirs.probe_path(ckpt_dir, check_write=False, role="checkpoint")
+            suffix = "" if st.ok else f" [unavailable: {st.code}]"
+            error_message += f"\n - directory {dir_disp}{suffix}"
         error_message += "Can't run without a checkpoint. Find and place a .ckpt or .safetensors file into any of those locations."
         raise FileNotFoundError(error_message)
 
@@ -426,23 +523,30 @@ def read_metadata_from_safetensors(filename):
 
 
 def read_state_dict(checkpoint_file, print_global_state=False, map_location=None):
+    model_dirs.ensure_file_volume_available(checkpoint_file, label="checkpoint", fresh=True)
     _, extension = os.path.splitext(checkpoint_file)
-    if extension.lower() == ".safetensors":
-        from modules_forge import vae_nan
-        device = map_location or shared.weight_load_location or devices.get_optimal_device_name()
-        vae_nan.sync_disable_mmap()
+    try:
+        if extension.lower() == ".safetensors":
+            from modules_forge import vae_nan
+            device = map_location or shared.weight_load_location or devices.get_optimal_device_name()
+            vae_nan.sync_disable_mmap()
 
-        if not (shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False)):
-            pl_sd = safetensors.torch.load_file(checkpoint_file, device=device)
+            if not (shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False)):
+                pl_sd = safetensors.torch.load_file(checkpoint_file, device=device)
+            else:
+                with open(checkpoint_file, 'rb') as fh:
+                    pl_sd = safetensors.torch.load(fh.read())
+                pl_sd = {k: v.to(device) for k, v in pl_sd.items()}
         else:
-            pl_sd = safetensors.torch.load(open(checkpoint_file, 'rb').read())
-            pl_sd = {k: v.to(device) for k, v in pl_sd.items()}
-    else:
-        from modules import safe
+            from modules import safe
 
-        pl_sd = safe.load_with_extra(checkpoint_file, map_location=map_location or shared.weight_load_location)
-        if pl_sd is None:
-            raise RuntimeError(f"Safe unpickle rejected checkpoint file: {checkpoint_file}")
+            pl_sd = safe.load_with_extra(checkpoint_file, map_location=map_location or shared.weight_load_location)
+            if pl_sd is None:
+                raise RuntimeError(f"Safe unpickle rejected checkpoint file: {checkpoint_file}")
+    except OSError as exc:
+        wrapped = _wrap_storage_read_error(checkpoint_file, exc)
+        log.error("[sd_models] %s", wrapped)
+        raise wrapped from exc
 
     if print_global_state and "global_step" in pl_sd:
         print(f"Global Step: {pl_sd['global_step']}")
@@ -665,48 +769,54 @@ disable_checkpoint_caching = True  # Global flag to completely disable checkpoin
 
 def get_checkpoint_state_dict(checkpoint_info: CheckpointInfo, timer):
     global disable_checkpoint_caching
-    
-    sd_model_hash = checkpoint_info.calculate_shorthash()
-    timer.record("calculate hash")
-    
-    # Completely disable checkpoint caching - always load fresh
-    print(f"Loading weights [{sd_model_hash}] from {checkpoint_info.filename}")
-    
-    # Use a more direct loading approach to avoid duplicate copies
-    if checkpoint_info.filename.lower().endswith('.gguf'):
-        from modules_forge.gguf import reader
-        res, metadata = reader.load(checkpoint_info.filename)
-    elif checkpoint_info.is_safetensors:
-        import safetensors.torch
-        from modules_forge import vae_nan
-        # Load directly to the appropriate device
-        device = shared.weight_load_location or model_management.get_torch_device()
-        vae_nan.sync_disable_mmap()
-        
-        if shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False):
-            with torch.no_grad():
-                data = open(checkpoint_info.filename, 'rb').read()
-                res = safetensors.torch.load(data)
-                # Move tensors to target device
-                res = {k: v.to(device) for k, v in res.items()}
-                del data  # Immediately delete raw data
-            metadata = read_safetensors_header_metadata(checkpoint_info.filename)
-        else:
-            # Direct file loading to device
-            res, metadata = comfy.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
-    else:
-        # For regular checkpoints
-        from modules import safe
 
-        res = safe.load_with_extra(
-            checkpoint_info.filename,
-            map_location=shared.weight_load_location or model_management.get_torch_device(),
-        )
-        if res is None:
-            raise RuntimeError(f"Safe unpickle rejected checkpoint file: {checkpoint_info.filename}")
-        res = get_state_dict_from_checkpoint(res)
-        metadata = None
-    
+    try:
+        sd_model_hash = checkpoint_info.calculate_shorthash()
+        timer.record("calculate hash")
+
+        # Completely disable checkpoint caching - always load fresh
+        print(f"Loading weights [{sd_model_hash}] from {checkpoint_info.filename}")
+
+        # Use a more direct loading approach to avoid duplicate copies
+        if checkpoint_info.filename.lower().endswith('.gguf'):
+            from modules_forge.gguf import reader
+            res, metadata = reader.load(checkpoint_info.filename)
+        elif checkpoint_info.is_safetensors:
+            import safetensors.torch
+            from modules_forge import vae_nan
+            # Load directly to the appropriate device
+            device = shared.weight_load_location or model_management.get_torch_device()
+            vae_nan.sync_disable_mmap()
+
+            if shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False):
+                with torch.no_grad():
+                    with open(checkpoint_info.filename, 'rb') as fh:
+                        data = fh.read()
+                    res = safetensors.torch.load(data)
+                    # Move tensors to target device
+                    res = {k: v.to(device) for k, v in res.items()}
+                    del data  # Immediately delete raw data
+                metadata = read_safetensors_header_metadata(checkpoint_info.filename)
+            else:
+                # Direct file loading to device
+                res, metadata = comfy.utils.load_torch_file(checkpoint_info.filename, device=torch.device(device), return_metadata=True)
+        else:
+            # For regular checkpoints
+            from modules import safe
+
+            res = safe.load_with_extra(
+                checkpoint_info.filename,
+                map_location=shared.weight_load_location or model_management.get_torch_device(),
+            )
+            if res is None:
+                raise RuntimeError(f"Safe unpickle rejected checkpoint file: {checkpoint_info.filename}")
+            res = get_state_dict_from_checkpoint(res)
+            metadata = None
+    except OSError as exc:
+        wrapped = _wrap_storage_read_error(checkpoint_info.filename, exc)
+        log.error("[sd_models] %s", wrapped)
+        raise wrapped from exc
+
     timer.record("load weights from disk")
     return res, metadata
 

@@ -1,7 +1,7 @@
 import os
 import gradio as gr
 
-from modules import localization, ui_components, shared_items, shared, interrogate, shared_gradio_themes, util, sd_emphasis
+from modules import localization, model_dirs, ui_components, shared_items, shared, interrogate, shared_gradio_themes, util, sd_emphasis
 from modules.paths_internal import models_path, script_path, data_path, sd_configs_path, sd_default_config, sd_model_file, default_sd_model_file, extensions_dir, extensions_builtin_dir, default_output_dir  # noqa: F401
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
@@ -57,6 +57,7 @@ restricted_opts = {
     "extra_geometry_estimation_dirs",
     "extra_detection_dirs",
     "extra_background_removal_dirs",
+    "model_dirs_status",
 }
 
 categories.register_category("saving", "Saving media")
@@ -255,6 +256,11 @@ For img2img, VAE is used to process user's input image before the sampling, and 
 }))
 
 options_templates.update(options_section(('model-paths', "Extra model directories", "sd"), {
+    "model_dirs_status": OptionHTML(
+        model_dirs.status_html,
+        refresh=model_dirs.refresh_all_paths_and_status,
+        hide_if_dir_config_hidden=True,
+    ),
     "extra_ckpt_dirs": OptionInfo("", "Additional checkpoints directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_ckpt_dirs).info("one folder per line, scanned in addition to models/Stable-diffusion and --ckpt-dir"),
     "extra_diffusion_models_dirs": OptionInfo("", "Additional diffusion models directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_diffusion_dirs).info("one folder per line, scanned in addition to models/diffusion_models, models/unet and --diffusion-models-dir"),
     "extra_text_encoders_dirs": OptionInfo("", "Additional text encoder directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_te_dirs).info("one folder per line, scanned in addition to models/text_encoders and --text-encoders-dir"),

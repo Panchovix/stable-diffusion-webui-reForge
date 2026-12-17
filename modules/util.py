@@ -1,8 +1,11 @@
+import logging
 import os
 import re
 
 from modules import shared
 from modules.paths_internal import script_path, cwd
+
+logger = logging.getLogger(__name__)
 
 
 def natural_sort_key(s, regex=re.compile('([0-9]+)')):
@@ -29,13 +32,42 @@ def html(filename):
 
 
 def walk_files(path, allowed_extensions=None):
-    if not os.path.exists(path):
+    if not path:
+        return
+    try:
+        if not os.path.exists(path):
+            return
+    except OSError as exc:
+        logger.warning("[util] Skipping inaccessible path '%s': %s", path, exc)
         return
 
     if allowed_extensions is not None:
         allowed_extensions = set(allowed_extensions)
 
-    items = list(os.walk(path, followlinks=True))
+    from modules import model_dirs
+
+    def _on_walk_error(err):
+        logger.warning("[util] Skipping unreadable directory while scanning '%s': %s", path, err)
+
+    items = []
+    try:
+        for root, dirs, files in os.walk(path, followlinks=True, onerror=_on_walk_error):
+            if dirs:
+                kept_dirs = []
+                for d in dirs:
+                    d_path = os.path.join(root, d)
+                    try:
+                        if os.path.islink(d_path) and not model_dirs.is_symlink_target_available(d_path):
+                            logger.debug("[util] Skipping unavailable symlink directory: %s", d_path)
+                            continue
+                    except OSError as exc:
+                        logger.warning("[util] Skipping unreadable directory entry '%s': %s", d_path, exc)
+                        continue
+                    kept_dirs.append(d)
+                dirs[:] = kept_dirs
+            items.append((root, list(dirs), files))
+    except OSError as exc:
+        logger.warning("[util] Failed scanning directory '%s': %s", path, exc)
     items = sorted(items, key=lambda x: natural_sort_key(x[0]))
 
     for root, _, files in items:
@@ -48,7 +80,16 @@ def walk_files(path, allowed_extensions=None):
             if not shared.opts.list_hidden_files and ("/." in root or "\\." in root):
                 continue
 
-            yield os.path.join(root, filename)
+            full_path = os.path.join(root, filename)
+            try:
+                if os.path.islink(full_path) and not model_dirs.is_symlink_target_available(full_path):
+                    logger.debug("[util] Skipping unavailable symlink: %s", full_path)
+                    continue
+            except OSError as exc:
+                logger.warning("[util] Skipping unreadable entry '%s': %s", full_path, exc)
+                continue
+
+            yield full_path
 
 
 def ldm_print(*args, **kwargs):
@@ -69,12 +110,23 @@ class MassFileListerCachedDir:
     """A class that caches file metadata for a specific directory."""
 
     def __init__(self, dirname):
-        self.files = None
-        self.files_cased = None
+        self.files = {}
+        self.files_cased = {}
         self.dirname = dirname
 
-        stats = ((x.name, x.stat(follow_symlinks=False)) for x in os.scandir(self.dirname))
-        files = [(n, s.st_mtime, s.st_ctime) for n, s in stats]
+        files = []
+        try:
+            with os.scandir(self.dirname) as it:
+                for entry in it:
+                    try:
+                        s = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    files.append((entry.name, s.st_mtime, s.st_ctime))
+        except OSError as exc:
+            logger.debug("[util] MassFileListerCachedDir could not scan '%s': %s", self.dirname, exc)
+            return
+
         self.files = {x[0].lower(): x for x in files}
         self.files_cased = {x[0]: x for x in files}
 

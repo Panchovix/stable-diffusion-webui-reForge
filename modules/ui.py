@@ -1291,6 +1291,21 @@ def create_ui():
                 "outputs": [attn_status_comp],
             })
 
+        model_dirs_status_comp = settings.component_dict.get("model_dirs_status")
+        if (
+            not getattr(shared.cmd_opts, "hide_ui_dir_config", False)
+            and model_dirs_status_comp is not None
+            and model_dirs_status_comp != settings.dummy_component
+            and getattr(model_dirs_status_comp, '_id', None) in demo.blocks
+        ):
+            def refresh_model_dirs_status():
+                from modules import model_dirs
+                if getattr(shared.cmd_opts, "hide_ui_dir_config", False):
+                    return ""
+                return model_dirs.status_html()
+
+            model_trigger.change(fn=refresh_model_dirs_status, inputs=[], outputs=[model_dirs_status_comp], show_progress=False)
+
         role_keys = [key for key in ('sd_text_encoder', 'sd_vae') if key in settings.component_dict and getattr(settings.component_dict[key], '_id', None) in demo.blocks]
         if role_keys:
             model_trigger.change(fn=lambda: family_ui.role_choices(role_keys), inputs=[], outputs=[settings.component_dict[key] for key in role_keys])

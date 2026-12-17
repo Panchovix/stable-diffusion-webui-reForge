@@ -1,6 +1,7 @@
 import os
 import json
 import sys
+import threading
 from dataclasses import dataclass
 
 import gradio as gr
@@ -63,11 +64,77 @@ class OptionInfo:
         return value
 
 class OptionHTML(OptionInfo):
-    def __init__(self, text):
-        self._html_fn = text if callable(text) else None
-        super().__init__("" if callable(text) else str(text).strip(), label='', component=lambda **kwargs: gr.HTML(elem_classes="settings-info", **kwargs))
+    def __init__(self, text, refresh=None, component_args=None, hide_if_dir_config_hidden=False):
+        self._hide_if_dir_config_hidden = bool(hide_if_dir_config_hidden)
+        pending_value = threading.local() if refresh is not None else None
+        if callable(text):
+            if pending_value is not None or self._hide_if_dir_config_hidden:
+                def _html_fn():
+                    if pending_value is not None:
+                        pending_value.html = None
+                    if self._hide_if_dir_config_hidden and getattr(cmd_opts, "hide_ui_dir_config", False):
+                        return ""
+                    return text()
+
+                self._html_fn = _html_fn
+            else:
+                self._html_fn = text
+        else:
+            self._html_fn = None
+
+        base_component_args = component_args
+        eff_component_args = base_component_args
+        wrapped_refresh = refresh
+        if refresh is not None or self._hide_if_dir_config_hidden:
+            if refresh is not None:
+                def _wrapped_refresh():
+                    if self._hide_if_dir_config_hidden and getattr(cmd_opts, "hide_ui_dir_config", False):
+                        pending_value.html = ""
+                        return ""
+                    refreshed = refresh()
+                    if isinstance(refreshed, str):
+                        pending_value.html = refreshed.strip()
+                    elif callable(text):
+                        pending_value.html = str(text()).strip()
+                    else:
+                        pending_value.html = str(text).strip()
+                    return refreshed
+
+                wrapped_refresh = _wrapped_refresh
+
+            def _resolved_component_args():
+                raw = base_component_args() if callable(base_component_args) else base_component_args
+                merged = dict(raw) if isinstance(raw, dict) else {}
+                if self._hide_if_dir_config_hidden:
+                    merged["visible"] = not getattr(cmd_opts, "hide_ui_dir_config", False)
+                if pending_value is not None:
+                    val = getattr(pending_value, "html", None)
+                    if val is not None:
+                        pending_value.html = None
+                        merged["value"] = val
+                return merged
+
+            eff_component_args = _resolved_component_args
+
+        super().__init__(
+            "" if callable(text) else str(text).strip(),
+            label='',
+            component=lambda **kwargs: gr.HTML(elem_classes="settings-info", **kwargs),
+            component_args=eff_component_args,
+            refresh=wrapped_refresh,
+        )
 
         self.do_not_save = True
+
+    @property
+    def refresh(self):
+        if self._hide_if_dir_config_hidden and getattr(cmd_opts, "hide_ui_dir_config", False):
+            return None
+        return self._refresh
+
+    @refresh.setter
+    def refresh(self, value):
+        self._refresh = value
 
 
 def options_section(section_identifier, options_dict):

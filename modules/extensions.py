@@ -147,8 +147,9 @@ class Extension:
 
         try:
             d = cache.cached_data_for_file('extensions-git', self.name, os.path.join(self.path, ".git"), read_from_repo)
-            self.from_dict(d)
-        except FileNotFoundError:
+            if d:
+                self.from_dict(d)
+        except OSError:
             pass
         self.status = 'unknown' if self.status == '' else self.status
 
