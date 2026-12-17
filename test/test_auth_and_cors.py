@@ -208,7 +208,10 @@ def run_checks() -> dict[str, bool]:
         "--gradio-auth",
         "sep_g:sep_gpass",
         "--gradio-auth=eq_g:eq_gpass",
+        "--gradio-auth-path",
+        "/tmp/sep_auth.txt",
         "--gradio-auth-path=/tmp/auth.txt",
+        "--gradio-auth-p=/tmp/abbr_auth.txt",
         "--ngrok",
         "ng_tok_1",
         "--ngrok-options",
@@ -220,6 +223,7 @@ def run_checks() -> dict[str, bool]:
     with mock.patch.object(sys, "argv", fake_argv), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "api_auth", "abbr_api:abbr_pass", create=True), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth", "sep_g:sep_gpass", create=True), \
+         mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "gradio_auth_path", "/tmp/sep_auth.txt", create=True), \
          mock.patch.object(sysinfo.shared_cmd_options.cmd_opts, "ngrok", "ng_tok_1", create=True), \
          mock.patch.dict(os.environ, {"COMMANDLINE_ARGS": "--api --api-auth env_u:env_secret --gradio-auth=env_g:env_gsecret"}):
         redacted_argv = sysinfo.get_argv()
@@ -239,6 +243,9 @@ def run_checks() -> dict[str, bool]:
         "abbr_pass",
         "sep_gpass",
         "eq_gpass",
+        "/tmp/sep_auth.txt",
+        "/tmp/auth.txt",
+        "/tmp/abbr_auth.txt",
         "ng_tok_1",
         "ng_pass",
         "ng_tok_2",
@@ -259,7 +266,10 @@ def run_checks() -> dict[str, bool]:
             "--gradio-auth",
             "<hidden>",
             "--gradio-auth=<hidden>",
-            "--gradio-auth-path=/tmp/auth.txt",
+            "--gradio-auth-path",
+            "<hidden>",
+            "--gradio-auth-path=<hidden>",
+            "--gradio-auth-p=<hidden>",
             "--ngrok",
             "<hidden>",
             "--ngrok-options",
