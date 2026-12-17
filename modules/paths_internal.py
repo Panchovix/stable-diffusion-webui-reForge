@@ -2,12 +2,26 @@
 
 import argparse
 import os
+import re
 import sys
 import shlex
 from pathlib import Path
 
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:(?:[\\/]|$)")
 
-normalized_filepath = lambda filepath: str(Path(filepath).absolute())
+
+def normalized_filepath(filepath):
+    if filepath is None:
+        return None
+    s = str(filepath).strip()
+    if not s:
+        return ""
+    if _URI_SCHEME_RE.match(s):
+        return s
+    if os.name != "nt" and (s.startswith("\\\\") or _WINDOWS_DRIVE_RE.match(s)):
+        return s
+    return str(Path(s).absolute())
 
 commandline_args = os.environ.get('COMMANDLINE_ARGS', "")
 sys.argv += shlex.split(commandline_args)

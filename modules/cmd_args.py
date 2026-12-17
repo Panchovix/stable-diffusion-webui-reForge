@@ -127,13 +127,13 @@ parser.add_argument(
 )
 parser.add_argument(
     "--controlnet-dir",
-    type=Path,
+    type=normalized_filepath,
     help="Path to directory with ControlNet models",
     default=None,
 )
 parser.add_argument(
     "--controlnet-preprocessor-models-dir",
-    type=Path,
+    type=normalized_filepath,
     help="Path to directory with annotator model directories",
     default=None,
 )

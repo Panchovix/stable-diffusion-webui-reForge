@@ -6,6 +6,7 @@ from pathlib import Path
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, create_model
 from typing import Annotated, Any, Optional, Literal, Union
 from inflection import underscore
+from modules.paths_internal import normalized_filepath
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img
 from modules.shared import sd_upscalers, opts, parser
 from modules_forge import family_hints
@@ -285,7 +286,7 @@ def _flag_field_type(flag):
     enum_type = flag.type if isinstance(flag.type, type) and issubclass(flag.type, enum.Enum) else getattr(flag, "_enum", None)
     if not (isinstance(enum_type, type) and issubclass(enum_type, enum.Enum)):
         enum_type = type(flag.default) if isinstance(flag.default, enum.Enum) else None
-    is_path = flag.type is Path or isinstance(flag.default, Path)
+    is_path = flag.type in (Path, normalized_filepath) or isinstance(flag.default, Path)
     is_list = (
         flag.nargs not in (None, '?', 0)
         or isinstance(flag, (argparse._ExtendAction, argparse._AppendAction))
