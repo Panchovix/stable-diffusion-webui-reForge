@@ -181,6 +181,14 @@ def run_checks():
     from modules_forge import dynamic_vram
 
     oom_q = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=family), video_upscaler="Fake spandrel", video_upscale_by=2.0)
+    custom_comments = []
+    comment_q = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(family=family),
+        video_upscaler="Fake spandrel",
+        video_upscale_by=2.0,
+        comment=custom_comments.append,
+    )
+    real_oom_p = processing.StableDiffusionProcessingTxt2Img(prompt="a cat", video_upscaler="Fake spandrel", video_upscale_by=2.0)
     gc_calls = []
     after_stage_calls = []
     displayed = []
@@ -190,6 +198,9 @@ def run_checks():
             mock.patch.object(errors, "display", side_effect=lambda exc, task, **kw: displayed.append((type(exc), str(exc), task))):
         fallback_frames, fallback_info = video_upscale.videos(oom_q, family, video, native_pipeline.frames_uint8)
         oom_gallery = native_pipeline.images(oom_q, video)
+        _, comment_q_info = video_upscale.videos(comment_q, family, video, native_pipeline.frames_uint8)
+        real_frames, real_info = video_upscale.videos(real_oom_p, family, video, native_pipeline.frames_uint8)
+    real_processed = processing.Processed(real_oom_p, [])
     try:
         video_upscale.apply(p("Missing", 2.0), family, x)
         direct_missing_err = None
@@ -202,10 +213,19 @@ def run_checks():
         and oom_q.video_upscaled is None
         and torch.equal(oom_q.native_frames[0], native_pipeline.frames_uint8(x))
         and torch.equal(oom_gallery[0], x[0].movedim(-1, 0))
-        and len(after_stage_calls) == 2
-        and len(gc_calls) == 2
-        and len(displayed) == 2 and displayed[0][:2] == (RuntimeError, "CUDA out of memory")
+        and len(after_stage_calls) == 4
+        and len(gc_calls) == 4
+        and len(displayed) == 4 and displayed[0][:2] == (RuntimeError, "CUDA out of memory")
         and direct_missing_err is not None and "'Missing' not found" in direct_missing_err
+    )
+    checks["videos() fallback adds a visible UI notice via p.comment / p.comments while keeping decoded frames"] = (
+        isinstance(getattr(oom_q, "comments", None), dict)
+        and any("Fake spandrel" in k and "CUDA out of memory" in k and "keeping decoded frames" in k for k in oom_q.comments)
+        and comment_q_info is None
+        and len(custom_comments) == 1 and "Fake spandrel" in custom_comments[0] and "CUDA out of memory" in custom_comments[0]
+        and real_info is None and len(real_frames) == 1 and torch.equal(real_frames[0], native_pipeline.frames_uint8(x))
+        and any("Fake spandrel" in k and "CUDA out of memory" in k for k in real_oom_p.comments)
+        and "Fake spandrel" in real_processed.comments and "CUDA out of memory" in real_processed.comments
     )
 
     real_with_model = video_upscale.with_model

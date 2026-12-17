@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
+import struct
+import types
 from typing import Any
 
 import numpy as np
@@ -852,6 +855,70 @@ def apply_supir_patch(
     return model_patched, hint_latent
 
 
+def _read_safetensors_header(path: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    if not isinstance(path, str) or not path.lower().endswith((".safetensors", ".sft")) or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+            if len(head) != 8:
+                return None
+            header_size = struct.unpack("<Q", head)[0]
+            if header_size <= 0 or header_size > 100 * 1024 * 1024:
+                return None
+            raw = f.read(header_size)
+            if len(raw) != header_size:
+                return None
+        header = json.loads(raw.decode("utf-8"))
+        if not isinstance(header, dict):
+            return None
+        metadata = header.pop("__metadata__", None)
+        return header, metadata if isinstance(metadata, dict) else {}
+    except Exception:
+        return None
+
+
+def _is_supir_compatible_sdxl(fp: str, entries: dict) -> bool:
+    ent = entries.get(os.path.realpath(fp), {})
+    if ent.get("role") != "checkpoint" or ent.get("cls") != "SDXL":
+        return False
+
+    yaml_param = None
+    if isinstance(fp, str) and os.path.isfile(fp):
+        try:
+            from modules.sd_models_config import find_parameterization
+
+            yaml_param = find_parameterization(types.SimpleNamespace(filename=fp))
+        except Exception:
+            yaml_param = None
+    if yaml_param in ("v", "flow"):
+        return False
+
+    parsed = _read_safetensors_header(fp)
+    if parsed is None:
+        return True
+    keys_dict, metadata = parsed
+    if any(k in keys_dict for k in ("edm_mean", "edm_std", "edm_vpred.sigma_max", "v_pred")):
+        return False
+
+    meta_lower = {str(k).strip().lower(): v for k, v in (metadata or {}).items()}
+    for meta_key in ("modelspec.prediction_type", "prediction_type", "parameterization", "modelspec.architecture"):
+        val = str(meta_lower.get(meta_key) or "").strip().lower()
+        if "edm" in val:
+            return False
+
+    try:
+        from modules_forge import forge_loader
+
+        sampling_info = forge_loader.detect_sampling_info(keys_dict, metadata, yaml_parameterization=yaml_param)
+        if sampling_info.get("prediction") in ("v", "flow"):
+            return False
+    except Exception:
+        pass
+
+    return True
+
+
 def _resolve_supir_base_checkpoint(explicit: str | None = None) -> str:
     from modules import sd_models
     from modules_forge import model_index
@@ -872,11 +939,27 @@ def _resolve_supir_base_checkpoint(explicit: str | None = None) -> str:
         raise FileNotFoundError(f"Base checkpoint {explicit!r} not found for SUPIR")
 
     entries = model_index.index()
+    loaded_model = getattr(getattr(sd_models, "model_data", None), "sd_model", None)
+    loaded_fp = getattr(getattr(loaded_model, "sd_checkpoint_info", None), "filename", None)
+    if loaded_fp:
+        loaded_sampling = getattr(loaded_model, "sampling_info", None)
+        loaded_pred = loaded_sampling.get("prediction") if isinstance(loaded_sampling, dict) else None
+        unet_model = getattr(getattr(getattr(loaded_model, "forge_objects", None), "unet", None), "model", None)
+        model_type = getattr(unet_model, "model_type", None)
+        model_type_name = getattr(model_type, "name", "") if model_type is not None else ""
+        if (
+            loaded_pred not in ("v", "flow")
+            and "EDM" not in model_type_name
+            and "V_PREDICTION" not in model_type_name
+            and "FLOW" not in model_type_name
+            and _is_supir_compatible_sdxl(loaded_fp, entries)
+        ):
+            return loaded_fp
+
     for fp in candidates:
-        ent = entries.get(os.path.realpath(fp), {})
-        if ent.get("role") == "checkpoint" and ent.get("cls") == "SDXL":
+        if _is_supir_compatible_sdxl(fp, entries):
             return fp
-    raise FileNotFoundError("SUPIR requires an SDXL base checkpoint in models/Stable-diffusion")
+    raise FileNotFoundError("SUPIR requires a standard epsilon-prediction SDXL base checkpoint in models/Stable-diffusion")
 
 
 @torch.no_grad()

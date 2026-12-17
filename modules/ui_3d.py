@@ -316,13 +316,14 @@ def create_ui() -> gr.Blocks:
 
         karras_choice = next((c for c in scheduler_choices if three_d_tools._map_comfy_scheduler(c) == "karras"), scheduler_choices[0])
 
-        def _on_pipeline_change(pipe_val: str):
+        def _on_pipeline_change(pipe_val: str, sched_val: str | None = None):
             tool = _normalize_pipeline(pipe_val)
             choices = _model_choices(tool)
             sched_default = karras_choice if tool == "sv3d" else scheduler_choices[0]
+            keep_user_sched = sched_val not in (None, scheduler_choices[0], karras_choice)
             return (
                 gr.update(choices=choices, value=choices[0]),
-                gr.update(value=sched_default),
+                gr.update() if keep_user_sched else gr.update(value=sched_default),
                 gr.update(visible=(tool == "hunyuan3d")),
                 gr.update(visible=(tool == "trellis2")),
                 gr.update(visible=(tool == "triposplat")),
@@ -331,7 +332,7 @@ def create_ui() -> gr.Blocks:
 
         pipeline.change(
             fn=_on_pipeline_change,
-            inputs=[pipeline],
+            inputs=[pipeline, scheduler],
             outputs=[model_dropdown, scheduler, hy_group, tr_group, sp_group, sv_group],
             show_progress=False,
         )

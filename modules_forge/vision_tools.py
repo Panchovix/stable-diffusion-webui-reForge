@@ -231,6 +231,12 @@ def _unload_cached_unlocked():
         pass
 
 
+def has_cached_models() -> bool:
+    """Return True if any vision, 3D, or SR tool model or Lotus VAE is currently cached."""
+    with _CACHE_LOCK:
+        return bool(_LOADED_TOOL.get("obj") is not None or _LOTUS_VAE_CACHE.get("vae") is not None)
+
+
 def unload_vision_models():
     """Unload any cached vision/geometry/segmentation model and reset DynamicVRAM buffers."""
     with _CACHE_LOCK:
@@ -371,13 +377,23 @@ def run_birefnet(
     images,
     model_path: str | None = None,
     output_mode: str = "rgba",
+    *,
+    keep_cached: bool = True,
 ) -> tuple[list[Image.Image], list[Image.Image], dict[str, Any]]:
-    from modules_forge import dynamic_vram
+    from modules_forge import dynamic_vram, forge_memory
 
     resolved = resolve_tool_model("birefnet", model_path)
     img_t = coerce_image_tensor(images)
-    bg_model = get_cached_tool_model("birefnet", resolved, _load_birefnet)
+    real = os.path.realpath(resolved)
+    with _CACHE_LOCK:
+        cached = _LOADED_TOOL.get("key") == ("birefnet", real) and _LOADED_TOOL.get("obj") is not None
+    transient = not keep_cached and not cached
+    bg_model = None
     try:
+        if transient:
+            bg_model = _load_birefnet(real)
+        else:
+            bg_model = get_cached_tool_model("birefnet", resolved, _load_birefnet)
         with torch.no_grad():
             mask = bg_model.encode_image(img_t)
         mask_pils = tensor_to_mask_pil_list(mask)
@@ -393,6 +409,12 @@ def run_birefnet(
         }
         return primary, mask_pils, info
     finally:
+        if transient and bg_model is not None:
+            try:
+                forge_memory.unload_patcher(getattr(bg_model, "patcher", None))
+            except Exception:
+                pass
+            del bg_model
         dynamic_vram.after_stage()
 
 

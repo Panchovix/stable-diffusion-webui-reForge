@@ -344,7 +344,7 @@ def run_checks() -> dict[str, bool]:
             comfy.sample, "sample", side_effect=_recording_sample
         ):
             vt.unload_vision_models()
-            three_d_tools.run_hunyuan3d(
+            _, _, _, hy_info_4e = three_d_tools.run_hunyuan3d(
                 sample_rgb, steps=2, octree_resolution=20, threshold=0.0,
                 sampler_name="DPM++ 2M", scheduler="Karras",
             )
@@ -354,7 +354,7 @@ def run_checks() -> dict[str, bool]:
             comfy.sample, "sample", side_effect=_recording_sample
         ):
             vt.unload_vision_models()
-            three_d_tools.run_sv3d(
+            _, _, _, sv_info_4e = three_d_tools.run_sv3d(
                 sample_rgb, width=64, height=64, video_frames=4, cfg=3.0, min_cfg=1.0, steps=2,
                 sampler_name="DPM++ 2M SDE", scheduler="Automatic",
             )
@@ -363,12 +363,40 @@ def run_checks() -> dict[str, bool]:
         and seen_sample_args == [("dpmpp_2m", "karras"), ("dpmpp_2m_sde", "normal")]
     )
 
-    # 4f. medios#2: BiRefNet auto_remove_bg runs BEFORE loading 3D model so _LOADED_TOOL retains the 3D model
-    birefnet_calls: list[str] = []
+    def _raises_value_error(fn, *args, **kwargs):
+        try:
+            fn(*args, **kwargs)
+            return False
+        except ValueError:
+            return True
 
-    def _mock_birefnet(imgs, model_path=None, output_mode="rgba"):
-        birefnet_calls.append(output_mode)
-        vt.get_cached_tool_model("birefnet", "/m/birefnet.safetensors", lambda p: types.SimpleNamespace(patcher=None))
+    checks["validate_comfy_sampler/scheduler reject unknown names and 3D info dicts record resolved sampler_name and scheduler"] = (
+        three_d_tools.validate_comfy_sampler(None) == "euler"
+        and three_d_tools.validate_comfy_sampler("   ") == "euler"
+        and three_d_tools.validate_comfy_sampler("DPM++ 2M") == "dpmpp_2m"
+        and _raises_value_error(three_d_tools.validate_comfy_sampler, "NonExistentSampler")
+        and _raises_value_error(three_d_tools.validate_comfy_sampler, "Euler A2")
+        and three_d_tools.validate_comfy_scheduler(None) == "simple"
+        and three_d_tools.validate_comfy_scheduler("  ", default="karras") == "karras"
+        and three_d_tools.validate_comfy_scheduler("Karras") == "karras"
+        and three_d_tools.validate_comfy_scheduler("Automatic") == "normal"
+        and _raises_value_error(three_d_tools.validate_comfy_scheduler, "NonExistentScheduler")
+        and _raises_value_error(three_d_tools.validate_comfy_scheduler, "Align Your Steps")
+        and hy_info.get("sampler_name") == "euler" and hy_info.get("scheduler") == "simple"
+        and tr_info.get("sampler_name") == "euler" and tr_info.get("scheduler") == "simple"
+        and ts_info.get("sampler_name") == "euler" and ts_info.get("scheduler") == "simple"
+        and sv_info.get("sampler_name") == "euler" and sv_info.get("scheduler") == "karras"
+        and hy_info_4e.get("sampler_name") == "dpmpp_2m" and hy_info_4e.get("scheduler") == "karras"
+        and sv_info_4e.get("sampler_name") == "dpmpp_2m_sde" and sv_info_4e.get("scheduler") == "normal"
+    )
+
+    # 4f. medios#2: BiRefNet auto_remove_bg runs BEFORE loading 3D model so _LOADED_TOOL retains the 3D model
+    birefnet_calls: list[tuple[str, bool]] = []
+
+    def _mock_birefnet(imgs, model_path=None, output_mode="rgba", *, keep_cached=True):
+        birefnet_calls.append((output_mode, keep_cached))
+        if keep_cached:
+            vt.get_cached_tool_model("birefnet", "/m/birefnet.safetensors", lambda p: types.SimpleNamespace(patcher=None))
         mask_img = Image.new("L", imgs[0].size, 255)
         return ([imgs[0]], [mask_img], {"model": "birefnet.safetensors"})
 
@@ -427,9 +455,81 @@ def run_checks() -> dict[str, bool]:
 
     checks["medios#2: BiRefNet auto_remove_bg runs before caching 3D model so _LOADED_TOOL retains hunyuan3d/trellis2/triposplat"] = (
         len(birefnet_calls) == 6
+        and all(kc is False for _, kc in birefnet_calls)
         and hy_loaded_key == "hunyuan3d"
         and tr_loaded_key == "trellis2"
         and ts_loaded_key == "triposplat"
+    )
+
+    # 4g. Transient BiRefNet keeps cached 3D model across consecutive & mixed runs without eviction
+    from modules_forge import forge_memory
+
+    hy_loads: list[str] = []
+    bg_loads: list[str] = []
+    bg_patchers: list[object] = []
+    bg_unloads: list[object] = []
+
+    def _counting_hy_load(p, **kw):
+        hy_loads.append(p)
+        return (hy_patcher, None, hy_vae, hy_cv)
+
+    def _counting_bg_load(p):
+        bg_loads.append(p)
+        sentinel_patcher = object()
+        bg_patchers.append(sentinel_patcher)
+        return types.SimpleNamespace(
+            patcher=sentinel_patcher,
+            encode_image=lambda t: torch.ones((t.shape[0], t.shape[1], t.shape[2]), dtype=torch.float32),
+        )
+
+    def _recording_unload(patcher):
+        bg_unloads.append(patcher)
+
+    with tempfile.TemporaryDirectory() as td_out, mock.patch.dict(shared.opts.data, {"outdir_3d_samples": td_out, "outdir_samples": ""}), \
+         mock.patch.object(three_d_tools, "resolve_3d_model", return_value="/m/hy.safetensors"), \
+         mock.patch.object(vt, "resolve_tool_model", return_value="/m/birefnet.safetensors"), \
+         mock.patch.object(vt, "_load_birefnet", side_effect=_counting_bg_load), \
+         mock.patch.object(forge_memory, "unload_patcher", side_effect=_recording_unload), \
+         mock.patch.object(comfy.sd, "load_checkpoint_guess_config", side_effect=_counting_hy_load), \
+         mock.patch.object(comfy.sample, "prepare_noise", side_effect=lambda x, s: x), \
+         mock.patch.object(comfy.sample, "sample", side_effect=_hy_sample):
+        vt.unload_vision_models()
+        bg_unloads.clear()
+        empty_before = not vt.has_cached_models()
+        for _ in range(3):
+            three_d_tools.run_hunyuan3d(
+                sample_rgb, steps=2, octree_resolution=20, threshold=0.0, auto_remove_bg=True
+            )
+        consec_ok = (
+            len(hy_loads) == 1
+            and len(bg_loads) == 3
+            and bg_unloads == bg_patchers
+            and (vt._LOADED_TOOL.get("key") or (None,))[0] == "hunyuan3d"
+            and vt.has_cached_models() is True
+        )
+        vt.unload_vision_models()
+        unloaded_after_consec = vt.has_cached_models() is False
+
+        hy_loads.clear()
+        bg_loads.clear()
+        bg_patchers.clear()
+        bg_unloads.clear()
+        for auto_bg in (False, True, False, True):
+            three_d_tools.run_hunyuan3d(
+                sample_rgb, steps=2, octree_resolution=20, threshold=0.0, auto_remove_bg=auto_bg
+            )
+        mixed_ok = (
+            len(hy_loads) == 1
+            and len(bg_loads) == 2
+            and bg_unloads == bg_patchers
+            and (vt._LOADED_TOOL.get("key") or (None,))[0] == "hunyuan3d"
+            and vt.has_cached_models() is True
+        )
+        vt.unload_vision_models()
+        unloaded_after_mixed = vt.has_cached_models() is False
+
+    checks["transient BiRefNet keeps 3D model cached across 3 consecutive and mixed auto_remove_bg runs and has_cached_models tracks state"] = (
+        empty_before and consec_ok and unloaded_after_consec and mixed_ok and unloaded_after_mixed
     )
 
     # 5. Real UI build: tab_3d isolated without ScriptRunner/#3d_prompt/#3d_extra_tabs + send_to_3d
@@ -482,6 +582,28 @@ def run_checks() -> dict[str, bool]:
         and three_d_tools._map_comfy_scheduler(comp_props["threed_scheduler"].get("value")) == "simple"
         and three_d_tools._map_comfy_scheduler(sv3d_sched) == "karras"
         and tuple(three_d_tools._map_comfy_scheduler(x) for x in (hy_sched, tr_sched, sp_sched)) == ("simple", "simple", "simple")
+    )
+
+    simple_choice = scheduler_vals[0]
+    karras_choice = next(c for c in scheduler_vals if three_d_tools._map_comfy_scheduler(c) == "karras")
+    user_sched_choice = next(
+        (c for c in scheduler_vals if three_d_tools._map_comfy_scheduler(c) == "exponential"),
+        next(c for c in scheduler_vals if c not in (simple_choice, karras_choice)),
+    )
+    sw_to_sv3d_default = pipe_fn("sv3d", simple_choice)[sched_out_idx]
+    sw_to_hy_default = pipe_fn("hunyuan3d", karras_choice)[sched_out_idx]
+    sw_to_sv3d_user = pipe_fn("sv3d", user_sched_choice)[sched_out_idx]
+    sw_to_hy_user = pipe_fn("hunyuan3d", user_sched_choice)[sched_out_idx]
+    sw_to_tr_user = pipe_fn("trellis2", user_sched_choice)[sched_out_idx]
+    sw_to_sp_user = pipe_fn("triposplat", user_sched_choice)[sched_out_idx]
+    checks["ui_3d _on_pipeline_change preserves user-chosen non-default scheduler while toggling Simple <-> Karras for sv3d"] = (
+        pipe_dep["inputs"] == [comp_by_elem["threed_pipeline"], comp_by_elem["threed_scheduler"]]
+        and sw_to_sv3d_default.get("value") == karras_choice
+        and sw_to_hy_default.get("value") == simple_choice
+        and "value" not in sw_to_sv3d_user
+        and "value" not in sw_to_hy_user
+        and "value" not in sw_to_tr_user
+        and "value" not in sw_to_sp_user
     )
     checks["real ui.create_ui builds isolated tab_3d with gr.Model3D, send_to_3d, and outdir_3d_samples"] = (
         {"tab_3d", "threed_model3d", "threed_video", "threed_image", "threed_generate"} <= elems

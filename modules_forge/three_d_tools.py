@@ -63,6 +63,16 @@ def resolve_comfy_sampler(name: str | None, default: str = "euler") -> str:
     return default if default in valid else comfy.samplers.KSampler.SAMPLERS[0]
 
 
+def validate_comfy_sampler(name: str | None, default: str = "euler") -> str:
+    """Strictly validate and map a ComfyUI or A1111 sampler name to comfy.samplers.KSampler.SAMPLERS."""
+    if name is None or not str(name).strip():
+        return resolve_comfy_sampler(default, default=default)
+    mapped = _map_comfy_sampler(name)
+    if mapped is None:
+        raise ValueError(f"Unsupported 3D sampler: {name!r}")
+    return mapped
+
+
 def _map_comfy_scheduler(name: str | None) -> str | None:
     import comfy.samplers
     from modules import sd_schedulers
@@ -100,6 +110,16 @@ def resolve_comfy_scheduler(name: str | None, default: str = "simple") -> str:
         return mapped
     valid = set(comfy.samplers.KSampler.SCHEDULERS)
     return default if default in valid else comfy.samplers.KSampler.SCHEDULERS[0]
+
+
+def validate_comfy_scheduler(name: str | None, default: str = "simple") -> str:
+    """Strictly validate and map a ComfyUI or A1111 scheduler name/label to comfy.samplers.KSampler.SCHEDULERS."""
+    if name is None or not str(name).strip():
+        return resolve_comfy_scheduler(default, default=default)
+    mapped = _map_comfy_scheduler(name)
+    if mapped is None:
+        raise ValueError(f"Unsupported 3D scheduler: {name!r}")
+    return mapped
 
 
 def list_3d_models(tool: str) -> list[tuple[str, str]]:
@@ -235,7 +255,7 @@ def _extract_image_and_mask(image, mask=None, *, auto_remove_bg: bool = False) -
 
     if auto_remove_bg:
         try:
-            _, mask_pils, _ = vision_tools.run_birefnet([image], output_mode="mask")
+            _, mask_pils, _ = vision_tools.run_birefnet([image], output_mode="mask", keep_cached=False)
             alpha = np.asarray(mask_pils[0].convert("L"), dtype=np.float32) / 255.0
             return img_t, torch.from_numpy(alpha).unsqueeze(0).clamp(0.0, 1.0)
         except FileNotFoundError:
@@ -346,7 +366,7 @@ def run_hunyuan3d(
     resolved_sampler = resolve_comfy_sampler(sampler_name)
     resolved_scheduler = resolve_comfy_scheduler(scheduler)
 
-    # Run BiRefNet background removal before caching the 3D model so BiRefNet never evicts it from _LOADED_TOOL.
+    # Run BiRefNet background removal transiently (keep_cached=False) so _LOADED_TOOL retains the cached 3D model across runs.
     img_t, mask_t = _extract_image_and_mask(image, auto_remove_bg=auto_remove_bg)
     prep_front = _crop_to_mask(img_t, mask_t, size=518, pad_factor=1.1, bg=1.0)
     preview_pil = vision_tools.tensor_to_pil_list(prep_front)[0]
@@ -428,6 +448,8 @@ def run_hunyuan3d(
         info = {
             "tool": "hunyuan3d",
             "model": os.path.basename(resolved_model),
+            "sampler_name": resolved_sampler,
+            "scheduler": resolved_scheduler,
             "latent_resolution": lat_res,
             "octree_resolution": int(octree_resolution),
             "algorithm": str(algorithm),
@@ -513,7 +535,7 @@ def run_trellis2(
     resolved_sampler = resolve_comfy_sampler(sampler_name)
     resolved_scheduler = resolve_comfy_scheduler(scheduler)
 
-    # Run BiRefNet background removal before caching the 3D model so BiRefNet never evicts it from _LOADED_TOOL.
+    # Run BiRefNet background removal transiently (keep_cached=False) so _LOADED_TOOL retains the cached 3D model across runs.
     target_res = 1024 if int(resolution) >= 1024 else 512
     img_t, mask_t = _extract_image_and_mask(image, mask=mask, auto_remove_bg=auto_remove_bg)
     prep = _crop_to_mask(img_t, mask_t, size=1024, pad_factor=1.0, bg=0.0)
@@ -673,6 +695,8 @@ def run_trellis2(
         info = {
             "tool": "trellis2",
             "model": os.path.basename(resolved_model),
+            "sampler_name": resolved_sampler,
+            "scheduler": resolved_scheduler,
             "resolution": target_res,
             "textured": textured,
             "vertices": int(verts.shape[0]),
@@ -731,7 +755,7 @@ def run_triposplat(
     resolved_sampler = resolve_comfy_sampler(sampler_name)
     resolved_scheduler = resolve_comfy_scheduler(scheduler)
 
-    # Run BiRefNet background removal before caching the 3D model so BiRefNet never evicts it from _LOADED_TOOL.
+    # Run BiRefNet background removal transiently (keep_cached=False) so _LOADED_TOOL retains the cached 3D model across runs.
     img_t, mask_t = _extract_image_and_mask(image, mask=mask, auto_remove_bg=auto_remove_bg)
     prepared = _triposplat_preprocess(img_t, mask_t, erode_radius=int(erode_radius), size=int(preprocess_size))
     preview_pil = vision_tools.tensor_to_pil_list(prepared)[0]
@@ -805,6 +829,8 @@ def run_triposplat(
         info = {
             "tool": "triposplat",
             "model": os.path.basename(resolved_model),
+            "sampler_name": resolved_sampler,
+            "scheduler": resolved_scheduler,
             "gaussians": int(positions.shape[0]),
             "sh_bands": int(sh.shape[1]),
         }
@@ -907,6 +933,8 @@ def run_sv3d(
         info = {
             "tool": "sv3d",
             "model": os.path.basename(resolved_model),
+            "sampler_name": resolved_sampler,
+            "scheduler": resolved_scheduler,
             "frames": int(uint8_frames.shape[0]),
             "size": [int(w), int(h)],
             "elevation": float(elevation),

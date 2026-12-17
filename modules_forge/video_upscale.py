@@ -190,10 +190,23 @@ def videos(p, family, pixels, convert):
                 return out, wanted
         except Exception as e:
             from modules import devices, errors
-            from modules_forge import dynamic_vram
+            from modules_forge import dynamic_vram, native_pipeline
 
             out.clear()
-            errors.display(e, f'Warning: video upscaling ({wanted[0]}) failed, keeping decoded frames')
+            task = f'Warning: video upscaling ({wanted[0]}) failed, keeping decoded frames'
+            detail = f'{type(e).__name__}: {e}' if str(e).strip() else type(e).__name__
+            notice_text = f'Warning: video upscaling ({wanted[0]}) failed ({detail}), keeping decoded frames'
+            errors.display(e, task)
+            comment = getattr(p, 'comment', None)
+            if callable(comment):
+                comment(notice_text)
+            elif hasattr(p, '__dict__'):
+                comments = getattr(p, 'comments', None)
+                if not isinstance(comments, dict):
+                    comments = {}
+                    p.comments = comments
+                comments[notice_text] = 1
+            native_pipeline.notice(p, notice_text)
             dynamic_vram.after_stage()
             devices.torch_gc()
     return [convert(x) for x in pixels], None

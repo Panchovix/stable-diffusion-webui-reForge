@@ -27,9 +27,12 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _write_safetensors(path: str, shapes: dict[str, list[int]]) -> None:
+def _write_safetensors(path: str, shapes: dict[str, list[int]], metadata: dict[str, str] | None = None) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    header, offset = {}, 0
+    header: dict[str, object] = {}
+    if metadata:
+        header["__metadata__"] = dict(metadata)
+    offset = 0
     for name, shape in shapes.items():
         size = 2
         for dim in shape:
@@ -382,7 +385,59 @@ def run_checks() -> dict[str, bool]:
     checks["_resolve_supir_base_checkpoint selects SDXL over SD1.5/Flux and raises FileNotFoundError without SDXL"] = (
         picked_sdxl == "/m/sdxl.safetensors"
         and picked_sdxl_auto == "/m/sdxl.safetensors"
-        and supir_no_sdxl_err == "SUPIR requires an SDXL base checkpoint in models/Stable-diffusion"
+        and supir_no_sdxl_err == "SUPIR requires a standard epsilon-prediction SDXL base checkpoint in models/Stable-diffusion"
+    )
+
+    # 3h. SUPIR Automatic rejects Playground-style EDM & v-pred SDXL headers and prefers currently loaded compatible SDXL
+    with tempfile.TemporaryDirectory() as td_supir:
+        p_edm = os.path.join(td_supir, "playground_v25_edm.safetensors")
+        p_vpred_key = os.path.join(td_supir, "sdxl_vpred_key.safetensors")
+        p_vpred_meta = os.path.join(td_supir, "sdxl_vpred_meta.safetensors")
+        p_eps_a = os.path.join(td_supir, "sdxl_eps_a.safetensors")
+        p_eps_b = os.path.join(td_supir, "sdxl_eps_b.safetensors")
+
+        _write_safetensors(p_edm, {"edm_mean": [1], "edm_std": [1], "model.diffusion_model.input_blocks.0.0.weight": [4, 4, 3, 3]})
+        _write_safetensors(p_vpred_key, {"v_pred": [1], "model.diffusion_model.input_blocks.0.0.weight": [4, 4, 3, 3]})
+        _write_safetensors(
+            p_vpred_meta,
+            {"model.diffusion_model.input_blocks.0.0.weight": [4, 4, 3, 3]},
+            metadata={"modelspec.prediction_type": "v_prediction"},
+        )
+        _write_safetensors(p_eps_a, {"model.diffusion_model.input_blocks.0.0.weight": [4, 4, 3, 3]})
+        _write_safetensors(p_eps_b, {"model.diffusion_model.input_blocks.0.0.weight": [4, 4, 3, 3]})
+
+        all_sdxl_paths = [p_edm, p_vpred_key, p_vpred_meta, p_eps_a, p_eps_b]
+        supir_ckpts_headers = {os.path.basename(fp): types.SimpleNamespace(filename=fp) for fp in all_sdxl_paths}
+        supir_index_headers = {os.path.realpath(fp): {"role": "checkpoint", "cls": "SDXL"} for fp in all_sdxl_paths}
+
+        with mock.patch.object(sd_models, "checkpoints_list", supir_ckpts_headers), \
+             mock.patch.object(model_index, "index", return_value=supir_index_headers):
+            with mock.patch.object(sd_models.model_data, "sd_model", None):
+                picked_eps_default = sr_tools._resolve_supir_base_checkpoint("Automatic")
+            loaded_eps_b = types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(filename=p_eps_b))
+            with mock.patch.object(sd_models.model_data, "sd_model", loaded_eps_b):
+                picked_loaded_eps = sr_tools._resolve_supir_base_checkpoint("Automatic")
+            loaded_edm = types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(filename=p_edm))
+            with mock.patch.object(sd_models.model_data, "sd_model", loaded_edm):
+                picked_skipping_loaded_edm = sr_tools._resolve_supir_base_checkpoint("Automatic")
+
+        incompat_paths = [p_edm, p_vpred_key, p_vpred_meta]
+        supir_ckpts_incompat = {os.path.basename(fp): types.SimpleNamespace(filename=fp) for fp in incompat_paths}
+        supir_index_incompat = {os.path.realpath(fp): {"role": "checkpoint", "cls": "SDXL"} for fp in incompat_paths}
+        try:
+            with mock.patch.object(sd_models, "checkpoints_list", supir_ckpts_incompat), \
+                 mock.patch.object(model_index, "index", return_value=supir_index_incompat), \
+                 mock.patch.object(sd_models.model_data, "sd_model", None):
+                sr_tools._resolve_supir_base_checkpoint("Automatic")
+                incompat_only_err = None
+        except FileNotFoundError as exc:
+            incompat_only_err = str(exc)
+
+    checks["_resolve_supir_base_checkpoint skips EDM and v-pred SDXL headers and prefers currently loaded compatible SDXL"] = (
+        picked_eps_default == p_eps_a
+        and picked_loaded_eps == p_eps_b
+        and picked_skipping_loaded_edm == p_eps_a
+        and incompat_only_err == "SUPIR requires a standard epsilon-prediction SDXL base checkpoint in models/Stable-diffusion"
     )
 
     # 4. Extras UI classes
