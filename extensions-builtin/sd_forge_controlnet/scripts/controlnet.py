@@ -786,6 +786,17 @@ class ControlNetForForgeOfficial(scripts.Script):
         return True
 
     @staticmethod
+    def _slider_default(slider, fallback):
+        kwargs = getattr(slider, 'gradio_update_kwargs', None) or {}
+        value = kwargs.get('value', fallback)
+        if value is None:
+            value = fallback
+        step = kwargs.get('step', None)
+        if isinstance(value, int) and not isinstance(value, bool) and (step is None or (isinstance(step, int) and not isinstance(step, bool))):
+            return int(value)
+        return float(value)
+
+    @staticmethod
     def bound_check_params(unit: ControlNetUnit) -> None:
         """
         Checks and corrects negative parameters in ControlNetUnit 'unit'.
@@ -803,13 +814,14 @@ class ControlNetForForgeOfficial(scripts.Script):
             return
 
         if unit.processor_res < 0:
-            unit.processor_res = int(preprocessor.slider_resolution.gradio_update_kwargs.get('value', 512))
+            res_val = preprocessor.slider_resolution.gradio_update_kwargs.get('value', 512)
+            unit.processor_res = int(512 if res_val is None else res_val)
 
         if unit.threshold_a < 0:
-            unit.threshold_a = int(preprocessor.slider_1.gradio_update_kwargs.get('value', 1.0))
+            unit.threshold_a = ControlNetForForgeOfficial._slider_default(preprocessor.slider_1, 1.0)
 
         if unit.threshold_b < 0:
-            unit.threshold_b = int(preprocessor.slider_2.gradio_update_kwargs.get('value', 1.0))
+            unit.threshold_b = ControlNetForForgeOfficial._slider_default(preprocessor.slider_2, 1.0)
 
         return
 

@@ -959,6 +959,58 @@ def run_checks() -> dict[str, bool]:
             and "ControlNet 0" in p_hr.extra_generation_params
         )
 
+    # 6. bound_check_params preserves float defaults (reference_*, mlsd, normalmap_midas, mediapipe_face) and int defaults (canny, tile_colorfix)
+    from modules_forge.supported_preprocessor import Preprocessor, PreprocessorParameter
+
+    def _make_slider_prep(res_val, s1_kwargs, s2_kwargs):
+        prep = Preprocessor()
+        prep.slider_resolution = PreprocessorParameter(label="Resolution", value=res_val, minimum=64, maximum=2048, step=8, visible=True)
+        prep.slider_1 = PreprocessorParameter(**s1_kwargs) if s1_kwargs is not None else PreprocessorParameter(visible=False)
+        prep.slider_2 = PreprocessorParameter(**s2_kwargs) if s2_kwargs is not None else PreprocessorParameter(visible=False)
+        return prep
+
+    slider_preps = {
+        "reference_only": _make_slider_prep(512, dict(label="Style Fidelity", value=0.5, minimum=0.0, maximum=1.0, step=0.01, visible=True), None),
+        "reference_adain": _make_slider_prep(512, dict(label="Style Fidelity", value=0.5, minimum=0.0, maximum=1.0, step=0.01, visible=True), None),
+        "reference_adain+attn": _make_slider_prep(512, dict(label="Style Fidelity", value=0.5, minimum=0.0, maximum=1.0, step=0.01, visible=True), None),
+        "mlsd": _make_slider_prep(512, dict(label="Value Threshold", value=0.1, minimum=0.01, maximum=2.0, step=0.01, visible=True), dict(label="Distance Threshold", value=0.1, minimum=0.01, maximum=20.0, step=0.01, visible=True)),
+        "normalmap_midas": _make_slider_prep(512, dict(label="Background Threshold", value=0.4, minimum=0.0, maximum=1.0, step=0.01, visible=True), None),
+        "mediapipe_face": _make_slider_prep(512, dict(label="Max Faces", value=1, minimum=1, maximum=10, step=1, visible=True), dict(label="Min Confidence", value=0.5, minimum=0.01, maximum=1.0, step=0.01, visible=True)),
+        "canny": _make_slider_prep(512, dict(label="Low Threshold", value=100, minimum=1, maximum=255, step=1, visible=True), dict(label="High Threshold", value=200, minimum=1, maximum=255, step=1, visible=True)),
+        "tile_colorfix": _make_slider_prep(512, dict(label="Variation", value=8.0, minimum=3.0, maximum=32.0, step=1.0, visible=True), None),
+    }
+
+    with mock.patch.object(global_state, "get_preprocessor", side_effect=lambda name: slider_preps.get(name)):
+        ref_units = {}
+        for k in ("reference_only", "reference_adain", "reference_adain+attn"):
+            u_omitted = external_code.ControlNetUnit(module=k)
+            cn_mod.ControlNetForForgeOfficial.bound_check_params(u_omitted)
+            u_zero = external_code.ControlNetUnit(module=k, threshold_a=0.0)
+            cn_mod.ControlNetForForgeOfficial.bound_check_params(u_zero)
+            u_explicit = external_code.ControlNetUnit(module=k, threshold_a=0.75)
+            cn_mod.ControlNetForForgeOfficial.bound_check_params(u_explicit)
+            ref_units[k] = (u_omitted.threshold_a, type(u_omitted.threshold_a), u_zero.threshold_a, u_explicit.threshold_a)
+
+        u_mlsd = external_code.ControlNetUnit(module="mlsd")
+        cn_mod.ControlNetForForgeOfficial.bound_check_params(u_mlsd)
+        u_midas = external_code.ControlNetUnit(module="normalmap_midas")
+        cn_mod.ControlNetForForgeOfficial.bound_check_params(u_midas)
+        u_mp = external_code.ControlNetUnit(module="mediapipe_face")
+        cn_mod.ControlNetForForgeOfficial.bound_check_params(u_mp)
+        u_canny = external_code.ControlNetUnit(module="canny")
+        cn_mod.ControlNetForForgeOfficial.bound_check_params(u_canny)
+        u_tile = external_code.ControlNetUnit(module="tile_colorfix")
+        cn_mod.ControlNetForForgeOfficial.bound_check_params(u_tile)
+
+    checks["bound_check_params preserves float slider defaults without int truncation while keeping integer sliders as int"] = (
+        all(ref_units[k] == (0.5, float, 0.0, 0.75) for k in ("reference_only", "reference_adain", "reference_adain+attn"))
+        and (u_mlsd.threshold_a, u_mlsd.threshold_b) == (0.1, 0.1)
+        and u_midas.threshold_a == 0.4
+        and (u_mp.threshold_a, type(u_mp.threshold_a), u_mp.threshold_b, type(u_mp.threshold_b)) == (1, int, 0.5, float)
+        and (u_canny.processor_res, type(u_canny.processor_res), u_canny.threshold_a, type(u_canny.threshold_a), u_canny.threshold_b, type(u_canny.threshold_b)) == (512, int, 100, int, 200, int)
+        and (u_tile.threshold_a, type(u_tile.threshold_a)) == (8.0, float)
+    )
+
     return checks
 
 
