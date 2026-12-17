@@ -190,9 +190,8 @@ def _submit_probe_task_locked(task: _ProbeTask) -> None:
     """Enqueue `task` and wake an idle worker or start a bounded daemon worker. Caller holds `_PROBE_LOCK`."""
     global _ACTIVE_WORKERS, _WORKER_SEQ
     _PENDING_TASKS.append(task)
-    if _IDLE_WORKERS > 0:
-        _PROBE_COND.notify()
-    elif _ACTIVE_WORKERS < _MAX_PROBE_WORKERS:
+    needed = _BUSY_WORKERS + len(_PENDING_TASKS)
+    if needed > _ACTIVE_WORKERS and _ACTIVE_WORKERS < _MAX_PROBE_WORKERS:
         _ACTIVE_WORKERS += 1
         _WORKER_SEQ += 1
         t = threading.Thread(
@@ -201,6 +200,8 @@ def _submit_probe_task_locked(task: _ProbeTask) -> None:
             daemon=True,
         )
         t.start()
+    else:
+        _PROBE_COND.notify()
 
 
 def _is_nt_path_module() -> bool:
@@ -274,8 +275,13 @@ def _probe_ttl() -> float:
     return DEFAULT_PROBE_TTL
 
 
-def invalidate_probe_cache() -> None:
-    """Clear short-lived path probe cache and warning dedup state (call on explicit Refresh)."""
+def _get_catalog_scan():
+    import sys
+    return sys.modules.get("modules.catalog_scan")
+
+
+def invalidate_probe_cache(*, clear_scan_state: bool = False) -> None:
+    """Clear short-lived path probe cache and warning dedup state without unblocking degraded scan origins."""
     global _FSTAB_CACHE, _MOUNTS_CACHE, _CACHE_GENERATION
     with _PROBE_LOCK:
         _CACHE_GENERATION += 1
@@ -283,6 +289,10 @@ def invalidate_probe_cache() -> None:
         _WARNED_ISSUES.clear()
         _FSTAB_CACHE = None
         _MOUNTS_CACHE = None
+    if clear_scan_state:
+        cs = _get_catalog_scan()
+        if cs is not None:
+            cs.prepare_refresh()
 
 
 def _unescape_mount_path(path: str) -> str:
@@ -895,6 +905,22 @@ def probe_path(
             role=role,
         )
 
+    if not check_write and not force_refresh:
+        cs = _get_catalog_scan()
+        if cs is not None:
+            origin_prob = cs.get_origin_problem(norm)
+            if origin_prob is not None:
+                prob_code, prob_detail = origin_prob
+                return PathStatus(
+                    raw_str,
+                    norm,
+                    prob_code,
+                    False,
+                    prob_detail,
+                    mount_root=_fast_mount_root_hint(norm),
+                    role=role,
+                )
+
     cache_key = (norm, bool(check_write))
     ttl = _probe_ttl()
     now = time.monotonic()
@@ -1068,13 +1094,18 @@ def _candidate_volume_status(candidate: str, *, fresh: bool = False) -> tuple[bo
 
 
 def is_path_volume_available(path: str | None, *, fresh: bool = False) -> bool:
-    """Return False if `path` (or its symlink/realpath target) sits under an unmounted fstab or empty mountpoint."""
+    """Return False if `path` (or its symlink/realpath target) sits under an unmounted, hung, or blocked origin."""
     if not path:
         return False
     raw_str = str(path).strip()
     if not raw_str:
         return False
     norm = normalize_config_path(raw_str)
+    if is_uri_path(norm) or (not _is_nt_path_module() and (is_windows_unc(norm) or is_windows_drive(norm) or is_posix_double_slash_unc(norm))):
+        return False
+    cs = _get_catalog_scan()
+    if cs is not None and cs.find_blocked_origin_for_path(norm) is not None:
+        return False
     ok, _code, _detail = _candidate_volume_status(norm, fresh=fresh)
     if not ok:
         return False
@@ -1084,6 +1115,8 @@ def is_path_volume_available(path: str | None, *, fresh: bool = False) -> bool:
         if _OS.path.islink(norm):
             raw_target = _OS.readlink(norm)
             joined = raw_target if _OS.path.isabs(raw_target) else _OS.path.normpath(_OS.path.join(_OS.path.dirname(_OS.path.abspath(norm)), raw_target))
+            if cs is not None and cs.find_blocked_origin_for_path(joined) is not None:
+                return False
             ok_j, _, _ = _candidate_volume_status(joined, fresh=fresh)
             if not ok_j:
                 return False
@@ -1091,6 +1124,8 @@ def is_path_volume_available(path: str | None, *, fresh: bool = False) -> bool:
     except OSError:
         return False
     if real != _OS.path.abspath(norm):
+        if cs is not None and cs.find_blocked_origin_for_path(real) is not None:
+            return False
         ok_r, _, _ = _candidate_volume_status(real, fresh=fresh)
         if not ok_r:
             return False
@@ -1098,11 +1133,24 @@ def is_path_volume_available(path: str | None, *, fresh: bool = False) -> bool:
 
 
 def ensure_file_volume_available(path: str | None, *, label: str = "model file", fresh: bool = True) -> None:
-    """Raise a typed OSError before reading a file if its volume (or symlink target's volume) is unmounted/unavailable."""
+    """Raise a typed OSError before reading a file if its volume (or symlink target's volume) is unmounted/unavailable/blocked."""
     if not path:
         raise FileNotFoundError(errno.ENOENT, f"Empty {label} path", "")
     raw_str = str(path).strip()
     norm = normalize_config_path(raw_str)
+    if is_uri_path(norm):
+        st = PathStatus(raw_str, norm, "unsupported_uri", False, f"Unsupported URI scheme: {norm}", role=label)
+        raise _status_to_exception(st, label, action="read")
+    if not _is_nt_path_module() and (is_windows_unc(norm) or is_windows_drive(norm) or is_posix_double_slash_unc(norm)):
+        st = PathStatus(raw_str, norm, "windows_path_on_posix", False, f"Windows/UNC path is not accessible on POSIX: {norm}", role=label)
+        raise _status_to_exception(st, label, action="read")
+    cs = _get_catalog_scan()
+    if cs is not None:
+        blocked = cs.find_blocked_origin_for_path(norm)
+        if blocked is not None:
+            _b_root, b_code, b_detail = blocked
+            st = PathStatus(raw_str, norm, b_code, False, b_detail, role=label)
+            raise _status_to_exception(st, label, action="read")
     ok, code, detail = _candidate_volume_status(norm, fresh=fresh)
     if not ok:
         st = PathStatus(raw_str, norm, code, False, detail, role=label)
@@ -1113,6 +1161,12 @@ def ensure_file_volume_available(path: str | None, *, label: str = "model file",
         if _OS.path.islink(norm):
             raw_target = _OS.readlink(norm)
             joined = raw_target if _OS.path.isabs(raw_target) else _OS.path.normpath(_OS.path.join(_OS.path.dirname(_OS.path.abspath(norm)), raw_target))
+            if cs is not None:
+                blocked_j = cs.find_blocked_origin_for_path(joined)
+                if blocked_j is not None:
+                    _b_root, b_code, b_detail = blocked_j
+                    st = PathStatus(raw_str, norm, b_code, False, b_detail, role=label)
+                    raise _status_to_exception(st, label, action="read")
             ok_j, code_j, detail_j = _candidate_volume_status(joined, fresh=fresh)
             if not ok_j:
                 st = PathStatus(raw_str, norm, code_j, False, detail_j, role=label)
@@ -1124,6 +1178,12 @@ def ensure_file_volume_available(path: str | None, *, label: str = "model file",
         st = _classify_oserror(exc, raw_str, norm, role=label)
         raise _status_to_exception(st, label, action="read") from exc
     if real != _OS.path.abspath(norm):
+        if cs is not None:
+            blocked_r = cs.find_blocked_origin_for_path(real)
+            if blocked_r is not None:
+                _b_root, b_code, b_detail = blocked_r
+                st = PathStatus(raw_str, norm, b_code, False, b_detail, role=label)
+                raise _status_to_exception(st, label, action="read")
         ok_r, code_r, detail_r = _candidate_volume_status(real, fresh=fresh)
         if not ok_r:
             st = PathStatus(raw_str, norm, code_r, False, detail_r, role=label)
@@ -1133,9 +1193,10 @@ def ensure_file_volume_available(path: str | None, *, label: str = "model file",
 def is_symlink_target_available(path: str) -> bool:
     """Fast check for symlink entries encountered during directory traversal.
 
-    Rejects broken symlinks, symlink loops, and symlinks pointing into unmounted
-    fstab/empty mount roots (even if residual files exist under the mountpoint),
-    while keeping symlinks to mounted volumes and normal local paths.
+    Rejects broken symlinks, symlink loops, symlinks pointing into blocked/timed-out
+    scan origins, and symlinks pointing into unmounted fstab/empty mount roots
+    (even if residual files exist under the mountpoint), while keeping symlinks to
+    mounted volumes and normal local paths.
     """
     if _is_nt_path_module():
         try:
@@ -1154,6 +1215,10 @@ def is_symlink_target_available(path: str) -> bool:
     else:
         joined = _OS.path.normpath(raw_target)
 
+    cs = _get_catalog_scan()
+    if cs is not None and cs.find_blocked_origin_for_path(joined) is not None:
+        return False
+
     ok_j, _, _ = _candidate_volume_status(joined, fresh=False)
     if not ok_j:
         return False
@@ -1164,6 +1229,8 @@ def is_symlink_target_available(path: str) -> bool:
         return False
 
     if real != joined:
+        if cs is not None and cs.find_blocked_origin_for_path(real) is not None:
+            return False
         ok_r, _, _ = _candidate_volume_status(real, fresh=False)
         if not ok_r:
             return False
@@ -1296,6 +1363,8 @@ def _status_to_exception(status: PathStatus, label: str, *, action: str = "write
         return FileNotFoundError(errno.ENOENT, msg, status.raw)
     if status.code == "timeout":
         return TimeoutError(msg)
+    if status.code == "network_error":
+        return OSError(errno.EIO, msg, status.raw)
     return OSError(msg)
 
 
@@ -1512,8 +1581,9 @@ def status_summary(*, force_refresh: bool = False) -> dict[str, list[dict[str, s
     from modules import shared, ui_tempdir
 
     if force_refresh:
-        invalidate_probe_cache()
+        invalidate_probe_cache(clear_scan_state=False)
 
+    cs = _get_catalog_scan()
     inputs_report: list[dict[str, str]] = []
     seen_inputs: set[tuple[str, str]] = set()
 
@@ -1523,13 +1593,21 @@ def status_summary(*, force_refresh: bool = False) -> dict[str, list[dict[str, s
             return
         seen_inputs.add(key)
         st = probe_path(path_val, check_write=False, role=role_name, force_refresh=force_refresh)
+        code = st.code
+        ok_flag = st.ok
+        detail = st.detail
+        if cs is not None and st.normalized:
+            origin_prob = cs.get_origin_problem(st.normalized)
+            if origin_prob is not None and st.ok:
+                code, detail = origin_prob
+                ok_flag = False
         inputs_report.append({
             "source": source_label,
             "role": role_name,
             "path": st.raw,
-            "code": st.code,
-            "ok": "true" if st.ok else "false",
-            "detail": st.detail,
+            "code": code,
+            "ok": "true" if ok_flag else "false",
+            "detail": detail,
         })
 
     for role_name in ROLE_EXTRA_OPTS:
@@ -1645,7 +1723,7 @@ def refresh_all_paths_and_status() -> str:
     """Explicit user refresh: clear probe cache, re-index healthy model roots, and return updated status HTML."""
     from modules import shared_items
 
-    invalidate_probe_cache()
+    invalidate_probe_cache(clear_scan_state=False)
     for fn in (
         shared_items.refresh_extra_ckpt_dirs,
         shared_items.refresh_extra_lora_dirs,
@@ -1655,4 +1733,4 @@ def refresh_all_paths_and_status() -> str:
             fn()
         except Exception as exc:
             logger.warning("[model_dirs] Refresh step %s failed: %s", getattr(fn, "__name__", fn), exc)
-    return status_html(force_refresh=True)
+    return status_html(force_refresh=False)
