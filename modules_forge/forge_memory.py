@@ -11,6 +11,8 @@ VAE_ENCODE_TILE_SIZE_X = 512
 VAE_ENCODE_TILE_SIZE_Y = 512
 VAE_DECODE_TILE_SIZE_X = 64
 VAE_DECODE_TILE_SIZE_Y = 64
+# vram_state NeverOOM replaced, None while its UNet offload is off; stored here so Reload UI / Reload custom script bodies preserve it
+NEVEROOM_ORIGINAL_VRAM_STATE = None
 
 
 def enable_ipadapter_layer_cache():

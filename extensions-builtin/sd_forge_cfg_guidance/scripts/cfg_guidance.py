@@ -14,6 +14,7 @@ import comfy.model_patcher
 import comfy.samplers
 from modules import script_callbacks, scripts, shared
 from modules.infotext_utils import PasteField
+from modules_forge import sampling_link
 from modules_forge.comfy_recipes import mahiro, model_advanced, slg as slg_recipes
 
 _EXT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,17 +63,6 @@ def _parse_bool(value):
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("true", "1", "yes", "on")
-
-
-def _claim_sampler_cfg_owner(p, owner_name, written_keys, had_existing_cfg_fn=False):
-    prev = getattr(p, "_sampler_cfg_owner", None)
-    if prev is not None:
-        prev_owner, prev_keys = prev
-        if prev_owner != owner_name and (had_existing_cfg_fn or any(k in p.extra_generation_params for k in prev_keys)):
-            for k in prev_keys:
-                p.extra_generation_params.pop(k, None)
-            print(f"Notice: {owner_name} replaced {prev_owner} as the active sampler_cfg_function modifier; dropped {prev_owner} infotext parameters")
-    p._sampler_cfg_owner = (owner_name, tuple(written_keys))
 
 
 def _set_mahiro_xyz(p, x: Any, xs: Any, *, field: str):
@@ -810,7 +800,7 @@ class CfgGuidanceForForge(scripts.Script):
                 "dynthres_variability_measure": variability_measure,
                 "dynthres_interpolate_phi": interpolate_phi,
             })
-        _claim_sampler_cfg_owner(p, "DynamicThresholding", extra_params.keys(), had_existing_cfg_fn)
+        sampling_link.claim_sampler_cfg_owner(p, "DynamicThresholding", extra_params.keys(), had_existing_cfg_fn)
         p.extra_generation_params.update(extra_params)
 
     def apply_rescale_cfg(self, p, enabled=False, version="Normal", multiplier=0.7):
@@ -863,7 +853,7 @@ class CfgGuidanceForForge(scripts.Script):
             "rescale_cfg_version": version,
             "rescale_cfg_multiplier": multiplier,
         }
-        _claim_sampler_cfg_owner(p, "RescaleCFG", extra_params.keys(), had_existing_cfg_fn)
+        sampling_link.claim_sampler_cfg_owner(p, "RescaleCFG", extra_params.keys(), had_existing_cfg_fn)
         p.extra_generation_params.update(extra_params)
 
     def apply_apg(self, p, *args):

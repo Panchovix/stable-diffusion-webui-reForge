@@ -314,8 +314,7 @@ def extensions_checks():
     backup = lora_networks.store_weights_backup(torch.ones((2, 2)))
     neveroom_mod = load_module("test_neveroom_mod", "extensions-builtin", "sd_forge_neveroom", "scripts", "forge_never_oom.py")
     sc_never = neveroom_mod.NeverOOMForForge()
-    sc_never.previous_unet_enabled = True
-    sc_never.original_vram_state = model_management.vram_state
+    forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE = model_management.vram_state
     buf_never = io.StringIO()
     with mock.patch.object(model_management, "unload_all_models"), redirect_stdout(buf_never):
         sc_never.process(types.SimpleNamespace(), False, False, 512, 64)
@@ -347,9 +346,10 @@ def extensions_checks():
     )
 
     # 10. NeverOOM cross-tab & Reload UI state reconciliation + non-CUDA device guard
+    from modules import script_loading
+
     saved_vram = model_management.vram_state
-    saved_active = neveroom_mod._unet_neveroom_active
-    saved_orig = neveroom_mod._original_vram_state
+    saved_orig = forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE
     saved_vae_cfg = (
         forge_memory.VAE_ALWAYS_TILED,
         forge_memory.VAE_ENCODE_TILE_SIZE_X,
@@ -359,20 +359,22 @@ def extensions_checks():
     )
     try:
         model_management.vram_state = model_management.VRAMState.NORMAL_VRAM
-        neveroom_mod._unet_neveroom_active = False
-        neveroom_mod._original_vram_state = None
+        forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE = None
         tab_a = neveroom_mod.NeverOOMForForge()
         tab_b = neveroom_mod.NeverOOMForForge()
         with mock.patch.object(model_management, "unload_all_models") as unload_mock, redirect_stdout(io.StringIO()):
             tab_a.process(types.SimpleNamespace(), True, False, 512, 64)
-            after_tab_a = (model_management.vram_state, neveroom_mod._original_vram_state, unload_mock.call_count)
-            # Enabling on tab B must NOT clobber _original_vram_state with NO_VRAM
+            after_tab_a = (model_management.vram_state, forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE, unload_mock.call_count)
+            # Enabling on tab B must NOT clobber NEVEROOM_ORIGINAL_VRAM_STATE with NO_VRAM
             tab_b.process(types.SimpleNamespace(), True, False, 512, 64)
-            after_tab_b_on = (model_management.vram_state, neveroom_mod._original_vram_state, unload_mock.call_count)
-            # Reload UI creates a fresh instance; running with UNet NeverOOM off must restore NORMAL_VRAM
-            tab_reloaded = neveroom_mod.NeverOOMForForge()
+            after_tab_b_on = (model_management.vram_state, forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE, unload_mock.call_count)
+            # Reload UI re-executes the script module via script_loading.load_module;
+            # running with UNet NeverOOM off must still restore NORMAL_VRAM
+            reloaded_mod = script_loading.load_module(neveroom_mod.__file__)
+            tab_reloaded = reloaded_mod.NeverOOMForForge()
+            reloaded_seen_active = (tab_reloaded.previous_unet_enabled, tab_reloaded.original_vram_state)
             tab_reloaded.process(types.SimpleNamespace(), False, False, 512, 64)
-            after_reload_off = (model_management.vram_state, neveroom_mod._unet_neveroom_active, unload_mock.call_count)
+            after_reload_off = (model_management.vram_state, forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE, tab_reloaded.previous_unet_enabled, unload_mock.call_count)
 
         with mock.patch.object(torch.cuda, "is_available", return_value=True), \
              mock.patch.object(devices, "device", torch.device("mps")), \
@@ -381,16 +383,17 @@ def extensions_checks():
             dec_fallback = tab_reloaded.get_rcmd_dec_tsize()
 
         checks["NeverOOM reconciles UNet state across tabs/reloads without clobbering original_vram_state and guards non-CUDA devices"] = (
-            after_tab_a == (model_management.VRAMState.NO_VRAM, model_management.VRAMState.NORMAL_VRAM, 1)
+            reloaded_mod is not neveroom_mod
+            and after_tab_a == (model_management.VRAMState.NO_VRAM, model_management.VRAMState.NORMAL_VRAM, 1)
             and after_tab_b_on == (model_management.VRAMState.NO_VRAM, model_management.VRAMState.NORMAL_VRAM, 1)
-            and after_reload_off == (model_management.VRAMState.NORMAL_VRAM, False, 2)
+            and reloaded_seen_active == (True, model_management.VRAMState.NORMAL_VRAM)
+            and after_reload_off == (model_management.VRAMState.NORMAL_VRAM, None, False, 2)
             and enc_fallback == 512
             and dec_fallback == 64
         )
     finally:
         model_management.vram_state = saved_vram
-        neveroom_mod._unet_neveroom_active = saved_active
-        neveroom_mod._original_vram_state = saved_orig
+        forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE = saved_orig
         (
             forge_memory.VAE_ALWAYS_TILED,
             forge_memory.VAE_ENCODE_TILE_SIZE_X,

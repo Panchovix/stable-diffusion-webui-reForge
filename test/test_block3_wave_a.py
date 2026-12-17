@@ -533,6 +533,88 @@ def test_rescale_cfg_no_false_notice_and_cfg_owner_cleanup():
     assert all(not k.startswith("latent_modifier_") for k in p_lm_dt.extra_generation_params), p_lm_dt.extra_generation_params
     assert p_lm_dt.extra_generation_params["dynthres_enabled"] is True
 
+    # 4. Shared helper deduplication + two-pass (hires / second batch) fresh-UNet simulation emits zero false pass-2 notices
+    from modules_forge import sampling_link
+
+    assert callable(sampling_link.claim_sampler_cfg_owner)
+    assert not hasattr(cfg_mod, "_claim_sampler_cfg_owner")
+    assert not hasattr(cut_mod, "_claim_sampler_cfg_owner")
+
+    p_two_dt_res = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=_make_unet_patcher())),
+        extra_generation_params={},
+    )
+    buf_p1 = io.StringIO()
+    with contextlib.redirect_stdout(buf_p1):
+        cfg_script.apply_dynamic_thresholding(
+            p_two_dt_res,
+            True, False, 7.0, 0.99, "Constant", 0.0, "Constant", 0.0, 1.0, "enable", "MEAN", "AD", 1.0,
+        )
+        cfg_script.apply_rescale_cfg(p_two_dt_res, enabled=True, version="Normal", multiplier=0.65)
+    out_p1 = buf_p1.getvalue()
+
+    # Simulate pass 2: UNet recreated fresh while p keeps extra_generation_params and _sampler_cfg_owner
+    p_two_dt_res.sd_model.forge_objects.unet = _make_unet_patcher()
+    buf_p2 = io.StringIO()
+    with contextlib.redirect_stdout(buf_p2):
+        cfg_script.apply_dynamic_thresholding(
+            p_two_dt_res,
+            True, False, 7.0, 0.99, "Constant", 0.0, "Constant", 0.0, 1.0, "enable", "MEAN", "AD", 1.0,
+        )
+        cfg_script.apply_rescale_cfg(p_two_dt_res, enabled=True, version="Normal", multiplier=0.65)
+    out_p2 = buf_p2.getvalue()
+
+    assert out_p1 == out_p2, f"Pass 1 vs Pass 2 notices diverged:\nP1:\n{out_p1}\nP2:\n{out_p2}"
+    assert out_p2.count("as the active sampler_cfg_function modifier") == 1, out_p2
+    assert "RescaleCFG replaced DynamicThresholding" in out_p2, out_p2
+    assert "DynamicThresholding replaced RescaleCFG" not in out_p2, out_p2
+    assert p_two_dt_res.extra_generation_params == {
+        "rescale_cfg_enabled": True,
+        "rescale_cfg_version": "Normal",
+        "rescale_cfg_multiplier": 0.65,
+    }
+    assert p_two_dt_res.sd_model.forge_objects.unet.model_options["sampler_cfg_function"].__name__ == "safe_rescale_cfg"
+
+    p_two_res_lm = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=_make_unet_patcher())),
+        extra_generation_params={},
+        seeds=[42],
+    )
+    buf_cross_p1 = io.StringIO()
+    with contextlib.redirect_stdout(buf_cross_p1):
+        cfg_script.apply_rescale_cfg(p_two_res_lm, enabled=True, version="Normal", multiplier=0.7)
+        cut_script.apply_latent_modifier(
+            p_two_res_lm,
+            True, 1.5, "anisotropic", "None",
+            False, 0.0, "reinhard", 100.0, 0.0,
+            False, "gaussian", "add", 0.0, 100, "subtract", 0.0, 0.0,
+            False, 127, 0.0, "hard_clamp", 5.0, 0.0,
+            False, "None",
+        )
+    out_cross_p1 = buf_cross_p1.getvalue()
+
+    p_two_res_lm.sd_model.forge_objects.unet = _make_unet_patcher()
+    buf_cross_p2 = io.StringIO()
+    with contextlib.redirect_stdout(buf_cross_p2):
+        cfg_script.apply_rescale_cfg(p_two_res_lm, enabled=True, version="Normal", multiplier=0.7)
+        cut_script.apply_latent_modifier(
+            p_two_res_lm,
+            True, 1.5, "anisotropic", "None",
+            False, 0.0, "reinhard", 100.0, 0.0,
+            False, "gaussian", "add", 0.0, 100, "subtract", 0.0, 0.0,
+            False, 127, 0.0, "hard_clamp", 5.0, 0.0,
+            False, "None",
+        )
+    out_cross_p2 = buf_cross_p2.getvalue()
+
+    assert out_cross_p1 == out_cross_p2, f"Cross-extension Pass 1 vs Pass 2 diverged:\nP1:\n{out_cross_p1}\nP2:\n{out_cross_p2}"
+    assert out_cross_p2.count("as the active sampler_cfg_function modifier") == 1, out_cross_p2
+    assert "LatentModifier replaced RescaleCFG" in out_cross_p2, out_cross_p2
+    assert "RescaleCFG replaced LatentModifier" not in out_cross_p2, out_cross_p2
+    assert all(not k.startswith("rescale_cfg_") for k in p_two_res_lm.extra_generation_params), p_two_res_lm.extra_generation_params
+    assert p_two_res_lm.extra_generation_params["latent_modifier_sharpness_enabled"] is True
+    assert p_two_res_lm.sd_model.forge_objects.unet.model_options["sampler_cfg_function"].__name__ == "modify_latent"
+
 
 def main():
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")

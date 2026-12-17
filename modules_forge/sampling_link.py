@@ -495,3 +495,14 @@ def generation(p):
                 unet = unet.clone()
                 del unet.object_patches['model_sampling']
                 ztsnr_model.forge_objects.unet = unet
+
+
+def claim_sampler_cfg_owner(p, owner_name, written_keys, had_existing_cfg_fn=False):
+    prev = getattr(p, "_sampler_cfg_owner", None)
+    if prev is not None:
+        prev_owner, prev_keys = prev
+        if prev_owner != owner_name and had_existing_cfg_fn:
+            for k in prev_keys:
+                p.extra_generation_params.pop(k, None)
+            print(f"Notice: {owner_name} replaced {prev_owner} as the active sampler_cfg_function modifier; dropped {prev_owner} infotext parameters")
+    p._sampler_cfg_owner = (owner_name, tuple(written_keys))

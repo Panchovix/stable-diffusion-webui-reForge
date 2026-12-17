@@ -6,30 +6,18 @@ from modules import scripts
 from comfy import model_management
 from modules_forge import forge_memory
 
-_unet_neveroom_active = False
-_original_vram_state = None
-
 
 class NeverOOMForForge(scripts.Script):
     sorting_priority = 18
 
     @property
     def previous_unet_enabled(self):
-        return _unet_neveroom_active
-
-    @previous_unet_enabled.setter
-    def previous_unet_enabled(self, value):
-        global _unet_neveroom_active
-        _unet_neveroom_active = bool(value)
+        return forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE is not None
 
     @property
     def original_vram_state(self):
-        return model_management.vram_state if _original_vram_state is None else _original_vram_state
-
-    @original_vram_state.setter
-    def original_vram_state(self, value):
-        global _original_vram_state
-        _original_vram_state = value
+        saved = forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE
+        return model_management.vram_state if saved is None else saved
 
     def title(self):
         return "Never OOM Integrated"
@@ -71,7 +59,6 @@ class NeverOOMForForge(scripts.Script):
         return unet_enabled, vae_enabled, encoder_tile_size, decoder_tile_size
 
     def process(self, p, *script_args, **kwargs):
-        global _unet_neveroom_active, _original_vram_state
         unet_enabled, vae_enabled, encoder_tile_size, decoder_tile_size = script_args
         unet_enabled = bool(unet_enabled)
 
@@ -87,17 +74,15 @@ class NeverOOMForForge(scripts.Script):
         forge_memory.VAE_ALWAYS_TILED = vae_enabled
         forge_memory.VAE_ENCODE_TILE_SIZE_X = forge_memory.VAE_ENCODE_TILE_SIZE_Y = encoder_tile_size
         forge_memory.VAE_DECODE_TILE_SIZE_X = forge_memory.VAE_DECODE_TILE_SIZE_Y = decoder_tile_size
-        if _unet_neveroom_active != unet_enabled:
+        if self.previous_unet_enabled != unet_enabled:
             model_management.unload_all_models()
             if unet_enabled:
-                _original_vram_state = model_management.vram_state
+                forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE = model_management.vram_state
                 model_management.vram_state = model_management.VRAMState.NO_VRAM
             else:
-                if _original_vram_state is not None:
-                    model_management.vram_state = _original_vram_state
-                _original_vram_state = None
+                model_management.vram_state = forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE
+                forge_memory.NEVEROOM_ORIGINAL_VRAM_STATE = None
             print(f'VRAM State Changed To {model_management.vram_state.name}')
-            _unet_neveroom_active = unet_enabled
 
         return
     
