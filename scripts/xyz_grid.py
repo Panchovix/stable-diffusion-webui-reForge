@@ -28,8 +28,10 @@ fill_values_symbol = "\U0001f4d2"  # 📒
 AxisInfo = namedtuple('AxisInfo', ['axis', 'values'])
 
 
-def apply_field(field):
+def apply_field(field, boolean: bool = False):
     def fun(p, x, xs):
+        if boolean:
+            x = str(x).strip().lower() in ("true", "1", "yes", "on")
         setattr(p, field, x)
 
     return fun
@@ -303,6 +305,9 @@ axis_options = [
     AxisOption("Shift", float, apply_family_field("shift")),
     AxisOption("Variant", str, apply_family_field("variant")),
     AxisOption("Mu by resolution", str, apply_family_field("mu_by_resolution", boolean=True), choices=boolean_choice(reverse=True)),
+    AxisOptionTxt2Img("Hires Shift", float, apply_field("hr_shift")),
+    AxisOptionTxt2Img("Hires Mu by resolution", str, apply_field("hr_mu_by_resolution", boolean=True), choices=boolean_choice(reverse=True)),
+    AxisOptionTxt2Img("Hires Zero Terminal SNR", str, apply_field("hr_ztsnr", boolean=True), choices=boolean_choice(reverse=True)),
     AxisOption("Text Encoder", str, apply_override("sd_text_encoder"), cost=0.8, choices=lambda: shared_items.sd_text_encoder_items()),
     AxisOption("UNet dtype", str, apply_override("sd_unet_dtype"), cost=0.8, choices=lambda: list(shared.opts.data_labels['sd_unet_dtype'].component_args['choices'])),
     AxisOption("Attention kernel", str, apply_override("attention_kernel"), cost=0.8, choices=lambda: list(shared.opts.data_labels['attention_kernel'].component_args['choices'])),

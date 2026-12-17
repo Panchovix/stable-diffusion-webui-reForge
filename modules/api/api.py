@@ -587,6 +587,29 @@ class Api:
                 except (ValueError, TypeError) as exc:
                     raise HTTPException(status_code=422, detail=f"Invalid value for {name}: {params[label]!r}") from exc
 
+        if 'hr_shift' in type(request).model_fields and 'hr_shift' not in set_fields and getattr(request, 'hr_shift', None) is None:
+            raw_hr_shift = params.get('Hires Shift', params.get('Hires Mu'))
+            if raw_hr_shift is not None:
+                try:
+                    request.hr_shift = float(raw_hr_shift)
+                except (ValueError, TypeError) as exc:
+                    raise HTTPException(status_code=422, detail=f"Invalid value for hr_shift: {raw_hr_shift!r}") from exc
+
+        for label, name in (('Hires Mu by resolution', 'hr_mu_by_resolution'), ('Hires Zero Terminal SNR', 'hr_ztsnr')):
+            if name in type(request).model_fields and name not in set_fields and params.get(label) is not None:
+                raw_bool = params[label]
+                if isinstance(raw_bool, bool):
+                    parsed_bool = raw_bool
+                else:
+                    norm = str(raw_bool).strip().lower()
+                    if norm in ("true", "1", "yes", "on", "enabled"):
+                        parsed_bool = True
+                    elif norm in ("false", "0", "no", "off", "disabled"):
+                        parsed_bool = False
+                    else:
+                        raise HTTPException(status_code=422, detail=f"Invalid value for {name}: {raw_bool!r}")
+                setattr(request, name, parsed_bool)
+
         from modules_forge import family_hints
         if 'camera_pose' not in set_fields and params.get('Camera pose') in family_hints.CAMERA_POSES:
             request.camera_pose = params['Camera pose']

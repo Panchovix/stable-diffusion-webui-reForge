@@ -13,6 +13,7 @@ from k_diff.k_diffusion import sampling, utils
 logger = logging.getLogger(__name__)
 _generations = {}
 _ztsnr_tables = {}
+_pristine_alphas = {}
 _pristine_hashes = weakref.WeakKeyDictionary()
 
 
@@ -352,21 +353,31 @@ def patch_unet(p, is_refiner=False, hooks=True):
         model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
         if getattr(model_wrap, 'model_patcher', None) is not None and model_wrap.model_patcher.get_model_object('model_sampling') is ztsnr[2]():
             model_wrap.model_patcher = unet
-    shift_val = getattr(p, 'shift', None)
-    if not is_refiner and shift_val is not None and getattr(p, 'advanced_model_sampling', None) is None:
+    is_hr = bool(getattr(p, 'is_hr_pass', False))
+    raw_hr = getattr(p, 'hr_shift', None) if is_hr else None
+    hr_shift_val = float(raw_hr) if raw_hr is not None and float(raw_hr) > 0 else None
+    raw_base = getattr(p, 'shift', None)
+    base_shift_val = float(raw_base) if raw_base is not None and float(raw_base) > 0 else None
+    active_shift = hr_shift_val if hr_shift_val is not None else base_shift_val
+    if not is_refiner and active_shift is not None and getattr(p, 'advanced_model_sampling', None) is None:
         import comfy.model_sampling
         ms = p.sd_model.forge_objects.unet.get_model_object('model_sampling')
         if isinstance(ms, comfy.model_sampling.ModelSamplingDiscreteFlow) and type(ms).sigma is comfy.model_sampling.ModelSamplingDiscreteFlow.sigma:
-            f_shift = float(shift_val)
-            if f_shift > 0 and f_shift != getattr(ms, 'shift', None):
+            if active_shift != getattr(ms, 'shift', None):
                 from modules_forge.comfy_recipes import model_advanced
-                patched_flow = model_advanced.model_sampling_sd3(p.sd_model.forge_objects.unet, f_shift, multiplier=getattr(ms, 'multiplier', 1000))
+                patched_flow = model_advanced.model_sampling_sd3(p.sd_model.forge_objects.unet, active_shift, multiplier=getattr(ms, 'multiplier', 1000))
                 p.sd_model.forge_objects.unet = patched_flow
                 model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
                 if getattr(model_wrap, 'model_patcher', None) is not None:
                     model_wrap.model_patcher = patched_flow
                 if hasattr(p, 'extra_generation_params') and isinstance(p.extra_generation_params, dict):
-                    p.extra_generation_params['Shift'] = f_shift
+                    if hr_shift_val is not None:
+                        p.extra_generation_params['Hires Shift'] = hr_shift_val
+                    elif not is_hr or 'Shift' not in p.extra_generation_params:
+                        p.extra_generation_params['Shift'] = active_shift
+            elif hr_shift_val is not None and hasattr(p, 'extra_generation_params') and isinstance(p.extra_generation_params, dict):
+                if base_shift_val is not None and hr_shift_val != base_shift_val:
+                    p.extra_generation_params['Hires Shift'] = hr_shift_val
     hook_specs = getattr(p, '_lora_hook_specs', None)
     if hook_specs and hooks:
         from modules_forge import lora_hooks
@@ -445,6 +456,12 @@ def generation(p):
     modified = None
     table_key = None
     try:
+        if p is not None and getattr(p, 'sd_model', None) is not None and hasattr(p.sd_model, 'alphas_cumprod'):
+            try:
+                _mref = weakref.ref(p.sd_model)
+            except TypeError:
+                _mref = lambda _m=p.sd_model: _m
+            _pristine_alphas[id(p)] = (_mref, p.sd_model.alphas_cumprod)
         if explicit_ztsnr is not None and isinstance(raw_pristine, ModelSamplingDiscrete):
             model_default_ztsnr = bool(getattr(p.sd_model, 'ztsnr', False))
             if explicit_ztsnr != model_default_ztsnr and isinstance(getattr(p, 'extra_generation_params', None), dict):
@@ -482,6 +499,7 @@ def generation(p):
             modified = modify_alphas_cumprod(p, modifiers)
         yield
     finally:
+        _pristine_alphas.pop(id(p), None)
         _generations.pop(id(p), None)
         _ztsnr_tables.pop(table_key, None)
         if modified is not None:
@@ -495,6 +513,82 @@ def generation(p):
                 unet = unet.clone()
                 del unet.object_patches['model_sampling']
                 ztsnr_model.forge_objects.unet = unet
+
+
+@contextlib.contextmanager
+def hr_generation(p):
+    from modules.shared import opts
+
+    hr_ztsnr = getattr(p, 'hr_ztsnr', None) if p is not None else None
+    model = getattr(p, 'sd_model', None) if p is not None else None
+    if hr_ztsnr is None or model is None or getattr(p, 'advanced_model_sampling', None) is not None or opts.sampling_host_mode == "nativo":
+        yield
+        return
+
+    orig_objects = getattr(model, 'forge_objects_original', None) or getattr(model, 'forge_objects', None)
+    orig_unet = getattr(orig_objects, 'unet', None) if orig_objects is not None else None
+    raw_pristine = orig_unet.get_model_object('model_sampling') if orig_unet is not None and hasattr(orig_unet, 'get_model_object') else None
+    if not isinstance(raw_pristine, ModelSamplingDiscrete):
+        yield
+        return
+
+    model_id = id(model)
+    prev_gen = _generations.get(id(p))
+    had_ztsnr_table = model_id in _ztsnr_tables
+    prev_ztsnr_table = _ztsnr_tables.get(model_id)
+    prev_alphas = getattr(model, 'alphas_cumprod', None)
+    stashed = _pristine_alphas.get(id(p))
+    base_alphas = stashed[1] if (stashed is not None and stashed[0]() is model) else prev_alphas
+    hr_ms = None
+    want_ztsnr = bool(hr_ztsnr)
+
+    try:
+        if base_alphas is not None and hasattr(model, 'alphas_cumprod'):
+            model.alphas_cumprod = base_alphas
+        if want_ztsnr:
+            override = not getattr(opts, 'use_old_clip_g_load_and_ztsnr_application', False)
+            if override and base_alphas is not None:
+                apply_alpha_schedule_override(model, base_alphas, p, force_apply=True)
+                _ztsnr_tables[model_id] = (((1 - base_alphas[-1]) / base_alphas[-1]) ** 0.5).item()
+            rescale_sigmas = (not getattr(raw_pristine, 'zsnr', False)) or opts.use_old_ztsnr_double_rescale
+            if rescale_sigmas:
+                sigmas = raw_pristine.sigmas.to("cpu", torch.float32, copy=True)
+                hr_ms = copy.deepcopy(raw_pristine)
+                ModelSamplingDiscrete.set_sigmas(hr_ms, rescale_zero_terminal_snr_sigmas(sigmas).to(table_device()))
+                _generations[id(p)] = (weakref.ref(model), hr_ms, weakref.ref(raw_pristine))
+            else:
+                _generations.pop(id(p), None)
+        else:
+            _ztsnr_tables.pop(model_id, None)
+            if getattr(raw_pristine, 'zsnr', False) and base_alphas is not None:
+                abar = base_alphas.to("cpu", torch.float32)
+                hr_ms = copy.deepcopy(raw_pristine)
+                hr_ms.zsnr = False
+                ModelSamplingDiscrete.set_sigmas(hr_ms, (((1.0 - abar) / abar) ** 0.5).to(table_device()))
+                _generations[id(p)] = (weakref.ref(model), hr_ms, weakref.ref(raw_pristine))
+            else:
+                _generations.pop(id(p), None)
+
+        if isinstance(getattr(p, 'extra_generation_params', None), dict):
+            p.extra_generation_params['Hires Zero Terminal SNR'] = want_ztsnr
+        yield
+    finally:
+        if prev_gen is None:
+            _generations.pop(id(p), None)
+        else:
+            _generations[id(p)] = prev_gen
+        if had_ztsnr_table:
+            _ztsnr_tables[model_id] = prev_ztsnr_table
+        else:
+            _ztsnr_tables.pop(model_id, None)
+        if prev_alphas is not None and hasattr(model, 'alphas_cumprod'):
+            model.alphas_cumprod = prev_alphas
+        if hr_ms is not None:
+            unet = getattr(getattr(model, 'forge_objects', None), 'unet', None)
+            if unet is not None and getattr(unet, 'object_patches', {}).get('model_sampling') is hr_ms:
+                unet = unet.clone()
+                del unet.object_patches['model_sampling']
+                model.forge_objects.unet = unet
 
 
 def claim_sampler_cfg_owner(p, owner_name, written_keys, had_existing_cfg_fn=False):

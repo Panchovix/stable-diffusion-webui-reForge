@@ -510,6 +510,13 @@ def create_ui():
                                 with FormRow(elem_id="txt2img_hires_fix_row_cfg", variant="compact"):
                                     hr_cfg = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label="Hires CFG Scale", value=0.0, elem_id="txt2img_hr_cfg")
 
+                                with FormRow(elem_id="txt2img_hires_fix_row_family", variant="compact", visible=False) as hr_family_row:
+                                    hr_shift = gr.Slider(minimum=0.0, maximum=100.0, step=0.01, label="Hires Shift (0 = same)", value=0.0, visible=False, elem_id="txt2img_hr_shift")
+                                    hr_mu_by_resolution = gr.Dropdown(label="Hires Mu by resolution", choices=["Use same", "Enabled", "Disabled"], value="Use same", visible=False, elem_id="txt2img_hr_mu_by_resolution")
+                                    hr_ztsnr = gr.Dropdown(label="Hires Zero Terminal SNR", choices=["Use same", "Enabled", "Disabled"], value="Use same", visible=False, elem_id="txt2img_hr_ztsnr")
+                                for _hr_fam_comp in (hr_shift, hr_mu_by_resolution, hr_ztsnr):
+                                    _hr_fam_comp.do_not_save_to_config = True
+
                                 with FormRow(elem_id="txt2img_hires_fix_row3", variant="compact", visible=opts.hires_fix_show_sampler) as hr_sampler_container:
 
                                     hr_checkpoint_name = gr.Dropdown(label='Checkpoint', elem_id="hr_checkpoint", choices=["Use same checkpoint"] + modules.sd_models.checkpoint_tiles(use_short=True), value="Use same checkpoint", allow_custom_value=True)
@@ -591,6 +598,9 @@ def create_ui():
                 hr_prompt,
                 hr_negative_prompt,
                 hr_cfg,
+                hr_shift,
+                hr_mu_by_resolution,
+                hr_ztsnr,
                 override_settings,
             ] + custom_inputs
 
@@ -636,6 +646,19 @@ def create_ui():
                 show_progress=False,
             )
 
+            def _pasted_tristate(key):
+                def _read(d):
+                    val = d.get(key)
+                    if val is None:
+                        return None
+                    norm = str(val).strip().lower()
+                    if norm in ("true", "1", "yes", "on", "enabled"):
+                        return "Enabled"
+                    if norm in ("false", "0", "no", "off", "disabled"):
+                        return "Disabled"
+                    return None
+                return _read
+
             txt2img_paste_fields = [
                 PasteField(toprow.prompt, "Prompt", api="prompt"),
                 PasteField(toprow.negative_prompt, "Negative prompt", api="negative_prompt"),
@@ -658,6 +681,9 @@ def create_ui():
                 PasteField(hr_prompt, "Hires prompt", api="hr_prompt"),
                 PasteField(hr_negative_prompt, "Hires negative prompt", api="hr_negative_prompt"),
                 PasteField(hr_cfg, "Hires CFG Scale", api="hr_cfg"),
+                PasteField(hr_shift, lambda d: d.get("Hires Shift", d.get("Hires Mu")), api="hr_shift"),
+                PasteField(hr_mu_by_resolution, _pasted_tristate("Hires Mu by resolution"), api=None),
+                PasteField(hr_ztsnr, _pasted_tristate("Hires Zero Terminal SNR"), api=None),
                 PasteField(hr_prompts_container, lambda d: gr.update(visible=True) if d.get("Hires prompt", "") != "" or d.get("Hires negative prompt", "") != "" else gr.update()),
                 *scripts.scripts_txt2img.infotext_fields
             ]
@@ -667,7 +693,11 @@ def create_ui():
             ))
 
             steps = scripts.scripts_txt2img.script('Sampler').steps
-            family_controls.bind('txt2img', scripts.scripts_txt2img, width, height, cfg_scale, toprow.negative_prompt, hr_sampler_name, hr_scheduler, prompt=toprow.prompt)
+            family_controls.bind(
+                'txt2img', scripts.scripts_txt2img, width, height, cfg_scale, toprow.negative_prompt,
+                hr_sampler_name, hr_scheduler, prompt=toprow.prompt,
+                hr_family_row=hr_family_row, hr_shift=hr_shift, hr_mu_by_resolution=hr_mu_by_resolution, hr_ztsnr=hr_ztsnr,
+            )
             user_presets.bind_script_tab(
                 'txt2img', scripts.scripts_txt2img,
                 prompt=toprow.prompt, negative_prompt=toprow.negative_prompt,

@@ -1491,6 +1491,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
     hr_prompt: str = ''
     hr_negative_prompt: str = ''
     hr_cfg: float = 1.0
+    hr_shift: float = None
+    hr_mu_by_resolution: bool = None
+    hr_ztsnr: bool = None
     force_task_id: str = None
 
     cached_hr_uc = [None, None, None]
@@ -1510,6 +1513,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
     hr_prompts: list = field(default=None, init=False)
     hr_negative_prompts: list = field(default=None, init=False)
     hr_extra_network_data: list = field(default=None, init=False)
+    _hr_prompt_was_empty: bool = field(default=False, init=False)
+    _hr_negative_prompt_was_empty: bool = field(default=False, init=False)
 
     def __post_init__(self):
         super().__post_init__()
@@ -1747,93 +1752,96 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         img2img_sampler_name = self.hr_sampler_name or self.sampler_name
 
-        self.sampler = sd_samplers.create_sampler(img2img_sampler_name, self.sd_model)
+        try:
+            with sampling_link.hr_generation(self):
+                self.sampler = sd_samplers.create_sampler(img2img_sampler_name, self.sd_model)
 
-        if self.latent_scale_mode is not None:
-            for i in range(samples.shape[0]):
-                save_intermediate(samples, i)
+                if self.latent_scale_mode is not None:
+                    for i in range(samples.shape[0]):
+                        save_intermediate(samples, i)
 
-            samples = torch.nn.functional.interpolate(samples, size=(target_height // opt_f, target_width // opt_f), mode=self.latent_scale_mode["mode"], antialias=self.latent_scale_mode["antialias"])
+                    samples = torch.nn.functional.interpolate(samples, size=(target_height // opt_f, target_width // opt_f), mode=self.latent_scale_mode["mode"], antialias=self.latent_scale_mode["antialias"])
 
-            # Avoid making the inpainting conditioning unless necessary as
-            # this does need some extra compute to decode / encode the image again.
-            if getattr(self, "inpainting_mask_weight", shared.opts.inpainting_mask_weight) < 1.0:
-                image_conditioning = self.img2img_image_conditioning(decode_first_stage(self.sd_model, samples), samples)
-            else:
-                image_conditioning = self.txt2img_image_conditioning(samples)
-        else:
-            lowres_samples = torch.clamp((decoded_samples + 1.0) / 2.0, min=0.0, max=1.0)
+                    # Avoid making the inpainting conditioning unless necessary as
+                    # this does need some extra compute to decode / encode the image again.
+                    if getattr(self, "inpainting_mask_weight", shared.opts.inpainting_mask_weight) < 1.0:
+                        image_conditioning = self.img2img_image_conditioning(decode_first_stage(self.sd_model, samples), samples)
+                    else:
+                        image_conditioning = self.txt2img_image_conditioning(samples)
+                else:
+                    lowres_samples = torch.clamp((decoded_samples + 1.0) / 2.0, min=0.0, max=1.0)
 
-            batch_images = []
-            for i, x_sample in enumerate(lowres_samples):
-                x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
-                x_sample = x_sample.astype(np.uint8)
-                image = Image.fromarray(x_sample)
+                    batch_images = []
+                    for i, x_sample in enumerate(lowres_samples):
+                        x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
+                        x_sample = x_sample.astype(np.uint8)
+                        image = Image.fromarray(x_sample)
 
-                save_intermediate(image, i)
+                        save_intermediate(image, i)
 
-                image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
-                image = np.array(image).astype(np.float32) / 255.0
-                image = np.moveaxis(image, 2, 0)
-                batch_images.append(image)
+                        image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
+                        image = np.array(image).astype(np.float32) / 255.0
+                        image = np.moveaxis(image, 2, 0)
+                        batch_images.append(image)
 
-            decoded_samples = torch.from_numpy(np.array(batch_images))
-            decoded_samples = decoded_samples.to(shared.device, dtype=torch.float32)
+                    decoded_samples = torch.from_numpy(np.array(batch_images))
+                    decoded_samples = decoded_samples.to(shared.device, dtype=torch.float32)
 
-            if opts.sd_vae_encode_method != 'Full':
-                self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
-            samples = images_tensor_to_samples(decoded_samples, approximation_indexes.get(opts.sd_vae_encode_method))
+                    if opts.sd_vae_encode_method != 'Full':
+                        self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
+                    samples = images_tensor_to_samples(decoded_samples, approximation_indexes.get(opts.sd_vae_encode_method))
 
-            image_conditioning = self.img2img_image_conditioning(decoded_samples, samples)
+                    image_conditioning = self.img2img_image_conditioning(decoded_samples, samples)
 
-        dynamic_vram.after_stage()
-        shared.state.nextjob()
+                dynamic_vram.after_stage()
+                shared.state.nextjob()
 
-        samples = samples[:, :, self.truncate_y//2:samples.shape[2]-(self.truncate_y+1)//2, self.truncate_x//2:samples.shape[3]-(self.truncate_x+1)//2]
+                samples = samples[:, :, self.truncate_y//2:samples.shape[2]-(self.truncate_y+1)//2, self.truncate_x//2:samples.shape[3]-(self.truncate_x+1)//2]
 
-        self.rng = rng.ImageRNG(samples.shape[1:], self.seeds, subseeds=self.subseeds, subseed_strength=self.subseed_strength, seed_resize_from_h=self.seed_resize_from_h, seed_resize_from_w=self.seed_resize_from_w)
-        noise = self.rng.next()
+                self.rng = rng.ImageRNG(samples.shape[1:], self.seeds, subseeds=self.subseeds, subseed_strength=self.subseed_strength, seed_resize_from_h=self.seed_resize_from_h, seed_resize_from_w=self.seed_resize_from_w)
+                noise = self.rng.next()
 
-        # GC now before running the next img2img to prevent running out of memory
-        devices.torch_gc()
+                # GC now before running the next img2img to prevent running out of memory
+                devices.torch_gc()
 
-        if not self.disable_extra_networks:
-            with devices.autocast():
-                extra_networks.activate(self, self.hr_extra_network_data)
+                if not self.disable_extra_networks:
+                    with devices.autocast():
+                        extra_networks.activate(self, self.hr_extra_network_data)
 
-        encode_conds = self.hr_c is None
-        with devices.autocast():
-            self.calculate_hr_conds()
-        if encode_conds:
-            dynamic_vram.after_stage()
+                encode_conds = self.hr_c is None
+                with devices.autocast():
+                    self.calculate_hr_conds()
+                if encode_conds:
+                    dynamic_vram.after_stage()
 
-        self.sd_model.forge_objects = self.sd_model.forge_objects_after_applying_lora.shallow_copy()
-        apply_token_merging(self.sd_model, self.get_token_merging_ratio(for_hr=True))
-        sampling_link.patch_unet(self)
+                self.sd_model.forge_objects = self.sd_model.forge_objects_after_applying_lora.shallow_copy()
+                apply_token_merging(self.sd_model, self.get_token_merging_ratio(for_hr=True))
+                sampling_link.patch_unet(self)
 
-        if self.scripts is not None:
-            self.scripts.before_hr(self)
-            self.scripts.process_before_every_sampling(
-                p=self,
-                x=samples,
-                noise=noise,
-                c=self.hr_c,
-                uc=self.hr_uc,
-            )
+                if self.scripts is not None:
+                    self.scripts.before_hr(self)
+                    self.scripts.process_before_every_sampling(
+                        p=self,
+                        x=samples,
+                        noise=noise,
+                        c=self.hr_c,
+                        uc=self.hr_uc,
+                    )
 
-        if self.modified_noise is not None:
-            noise = self.modified_noise
-            self.modified_noise = None
+                if self.modified_noise is not None:
+                    noise = self.modified_noise
+                    self.modified_noise = None
 
-        samples = self.sampler.sample_img2img(self, samples, noise, self.hr_c, self.hr_uc, steps=self.hr_second_pass_steps or self.steps, image_conditioning=image_conditioning)
-        dynamic_vram.after_stage()
+                samples = self.sampler.sample_img2img(self, samples, noise, self.hr_c, self.hr_uc, steps=self.hr_second_pass_steps or self.steps, image_conditioning=image_conditioning)
+                dynamic_vram.after_stage()
 
-        self.sampler = None
-        devices.torch_gc()
+                self.sampler = None
+                devices.torch_gc()
 
-        decoded_samples = decode_latent_batch(self.sd_model, samples, target_device=devices.cpu, check_for_nans=True)
+                decoded_samples = decode_latent_batch(self.sd_model, samples, target_device=devices.cpu, check_for_nans=True)
 
-        self.is_hr_pass = False
+        finally:
+            self.is_hr_pass = False
         return decoded_samples
 
     def close(self):
@@ -1851,6 +1859,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
         if not self.enable_hr:
             return
+
+        self._hr_prompt_was_empty = (self.hr_prompt == '')
+        self._hr_negative_prompt_was_empty = (self.hr_negative_prompt == '')
 
         if self.hr_prompt == '':
             self.hr_prompt = self.prompt

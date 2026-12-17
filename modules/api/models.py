@@ -155,6 +155,9 @@ StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(
         {"key": "alwayson_scripts", "type": dict, "default": {}},
         {"key": "force_task_id", "type": Optional[str], "default": None},
         {"key": "infotext", "type": Optional[str], "default": None},
+        {"key": "hr_shift", "type": Optional[float], "default": None, "description": "shift of a flow model or mu of a flux model for the hires pass; without it the first pass value applies"},
+        {"key": "hr_mu_by_resolution", "type": Optional[bool], "default": None, "description": "enable or disable mu from the hires image size; without it the first pass setting applies"},
+        {"key": "hr_ztsnr", "type": Optional[bool], "default": None, "description": "enable or disable zero terminal SNR on a discrete v-prediction model for the hires pass; without it the first pass setting applies"},
         *FAMILY_FIELDS,
     ]
 ).generate_model()

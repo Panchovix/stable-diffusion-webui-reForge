@@ -1741,7 +1741,19 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
     return torch.cat(out)
 
 
-def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False, vae=None):
+def _apply_shift_value(target_unet, value, width, height, base_ms):
+    import comfy.model_sampling
+    from modules_forge.comfy_recipes import model_advanced
+
+    if isinstance(base_ms, comfy.model_sampling.ModelSamplingFlux):
+        return model_advanced.model_sampling_flux(target_unet, value, value, width, height)
+    if getattr(base_ms, 'audio_shift', None) is not None:
+        return call('shift_av', recipe('shift_av'), target_unet, value, base_ms.audio_shift)
+    return model_advanced.model_sampling_sd3(target_unet, value, multiplier=getattr(base_ms, 'multiplier', 1000))
+
+
+def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False, vae=None, ams_replaced_ms=False, base_ms=None):
+    import comfy.model_sampling
     from modules import shared
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
@@ -1751,14 +1763,56 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
         if getattr(p, 'hr_checkpoint_info', None) is not None:
             notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
         latent = upscale(p, family, objects.vae if vae is None else vae, latent, firstpass_image=firstpass_image)
+        width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
+        if base_ms is None:
+            orig_unet = getattr(getattr(getattr(p, 'sd_model', None), 'forge_objects_original', None), 'unet', None) or objects.unet
+            base_ms = orig_unet.get_model_object('model_sampling')
+        hr_mu_opt = getattr(p, 'hr_mu_by_resolution', None)
+        raw_hr_shift = getattr(p, 'hr_shift', None)
+        hr_shift_val = float(raw_hr_shift) if raw_hr_shift is not None and float(raw_hr_shift) > 0 else None
         spec = family_controls.mu_default(family, variant)
-        if spec is not None and getattr(p, 'mu_by_resolution', None) is not False:
-            width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
-            first, mu = resolution_mu(spec, p.width, p.height), resolution_mu(spec, width, height)
-            # the second pass takes the mu of its own size, unless a script replaced the model sampling of the first
-            if mu != first and getattr(unet.get_model_object('model_sampling'), 'shift', None) == first:
-                p.extra_generation_params['Hires Mu'] = mu
+        if hr_mu_opt is True and spec is None:
+            notice(p, f'{label(family)} does not support Mu by resolution in hires fix: Hires Mu by resolution is ignored')
+            no_effect(p, 'Hires Mu by resolution')
+        if spec is None:
+            hr_mu_enabled = False
+        elif hr_mu_opt is True:
+            hr_mu_enabled = True
+        elif hr_mu_opt is False:
+            hr_mu_enabled = False
+        else:
+            hr_mu_enabled = False if hr_shift_val is not None else getattr(p, 'mu_by_resolution', None) is not False
+
+        if hr_mu_enabled:
+            mu = resolution_mu(spec, width, height)
+            if hr_mu_opt is True and hr_shift_val is not None:
+                notice(p, f'{label(family)} takes its hires mu from the hires size, {mu:g} at {width}x{height}: Hires Mu by resolution overrides Hires Shift ({hr_shift_val:g})')
+            if hr_mu_opt is True or (not ams_replaced_ms and mu != getattr(unet.get_model_object('model_sampling'), 'shift', None)):
                 unet = model_advanced.model_sampling_flux(unet, mu, mu, width, height)
+                if dual is not None:
+                    dual = (model_advanced.model_sampling_flux(dual[0], mu, mu, width, height), *dual[1:])
+                p.extra_generation_params['Hires Mu'] = mu
+                if hr_mu_opt is True:
+                    p.extra_generation_params['Hires Mu by resolution'] = True
+        elif hr_shift_val is not None or hr_mu_opt is False:
+            raw_base_shift = getattr(p, 'shift', None)
+            target_val = (
+                hr_shift_val if hr_shift_val is not None
+                else (float(raw_base_shift) if raw_base_shift is not None and float(raw_base_shift) > 0 else getattr(base_ms, 'shift', None))
+            )
+            if family_controls.shift_label(base_ms) is None:
+                if hr_shift_val is not None:
+                    notice(p, f'{label(family)} takes no shift in hires fix: Hires Shift ({hr_shift_val:g}) does not apply')
+                    no_effect(p, 'Hires Shift')
+            elif target_val is not None:
+                target_f = float(target_val)
+                unet = _apply_shift_value(unet, target_f, width, height, base_ms)
+                if dual is not None:
+                    dual = (_apply_shift_value(dual[0], target_f, width, height, base_ms), *dual[1:])
+                key = 'Hires Mu' if isinstance(base_ms, comfy.model_sampling.ModelSamplingFlux) else 'Hires Shift'
+                p.extra_generation_params[key] = target_f
+                if hr_mu_opt is False and spec is not None:
+                    p.extra_generation_params['Hires Mu by resolution'] = False
         steps, cfg = p.hr_second_pass_steps or p.steps, 1.0 if p.hr_cfg < 0 else p.hr_cfg or p.cfg_scale
         p.extra_generation_params['Hires CFG Scale'] = cfg
         if not skip_nextjob:
@@ -1864,7 +1918,12 @@ def generate(p):
         p.width, p.height = media.WAVEFORM_SIZE
     if firstpass_image is not None:
         import numpy
-        p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
+        pristine_ms = objects.unet.get_model_object('model_sampling')
+        has_hr_override = (
+            (getattr(p, 'hr_shift', None) is not None and float(p.hr_shift) > 0)
+            or getattr(p, 'hr_mu_by_resolution', None) is not None
+        )
+        p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant, silent=has_hr_override)
         high_script_unet = p.sd_model.forge_objects.unet
         unet = apply_unet_tiling(recipes(p, family, high_script_unet), tiling)
         dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet)
@@ -1872,9 +1931,9 @@ def generate(p):
         if getattr(p, 'latent_scale_mode', None) is not None:
             arr = numpy.moveaxis(numpy.array(firstpass_rgb, dtype=numpy.float32) / 255.0, 2, 0)
             init_samples = encode(vae, torch.from_numpy(arr).unsqueeze(0))
-            samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, skip_nextjob=True, vae=vae)
+            samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, skip_nextjob=True, vae=vae, base_ms=pristine_ms)
         else:
-            samples = hires(p, family, unet, objects, None, variant, dual=dual, firstpass_image=firstpass_rgb, skip_nextjob=True, vae=vae)
+            samples = hires(p, family, unet, objects, None, variant, dual=dual, firstpass_image=firstpass_rgb, skip_nextjob=True, vae=vae, base_ms=pristine_ms)
         hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
         hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
         groups = batches(hr_prompts, hr_neg)
@@ -1906,6 +1965,7 @@ def generate(p):
         else:
             made_audio = audio_latent(p, family, variant) if audio else {}
             latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
+        pristine_ms = objects.unet.get_model_object('model_sampling')
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
         pre_script_ms = p.sd_model.forge_objects.unet.object_patches.get('model_sampling')
         if p.scripts is not None:
@@ -1936,7 +1996,7 @@ def generate(p):
                              1.0 if init is None else p.denoising_strength, getattr(p, 'denoise_mask', None) if made is None else made.get('noise_mask'),
                              temporal=made_audio.get('downscale_ratio_temporal'), dual=dual)
         if hires_fix and not (shared.state.interrupted or shared.state.skipped):
-            samples = hires(p, family, unet, objects, samples, variant, dual=dual, vae=vae)
+            samples = hires(p, family, unet, objects, samples, variant, dual=dual, vae=vae, ams_replaced_ms=ams_replaced_ms, base_ms=pristine_ms)
             hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
             hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
             groups = batches(hr_prompts, hr_neg)

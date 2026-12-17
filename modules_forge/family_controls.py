@@ -1175,17 +1175,23 @@ def enhance(prompt, max_length, seed, width=None, height=None, *images):
     return native_pipeline.rewrite(prompt, {text: family_ui.enhance_prompt(text, max_length=int(max_length), seed=int(seed), **extra)})
 
 
-def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
+def bind(tabname, runner, width, height, cfg, negative, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None,
+         hr_family_row=None, hr_shift=None, hr_mu_by_resolution=None, hr_ztsnr=None):
     sampler, seed = runner.script('Sampler'), runner.script('Seed')
     seed_extra = next(x for x in runner.inputs[seed.args_from:seed.args_to] if (x.elem_id or '').endswith('subseed_show'))
     bind_controls(tabname, runner.script('Family').family, width, height, sampler.sampler_name, sampler.scheduler, sampler.steps, cfg, negative,
-                  seed_extra=seed_extra, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, prompt=prompt, kinds=kinds)
+                  seed_extra=seed_extra, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, prompt=prompt, kinds=kinds,
+                  hr_family_row=hr_family_row, hr_shift=hr_shift, hr_mu_by_resolution=hr_mu_by_resolution, hr_ztsnr=hr_ztsnr)
 
 
-def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, cfg, negative, seed_extra=None, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None):
+def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, cfg, negative, seed_extra=None, hr_sampler=None, hr_scheduler=None, prompt=None, kinds=None,
+                  hr_family_row=None, hr_shift=None, hr_mu_by_resolution=None, hr_ztsnr=None):
     # kinds: the family kinds the tab is for, None for all of them
     from modules.call_queue import wrap_queued_call
-    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler, scheduler=scheduler, steps=steps, cfg=cfg, negative=negative, hr_sampler=hr_sampler, hr_scheduler=hr_scheduler, seed_extra=seed_extra, kinds=kinds)
+    tab = types.SimpleNamespace(controls=controls, width=width, height=height, sampler=sampler, scheduler=scheduler, steps=steps, cfg=cfg, negative=negative,
+                                hr_sampler=hr_sampler, hr_scheduler=hr_scheduler,
+                                hr_family_row=hr_family_row, hr_shift=hr_shift, hr_mu_by_resolution=hr_mu_by_resolution, hr_ztsnr=hr_ztsnr,
+                                seed_extra=seed_extra, kinds=kinds)
     tabs[tabname] = tab
     watched.extend(x for x in (tab.sampler, tab.scheduler, hr_sampler, hr_scheduler, controls.variant, controls.video_mode) if x is not None)
     if tab.negative is not None and tab.negative not in watched:
@@ -1196,7 +1202,16 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
             default_outputs.append(controls.ztsnr)
         default_outputs.extend(recipe_ui.output_components(controls.sigmas_recipes))
         controls.defaults.click(fn=lambda var, neg, _c=controls: apply_defaults(var, neg, controls=_c), inputs=[controls.variant, negative], outputs=default_outputs, show_progress=False)
-        controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+        if hr_mu_by_resolution is not None:
+            mu_outputs = [controls.mu_by_resolution, hr_mu_by_resolution] + ([hr_family_row] if hr_family_row is not None else [])
+            controls.variant.change(
+                fn=lambda var, _row=(hr_family_row is not None): mu_and_hr_visible(var, include_row=_row),
+                inputs=[controls.variant],
+                outputs=mu_outputs,
+                show_progress=False,
+            )
+        else:
+            controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
     if controls.variant is not None and controls.expert_boundary is not None:
         def boundary_for_variant(variant):
             model, family, _ = loaded()
@@ -1238,9 +1253,29 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
         controls.enhance.click(fn=wrap_queued_call(enhance), inputs=enhance_inputs, outputs=[prompt], show_progress=False)
 
 
+def _resolve_active_family_sampling():
+    from modules import sd_models
+    _, family, sampling = loaded()
+    if family is None and sd_models.is_deferred_load_mode():
+        eff_info, eff_family, eff_sampling = effective({})
+        if eff_info is not None:
+            family = eff_family
+            sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
+    return family, sampling
+
+
 def mu_visible(variant):
-    family = loaded()[1]
+    family, _ = _resolve_active_family_sampling()
     return gr.update(visible=family is not None and mu_default(family, variant) is not None)
+
+
+def mu_and_hr_visible(variant, include_row=True):
+    family, sampling = _resolve_active_family_sampling()
+    has_mu = family is not None and mu_default(family, variant) is not None
+    if not include_row:
+        return gr.update(visible=has_mu), gr.update(visible=has_mu)
+    has_shift = family is not None and sampling is not None and shift_label(sampling) is not None
+    return gr.update(visible=has_mu), gr.update(visible=has_mu), gr.update(visible=has_shift or has_mu)
 
 
 def references_visible(variant):
@@ -1299,6 +1334,7 @@ def outputs():
                                 c.dual_connector, c.dual_connector_strength, c.dual_connector_negative, c.dual_connector_neg_strength,
                                 c.mosstard_source, c.mosstard_mix, c.mosstard_strength, c.mosstard_extra, c.mosstard_search_box,
                                 tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler,
+                                getattr(tab, 'hr_family_row', None), getattr(tab, 'hr_shift', None), getattr(tab, 'hr_mu_by_resolution', None), getattr(tab, 'hr_ztsnr', None),
                                 getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)) if x is not None]
         found += [x for x in (c.video, c.frames, c.fps, c.duration, *_video_outputs(c, include_mode=True), c.audio, c.music, *recipe_ui.output_components(c.audio_recipes)) if x is not None]
     return found
@@ -1421,7 +1457,7 @@ def _collect_dirty_ids(session_snap, mode_changed=False):
             vkey = getattr(c.video, '_id', id(c.video))
             vid_vis = (session_snap.get(vkey) or _component_baseline(c.video)).get('visible', True) is not False
         if var_vis:
-            for comp in (c.mu_by_resolution, c.references):
+            for comp in (c.mu_by_resolution, c.references, getattr(tab, 'hr_mu_by_resolution', None), getattr(tab, 'hr_family_row', None)):
                 if comp is not None:
                     dirty.add(getattr(comp, '_id', id(comp)))
         if vid_vis or (var_vis and c.video_mode is not None):
@@ -1535,9 +1571,15 @@ def refresh(previous, *values, skip_unchanged=False):
             else (sampling.shift if v.shift is not None else (classic['shift_default'] if classic_flow else None))
         )
         put(c.shift, gr.update(visible=eff_shift_label is not None, label=eff_shift_label or 'Shift', **({'value': shift_val} if fresh and eff_shift_label is not None else {})))
-        mu = mu_default(v.family, v.variant) if v.family is not None else None
+        mu = mu_default(v.family, chosen_variant) if v.family is not None else None
         put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None else {})))
         put(c.ztsnr, gr.update(visible=classic_v, **({'value': classic['ztsnr_default']} if fresh and classic_v else {})))
+        hr_row_vis = (eff_shift_label is not None) or (mu is not None) or classic_v
+        put(getattr(tab, 'hr_family_row', None), gr.update(visible=hr_row_vis))
+        hr_s_label = f'Hires {eff_shift_label} (0 = same)' if eff_shift_label else 'Hires Shift (0 = same)'
+        put(getattr(tab, 'hr_shift', None), gr.update(visible=eff_shift_label is not None, label=hr_s_label, **({'value': 0.0} if fresh else {})))
+        put(getattr(tab, 'hr_mu_by_resolution', None), gr.update(visible=mu is not None, **({'value': 'Use same'} if fresh else {})))
+        put(getattr(tab, 'hr_ztsnr', None), gr.update(visible=classic_v, **({'value': 'Use same'} if fresh else {})))
         if c.sigmas_recipes is not None:
             out.update(recipe_ui.refresh_updates(c.sigmas_recipes, v.family, chosen_variant, fresh=fresh))
         expert_choices = dual_expert_items(v.family, chosen_variant, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)) if dual is not None else ['None']
