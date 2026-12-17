@@ -187,6 +187,7 @@ _IN_FLIGHT_SCANS: dict[tuple[str, str, Any], _ScanTask] = {}
 _STALLED_ORIGINS: dict[str, _ScanTask] = {}
 _LATEST_GENERATION: dict[tuple[str, str, Any], int] = {}
 _ORIGIN_HEALTH: dict[tuple[str, str], OriginHealth] = {}
+_LAST_SCOPE_ORIGINS: dict[str, frozenset[str]] = {}
 
 _CATALOG_META_LOCK = threading.Lock()
 _CATALOG_SCOPE_LOCKS: dict[str, threading.RLock] = {}
@@ -481,6 +482,7 @@ def reset_all_state() -> None:
         _PENDING_TASKS.clear()
         _ORIGIN_HEALTH.clear()
         _LATEST_GENERATION.clear()
+        _LAST_SCOPE_ORIGINS.clear()
         _LAST_POOL_PROGRESS = time.monotonic()
     with _CATALOG_META_LOCK:
         _CATALOG_BUILD_SEQ.clear()
@@ -868,11 +870,19 @@ def scan_origins(
         seen_keys.add(norm)
         normalized_origins.append((raw_s, norm))
 
+    new_origin_set = frozenset(origin for _r, origin in normalized_origins)
+    origins_changed = False
     if prune_others:
+        with _SCAN_LOCK:
+            prev_origin_set = _LAST_SCOPE_ORIGINS.get(scope)
+            if prev_origin_set is not None and prev_origin_set != new_origin_set:
+                origins_changed = True
+            _LAST_SCOPE_ORIGINS[scope] = new_origin_set
         prune_removed_origins(scope, [n for _r, n in normalized_origins])
 
     results_by_origin: dict[str, OriginScanResult] = {}
     active_tasks: list[tuple[str, str, _ScanTask]] = []
+    coalesced_shared_origins: list[tuple[str, str]] = []
 
     for raw_s, origin in normalized_origins:
         key = (scope, origin, task_key_extra)
@@ -937,6 +947,8 @@ def scan_origins(
                 if not existing.discarded:
                     existing.waiters += 1
                     active_tasks.append((raw_s, origin, existing))
+                    if origins_changed:
+                        coalesced_shared_origins.append((raw_s, origin))
                     continue
 
             stalled_other = _STALLED_ORIGINS.get(origin)
@@ -1122,6 +1134,30 @@ def scan_origins(
                 for _raw_s, origin, task in pending:
                     if origin not in results_by_origin:
                         task.waiters = max(0, task.waiters - 1)
+
+    # If the configured origin set changed while a shared healthy origin was coalesced
+    # onto a pre-change in-flight scan, run one deferred follow-up pass once it finishes
+    # so newly created files in the shared origin are immediately visible without
+    # duplicating concurrent or stalled workers.
+    if coalesced_shared_origins:
+        followup_raws = [
+            raw_s
+            for raw_s, origin in coalesced_shared_origins
+            if results_by_origin.get(origin) is not None
+            and results_by_origin[origin].status in ("ok", "partial_error")
+        ]
+        if followup_raws:
+            followup_results = scan_origins(
+                scope,
+                followup_raws,
+                worker_fn,
+                stall_timeout=wait_budget,
+                warn_unavailable=warn_unavailable,
+                prune_others=False,
+                task_key_extra=task_key_extra,
+            )
+            for fres in followup_results:
+                results_by_origin[fres.origin] = fres
 
     ordered: list[OriginScanResult] = []
     for raw_s, origin in normalized_origins:

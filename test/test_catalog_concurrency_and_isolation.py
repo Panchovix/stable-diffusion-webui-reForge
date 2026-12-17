@@ -829,6 +829,76 @@ def run_all_checks(data):
         ckpt_not_reinjected and lora_not_reinjected and per_scope_lock_ok
     )
 
+    # ------------------------------------------------------------------
+    # 8. Config-change Refresh coalescing onto an in-flight shared origin
+    #    performs a clean deferred follow-up so newly added files appear
+    #    immediately (without breaking dedup for identical requests or
+    #    relaunching stalled workers)
+    # ------------------------------------------------------------------
+    catalog_scan.reset_all_state()
+    model_dirs.invalidate_probe_cache()
+
+    ov_slow = os.path.join(data, "ov_slow")
+    ov_fast = os.path.join(data, "ov_fast")
+    ov_empty_base = os.path.join(data, "ov_empty_base")
+    os.makedirs(ov_empty_base, exist_ok=True)
+    write_st(os.path.join(ov_slow, "child", "nas.safetensors"))
+    ov_fast_local = os.path.join(ov_fast, "local.safetensors")
+    write_st(ov_fast_local)
+
+    with mock.patch.object(shared.cmd_opts, "lora_dir", ov_empty_base), \
+         mock.patch.dict(shared.opts.data, {"extra_lora_dirs": f"{ov_slow}\n{ov_fast}"}):
+        shared_items.refresh_extra_lora_dirs()
+        ov_init = sorted(lora_networks.available_networks.keys())
+
+        ov_slow_enter = threading.Event()
+        ov_slow_go = threading.Event()
+        ov_local_snap = threading.Event()
+        ov_local_go = threading.Event()
+        orig_ctor = lora_network.NetworkOnDisk.__init__
+
+        def _ov_scandir(p=".", *a, **kw):
+            if os.path.abspath(str(p)) == os.path.abspath(os.path.join(ov_slow, "child")):
+                ov_slow_enter.set()
+                ov_slow_go.wait(4)
+            return orig_scandir(p, *a, **kw)
+
+        def _ov_ctor(obj, name, filename, *a, **kw):
+            ret = orig_ctor(obj, name, filename, *a, **kw)
+            if os.path.abspath(str(filename)) == os.path.abspath(ov_fast_local) and not ov_local_snap.is_set():
+                ov_local_snap.set()
+                ov_local_go.wait(3)
+            return ret
+
+        try:
+            with mock.patch("os.scandir", side_effect=_ov_scandir), \
+                 mock.patch.object(lora_network.NetworkOnDisk, "__init__", _ov_ctor):
+                t_r1 = threading.Thread(target=shared_items.refresh_extra_lora_dirs)
+                t_r1.start()
+                assert ov_slow_enter.wait(2)
+                assert ov_local_snap.wait(2)
+                # While shared ov_fast is mid-metadata after scandir, create latest.safetensors and drop ov_slow
+                write_st(os.path.join(ov_fast, "latest.safetensors"))
+                shared.opts.data["extra_lora_dirs"] = ov_fast
+                t_r2 = threading.Thread(target=shared_items.refresh_extra_lora_dirs)
+                t_r2.start()
+                time.sleep(0.05)
+                ov_local_go.set()
+                t_r2.join(3)
+                ov_after_r2 = sorted(lora_networks.available_networks.keys())
+                ov_slow_go.set()
+                t_r1.join(3)
+                ov_after_r1 = sorted(lora_networks.available_networks.keys())
+        finally:
+            ov_local_go.set()
+            ov_slow_go.set()
+
+    checks["config-change refresh deferred follow-up sees new files on shared in-flight origin"] = (
+        ov_init == ["local", "nas"]
+        and ov_after_r2 == ["latest", "local"]
+        and ov_after_r1 == ["latest", "local"]
+    )
+
     return checks
 
 
