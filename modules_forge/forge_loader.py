@@ -700,7 +700,9 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
 
 
 def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
+    from modules import model_dirs
     from modules_forge import vae_nan
+    model_dirs.ensure_file_volume_available(filename, label="checkpoint", fresh=True)
     vae_nan.sync_disable_mmap()
     opts = dict(model_options)
     with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]), comfy_load_overrides(
@@ -736,7 +738,9 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
 
 
 def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=False):
+    from modules import model_dirs
     from modules_forge import vae_nan
+    model_dirs.ensure_file_volume_available(filename, label="checkpoint", fresh=True)
     vae_nan.sync_disable_mmap()
     with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
         te_dtype_opt=text_encoder_dtype_option(),
@@ -763,8 +767,9 @@ def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=Fal
 
 
 def _reload_checkpoint_vae(filename, vae_device=None, disable_dynamic=False):
-    from modules import sd_vae
+    from modules import model_dirs, sd_vae
     from modules_forge import vae_nan
+    model_dirs.ensure_file_volume_available(filename, label="checkpoint", fresh=True)
     vae_nan.sync_disable_mmap()
     opts = {"load_device": vae_device} if vae_device is not None else {}
     with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(

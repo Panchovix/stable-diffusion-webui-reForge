@@ -1,5 +1,6 @@
+import logging
 import re
-from modules import extra_networks, shared
+from modules import errors, extra_networks, model_dirs, shared
 import networks
 
 
@@ -108,8 +109,20 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                     if net_on_disk is None:
                         print(f"Networks not found: {name}")
                         continue
-                    if not getattr(net_on_disk, "shorthash", None) and callable(getattr(net_on_disk, "read_hash", None)):
-                        net_on_disk.read_hash()
+                    try:
+                        model_dirs.ensure_file_volume_available(net_on_disk.filename, label="LoRA", fresh=True)
+                        if not getattr(net_on_disk, "shorthash", None) and callable(getattr(net_on_disk, "read_hash", None)):
+                            net_on_disk.read_hash()
+                    except OSError as e:
+                        logging.warning(
+                            "[lora] LoRA '%s' at '%s' is missing or unreadable (drive may be disconnected): %s",
+                            name,
+                            net_on_disk.filename,
+                            e,
+                        )
+                        errors.display(e, f"loading network {net_on_disk.filename} (missing/disconnected)")
+                        self.errors[name] = self.errors.get(name, 0) + 1
+                        continue
                     if te_multiplier != 0.0:
                         names.append(name)
                         te_multipliers.append(te_multiplier)
@@ -138,8 +151,6 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
             if net_on_disk is None:
                 print(f"Networks not found: {name}")
                 continue
-            if not getattr(net_on_disk, "shorthash", None) and callable(getattr(net_on_disk, "read_hash", None)):
-                net_on_disk.read_hash()
 
             if is_step:
                 te_multiplier, unet_multiplier = step_te, step_unet
@@ -159,7 +170,53 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                     base_weight=1.0,
                     total_steps=sched_steps,
                 )
-            else:
+            mask_spec = params.named.get("mask")
+            mask_strength = float(params.named.get("mask_strength", 1.0))
+            set_cond_area = params.named.get("area", "default")
+            default_uncond = "false" if mask_spec is not None else "true"
+            apply_to_uncond = str(params.named.get("uncond", default_uncond)).strip().lower() not in ("false", "0", "no", "off")
+            subprompt_index = int(params.named["subprompt"]) if "subprompt" in params.named else _infer_subprompt_index(p, name)
+
+            try:
+                model_dirs.ensure_file_volume_available(net_on_disk.filename, label="LoRA", fresh=True)
+                if not getattr(net_on_disk, "shorthash", None) and callable(getattr(net_on_disk, "read_hash", None)):
+                    net_on_disk.read_hash()
+                mask_te_notice = False
+                if mask_spec is not None and te_multiplier != 0.0:
+                    model_dirs.ensure_file_volume_available(net_on_disk.filename, label="LoRA", fresh=True)
+                    lora_sd = lora_hooks.load_lora_state_dict(net_on_disk.filename)
+                    mask_te_notice = any(k.startswith(("lora_te", "text_encoder", "clip_")) or ".text_model." in k for k in lora_sd)
+                model_dirs.ensure_file_volume_available(net_on_disk.filename, label="LoRA", fresh=True)
+                hook_group = lora_hooks.build_lora_hook_group(
+                    net_on_disk.filename,
+                    strength_model=unet_multiplier,
+                    strength_clip=0.0,
+                    keyframes=keyframes,
+                    curve=curve,
+                    total_steps=sched_steps,
+                )
+                low_hg = None
+                if expert in ("low", "both"):
+                    low_hg = hook_group if expert == "low" else lora_hooks.build_lora_hook_group(
+                        net_on_disk.filename,
+                        strength_model=unet_multiplier,
+                        strength_clip=0.0,
+                        keyframes=keyframes,
+                        curve=curve,
+                        total_steps=sched_steps,
+                    )
+            except OSError as e:
+                logging.warning(
+                    "[lora] LoRA '%s' at '%s' is missing or unreadable (drive may be disconnected): %s",
+                    name,
+                    net_on_disk.filename,
+                    e,
+                )
+                errors.display(e, f"loading network {net_on_disk.filename} (missing/disconnected)")
+                self.errors[name] = self.errors.get(name, 0) + 1
+                continue
+
+            if curve is not None:
                 schedules[name.translate(self.remove_symbols)] = str(curve)
                 if any(k in params.named for k in ("schedule", "start", "end")):
                     from modules_forge import native_pipeline
@@ -167,26 +224,19 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                     native_pipeline.notice(p, msg)
                     if hasattr(p, "comment"):
                         p.comment(msg)
-            mask_spec = params.named.get("mask")
-            mask_strength = float(params.named.get("mask_strength", 1.0))
-            set_cond_area = params.named.get("area", "default")
-            default_uncond = "false" if mask_spec is not None else "true"
-            apply_to_uncond = str(params.named.get("uncond", default_uncond)).strip().lower() not in ("false", "0", "no", "off")
-            subprompt_index = int(params.named["subprompt"]) if "subprompt" in params.named else _infer_subprompt_index(p, name)
+
             if mask_spec is None and te_multiplier != 0.0:
                 names.append(name)
                 te_multipliers.append(te_multiplier)
                 unet_multipliers.append(0.0)
                 dyn_dims.append(dyn_dim)
                 hooked_te_filenames.add(net_on_disk.filename)
-            elif mask_spec is not None and te_multiplier != 0.0:
-                lora_sd = lora_hooks.load_lora_state_dict(net_on_disk.filename)
-                if any(k.startswith(("lora_te", "text_encoder", "clip_")) or ".text_model." in k for k in lora_sd):
-                    from modules_forge import native_pipeline
-                    msg = f"LoRA {name}: mask= applies to the diffusion model only, text encoder weights skipped"
-                    native_pipeline.notice(p, msg)
-                    if hasattr(p, "comment"):
-                        p.comment(msg)
+            elif mask_te_notice:
+                from modules_forge import native_pipeline
+                msg = f"LoRA {name}: mask= applies to the diffusion model only, text encoder weights skipped"
+                native_pipeline.notice(p, msg)
+                if hasattr(p, "comment"):
+                    p.comment(msg)
 
             def make_hook_spec(group):
                 return lora_hooks.LoraHookSpec(
@@ -200,25 +250,9 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
                     subprompt_index=subprompt_index,
                 )
 
-            hook_group = lora_hooks.build_lora_hook_group(
-                net_on_disk.filename,
-                strength_model=unet_multiplier,
-                strength_clip=0.0,
-                keyframes=keyframes,
-                curve=curve,
-                total_steps=sched_steps,
-            )
             if expert in ("high", "both"):
                 hook_specs.append(make_hook_spec(hook_group))
             if expert in ("low", "both"):
-                low_hg = hook_group if expert == "low" else lora_hooks.build_lora_hook_group(
-                    net_on_disk.filename,
-                    strength_model=unet_multiplier,
-                    strength_clip=0.0,
-                    keyframes=keyframes,
-                    curve=curve,
-                    total_steps=sched_steps,
-                )
                 low_hook_specs.append(make_hook_spec(low_hg))
                 if expert == "low":
                     p._low_only_lora_names.append(name)

@@ -23,9 +23,11 @@ def native_diffusion_model(filename):
 
 
 def rejection(path):
+    from modules import model_dirs
     from modules_forge import family_hints
     if not path.lower().endswith(model_index.HEADERS):
         return None
+    model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
     with open(path, 'rb', buffering=0) as f:
         head = f.read(8)
         if head[:4] == b'GGUF':
@@ -67,6 +69,8 @@ def gguf_rejection(path):
 
 
 def reject(path):
+    from modules import model_dirs
+    model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
     reason = rejection(path)
     if reason is not None:
         raise RuntimeError(f'{os.path.basename(path)}: {reason}')
@@ -113,7 +117,9 @@ def model_options(sd, metadata, selected_dtype, load_device, family=None, filena
 
 
 def _reload_role_diffusion_model(filename, options, classic=False, disable_dynamic=False):
+    from modules import model_dirs
     from modules_forge import vae_nan
+    model_dirs.ensure_file_volume_available(filename, label="diffusion model", fresh=True)
     vae_nan.sync_disable_mmap()
     with torch.inference_mode(False), torch.no_grad():
         if filename.lower().endswith('.gguf'):
@@ -128,7 +134,10 @@ def _reload_role_diffusion_model(filename, options, classic=False, disable_dynam
 
 
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
+    from modules import model_dirs
     from modules_forge import anima38b, forge_loader, mosstard, multigpu
+    if filename:
+        model_dirs.ensure_file_volume_available(filename, label="diffusion model", fresh=True)
     forge_loader.check_quant_formats(sd, metadata, filename)
     v2_bundle = None
     if anima38b.is_v2_bundle(sd, metadata):
@@ -205,6 +214,9 @@ def dequantized_formats(module):
 
 
 def _reload_role_text_encoders(paths, family, options, disable_dynamic=False):
+    from modules import model_dirs
+    for path in paths:
+        model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
         patcher = load_text_encoders(list(paths), family, dict(options or {}), disable_dynamic=disable_dynamic).patcher
         if getattr(patcher, 'model', None) is not None:
@@ -213,8 +225,10 @@ def _reload_role_text_encoders(paths, family, options, disable_dynamic=False):
 
 
 def load_text_encoders(paths, family, options=None, disable_dynamic=False):
-    from modules import shared
+    from modules import model_dirs, shared
     from modules_forge import forge_clip, forge_loader, multigpu, vae_nan
+    for path in paths:
+        model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
     options = dict(options or {})
     if 'load_device' not in options:
         te_device = multigpu.resolve_text_encoder_device()
@@ -440,6 +454,8 @@ def latent_stream(family):
 
 
 def _reload_role_vae(path, family=None, disable_dynamic=False):
+    from modules import model_dirs
+    model_dirs.ensure_file_volume_available(path, label="VAE", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
         vae = load_vae(path, family)
         if getattr(vae, 'first_stage_model', None) is not None:
@@ -448,7 +464,9 @@ def _reload_role_vae(path, family=None, disable_dynamic=False):
 
 
 def load_vae(path, family=None):
+    from modules import model_dirs
     from modules_forge import family_hints, forge_loader, multigpu, qwen2d_vae, vae_nan
+    model_dirs.ensure_file_volume_available(path, label="VAE", fresh=True)
     if path.lower().endswith('.gguf'):
         raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
     reject(path)
@@ -488,17 +506,26 @@ def pixel_space(family):
 
 
 def vae_file(family, role, checkpoint_info):
-    from modules import sd_vae, shared
+    from modules import model_dirs, sd_vae, shared
     from modules_forge import family_controls, family_ui
     preferred = (family.roles or {}).get(role)
     if family_controls.INDEX_ROLES.get(role, 'vae') != 'vae':
-        found = {name: entry['file'] for entry in family_controls.role_entries(role) for name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+        found = {
+            name: entry['file']
+            for entry in family_controls.role_entries(role)
+            if model_dirs.is_path_volume_available(entry['file'], fresh=True)
+            for name in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])
+        }
         path = found.get(getattr(shared.opts, f'sd_{role}', None)) or found.get(preferred)
         if path is None:
             raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {preferred}.safetensors in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]} or choose one in the {role.replace("_", " ").capitalize()} setting')
         return path
     path = sd_vae.resolve_vae(checkpoint_info.filename).vae if role == 'vae' else family_ui.role_file('vae', getattr(shared.opts, f'sd_{role}', None))
+    if path is not None and not model_dirs.is_path_volume_available(path, fresh=True):
+        path = None
     path = path or sd_vae.find_vae(preferred)
+    if path is not None and not model_dirs.is_path_volume_available(path, fresh=True):
+        path = None
     if path is None:
         needed = f'{preferred}.safetensors' if preferred else 'a VAE'
         raise RuntimeError(f'{family.label or family.name} needs a {role.replace("_", " ")}: put {needed} in models/VAE or models/vae or choose one in the VAE setting')
@@ -506,13 +533,18 @@ def vae_file(family, role, checkpoint_info):
 
 
 def latent_upscaler(family, checkpoint_info):
+    from modules import model_dirs
     from modules_forge.comfy_recipes import hunyuan
+    def _load():
+        path = vae_file(family, 'latent_upscaler', checkpoint_info)
+        model_dirs.ensure_file_volume_available(path, label="latent upscaler", fresh=True)
+        return hunyuan.latent_upscale_model_loader(path)
     # loaded on first use: only the recipes with an upscale stage need it
-    return functools.cache(lambda: hunyuan.latent_upscale_model_loader(vae_file(family, 'latent_upscaler', checkpoint_info)))
+    return functools.cache(_load)
 
 
 def optional_file(family, role):
-    from modules import shared
+    from modules import model_dirs, shared
     from modules_forge import family_controls
     # a role the family runs without: Automatic loads the file the family names, none when it names none or the file is
     # not there
@@ -520,7 +552,12 @@ def optional_file(family, role):
     preferred = (family.roles or {}).get(role)
     if (not name or name == 'Automatic') and preferred is None:
         return None
-    found = {key: entry['file'] for entry in family_controls.role_entries(role) for key in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])}
+    found = {
+        key: entry['file']
+        for entry in family_controls.role_entries(role)
+        if model_dirs.is_path_volume_available(entry['file'], fresh=True)
+        for key in (os.path.basename(entry['file']), os.path.splitext(os.path.basename(entry['file']))[0])
+    }
     if not name or name == 'Automatic':
         return found.get(preferred)
     if name not in found:
@@ -529,6 +566,7 @@ def optional_file(family, role):
 
 
 def optional_role(family, role):
+    from modules import model_dirs
     from modules_forge import family_controls
     # CLIPVisionLoader and AudioEncoderLoader of the pin on the file of the setting
     path = optional_file(family, role)
@@ -537,6 +575,7 @@ def optional_role(family, role):
         if preferred is not None:
             print(f"Notice: {family.label or family.name} takes the {role.replace('_', ' ')} {preferred}, not found in models/{model_index.FOLDERS[family_controls.INDEX_ROLES[role]][0]}: none is loaded")
         return None
+    model_dirs.ensure_file_volume_available(path, label=role.replace('_', ' '), fresh=True)
     if role == 'clip_vision':
         from modules_forge.comfy_recipes import clip_vision
         model = clip_vision.clip_vision_loader(path)
@@ -639,21 +678,39 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
 
 
 def resolve_dual_expert(name):
-    from modules import sd_models
+    from modules import model_dirs, sd_models
     if not name or name in ('None', 'Automatic', 'auto'):
         return None
     info = sd_models.checkpoint_aliases.get(name)
     if info is not None:
-        return info.filename
-    target_real = os.path.realpath(name) if os.path.exists(name) else None
-    for entry in model_index.index().values():
+        return info.filename if model_dirs.is_path_volume_available(info.filename, fresh=True) else None
+    target_real = None
+    if model_dirs.is_path_volume_available(name, fresh=True):
+        try:
+            if os.path.exists(name):
+                target_real = os.path.realpath(name)
+        except OSError:
+            target_real = None
+    for entry in list(model_index.index().values()):
         if entry.get('role') != 'diffusion_model':
             continue
         file_path = entry['file']
+        if not model_dirs.is_path_volume_available(file_path, fresh=True):
+            continue
         stem = os.path.splitext(os.path.basename(file_path))[0]
-        if name in (os.path.basename(file_path), stem, file_path) or (target_real is not None and os.path.realpath(file_path) == target_real):
+        try:
+            same_real = target_real is not None and os.path.realpath(file_path) == target_real
+        except OSError:
+            same_real = False
+        if name in (os.path.basename(file_path), stem, file_path) or same_real:
             return file_path
-    return name if os.path.isfile(name) else None
+    if model_dirs.is_path_volume_available(name, fresh=True):
+        try:
+            if os.path.isfile(name):
+                return name
+        except OSError:
+            return None
+    return None
 
 
 def _dual_expert_signature(patcher):
@@ -681,11 +738,13 @@ def _reconcile_expert_compile(patcher, family, args):
 
 
 def load_dual_expert(sd_model, name, family, selected_dtype):
+    from modules import model_dirs
     from modules_forge import attention_kernel, forge_loader, forge_memory, multigpu, torch_compile, vae_nan
 
     path = resolve_dual_expert(name)
     if path is None:
         raise ValueError(f'low_noise_expert {name!r} not found: put it in models/diffusion_models or choose one in Low-noise expert')
+    model_dirs.ensure_file_volume_available(path, label="low-noise expert", fresh=True)
     reject(path)
     wanted = bool(torch_compile.wanted(family, forge_loader.args))
     load_device = multigpu.resolve_unet_device()

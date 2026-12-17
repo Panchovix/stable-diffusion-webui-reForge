@@ -161,6 +161,11 @@ def current_model_value(tabname, choices=None, info=None):
     return info.title if (info is not None and info.title in choices) else None
 
 
+def _refresh_models():
+    model_dirs.invalidate_probe_cache()
+    return sd_models.list_models()
+
+
 def _refresh_model_dropdown(tabname):
     choices = model_choices(tabname)
     return {"choices": choices, "value": current_model_value(tabname, choices)}
@@ -414,7 +419,7 @@ def create_tab(tabname):
                     model_dropdown.do_not_save_to_config = True
                     model_refresh = ui_common.create_refresh_button(
                         model_dropdown,
-                        sd_models.list_models,
+                        _refresh_models,
                         lambda t=tabname: _refresh_model_dropdown(t),
                         f"{tabname}_model_refresh",
                     )

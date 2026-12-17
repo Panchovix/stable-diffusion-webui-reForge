@@ -3,7 +3,7 @@ import os
 import network
 import networks
 
-from modules import shared, ui_extra_networks
+from modules import model_dirs, shared, ui_extra_networks
 from modules.ui_extra_networks import quote_js
 from ui_edit_user_metadata import LoraUserMetadataEditor, normalize_sd_version
 
@@ -13,6 +13,7 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         super().__init__('Lora')
 
     def refresh(self):
+        model_dirs.invalidate_probe_cache()
         networks.list_available_networks()
         ui_extra_networks.refresh_allowed_dirs()
 

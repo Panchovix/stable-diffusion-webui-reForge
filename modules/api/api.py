@@ -21,7 +21,7 @@ from fastapi.encoders import jsonable_encoder
 from secrets import compare_digest
 
 import modules.shared as shared
-from modules import sd_samplers, deepbooru, sd_hijack, images, scripts, ui, postprocessing, processing, errors, restart, shared_items, script_callbacks, infotext_utils, sd_models, sd_schedulers
+from modules import model_dirs, sd_samplers, deepbooru, sd_hijack, images, scripts, ui, postprocessing, processing, errors, restart, shared_items, script_callbacks, infotext_utils, sd_models, sd_schedulers
 from modules.api import models
 from modules.shared import opts
 from modules.processing import StableDiffusionProcessingTxt2Img, StableDiffusionProcessingImg2Img, process_images
@@ -1443,6 +1443,7 @@ class Api:
             for scheduler in sd_schedulers.schedulers if allowed is None or scheduler.label in allowed]
 
     def get_upscalers(self):
+        upscalers = list(getattr(shared, "sd_upscalers", []) or [])
         return [
             {
                 "name": upscaler.name,
@@ -1451,7 +1452,7 @@ class Api:
                 "model_url": None,
                 "scale": upscaler.scale,
             }
-            for upscaler in shared.sd_upscalers
+            for upscaler in upscalers
         ]
 
     def get_latent_upscale_modes(self):
@@ -1464,11 +1465,22 @@ class Api:
 
     def get_sd_models(self):
         import modules.sd_models as sd_models
-        return [{"title": x.title, "model_name": x.model_name, "hash": x.shorthash, "sha256": x.sha256, "filename": x.filename, "config": find_checkpoint_config_near_filename(x)} for x in sd_models.checkpoints_list.values()]
+
+        def _safe_config(ckpt):
+            if not model_dirs.is_path_volume_available(getattr(ckpt, "filename", None), fresh=False):
+                return None
+            try:
+                return find_checkpoint_config_near_filename(ckpt)
+            except OSError:
+                return None
+
+        ckpts = list(sd_models.checkpoints_list.values())
+        return [{"title": x.title, "model_name": x.model_name, "hash": x.shorthash, "sha256": x.sha256, "filename": x.filename, "config": _safe_config(x)} for x in ckpts]
 
     def get_sd_vaes(self):
         import modules.sd_vae as sd_vae
-        return [{"model_name": x, "filename": sd_vae.vae_dict[x]} for x in sd_vae.vae_dict.keys()]
+        vaes = list(sd_vae.vae_dict.items())
+        return [{"model_name": k, "filename": v} for k, v in vaes]
 
     def get_face_restorers(self):
         return [{"name":x.name(), "cmd_dir": getattr(x, "cmd_dir", None)} for x in shared.face_restorers]
@@ -1496,25 +1508,25 @@ class Api:
                 "vectors": embedding.vectors,
             }
 
-        def convert_embeddings(embeddings):
-            return {embedding.name: convert_embedding(embedding) for embedding in embeddings.values()}
+        def convert_embeddings(embeddings_list):
+            return {embedding.name: convert_embedding(embedding) for embedding in embeddings_list}
 
+        loaded_snapshot = list(db.word_embeddings.values())
+        skipped_snapshot = list(db.skipped_embeddings.values())
         return {
-            "loaded": convert_embeddings(db.word_embeddings),
-            "skipped": convert_embeddings(db.skipped_embeddings),
+            "loaded": convert_embeddings(loaded_snapshot),
+            "skipped": convert_embeddings(skipped_snapshot),
         }
 
     def refresh_embeddings(self):
-        with self.queue_lock:
-            sd_hijack.model_hijack.embedding_db.load_textual_inversion_embeddings(force_reload=True)
+        model_dirs.invalidate_probe_cache()
+        sd_hijack.model_hijack.embedding_db.load_textual_inversion_embeddings(force_reload=True)
 
     def refresh_checkpoints(self):
-        with self.queue_lock:
-            shared.refresh_checkpoints()
+        shared.refresh_checkpoints()
 
     def refresh_vae(self):
-        with self.queue_lock:
-            shared_items.refresh_vae_list()
+        shared_items.refresh_vae_list()
 
 
     def get_memory(self):

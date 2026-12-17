@@ -62,7 +62,10 @@ def _header_conv_input(header, suffixes):
 
 @functools.cache
 def latent_input(path, mtime):
+    from modules import model_dirs
     if not path.lower().endswith(('.safetensors', '.sft')):
+        return None
+    if not model_dirs.is_path_volume_available(path, fresh=False):
         return None
     with open(path, 'rb', buffering=0) as f:
         size = struct.unpack('<Q', model_index.read_exact(f, 8))[0]
@@ -79,6 +82,9 @@ def latent_input(path, mtime):
 
 
 def vae_input(path, mtime=None):
+    from modules import model_dirs
+    if not path or not model_dirs.is_path_volume_available(path, fresh=False):
+        return None
     return model_index.attempt(latent_input, path, os.stat(path).st_mtime_ns if mtime is None else mtime)
 
 
@@ -95,6 +101,9 @@ def notify_warning(message):
 
 
 def vae_fits(path, model):
+    from modules import model_dirs
+    if not path or not model_dirs.is_path_volume_available(path, fresh=False):
+        return True
     found = vae_input(path)
     if found is None or found == (model.latent_channels, 4):
         return True
@@ -296,15 +305,19 @@ def has_enhancer(family=None):
 
 def _find_prompt_lora(match):
     import os
-    from modules import model_dirs, shared
+    from modules import catalog_scan, model_dirs
 
     candidates = []
     token = match.lower()
-    for root in model_dirs.lora_dirs():
-        if not os.path.isdir(root):
-            continue
-        for path in shared.walk_files(root, allowed_extensions=['.safetensors', '.pt', '.ckpt']):
-            if token in os.path.basename(path).lower():
+    scan_results = catalog_scan.scan_file_origins(
+        "lora",
+        model_dirs.lora_dirs(),
+        allowed_extensions=('.safetensors', '.pt', '.ckpt'),
+        warn_unavailable=False,
+    )
+    for res in scan_results:
+        for path in res.items:
+            if token in os.path.basename(path).lower() and model_dirs.is_path_volume_available(path, fresh=True):
                 candidates.append(path)
     candidates.sort(key=lambda p: (0 if 'ideogram' in os.path.basename(p).lower() or '4.6' in os.path.basename(p).lower() else 1, os.path.basename(p).lower()))
     return candidates[0] if candidates else None
@@ -312,30 +325,40 @@ def _find_prompt_lora(match):
 
 def _resolve_prompt_lora(lora, default_match=None):
     import os
-    from modules import model_dirs, shared
+    from modules import catalog_scan, model_dirs
 
     if lora in (False, 'none', 'None'):
         return None
     if not lora or lora == 'auto':
         return _find_prompt_lora(default_match) if default_match else None
-    if os.path.isfile(lora):
-        return lora
+    if model_dirs.is_path_volume_available(lora, fresh=True):
+        try:
+            if os.path.isfile(lora):
+                return lora
+        except OSError:
+            pass
     needle = str(lora).lower()
     stem = os.path.splitext(needle)[0]
-    for root in model_dirs.lora_dirs():
-        if not os.path.isdir(root):
-            continue
-        for path in shared.walk_files(root, allowed_extensions=['.safetensors', '.pt', '.ckpt']):
+    scan_results = catalog_scan.scan_file_origins(
+        "lora",
+        model_dirs.lora_dirs(),
+        allowed_extensions=('.safetensors', '.pt', '.ckpt'),
+        warn_unavailable=False,
+    )
+    for res in scan_results:
+        for path in res.items:
             base = os.path.basename(path).lower()
-            if base == needle or os.path.splitext(base)[0] == stem:
+            if (base == needle or os.path.splitext(base)[0] == stem) and model_dirs.is_path_volume_available(path, fresh=True):
                 return path
     raise FileNotFoundError(f"Prompt enhancer LoRA {lora!r} was not found in LoRA directories")
 
 
 def _clip_with_prompt_lora(clip, lora_path, strength=1.0):
     import comfy.sd
+    from modules import model_dirs
     from modules_forge import lora_hooks
 
+    model_dirs.ensure_file_volume_available(lora_path, label="LoRA", fresh=True)
     lora_sd = lora_hooks.load_lora_state_dict_cached(lora_path)
     _, patched = comfy.sd.load_lora_for_models(None, clip, lora_sd, 0.0, float(strength))
     return patched

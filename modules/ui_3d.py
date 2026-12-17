@@ -8,7 +8,7 @@ import traceback
 
 import gradio as gr
 
-from modules import call_queue, sd_samplers, sd_schedulers, shared, util
+from modules import call_queue, model_dirs, sd_samplers, sd_schedulers, shared, util
 import modules.infotext_utils as parameters_copypaste
 from modules.ui_common import folder_symbol, refresh_symbol
 from modules.ui_components import ResizeHandleRow, ToolButton
@@ -337,8 +337,12 @@ def create_ui() -> gr.Blocks:
             show_progress=False,
         )
 
+        def _refresh_3d_models(pipe):
+            model_dirs.invalidate_probe_cache()
+            return gr.update(choices=_model_choices(pipe), value="Automatic")
+
         model_refresh_btn.click(
-            fn=lambda pipe: gr.update(choices=_model_choices(pipe), value="Automatic"),
+            fn=_refresh_3d_models,
             inputs=[pipeline],
             outputs=[model_dropdown],
             show_progress=False,

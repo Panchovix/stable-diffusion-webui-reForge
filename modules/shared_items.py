@@ -81,36 +81,48 @@ def refresh_checkpoints():
 
 
 def refresh_dit_checkpoints():
+    import modules.sd_models
     import modules.ui_extra_networks
 
     model_dirs.invalidate_probe_cache()
-    refresh_checkpoints()
+    modules.sd_models.list_models()
     modules.ui_extra_networks.refresh_allowed_dirs()
 
 
 def refresh_extra_ckpt_dirs():
+    import modules.sd_models
+    import modules.sd_text_encoder
+    import modules.sd_vae
     import modules.ui_extra_networks
 
     model_dirs.invalidate_probe_cache()
-    refresh_checkpoints()
-    refresh_vae_list()
-    refresh_text_encoder_list()
+    modules.sd_models.list_models()
+    modules.sd_vae.refresh_vae_list()
+    modules.sd_text_encoder.list_text_encoders()
     modules.ui_extra_networks.refresh_allowed_dirs()
 
 
 def refresh_extra_diffusion_dirs():
+    import modules.sd_models
+    import modules.ui_extra_networks
+
     model_dirs.invalidate_probe_cache()
-    refresh_dit_checkpoints()
+    modules.sd_models.list_models()
+    modules.ui_extra_networks.refresh_allowed_dirs()
 
 
 def refresh_extra_te_dirs():
+    import modules.sd_text_encoder
+
     model_dirs.invalidate_probe_cache()
-    refresh_text_encoder_list()
+    modules.sd_text_encoder.list_text_encoders()
 
 
 def refresh_extra_vae_dirs():
+    import modules.sd_vae
+
     model_dirs.invalidate_probe_cache()
-    refresh_vae_list()
+    modules.sd_vae.refresh_vae_list()
 
 
 def refresh_extra_lora_dirs():
@@ -125,8 +137,10 @@ def refresh_extra_lora_dirs():
 
 def refresh_extra_role_dirs():
     import modules.ui_extra_networks
+    from modules_forge import model_index
 
     model_dirs.invalidate_probe_cache()
+    model_index.index()
     modules.ui_extra_networks.refresh_allowed_dirs()
     global_state = sys.modules.get("lib_controlnet.global_state")
     if global_state is not None and hasattr(global_state, "update_controlnet_filenames"):

@@ -5,7 +5,7 @@ import cv2
 import torch
 
 import modules.scripts as scripts
-from modules import shared, script_callbacks, masking, images, errors
+from modules import model_dirs, shared, shared_items, script_callbacks, masking, images, errors
 from modules.ui_components import InputAccordion
 from modules.api.api import decode_base64_to_image
 import gradio as gr
@@ -106,10 +106,12 @@ def dump_unit_input(p, image_list):
 
 
 def load_control_model(filename, unet):
+    model_dirs.ensure_file_volume_available(filename, label="ControlNet", fresh=True)
     model = cached_controlnet_loader(filename)
     if isinstance(model, ControlNetPatcher) and model.diff_base_changed(unet):
         # the cache keys by file name, and a Diff ControlNet holds the weights of the checkpoint it loaded with
         cached_controlnet_loader.cache_clear()
+        model_dirs.ensure_file_volume_available(filename, label="ControlNet", fresh=True)
         model = cached_controlnet_loader(filename)
     return model
 
@@ -910,7 +912,8 @@ class ControlNetForForgeOfficial(scripts.Script):
 def on_ui_settings():
     section = ('control_net', "ControlNet")
     shared.opts.add_option("control_net_models_path", shared.OptionInfo(
-        "", "Extra path to scan for ControlNet models (e.g. training output directory)", section=section))
+        "", "Extra path to scan for ControlNet models (e.g. training output directory)",
+        onchange=shared_items.refresh_extra_role_dirs, section=section))
     shared.opts.add_option("control_net_modules_path", shared.OptionInfo(
         "",
         "Path to directory containing annotator model directories (requires restart, overrides corresponding command line flag)",

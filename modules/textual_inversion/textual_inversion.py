@@ -6,7 +6,7 @@ import safetensors.torch
 
 from PIL import Image
 
-from modules import shared, devices, errors, hashes, cache
+from modules import catalog_scan, model_dirs, shared, devices, errors, hashes, cache
 
 from modules.textual_inversion.image_embedding import embedding_from_b64, extract_image_data_embed
 
@@ -16,14 +16,27 @@ textual_inversion_templates = {}
 
 
 def list_textual_inversion_templates():
-    textual_inversion_templates.clear()
+    global textual_inversion_templates
+    build_seq = catalog_scan.begin_catalog_build("textual_inversion_templates")
+    templates_dir = shared.cmd_opts.textual_inversion_templates_dir
+    new_templates = {}
+    if templates_dir:
+        scan_results = catalog_scan.scan_file_origins(
+            "textual_inversion_templates",
+            [templates_dir],
+            warn_unavailable=False,
+            prune_others=True,
+        )
+        for res in scan_results:
+            for path in res.items:
+                fn = os.path.basename(path)
+                new_templates[fn] = TextualInversionTemplate(fn, path)
 
-    for root, _, fns in os.walk(shared.cmd_opts.textual_inversion_templates_dir):
-        for fn in fns:
-            path = os.path.join(root, fn)
+    def _publish():
+        global textual_inversion_templates
+        textual_inversion_templates = new_templates
 
-            textual_inversion_templates[fn] = TextualInversionTemplate(fn, path)
-
+    catalog_scan.publish_catalog_if_latest("textual_inversion_templates", build_seq, _publish)
     return textual_inversion_templates
 
 
@@ -78,18 +91,27 @@ class DirWithTextualInversionEmbeddings:
         self.mtime = None
 
     def has_changed(self):
-        if not os.path.isdir(self.path):
+        if not model_dirs.is_path_volume_available(self.path, fresh=False):
             return False
-
-        mt = os.path.getmtime(self.path)
+        try:
+            if not os.path.isdir(self.path):
+                return False
+            mt = os.path.getmtime(self.path)
+        except OSError:
+            return False
         if self.mtime is None or mt > self.mtime:
             return True
+        return False
 
     def update(self):
-        if not os.path.isdir(self.path):
+        if not model_dirs.is_path_volume_available(self.path, fresh=False):
             return
-
-        self.mtime = os.path.getmtime(self.path)
+        try:
+            if not os.path.isdir(self.path):
+                return
+            self.mtime = os.path.getmtime(self.path)
+        except OSError:
+            return
 
 
 class EmbeddingDatabase:
@@ -111,34 +133,39 @@ class EmbeddingDatabase:
     def register_embedding(self, embedding, model):
         return self.register_embedding_by_name(embedding, model, embedding.name)
 
-    def register_embedding_by_name(self, embedding, model, name):
+    def _register_embedding_into(self, ids_lookup, word_embeddings, embedding, model, name):
         ids = model.cond_stage_model.tokenize([name])[0]
         first_id = ids[0]
-        if first_id not in self.ids_lookup:
-            self.ids_lookup[first_id] = []
-        if name in self.word_embeddings:
+        if first_id not in ids_lookup:
+            ids_lookup[first_id] = []
+        if name in word_embeddings:
             # remove old one from the lookup list
-            lookup = [x for x in self.ids_lookup[first_id] if x[1].name!=name]
+            lookup = [x for x in ids_lookup[first_id] if x[1].name != name]
         else:
-            lookup = self.ids_lookup[first_id]
+            lookup = ids_lookup[first_id]
         if embedding is not None:
-            lookup += [(ids, embedding)]
-        self.ids_lookup[first_id] = sorted(lookup, key=lambda x: len(x[0]), reverse=True)
+            lookup = lookup + [(ids, embedding)]
+        ids_lookup[first_id] = sorted(lookup, key=lambda x: len(x[0]), reverse=True)
         if embedding is None:
             # unregister embedding with specified name
-            if name in self.word_embeddings:
-                del self.word_embeddings[name]
-            if len(self.ids_lookup[first_id])==0:
-                del self.ids_lookup[first_id]
+            if name in word_embeddings:
+                del word_embeddings[name]
+            if len(ids_lookup[first_id]) == 0:
+                del ids_lookup[first_id]
             return None
-        self.word_embeddings[name] = embedding
+        word_embeddings[name] = embedding
         return embedding
 
+    def register_embedding_by_name(self, embedding, model, name):
+        return self._register_embedding_into(self.ids_lookup, self.word_embeddings, embedding, model, name)
+
     def get_expected_shape(self):
-        if not hasattr(shared.sd_model.cond_stage_model, 'encode_embedding_init_text'):
+        sd_model = getattr(shared, 'sd_model', None)
+        cond_stage = getattr(sd_model, 'cond_stage_model', None)
+        if cond_stage is None or not hasattr(cond_stage, 'encode_embedding_init_text'):
             return None
         devices.torch_npu_set_device()
-        vec = shared.sd_model.cond_stage_model.encode_embedding_init_text(",", 1)
+        vec = cond_stage.encode_embedding_init_text(",", 1)
         return vec.shape[1]
     
     def read_embedding_from_image(self, path, name):
@@ -162,7 +189,8 @@ class EmbeddingDatabase:
             errors.report(f"Error loading embedding {path}", exc_info=True)
         return None, None
 
-    def load_from_file(self, path, filename):
+    def load_from_file(self, path, filename, *, _target_ids_lookup=None, _target_word_embeddings=None, _target_skipped_embeddings=None, _expected_shape=None):
+        model_dirs.ensure_file_volume_available(path, label="embedding", fresh=True)
         name, ext = os.path.splitext(filename)
         ext = ext.upper()
 
@@ -183,36 +211,50 @@ class EmbeddingDatabase:
 
         if data is not None:
             embedding = create_embedding_from_data(data, name, filename=filename, filepath=path)
+            eff_shape = self.expected_shape if _expected_shape is None else _expected_shape
+            ids_lookup = self.ids_lookup if _target_ids_lookup is None else _target_ids_lookup
+            word_embeddings = self.word_embeddings if _target_word_embeddings is None else _target_word_embeddings
+            skipped_embeddings = self.skipped_embeddings if _target_skipped_embeddings is None else _target_skipped_embeddings
 
-            if self.expected_shape == -1 or self.expected_shape == embedding.shape:
-                self.register_embedding(embedding, shared.sd_model)
+            if eff_shape == -1 or eff_shape == embedding.shape:
+                self._register_embedding_into(ids_lookup, word_embeddings, embedding, shared.sd_model, embedding.name)
             else:
-                self.skipped_embeddings[name] = embedding
+                skipped_embeddings[name] = embedding
         else:
             print(f"Unable to load Textual inversion embedding due to data issue: '{name}'.")
 
 
-    def load_from_dir(self, embdir):
-        if not os.path.isdir(embdir.path):
-            return
-
-        for root, _, fns in os.walk(embdir.path, followlinks=True):
-            for fn in fns:
+    def load_from_dir(self, embdir, *, _target_ids_lookup=None, _target_word_embeddings=None, _target_skipped_embeddings=None, _expected_shape=None):
+        scan_results = catalog_scan.scan_file_origins(
+            "embeddings",
+            [embdir.path],
+            allowed_extensions=[".pt", ".bin", ".safetensors", ".png", ".webp", ".jxl", ".avif"],
+            collect_stat=True,
+            warn_unavailable=False,
+        )
+        for res in scan_results:
+            for fullfn, st in res.items:
+                fn = os.path.basename(fullfn)
                 try:
-                    fullfn = os.path.join(root, fn)
-
-                    if os.stat(fullfn).st_size == 0:
+                    if st.st_size == 0:
                         continue
-
-                    self.load_from_file(fullfn, fn)
+                    self.load_from_file(
+                        fullfn,
+                        fn,
+                        _target_ids_lookup=_target_ids_lookup,
+                        _target_word_embeddings=_target_word_embeddings,
+                        _target_skipped_embeddings=_target_skipped_embeddings,
+                        _expected_shape=_expected_shape,
+                    )
                 except Exception:
                     errors.report(f"Error loading embedding {fn}", exc_info=True)
                     continue
 
     def load_textual_inversion_embeddings(self, force_reload=False):
+        embdirs = list(self.embedding_dirs.values())
         if not force_reload:
             need_reload = False
-            for embdir in self.embedding_dirs.values():
+            for embdir in embdirs:
                 if embdir.has_changed():
                     need_reload = True
                     break
@@ -220,27 +262,58 @@ class EmbeddingDatabase:
             if not need_reload:
                 return
 
-        self.ids_lookup.clear()
-        self.word_embeddings.clear()
-        self.skipped_embeddings.clear()
-        self.expected_shape = self.get_expected_shape()
+        build_seq = catalog_scan.begin_catalog_build("embeddings")
 
-        for embdir in self.embedding_dirs.values():
-            self.load_from_dir(embdir)
-            embdir.update()
+        scan_results = catalog_scan.scan_file_origins(
+            "embeddings",
+            [embdir.path for embdir in embdirs],
+            allowed_extensions=[".pt", ".bin", ".safetensors", ".png", ".webp", ".jxl", ".avif"],
+            collect_stat=True,
+            warn_unavailable=False,
+            prune_others=True,
+        )
 
-        # re-sort word_embeddings because load_from_dir may not load in alphabetic order.
-        # using a temporary copy so we don't reinitialize self.word_embeddings in case other objects have a reference to it.
-        sorted_word_embeddings = {e.name: e for e in sorted(self.word_embeddings.values(), key=lambda e: e.name.lower())}
-        self.word_embeddings.clear()
-        self.word_embeddings.update(sorted_word_embeddings)
+        expected_shape = self.get_expected_shape()
+        new_ids_lookup = {}
+        new_word_embeddings = {}
+        new_skipped_embeddings = {}
 
-        displayed_embeddings = (tuple(self.word_embeddings.keys()), tuple(self.skipped_embeddings.keys()))
-        if shared.opts.textual_inversion_print_at_load and self.previously_displayed_embeddings != displayed_embeddings:
-            self.previously_displayed_embeddings = displayed_embeddings
-            print(f"Textual inversion embeddings loaded({len(self.word_embeddings)}): {', '.join(self.word_embeddings.keys())}")
-            if self.skipped_embeddings:
-                print(f"Textual inversion embeddings skipped({len(self.skipped_embeddings)}): {', '.join(self.skipped_embeddings.keys())}")
+        for res in scan_results:
+            for fullfn, st in res.items:
+                fn = os.path.basename(fullfn)
+                try:
+                    if st.st_size == 0:
+                        continue
+                    self.load_from_file(
+                        fullfn,
+                        fn,
+                        _target_ids_lookup=new_ids_lookup,
+                        _target_word_embeddings=new_word_embeddings,
+                        _target_skipped_embeddings=new_skipped_embeddings,
+                        _expected_shape=expected_shape,
+                    )
+                except Exception:
+                    errors.report(f"Error loading embedding {fn}", exc_info=True)
+                    continue
+
+        sorted_word_embeddings = {e.name: e for e in sorted(new_word_embeddings.values(), key=lambda e: e.name.lower())}
+
+        def _publish():
+            for embdir in embdirs:
+                embdir.update()
+            self.expected_shape = expected_shape
+            self.ids_lookup = new_ids_lookup
+            self.word_embeddings = sorted_word_embeddings
+            self.skipped_embeddings = new_skipped_embeddings
+
+            displayed_embeddings = (tuple(sorted_word_embeddings.keys()), tuple(new_skipped_embeddings.keys()))
+            if shared.opts.textual_inversion_print_at_load and self.previously_displayed_embeddings != displayed_embeddings:
+                self.previously_displayed_embeddings = displayed_embeddings
+                print(f"Textual inversion embeddings loaded({len(sorted_word_embeddings)}): {', '.join(sorted_word_embeddings.keys())}")
+                if new_skipped_embeddings:
+                    print(f"Textual inversion embeddings skipped({len(new_skipped_embeddings)}): {', '.join(new_skipped_embeddings.keys())}")
+
+        catalog_scan.publish_catalog_if_latest("embeddings", build_seq, _publish)
 
     def find_embedding_at_position(self, tokens, offset):
         token = tokens[offset]

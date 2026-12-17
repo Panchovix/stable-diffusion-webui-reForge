@@ -47,13 +47,34 @@ def purge_lora_state_dict_cache():
         _trim_lora_cache(_cache_limit())
 
 
+def _evict_lora_cache_entries(filename: str):
+    with _lora_cache_lock:
+        for stale in [k for k in _lora_state_dict_cache if k[0] == filename]:
+            del _lora_state_dict_cache[stale]
+
+
+def _ensure_lora_available(filename: str):
+    from modules import model_dirs
+
+    try:
+        model_dirs.ensure_file_volume_available(filename, label="LoRA", fresh=True)
+    except OSError:
+        _evict_lora_cache_entries(filename)
+        raise
+
+
 def load_lora_state_dict_cached(filename: str):
+    _ensure_lora_available(filename)
     limit = _cache_limit()
     if limit == 0:
         with _lora_cache_lock:
             _lora_state_dict_cache.clear()
         return comfy.utils.load_torch_file(filename, safe_load=True)
-    mtime = os.path.getmtime(filename)
+    try:
+        mtime = os.path.getmtime(filename)
+    except OSError:
+        _evict_lora_cache_entries(filename)
+        raise
     key = (filename, mtime)
     with _lora_cache_lock:
         if key in _lora_state_dict_cache:
@@ -75,6 +96,7 @@ def load_lora_state_dict_cached(filename: str):
 
 
 def load_lora_state_dict(filename: str):
+    _ensure_lora_available(filename)
     return load_lora_state_dict_cached(filename)
 
 

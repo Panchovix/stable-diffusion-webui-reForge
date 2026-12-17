@@ -39,8 +39,8 @@ def encode_np_to_base64(image):
 
 def controlnet_api(_: gr.Blocks, app: FastAPI):
     @app.get("/controlnet/model_list")
-    async def model_list():
-        up_to_date_model_list = get_all_controlnet_names()
+    def model_list():
+        up_to_date_model_list = list(get_all_controlnet_names())
         logger.debug(up_to_date_model_list)
         return {"model_list": up_to_date_model_list}
 
@@ -56,7 +56,7 @@ def controlnet_api(_: gr.Blocks, app: FastAPI):
         }
 
     @app.get("/controlnet/control_types")
-    async def control_types():
+    def control_types():
         def format_control_type(
             filtered_preprocessor_list,
             filtered_model_list,
@@ -65,7 +65,7 @@ def controlnet_api(_: gr.Blocks, app: FastAPI):
         ):
             control_dict = {
                     "module_list": filtered_preprocessor_list,
-                    "model_list": filtered_model_list,
+                    "model_list": list(filtered_model_list),
                     "default_option": default_option,
                     "default_model": default_model,
                 }

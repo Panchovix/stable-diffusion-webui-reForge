@@ -1,5 +1,6 @@
 import functools
 import os.path
+import stat
 import urllib.parse
 from base64 import b64decode
 from io import BytesIO
@@ -8,7 +9,7 @@ from typing import Optional, Union
 from contextlib import nullcontext
 from dataclasses import dataclass
 
-from modules import model_dirs, shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
+from modules import catalog_scan, model_dirs, shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
 from modules.images import read_info_from_image, save_image_with_geninfo
 import gradio as gr
 import json
@@ -38,7 +39,7 @@ class ExtraNetworksItem:
 
 
 def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) -> dict:
-    """Recursively builds a directory tree.
+    """Recursively builds a directory tree from known items under root directories.
 
     Args:
         paths: Path or list of paths to directories. These paths are treated as roots from which
@@ -51,42 +52,11 @@ def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) 
     if isinstance(paths, (str,)):
         paths = [paths]
 
-    def _get_tree(_paths: list[str], _root: str):
-        _res = {}
-        for path in _paths:
-            try:
-                relpath = os.path.relpath(path, _root)
-            except ValueError:
-                relpath = path
-            try:
-                is_dir = os.path.isdir(path)
-            except OSError:
-                continue
-            if is_dir:
-                try:
-                    dir_items = os.listdir(path)
-                except OSError:
-                    continue
-                # Ignore empty directories.
-                if not dir_items:
-                    continue
-                dir_tree = _get_tree([os.path.join(path, x) for x in dir_items], _root)
-                # We only want to store non-empty folders in the tree.
-                if dir_tree:
-                    _res[relpath] = dir_tree
-            else:
-                if path not in items:
-                    continue
-                # Add the ExtraNetworksItem to the result.
-                _res[relpath] = items[path]
-        return _res
-
-    def _merge(dst: dict, src: dict):
-        for k, v in src.items():
-            if isinstance(v, dict) and isinstance(dst.get(k), dict):
-                _merge(dst[k], v)
-            else:
-                dst[k] = v
+    norm_items: list[tuple[str, ExtraNetworksItem]] = []
+    for item_path, item_val in items.items():
+        if not item_path or model_dirs.is_foreign_or_uri_path(str(item_path)):
+            continue
+        norm_items.append((os.path.normpath(os.path.abspath(item_path)), item_val))
 
     res = {}
     # Handle each root directory separately.
@@ -96,18 +66,32 @@ def get_tree(paths: Union[str, list[str]], items: dict[str, ExtraNetworksItem]) 
     for path in paths:
         if not path or model_dirs.is_foreign_or_uri_path(str(path)):
             continue
-        root = os.path.dirname(path)
+        abs_dir = os.path.normpath(os.path.abspath(path))
+        root = os.path.dirname(abs_dir)
         try:
-            relpath = os.path.relpath(path, root)
+            root_rel = os.path.relpath(abs_dir, root)
         except ValueError:
-            relpath = path
-        # Wrap the path in a list since that is what the `_get_tree` expects.
-        tree = _get_tree([path], root)
-        if tree:
-            # We need to pull the inner path out one for these root dirs.
-            tree = tree[relpath]
+            root_rel = abs_dir
         # Roots that share a folder name are merged instead of overwriting each other.
-        _merge(res.setdefault(relpath, {}), tree)
+        root_bucket = res.setdefault(root_rel, {})
+        for abs_item, item_val in norm_items:
+            try:
+                if os.path.commonpath([abs_dir, abs_item]) != abs_dir or abs_item == abs_dir:
+                    continue
+                rel_from_dir = os.path.relpath(abs_item, abs_dir)
+            except ValueError:
+                continue
+            parts = rel_from_dir.split(os.sep)
+            cur = root_bucket
+            for i in range(len(parts) - 1):
+                dir_key = os.path.join(root_rel, *parts[: i + 1])
+                next_node = cur.get(dir_key)
+                if not isinstance(next_node, dict):
+                    next_node = {}
+                    cur[dir_key] = next_node
+                cur = next_node
+            leaf_key = os.path.join(root_rel, *parts)
+            cur[leaf_key] = item_val
 
     return res
 
@@ -119,12 +103,20 @@ def register_page(page):
 
 
 def refresh_allowed_dirs():
-    allowed_dirs.clear()
-    for page in extra_pages:
+    global allowed_dirs
+    build_seq = catalog_scan.begin_catalog_build("extra_networks_allowed_dirs")
+    new_allowed = set()
+    for page in list(extra_pages):
         try:
-            allowed_dirs.update(page.allowed_directories_for_previews())
+            new_allowed.update(page.allowed_directories_for_previews())
         except OSError:
             continue
+
+    def _publish():
+        global allowed_dirs
+        allowed_dirs = new_allowed
+
+    catalog_scan.publish_catalog_if_latest("extra_networks_allowed_dirs", build_seq, _publish)
 
 
 def fetch_file(filename: str = ""):
@@ -142,7 +134,8 @@ def fetch_file(filename: str = ""):
     abs_file = Path(os.path.normpath(os.path.abspath(filename)))
     allowed_resolved = []
     allowed_abs = []
-    for x in allowed_dirs:
+    dirs_snapshot = list(allowed_dirs)
+    for x in dirs_snapshot:
         if not x or model_dirs.is_foreign_or_uri_path(str(x)):
             continue
         st = model_dirs.probe_path(str(x), check_write=False, role="preview_dir")
@@ -178,9 +171,12 @@ def fetch_cover_images(page: str = "", item: str = "", index: int = 0):
     raw_covers = (metadata or {}).get('ssmd_cover_images')
     if raw_covers is None and item_dict is not None:
         filename = item_dict.get("filename")
-        if filename and filename.lower().endswith(".safetensors"):
-            disk_meta = sd_models.read_metadata_from_safetensors(filename)
-            raw_covers = disk_meta.get('ssmd_cover_images')
+        if filename and filename.lower().endswith(".safetensors") and model_dirs.is_path_volume_available(filename, fresh=False):
+            try:
+                disk_meta = sd_models.read_metadata_from_safetensors(filename)
+                raw_covers = disk_meta.get('ssmd_cover_images')
+            except OSError:
+                raw_covers = None
 
     if not raw_covers:
         raise HTTPException(status_code=404, detail="File not found")
@@ -532,9 +528,13 @@ class ExtraNetworksPage:
         res = ""
 
         # Setup the tree dictionary.
-        roots = model_dirs.filter_available_dirs(self.allowed_directories_for_previews(), warn=False)
-        tree_items = {v["filename"]: ExtraNetworksItem(v) for v in self.items.values()}
-        tree = get_tree([os.path.abspath(x) for x in roots], items=tree_items)
+        roots = [
+            os.path.abspath(x)
+            for x in self.allowed_directories_for_previews()
+            if x and not model_dirs.is_foreign_or_uri_path(str(x))
+        ]
+        tree_items = {v["filename"]: ExtraNetworksItem(v) for v in list(self.items.values())}
+        tree = get_tree(roots, items=tree_items)
 
         if not tree:
             return res
@@ -580,38 +580,41 @@ class ExtraNetworksPage:
         """Generates HTML for displaying folders."""
 
         subdirs = {}
-        for parentdir in [os.path.abspath(x) for x in model_dirs.filter_available_dirs(self.allowed_directories_for_previews(), warn=False)]:
-            try:
-                walk_entries = sorted(os.walk(parentdir, followlinks=True, onerror=lambda _err: None), key=lambda x: shared.natural_sort_key(x[0]))
-            except OSError:
-                continue
-            for root, dirs, _ in walk_entries:
-                for dirname in sorted(dirs, key=shared.natural_sort_key):
-                    x = os.path.join(root, dirname)
+        roots = [x for x in self.allowed_directories_for_previews() if x]
+        scan_results = catalog_scan.scan_file_origins(
+            "extra_networks_dirs",
+            roots,
+            include_dirs=True,
+            allowed_extensions=None,
+            collect_stat=True,
+            warn_unavailable=False,
+        )
+        for res in scan_results:
+            parentdir = res.origin
+            non_empty = {os.path.dirname(p) for p, _st in res.items}
+            dir_paths = sorted(
+                (p for p, st in res.items if stat.S_ISDIR(st.st_mode)),
+                key=shared.natural_sort_key,
+            )
+            for x in dir_paths:
+                is_empty = x not in non_empty
+                abs_x = os.path.abspath(x)
+                subdir = abs_x[len(parentdir):] if abs_x.startswith(parentdir) else os.path.relpath(abs_x, parentdir)
 
-                    try:
-                        if not os.path.isdir(x):
-                            continue
-                        is_empty = len(os.listdir(x)) == 0
-                    except OSError:
-                        continue
+                if shared.opts.extra_networks_dir_button_function:
+                    if not subdir.startswith(os.path.sep):
+                        subdir = os.path.sep + subdir
+                else:
+                    while subdir.startswith(os.path.sep):
+                        subdir = subdir[1:]
 
-                    subdir = os.path.abspath(x)[len(parentdir):]
+                if not is_empty and not subdir.endswith(os.path.sep):
+                    subdir = subdir + os.path.sep
 
-                    if shared.opts.extra_networks_dir_button_function:
-                        if not subdir.startswith(os.path.sep):
-                            subdir = os.path.sep + subdir
-                    else:
-                        while subdir.startswith(os.path.sep):
-                            subdir = subdir[1:]
+                if (os.path.sep + "." in subdir or subdir.startswith(".")) and not shared.opts.extra_networks_show_hidden_directories:
+                    continue
 
-                    if not is_empty and not subdir.endswith(os.path.sep):
-                        subdir = subdir + os.path.sep
-
-                    if (os.path.sep + "." in subdir or subdir.startswith(".")) and not shared.opts.extra_networks_show_hidden_directories:
-                        continue
-
-                    subdirs[subdir] = 1
+                subdirs[subdir] = 1
 
         if subdirs:
             subdirs = {"": 1, **subdirs}
@@ -638,7 +641,7 @@ class ExtraNetworksPage:
             HTML formatted string.
         """
         res = []
-        for item in self.items.values():
+        for item in list(self.items.values()):
             res.append(self.create_item_html(tabname, item, self.card_tpl))
 
         if not res:
@@ -660,19 +663,27 @@ class ExtraNetworksPage:
             HTML formatted string.
         """
         self.lister.reset()
-        self.metadata = {}
+        scope = f"extra_networks_page:{self.name}"
+        build_seq = catalog_scan.begin_catalog_build(scope)
 
         items_list = [] if empty else self.list_items()
-        self.items = {x["name"]: x for x in items_list}
+        new_items = {x["name"]: x for x in items_list}
+        new_metadata = {}
 
         # Populate the instance metadata for each item.
-        for item in self.items.values():
+        for item in new_items.values():
             metadata = item.get("metadata")
             if metadata:
-                self.metadata[item["name"]] = metadata
+                new_metadata[item["name"]] = metadata
 
             if "user_metadata" not in item:
                 self.read_user_metadata(item)
+
+        def _publish():
+            self.metadata = new_metadata
+            self.items = new_items
+
+        catalog_scan.publish_catalog_if_latest(scope, build_seq, _publish)
 
         show_tree = shared.opts.extra_networks_tree_view_default_enabled
 

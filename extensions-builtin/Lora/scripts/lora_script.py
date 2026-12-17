@@ -10,7 +10,7 @@ import lora  # noqa:F401
 import lora_patches
 import extra_networks_lora
 import ui_extra_networks_lora
-from modules import extensions, script_callbacks, ui_extra_networks, extra_networks, shared
+from modules import extensions, model_dirs, script_callbacks, ui_extra_networks, extra_networks, shared
 from modules_forge import lora_hooks
 
 
@@ -63,8 +63,13 @@ def _hide_unknown_version_choices():
     return ["SD1", "SD2", "SDXL", *(name if label == name else (label, name) for label, name in native)]
 
 
+def _refresh_available_networks():
+    model_dirs.invalidate_probe_cache()
+    return networks.list_available_networks()
+
+
 shared.options_templates.update(shared.options_section(('extra_networks', "Extra Networks"), {
-    "sd_lora": shared.OptionInfo("None", "Add network to prompt", gr.Dropdown, lambda: {"choices": ["None", *networks.available_networks], "allow_custom_value": True}, refresh=networks.list_available_networks),
+    "sd_lora": shared.OptionInfo("None", "Add network to prompt", gr.Dropdown, lambda: {"choices": ["None", *list(networks.available_networks)], "allow_custom_value": True}, refresh=_refresh_available_networks),
     "lora_preferred_name": shared.OptionInfo("Alias from file", "When adding to prompt, refer to Lora by", gr.Radio, {"choices": ["Alias from file", "Filename"]}),
     "lora_add_hashes_to_infotext": shared.OptionInfo(True, "Add Lora hashes to infotext"),
     "lora_bundled_ti_to_infotext": shared.OptionInfo(True, "Add Lora name as TI hashes for bundled Textual Inversion").info('"Add Textual Inversion hashes to infotext" needs to be enabled'),
@@ -85,12 +90,13 @@ def create_lora_json(obj: network.NetworkOnDisk):
 
 def api_networks(_: gr.Blocks, app: FastAPI):
     @app.get("/sdapi/v1/loras")
-    async def get_loras():
-        return [create_lora_json(obj) for obj in networks.available_networks.values()]
+    def get_loras():
+        snapshot = list(networks.available_networks.values())
+        return [create_lora_json(obj) for obj in snapshot]
 
     @app.post("/sdapi/v1/refresh-loras")
-    async def refresh_loras():
-        return networks.list_available_networks()
+    def refresh_loras():
+        return _refresh_available_networks()
 
 
 script_callbacks.on_app_started(api_networks)
