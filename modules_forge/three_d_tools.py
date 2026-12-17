@@ -10,6 +10,8 @@ from PIL import Image
 import torch
 import torch.nn.functional as F
 
+from modules_forge import vision_tools
+
 _THREED_FOLDER_HINTS = {
     "hunyuan3d": "models/Stable-diffusion or models/diffusion_models",
     "trellis2": "models/diffusion_models",
@@ -335,6 +337,7 @@ def _triposplat_preprocess(rgb_t: torch.Tensor, mask_t: torch.Tensor, erode_radi
 # Hunyuan3D 2.0 / 2.0-mini / 2.1 Shape Mesh Generation
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_hunyuan3d(
     image,
     *,
@@ -490,6 +493,7 @@ def _trellis_with_extras(conditioning: list[list[Any]], extras: dict[str, Any]) 
 
 
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_trellis2(
     image,
     *,
@@ -714,6 +718,7 @@ def run_trellis2(
 # 3D Gaussian Splat Generation
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_triposplat(
     image,
     *,
@@ -844,6 +849,7 @@ def run_triposplat(
 # Stable Video 3D (Multi-view 360 Orbit MP4)
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_sv3d(
     image,
     *,

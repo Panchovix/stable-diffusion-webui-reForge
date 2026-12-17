@@ -12,6 +12,8 @@ import numpy as np
 import torch
 from PIL import Image
 
+from modules_forge import vision_tools
+
 _SR_FOLDER_HINTS = {
     "seedvr2": "models/diffusion_models",
     "sd_x4_upscaler": "models/Stable-diffusion",
@@ -315,6 +317,7 @@ def _apply_seedvr2_color_fix(decoded: torch.Tensor, ref: torch.Tensor, method: s
 
 
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_seedvr2(
     images,
     model_path: str | None = None,
@@ -414,6 +417,7 @@ def run_seedvr2(
 # SD x4 Upscaler
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_sd_x4_upscaler(
     images,
     model_path: str | None = None,
@@ -503,6 +507,7 @@ def run_sd_x4_upscaler(
 # PiD (Pixel Diffusion Decoder 4x Upscaler)
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_pid(
     images,
     model_path: str | None = None,
@@ -610,6 +615,7 @@ def run_pid(
 # WAN 2.2 RelayVSR Video Super-Resolution
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_relayvsr(
     frames,
     model_path: str | None = None,
@@ -684,6 +690,7 @@ def run_relayvsr(
 # HunyuanVideo 1.5 Distilled Super-Resolution
 # ---------------------------------------------------------------------------
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_hunyuan15_sr(
     frames,
     model_path: str | None = None,
@@ -963,6 +970,7 @@ def _resolve_supir_base_checkpoint(explicit: str | None = None) -> str:
 
 
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_supir(
     images,
     model_path: str | None = None,

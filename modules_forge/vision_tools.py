@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import functools
 import json
 import math
 import os
@@ -17,6 +19,8 @@ import torch.nn.functional as F
 from PIL import Image, ImageDraw, ImageFont
 
 _CACHE_LOCK = threading.RLock()
+_ACTIVE_USES = 0
+_VISION_PREPROCESSOR_TOOLS = frozenset({"depth_anything_3", "moge", "lotus", "sam3d_body", "birefnet"})
 _LOADED_TOOL: dict[str, Any] = {"key": None, "obj": None, "patchers": ()}
 _LOTUS_VAE_CACHE: dict[str, Any] = {"path": None, "vae": None}
 
@@ -231,16 +235,55 @@ def _unload_cached_unlocked():
         pass
 
 
+@contextlib.contextmanager
+def active_tool_scope():
+    """Mark a cached vision/3D/SR tool as actively executing so concurrent unloads do not evict its patchers."""
+    global _ACTIVE_USES
+    with _CACHE_LOCK:
+        _ACTIVE_USES += 1
+    try:
+        yield
+    finally:
+        with _CACHE_LOCK:
+            _ACTIVE_USES = max(0, _ACTIVE_USES - 1)
+
+
+def guard_active_tool(fn):
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        with active_tool_scope():
+            return fn(*args, **kwargs)
+    return _wrapped
+
+
+def is_in_use() -> bool:
+    """Return True while any vision, 3D, or SR tool forward is currently running."""
+    with _CACHE_LOCK:
+        return _ACTIVE_USES > 0
+
+
+def cached_tool_is_preprocessor() -> bool:
+    """Return True when the cached tool belongs to the ControlNet vision preprocessors rather than standalone 3D/SR engines."""
+    with _CACHE_LOCK:
+        key = _LOADED_TOOL.get("key")
+        if key is not None:
+            return key[0] in _VISION_PREPROCESSOR_TOOLS
+        return _LOTUS_VAE_CACHE.get("vae") is not None
+
+
 def has_cached_models() -> bool:
     """Return True if any vision, 3D, or SR tool model or Lotus VAE is currently cached."""
     with _CACHE_LOCK:
         return bool(_LOADED_TOOL.get("obj") is not None or _LOTUS_VAE_CACHE.get("vae") is not None)
 
 
-def unload_vision_models():
+def unload_vision_models(force: bool = False) -> bool:
     """Unload any cached vision/geometry/segmentation model and reset DynamicVRAM buffers."""
     with _CACHE_LOCK:
+        if not force and _ACTIVE_USES > 0:
+            return False
         _unload_cached_unlocked()
+        return True
 
 
 def _extract_patchers(obj) -> tuple:
@@ -373,6 +416,7 @@ def _load_birefnet(path: str):
     return bg
 
 
+@guard_active_tool
 def run_birefnet(
     images,
     model_path: str | None = None,
@@ -438,6 +482,7 @@ def _da3_normalize_confidence(conf: torch.Tensor) -> torch.Tensor:
     return torch.stack(out, dim=0)
 
 
+@guard_active_tool
 def run_depth_anything_3(
     images,
     model_path: str | None = None,
@@ -579,6 +624,7 @@ def _load_moge(path: str):
     return MoGeModel(sd)
 
 
+@guard_active_tool
 def run_moge(
     images,
     model_path: str | None = None,
@@ -715,6 +761,7 @@ def _get_lotus_vae(vae_path: str | None = None):
         return vae, os.path.basename(real_vae)
 
 
+@guard_active_tool
 def run_lotus(
     images,
     model_path: str | None = None,
@@ -810,6 +857,7 @@ def _draw_bboxes_pil(img: Image.Image, detections: list[dict[str, Any]]) -> Imag
     return out
 
 
+@guard_active_tool
 def run_rtdetr(
     images,
     model_path: str | None = None,
@@ -979,6 +1027,7 @@ def _sam3_overlay_pil(img_tensor_single: torch.Tensor, union_mask: torch.Tensor,
     return pil
 
 
+@guard_active_tool
 def run_sam3_detect(
     images,
     model_path: str | None = None,
@@ -1160,6 +1209,7 @@ def run_sam3_detect(
         dynamic_vram.after_stage()
 
 
+@guard_active_tool
 def run_sam3_video_track(
     frames,
     model_path: str | None = None,

@@ -936,6 +936,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     role_loader.reject(checkpoint_info.filename)
     timer = Timer()
 
+    same_checkpoint_reload = False
     # Check if the model is already loaded (skip this check if forced_reload is True)
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
@@ -946,6 +947,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 check_settings = switched or is_deferred_load_mode()
                 changed = load_settings_changed(loaded_model) if check_settings else None
                 if changed:
+                    same_checkpoint_reload = True
                     print(f"Reloading {loaded_model.sd_checkpoint_info.title}: {changed}")
                     model_data.loaded_sd_models.remove(loaded_model)
                     if model_data.sd_model is loaded_model:
@@ -974,6 +976,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         # For forced reload, remove any existing model with the same filename first
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
+                same_checkpoint_reload = True
                 print(f"Forced reload: Unloading existing model {loaded_model.sd_checkpoint_info.title}")
                 model_data.loaded_sd_models.remove(loaded_model)
                 if model_data.sd_model is loaded_model:
@@ -988,7 +991,13 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         unload_first_loaded_model()
     
     from modules_forge import vision_tools
-    if vision_tools.has_cached_models():
+    in_active_job = getattr(shared.state, "job_count", 0) > 0
+    skip_vision_unload = (
+        same_checkpoint_reload
+        or SkipWritingToConfig.skip
+        or (in_active_job and vision_tools.cached_tool_is_preprocessor())
+    )
+    if not skip_vision_unload and vision_tools.has_cached_models():
         vision_tools.unload_vision_models()
 
     # Force memory deallocation

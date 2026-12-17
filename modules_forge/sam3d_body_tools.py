@@ -10,6 +10,8 @@ import numpy as np
 import torch
 from PIL import Image
 
+from modules_forge import vision_tools
+
 
 def _per_frame_bboxes_from_detections(bboxes, batch_size: int):
     if isinstance(bboxes, dict):
@@ -247,6 +249,7 @@ def _pose_data_to_openpose_json(
 
 
 @torch.no_grad()
+@vision_tools.guard_active_tool
 def run_sam3d_body(
     images,
     model_path: str | None = None,

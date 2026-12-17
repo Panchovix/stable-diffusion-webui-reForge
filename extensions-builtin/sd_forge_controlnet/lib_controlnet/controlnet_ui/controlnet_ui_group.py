@@ -1014,16 +1014,19 @@ class ControlNetUiGroup(object):
             # effect.
             # TODO: Maybe we should let `preprocessor` return a Dict to alleviate this issue?
             # This requires changing all callsites though.
-            result = preprocessor(
-                input_image=img,
-                resolution=pres,
-                slider_1=pthr_a,
-                slider_2=pthr_b,
-                input_mask=mask,
-                json_pose_callback=json_acceptor.accept
-                if is_openpose(module)
-                else None,
-            )
+            from modules_forge import vision_tools
+
+            with vision_tools.active_tool_scope():
+                result = preprocessor(
+                    input_image=img,
+                    resolution=pres,
+                    slider_1=pthr_a,
+                    slider_2=pthr_b,
+                    input_mask=mask,
+                    json_pose_callback=json_acceptor.accept
+                    if is_openpose(module)
+                    else None,
+                )
 
             is_image = judge_image_type(result)
 

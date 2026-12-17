@@ -923,6 +923,67 @@ def core_memory_checks():
             and load_order[:3] == ["unload_vision", "force_dealloc", "load_checkpoint"]
             and not vision_tools.has_cached_models()
         )
+
+        # Intra-generation swaps (SkipWritingToConfig), same-checkpoint forced_reload, active-job preprocessors,
+        # and active_tool_scope() preserve cached tools while deferred 3D/SR tools still unload on job checkpoint load.
+        def _run_load(ckpt_info, *, forced_reload=False, loaded_list=None):
+            with mock.patch.object(sd_models.model_data, "loaded_sd_models", loaded_list if loaded_list is not None else []), \
+                    mock.patch.object(sd_models.model_data, "sd_model", None), \
+                    mock.patch.object(sd_models.model_data, "set_sd_model", lambda m, already_loaded=False: None), \
+                    mock.patch.object(sd_models.role_loader, "reject", lambda path: None), \
+                    mock.patch.object(sd_models.role_loader, "native_diffusion_model", lambda path: None), \
+                    mock.patch.object(sd_models, "force_memory_deallocation", lambda: None), \
+                    mock.patch.object(sd_models, "complete_model_teardown", lambda m: None), \
+                    mock.patch.object(sd_models, "get_checkpoint_state_dict", lambda info, timer: ({}, None)), \
+                    mock.patch.object(sd_models, "get_empty_cond", lambda m: None), \
+                    mock.patch.object(sd_models.sd_vae, "delete_base_vae", lambda: None), \
+                    mock.patch.object(sd_models.sd_vae, "clear_loaded_vae", lambda: None), \
+                    mock.patch.object(sd_models.sd_vae, "resolve_vae", lambda filename: types.SimpleNamespace(tuple=lambda: (None, "none"))), \
+                    mock.patch.object(sd_models.sd_vae, "load_vae", lambda m, vf, vs: None), \
+                    mock.patch.object(sd_models.script_callbacks, "model_loaded_callback", lambda m: None), \
+                    mock.patch.object(sd_models.forge_loader, "load_model_for_a1111", side_effect=fake_load_a1111):
+                return sd_models.load_model(ckpt_info, forced_reload=forced_reload)
+
+        # a) SkipWritingToConfig (Hires/refiner swap) keeps cached vision tool
+        vision_tools._LOADED_TOOL.update({"key": ("depth_anything_3", "/tmp/da3.safetensors"), "obj": object(), "patchers": ()})
+        with sd_models.SkipWritingToConfig():
+            _run_load(fake_ckpt_info)
+        keep_on_skip_ok = vision_tools.has_cached_models()
+
+        # b) forced_reload=True on the SAME checkpoint keeps cached tool
+        existing_same = types.SimpleNamespace(filename=fake_ckpt_info.filename, sd_checkpoint_info=fake_ckpt_info)
+        _run_load(fake_ckpt_info, forced_reload=True, loaded_list=[existing_same])
+        keep_on_same_forced_ok = vision_tools.has_cached_models()
+
+        # c) Active job keeps cached ControlNet preprocessor across checkpoint reload, but still unloads standalone 3D/SR tools
+        with mock.patch.object(shared.state, "job_count", 1):
+            _run_load(fake_ckpt_info)
+            keep_prep_in_job_ok = vision_tools.has_cached_models()
+            vision_tools._LOADED_TOOL.update({"key": ("trellis2", "/tmp/tr.safetensors"), "obj": object(), "patchers": ()})
+            _run_load(fake_ckpt_info)
+            unload_3d_in_job_ok = not vision_tools.has_cached_models()
+
+        # d) active_tool_scope prevents concurrent load_model / unload_vision_models from evicting live patchers
+        live_patcher = object()
+        unloaded_during_scope = []
+        vision_tools._LOADED_TOOL.update({"key": ("sam3d_body", "/tmp/s3d.safetensors"), "obj": object(), "patchers": (live_patcher,)})
+        with mock.patch("modules_forge.forge_memory.unload_patcher", side_effect=lambda p: unloaded_during_scope.append(p)):
+            with vision_tools.active_tool_scope():
+                assert vision_tools.is_in_use()
+                _run_load(fake_ckpt_info)
+                still_alive_mid_forward = vision_tools.has_cached_models() and not unloaded_during_scope
+            assert not vision_tools.is_in_use()
+            _run_load(fake_ckpt_info)
+            unloaded_after_scope = (not vision_tools.has_cached_models()) and unloaded_during_scope == [live_patcher]
+
+        load_guard_ok = (
+            keep_on_skip_ok
+            and keep_on_same_forced_ok
+            and keep_prep_in_job_ok
+            and unload_3d_in_job_ok
+            and still_alive_mid_forward
+            and unloaded_after_scope
+        )
     finally:
         vision_tools._LOADED_TOOL.clear()
         vision_tools._LOADED_TOOL.update(saved_tool)
@@ -931,7 +992,7 @@ def core_memory_checks():
         sd_models.model_data.sd_model = orig_sd_model
 
     checks["unload_model_weights and load_model use vision_tools.has_cached_models() and unload cached vision/3D/SR models before checkpoint loads"] = (
-        loaded_ok and tool_only_ok and lotus_only_ok and noop_ok and load_unloads_vision_ok
+        loaded_ok and tool_only_ok and lotus_only_ok and noop_ok and load_unloads_vision_ok and load_guard_ok
     )
 
     return checks
