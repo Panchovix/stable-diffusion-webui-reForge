@@ -353,7 +353,6 @@ options_templates.update(options_section(('compatibility', "Compatibility (Class
     "use_old_emphasis_implementation": OptionInfo(False, "Use old emphasis implementation. Can be useful to reproduce old seeds."),
     "use_old_karras_scheduler_sigmas": OptionInfo(False, "Use old karras scheduler sigmas (0.1 to 10)."),
     "no_dpmpp_sde_batch_determinism": OptionInfo(False, "Do not make DPM++ SDE deterministic across different batch sizes."),
-    "batch_seed_exact_parity": OptionInfo(True, "Strict 1:1 batch seed parity (run batch rows sequentially)").info("Matches batch_size > 1 output 1:1 with standalone batch_size = 1 by running UNet/DiT and VAE decode row by row. Disable for higher batch throughput with identical prompts (may show minor GPU kernel drift between B>1 and B=1)."),
     "use_old_hires_fix_width_height": OptionInfo(False, "For hires fix, use width/height sliders to set final resolution rather than first pass (disables Upscale by, Resize width/height to)."),
     "hires_fix_use_firstpass_conds": OptionInfo(False, "For hires fix, calculate conds of second pass using extra networks of first pass."),
     "use_old_scheduling": OptionInfo(False, "Use old prompt editing timelines.", infotext="Old prompt editing timelines").info("For [red:green:N]; old: If N < 1, it's a fraction of steps (and hires fix uses range from 0 to 1), if N >= 1, it's an absolute number of steps; new: If N has a decimal point in it, it's a fraction of steps (and hires fix uses range from 1 to 2), othewrwise it's an absolute number of steps"),
@@ -468,6 +467,7 @@ options_templates.update(options_section(('ui', "User interface", "ui"), {
     "show_progress_in_title": OptionInfo(True, "Show generation progress in window title."),
     "send_seed": OptionInfo(True, "Send seed when sending prompt or image to other interface"),
     "send_size": OptionInfo(True, "Send size when sending prompt or image to another interface"),
+    "queue_generate_on_shift_enter": OptionInfo(False, "Allow Shift+Enter in prompt box to queue additional generations while generating").info("When disabled (default), Shift+Enter inside a prompt box is ignored while a generation is already running (matching A1111 / Gradio 3 without triggering a false generating lock). Enable to queue multiple generations with repeated Shift+Enter. Takes effect immediately after Apply settings without reloading the UI."),
     "enable_reloading_ui_scripts": OptionInfo(False, "Reload UI scripts when using Reload UI option").info("useful for developing: if you make changes to UI scripts code, it is applied when the UI is reloded."),
 }))
 
@@ -534,6 +534,7 @@ options_templates.update(options_section(('sampler-params', "Sampler parameters"
     'sd_noise_schedule': OptionInfo("Default", "Noise schedule for sampling", gr.Radio, {"choices": ["Default", "Zero Terminal SNR"]}, infotext="Noise Schedule").info("for use with zero terminal SNR trained models"),
     'ztsnr_pristine_sigma_max': OptionInfo(False, "Start schedules anchored on sigma max from the table without zero terminal SNR", infotext="ztsnr pristine sigma max").info("Karras, Exponential and the other schedules that start from sigma max begin at about 4518.8 on a zero terminal SNR table; with this they begin at the sigma max of the table before the rescale (about 14.6); A1111 samplers only"),
     'skip_early_cond': OptionInfo(0.0, "Ignore negative prompt during early sampling", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.01}, infotext="Skip Early CFG").info("disables CFG on a proportion of steps at the beginning of generation; 0=skip none; 1=skip all; can both improve sample diversity/quality and speed up sampling; XYZ plot: Skip Early CFG"),
+    "batch_seed_exact_parity": OptionInfo(True, "Strict 1:1 batch seed parity (run batch rows sequentially)").info("Applies to both classic (SD1/SD2/SDXL) and native model families. Matches batch_size > 1 output 1:1 with standalone batch_size = 1 by running UNet/DiT and VAE decode row by row. Disable for higher batch throughput with identical prompts (may show minor GPU kernel drift between B>1 and B=1)."),
 }))
 
 SCHEDULER_PARAM_GROUPS = {

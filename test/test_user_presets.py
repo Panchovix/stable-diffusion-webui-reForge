@@ -355,6 +355,39 @@ def run_checks():
 
     checks["mutators back up corrupt presets.json and refuse overwrite while empty/whitespace files initialize cleanly"] = corrupt_guard_ok
 
+    # 6c. Wrapped presets.json with extra root key(s) preserves presets across load + upsert, while bare preset named 'presets' stays intact
+    with tempfile.TemporaryDirectory() as extra_root_dir:
+        extra_path = user_presets.presets_path(data_dir=extra_root_dir)
+        with open(extra_path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "note": "x", "presets": {"KeepMe": {"steps": 28, "cfg_scale": 4.5}}}, f)
+        loaded_extra = user_presets.load_presets(data_dir=extra_root_dir)
+        user_presets.upsert_preset("Added", {"steps": 20}, data_dir=extra_root_dir)
+        after_upsert_extra = user_presets.load_presets(data_dir=extra_root_dir)
+
+        with open(extra_path, "w", encoding="utf-8") as f:
+            json.dump({"note": "x", "presets": {"KeepNoVer": {"steps": 24}}}, f)
+        loaded_nover = user_presets.load_presets(data_dir=extra_root_dir)
+        user_presets.upsert_preset("Added2", {"steps": 18}, data_dir=extra_root_dir)
+        after_upsert_nover = user_presets.load_presets(data_dir=extra_root_dir)
+
+        with open(extra_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "Other": {"steps": 20},
+                    "presets": {"steps": 15, "recipes": {"ideogram4_scheduler": {"mu": 1.5}}},
+                },
+                f,
+            )
+        loaded_bare_named_presets = user_presets.load_presets(data_dir=extra_root_dir)
+
+    checks["wrapped presets.json with extra root key preserves existing presets across load and upsert without breaking bare 'presets' entry"] = (
+        loaded_extra == {"KeepMe": {"steps": 28, "cfg_scale": 4.5}}
+        and after_upsert_extra == {"KeepMe": {"steps": 28, "cfg_scale": 4.5}, "Added": {"steps": 20}}
+        and loaded_nover == {"KeepNoVer": {"steps": 24}}
+        and after_upsert_nover == {"KeepNoVer": {"steps": 24}, "Added2": {"steps": 18}}
+        and loaded_bare_named_presets == {"Other": {"steps": 20}, "presets": {"steps": 15, "recipes": {"ideogram4_scheduler": {"mu": 1.5}}}}
+    )
+
     # 7. Real ui.create_ui() integration, hidden tabs resilience, and Gradio callback execution
     modelloader.load_upscalers()
     extensions.list_extensions()
@@ -496,6 +529,51 @@ def run_checks():
         and corrupt_ui_after == "{corrupt inline"
         and len(ui_baks) == 4
     )
+
+    # Verify Presets Editor tab handlers (_save/_new/_duplicate/_rename/_delete) raise gr.Error on corrupt presets.json / OSError
+    ed_corrupt_errs = {}
+    with tempfile.TemporaryDirectory() as ed_corrupt_dir:
+        corrupt_ed_file = os.path.join(ed_corrupt_dir, "presets.json")
+        with open(corrupt_ed_file, "w", encoding="utf-8") as f:
+            f.write("{corrupt editor")
+        with mock.patch.object(user_presets, "presets_path", return_value=corrupt_ed_file):
+            for label, call in (
+                ("save", lambda: demo_full.fns[ed_save_deps[0]["id"]].fn("None", "CorruptSave", *ed_form_defaults)),
+                ("new", lambda: demo_full.fns[ed_new_deps[0]["id"]].fn("CorruptNew", *ed_form_defaults)),
+                ("rename", lambda: demo_full.fns[ed_ren_deps[0]["id"]].fn("Anima", "Anima2")),
+                ("delete", lambda: demo_full.fns[ed_del_deps[0]["id"]].fn("Anima")),
+            ):
+                try:
+                    call()
+                    ed_corrupt_errs[label] = ("none", "")
+                except gr.Error as exc:
+                    ed_corrupt_errs[label] = ("gr.Error", exc.message)
+                except Exception as exc:
+                    ed_corrupt_errs[label] = (type(exc).__name__, str(exc))
+
+            with mock.patch.object(user_presets, "get_preset", side_effect=lambda n: {"steps": 20} if n == "Src" else None):
+                try:
+                    demo_full.fns[ed_dup_deps[0]["id"]].fn("Src", "Dst")
+                    ed_corrupt_errs["duplicate"] = ("none", "")
+                except gr.Error as exc:
+                    ed_corrupt_errs["duplicate"] = ("gr.Error", exc.message)
+                except Exception as exc:
+                    ed_corrupt_errs["duplicate"] = (type(exc).__name__, str(exc))
+
+        with mock.patch.object(user_presets, "upsert_preset", side_effect=OSError("disk full")):
+            try:
+                demo_full.fns[ed_save_deps[0]["id"]].fn("None", "IoErrSave", *ed_form_defaults)
+                ed_corrupt_errs["save_oserror"] = ("none", "")
+            except gr.Error as exc:
+                ed_corrupt_errs["save_oserror"] = ("gr.Error", exc.message)
+            except Exception as exc:
+                ed_corrupt_errs["save_oserror"] = (type(exc).__name__, str(exc))
+
+    checks["presets_editor handlers (_save/_new/_duplicate/_rename/_delete) raise gr.Error on corrupt presets.json and OSError"] = (
+        len(ed_corrupt_errs) == 6
+        and all(kind == "gr.Error" and "corrupt" in msg.lower() for k, (kind, msg) in ed_corrupt_errs.items() if k != "save_oserror")
+        and ed_corrupt_errs.get("save_oserror") == ("gr.Error", "disk full")
+    )
     live_tab_targets = [(t, f) for t, cmap in user_presets.tabs.items() for f in cmap.keys()]
 
     # Hidden tabs combinations:
@@ -573,6 +651,21 @@ with tempfile.TemporaryDirectory() as data:
         and len(cap_t2i_partial) == 1
         and isinstance(cap_msg, list) and len(cap_msg) == len(cap_t2i_partial[0]["outputs"])
         and "hidden" in cap_msg[0]
+    )
+
+    qs_warn_msgs = []
+    qs_ui = ui_settings.UiSettings()
+    with mock.patch.dict(shared.opts.data, {"samples_format": "png"}, clear=False), \
+            mock.patch.object(shared.opts, "save", side_effect=OSError("disk readonly")), \
+            mock.patch.object(ui_settings.errors, "display"), \
+            mock.patch.object(gr, "Warning", side_effect=lambda msg, *a, **kw: qs_warn_msgs.append(str(msg))):
+        qs_val, qs_json = qs_ui.run_settings_single("webp", "samples_format")
+    checks["ui_settings.run_settings_single emits gr.Warning when saving config.json raises OSError"] = (
+        isinstance(qs_val, dict) and qs_val.get("value") == "webp"
+        and isinstance(qs_json, str)
+        and len(qs_warn_msgs) == 1
+        and "samples_format" in qs_warn_msgs[0]
+        and "disk readonly" in qs_warn_msgs[0]
     )
     user_presets.reset()
     family_controls.reset()

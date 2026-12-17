@@ -457,8 +457,15 @@ class PresetsEditorUI:
             ):
                 comp.do_not_save_to_config = True
 
+            def _on_select(name):
+                try:
+                    preset = user_presets.get_preset(name)
+                except (RuntimeError, OSError) as exc:
+                    raise gr.Error(str(exc)) from exc
+                return _dict_to_form(preset)
+
             self.select.change(
-                fn=lambda name: _dict_to_form(user_presets.get_preset(name)),
+                fn=_on_select,
                 inputs=[self.select],
                 outputs=[*self.form_fields, self.json_preview],
                 show_progress=False,
@@ -536,9 +543,15 @@ class PresetsEditorUI:
             name = (target_name or "").strip() or (selected or "").strip()
             if not name or name == user_presets.NONE_CHOICE:
                 raise gr.Error("Enter a preset name first.")
-            existing = user_presets.get_preset(name) if name == (selected or "").strip() else None
+            try:
+                existing = user_presets.get_preset(name) if name == (selected or "").strip() else None
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
             data = _form_to_dict(*field_vals, existing=existing)
-            saved = user_presets.upsert_preset(name, data)
+            try:
+                saved = user_presets.upsert_preset(name, data)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
             msg = user_presets._format_status(f"Saved preset '{name}'")
             return [*refresh_dropdown_updates(selected=name), "", *_dict_to_form(saved), *[msg for _ in status_targets]]
 
@@ -553,10 +566,17 @@ class PresetsEditorUI:
             name = (target_name or "").strip()
             if not name or name == user_presets.NONE_CHOICE:
                 raise gr.Error("Enter a name for the new preset.")
-            if user_presets.get_preset(name) is not None:
+            try:
+                existing = user_presets.get_preset(name)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
+            if existing is not None:
                 raise gr.Error(f"Preset {name!r} already exists.")
             data = _form_to_dict(*field_vals)
-            saved = user_presets.upsert_preset(name, data)
+            try:
+                saved = user_presets.upsert_preset(name, data)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
             msg = user_presets._format_status(f"Created preset '{name}'")
             return [*refresh_dropdown_updates(selected=name), "", *_dict_to_form(saved), *[msg for _ in status_targets]]
 
@@ -574,12 +594,22 @@ class PresetsEditorUI:
                 raise gr.Error("Select an existing preset to duplicate.")
             if not dst or dst == user_presets.NONE_CHOICE:
                 raise gr.Error("Enter a new name in Preset Name to duplicate into.")
-            existing = user_presets.get_preset(src)
+            try:
+                existing = user_presets.get_preset(src)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
             if existing is None:
                 raise gr.Error(f"Preset {src!r} does not exist.")
-            if user_presets.get_preset(dst) is not None:
+            try:
+                dst_existing = user_presets.get_preset(dst)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
+            if dst_existing is not None:
                 raise gr.Error(f"Preset {dst!r} already exists.")
-            saved = user_presets.upsert_preset(dst, existing)
+            try:
+                saved = user_presets.upsert_preset(dst, existing)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
             msg = user_presets._format_status(f"Duplicated '{src}' to '{dst}'")
             return [*refresh_dropdown_updates(selected=dst), "", *_dict_to_form(saved), *[msg for _ in status_targets]]
 
@@ -599,7 +629,7 @@ class PresetsEditorUI:
                 raise gr.Error("Enter a new name in Preset Name.")
             try:
                 renamed = user_presets.rename_preset(src, dst)
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, RuntimeError, OSError) as exc:
                 raise gr.Error(str(exc)) from exc
             msg = user_presets._format_status(f"Renamed '{src}' to '{dst}'")
             return [*refresh_dropdown_updates(selected=dst), "", *_dict_to_form(renamed), *[msg for _ in status_targets]]
@@ -615,7 +645,11 @@ class PresetsEditorUI:
             name = (selected or "").strip()
             if not name or name == user_presets.NONE_CHOICE:
                 raise gr.Error("Select a preset to delete.")
-            if not user_presets.delete_preset(name):
+            try:
+                deleted = user_presets.delete_preset(name)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
+            if not deleted:
                 raise gr.Error(f"Preset {name!r} does not exist.")
             msg = user_presets._format_status(f"Deleted preset '{name}'")
             return [*refresh_dropdown_updates(selected=user_presets.NONE_CHOICE), *_dict_to_form(None), *[msg for _ in status_targets]]

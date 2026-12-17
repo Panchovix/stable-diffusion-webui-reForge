@@ -561,7 +561,13 @@ def load_presets(data_dir=None, strict=False):
         print(f"Warning: ignoring invalid 'presets' field type in {path}", file=sys.stderr)
         return {}
 
-    entries = raw["presets"] if isinstance(raw.get("presets"), dict) and set(raw.keys()) <= {"version", "presets"} else raw
+    raw_presets = raw.get("presets")
+    is_wrapped = isinstance(raw_presets, dict) and (
+        set(raw.keys()) <= {"version", "presets"}
+        or "version" in raw
+        or any(isinstance(v, dict) for k, v in raw_presets.items() if k != "recipes")
+    )
+    entries = raw_presets if is_wrapped else raw
     result = {}
     for raw_name, raw_entry in entries.items():
         if not isinstance(raw_name, str) or not isinstance(raw_entry, dict):
@@ -1833,7 +1839,7 @@ def bind_demo(demo, settings, load_hooks=None):
                 preset_data["target_tabs"] = existing["target_tabs"]
             try:
                 upsert_preset(target, preset_data)
-            except RuntimeError as exc:
+            except (RuntimeError, OSError) as exc:
                 msg = _format_status(str(exc), is_error=True)
                 return [*[gr.update() for _ in sync_dropdowns], gr.update(), *[msg for _ in status_targets]]
             _persist_active_preset(target, save_config=True)
@@ -1967,7 +1973,7 @@ def bind_demo(demo, settings, load_hooks=None):
                 payload = _inline_form_to_payload(existing, *form_vals)
                 try:
                     saved = upsert_preset(target, payload)
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
                     msg = _format_status(str(exc), is_error=True)
                     return [
                         *[gr.update() for _ in sync_dropdowns],
@@ -2012,7 +2018,7 @@ def bind_demo(demo, settings, load_hooks=None):
                     ]
                 try:
                     ok = delete_preset(target)
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
                     msg = _format_status(str(exc), is_error=True)
                     return [
                         *[gr.update() for _ in sync_dropdowns],
@@ -2036,7 +2042,7 @@ def bind_demo(demo, settings, load_hooks=None):
             def add_starters_inline():
                 try:
                     added = ensure_starter_presets()
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
                     msg = _format_status(str(exc), is_error=True)
                     outputs = [*sync_dropdowns, *status_targets]
                     return _gradio_return(outputs, [*[gr.update() for _ in sync_dropdowns], *[msg for _ in status_targets]])

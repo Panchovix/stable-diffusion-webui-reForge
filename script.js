@@ -299,6 +299,44 @@ function isSubmitBoxButtonVisible(btn) {
     return Boolean(btn && btn.style && btn.style.display && btn.style.display !== 'none');
 }
 
+function handleShiftEnterQueueGuard(e) {
+    const isEnter = e.key === 'Enter' || e.keyCode === 13;
+    if (!isEnter || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const target = e.target;
+    const promptBox = target && typeof target.closest === 'function'
+        ? target.closest('[id$=_prompt]:not([id$=_neg_prompt])')
+        : null;
+    if (!promptBox) return;
+
+    const tabname = promptBox.id ? promptBox.id.replace(/_prompt$/, '') : '';
+    if (tabname && !generationTabs.includes(tabname)) return;
+
+    const tabContent = get_uiCurrentTabContent();
+    if (!tabContent) return;
+
+    const interruptButton = tabContent.querySelector('button[id$=_interrupt]');
+    const interruptingButton = tabContent.querySelector('button[id$=_interrupting]');
+    const skipButton = tabContent.querySelector('button[id$=_skip]');
+
+    const isBusy = isSubmitBoxButtonVisible(interruptButton)
+        || isSubmitBoxButtonVisible(interruptingButton)
+        || isSubmitBoxButtonVisible(skipButton)
+        || (Boolean(tabname) && typeof _getActiveTaskSet === 'function' && _getActiveTaskSet(tabname).size > 0)
+        || (Boolean(tabname) && typeof isTabGenerating === 'function' && isTabGenerating(tabname));
+    if (!isBusy) return;
+
+    const queueAllowed = typeof opts !== 'undefined' && Boolean(opts && opts.queue_generate_on_shift_enter);
+    if (!queueAllowed) {
+        e.preventDefault();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    }
+}
+
+document.addEventListener('keydown', handleShiftEnterQueueGuard, {capture: true});
+document.addEventListener('keypress', handleShiftEnterQueueGuard, {capture: true});
+
 document.addEventListener('keydown', function(e) {
     const isEnter = e.key === 'Enter' || e.keyCode === 13;
     const isCtrlKey = e.metaKey || e.ctrlKey;

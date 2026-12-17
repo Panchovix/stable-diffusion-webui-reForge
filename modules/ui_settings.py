@@ -278,6 +278,7 @@ class UiSettings:
             opts.save(shared.config_filename)
         except OSError as e:
             errors.display(e, "saving settings")
+            gr.Warning(f"Setting '{key}' changed in memory, but saving config.json failed: {e}")
         except (RuntimeError, AssertionError):
             pass
 
