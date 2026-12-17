@@ -138,9 +138,11 @@ class NetworkOnDisk:
             else:
                 import networks
                 with networks._CATALOG_LOCK:
-                    updated_lookup = dict(networks.available_network_hash_lookup)
-                    updated_lookup[self.shorthash] = self
-                    networks.available_network_hash_lookup = updated_lookup
+                    current_nets = networks.available_networks
+                    if current_nets.get(self.name) is self or any(val is self for val in current_nets.values()):
+                        updated_lookup = dict(networks.available_network_hash_lookup)
+                        updated_lookup[self.shorthash] = self
+                        networks.available_network_hash_lookup = updated_lookup
 
     def read_hash(self):
         if not self.hash:

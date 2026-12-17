@@ -299,8 +299,6 @@ class EmbeddingDatabase:
         sorted_word_embeddings = {e.name: e for e in sorted(new_word_embeddings.values(), key=lambda e: e.name.lower())}
 
         def _publish():
-            for embdir in embdirs:
-                embdir.update()
             self.expected_shape = expected_shape
             self.ids_lookup = new_ids_lookup
             self.word_embeddings = sorted_word_embeddings
@@ -313,7 +311,9 @@ class EmbeddingDatabase:
                 if new_skipped_embeddings:
                     print(f"Textual inversion embeddings skipped({len(new_skipped_embeddings)}): {', '.join(new_skipped_embeddings.keys())}")
 
-        catalog_scan.publish_catalog_if_latest("embeddings", build_seq, _publish)
+        if catalog_scan.publish_catalog_if_latest("embeddings", build_seq, _publish):
+            for embdir in embdirs:
+                embdir.update()
 
     def find_embedding_at_position(self, tokens, offset):
         token = tokens[offset]

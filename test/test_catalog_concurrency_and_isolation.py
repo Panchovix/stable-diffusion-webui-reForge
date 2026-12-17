@@ -740,6 +740,95 @@ def run_all_checks(data):
         and other_still_blocked
     )
 
+    # ------------------------------------------------------------------
+    # 7. Retired object hash completion never re-injects into live catalogs,
+    #    and per-scope publish locks never stall unrelated catalog publishes
+    # ------------------------------------------------------------------
+    catalog_scan.reset_all_state()
+    model_dirs.invalidate_probe_cache()
+
+    old_dir = os.path.join(data, "retire_old")
+    live_dir = os.path.join(data, "retire_live")
+    write_st(os.path.join(old_dir, "old.safetensors"))
+    write_st(os.path.join(live_dir, "live.safetensors"))
+
+    from modules import hashes as mod_hashes
+
+    # 7a. CheckpointInfo.calculate_shorthash on retired object computes private hash without re-injecting into checkpoints_list/aliases
+    with mock.patch.object(sd_models, "model_path", old_dir), \
+         mock.patch.dict(shared.opts.data, {"extra_ckpt_dirs": "", "dit_checkpoints": False}):
+        sd_models.list_models()
+        old_ckpt = next(c for c in sd_models.checkpoints_list.values() if c.name_for_extra == "old")
+
+    h_enter = threading.Event()
+    h_release = threading.Event()
+
+    def _paused_sha256(fn, title, use_addnet_hash=False):
+        h_enter.set()
+        h_release.wait(4)
+        return "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+    with mock.patch.object(mod_hashes, "sha256", side_effect=_paused_sha256):
+        t_hash = threading.Thread(target=old_ckpt.calculate_shorthash)
+        t_hash.start()
+        assert h_enter.wait(2)
+        with mock.patch.object(sd_models, "model_path", live_dir), \
+             mock.patch.dict(shared.opts.data, {"extra_ckpt_dirs": "", "dit_checkpoints": False}):
+            sd_models.list_models()
+        h_release.set()
+        t_hash.join(2)
+
+    ckpt_not_reinjected = (
+        old_ckpt.shorthash == "a1b2c3d4e5"
+        and sorted(c.name_for_extra for c in sd_models.checkpoints_list.values()) == ["live"]
+        and "a1b2c3d4e5" not in sd_models.checkpoint_aliases
+        and all(c.name_for_extra == "live" for c in sd_models.checkpoint_aliases.values())
+    )
+
+    # 7b. NetworkOnDisk.set_hash on retired LoRA updates self.shorthash without re-injecting into available_network_hash_lookup
+    with mock.patch.object(shared.cmd_opts, "lora_dir", old_dir), \
+         mock.patch.dict(shared.opts.data, {"extra_lora_dirs": ""}):
+        lora_networks.list_available_networks()
+        old_lora = lora_networks.available_networks["old"]
+    with mock.patch.object(shared.cmd_opts, "lora_dir", live_dir), \
+         mock.patch.dict(shared.opts.data, {"extra_lora_dirs": ""}):
+        lora_networks.list_available_networks()
+    old_lora.set_hash("f0e1d2c3b4a5968778695a4b3c2d1e0f")
+    lora_not_reinjected = (
+        old_lora.shorthash == "f0e1d2c3b4a5"
+        and list(lora_networks.available_networks.keys()) == ["live"]
+        and "f0e1d2c3b4a5" not in lora_networks.available_network_hash_lookup
+        and "f0e1d2c3b4a5" not in lora_facade.available_lora_hash_lookup
+    )
+
+    # 7c. Slow publish on scope A (e.g. model_index os.replace) must NOT block publish on scope B (e.g. vae)
+    pub_entered = threading.Event()
+    pub_release = threading.Event()
+    seq_a = catalog_scan.begin_catalog_build("scope_slow_io")
+
+    def _slow_publish():
+        pub_entered.set()
+        pub_release.wait(4)
+
+    t_pub_a = threading.Thread(target=lambda: catalog_scan.publish_catalog_if_latest("scope_slow_io", seq_a, _slow_publish))
+    t_pub_a.start()
+    assert pub_entered.wait(2)
+    try:
+        t_b0 = time.monotonic()
+        seq_b = catalog_scan.begin_catalog_build("scope_fast_vae")
+        b_done = []
+        pub_b_ok = catalog_scan.publish_catalog_if_latest("scope_fast_vae", seq_b, lambda: b_done.append("vae_ok"))
+        dt_pub_b_ms = (time.monotonic() - t_b0) * 1000.0
+    finally:
+        pub_release.set()
+        t_pub_a.join(2)
+
+    per_scope_lock_ok = pub_b_ok and b_done == ["vae_ok"] and dt_pub_b_ms < 50.0
+
+    checks["retired hash completion never re-injects and per-scope publish locks isolate cross-family publishes"] = (
+        ckpt_not_reinjected and lora_not_reinjected and per_scope_lock_ok
+    )
+
     return checks
 
 

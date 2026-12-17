@@ -225,6 +225,7 @@ class CheckpointInfo:
             checkpoint_alisases = new_aliases
 
     def calculate_shorthash(self):
+        global checkpoints_list, checkpoint_aliases, checkpoint_alisases
         self.sha256 = hashes.sha256(self.filename, f"checkpoint/{self.name}")
         if self.sha256 is None:
             return
@@ -244,8 +245,22 @@ class CheckpointInfo:
         family_ui.tag(self)
 
         with _CATALOG_LOCK:
-            replace_key(checkpoints_list, old_title, self.title, self)
-            self.register()
+            current_ckpts = checkpoints_list
+            if current_ckpts.get(old_title) is self or any(v is self for v in current_ckpts.values()):
+                keys = list(current_ckpts.keys())
+                if old_title in keys and current_ckpts[old_title] is self:
+                    idx = keys.index(old_title)
+                    keys[idx] = self.title
+                    new_ckpts = {k: (self if k == self.title else current_ckpts[k]) for k in keys}
+                else:
+                    new_ckpts = {k: v for k, v in current_ckpts.items() if v is not self}
+                    new_ckpts[self.title] = self
+                new_aliases = dict(checkpoint_aliases)
+                for id_val in self.ids:
+                    new_aliases[id_val] = self
+                checkpoints_list = new_ckpts
+                checkpoint_aliases = new_aliases
+                checkpoint_alisases = new_aliases
 
         return self.shorthash
 

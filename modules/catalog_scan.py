@@ -188,28 +188,41 @@ _STALLED_ORIGINS: dict[str, _ScanTask] = {}
 _LATEST_GENERATION: dict[tuple[str, str, Any], int] = {}
 _ORIGIN_HEALTH: dict[tuple[str, str], OriginHealth] = {}
 
-_CATALOG_PUBLISH_LOCK = threading.RLock()
+_CATALOG_META_LOCK = threading.Lock()
+_CATALOG_SCOPE_LOCKS: dict[str, threading.RLock] = {}
 _CATALOG_BUILD_SEQ: dict[str, int] = {}
 _CATALOG_PUBLISHED_SEQ: dict[str, int] = {}
 
 
+def _get_scope_publish_lock(scope: str) -> threading.RLock:
+    with _CATALOG_META_LOCK:
+        lock = _CATALOG_SCOPE_LOCKS.get(scope)
+        if lock is None:
+            lock = threading.RLock()
+            _CATALOG_SCOPE_LOCKS[scope] = lock
+        return lock
+
+
 def begin_catalog_build(scope: str) -> int:
     """Reserve a monotonically increasing build sequence number for `scope`."""
-    with _CATALOG_PUBLISH_LOCK:
+    with _CATALOG_META_LOCK:
         seq = _CATALOG_BUILD_SEQ.get(scope, 0) + 1
         _CATALOG_BUILD_SEQ[scope] = seq
         return seq
 
 
 def publish_catalog_if_latest(scope: str, build_seq: int, publish_fn: Callable[[], None]) -> bool:
-    """Execute `publish_fn` atomically only if `build_seq` is still the latest build for `scope`."""
-    with _CATALOG_PUBLISH_LOCK:
-        latest_started = _CATALOG_BUILD_SEQ.get(scope, 0)
-        latest_published = _CATALOG_PUBLISHED_SEQ.get(scope, 0)
-        if build_seq < latest_started or build_seq < latest_published:
-            return False
+    """Execute `publish_fn` atomically under `scope`'s lock only if `build_seq` is still the latest build."""
+    scope_lock = _get_scope_publish_lock(scope)
+    with scope_lock:
+        with _CATALOG_META_LOCK:
+            latest_started = _CATALOG_BUILD_SEQ.get(scope, 0)
+            latest_published = _CATALOG_PUBLISHED_SEQ.get(scope, 0)
+            if build_seq < latest_started or build_seq < latest_published:
+                return False
         publish_fn()
-        _CATALOG_PUBLISHED_SEQ[scope] = build_seq
+        with _CATALOG_META_LOCK:
+            _CATALOG_PUBLISHED_SEQ[scope] = max(_CATALOG_PUBLISHED_SEQ.get(scope, 0), build_seq)
         return True
 
 
@@ -469,7 +482,7 @@ def reset_all_state() -> None:
         _ORIGIN_HEALTH.clear()
         _LATEST_GENERATION.clear()
         _LAST_POOL_PROGRESS = time.monotonic()
-    with _CATALOG_PUBLISH_LOCK:
+    with _CATALOG_META_LOCK:
         _CATALOG_BUILD_SEQ.clear()
         _CATALOG_PUBLISHED_SEQ.clear()
 
