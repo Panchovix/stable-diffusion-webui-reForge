@@ -264,6 +264,9 @@ function submit_tab(tabname, args, outputCount) {
                 localRemove(tabname + "_task_id");
             }
             showRestoreProgressButton(tabname, false);
+            if (typeof recalculate_unknown_prompt_tokens === 'function') {
+                recalculate_unknown_prompt_tokens();
+            }
         }
     });
 

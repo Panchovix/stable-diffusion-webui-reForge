@@ -64,7 +64,7 @@ function recalculate_prompts_audio() {
     return recalculate_prompts_tab('audio', arguments);
 }
 
-function recalculate_all_prompt_tokens() {
+function _recalculate_prompt_tokens(onlyUnknown) {
     const app = gradioApp();
     if (!app) return;
     for (const tabname of generationTabs) {
@@ -75,14 +75,28 @@ function recalculate_all_prompt_tokens() {
         for (const [idPrompt, idCounter, idButton] of pairs) {
             const counter = app.getElementById(idCounter);
             if (!counter || !counter.classList.contains("token-counter-visible")) continue;
+            const hasUnknown = Boolean(counter.textContent && counter.textContent.includes("?"));
+            if (onlyUnknown) {
+                if (hasUnknown) {
+                    app.getElementById(idButton)?.click();
+                }
+                continue;
+            }
             const textarea = app.querySelector(`#${idPrompt} textarea`) || app.querySelector(`#${idPrompt} > label > textarea`);
             const hasText = Boolean(textarea && textarea.value && textarea.value.trim().length > 0);
-            const hasUnknown = Boolean(counter.textContent && counter.textContent.includes("?"));
             if (hasText || hasUnknown) {
                 app.getElementById(idButton)?.click();
             }
         }
     }
+}
+
+function recalculate_all_prompt_tokens() {
+    _recalculate_prompt_tokens(false);
+}
+
+function recalculate_unknown_prompt_tokens() {
+    _recalculate_prompt_tokens(true);
 }
 
 function setupTokenCounting(id, id_counter, id_button) {

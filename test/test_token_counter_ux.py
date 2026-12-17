@@ -86,14 +86,17 @@ def _check_token_counter_bindings_and_js():
     assert all('show_progress="hidden"' in line for line in media_token_lines)
 
     assert "function recalculate_all_prompt_tokens()" in js_src
+    assert "function recalculate_unknown_prompt_tokens()" in js_src
 
+    ui_js_path = os.path.join(ROOT, "javascript", "ui.js")
     node_bin = shutil.which("node")
     if node_bin:
         js_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
-const code = fs.readFileSync(process.argv[1], "utf8");
+const tcCode = fs.readFileSync(process.argv[1], "utf8");
+const uiCode = fs.readFileSync(process.argv[2], "utf8");
 const clicked = [];
 const elements = {
     txt2img_token_counter: { classList: { contains: (c) => c === "token-counter-visible" }, textContent: "?/?" },
@@ -104,10 +107,13 @@ const elements = {
     txt2img_negative_token_button: { click: () => clicked.push("txt2img_neg") },
     video_token_button: { click: () => clicked.push("video_pos") },
     video_negative_token_button: { click: () => clicked.push("video_neg") },
+    txt2img_gallery_container: {},
+    txt2img_gallery: {},
 };
 const queries = {
     "#video_prompt > label > textarea": { value: "cinematic rain" },
 };
+let lastAtEnd = null;
 const ctx = {
     generationTabs: ["txt2img", "img2img", "video", "audio"],
     gradioApp: () => ({
@@ -115,15 +121,53 @@ const ctx = {
         querySelector: (sel) => queries[sel] || null,
     }),
     onUiLoaded: () => {},
+    onUiUpdate: () => {},
+    onAfterUiUpdate: () => {},
+    onUiTabChange: () => {},
     onOptionsChanged: () => {},
+    onElementMounted: () => {},
     onEdit: () => () => {},
+    localGet: () => null,
+    localSet: () => {},
+    localRemove: () => {},
+    randomId: () => "task(test)",
+    create_submit_args: (args) => Array.from(args),
+    requestProgress: (_id, _c, _g, atEnd) => { lastAtEnd = atEnd; },
+    document: { addEventListener: () => {} },
+    navigator: {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
     opts: { disable_token_counters: false },
 };
-vm.runInNewContext(code, ctx);
+ctx.window = ctx;
+vm.runInNewContext(tcCode, ctx);
+vm.runInNewContext(uiCode, ctx);
 ctx.recalculate_all_prompt_tokens();
 assert.deepStrictEqual(clicked, ["txt2img_pos", "video_pos"]);
+
+// After deferred generation finishes, submit_tab atEnd refreshes only visible "?/?" counters
+clicked.length = 0;
+ctx.submit_tab("txt2img", ["", "prompt"], 4);
+assert.strictEqual(typeof lastAtEnd, "function");
+lastAtEnd();
+assert.deepStrictEqual(clicked, ["txt2img_pos"]);
+
+// Once counts are known, subsequent generation triggers zero extra token-counter RPCs
+clicked.length = 0;
+elements.txt2img_token_counter.textContent = "3/75";
+ctx.submit_tab("txt2img", ["", "prompt"], 4);
+lastAtEnd();
+assert.deepStrictEqual(clicked, []);
+
+// Disabled counters (no token-counter-visible class) trigger zero clicks even if text is "?/?"
+clicked.length = 0;
+elements.txt2img_token_counter.textContent = "?/?";
+elements.txt2img_token_counter.classList = { contains: () => false };
+ctx.submit_tab("txt2img", ["", "prompt"], 4);
+lastAtEnd();
+assert.deepStrictEqual(clicked, []);
 """
-        res = subprocess.run([node_bin, "-e", js_harness, js_path], capture_output=True, text=True, check=True)
+        res = subprocess.run([node_bin, "-e", js_harness, js_path, ui_js_path], capture_output=True, text=True, check=True)
         assert res.returncode == 0
     else:
         print("SKIP (1 JS harness check omitted): node not found in PATH")
