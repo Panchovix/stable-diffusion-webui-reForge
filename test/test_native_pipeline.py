@@ -3131,6 +3131,9 @@ def run_checks():
         and equal(flf_sampled[3], graph["samples"]) and entries(flf, "crop")[0][1][:2] == guides[1][3][:2] and torch.equal(final.unbind()[0], cropped[2]["samples"]) and stream_shapes(final)[0] == [1, 128, 2, 4, 8]
         and torch.equal(final.unbind()[1], graph_audio["samples"]) and flf_p.sd_model.forge_objects.vae.calls[0][0] == [1, 128, 2, 4, 8])
 
+    _, st_n3_log, _, st_n3_err = staged_run(recipes={"lt_stages": 2}, seeds=[100], subseeds=[200], subseed_strength=0.5)
+    n3_st_calls = [(kw.get("subseeds"), kw.get("subseed_strength")) for tag, _, kw, _ in st_n3_log if tag == "sample"]
+
     calls = []
     dit = types.SimpleNamespace(model=types.SimpleNamespace(), is_dynamic=lambda: False)
     stubs = {"model_options": lambda *args: {}, "load_diffusion_model": lambda *args, **kwargs: calls.append(("dit", torch.is_inference_mode_enabled())) or dit,
@@ -4567,8 +4570,8 @@ def run_checks():
         and len(p.sd_model.forge_objects.clip.seen) == 1 and ace15_calls("empty_ace_step15_latent_audio") == [((), {"batch_size": 2, "seconds": 10.0})]
         and [x[3:] for x in sampled] == [([2, 64, 250], 1764, 12345)] and p.sd_model.forge_objects.vae.calls == [[2, 64, 250]] and len(p.native_audio) == 2 and len(result) == 2)
     p, result, sampled, lines = ace15_generate(prompts=("a calm piano", "a loud drum"), duration=10.0)
-    checks["ACE-Step 1.5 batch of two prompts: one encode per prompt, both with the seed of the request"] = (
-        not isinstance(result, Exception) and [(x[0][1], x[0][3]) for x in ace15_calls("text_encode_ace_step_audio15")] == [("a calm piano", 12345), ("a loud drum", 12345)])
+    checks["ACE-Step 1.5 batch of two prompts: one encode per prompt, each with its own group seed"] = (
+        not isinstance(result, Exception) and [(x[0][1], x[0][3]) for x in ace15_calls("text_encode_ace_step_audio15")] == [("a calm piano", 12345), ("a loud drum", 12346)])
 
     p, result, sampled, lines = ace15_generate(negatives=["noisy, distorted"])
     checks["ACE-Step 1.5 without a duration or recipe arguments: the 120 s of the blueprint reach the encode and the latent [1, 64, 3000], the encode gets the node defaults, the infotext names the recipe without arguments"] = (
@@ -5217,6 +5220,197 @@ def run_checks():
         and audio_tile_lines == ["Notice: ACE Music v1 Flash makes audio: tiling does not apply"]
         and p_audio_tile.extra_generation_params.get("No effect on this family") == "Tiling"
         and p_audio_tile.extra_generation_params.get("Tiling", "missing") is None
+    )
+
+    # nativas#3: subseeds + subseed_strength across 4D image, 5D video, 3D audio, NestedTensor, sample_stages (stage 0 only), and native_pipeline paths
+    import comfy.nested_tensor
+    import comfy.sample
+
+    lat_shapes = {
+        "image_4d": torch.zeros((2, 4, 8, 8)),
+        "video_5d": torch.zeros((2, 16, 3, 4, 4)),
+        "audio_3d": torch.zeros((2, 64, 12)),
+        "nested_av": comfy.nested_tensor.NestedTensor([torch.zeros((2, 128, 2, 2, 2)), torch.zeros((2, 8, 5, 4))]),
+    }
+
+    def equal_latents(a, b):
+        if getattr(a, "is_nested", False) or getattr(b, "is_nested", False):
+            return getattr(a, "is_nested", False) and getattr(b, "is_nested", False) and all(torch.equal(x, y) for x, y in zip(a.unbind(), b.unbind()))
+        return torch.equal(a, b)
+
+    def slice_row(lat, idx):
+        if getattr(lat, "is_nested", False):
+            return comfy.nested_tensor.NestedTensor([t[idx:idx + 1] for t in lat.unbind()])
+        return lat[idx:idx + 1]
+
+    slerp_ok = True
+    for name_lat, lat in lat_shapes.items():
+        base_n = sampling_host.prepare_batch_noise(lat, 100, [100, 100])
+        zero_n = sampling_host.prepare_batch_noise(lat, 100, [100, 100], subseeds=[200, 201], subseed_strength=0.0)
+        one_n = sampling_host.prepare_batch_noise(lat, 100, [100, 100], subseeds=[200, 201], subseed_strength=1.0)
+        sub_ref = sampling_host.prepare_batch_noise(lat, 200, [200, 201])
+        mix_n = sampling_host.prepare_batch_noise(lat, 100, [100, 100], subseeds=[200, 201], subseed_strength=0.35)
+        s0_mix = sampling_host.prepare_batch_noise(slice_row(lat, 0), 100, [100], subseeds=[200], subseed_strength=0.35)
+        s1_mix = sampling_host.prepare_batch_noise(slice_row(lat, 1), 100, [100], subseeds=[201], subseed_strength=0.35)
+        if (
+            not equal_latents(base_n, zero_n)
+            or not equal_latents(one_n, sub_ref)
+            or equal_latents(slice_row(mix_n, 0), slice_row(mix_n, 1))
+            or not equal_latents(slice_row(mix_n, 0), s0_mix)
+            or not equal_latents(slice_row(mix_n, 1), s1_mix)
+        ):
+            slerp_ok = False
+
+    low_t = torch.randn((1, 4, 4, 4), dtype=torch.bfloat16)
+    slerp_near = sampling_host._slerp_noise(0.4, low_t, low_t)
+    slerp_anti = sampling_host._slerp_noise(0.4, low_t, -low_t)
+    slerp_zero = sampling_host._slerp_noise(0.4, torch.zeros((1, 64, 8), dtype=torch.float16), torch.randn((1, 64, 8), dtype=torch.float16))
+    slerp_edge_ok = (
+        slerp_near.dtype == torch.bfloat16 and slerp_near.shape == low_t.shape and torch.isfinite(slerp_near).all().item()
+        and slerp_anti.dtype == torch.bfloat16 and torch.isfinite(slerp_anti).all().item()
+        and slerp_zero.dtype == torch.float16 and slerp_zero.shape == (1, 64, 8) and torch.isfinite(slerp_zero).all().item()
+    )
+
+    stage_seen = []
+    orig_sn_n3 = sampling_host.sample_native
+
+    def spy_sn_n3(u, pos, neg, lat, **kw):
+        stage_seen.append((kw.get("subseeds"), kw.get("subseed_strength")))
+        return lat
+
+    sampling_host.sample_native = spy_sn_n3
+    try:
+        dummy_s = sampling_host.Stage(None, None, None, 1.0, "euler", torch.tensor([1.0, 0.5, 0.0]))
+        sampling_host.sample_stages([dummy_s, dummy_s], torch.zeros((2, 4, 4, 4)), seed=100, seeds=[100, 100], subseeds=[200, 201], subseed_strength=0.4)
+    finally:
+        sampling_host.sample_native = orig_sn_n3
+
+    # Threading through native_pipeline: single-prompt B=2 (sample), multi-prompt parallel (sample_parallel_batch), sequential sub_batch, and hires
+    noises_captured, decoded_latents = [], []
+    orig_sn_np = sampling_host.sample_native
+    orig_dec_np = native_pipeline.decode
+
+    def grab_noise_sn(u, pos, neg, lat, **kw):
+        noises_captured.append((kw.get("seed"), kw.get("seeds"), kw.get("subseeds"), kw.get("subseed_strength"), kw.get("noise")))
+        return orig_sn_np(u, pos, neg, lat, **kw)
+
+    def grab_dec_lat(vae_obj, samples_in, tiled=None):
+        decoded_latents.append(samples_in.clone())
+        return orig_dec_np(vae_obj, samples_in, tiled)
+
+    sampling_host.sample_native = grab_noise_sn
+    native_pipeline.decode = grab_dec_lat
+    try:
+        # 1. Single prompt B=2 with identical seeds, subseed_strength=0.35 -> distinct rows matching standalone
+        decoded_latents.clear()
+        p_n3_single = toy_p(["cat", "cat"], name="Anima", seeds=[100, 100], subseeds=[200, 201], subseed_strength=0.35)
+        toy_generate(p_n3_single)
+        lat_n3_single = torch.cat(decoded_latents, dim=0)
+        decoded_latents.clear()
+        p_n3_s0 = toy_p(["cat"], name="Anima", seeds=[100], subseeds=[200], subseed_strength=0.35)
+        toy_generate(p_n3_s0)
+        lat_n3_s0 = torch.cat(decoded_latents, dim=0)
+        decoded_latents.clear()
+        p_n3_s1 = toy_p(["cat"], name="Anima", seeds=[100], subseeds=[201], subseed_strength=0.35)
+        toy_generate(p_n3_s1)
+        lat_n3_s1 = torch.cat(decoded_latents, dim=0)
+        # 2. Multi-prompt B=2 parallel batch
+        decoded_latents.clear()
+        p_n3_par = toy_p(["cat", "dog"], name="Anima", seeds=[100, 100], subseeds=[200, 201], subseed_strength=0.35)
+        toy_generate(p_n3_par)
+        lat_n3_par = torch.cat(decoded_latents, dim=0)
+        # 3. Multi-prompt B=2 sequential sub_batch fallback (prompt editing forces sub_batch)
+        decoded_latents.clear()
+        p_n3_seq = toy_p(["[cat:fox:0.5]", "dog"], name="Anima", seeds=[100, 100], subseeds=[200, 201], subseed_strength=0.35)
+        toy_generate(p_n3_seq)
+        lat_n3_seq = torch.cat(decoded_latents, dim=0)
+        # 4. Hires pass threads subseeds/subseed_strength
+        p_n3_hr = hires_p("Anima", 48, 48, seeds=[100], subseeds=[200], subseed_strength=0.4)
+        noises_captured.clear()
+        toy_generate(p_n3_hr)
+        hr_calls = [(s, subs, strg) for _, s, subs, strg, _ in noises_captured]
+    finally:
+        sampling_host.sample_native = orig_sn_np
+        native_pipeline.decode = orig_dec_np
+
+    checks["nativas#3: subseeds/subseed_strength slerp across 4D/5D/3D/NestedTensor, stage-0-only sample_stages, and native_pipeline sample/parallel/sub_batch/hires/staged"] = (
+        slerp_ok
+        and slerp_edge_ok
+        and stage_seen == [([200, 201], 0.4), (None, 0.0)]
+        and not torch.equal(lat_n3_single[0], lat_n3_single[1])
+        and torch.allclose(lat_n3_single[0], lat_n3_s0[0], atol=1e-6)
+        and torch.allclose(lat_n3_single[1], lat_n3_s1[0], atol=1e-6)
+        and not torch.equal(lat_n3_par[0], lat_n3_par[1])
+        and not torch.equal(lat_n3_seq[0], lat_n3_seq[1])
+        and hr_calls == [([100], [200], 0.4), ([100], [200], 0.4)]
+        and st_n3_err is None
+        and n3_st_calls == [([200], 0.5), (None, 0.0)]
+    )
+
+    # nativas#7: 2-prompt audio batch (len(groups) == 2) passes per-group seeds and handles distinct per-group seconds without clobbering p.native_seconds or crashing on torch.cat
+    n7_sec_map = {"first quiet song": 5.0, "second louder song": 8.0}
+    orig_mm_enc_n7, orig_mm_lat_n7 = minimax_music.minimax_music3_text_encode, minimax_music.empty_minimax_music3_latent_audio
+    n7_encode_calls, n7_latent_calls, n7_sample_shapes = [], [], []
+
+    def spy_mm_enc_n7(clip, caption, lyrics, seed, max_duration, cfg_scale, top_k):
+        n7_encode_calls.append((caption, seed))
+        cond, _ = orig_mm_enc_n7(clip, caption, lyrics, seed, max_duration, cfg_scale, top_k)
+        return cond, n7_sec_map[caption]
+
+    def spy_mm_lat_n7(seconds, batch_size):
+        n7_latent_calls.append((seconds, batch_size))
+        return orig_mm_lat_n7(seconds, batch_size)
+
+    orig_sn_n7 = sampling_host.sample_native
+
+    def spy_sn_n7(unet, pos, neg, lat, **kw):
+        n7_sample_shapes.append((list(lat.shape), kw.get("seed"), p_n7.native_duration))
+        return orig_sn_n7(unet, pos, neg, lat, **kw)
+
+    objects_n7 = types.SimpleNamespace(unet=mm_unet(), clip=MiniMaxClip(), vae=mm_vae)
+    p_n7 = types.SimpleNamespace(
+        sd_model=types.SimpleNamespace(family=mm_route, forge_objects=objects_n7),
+        prompts=["first quiet song", "second louder song"],
+        negative_prompts=["", ""],
+        seeds=[55501, 55502],
+        steps=2,
+        cfg_scale=1.7,
+        sampler_name="Euler",
+        scheduler="Simple",
+        batch_size=2,
+        width=512,
+        height=512,
+        scripts=None,
+        extra_generation_params={},
+        recipes=None,
+        shift=None,
+        frames=None,
+        is_api=True,
+        duration=10.0,
+        lyrics="",
+    )
+    mm_decoded.clear()
+    minimax_music.minimax_music3_text_encode = spy_mm_enc_n7
+    minimax_music.empty_minimax_music3_latent_audio = spy_mm_lat_n7
+    sampling_host.sample_native = spy_sn_n7
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            n7_out = native_pipeline.generate(p_n7)
+    finally:
+        minimax_music.minimax_music3_text_encode = orig_mm_enc_n7
+        minimax_music.empty_minimax_music3_latent_audio = orig_mm_lat_n7
+        sampling_host.sample_native = orig_sn_n7
+
+    checks["nativas#7: 2-prompt audio batch passes per-group seeds and handles distinct per-group seconds without overwriting p.native_seconds or torch.cat crash"] = (
+        n7_encode_calls == [("first quiet song", 55501), ("second louder song", 55502)]
+        and p_n7.native_seconds is None
+        and n7_latent_calls == [(5.0, 1), (8.0, 1)]
+        and n7_sample_shapes == [([1, 128, 430], 55501, 5.0), ([1, 128, 689], 55502, 8.0)]
+        and mm_decoded == [[1, 128, 430], [1, 128, 689]]
+        and len(p_n7.native_audio) == 2
+        and list(p_n7.native_audio[0].shape) == [2, 430 * 512]
+        and list(p_n7.native_audio[1].shape) == [2, 689 * 512]
+        and len(n7_out) == 2
     )
 
     return checks

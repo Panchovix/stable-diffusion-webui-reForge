@@ -618,6 +618,169 @@ def run_checks():
             and both_high_hg is not both_low_hg
         )
 
+    # nativas#1: (a) load_dual_expert applies apply_attention_override & invalidates cache on attention_kernel.option() change
+    from modules_forge import attention_kernel
+
+    with tempfile.TemporaryDirectory() as attn_tmp:
+        attn_low_path = os.path.join(attn_tmp, "wan2.2_t2v_low_noise_attn.safetensors")
+        safetensors.torch.save_file({"dummy": torch.zeros(1)}, attn_low_path)
+        attn_idx = {
+            attn_low_path: {"role": "diffusion_model", "cls": "WAN21_T2V", "file": attn_low_path, "path": os.path.realpath(attn_low_path)},
+        }
+        attn_loads = []
+        attn_overrides = []
+        orig_apply_attn = forge_loader.apply_attention_override
+
+        def spy_apply_attn(u):
+            attn_overrides.append(u)
+            return orig_apply_attn(u)
+
+        def fake_load_attn_dm(sd, metadata, filename, options, classic=False):
+            attn_loads.append(filename)
+            return low_patcher.clone()
+
+        sd_attn = make_sd_model()
+        expected_auto_kernel = attention_kernel.global_name()
+        with (
+            mock.patch.object(role_loader.model_index, "index", return_value=attn_idx),
+            mock.patch.object(role_loader, "load_diffusion_model", side_effect=fake_load_attn_dm),
+            mock.patch.object(comfy.utils, "load_torch_file", return_value=({}, {})),
+            mock.patch.object(forge_loader, "apply_attention_override", side_effect=spy_apply_attn),
+            mock.patch.dict(shared.opts.data, {"attention_kernel": "Automatic"}),
+        ):
+            _, p_auto_1 = role_loader.load_dual_expert(sd_attn, "wan2.2_t2v_low_noise_attn", t2v_family, "Automatic")
+            _, p_auto_2 = role_loader.load_dual_expert(sd_attn, "wan2.2_t2v_low_noise_attn", t2v_family, "Automatic")
+            shared.opts.data["attention_kernel"] = "pytorch"
+            _, p_pt = role_loader.load_dual_expert(sd_attn, "wan2.2_t2v_low_noise_attn", t2v_family, "Automatic")
+
+        pt_ovr = p_pt.model_options.get("transformer_options", {}).get("optimized_attention_override")
+        checks["nativas#1a: load_dual_expert applies apply_attention_override and invalidates cache when attention_kernel.option() changes"] = (
+            len(attn_loads) == 2
+            and len(attn_overrides) == 2
+            and attn_overrides[0].attention_kernel == expected_auto_kernel
+            and attn_overrides[1].attention_kernel == "pytorch"
+            and sd_attn._dual_expert_cache[1].attention_kernel == "pytorch"
+            and "optimized_attention_override" not in p_auto_1.model_options.get("transformer_options", {})
+            and "optimized_attention_override" not in p_auto_2.model_options.get("transformer_options", {})
+            and callable(pt_ovr)
+        )
+
+    # nativas#1: (b) prepare_low_expert propagates script patches cleanly without leaking LoRAs, optimized_attention_override, or compile/easycache wrappers
+    import comfy.patcher_extension
+    from modules_forge import torch_compile
+
+    script_calls = []
+
+    def script_cfg_fn(args):
+        script_calls.append("cfg")
+        return args["cond_denoised"] * 0.9
+
+    def script_post_cfg_fn(args):
+        script_calls.append("post_cfg")
+        return args["denoised"]
+
+    def script_apply_wrapper(executor, *args, **kwargs):
+        script_calls.append("apply_wrapper")
+        return executor(*args, **kwargs)
+
+    def script_outer_wrapper(executor, *args, **kwargs):
+        script_calls.append("outer_wrapper")
+        return executor(*args, **kwargs)
+
+    def script_cb(patcher, *args):
+        pass
+
+    high_attn_override = object()
+    low_attn_override = object()
+
+    sd_prop = make_sd_model()
+    high_u = sd_prop.forge_objects.unet
+    high_u.patches["fake.lora.weight"] = [("lora", object(), 1.0)]
+    high_u.model_options["reforge_lora_hook_specs"] = [object()]
+    high_u.model_options["transformer_options"]["optimized_attention_override"] = high_attn_override
+    high_u.model_options["transformer_options"]["lazycache"] = object()
+    high_u.set_model_patch("attn_patch_obj", "attn1_patch")
+    high_u.set_model_sampler_cfg_function(script_cfg_fn)
+    high_u.set_model_sampler_post_cfg_function(script_post_cfg_fn)
+    high_u.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.APPLY_MODEL, "custom_script", script_apply_wrapper)
+    high_u.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY, lambda ex, *a, **kw: ex(*a, **kw))
+    high_u.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, "custom_outer", script_outer_wrapper)
+    high_u.add_wrapper_with_key(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, "lazycache", lambda ex, *a, **kw: ex(*a, **kw))
+    high_u.add_callback_with_key(comfy.patcher_extension.CallbacksMP.ON_PRE_RUN, "custom_cb", script_cb)
+    high_u.set_attachments("custom_att", "att_val")
+    high_u.add_object_patch("custom_obj_patch", 123)
+
+    low_seed_u = low_patcher.clone()
+    low_seed_u.model_options["transformer_options"]["optimized_attention_override"] = low_attn_override
+
+    class FakeScripts:
+        def process_before_every_sampling(self, p, **kw):
+            u = p.sd_model.forge_objects.unet.clone()
+            u.model_options["transformer_options"].setdefault("patches", {}).setdefault("from_before_sampling", []).append("patch_bs")
+            p.sd_model.forge_objects.unet = u
+
+    p_prop = make_p(
+        sd_prop,
+        low_noise_expert="low_expert.safetensors",
+        expert_boundary=0.875,
+        expert_split="sigma",
+        easycache_mode="EasyCache",
+        easycache_reuse_threshold=0.2,
+        easycache_start_percent=0.15,
+        easycache_end_percent=0.95,
+        easycache_verbose=False,
+        scripts=FakeScripts(),
+    )
+    captured_stage_unets = []
+    orig_sample_stages = sampling_host.sample_stages
+
+    def spy_sample_stages(stages, *args, **kwargs):
+        stages_list = list(stages)
+        captured_stage_unets.extend([s.unet for s in stages_list])
+        return orig_sample_stages(stages_list, *args, **kwargs)
+
+    orig_dec_2, orig_img_2 = native_pipeline.decode, native_pipeline.images
+    native_pipeline.decode = lambda *a, **kw: torch.zeros([1, 17, 48, 64, 3])
+    native_pipeline.images = lambda *a, **kw: [Image.new("RGB", (64, 48))]
+    try:
+        with (
+            mock.patch.object(role_loader, "load_dual_expert", side_effect=lambda sd, nm, fam, dt: ("/models/low.safetensors", low_seed_u.clone())),
+            mock.patch.object(sampling_host, "sample_stages", side_effect=spy_sample_stages),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            native_pipeline.generate(p_prop)
+    finally:
+        native_pipeline.decode, native_pipeline.images = orig_dec_2, orig_img_2
+
+    high_stage_u, low_final = captured_stage_unets[0], captured_stage_unets[-1]
+    low_to = low_final.model_options.get("transformer_options", {})
+    high_ec_holder = high_stage_u.model_options.get("transformer_options", {}).get("easycache")
+    low_ec_holder = low_to.get("easycache")
+    low_apply_wrappers = low_final.wrappers.get(comfy.patcher_extension.WrappersMP.APPLY_MODEL, {})
+    low_outer_wrappers = low_final.wrappers.get(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, {})
+    checks["nativas#1b: prepare_low_expert propagates script patches to low expert without leaking LoRAs, optimized_attention_override, or compile/easycache"] = (
+        low_final.model_options.get("sampler_cfg_function") is script_cfg_fn
+        and low_final.model_options.get("sampler_post_cfg_function") == [script_post_cfg_fn]
+        and low_to.get("patches", {}).get("attn1_patch") == ["attn_patch_obj"]
+        and low_to.get("patches", {}).get("from_before_sampling") == ["patch_bs"]
+        and "custom_script" in low_apply_wrappers
+        and torch_compile.COMPILE_KEY not in low_apply_wrappers
+        and "custom_outer" in low_outer_wrappers
+        and "lazycache" not in low_outer_wrappers
+        and "lazycache" not in low_to
+        and "custom_cb" in low_final.callbacks.get(comfy.patcher_extension.CallbacksMP.ON_PRE_RUN, {})
+        and low_final.attachments.get("custom_att") == "att_val"
+        and low_final.object_patches.get("custom_obj_patch") == 123
+        and low_final.patches == {}
+        and "reforge_lora_hook_specs" not in low_final.model_options
+        and low_to.get("optimized_attention_override") is low_attn_override
+        and high_ec_holder is not None
+        and low_ec_holder is not None
+        and low_ec_holder is not high_ec_holder
+        and len(low_outer_wrappers.get("easycache", [])) == 1
+        and all(k in script_calls for k in ("cfg", "post_cfg", "outer_wrapper"))
+    )
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

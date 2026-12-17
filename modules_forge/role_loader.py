@@ -672,7 +672,7 @@ def _reconcile_expert_compile(patcher, family, args):
 
 
 def load_dual_expert(sd_model, name, family, selected_dtype):
-    from modules_forge import forge_loader, forge_memory, multigpu, torch_compile, vae_nan
+    from modules_forge import attention_kernel, forge_loader, forge_memory, multigpu, torch_compile, vae_nan
 
     path = resolve_dual_expert(name)
     if path is None:
@@ -680,7 +680,7 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
     reject(path)
     wanted = bool(torch_compile.wanted(family, forge_loader.args))
     load_device = multigpu.resolve_unet_device()
-    key = (os.path.realpath(path), os.stat(path).st_mtime_ns, selected_dtype, wanted, str(load_device))
+    key = (os.path.realpath(path), os.stat(path).st_mtime_ns, selected_dtype, wanted, str(load_device), attention_kernel.option())
     cached = getattr(sd_model, '_dual_expert_cache', None)
     if cached is not None and cached[0] == key:
         base_low = cached[1]
@@ -702,6 +702,7 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
         ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
         with torch.inference_mode(not (ordinary or force_cpu_classic)), torch.no_grad():
             base_low = load_diffusion_model(sd, metadata, path, options, classic=classic)
+        forge_loader.apply_attention_override(base_low)
         ref = (getattr(sd_model, 'forge_objects_original', None) or sd_model.forge_objects).unet
         expected_cls, expected_dims = _dual_expert_signature(ref)
         actual_cls, actual_dims = _dual_expert_signature(base_low)

@@ -122,7 +122,7 @@ def shift(p, family, unet, variant=None, silent=False):
     return unet
 
 
-def conds(p, clip, prompt, negative, steps, variant=None):
+def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=None):
     from modules import shared
     from modules_forge import dynamic_vram, forge_memory, prompt_route
 
@@ -138,7 +138,7 @@ def conds(p, clip, prompt, negative, steps, variant=None):
     if zero and negative.strip():
         notice(p, f'{label(family)} takes the zeroed prompt as its negative: the negative prompt is ignored')
         no_effect(p, 'Negative prompt')
-    encoder = references(p, family) or audio_encoder(p, family, variant)
+    encoder = references(p, family) or audio_encoder(p, family, variant, seed=seed, on_seconds=on_seconds)
     vid_encoder = video(p, family)
     pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None), base_encoder=encoder)
     try:
@@ -291,7 +291,7 @@ def audio_seconds(p, family, variant, default=True):
     return seconds
 
 
-def audio_latent(p, family, variant):
+def audio_latent(p, family, variant, batch_size=None, group_seconds=_UNSET):
     # the empty latent node of the family: the duration in seconds and the batch size, no width or height. The seconds an
     # audio encode recipe returned take the place of the duration, unless the request gives the recipe its seconds
     name = audio_latent_recipe(family)
@@ -300,9 +300,10 @@ def audio_latent(p, family, variant):
         raise ValueError(f'recipe {name}: builds the latent of {label(family)}, it cannot be turned off')
     args = picked.get(name) or {}
     seconds = audio_seconds(p, family, variant, 'seconds' not in args)
-    if getattr(p, 'native_seconds', None) is not None and 'seconds' not in args:
-        seconds = p.native_seconds
-    fixed = {'batch_size': p.batch_size, **({} if seconds is None else {'seconds': seconds})}
+    resolved_group = getattr(p, 'native_seconds', None) if group_seconds is _UNSET else group_seconds
+    if resolved_group is not None and 'seconds' not in args:
+        seconds = resolved_group
+    fixed = {'batch_size': p.batch_size if batch_size is None else batch_size, **({} if seconds is None else {'seconds': seconds})}
     kwargs = keywords(name, fixed, args)
     # the seconds of the latent, for the conditioning recipes that take them
     p.native_duration = kwargs.get('seconds')
@@ -453,6 +454,23 @@ def run_audio_decode(p, family, vae, samples):
     function = audio.vae_decode_audio if family.audio_decode is None else recipe(family.audio_decode)
     if function is None:
         raise ValueError(f'{label(family)} decodes its audio with its {family.audio_decode} recipe, not available yet')
+    if isinstance(samples, list):
+        waveforms = []
+        sample_rate = None
+        try:
+            with forge_memory.match_inference_mode(vae):
+                for group_samples in samples:
+                    out = vae_nan.decode_with_nan_fallback(
+                        vae,
+                        lambda gs=group_samples: function(audio_vae=vae, samples={'samples': gs}),
+                        label="audio vae",
+                    )
+                    waveforms.extend(x.float().cpu() for x in out['waveform'])
+                    sample_rate = out['sample_rate']
+        finally:
+            dynamic_vram.after_stage()
+        p.native_audio, p.native_sample_rate = waveforms, sample_rate
+        return
     try:
         with forge_memory.match_inference_mode(vae):
             out = vae_nan.decode_with_nan_fallback(
@@ -873,7 +891,7 @@ def image_recipe(p, family):
     return encoder
 
 
-def audio_encoder(p, family, variant=None):
+def audio_encoder(p, family, variant=None, seed=None, on_seconds=None):
     import inspect
     from modules_forge import family_hints, prompt_route
 
@@ -890,7 +908,10 @@ def audio_encoder(p, family, variant=None):
     takes = inspect.signature(function).parameters
     fixed = {'lyrics': getattr(p, 'lyrics', None) or ''}
     if 'seed' in takes:
-        fixed['seed'] = p.seeds[0]
+        if seed is None:
+            p_seeds = getattr(p, 'seeds', None)
+            seed = p_seeds[0] if p_seeds else getattr(p, 'seed', 0)
+        fixed['seed'] = 0 if seed is None else int(seed)
     if 'duration' in takes:
         # the seconds given to the latent recipe, as both widgets share one value in the ComfyUI graph
         latent = chosen(p, family).get(audio_latent_recipe(family)) or {}
@@ -902,7 +923,10 @@ def audio_encoder(p, family, variant=None):
         # a recipe that also returns the seconds of the audio it made, as the node does, gives them to the latent
         if isinstance(out, tuple):
             out, seconds = out
-            p.native_seconds = float(seconds)
+            if on_seconds is not None:
+                on_seconds(float(seconds))
+            else:
+                p.native_seconds = float(seconds)
         return out
     return encoder
 
@@ -1274,7 +1298,77 @@ def split_expert_sigmas(sigmas, boundary, split_mode='sigma'):
     return sigmas_high, sigmas_low, split_step
 
 
-def prepare_low_expert(p, family, variant=None, tiling=False):
+def _propagate_script_patches(high_unet, low_unet):
+    import comfy.utils
+    from modules_forge import torch_compile
+
+    if high_unet is None or low_unet is None or high_unet is low_unet:
+        return
+    skip_wrappers = {torch_compile.COMPILE_KEY, 'easycache', 'lazycache'}
+    skip_transformer = {'optimized_attention_override', 'easycache', 'lazycache', 'seamless_tiling'}
+
+    def _copy_wrappers(src_map, dst_map):
+        for w_type, w_entries in (src_map or {}).items():
+            if not isinstance(w_entries, dict):
+                continue
+            for w_key, w_list in w_entries.items():
+                if w_key in skip_wrappers:
+                    continue
+                dst_list = dst_map.setdefault(w_type, {}).setdefault(w_key, [])
+                for w in w_list:
+                    if w not in dst_list:
+                        dst_list.append(w)
+
+    for k, v in (getattr(high_unet, 'model_options', None) or {}).items():
+        if k == 'reforge_lora_hook_specs':
+            continue
+        if k == 'transformer_options':
+            low_to = low_unet.model_options.setdefault('transformer_options', {})
+            for tk, tv in (v or {}).items():
+                if tk in skip_transformer:
+                    continue
+                if tk == 'wrappers' and isinstance(tv, dict):
+                    _copy_wrappers(tv, low_to.setdefault('wrappers', {}))
+                elif tk == 'patches' and isinstance(tv, dict):
+                    low_patches = low_to.setdefault('patches', {})
+                    for pk, pv in tv.items():
+                        low_patches[pk] = list(low_patches.get(pk, [])) + comfy.utils.deepcopy_list_dict(pv)
+                elif tk == 'patches_replace' and isinstance(tv, dict):
+                    low_pr = low_to.setdefault('patches_replace', {})
+                    for pk, pv in tv.items():
+                        low_pr.setdefault(pk, {}).update(comfy.utils.deepcopy_list_dict(pv))
+                else:
+                    low_to[tk] = comfy.utils.deepcopy_list_dict(tv)
+        elif k in ('sampler_pre_cfg_function', 'sampler_post_cfg_function') and isinstance(v, list):
+            dst_list = list(low_unet.model_options.get(k, []))
+            for fn in v:
+                if fn not in dst_list:
+                    dst_list.append(fn)
+            low_unet.model_options[k] = dst_list
+        else:
+            low_unet.model_options[k] = comfy.utils.deepcopy_list_dict(v)
+
+    _copy_wrappers(getattr(high_unet, 'wrappers', None), low_unet.wrappers)
+
+    for c_type, c_entries in (getattr(high_unet, 'callbacks', None) or {}).items():
+        if not isinstance(c_entries, dict):
+            continue
+        for c_key, c_list in c_entries.items():
+            dst_list = low_unet.callbacks.setdefault(c_type, {}).setdefault(c_key, [])
+            for cb in c_list:
+                if cb not in dst_list:
+                    dst_list.append(cb)
+
+    for ak, av in (getattr(high_unet, 'attachments', None) or {}).items():
+        low_unet.attachments[ak] = av.on_model_patcher_clone() if hasattr(av, 'on_model_patcher_clone') else av
+
+    for ok, ov in (getattr(high_unet, 'object_patches', None) or {}).items():
+        if ok == 'model_sampling':
+            continue
+        low_unet.object_patches[ok] = ov
+
+
+def prepare_low_expert(p, family, variant=None, tiling=False, script_unet=None):
     import os
     import types
     from modules import shared
@@ -1295,6 +1389,7 @@ def prepare_low_expert(p, family, variant=None, tiling=False):
     low_cfg = float(raw_low_cfg) if raw_low_cfg is not None and float(raw_low_cfg) > 0 else p.cfg_scale
     low_path, low_unet = role_loader.load_dual_expert(p.sd_model, expert_name, family, shared.opts.sd_unet_dtype)
     cold_start(low_unet)
+    _propagate_script_patches(script_unet if script_unet is not None else getattr(getattr(p.sd_model, 'forge_objects', None), 'unet', None), low_unet)
     low_loras = getattr(p, '_low_expert_loras', None) or []
     if low_loras:
         import networks
@@ -1354,6 +1449,9 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
     p_seeds = getattr(p, 'seeds', None) or [0]
     row_seeds = ([int(p_seeds[i]) for i in rows if i < len(p_seeds)] or [int(p_seeds[0])]) if rows is not None else [int(s) for s in p_seeds[:latent.shape[0]]]
     seed0 = row_seeds[0]
+    p_subseeds = getattr(p, 'subseeds', None)
+    row_subseeds = (([int(p_subseeds[i]) for i in rows if i < len(p_subseeds)] or None) if rows is not None else ([int(s) for s in p_subseeds[:latent.shape[0]]] or None)) if p_subseeds else None
+    sub_strength = float(getattr(p, 'subseed_strength', 0.0) or 0.0)
     sigmas = sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=denoise, hires=hires)
     for x in scheduled[0] + scheduled[1]:
         prompt_route.set_ranges(x, sigmas)
@@ -1384,12 +1482,12 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
                 unet2, pos2, neg2 = controlled(p, unet2, pos1, neg1, rows, hires) if unet2 is not unet1 else (unet1, pos1, neg1)
                 stages.append(sampling_host.Stage(unet2, pos2, neg2, cfg2, sampler2, sigmas2, None, guider(p, family, pos2, neg2, cfg2)))
                 sd_samplers_common.record_refiner_params(p, switch_at=switch_at, cfg=ref_cfg, sampler=ref_sampler, scheduler=ref_scheduler)
-                return sampling_host.sample_stages(stages, latent, seed=seed0, seeds=row_seeds, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
+                return sampling_host.sample_stages(stages, latent, seed=seed0, seeds=row_seeds, subseeds=row_subseeds, subseed_strength=sub_strength, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
         if len(scheduled[0]) > 1:
             unet = composable(p, family, unet, scheduled[0], cfg)
         positive, negative = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
         unet, positive, negative = controlled(p, unet, positive, negative, rows, hires)
-        return sampling_host.sample_native(unet, positive, negative, latent, seed=seed0, seeds=row_seeds, sampler=sampler, steps=steps, scheduler=scheduler,
+        return sampling_host.sample_native(unet, positive, negative, latent, seed=seed0, seeds=row_seeds, subseeds=row_subseeds, subseed_strength=sub_strength, sampler=sampler, steps=steps, scheduler=scheduler,
                                            sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
                                            guider=guider(p, family, positive, negative, cfg), p=p, downscale_ratio_temporal=temporal)
     low_unet, boundary, split_mode, low_cfg = dual
@@ -1411,7 +1509,7 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
         l_unet, l_pos, l_neg = controlled(p, l_unet, l_pos, l_neg, rows, hires)
         unload_high = (lambda lat, _h=h_unet: (forge_memory.unload_patcher(_h), lat)[1]) if sigmas_high is not None else None
         stages.append(sampling_host.Stage(l_unet, l_pos, l_neg, low_cfg, sampler, sigmas_low, unload_high, guider(p, family, l_pos, l_neg, low_cfg)))
-    return sampling_host.sample_stages(stages, latent, seed=seed0, seeds=row_seeds, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
+    return sampling_host.sample_stages(stages, latent, seed=seed0, seeds=row_seeds, subseeds=row_subseeds, subseed_strength=sub_strength, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
 
 
 def stage_sigmas(p, family, count):
@@ -1515,8 +1613,12 @@ def staged(p, family, unet, objects, scheduled, size, sampler, scheduler):
             notice(p, f'{label(family)} samples with the sigmas of its stages, {len(sigmas) - 1} steps in the first one: the {p.steps} steps of the request do not apply')
         stage_seed = plan['noise_seeds'][index]
         row_seeds = [int(s) for s in p.seeds[:latent['samples'].shape[0]]] if stage_seed is None else None
+        p_subseeds = getattr(p, 'subseeds', None)
+        row_subseeds = ([int(s) for s in p_subseeds[:latent['samples'].shape[0]]] or None) if stage_seed is None and p_subseeds else None
+        sub_strength = float(getattr(p, 'subseed_strength', 0.0) or 0.0) if stage_seed is None else 0.0
         # SamplerCustomAdvanced of the pin: the noise of the stage seed over every stream and the noise mask of the latent
-        samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if stage_seed is None else stage_seed, seeds=row_seeds, sampler=sampler,
+        samples = sampling_host.sample_native(unet, positive, negative, latent['samples'], seed=p.seeds[0] if stage_seed is None else stage_seed, seeds=row_seeds,
+                                              subseeds=row_subseeds, subseed_strength=sub_strength, sampler=sampler,
                                               steps=p.steps if sigmas is None else len(sigmas) - 1, scheduler=scheduler, sigmas=sigmas, cfg=p.cfg_scale,
                                               denoise_mask=latent.get('noise_mask'), preview=live_preview(p, family, unet), guider=factory, p=p)
         latent = dict({key: value for key, value in latent.items() if key not in ('downscale_ratio_spacial', 'downscale_ratio_temporal')}, samples=samples)
@@ -1541,9 +1643,12 @@ def sub_batch(p, unet, latent, group, temporal=None):
 
     p_seeds = getattr(p, 'seeds', None) or [0]
     sub_seeds = [int(p_seeds[i]) for i in group if i < len(p_seeds)] or [int(p_seeds[0])]
+    p_subseeds = getattr(p, 'subseeds', None)
+    sub_subseeds = ([int(p_subseeds[i]) for i in group if i < len(p_subseeds)] or None) if p_subseeds else None
+    sub_strength = float(getattr(p, 'subseed_strength', 0.0) or 0.0)
     # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
     latent = comfy.sample.fix_empty_latent_channels(unet, latent[group[0]:group[-1] + 1], **({} if temporal is None else {'downscale_ratio_temporal': temporal}))
-    return latent, sampling_host.prepare_batch_noise(latent, sub_seeds[0], sub_seeds)
+    return latent, sampling_host.prepare_batch_noise(latent, sub_seeds[0], sub_seeds, subseeds=sub_subseeds, subseed_strength=sub_strength)
 
 
 def _can_parallel_batch(p, family, unet, groups, scheduled, latent, mask, dual, hires):
@@ -1587,9 +1692,12 @@ def sample_parallel_batch(p, family, unet, groups, scheduled, latent, steps, cfg
             neg_all.append([neg_i[0][0], dict(neg_i[0][1], _batch_row=row)])
 
     batch_seeds = [int(s) for s in p.seeds[:latent.shape[0]]]
+    p_subseeds = getattr(p, 'subseeds', None)
+    batch_subseeds = ([int(s) for s in p_subseeds[:latent.shape[0]]] or None) if p_subseeds else None
+    sub_strength = float(getattr(p, 'subseed_strength', 0.0) or 0.0)
     fixed = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if temporal is None else {'downscale_ratio_temporal': temporal}))
-    noise = sampling_host.prepare_batch_noise(fixed, batch_seeds[0], batch_seeds)
-    return sampling_host.sample_native(unet, pos_all, neg_all, latent, seed=batch_seeds[0], seeds=batch_seeds, sampler=sampler, steps=steps, scheduler=scheduler,
+    noise = sampling_host.prepare_batch_noise(fixed, batch_seeds[0], batch_seeds, subseeds=batch_subseeds, subseed_strength=sub_strength)
+    return sampling_host.sample_native(unet, pos_all, neg_all, latent, seed=batch_seeds[0], seeds=batch_seeds, subseeds=batch_subseeds, subseed_strength=sub_strength, sampler=sampler, steps=steps, scheduler=scheduler,
                                        sigmas=sigmas, cfg=cfg, denoise_mask=mask, noise=noise, preview=live_preview(p, family, unet),
                                        guider=guider(p, family, pos_all, neg_all, cfg), p=p, downscale_ratio_temporal=temporal)
 
@@ -1731,8 +1839,9 @@ def generate(p):
     if firstpass_image is not None:
         import numpy
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
-        unet = apply_unet_tiling(recipes(p, family, p.sd_model.forge_objects.unet), tiling)
-        dual = prepare_low_expert(p, family, variant, tiling=tiling)
+        high_script_unet = p.sd_model.forge_objects.unet
+        unet = apply_unet_tiling(recipes(p, family, high_script_unet), tiling)
+        dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet)
         firstpass_rgb = firstpass_image.convert('RGB')
         if getattr(p, 'latent_scale_mode', None) is not None:
             arr = numpy.moveaxis(numpy.array(firstpass_rgb, dtype=numpy.float32) / 255.0, 2, 0)
@@ -1748,18 +1857,51 @@ def generate(p):
         if found is not None and p.batch_size > 1:
             raise ValueError(f'{label(family)} takes a batch size of 1 with its video conditioning recipe: the request asks for {p.batch_size}')
         groups = batches(p.prompts, p.negative_prompts)
-        scheduled = [conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps, variant) for g in groups]
+        p_seeds = getattr(p, 'seeds', None)
+        scheduled, group_seconds = [], []
+        for g in groups:
+            g_sec = [None]
+            g_seed = int(p_seeds[g[0]]) if p_seeds and g[0] < len(p_seeds) else (int(p_seeds[0]) if p_seeds else int(getattr(p, 'seed', 0) or 0))
+            scheduled.append(conds(p, objects.clip, p.prompts[g[0]], p.negative_prompts[g[0]], p.steps, variant, seed=g_seed, on_seconds=lambda s, box=g_sec: box.__setitem__(0, s)))
+            group_seconds.append(g_sec[0])
+        per_group_audio = audio and len(groups) > 1 and len(set(group_seconds)) > 1
+        if not per_group_audio and group_seconds and group_seconds[0] is not None:
+            p.native_seconds = group_seconds[0]
         made = conditioned_video(p, family, objects, scheduled[0], found)
         positive, negative = (prompt_route.flat(x) for x in scheduled[0])
         size, init = (None, None, None) if audio else fit(p, family), getattr(p, 'init_latent', None)
-        made_audio = audio_latent(p, family, variant) if audio else {}
-        latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
+        if per_group_audio:
+            group_latents, group_durations = [], []
+            for g, sec in zip(groups, group_seconds):
+                group_latents.append(audio_latent(p, family, variant, batch_size=len(g), group_seconds=sec))
+                group_durations.append(p.native_duration)
+            made_audio = group_latents[0]
+            latent = made_audio['samples']
+        else:
+            made_audio = audio_latent(p, family, variant) if audio else {}
+            latent = made_audio['samples'] if audio else init if init is not None else p.video_latent if p.video_latent is not None else empty_latent(family, p.batch_size, *size)
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant)
         if p.scripts is not None:
             p.scripts.process_before_every_sampling(p, x=latent, noise=latent, c=positive, uc=negative)
-        unet = apply_unet_tiling(recipes(p, family, p.sd_model.forge_objects.unet), tiling)
-        dual = prepare_low_expert(p, family, variant, tiling=tiling)
-        if family.stages is not None and init is None and size[2] is not None:
+        high_script_unet = p.sd_model.forge_objects.unet
+        unet = apply_unet_tiling(recipes(p, family, high_script_unet), tiling)
+        dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet)
+        if per_group_audio:
+            import comfy.sample
+            from modules_forge import sampling_host
+            p_seeds_list = p_seeds or [0]
+            p_subseeds = getattr(p, 'subseeds', None)
+            sub_strength = float(getattr(p, 'subseed_strength', 0.0) or 0.0)
+            samples = []
+            for group, part, made_i, dur_i in zip(groups, scheduled, group_latents, group_durations):
+                p.native_duration = dur_i
+                sub_seeds = [int(p_seeds_list[i]) for i in group if i < len(p_seeds_list)] or [int(p_seeds_list[0])]
+                sub_subseeds = ([int(p_subseeds[i]) for i in group if i < len(p_subseeds)] or None) if p_subseeds else None
+                temporal_i = made_i.get('downscale_ratio_temporal')
+                sub_i = comfy.sample.fix_empty_latent_channels(unet, made_i['samples'], **({} if temporal_i is None else {'downscale_ratio_temporal': temporal_i}))
+                noise_i = sampling_host.prepare_batch_noise(sub_i, sub_seeds[0], sub_seeds, subseeds=sub_subseeds, subseed_strength=sub_strength)
+                samples.append(sample(p, family, unet, part, sub_i, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler), 1.0, noise_i, None, group, temporal=temporal_i, dual=dual))
+        elif family.stages is not None and init is None and size[2] is not None:
             samples = staged(p, family, unet, objects, scheduled, size, sampler_name(p.sampler_name), scheduler_name(p.scheduler))
         else:
             samples = passes(p, family, unet, latent, groups, scheduled, p.steps, p.cfg_scale, sampler_name(p.sampler_name), scheduler_name(p.scheduler),
