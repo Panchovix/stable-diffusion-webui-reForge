@@ -386,6 +386,356 @@ def test_dirty_tracked_repo_refuses_reset_but_allows_filemode_only():
         assert _git(["rev-parse", "HEAD"], cwd=clone) == rev2
 
 
+def test_crlf_only_worktree_diff_allows_update_and_explicit_restore():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        rev1 = _commit_and_push(writer, "file.txt", "line1\nline2\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+        _git(["config", "core.autocrlf", "false"], cwd=clone)
+
+        rev2 = _commit_and_push(writer, "file.txt", "line1\nline2\nline3\n", "rev2", branch="main")
+
+        tracked = os.path.join(clone, "file.txt")
+        with open(tracked, "wb") as f:
+            f.write(b"line1\r\nline2\r\n")
+        assert _git(["status", "--porcelain"], cwd=clone) != ""
+
+        ext = _make_extension(clone)
+        ext.check_updates()
+        assert ext.can_update is True
+        assert ext.status == "new commits"
+
+        ext.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev2
+
+        # Explicit config-state restore to an older commit must also succeed with CRLF-only diff
+        with open(tracked, "wb") as f:
+            f.write(b"line1\r\nline2\r\nline3\r\n")
+        assert _git(["status", "--porcelain"], cwd=clone) != ""
+
+        ext.fetch_and_reset_hard(commit=rev1)
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev1
+
+
+def test_dirty_worktree_patch_reports_local_changes_and_refuses_reset():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        rev1 = _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+
+        tracked = os.path.join(clone, "file.txt")
+        with open(tracked, "w", encoding="utf-8") as f:
+            f.write("real local patch\n")
+
+        ext = _make_extension(clone)
+        ext.check_updates()
+        assert ext.can_update is False
+        assert ext.status == "local changes"
+
+        raised = False
+        try:
+            ext.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev1
+        assert open(tracked, encoding="utf-8").read() == "real local patch\n"
+
+        # After fetching tracking ref, dirty worktree must still report local changes (not behind HEAD)
+        _git(["fetch", "origin"], cwd=clone)
+        ext.check_updates()
+        assert ext.can_update is False
+        assert ext.status == "local changes"
+
+
+def test_staged_change_with_reverted_worktree_reports_local_changes_and_refuses_reset():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        rev1 = _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _clone_repo(remote, clone)
+
+        _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+
+        tracked = os.path.join(clone, "file.txt")
+        with open(tracked, "w", encoding="utf-8") as f:
+            f.write("staged patch\n")
+        _git(["add", "file.txt"], cwd=clone)
+        # Revert working tree back to HEAD while keeping the index staged
+        with open(tracked, "w", encoding="utf-8") as f:
+            f.write("v1\n")
+
+        wt_diff = subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=clone, env=GIT_ENV)
+        idx_diff = subprocess.run(["git", "diff", "--quiet", "--cached", "HEAD"], cwd=clone, env=GIT_ENV)
+        assert wt_diff.returncode == 0
+        assert idx_diff.returncode != 0
+
+        ext = _make_extension(clone)
+        ext.check_updates()
+        assert ext.can_update is False
+        assert ext.status == "local changes"
+
+        raised = False
+        try:
+            ext.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == rev1
+        assert _git(["show", ":file.txt"], cwd=clone) == "staged patch"
+
+
+def test_rewritten_upstream_force_push_before_and_after_fetch():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        # Also create a non-default branch to exercise single-line remote reflog old-oid handling
+        _git(["checkout", "-b", "feat"], cwd=writer)
+        _commit_and_push(writer, "feat.txt", "f1\n", "feat1", branch="feat")
+        _git(["checkout", "main"], cwd=writer)
+
+        clone_before = os.path.join(tmpdir, "clone_before")
+        clone_after = os.path.join(tmpdir, "clone_after")
+        clone_feat = os.path.join(tmpdir, "clone_feat")
+        clone_local = os.path.join(tmpdir, "clone_local")
+        _clone_repo(remote, clone_before)
+        _clone_repo(remote, clone_after)
+        _clone_repo(remote, clone_feat, branch="feat")
+        _clone_repo(remote, clone_local)
+
+        # Real unpushed local commit on clone_local
+        local_commit = _commit_local(clone_local, "local.txt", "mine\n", "local work")
+
+        # Rewrite upstream main (amend + force-push)
+        with open(os.path.join(writer, "file.txt"), "w", encoding="utf-8") as f:
+            f.write("v1 rewritten\n")
+        _git(["add", "file.txt"], cwd=writer)
+        _git(["commit", "--amend", "-m", "rev1 rewritten"], cwd=writer)
+        _git(["push", "--force", "origin", "main"], cwd=writer)
+        rewritten_main = _git(["rev-parse", "HEAD"], cwd=writer)
+
+        # Rewrite upstream feat (amend + force-push)
+        _git(["checkout", "feat"], cwd=writer)
+        with open(os.path.join(writer, "feat.txt"), "w", encoding="utf-8") as f:
+            f.write("f1 rewritten\n")
+        _git(["add", "feat.txt"], cwd=writer)
+        _git(["commit", "--amend", "-m", "feat1 rewritten"], cwd=writer)
+        _git(["push", "--force", "origin", "feat"], cwd=writer)
+        rewritten_feat = _git(["rev-parse", "HEAD"], cwd=writer)
+
+        # 1) Clean clone BEFORE any fetch
+        ext_before = _make_extension(clone_before)
+        ext_before.check_updates()
+        assert ext_before.can_update is True
+        assert ext_before.status == "new commits"
+        ext_before.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone_before) == rewritten_main
+
+        # 2) Clean clone AFTER a prior git fetch
+        _git(["fetch", "origin"], cwd=clone_after)
+        ext_after = _make_extension(clone_after)
+        ext_after.check_updates()
+        assert ext_after.can_update is True
+        assert ext_after.status == "behind HEAD"
+        ext_after.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone_after) == rewritten_main
+
+        # 3) Clean non-default branch clone AFTER a prior git fetch (plus pruned/missing SHA in reflog)
+        _git(["fetch", "origin"], cwd=clone_feat)
+        log_path = os.path.join(clone_feat, ".git", "logs", "refs", "remotes", "origin", "main")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        dead_sha = "deadbeef" * 5
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write(f"0000000000000000000000000000000000000000 {dead_sha} Test Author <test@example.com> 1700000000 +0000\tfetch origin: pruned\n")
+        ext_feat = _make_extension(clone_feat)
+        ext_feat.check_updates()
+        assert ext_feat.can_update is True
+        assert ext_feat.status == "behind HEAD"
+        ext_feat.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone_feat) == rewritten_feat
+
+        # 4) Clone with a real unpushed local commit STILL blocks before and after fetch
+        ext_local = _make_extension(clone_local)
+        ext_local.check_updates()
+        assert ext_local.can_update is False
+        assert ext_local.status == "diverged"
+        raised = False
+        try:
+            ext_local.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone_local) == local_commit
+
+        _git(["fetch", "origin"], cwd=clone_local)
+        ext_local.check_updates()
+        assert ext_local.can_update is False
+        assert ext_local.status == "diverged"
+        raised = False
+        try:
+            ext_local.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone_local) == local_commit
+
+
+def test_partial_clone_blob_none_check_updates_no_lazy_fetch():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        _git(["config", "uploadpack.allowFilter", "true"], cwd=remote)
+        _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        clone = os.path.join(tmpdir, "clone")
+        _git(["clone", "--filter=blob:none", f"file://{remote}", clone], cwd=tmpdir)
+
+        rev2 = _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+
+        no_lazy_env = {**GIT_ENV, "GIT_NO_LAZY_FETCH": "1"}
+        assert subprocess.run(["git", "cat-file", "-e", rev2], cwd=clone, env=no_lazy_env).returncode != 0
+
+        orig_repo = extensions.Repo
+        commit_calls = []
+
+        class NoRemoteCommitRepo(orig_repo):
+            def commit(self, rev=None):
+                commit_calls.append(rev)
+                if rev == rev2:
+                    raise AssertionError("check_updates must not call repo.commit(remote_sha)")
+                return super().commit(rev)
+
+        extensions.Repo = NoRemoteCommitRepo
+        try:
+            ext = _make_extension(clone)
+            ext.check_updates()
+            assert ext.can_update is True
+            assert ext.status == "new commits"
+            assert rev2 not in commit_calls
+            assert subprocess.run(["git", "cat-file", "-e", rev2], cwd=clone, env=no_lazy_env).returncode != 0
+
+            # Even with a local unpushed commit, checking diverged status must not lazy-fetch rev2
+            _commit_local(clone, "local.txt", "local\n", "local commit")
+            ext.check_updates()
+            assert ext.can_update is False
+            assert ext.status == "diverged"
+            assert rev2 not in commit_calls
+            assert subprocess.run(["git", "cat-file", "-e", rev2], cwd=clone, env=no_lazy_env).returncode != 0
+        finally:
+            extensions.Repo = orig_repo
+
+
+def test_detached_head_pinned_tag_updates_and_unpushed_local_refuses():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        rev1 = _commit_and_push(writer, "file.txt", "v1\n", "rev1", branch="main")
+
+        # Create a side commit reachable ONLY via tag (not on any remote branch)
+        _git(["checkout", "--detach", rev1], cwd=writer)
+        tag_commit = _commit_local(writer, "tag.txt", "tagged\n", "tag release")
+        _git(["tag", "v1.0-pin", tag_commit], cwd=writer)
+        _git(["push", "origin", "refs/tags/v1.0-pin"], cwd=writer)
+
+        _git(["checkout", "main"], cwd=writer)
+        rev2 = _commit_and_push(writer, "file.txt", "v2\n", "rev2", branch="main")
+
+        # 1) Detached HEAD pinned on a remote tag updates cleanly
+        clone_tag = os.path.join(tmpdir, "clone_tag")
+        _clone_repo(remote, clone_tag)
+        _git(["checkout", "--detach", "v1.0-pin"], cwd=clone_tag)
+
+        ext_tag = _make_extension(clone_tag)
+        ext_tag.check_updates()
+        assert ext_tag.can_update is True
+        assert ext_tag.status == "new commits"
+        ext_tag.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone_tag) == rev2
+
+        # 2) Detached HEAD on an unpushed local commit reports ahead and refuses reset
+        clone_local = os.path.join(tmpdir, "clone_local")
+        _clone_repo(remote, clone_local)
+        _git(["checkout", "--detach", rev2], cwd=clone_local)
+        local_detached = _commit_local(clone_local, "local.txt", "detached work\n", "local detached")
+
+        ext_local = _make_extension(clone_local)
+        ext_local.check_updates()
+        assert ext_local.can_update is False
+        assert ext_local.status == "ahead"
+
+        raised = False
+        try:
+            ext_local.fetch_and_reset_hard()
+        except RuntimeError:
+            raised = True
+        assert raised
+        assert _git(["rev-parse", "HEAD"], cwd=clone_local) == local_detached
+        assert os.path.isfile(os.path.join(clone_local, "local.txt"))
+
+
+def test_submodule_gitlink_update_does_not_block_subsequent_update():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        sub_remote = os.path.join(tmpdir, "sub_remote.git")
+        sub_writer = os.path.join(tmpdir, "sub_writer")
+        os.makedirs(sub_remote)
+        os.makedirs(sub_writer)
+        _git(["init", "--bare", "-b", "main"], cwd=sub_remote)
+        _git(["init", "-b", "main"], cwd=sub_writer)
+        _git(["remote", "add", "origin", sub_remote], cwd=sub_writer)
+        s1 = _commit_and_push(sub_writer, "sub.txt", "s1\n", "sub rev1", branch="main")
+
+        remote, writer = _init_remote_and_writer(tmpdir, branch="main")
+        _commit_and_push(writer, "file.txt", "p1\n", "parent rev1", branch="main")
+        _git(["-c", "protocol.file.allow=always", "submodule", "add", f"file://{sub_remote}", "sub"], cwd=writer)
+        _git(["commit", "-m", "add submodule"], cwd=writer)
+        _git(["push", "origin", "main"], cwd=writer)
+
+        clone = os.path.join(tmpdir, "clone")
+        _git(["-c", "protocol.file.allow=always", "clone", "--recurse-submodules", f"file://{remote}", clone], cwd=tmpdir)
+        # Enable submodule.recurse=true to ensure --no-recurse-submodules protects submodule worktree
+        _git(["config", "submodule.recurse", "true"], cwd=clone)
+        sub_worktree_file = os.path.join(clone, "sub", "sub.txt")
+        with open(sub_worktree_file, "w", encoding="utf-8") as f:
+            f.write("local sub edit\n")
+
+        # Advance submodule and move gitlink in parent (p2)
+        s2 = _commit_and_push(sub_writer, "sub.txt", "s2\n", "sub rev2", branch="main")
+        _git(["-c", "protocol.file.allow=always", "fetch", "origin"], cwd=os.path.join(writer, "sub"))
+        _git(["checkout", s2], cwd=os.path.join(writer, "sub"))
+        _git(["add", "sub"], cwd=writer)
+        _git(["commit", "-m", "bump submodule"], cwd=writer)
+        _git(["push", "origin", "main"], cwd=writer)
+        p2 = _git(["rev-parse", "HEAD"], cwd=writer)
+
+        # 1st update moves parent gitlink without clobbering submodule worktree
+        ext = _make_extension(clone)
+        ext.check_updates()
+        assert ext.can_update is True
+        assert ext.status == "new commits"
+        ext.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == p2
+        assert _git(["rev-parse", "HEAD"], cwd=os.path.join(clone, "sub")) == s1
+        assert open(sub_worktree_file, encoding="utf-8").read() == "local sub edit\n"
+
+        # Now parent gitlink is dirty (M sub) relative to submodule HEAD
+        assert "sub" in _git(["status", "--porcelain"], cwd=clone)
+
+        # Push another parent commit (p3) and ensure 2nd update succeeds without false dirty block
+        p3 = _commit_and_push(writer, "file.txt", "p3\n", "parent rev3", branch="main")
+        ext.check_updates()
+        assert ext.can_update is True
+        assert ext.status == "new commits"
+        ext.fetch_and_reset_hard()
+        assert _git(["rev-parse", "HEAD"], cwd=clone) == p3
+        assert open(sub_worktree_file, encoding="utf-8").read() == "local sub edit\n"
+
+
 def main():
     tests = [
         test_fresh_clone_remote_advances_no_fetch_head,
@@ -399,6 +749,13 @@ def main():
         test_ahead_repo_reports_ahead_and_refuses_reset,
         test_diverged_repo_reports_diverged_and_refuses_reset,
         test_dirty_tracked_repo_refuses_reset_but_allows_filemode_only,
+        test_crlf_only_worktree_diff_allows_update_and_explicit_restore,
+        test_dirty_worktree_patch_reports_local_changes_and_refuses_reset,
+        test_staged_change_with_reverted_worktree_reports_local_changes_and_refuses_reset,
+        test_rewritten_upstream_force_push_before_and_after_fetch,
+        test_partial_clone_blob_none_check_updates_no_lazy_fetch,
+        test_detached_head_pinned_tag_updates_and_unpushed_local_refuses,
+        test_submodule_gitlink_update_does_not_block_subsequent_update,
     ]
     failed = 0
     for fn in tests:

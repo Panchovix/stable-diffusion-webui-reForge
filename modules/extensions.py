@@ -3,6 +3,7 @@ from __future__ import annotations
 import configparser
 import dataclasses
 import os
+import subprocess
 import threading
 import re
 
@@ -206,16 +207,104 @@ class Extension:
             remote_branch = repo.active_branch.name
         return remote_name, remote_branch
 
-    def _set_update_status_from_commits(self, repo, head_commit, remote_commit, *, behind_status="behind HEAD"):
-        if head_commit == remote_commit:
+    def _git_rc(self, repo, *args, env=None):
+        cmd = [repo.git.GIT_PYTHON_GIT_EXECUTABLE, *args]
+        if env:
+            with repo.git.custom_environment(**env):
+                status, _, _ = repo.git.execute(cmd, with_extended_output=True, with_exceptions=False)
+        else:
+            status, _, _ = repo.git.execute(cmd, with_extended_output=True, with_exceptions=False)
+        return int(status)
+
+    def _has_local_changes(self, repo):
+        base = ("-c", "core.fileMode=false", "diff", "--quiet", "--ignore-cr-at-eol", "--ignore-submodules=all")
+        return self._git_rc(repo, *base, "HEAD") != 0 or self._git_rc(repo, *base, "--cached", "HEAD") != 0
+
+    def _unpushed_commits(self, repo):
+        try:
+            with repo.git.custom_environment(GIT_NO_LAZY_FETCH="1"):
+                count = int(repo.git.rev_list("--count", "HEAD", "--not", "--remotes", "--tags").strip() or "0")
+                if count == 0:
+                    return 0
+
+                remote_refs = repo.git.for_each_ref("--format=%(refname)", "refs/remotes").split()
+                candidate_shas = []
+                seen = set()
+
+                def _add_sha(value):
+                    sha = value.strip().lower()
+                    if len(sha) in (40, 64) and sha not in seen and set(sha) != {"0"} and all(c in "0123456789abcdef" for c in sha):
+                        seen.add(sha)
+                        candidate_shas.append(sha)
+
+                for ref in remote_refs:
+                    try:
+                        entries = repo.git.reflog("show", "--format=%H", ref).split()
+                    except Exception:
+                        continue
+                    for sha in entries:
+                        _add_sha(sha)
+                    if entries:
+                        status, old_sha, _ = repo.git.execute(
+                            [repo.git.GIT_PYTHON_GIT_EXECUTABLE, "rev-parse", "--verify", "--quiet", f"{ref}@{{{len(entries)}}}"],
+                            with_extended_output=True,
+                            with_exceptions=False,
+                        )
+                        if status == 0 and old_sha:
+                            _add_sha(old_sha)
+
+                if not candidate_shas:
+                    return count
+
+                proc = repo.git.execute(
+                    [repo.git.GIT_PYTHON_GIT_EXECUTABLE, "cat-file", "--batch-check=%(objecttype) %(objectname)"],
+                    istream=subprocess.PIPE,
+                    as_process=True,
+                )
+                try:
+                    out_bytes, _ = proc.communicate(("\n".join(candidate_shas) + "\n").encode("ascii"))
+                    rc = proc.returncode
+                finally:
+                    proc._terminate()
+
+                valid_reflog_shas = []
+                if rc == 0 and out_bytes:
+                    for line in out_bytes.decode("utf-8", errors="replace").splitlines():
+                        parts = line.split()
+                        if len(parts) == 2 and parts[0] == "commit":
+                            valid_reflog_shas.append(parts[1])
+
+                if not valid_reflog_shas:
+                    return count
+
+                return int(
+                    repo.git.rev_list("--count", "HEAD", "--not", "--remotes", "--tags", *valid_reflog_shas).strip()
+                    or "0"
+                )
+        except Exception:
+            return 1
+
+    def _is_ancestor_no_fetch(self, repo, anc_ref, desc_ref):
+        return (
+            self._git_rc(
+                repo,
+                "merge-base",
+                "--is-ancestor",
+                str(anc_ref),
+                str(desc_ref),
+                env={"GIT_NO_LAZY_FETCH": "1"},
+            )
+            == 0
+        )
+
+    def _set_update_status_local(self, repo, remote_ref, behind_status):
+        if self._unpushed_commits(repo):
             self.can_update = False
-            self.status = "latest"
-        elif repo.is_ancestor(remote_commit, head_commit):
+            ahead = self._is_ancestor_no_fetch(repo, str(remote_ref), "HEAD")
+            self.status = "ahead" if ahead else "diverged"
+        elif self._has_local_changes(repo):
             self.can_update = False
-            self.status = "ahead"
-        elif not repo.is_ancestor(head_commit, remote_commit):
-            self.can_update = False
-            self.status = "diverged"
+            self.status = "local changes"
         else:
             self.can_update = True
             self.status = behind_status
@@ -244,7 +333,11 @@ class Extension:
             if remote_branch:
                 try:
                     origin = repo.rev_parse(f"{remote_name}/{remote_branch}")
-                    self._set_update_status_from_commits(repo, repo.head.commit, origin, behind_status="behind HEAD")
+                    if origin == repo.head.commit:
+                        self.can_update = False
+                        self.status = "latest"
+                    else:
+                        self._set_update_status_local(repo, origin.hexsha, "behind HEAD")
                     return
                 except Exception:
                     pass
@@ -268,33 +361,17 @@ class Extension:
                 behind_local_tracking = False
 
         behind_status = "behind HEAD" if behind_local_tracking else "new commits"
-        try:
-            remote_commit = repo.commit(remote_sha)
-        except (git.BadName, ValueError):
-            remote_commit = None
-
-        if remote_commit is not None:
-            self._set_update_status_from_commits(repo, head_commit, remote_commit, behind_status=behind_status)
-            return
-
-        self.can_update = True
-        self.status = behind_status
+        self._set_update_status_local(repo, remote_sha, behind_status)
         return
 
     def fetch_and_reset_hard(self, commit=None):
         repo = Repo(self.path)
-        dirty = repo.git.execute([
-            repo.git.GIT_PYTHON_GIT_EXECUTABLE,
-            "-c",
-            "core.fileMode=false",
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-        ])
-        if dirty.strip():
+        if self._has_local_changes(repo):
             raise RuntimeError(f"Extension {self.name} has uncommitted local changes; refusing hard reset")
 
-        is_default_branch_update = commit is None and not repo.head.is_detached
+        if commit is None and self._unpushed_commits(repo):
+            raise RuntimeError(f"Extension {self.name} has local commits not present on any remote; refusing hard reset")
+
         if commit is None:
             remote_name, remote_branch = self._resolve_remote_ref(repo)
             commit = f"{remote_name}/{remote_branch}" if remote_branch else f"{remote_name}/HEAD"
@@ -303,16 +380,7 @@ class Extension:
         with repo.git.custom_environment(GIT_TERMINAL_PROMPT="0"):
             repo.git.fetch(all=True)
 
-        if is_default_branch_update:
-            head_commit = repo.head.commit
-            target_commit = repo.commit(commit)
-            if target_commit != head_commit:
-                if repo.is_ancestor(target_commit, head_commit):
-                    raise RuntimeError(f"Extension {self.name} has unpushed local commits ahead of {commit}; refusing hard reset")
-                if not repo.is_ancestor(head_commit, target_commit):
-                    raise RuntimeError(f"Extension {self.name} has diverged from {commit}; refusing hard reset")
-
-        repo.git.reset(commit, hard=True)
+        repo.git.reset("--hard", "--no-recurse-submodules", commit)
         self.have_info_from_repo = False
 
 
