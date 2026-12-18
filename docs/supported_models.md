@@ -1,6 +1,6 @@
 # Supported models
 
-The model classes the backend registers in `comfy.supported_models.models`, in detection order, at the ComfyUI commit in `comfy_upstream.txt` (115 classes). reForge adds one more at startup, `SDXL_flux2` (SDXL with a 32-channel Flux.2 latent, `modules_forge/families.py`), which takes the A1111 path.
+The model classes the backend registers in `comfy.supported_models.models`, in detection order, at the ComfyUI commit in `comfy_upstream.txt` (116 classes). reForge adds one more at startup, `SDXL_flux2` (SDXL with a 32-channel Flux.2 latent, `modules_forge/families.py`), which takes the A1111 path.
 
 What each status means:
 
@@ -130,6 +130,7 @@ How the classes without hints for every part load by role:
 | `Flux2` | Flux.2, image | generates natively, verified against ComfyUI |
 | `Flux3` | Flux.3, image | loads, smoke-verified (Klein int8 and bf16) |
 | `Lens` | Lens, image | loads, smoke-verified |
+| `KandinskyImageSR` | Kandinsky ImageSR 2.0, image super-resolution | not supported (rejected at load: super-resolution) |
 | `Kandinsky5Image` | Kandinsky 5 image, image | loads, smoke-verified |
 | `Kandinsky5` | Kandinsky 5 video, video | loads, smoke-verified |
 | `Anima` | Anima, image | generates natively, verified against ComfyUI |

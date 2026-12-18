@@ -627,6 +627,7 @@ HINTS = {
     'SD_X4Upscaler': {'label': 'Stable Diffusion x4 upscaler', 'kind': 'other', 'rejected': 'image upscaler that needs a low resolution input image, which reForge does not load'},
     'WAN22_RelayVSR': {'label': 'RelayVSR on Wan 2.2', 'kind': 'other', 'rejected': 'video super-resolution model that needs an input video, which reForge does not load'},
     'HunyuanVideo15_SR_Distilled': {'label': 'HunyuanVideo 1.5 super-resolution', 'kind': 'other', 'rejected': 'video super-resolution model that needs the latent of a low resolution video, which reForge does not load'},
+    'KandinskyImageSR': {'label': 'Kandinsky ImageSR 2.0', 'kind': 'other', 'rejected': 'image super-resolution model that needs a low resolution input image, which reForge does not load'},
     'PiD': {'label': 'PiD', 'kind': 'other', 'rejected': 'pixel diffusion decoder (it turns the latent of another model into a 4x image), which reForge does not load'},
 }
 

@@ -68,6 +68,7 @@ OTHER = {
     'SV3D_u': None, 'SV3D_p': None, 'Direct3DV3': None, 'Direct3DV3_1_1': None, 'SeedVR2': 'seedvr2_3b_mxfp8.safetensors',
     'PiD': 'pid_flux1_1024_to_4096_4step_bf16.safetensors', 'SD_X4Upscaler': 'x4-upscaler-ema.safetensors',
     'WAN22_RelayVSR': 'relayvsr_x2_lightx2v_int8_convrot.safetensors', 'HunyuanVideo15_SR_Distilled': 'hunyuanvideo1.5_720p_sr_distilled_fp8_scaled.safetensors',
+    'KandinskyImageSR': None,
 }
 AUDIO_CLASSES = {'StableAudio', 'StableAudio3', 'ACEStep', 'ACEStep15', 'AceMusicFlash', 'MiniMaxMusic3', 'YuE2'}
 # audio classes whose hints declare an audio_latent recipe: txt2img goes on to sampling

@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "fe169ee6bd8fbfc25060de3e82f85f0ca7b081e6",
-  "describe": "v0.49.0-1-gfe169ee6"
+  "commit": "c6350a836ef6d76b9456adc068da868fcbb69a97",
+  "describe": "v0.49.0-26-gc6350a83"
  },
  "flags": [
   "--async-offload",
@@ -156,7 +156,8 @@
   "comfy.supported_models.models",
   "comfy.ldm.modules.attention.register_attention_function",
   "comfy.ldm.modules.attention.flash_attn_wrapper",
-  "comfy.model_management.cleanup_models_gc"
+  "comfy.model_management.cleanup_models_gc",
+  "comfy.text_encoders.tokenizer.FastTokenizer"
  ],
  "python": "3.12",
  "recipes": {
@@ -1799,6 +1800,7 @@
    "HunyuanVideo",
    "HunyuanVideo15",
    "Ideogram46",
+   "KandinskyImageSR",
    "LTXAV",
    "LTXV",
    "LatentFormat",
@@ -1878,6 +1880,7 @@
    "KOALA_700M",
    "Kandinsky5",
    "Kandinsky5Image",
+   "KandinskyImageSR",
    "Krea2",
    "LTXAV",
    "LTXV",

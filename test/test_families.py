@@ -38,12 +38,12 @@ def run_checks():
         print("rejected ", name, family.rejected)
 
     checks = {}
-    checks["116 registered classes, AceMusicFlash, Ideogram46, Direct3DV3, Direct3DV3_1_1 and SDXL_flux2 among them"] = len(models) == 116 and {"AceMusicFlash", "Ideogram46", "Direct3DV3", "Direct3DV3_1_1", "SDXL_flux2"} <= set(by_name)
+    checks["117 registered classes, AceMusicFlash, Ideogram46, Direct3DV3, Direct3DV3_1_1, KandinskyImageSR and SDXL_flux2 among them"] = len(models) == 117 and {"AceMusicFlash", "Ideogram46", "Direct3DV3", "Direct3DV3_1_1", "KandinskyImageSR", "SDXL_flux2"} <= set(by_name)
     with open(os.path.join(ROOT, "docs", "supported_models.md"), encoding="utf-8") as fh:
         doc_classes = set(re.findall(r"^\|\s*`([^`]+)`\s*\|", fh.read(), re.MULTILINE))
     expected_doc_classes = set(by_name) - {"SDXL_flux2"}
-    checks["docs/supported_models.md table covers all 115 upstream ComfyUI classes including Ideogram46"] = (
-        expected_doc_classes <= doc_classes and "Ideogram46" in doc_classes
+    checks["docs/supported_models.md table covers all 116 upstream ComfyUI classes including Ideogram46 and KandinskyImageSR"] = (
+        expected_doc_classes <= doc_classes and "Ideogram46" in doc_classes and "KandinskyImageSR" in doc_classes
     )
     checks["every class gives a descriptor or a rejection with its reason, without an exception"] = not failed and len(described) + len(rejected) == len(models) and all(f.name == f.cls == n for n, f in {**described, **rejected}.items())
     bare = {n for n, cls in by_name.items() if cls.latent_format is comfy.latent_formats.LatentFormat}

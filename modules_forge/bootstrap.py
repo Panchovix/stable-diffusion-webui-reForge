@@ -415,8 +415,9 @@ def initialize():
     import comfy.cli_args
     init_aimdo(comfy.cli_args.args)
 
-    from modules_forge.compat import ldm_patched_alias
+    from modules_forge.compat import ldm_patched_alias, tokenizer_compat
     ldm_patched_alias.install()
+    tokenizer_compat.install()
 
     import comfy.model_management as model_management
     from modules_forge import forge_memory, multigpu

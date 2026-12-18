@@ -264,6 +264,8 @@ def model_detection_error_hint(path, state_dict):
 
 
 def wrap_clip(clip, name, wrapper, source):
+    from modules_forge.compat import tokenizer_compat
+    tokenizer_compat.install()
     encoder = getattr(clip.cond_stage_model, name)
     slot = forge_clip.ClipSlot(
         tokenizer=getattr(clip.tokenizer, name).tokenizer,
