@@ -669,7 +669,7 @@ def load_vae(model, vae_file=None, vae_source="from unknown source"):
 
 def _reload_external_vae(filename, disable_dynamic=False):
     from comfy import sd as ldm_sd
-    from modules_forge import forge_loader, multigpu, qwen2d_vae
+    from modules_forge import forge_loader, mossfet_vae, multigpu, qwen2d_vae
 
     model_dirs.ensure_file_volume_available(filename, label="VAE", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
@@ -684,6 +684,8 @@ def _reload_external_vae(filename, disable_dynamic=False):
         with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
             if qwen2d_vae.is_qwen2d_vae(vae_dict_1):
                 rebuilt = qwen2d_vae.build_vae(metadata=meta, **vae_kwargs)
+            elif mossfet_vae.is_mossfet_vae(vae_dict_1):
+                rebuilt = mossfet_vae.build_vae(metadata=meta, **vae_kwargs)
             else:
                 rebuilt = ldm_sd.VAE(**vae_kwargs)
         rebuilt.throw_exception_if_invalid()
@@ -759,7 +761,7 @@ def _load_vae_dict(model, vae_dict_1, source_file=None):
 
 def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
     from comfy import sd as ldm_sd
-    from modules_forge import forge_loader, multigpu, qwen2d_vae
+    from modules_forge import forge_loader, mossfet_vae, multigpu, qwen2d_vae
 
     vae_opt = forge_loader.vae_dtype_option()
     dtype, opt_device = forge_loader.resolve_vae_dtype_and_device(vae_opt)
@@ -781,6 +783,8 @@ def _rebuild_vae(model, forge_vae, vae_dict_1, source_file=None):
     with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
         if qwen2d_vae.is_qwen2d_vae(vae_dict_1):
             rebuilt = qwen2d_vae.build_vae(metadata=meta, **vae_kwargs)
+        elif mossfet_vae.is_mossfet_vae(vae_dict_1):
+            rebuilt = mossfet_vae.build_vae(metadata=meta, **vae_kwargs)
         else:
             rebuilt = ldm_sd.VAE(**vae_kwargs)
     rebuilt.throw_exception_if_invalid()
@@ -988,8 +992,10 @@ def _normalize_vae_state_dict(sd: dict, source: str = "unknown") -> dict:
                 out = cand
                 break
 
-    # Convert diffusers VAE format to LDM format after prefix normalization.
-    if "decoder.up_blocks.0.resnets.0.norm1.weight" in out:
+    # Convert diffusers VAE format to LDM format after prefix normalization,
+    # except for MOSSFET VAEs whose extra decoder blocks are split by mossfet_vae.build_vae.
+    from modules_forge import mossfet_vae
+    if "decoder.up_blocks.0.resnets.0.norm1.weight" in out and not mossfet_vae.is_mossfet_vae(out):
         out = diffusers_convert.convert_vae_state_dict(out)
 
     return out

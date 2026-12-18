@@ -131,11 +131,14 @@ def _load_vae_with_metadata(path: str):
     import comfy.sd
     import comfy.utils
     from modules import sd_vae
-    from modules_forge import vae_nan
+    from modules_forge import mossfet_vae, vae_nan
 
     vae_nan.sync_disable_mmap()
     sd, metadata = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
-    vae = comfy.sd.VAE(sd=sd, metadata=metadata)
+    if mossfet_vae.is_mossfet_vae(sd):
+        vae = mossfet_vae.build_vae(sd=sd, metadata=metadata)
+    else:
+        vae = comfy.sd.VAE(sd=sd, metadata=metadata)
     vae.throw_exception_if_invalid()
     sd_vae.apply_vae_reflective_padding(vae)
     return vae

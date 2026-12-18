@@ -465,7 +465,7 @@ def _reload_role_vae(path, family=None, disable_dynamic=False):
 
 def load_vae(path, family=None):
     from modules import model_dirs
-    from modules_forge import family_hints, forge_loader, multigpu, qwen2d_vae, vae_nan
+    from modules_forge import family_hints, forge_loader, mossfet_vae, multigpu, qwen2d_vae, vae_nan
     model_dirs.ensure_file_volume_available(path, label="VAE", fresh=True)
     if path.lower().endswith('.gguf'):
         raise RuntimeError(f"{os.path.basename(path)}: {family_hints.REJECTED['gguf']}")
@@ -485,6 +485,8 @@ def load_vae(path, family=None):
     with forge_loader.comfy_load_overrides(vae_dtype_opt=forge_loader.effective_vae_dtype_option(device, vae_opt)):
         if qwen2d_vae.is_qwen2d_vae(sd):
             vae = qwen2d_vae.build_vae(sd=sd, metadata=metadata, **vae_kwargs)
+        elif mossfet_vae.is_mossfet_vae(sd):
+            vae = mossfet_vae.build_vae(sd=sd, metadata=metadata, **vae_kwargs)
         else:
             vae = comfy.sd.VAE(sd=sd, metadata=metadata, **vae_kwargs)
     vae.throw_exception_if_invalid()
