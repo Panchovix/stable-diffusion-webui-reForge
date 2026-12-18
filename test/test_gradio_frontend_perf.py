@@ -309,6 +309,7 @@ runCoreChecks().catch((err) => {
 def test_match_gradio_perf_asset():
     assert gfp.match_gradio_perf_asset("/assets/Blocks-MVtqv0lS.js") == "Blocks"
     assert gfp.match_gradio_perf_asset("/webui/assets/core-CxhDJ6TN.js") == "core"
+    assert gfp.match_gradio_perf_asset("/assets/Index-CZm3ttAA.js") == "Index"
     assert gfp.match_gradio_perf_asset("assets/Blocks-abc_123.js") == "Blocks"
     assert gfp.match_gradio_perf_asset("/assets/flowGraphMathBlocks-DppibCRE.js") is None
     assert gfp.match_gradio_perf_asset("/assets/mermaid.core-8yoUZAZ_.js") is None
@@ -385,6 +386,23 @@ def test_real_gradio_assets_patch_syntax_and_behavior():
         assert beh_chained.returncode == 0 and "NODE_CORE_BEHAVIOR_OK" in beh_chained.stdout, (
             beh_chained.stdout + beh_chained.stderr
         )
+
+        # Also verify Dropdown Index-*.js stale filtered_indices patch matches exactly 1 Index asset and passes node --check
+        index_matches = []
+        for idx_path in sorted(glob.glob(os.path.join(_gradio_assets_dir(), "Index-*.js"))):
+            raw_idx = open(idx_path, "rb").read()
+            patched_idx, ok_idx = gfp.patch_gradio_asset("Index", raw_idx)
+            if ok_idx:
+                index_matches.append((idx_path, patched_idx))
+                # Idempotent: second patch returns False
+                again_idx, again_ok = gfp.patch_gradio_asset("Index", patched_idx)
+                assert again_ok is False and again_idx == patched_idx
+                p_dd = os.path.join(tmpdir, "Index-dropdown-patched.mjs")
+                with open(p_dd, "wb") as f:
+                    f.write(patched_idx)
+                chk_dd = subprocess.run(["node", "--check", p_dd], capture_output=True, text=True)
+                assert chk_dd.returncode == 0, f"node --check failed on patched dropdown: {chk_dd.stderr}"
+        assert len(index_matches) == 1, f"Expected exactly 1 Dropdown Index-*.js asset to patch, got {len(index_matches)}"
 
 
 def test_non_matching_assets_fall_back_untouched():

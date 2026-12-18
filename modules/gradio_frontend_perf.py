@@ -13,7 +13,7 @@ import re
 
 PATCH_ETAG_SUFFIX = "-rfperf2"
 
-ASSET_PATH_RE = re.compile(r"(?:^|/)assets/(?P<kind>Blocks|core)-[^/]+\.js$")
+ASSET_PATH_RE = re.compile(r"(?:^|/)assets/(?P<kind>Blocks|core|Index)-[^/]+\.js$")
 
 _ID = r"[A-Za-z_$][\w$]*"
 _PRIV = r"#[A-Za-z_$][\w$]*"
@@ -273,6 +273,41 @@ def patch_core_js(text: str) -> tuple[str, bool]:
     return out, True
 
 
+def patch_dropdown_js(text: str) -> tuple[str, bool]:
+    """Guard stale filtered_indices in Gradio 6 DropdownOptions when choices shrink."""
+    if "filtered_indices" not in text or "aria-label" not in text:
+        return text, False
+    pattern = re.compile(
+        rf"(?P<before_each>{_ID}\({_ID},\d+,\(\)=>)"
+        rf"(?P<props>{_ID})\.filtered_indices"
+        rf"(?P<mid1>,{_ID},\({_ID},(?P<item>{_ID}),{_ID}\)=>\{{.{{0,500}}?"
+        rf"[`'\"]aria-label[`'\"],)"
+        rf"(?P=props)\.choices\[(?P<get>{_ID})\((?P=item)\)\]\[0\]"
+        rf"(?P<mid2>.{{0,300}}?\$\{{)"
+        rf"(?P=props)\.choices\[(?P=get)\((?P=item)\)\]\[0\]"
+        rf"(?P<after>\?\?[`'\"][`'\"]\}})",
+        re.DOTALL,
+    )
+    matches = list(pattern.finditer(text))
+    if len(matches) != 1:
+        return text, False
+    m = matches[0]
+    props = m.group("props")
+    item = m.group("item")
+    get_fn = m.group("get")
+    repl = (
+        f"{m.group('before_each')}"
+        f"{props}.filtered_indices.filter(_i=>_i<{props}.choices.length)"
+        f"{m.group('mid1')}"
+        f"{props}.choices[{get_fn}({item})]?.[0]??\"\""
+        f"{m.group('mid2')}"
+        f"{props}.choices[{get_fn}({item})]?.[0]"
+        f"{m.group('after')}"
+    )
+    out = text[: m.start()] + repl + text[m.end() :]
+    return out, True
+
+
 def patch_gradio_asset(kind: str, raw_bytes: bytes) -> tuple[bytes, bool]:
     """Patch a Gradio frontend JS asset payload if its structure matches."""
     try:
@@ -284,6 +319,8 @@ def patch_gradio_asset(kind: str, raw_bytes: bytes) -> tuple[bytes, bool]:
         patched_text, patched = patch_blocks_js(text)
     elif kind == "core":
         patched_text, patched = patch_core_js(text)
+    elif kind == "Index":
+        patched_text, patched = patch_dropdown_js(text)
     else:
         return raw_bytes, False
 
