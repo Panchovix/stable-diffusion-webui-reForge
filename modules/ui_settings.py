@@ -323,6 +323,7 @@ class UiSettings:
             previous_section = None
             current_tab = None
             current_row = None
+            used_section_ids = set()
             with gr.Tabs(elem_id="settings"):
                 for i, (k, item) in enumerate(opts.data_labels.items()):
                     section_must_be_skipped = item.section[0] is None
@@ -336,9 +337,17 @@ class UiSettings:
                             current_row.__exit__()
                             current_tab.__exit__()
 
-                        current_tab = gr.TabItem(elem_id=f"settings_{elem_id}", label=text)
+                        section_elem_id = elem_id
+                        if section_elem_id in used_section_ids:
+                            suffix = 2
+                            while f"{elem_id}_{suffix}" in used_section_ids:
+                                suffix += 1
+                            section_elem_id = f"{elem_id}_{suffix}"
+                        used_section_ids.add(section_elem_id)
+
+                        current_tab = gr.TabItem(elem_id=f"settings_{section_elem_id}", label=text)
                         current_tab.__enter__()
-                        current_row = gr.Column(elem_id=f"column_settings_{elem_id}", variant='compact')
+                        current_row = gr.Column(elem_id=f"column_settings_{section_elem_id}", variant='compact')
                         current_row.__enter__()
 
                         previous_section = item.section

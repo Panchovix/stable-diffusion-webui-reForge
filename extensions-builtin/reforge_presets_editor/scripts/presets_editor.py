@@ -519,23 +519,37 @@ class PresetsEditorUI:
 
         return interface
 
+    def form_outputs(self):
+        return [*self.form_fields, self.json_preview]
+
+    def form_updates_for(self, preset):
+        return _dict_to_form(preset)
+
+    def form_noop_updates(self):
+        return [gr.update() for _ in self.form_outputs()]
+
     def bind_demo_events(self, demo, tabs, sync_dropdowns, refresh_dropdown_updates, status_targets):
         """Wire cross-tab actions once demo Blocks are assembled."""
 
-        def _refresh_all():
+        def _refresh_all(selected_name):
             ckpts, tes, vaes = _model_choices()
+            try:
+                preset = user_presets.get_preset(selected_name)
+            except (RuntimeError, OSError) as exc:
+                raise gr.Error(str(exc)) from exc
             return [
                 *refresh_dropdown_updates(),
                 gr.update(choices=ckpts),
                 gr.update(choices=tes),
                 gr.update(choices=vaes),
+                *_dict_to_form(preset),
                 *[user_presets._format_status("Presets and model lists refreshed") for _ in status_targets],
             ]
 
         self.refresh_btn.click(
             fn=_refresh_all,
-            inputs=[],
-            outputs=[*sync_dropdowns, self.checkpoint_comp, self.te_comp, self.vae_comp, *status_targets],
+            inputs=[self.select],
+            outputs=[*sync_dropdowns, self.checkpoint_comp, self.te_comp, self.vae_comp, *self.form_outputs(), *status_targets],
             show_progress=False,
         )
 

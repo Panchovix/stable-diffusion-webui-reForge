@@ -7,12 +7,12 @@
  */
 (function () {
     const cnetAllAccordions = new Set();
-    const cnetInitializedTabs = new WeakSet();
+    const cnetInitializedTabs = new WeakMap();
 
     function hasControlNetMutation(mutations) {
         if (!Array.isArray(mutations)) return true;
         for (const record of mutations) {
-            if (record.target && record.target.nodeType === 1 && record.target.closest && record.target.closest('#controlnet')) {
+            if (record.target && record.target.nodeType === 1 && record.target.closest && record.target.closest('#controlnet, .cnet-unit-enabled-accordion')) {
                 return true;
             }
             if (!record.addedNodes) continue;
@@ -23,10 +23,12 @@
                     (n.classList && (
                         n.classList.contains('cnet-modal-open') ||
                         n.classList.contains('cnet-modal-close') ||
-                        n.classList.contains('cnet-input-image-group')
+                        n.classList.contains('cnet-input-image-group') ||
+                        n.classList.contains('cnet-unit-enabled-accordion') ||
+                        n.classList.contains('input-accordion-checkbox')
                     )) ||
-                    (n.closest && n.closest('#controlnet')) ||
-                    (n.querySelector && n.querySelector('#controlnet, .cnet-modal-open, .cnet-modal-close'))
+                    (n.closest && n.closest('#controlnet, .cnet-unit-enabled-accordion')) ||
+                    (n.querySelector && n.querySelector('#controlnet, .cnet-modal-open, .cnet-modal-close, .cnet-unit-enabled-accordion, .input-accordion-checkbox'))
                 ) {
                     return true;
                 }
@@ -64,58 +66,62 @@
                 this.isImg2Img = Boolean((tab.querySelector('.cnet-mask-upload')?.id || accordion.closest('#img2img_controlnet')?.id || '').includes('img2img'));
 
                 this.enabledAccordionCheckbox = tab.querySelector('.input-accordion-checkbox');
-                this.enabledCheckbox = tab.querySelector('.cnet-unit-enabled input');
-                this.inputImage = tab.querySelector('.cnet-input-image-group .cnet-image input[type="file"]');
-                this.inputImageContainer = tab.querySelector('.cnet-input-image-group .cnet-image');
-                this.generatedImageGroup = tab.querySelector('.cnet-generated-image-group');
-                this.maskImageGroup = tab.querySelector('.cnet-mask-image-group');
-                this.inputImageGroup = tab.querySelector('.cnet-input-image-group');
-                this.controlTypeRadios = tab.querySelectorAll('.controlnet_control_type_filter_group input[type="radio"]');
-                this.resizeModeRadios = tab.querySelectorAll('.controlnet_resize_mode_radio input[type="radio"]');
-                this.runPreprocessorButton = tab.querySelector('.cnet-run-preprocessor');
+                this.enabledCheckbox = null;
+                this.inputImage = null;
+                this.inputImageContainer = null;
+                this.generatedImageGroup = null;
+                this.maskImageGroup = null;
+                this.inputImageGroup = null;
+                this.controlTypeRadios = [];
+                this.resizeModeRadios = [];
+                this.runPreprocessorButton = null;
+                this._boundElements = new WeakSet();
 
                 this.tabs = tab.parentNode;
                 this.tabIndex = childIndex(tab);
 
-                if (this.enabledAccordionCheckbox) {
-                    // By default the InputAccordion checkbox is linked with the state
-                    // of accordion's open/close state. To disable this link, we can
-                    // simulate click to check the checkbox and uncheck it.
-                    this.enabledAccordionCheckbox.click();
-                    this.enabledAccordionCheckbox.click();
-                }
+                this.attachHeaderCheckboxListener();
+                this.bindInnerControls();
+                this.attachA1111SendInfoObserver();
+                this.attachAccordionStateObserver();
+                this.updateActiveState();
+                this.updateActiveUnitCount();
+            }
 
-                this.sync_enabled_checkbox();
+            bindInnerControls() {
+                this.enabledCheckbox = this.tab.querySelector('.cnet-unit-enabled input');
+                this.inputImage = this.tab.querySelector('.cnet-input-image-group .cnet-image input[type="file"]');
+                this.inputImageContainer = this.tab.querySelector('.cnet-input-image-group .cnet-image');
+                this.generatedImageGroup = this.tab.querySelector('.cnet-generated-image-group');
+                this.maskImageGroup = this.tab.querySelector('.cnet-mask-image-group');
+                this.inputImageGroup = this.tab.querySelector('.cnet-input-image-group');
+                this.controlTypeRadios = this.tab.querySelectorAll('.controlnet_control_type_filter_group input[type="radio"]');
+                this.resizeModeRadios = this.tab.querySelectorAll('.controlnet_resize_mode_radio input[type="radio"]');
+                this.runPreprocessorButton = this.tab.querySelector('.cnet-run-preprocessor');
+
                 this.attachEnabledButtonListener();
                 this.attachControlTypeRadioListener();
                 this.attachImageUploadListener();
                 this.attachImageStateChangeObserver();
-                this.attachA1111SendInfoObserver();
                 this.attachPresetDropdownObserver();
-                this.attachAccordionStateObserver();
             }
 
-            /**
-             * Sync the states of enabledCheckbox and enabledAccordionCheckbox.
-             */
-            sync_enabled_checkbox() {
-                if (!this.enabledCheckbox || !this.enabledAccordionCheckbox) return;
-                this.enabledCheckbox.addEventListener("change", () => {
-                    if (this.enabledAccordionCheckbox.checked != this.enabledCheckbox.checked) {
-                        this.enabledAccordionCheckbox.click();
-                    }
-                });
-                this.enabledAccordionCheckbox.addEventListener("change", () => {
-                    if (this.enabledCheckbox.checked != this.enabledAccordionCheckbox.checked) {
-                        this.enabledCheckbox.click();
-                    }
-                });
+            attachHeaderCheckboxListener() {
+                if (!this.enabledAccordionCheckbox || this._boundElements.has(this.enabledAccordionCheckbox)) return;
+                this._boundElements.add(this.enabledAccordionCheckbox);
+                const onHeaderToggle = () => {
+                    this.updateActiveState();
+                    this.updateActiveUnitCount();
+                };
+                this.enabledAccordionCheckbox.addEventListener('change', onHeaderToggle);
+                this.enabledAccordionCheckbox.addEventListener('input', onHeaderToggle);
+                this.enabledAccordionCheckbox.addEventListener('input-accordion-sync', onHeaderToggle);
             }
             /**
              * Get the span that has text "Unit {X}".
              */
             getUnitHeaderTextElement() {
-                return this.tab.querySelector('.label-wrap > span');
+                return this.tab.querySelector(':scope > .label-wrap > span') || this.tab.querySelector('.label-wrap > span');
             }
 
             getActiveControlType() {
@@ -127,11 +133,17 @@
                 return undefined;
             }
 
+            isUnitEnabled() {
+                if (this.enabledAccordionCheckbox) return Boolean(this.enabledAccordionCheckbox.checked);
+                if (this.enabledCheckbox) return Boolean(this.enabledCheckbox.checked);
+                return false;
+            }
+
             updateActiveState() {
                 const unitHeader = this.getUnitHeaderTextElement();
                 if (!unitHeader) return;
 
-                if (this.enabledCheckbox.checked) {
+                if (this.isUnitEnabled()) {
                     unitHeader.classList.add('cnet-unit-active');
                 } else {
                     unitHeader.classList.remove('cnet-unit-active');
@@ -148,14 +160,16 @@
                     return activeUnitCount;
                 }
 
-                const checkboxes = this.accordion.querySelectorAll('.cnet-unit-enabled input');
-                const span = this.accordion.querySelector('.label-wrap span');
+                let checkboxes = this.accordion.querySelectorAll('.input-accordion .input-accordion-checkbox');
+                if (!checkboxes.length) {
+                    checkboxes = this.accordion.querySelectorAll('.cnet-unit-enabled input');
+                }
+                const span = this.accordion.querySelector(':scope > .label-wrap > span');
                 if (!span) return;
 
-                // Remove existing badge.
-                if (span.childNodes.length !== 1) {
-                    span.removeChild(span.lastChild);
-                }
+                // Remove existing badge without touching sibling nodes.
+                span.querySelectorAll('.cnet-badge').forEach(el => el.remove());
+
                 // Add new badge if necessary.
                 const activeUnitCount = getActiveUnitCount(checkboxes);
                 if (activeUnitCount > 0) {
@@ -263,7 +277,9 @@
             }
 
             attachEnabledButtonListener() {
-                this.enabledCheckbox?.addEventListener('change', () => {
+                if (!this.enabledCheckbox || this._boundElements.has(this.enabledCheckbox)) return;
+                this._boundElements.add(this.enabledCheckbox);
+                this.enabledCheckbox.addEventListener('change', () => {
                     this.updateActiveState();
                     this.updateActiveUnitCount();
                 });
@@ -271,6 +287,8 @@
 
             attachControlTypeRadioListener() {
                 for (const radio of this.controlTypeRadios) {
+                    if (this._boundElements.has(radio)) continue;
+                    this._boundElements.add(radio);
                     radio.addEventListener('change', () => {
                         this.updateActiveControlType();
                     });
@@ -279,23 +297,31 @@
 
             attachImageUploadListener() {
                 // Automatically check `enable` checkbox when image is uploaded.
-                this.inputImage?.addEventListener('change', (event) => {
-                    if (!event.target.files) return;
-                    if (this.enabledCheckbox && !this.enabledCheckbox.checked)
-                        this.enabledCheckbox.click();
-                });
+                if (this.inputImage && !this._boundElements.has(this.inputImage)) {
+                    this._boundElements.add(this.inputImage);
+                    this.inputImage.addEventListener('change', (event) => {
+                        if (!event.target.files) return;
+                        if (this.enabledCheckbox && !this.enabledCheckbox.checked)
+                            this.enabledCheckbox.click();
+                    });
+                }
 
                 // Automatically check `enable` checkbox when JSON pose file is uploaded.
-                this.tab.querySelector('.cnet-upload-pose input')?.addEventListener('change', (event) => {
-                    if (!event.target.files) return;
-                    if (this.enabledCheckbox && !this.enabledCheckbox.checked)
-                        this.enabledCheckbox.click();
-                });
+                const poseInput = this.tab.querySelector('.cnet-upload-pose input');
+                if (poseInput && !this._boundElements.has(poseInput)) {
+                    this._boundElements.add(poseInput);
+                    poseInput.addEventListener('change', (event) => {
+                        if (!event.target.files) return;
+                        if (this.enabledCheckbox && !this.enabledCheckbox.checked)
+                            this.enabledCheckbox.click();
+                    });
+                }
             }
 
             attachImageStateChangeObserver() {
                 const image = this.inputImageContainer?.querySelector('img.forge-image');
-                if (!image || !this.runPreprocessorButton) return;
+                if (!image || !this.runPreprocessorButton || this._boundElements.has(image)) return;
+                this._boundElements.add(image);
                 let hadImage = false;
                 new MutationObserver(() => {
                     const hasImage = !!canvasImageSrc(image);
@@ -345,7 +371,8 @@
 
             attachPresetDropdownObserver() {
                 const presetDropDown = this.tab.querySelector('.cnet-preset-dropdown');
-                if (!presetDropDown) return;
+                if (!presetDropDown || this._boundElements.has(presetDropDown)) return;
+                this._boundElements.add(presetDropDown);
 
                 new MutationObserver((mutationsList) => {
                     for (const mutation of mutationsList) {
@@ -367,6 +394,8 @@
              * Observer that triggers when the ControlNetUnit's accordion(tab) closes.
              */
             attachAccordionStateObserver() {
+                const unitLabelWrap = this.tab.querySelector(':scope > .label-wrap') || this.tab.querySelector('.label-wrap');
+                if (!unitLabelWrap) return;
                 new MutationObserver((mutationsList) => {
                     for(const mutation of mutationsList) {
                         if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
@@ -381,10 +410,11 @@
                             }
                         }
                     }
-                }).observe(this.tab.querySelector('.label-wrap'), { attributes: true, attributeFilter: ['class'] });
+                }).observe(unitLabelWrap, { attributes: true, attributeFilter: ['class'] });
             }
 
             onAccordionOpen() {
+                this.bindInnerControls();
                 this.updateInputImageThumbnail();
             }
 
@@ -394,15 +424,19 @@
         }
 
         gradioApp().querySelectorAll('#controlnet').forEach(accordion => {
-            const labelWrap = accordion.querySelector(':scope > .label-wrap') || accordion.querySelector('.label-wrap');
-            if (!labelWrap) return;
-
             for (const tab of accordion.querySelectorAll('.input-accordion')) {
-                if (cnetInitializedTabs.has(tab)) continue;
-                if (!tab.querySelector('.input-accordion-checkbox') || !tab.querySelector('.cnet-unit-enabled input') || !tab.querySelector('.cnet-input-image-group')) continue;
-                cnetInitializedTabs.add(tab);
-                new ControlNetUnitTab(tab, accordion);
+                if (!tab.querySelector('.input-accordion-checkbox')) continue;
+                let unitTab = cnetInitializedTabs.get(tab);
+                if (!unitTab) {
+                    unitTab = new ControlNetUnitTab(tab, accordion);
+                    cnetInitializedTabs.set(tab, unitTab);
+                } else {
+                    unitTab.bindInnerControls();
+                }
             }
+
+            const labelWrap = accordion.querySelector(':scope > .label-wrap');
+            if (!labelWrap) return;
 
             if (cnetAllAccordions.has(accordion)) return;
             cnetAllAccordions.add(accordion);
@@ -414,7 +448,7 @@
                     setTimeout(autoOpenUnit0, 30);
                     return;
                 }
-                if (unitNodes.every(tab => !tab.querySelector('.cnet-unit-enabled input')?.checked && !tab.querySelector('.label-wrap')?.classList.contains('open'))) {
+                if (unitNodes.every(tab => !tab.querySelector('.input-accordion-checkbox')?.checked && !tab.querySelector('.cnet-unit-enabled input')?.checked && !tab.querySelector('.label-wrap')?.classList.contains('open'))) {
                     unitNodes[0].querySelector('.label-wrap')?.click();
                 }
             };

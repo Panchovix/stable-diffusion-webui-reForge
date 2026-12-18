@@ -1205,13 +1205,13 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
         if hr_mu_by_resolution is not None:
             mu_outputs = [controls.mu_by_resolution, hr_mu_by_resolution] + ([hr_family_row] if hr_family_row is not None else [])
             controls.variant.change(
-                fn=lambda var, _row=(hr_family_row is not None): mu_and_hr_visible(var, include_row=_row),
+                fn=lambda var, _row=(hr_family_row is not None), _kinds=kinds: mu_and_hr_visible(var, include_row=_row, kinds=_kinds),
                 inputs=[controls.variant],
                 outputs=mu_outputs,
                 show_progress=False,
             )
         else:
-            controls.variant.change(fn=mu_visible, inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
+            controls.variant.change(fn=lambda var, _kinds=kinds: mu_visible(var, kinds=_kinds), inputs=[controls.variant], outputs=[controls.mu_by_resolution], show_progress=False)
     if controls.variant is not None and controls.expert_boundary is not None:
         def boundary_for_variant(variant):
             model, family, _ = loaded()
@@ -1253,36 +1253,49 @@ def bind_controls(tabname, controls, width, height, sampler, scheduler, steps, c
         controls.enhance.click(fn=wrap_queued_call(enhance), inputs=enhance_inputs, outputs=[prompt], show_progress=False)
 
 
-def _resolve_active_family_sampling():
+def _resolve_active_checkpoint():
     from modules import sd_models
-    _, family, sampling = loaded()
-    if family is None and sd_models.is_deferred_load_mode():
+    model, family, sampling = loaded()
+    loaded_info = getattr(model, 'sd_checkpoint_info', None)
+    active_info = loaded_info
+    if sd_models.is_deferred_load_mode():
         eff_info, eff_family, eff_sampling = effective({})
-        if eff_info is not None:
+        if eff_info is not None and (loaded_info is None or getattr(eff_info, 'filename', None) != getattr(loaded_info, 'filename', None)):
+            model = None
+            active_info = eff_info
             family = eff_family
             sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
+    return model, active_info, family, sampling
+
+
+def _resolve_active_family_sampling():
+    _, _, family, sampling = _resolve_active_checkpoint()
     return family, sampling
 
 
-def mu_visible(variant):
-    family, _ = _resolve_active_family_sampling()
-    return gr.update(visible=family is not None and mu_default(family, variant) is not None)
+def mu_visible(variant, kinds=None):
+    _, _, family, _ = _resolve_active_checkpoint()
+    active_family = family if (family is not None and (kinds is None or family.kind in kinds)) else None
+    return gr.update(visible=active_family is not None and mu_default(active_family, variant) is not None)
 
 
-def mu_and_hr_visible(variant, include_row=True):
-    family, sampling = _resolve_active_family_sampling()
-    has_mu = family is not None and mu_default(family, variant) is not None
+def mu_and_hr_visible(variant, include_row=True, kinds=None):
+    model, active_info, family, sampling = _resolve_active_checkpoint()
+    active_family = family if (family is not None and (kinds is None or family.kind in kinds)) else None
+    has_mu = active_family is not None and mu_default(active_family, variant) is not None
     if not include_row:
         return gr.update(visible=has_mu), gr.update(visible=has_mu)
-    has_shift = family is not None and sampling is not None and shift_label(sampling) is not None
-    return gr.update(visible=has_mu), gr.update(visible=has_mu), gr.update(visible=has_shift or has_mu)
+    has_shift = active_family is not None and sampling is not None and shift_label(sampling) is not None
+    classic = classic_info_sampling(model, active_info) if (active_family is None and kinds is None) else None
+    has_classic = classic is not None and classic.get('kind') in ('v', 'flow')
+    return gr.update(visible=has_mu), gr.update(visible=has_mu), gr.update(visible=has_shift or has_mu or has_classic)
 
 
 def references_visible(variant):
     from modules_forge import family_ui
-    model, family, sampling = loaded()
+    _, active_info, family, _ = _resolve_active_checkpoint()
     if family is not None and variant not in (family.variants or {}):
-        variant = detect_variant(family, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None))
+        variant = detect_variant(family, getattr(active_info, 'filename', None))
     return gr.update(visible=family is not None and family_ui.takes_references(family, variant))
 
 
@@ -1471,16 +1484,7 @@ def refresh(previous, *values, skip_unchanged=False):
     from modules import sd_models
     from modules_forge import family_ui
 
-    model, family, sampling = loaded()
-    loaded_info = getattr(model, 'sd_checkpoint_info', None)
-    active_info = loaded_info
-    if sd_models.is_deferred_load_mode():
-        eff_info, eff_family, eff_sampling = effective({})
-        if eff_info is not None and (loaded_info is None or getattr(eff_info, 'filename', None) != getattr(loaded_info, 'filename', None)):
-            model = None
-            active_info = eff_info
-            family = eff_family
-            sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
+    model, active_info, family, sampling = _resolve_active_checkpoint()
     title = getattr(active_info, 'title', None)
     ident = getattr(active_info, 'filename', None) or title
     key = (

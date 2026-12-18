@@ -110,7 +110,7 @@ class InputAccordionImpl(gr.Checkbox):
     global_index = 0
 
     @wraps(gr.Checkbox.__init__)
-    def __init__(self, value=None, setup=False, **kwargs):
+    def __init__(self, value=None, setup=False, unlinked=False, **kwargs):
         if not setup:
             super().__init__(value=value, **kwargs)
             return
@@ -130,6 +130,21 @@ class InputAccordionImpl(gr.Checkbox):
             self.accordion_id = unique_id
         InputAccordionImpl.accordion_id_set.add(self.accordion_id)
 
+        user_classes = kwargs.get("elem_classes")
+        if isinstance(user_classes, str):
+            extra_classes = [user_classes]
+        elif user_classes:
+            extra_classes = list(user_classes)
+        else:
+            extra_classes = []
+
+        accordion_classes = ["input-accordion"]
+        if unlinked:
+            accordion_classes.append("input-accordion-unlinked")
+        for cls in extra_classes:
+            if cls and cls not in accordion_classes:
+                accordion_classes.append(cls)
+
         kwargs_checkbox = {
             **kwargs,
             "elem_id": f"{self.accordion_id}-checkbox",
@@ -143,7 +158,7 @@ class InputAccordionImpl(gr.Checkbox):
             **kwargs,
             "elem_id": self.accordion_id,
             "label": kwargs.get('label', 'Accordion'),
-            "elem_classes": ['input-accordion'],
+            "elem_classes": accordion_classes,
             "open": value,
         }
 

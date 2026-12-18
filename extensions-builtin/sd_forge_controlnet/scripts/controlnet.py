@@ -161,8 +161,15 @@ class ControlNetForForgeOfficial(scripts.Script):
                             value=False,
                             label=f"ControlNet Unit {i}",
                             elem_classes=["cnet-unit-enabled-accordion"],  # Class on accordion
-                        ):
-                            group = ControlNetUiGroup(is_img2img, default_unit, photopea, tabname=gen_type)
+                            unlinked=True,
+                        ) as unit_accordion:
+                            group = ControlNetUiGroup(
+                                is_img2img,
+                                default_unit,
+                                photopea,
+                                tabname=gen_type,
+                                unit_accordion=unit_accordion,
+                            )
                             ui_groups.append(group)
                             controls.append(group.render(f"ControlNet-{i}", elem_id_tabname))
 

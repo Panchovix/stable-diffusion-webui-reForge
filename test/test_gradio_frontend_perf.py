@@ -267,6 +267,35 @@ async function runCoreChecks() {
     assert.strictEqual(patchedTree._nm, null, "reload() must invalidate _nm");
     assert.strictEqual(patchedTree._find(2).props.props.value, "hello");
 
+    // (2c-iv) render_previously_invisible_children must sync live component state (#m)
+    // before pushing tree props (#p) so text typed before requestAnimationFrame is not clobbered.
+    {
+        const rafQueue = [];
+        globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+        let liveSearchVal = "";
+        let pushedProps = null;
+        patchedTree.register_component(
+            9,
+            (props) => {
+                pushedProps = props;
+                if ("value" in props) liveSearchVal = props.value;
+            },
+            async () => ({ value: liveSearchVal })
+        );
+        const renderPromise = patchedTree.render_previously_invisible_children(8);
+        // Wait until requestAnimationFrame is queued, then simulate the user typing before rAF fires.
+        for (let i = 0; i < 6 && rafQueue.length === 0; i++) {
+            await Promise.resolve();
+        }
+        assert.strictEqual(rafQueue.length, 1, "Expected render_previously_invisible_children to wait on rAF");
+        liveSearchVal = "live previews";
+        rafQueue.shift()();
+        await renderPromise;
+        assert.strictEqual(liveSearchVal, "live previews", "Patched render_previously_invisible_children must preserve user edits typed before rAF");
+        assert.strictEqual(pushedProps && pushedProps.value, "live previews");
+        assert.strictEqual(patchedTree._find(9).props.props.value, "live previews");
+    }
+
     console.log("NODE_CORE_BEHAVIOR_OK");
 }
 
@@ -380,18 +409,18 @@ def test_non_matching_assets_fall_back_untouched():
 
 
 def test_etag_helpers():
-    assert gfp.make_patched_etag('"abc123"', b"data") == '"abc123-rfperf1"'
-    assert gfp.make_patched_etag('W/"abc123"', b"data") == 'W/"abc123-rfperf1"'
-    assert gfp.make_patched_etag("6.33.0", b"data") == '"6.33.0-rfperf1"'
+    assert gfp.make_patched_etag('"abc123"', b"data") == '"abc123-rfperf2"'
+    assert gfp.make_patched_etag('W/"abc123"', b"data") == 'W/"abc123-rfperf2"'
+    assert gfp.make_patched_etag("6.33.0", b"data") == '"6.33.0-rfperf2"'
     fallback = gfp.make_patched_etag(None, b"data")
-    assert fallback.startswith('"') and fallback.endswith('-rfperf1"')
+    assert fallback.startswith('"') and fallback.endswith('-rfperf2"')
 
-    assert gfp.etag_matches_if_none_match('"abc-rfperf1"', '"abc-rfperf1"') is True
-    assert gfp.etag_matches_if_none_match('W/"abc-rfperf1"', '"abc-rfperf1"') is True
-    assert gfp.etag_matches_if_none_match('"other", "abc-rfperf1"', '"abc-rfperf1"') is True
-    assert gfp.etag_matches_if_none_match("*", '"abc-rfperf1"') is True
-    assert gfp.etag_matches_if_none_match('"abc"', '"abc-rfperf1"') is False
-    assert gfp.etag_matches_if_none_match("", '"abc-rfperf1"') is False
+    assert gfp.etag_matches_if_none_match('"abc-rfperf2"', '"abc-rfperf2"') is True
+    assert gfp.etag_matches_if_none_match('W/"abc-rfperf2"', '"abc-rfperf2"') is True
+    assert gfp.etag_matches_if_none_match('"other", "abc-rfperf2"', '"abc-rfperf2"') is True
+    assert gfp.etag_matches_if_none_match("*", '"abc-rfperf2"') is True
+    assert gfp.etag_matches_if_none_match('"abc"', '"abc-rfperf2"') is False
+    assert gfp.etag_matches_if_none_match("", '"abc-rfperf2"') is False
 
 
 def _asgi_request_raw(app, path: str, query_string: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None):
@@ -509,7 +538,7 @@ def test_gradio_frontend_perf_middleware_real_assets_etag_304_and_no_double_gzip
         assert hits["blocks"] == 1
         assert hdrs.get("content-encoding") == "gzip"
         assert int(hdrs["content-length"]) == len(wire_body)
-        assert hdrs["etag"].endswith('-rfperf1"')
+        assert hdrs["etag"].endswith('-rfperf2"')
         vary_tokens = [t.strip().lower() for t in hdrs.get("vary", "").split(",") if t.strip()]
         assert vary_tokens.count("accept-encoding") == 1
         # Decompress ONCE -> must equal exact patched UTF-8 JS (proves NO double-gzip and NO brotli corruption!)
@@ -545,7 +574,7 @@ def test_gradio_frontend_perf_middleware_real_assets_etag_304_and_no_double_gzip
         assert hits["blocks"] == 1
 
         # 4. Stale unpatched ETag must NOT get 304; must return 200 with patched asset
-        orig_etag = blocks_etag.replace("-rfperf1", "")
+        orig_etag = blocks_etag.replace("-rfperf2", "")
         status_stale, hdrs_stale, wire_stale = _asgi_request(
             app,
             f"/assets/{blocks_name}",
@@ -568,7 +597,7 @@ def test_gradio_frontend_perf_middleware_real_assets_etag_304_and_no_double_gzip
         assert hits["core"] == 1
         assert c_hdrs.get("content-encoding") == "gzip"
         assert int(c_hdrs["content-length"]) == len(c_wire)
-        assert c_hdrs["etag"].endswith('-rfperf1"')
+        assert c_hdrs["etag"].endswith('-rfperf2"')
         assert gzip.decompress(c_wire) == core_expected
 
         # 6. Cache miss when client already has patched ETag (e.g., after server restart) -> 304 after populating cache
@@ -641,8 +670,8 @@ def test_gradio_frontend_perf_middleware_chains_with_ui_core_route():
         assert status == 200
         assert hdrs.get("content-encoding") == "gzip"
         assert int(hdrs["content-length"]) == len(wire_body)
-        assert hdrs["etag"].endswith('-rfperf1"')
-        assert "-reforge-o1-rfperf1" in hdrs["etag"]
+        assert hdrs["etag"].endswith('-rfperf2"')
+        assert "-reforge-o1-rfperf2" in hdrs["etag"]
         assert gzip.decompress(wire_body) == expected_chained
 
         # 304 on matching chained ETag

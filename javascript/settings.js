@@ -380,6 +380,11 @@ function setupSettingsSearch() {
         });
     }
 
+    const hadFocus = document.activeElement === editTextarea;
+    const selStart = hadFocus ? editTextarea.selectionStart : null;
+    const selEnd = hadFocus ? editTextarea.selectionEnd : null;
+    const preTyped = editTextarea.value || "";
+
     onEdit('settingsSearch', editTextarea, 250, runSettingsSearch);
 
     initSettingsParamGroupSelectors();
@@ -387,6 +392,18 @@ function setupSettingsSearch() {
     settings_tabs.insertBefore(edit, settings_tabs.firstChild);
     settings_tabs.appendChild(buttonShowAllPages);
     setupSettingsCategories();
+
+    if (hadFocus && document.activeElement !== editTextarea) {
+        editTextarea.focus({ preventScroll: true });
+        if (typeof selStart === "number" && typeof selEnd === "number") {
+            try {
+                editTextarea.setSelectionRange(selStart, selEnd);
+            } catch (e) {}
+        }
+    }
+    if (preTyped.trim() !== "") {
+        runSettingsSearch();
+    }
 
     buttonShowAllPages.addEventListener("click", settingsShowAllTabs);
     settingsTabButtons().forEach(function(btn) {

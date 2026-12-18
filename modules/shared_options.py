@@ -504,7 +504,7 @@ It is displayed in UI below the image. To use infotext, paste it into the prompt
 
 }))
 
-options_templates.update(options_section(('ui', "Live previews", "ui"), {
+options_templates.update(options_section(('ui_live_previews', "Live previews", "ui"), {
     "show_progressbar": OptionInfo(True, "Show progressbar"),
     "live_previews_enable": OptionInfo(True, "Show live previews of the created image"),
     "live_previews_image_format": OptionInfo("png", "Live preview file format", gr.Radio, {"choices": ["jpeg", "png", "webp"]}),

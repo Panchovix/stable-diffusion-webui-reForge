@@ -1803,27 +1803,57 @@ def bind_demo(demo, settings, load_hooks=None):
     if editor is not None and _in_demo(demo, editor.status):
         status_targets.append(editor.status)
 
+    editor_form_outputs = (
+        editor.form_outputs()
+        if (editor is not None and hasattr(editor, "form_outputs") and all(_in_demo(demo, c) for c in editor.form_outputs()))
+        else []
+    )
+
+    def _editor_form_updates(preset):
+        if not editor_form_outputs:
+            return []
+        return editor.form_updates_for(preset)
+
+    def _editor_form_noops():
+        if not editor_form_outputs:
+            return []
+        return editor.form_noop_updates()
+
     if quickbar is not None:
         wire_apply(quickbar.dropdown.input, quickbar.dropdown, status_targets)
         wire_apply(quickbar.apply_btn.click, quickbar.dropdown, status_targets)
 
+        quickbar_refresh_inputs = [editor.select] if editor_form_outputs else []
+        quickbar_refresh_outputs = [*sync_dropdowns, *editor_form_outputs, *status_targets]
+
+        def refresh_quickbar(*args):
+            ed_updates = []
+            if editor_form_outputs:
+                sel = args[0] if args else NONE_CHOICE
+                try:
+                    ed_updates = _editor_form_updates(get_preset(sel))
+                except (RuntimeError, OSError):
+                    ed_updates = _editor_form_noops()
+            msg = _format_status("Presets refreshed")
+            return _gradio_return(quickbar_refresh_outputs, [*refresh_dropdown_updates(), *ed_updates, *[msg for _ in status_targets]])
+
         quickbar.refresh_btn.click(
-            fn=lambda: [*refresh_dropdown_updates(), _format_status("Presets refreshed")],
-            inputs=[],
-            outputs=[*sync_dropdowns, *status_targets],
+            fn=refresh_quickbar,
+            inputs=quickbar_refresh_inputs,
+            outputs=quickbar_refresh_outputs,
             show_progress=False,
         )
 
         capture_fields = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items() if field not in ("prompt", "negative_prompt")]
         save_inputs = [quickbar.save_name, quickbar.dropdown, quickbar.active_tab, *[comp for _, _, comp in capture_fields]]
-        save_outputs = [*sync_dropdowns, quickbar.save_name, *status_targets]
+        save_outputs = [*sync_dropdowns, quickbar.save_name, *editor_form_outputs, *status_targets]
 
         def quick_save(new_name, selected_name, active_tab, *field_values):
             target = (new_name or "").strip()
             if not target:
                 target = (selected_name or "").strip()
             if not target or target == NONE_CHOICE:
-                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *[_format_status("Enter a preset name first.", is_error=True) for _ in status_targets]]
+                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *_editor_form_noops(), *[_format_status("Enter a preset name first.", is_error=True) for _ in status_targets]]
 
             chosen_tab = active_tab if active_tab in tabs else ("txt2img" if "txt2img" in tabs else next(iter(tabs), None))
             raw_vals = {}
@@ -1841,14 +1871,14 @@ def bind_demo(demo, settings, load_hooks=None):
             if existing and "target_tabs" in existing:
                 preset_data["target_tabs"] = existing["target_tabs"]
             try:
-                upsert_preset(target, preset_data)
+                saved = upsert_preset(target, preset_data)
             except (RuntimeError, OSError) as exc:
                 msg = _format_status(str(exc), is_error=True)
-                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *[msg for _ in status_targets]]
+                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *_editor_form_noops(), *[msg for _ in status_targets]]
             _persist_active_preset(target, save_config=True)
 
             msg = _format_status(f"Saved '{target}'" + (f" ({chosen_tab})" if chosen_tab else ""))
-            return [*refresh_dropdown_updates(selected=target), "", *[msg for _ in status_targets]]
+            return [*refresh_dropdown_updates(selected=target), "", *_editor_form_updates(saved), *[msg for _ in status_targets]]
 
         save_js = (
             "function(){ "
@@ -1981,6 +2011,7 @@ def bind_demo(demo, settings, load_hooks=None):
                     return [
                         *[gr.update() for _ in sync_dropdowns],
                         *[gr.update() for _ in inline_fields],
+                        *_editor_form_noops(),
                         *[msg for _ in status_targets],
                     ]
                 _persist_active_preset(target, save_config=True)
@@ -1988,10 +2019,11 @@ def bind_demo(demo, settings, load_hooks=None):
                 return [
                     *refresh_dropdown_updates(selected=target),
                     *_inline_values_from_preset(saved, target, with_choices=True),
+                    *_editor_form_updates(saved),
                     *[msg for _ in status_targets],
                 ]
 
-            inline_save_outputs = [*sync_dropdowns, *inline_fields, *status_targets]
+            inline_save_outputs = [*sync_dropdowns, *inline_fields, *editor_form_outputs, *status_targets]
             save_dep = quickbar.inline_save_btn.click(
                 fn=save_inline_preset,
                 inputs=[quickbar.dropdown, *inline_edit_inputs],
@@ -2017,6 +2049,7 @@ def bind_demo(demo, settings, load_hooks=None):
                     return [
                         *refresh_dropdown_updates(),
                         *_inline_values_from_preset(None, "", with_choices=False),
+                        *_editor_form_noops(),
                         *[_format_status("Select a preset to delete.", is_error=True) for _ in status_targets],
                     ]
                 try:
@@ -2026,12 +2059,14 @@ def bind_demo(demo, settings, load_hooks=None):
                     return [
                         *[gr.update() for _ in sync_dropdowns],
                         *[gr.update() for _ in inline_fields],
+                        *_editor_form_noops(),
                         *[msg for _ in status_targets],
                     ]
                 msg = _format_status(f"Deleted '{target}'" if ok else f"Preset '{target}' not found.", is_error=not ok)
                 return [
                     *refresh_dropdown_updates(selected=NONE_CHOICE),
                     *_inline_values_from_preset(None, "", with_choices=False),
+                    *_editor_form_updates(None),
                     *[msg for _ in status_targets],
                 ]
 

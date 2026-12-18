@@ -209,6 +209,7 @@ class ControlNetUiGroup(object):
         default_unit: external_code.ControlNetUnit,
         photopea: Optional[Photopea] = None,
         tabname: Optional[str] = None,
+        unit_accordion=None,
     ):
         # Whether callbacks have been registered.
         self.callbacks_registered: bool = False
@@ -220,6 +221,7 @@ class ControlNetUiGroup(object):
         self.tabname = tabname or ("img2img" if is_img2img else "txt2img")
         self.default_unit = default_unit
         self.photopea = photopea
+        self.unit_accordion = unit_accordion
 
         # Note: All gradio elements declared in `render` will be defined as member variable.
         # Update counter to trigger a force update of ControlNetUnit.
@@ -743,6 +745,37 @@ class ControlNetUiGroup(object):
                 queue=False,
                 show_progress="hidden",
                 trigger_mode="always_last",
+            )
+
+        if self.unit_accordion is not None and self.enabled is not None:
+            def _sync_accordion_to_enabled(acc_val, enabled_val, current_unit):
+                target = bool(acc_val)
+                if bool(enabled_val) == target and getattr(current_unit, "enabled", None) == target:
+                    return gr.skip(), gr.skip()
+                updated_unit = copy(current_unit) if isinstance(current_unit, ControlNetUnit) else current_unit
+                if isinstance(updated_unit, ControlNetUnit):
+                    updated_unit.enabled = target
+                return gr.update(value=target), updated_unit
+
+            def _sync_enabled_to_accordion(enabled_val, acc_val):
+                target = bool(enabled_val)
+                if bool(acc_val) == target:
+                    return gr.skip()
+                return gr.update(value=target)
+
+            self.unit_accordion.change(
+                fn=_sync_accordion_to_enabled,
+                inputs=[self.unit_accordion, self.enabled, unit],
+                outputs=[self.enabled, unit],
+                queue=False,
+                show_progress="hidden",
+            )
+            self.enabled.change(
+                fn=_sync_enabled_to_accordion,
+                inputs=[self.enabled, self.unit_accordion],
+                outputs=[self.unit_accordion],
+                queue=False,
+                show_progress="hidden",
             )
 
         self.register_core_callbacks()

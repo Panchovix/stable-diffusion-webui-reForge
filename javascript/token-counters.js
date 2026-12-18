@@ -99,6 +99,40 @@ function recalculate_unknown_prompt_tokens() {
     _recalculate_prompt_tokens(true);
 }
 
+const _observedTokenCounters = new WeakSet();
+let _syncingTokenCounter = false;
+
+function syncTokenCounterVisibility(counter) {
+    if (!counter) return;
+    const disabled = Boolean(typeof opts !== "undefined" && opts && opts.disable_token_counters);
+    const wantDisplay = disabled ? "none" : "block";
+    const hasVisible = counter.classList.contains("token-counter-visible");
+    const hasHide = !disabled && (counter.classList.contains("hide") || counter.classList.contains("hidden"));
+    if (counter.style.display === wantDisplay && hasVisible === !disabled && !hasHide) {
+        return;
+    }
+    _syncingTokenCounter = true;
+    try {
+        counter.style.display = wantDisplay;
+        counter.classList.toggle("token-counter-visible", !disabled);
+        if (!disabled && counter.classList?.remove) {
+            counter.classList.remove("hide", "hidden");
+        }
+    } finally {
+        _syncingTokenCounter = false;
+    }
+}
+
+function observeTokenCounterVisibility(counter) {
+    if (!counter || _observedTokenCounters.has(counter) || typeof MutationObserver !== "function") return;
+    _observedTokenCounters.add(counter);
+    const observer = new MutationObserver(function() {
+        if (_syncingTokenCounter) return;
+        syncTokenCounterVisibility(counter);
+    });
+    observer.observe(counter, { attributes: true, attributeFilter: ["class", "style"] });
+}
+
 function setupTokenCounting(id, id_counter, id_button) {
     var prompt = gradioApp().getElementById(id);
     var counter = gradioApp().getElementById(id_counter);
@@ -106,31 +140,29 @@ function setupTokenCounting(id, id_counter, id_button) {
 
     if (!prompt || !counter || !textarea) return;
 
-    if (counter.parentElement == prompt.parentElement) {
-        return;
+    if (counter.parentElement != prompt.parentElement) {
+        prompt.parentElement.insertBefore(counter, prompt);
+        prompt.parentElement.style.position = "relative";
+
+        var func = onEdit(id, textarea, 800, function() {
+            if (counter.classList.contains("token-counter-visible")) {
+                gradioApp().getElementById(id_button)?.click();
+            }
+        });
+        promptTokenCountUpdateFunctions[id] = func;
+        promptTokenCountUpdateFunctions[id_button] = func;
     }
 
-    prompt.parentElement.insertBefore(counter, prompt);
-    prompt.parentElement.style.position = "relative";
-
-    var func = onEdit(id, textarea, 800, function() {
-        if (counter.classList.contains("token-counter-visible")) {
-            gradioApp().getElementById(id_button)?.click();
-        }
-    });
-    promptTokenCountUpdateFunctions[id] = func;
-    promptTokenCountUpdateFunctions[id_button] = func;
+    syncTokenCounterVisibility(counter);
+    observeTokenCounterVisibility(counter);
 }
 
 function toggleTokenCountingVisibility(id, id_counter, id_button) {
     var counter = gradioApp().getElementById(id_counter);
     if (!counter) return;
 
-    counter.style.display = opts.disable_token_counters ? "none" : "block";
-    counter.classList.toggle("token-counter-visible", !opts.disable_token_counters);
-    if (!opts.disable_token_counters && counter.classList?.remove) {
-        counter.classList.remove("hide", "hidden");
-    }
+    syncTokenCounterVisibility(counter);
+    observeTokenCounterVisibility(counter);
 }
 
 function runCodeForTokenCounters(fun) {

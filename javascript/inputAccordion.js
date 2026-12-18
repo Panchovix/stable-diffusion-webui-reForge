@@ -1,11 +1,18 @@
 function inputAccordionChecked(id, checked) {
     var accordion = gradioApp().getElementById(id);
-    accordion.visibleCheckbox.checked = checked;
+    if (!accordion || !accordion.visibleCheckbox) return;
+    var next = Boolean(checked);
+    if (accordion.syncVisibleFromBackend) {
+        accordion.syncVisibleFromBackend(next);
+        return;
+    }
+    if (accordion.visibleCheckbox.checked === next) return;
+    accordion.visibleCheckbox.checked = next;
     accordion.onVisibleCheckboxChange();
 }
 
 function setupAccordion(accordion, attempts = 100) {
-    var labelWrap = accordion.querySelector('.label-wrap');
+    var labelWrap = accordion.querySelector(':scope > .label-wrap') || accordion.querySelector('.label-wrap');
     var gradioCheckbox = gradioApp().querySelector('#' + accordion.id + "-checkbox input");
     if (!labelWrap || !gradioCheckbox) {
         if (attempts > 0) setTimeout(() => setupAccordion(accordion, attempts - 1), 50);
@@ -14,7 +21,8 @@ function setupAccordion(accordion, attempts = 100) {
     if (accordion.visibleCheckbox) return;
     var extra = gradioApp().querySelector('#' + accordion.id + "-extra");
     var span = labelWrap.querySelector('span');
-    var linked = true;
+    if (!span) return;
+    var linked = !accordion.classList.contains('input-accordion-unlinked');
 
     var isOpen = function() {
         return labelWrap.classList.contains('open');
@@ -44,7 +52,7 @@ function setupAccordion(accordion, attempts = 100) {
 
     var visibleCheckbox = document.createElement('INPUT');
     visibleCheckbox.type = 'checkbox';
-    visibleCheckbox.checked = isOpen();
+    visibleCheckbox.checked = linked ? isOpen() : Boolean(gradioCheckbox.checked);
     visibleCheckbox.id = accordion.id + "-visible-checkbox";
     visibleCheckbox.className = gradioCheckbox.className + " input-accordion-checkbox";
     span.insertBefore(visibleCheckbox, span.firstChild);
@@ -57,6 +65,20 @@ function setupAccordion(accordion, attempts = 100) {
 
         gradioCheckbox.checked = visibleCheckbox.checked;
         updateInput(gradioCheckbox);
+    };
+    accordion.syncVisibleFromBackend = function(checked) {
+        var next = Boolean(checked);
+        var changed = visibleCheckbox.checked !== next;
+        visibleCheckbox.checked = next;
+        if (linked && isOpen() != next) {
+            labelWrap.click();
+        }
+        if (gradioCheckbox.checked !== next) {
+            gradioCheckbox.checked = next;
+        }
+        if (changed) {
+            visibleCheckbox.dispatchEvent(new CustomEvent('input-accordion-sync', {detail: {checked: next}}));
+        }
     };
 
     visibleCheckbox.addEventListener('click', function(event) {

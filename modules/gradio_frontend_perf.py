@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 
-PATCH_ETAG_SUFFIX = "-rfperf1"
+PATCH_ETAG_SUFFIX = "-rfperf2"
 
 ASSET_PATH_RE = re.compile(r"(?:^|/)assets/(?P<kind>Blocks|core)-[^/]+\.js$")
 
@@ -231,16 +231,40 @@ def patch_core_js(text: str) -> tuple[str, bool]:
     gm = gs_matches[0]
     out = out[: gm.start()] + f"{gm.group('head')}this._find({gm.group('id')});" + out[gm.end() :]
 
-    # 2c (iv). render_previously_invisible_children: use this._find
+    # 2c (iv). render_previously_invisible_children: use this._find and sync live
+    # component state (#m) before pushing tree props (#p) so user edits typed before
+    # the requestAnimationFrame flush are not overwritten with stale initial values.
+    sync_live_re = re.compile(
+        rf"async\s*(?P<sync>{_PRIV})\((?P<p1>{_ID}),(?P<p2>{_ID})\)\{{"
+        rf"let (?P<fn>{_ID})=this\.{_PRIV}\.get\((?P=p1)\);"
+        rf"if\(!(?P=fn)\)return;let (?P<st>{_ID})=await (?P=fn)\(\);"
+        rf"if\(!(?P=st)\)return;"
+    )
+    sl_matches = list(sync_live_re.finditer(out))
+    if len(sl_matches) != 1:
+        return text, False
+    sync_method = sl_matches[0].group("sync")
+
     render_invis_re = re.compile(
         rf"(?P<head>async render_previously_invisible_children\((?P<id>{_ID})\)\{{let {_ID}=)"
         rf"{re.escape(find_fn)}\(this\.root,(?P=id)\);"
+        rf"(?P<mid>.*?for\(let (?P<item>{_ID}) of (?P<list>{_ID})\))"
+        rf"(?P<push>this\.{_PRIV}\((?P=item)\))"
+        rf"(?P<tail>\}}\}})",
+        re.DOTALL,
     )
     ri_matches = list(render_invis_re.finditer(out))
     if len(ri_matches) != 1:
         return text, False
     rim = ri_matches[0]
-    out = out[: rim.start()] + f"{rim.group('head')}this._find({rim.group('id')});" + out[rim.end() :]
+    ri_item = rim.group("item")
+    ri_push = rim.group("push")
+    ri_repl = (
+        f"{rim.group('head')}this._find({rim.group('id')});"
+        f"{rim.group('mid')}{{await this.{sync_method}({ri_item}.id,{ri_item});{ri_push}}}"
+        f"{rim.group('tail')}"
+    )
+    out = out[: rim.start()] + ri_repl + out[rim.end() :]
 
     # Sanity verification: no remaining recursive find_fn(this.root, ...) calls
     if f"{find_fn}(this.root," in out:
