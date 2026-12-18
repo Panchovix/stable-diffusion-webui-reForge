@@ -104,6 +104,22 @@ class ExtensionMetadata:
             yield CallbackOrderInfo(callback_name, before, after)
 
 
+def _get_default_remote(repo):
+    try:
+        if not repo.head.is_detached:
+            tracking = repo.active_branch.tracking_branch()
+            if tracking is not None:
+                return repo.remote(tracking.remote_name)
+    except Exception:
+        pass
+    try:
+        return repo.remote("origin")
+    except ValueError:
+        pass
+    remotes = list(getattr(repo, "remotes", ()) or ())
+    return remotes[0] if remotes else None
+
+
 class Extension:
     lock = threading.Lock()
     cached_fields = ['remote', 'commit_date', 'branch', 'commit_hash', 'version']
@@ -145,10 +161,16 @@ class Extension:
 
                 return self.to_dict()
 
+        git_dir = os.path.join(self.path, ".git")
         try:
-            d = cache.cached_data_for_file('extensions-git', self.name, os.path.join(self.path, ".git"), read_from_repo)
-            if d:
+            d = cache.cached_data_for_file('extensions-git', self.name, git_dir, read_from_repo)
+            if d and (d.get("commit_hash") or not os.path.exists(git_dir)):
                 self.from_dict(d)
+                self.have_info_from_repo = True
+            elif os.path.exists(git_dir):
+                fresh = read_from_repo()
+                if fresh:
+                    self.from_dict(fresh)
         except OSError:
             pass
         self.status = 'unknown' if self.status == '' else self.status
@@ -164,8 +186,9 @@ class Extension:
         if repo is None or repo.bare:
             self.remote = None
         else:
+            remote = _get_default_remote(repo)
+            self.remote = next(remote.urls, None) if remote is not None else None
             try:
-                self.remote = next(repo.remote().urls, None)
                 commit = repo.head.commit
                 self.commit_date = commit.committed_date
                 if not repo.head.is_detached:
@@ -177,7 +200,6 @@ class Extension:
 
             except Exception:
                 errors.report(f"Failed reading extension data from Git repository ({self.name})", exc_info=True)
-                self.remote = None
 
         self.have_info_from_repo = True
 
@@ -200,7 +222,10 @@ class Extension:
             if tracking is not None:
                 return tracking.remote_name, tracking.remote_head
 
-        remote_name = repo.remote().name
+        remote = _get_default_remote(repo)
+        if remote is None:
+            return None, None
+        remote_name = remote.name
         remote_branch = self.branch
         if not repo.head.is_detached and not remote_branch:
             remote_branch = repo.active_branch.name
@@ -308,6 +333,10 @@ class Extension:
     def check_updates(self):
         repo = Repo(self.path)
         remote_name, remote_branch = self._resolve_remote_ref(repo)
+        if not remote_name:
+            self.can_update = False
+            self.status = "unknown"
+            return
         refspec = f"refs/heads/{remote_branch}" if remote_branch else "HEAD"
 
         try:
@@ -370,6 +399,8 @@ class Extension:
 
         if commit is None:
             remote_name, remote_branch = self._resolve_remote_ref(repo)
+            if not remote_name:
+                raise RuntimeError(f"Extension {self.name} has no git remote configured")
             commit = f"{remote_name}/{remote_branch}" if remote_branch else f"{remote_name}/HEAD"
         # Fix: `error: Your local changes to the following files would be overwritten by merge`,
         # because WSL2 Docker set 755 file permissions instead of 644, this results to the error.

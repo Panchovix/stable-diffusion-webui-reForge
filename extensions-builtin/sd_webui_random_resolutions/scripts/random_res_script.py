@@ -4,7 +4,7 @@ import random
 import json
 import os
 import re
-from modules import rng
+from modules import paths, rng
 from modules.shared import opts
 import math
 
@@ -40,14 +40,20 @@ class AspectRatioPreset:
 class Script(scripts.Script):
     def __init__(self):
         super().__init__()
-        self.config_dir = os.path.join(scripts.basedir(), "random_res_config")
+        self.config_dir = os.path.join(paths.data_path, "random_res_config")
+        legacy_dir = os.path.join(scripts.basedir(), "random_res_config")
+        self.legacy_config_dir = (
+            legacy_dir
+            if os.path.abspath(legacy_dir) != os.path.abspath(self.config_dir)
+            else None
+        )
         self.sd15_config = os.path.join(self.config_dir, "sd15_resolutions.json")
         self.sdxl_config = os.path.join(self.config_dir, "sdxl_resolutions.json")
-        
+
         # Default resolution lists
         self.default_sd15_res = [(768,768),(768,512),(512,768),(768,576),(576,768),(912,512),(512,912)]
         self.default_sdxl_res = [(1024,1024),(1152,896),(896,1152),(1216,832),(832,1216),(1344,768),(768,1344)]
-        
+
         # Aspect ratio presets
         self.aspect_ratios = [
             AspectRatioPreset("Square (1:1)", 1.0),
@@ -57,27 +63,26 @@ class Script(scripts.Script):
             AspectRatioPreset("Ultrawide (21:9)", 21/9),
             AspectRatioPreset("Phone (9:19)", 9/19),
         ]
-        
-        # Create config directory if it doesn't exist
-        os.makedirs(self.config_dir, exist_ok=True)
-        
-        # Load or create configuration files
+
+        # Load persisted configuration lazily without writing defaults on startup
         self.sd15_resolutions = self.load_resolutions(self.sd15_config, self.default_sd15_res)
         self.sdxl_resolutions = self.load_resolutions(self.sdxl_config, self.default_sdxl_res)
 
     def load_resolutions(self, config_file, default_list):
-        if os.path.exists(config_file):
-            try:
-                with open(config_file, 'r') as f:
-                    return json.load(f)
-            except:
-                return default_list
-        else:
-            with open(config_file, 'w') as f:
-                json.dump(default_list, f)
-            return default_list
+        candidates = [config_file]
+        if self.legacy_config_dir:
+            candidates.append(os.path.join(self.legacy_config_dir, os.path.basename(config_file)))
+        for candidate in candidates:
+            if os.path.exists(candidate):
+                try:
+                    with open(candidate, 'r') as f:
+                        return json.load(f)
+                except Exception:
+                    return list(default_list)
+        return list(default_list)
 
     def save_resolutions(self, is_sdxl, resolutions):
+        os.makedirs(self.config_dir, exist_ok=True)
         config_file = self.sdxl_config if is_sdxl else self.sd15_config
         with open(config_file, 'w') as f:
             json.dump(resolutions, f)

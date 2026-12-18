@@ -42,10 +42,40 @@ def random_res_checks(tmpdir):
             invalid_raised.append(True)
     checks["parse_resolutions_text rejects malformed or non-positive resolution entries"] = all(invalid_raised)
 
-    with mock.patch.object(scripts, "basedir", lambda: tmpdir):
+    from modules import paths
+
+    data_root = os.path.join(tmpdir, "data_root")
+    script_root = os.path.join(tmpdir, "script_root")
+    os.makedirs(data_root, exist_ok=True)
+    os.makedirs(script_root, exist_ok=True)
+
+    with mock.patch.object(paths, "data_path", data_root), mock.patch.object(scripts, "basedir", lambda: script_root):
         script = mod.Script()
         with gr.Blocks():
             controls = script.ui(is_img2img=False)
+
+    checks["__init__ stores config under paths.data_path without writing eagerly to script_path or data_path"] = (
+        script.config_dir == os.path.join(data_root, "random_res_config")
+        and not os.path.exists(os.path.join(script_root, "random_res_config"))
+        and not os.path.exists(os.path.join(data_root, "random_res_config"))
+    )
+
+    # Read-only legacy fallback from script_path when data_path has no saved config yet
+    legacy_dir = os.path.join(script_root, "random_res_config")
+    os.makedirs(legacy_dir, exist_ok=True)
+    with open(os.path.join(legacy_dir, "sdxl_resolutions.json"), "w", encoding="utf-8") as f:
+        f.write("[[896, 1152]]")
+    with mock.patch.object(paths, "data_path", data_root), mock.patch.object(scripts, "basedir", lambda: script_root):
+        script_legacy = mod.Script()
+        checks["legacy script_path config is read-only fallback when data_path has no file yet"] = (
+            script_legacy.sdxl_resolutions == [[896, 1152]]
+            and not os.path.exists(os.path.join(data_root, "random_res_config"))
+        )
+        script_legacy.save_resolutions(True, [(1024, 1024)])
+        checks["save_resolutions writes lazily to paths.data_path and leaves script_path untouched"] = (
+            os.path.exists(os.path.join(data_root, "random_res_config", "sdxl_resolutions.json"))
+            and open(os.path.join(legacy_dir, "sdxl_resolutions.json"), "r", encoding="utf-8").read() == "[[896, 1152]]"
+        )
 
     is_enabled, model_type, current_resolutions, weight_mode, min_dim, max_dim = controls
     checks["ui defaults use min_dim=512, max_dim=1536 and pre-populate current_resolutions"] = (

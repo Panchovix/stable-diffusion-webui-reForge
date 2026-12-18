@@ -418,8 +418,9 @@ def refresh_available_extensions(url, selected_tags, showing_type, filtering_typ
     available_extensions = json.loads(text)
 
     code, tags = refresh_available_extensions_from_data(selected_tags, showing_type, filtering_type, sort_column)
+    valid_selected = [t for t in (selected_tags or []) if t in tags]
 
-    return url, code, gr.update(choices=tags), '', ''
+    return url, code, gr.update(choices=tags, value=valid_selected), '', ''
 
 
 def refresh_available_extensions_for_tags(selected_tags, showing_type, filtering_type, sort_column, filter_text):
@@ -455,12 +456,27 @@ def get_date(info: dict, key):
 
 
 def refresh_available_extensions_from_data(selected_tags, showing_type, filtering_type, sort_column, filter_text=""):
-    extlist = available_extensions["extensions"]
+    extlist = available_extensions.get("extensions", [])
     installed_extensions = {extension.name for extension in extensions.extensions}
     installed_extension_urls = {normalize_git_url(extension.remote) for extension in extensions.extensions if extension.remote is not None}
 
-    tags = available_extensions.get("tags", {})
-    selected_tags = set(selected_tags)
+    tags = dict(available_extensions.get("tags", {}) or {})
+    prepared_exts = []
+    sort_reverse, sort_function = sort_ordering[sort_column if 0 <= sort_column < len(sort_ordering) else 0]
+    for ext in sorted(extlist, key=sort_function, reverse=sort_reverse):
+        url = ext.get("url", None)
+        if url is None:
+            continue
+        existing = get_extension_dirname_from_url(url) in installed_extensions or normalize_git_url(url) in installed_extension_urls
+        extension_tags = list(ext.get("tags", []))
+        if existing and "installed" not in extension_tags:
+            extension_tags.append("installed")
+        for tag in extension_tags:
+            if tag not in tags:
+                tags[tag] = tag
+        prepared_exts.append((ext, url, existing, extension_tags))
+
+    selected_tags = {t for t in (selected_tags or []) if t in tags}
     hidden = 0
 
     code = f"""<!-- {time.time()} -->
@@ -475,23 +491,13 @@ def refresh_available_extensions_from_data(selected_tags, showing_type, filterin
         <tbody>
     """
 
-    sort_reverse, sort_function = sort_ordering[sort_column if 0 <= sort_column < len(sort_ordering) else 0]
-
-    for ext in sorted(extlist, key=sort_function, reverse=sort_reverse):
+    for ext, url, existing, extension_tags in prepared_exts:
         name = ext.get("name", "noname")
         stars = int(ext.get("stars", 0))
         added = ext.get('added', 'unknown')
         update_time = get_date(ext, 'commit_time')
         create_time = get_date(ext, 'created_at')
-        url = ext.get("url", None)
         description = ext.get("description", "")
-        extension_tags = ext.get("tags", [])
-
-        if url is None:
-            continue
-
-        existing = get_extension_dirname_from_url(url) in installed_extensions or normalize_git_url(url) in installed_extension_urls
-        extension_tags = extension_tags + ["installed"] if existing else extension_tags
 
         if len(selected_tags) > 0:
             matched_tags = [x for x in extension_tags if x in selected_tags]
@@ -527,9 +533,6 @@ def refresh_available_extensions_from_data(selected_tags, showing_type, filterin
             </tr>
 
         """
-
-        for tag in [x for x in extension_tags if x not in tags]:
-            tags[tag] = tag
 
     code += """
         </tbody>

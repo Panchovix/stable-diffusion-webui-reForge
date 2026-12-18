@@ -5,6 +5,7 @@ from torch import nn
 from modules import devices, paths, shared
 
 sd_vae_approx_models = {}
+_failed_models = set()
 
 
 class VAEApprox(nn.Module):
@@ -55,14 +56,27 @@ def model():
             model_path = os.path.join(paths.script_path, "models", "VAE-approx", model_name)
 
         if not os.path.exists(model_path):
+            if model_name in _failed_models:
+                return None
             model_path = os.path.join(paths.models_path, "VAE-approx", model_name)
-            download_model(model_path, 'https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/download/v1.0.0-pre/' + model_name)
+            try:
+                download_model(model_path, 'https://github.com/AUTOMATIC1111/stable-diffusion-webui/releases/download/v1.0.0-pre/' + model_name)
+            except Exception as exc:
+                _failed_models.add(model_name)
+                print(f"Warning: could not download VAEApprox model '{model_name}' ({exc}); falling back to cheap live preview approximation.")
+                return None
 
-        loaded_model = VAEApprox(latent_channels=shared.sd_model.latent_channels)
-        loaded_model.load_state_dict(torch.load(model_path, map_location='cpu' if devices.device.type != 'cuda' else None))
-        loaded_model.eval()
-        loaded_model.to(devices.device, devices.dtype)
-        sd_vae_approx_models[model_name] = loaded_model
+        try:
+            loaded_model = VAEApprox(latent_channels=shared.sd_model.latent_channels)
+            loaded_model.load_state_dict(torch.load(model_path, map_location='cpu' if devices.device.type != 'cuda' else None))
+            loaded_model.eval()
+            loaded_model.to(devices.device, devices.dtype)
+            sd_vae_approx_models[model_name] = loaded_model
+            _failed_models.discard(model_name)
+        except Exception as exc:
+            _failed_models.add(model_name)
+            print(f"Warning: could not load VAEApprox model '{model_path}' ({exc}); falling back to cheap live preview approximation.")
+            return None
 
     return loaded_model
 

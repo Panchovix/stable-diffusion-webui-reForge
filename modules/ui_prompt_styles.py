@@ -33,8 +33,8 @@ def save_style(name, prompt, negative_prompt):
 
 
 def delete_style(name):
-    if name == "":
-        return
+    if not name:
+        return gr.skip(), gr.skip(), gr.skip()
 
     shared.prompt_styles.styles.pop(name, None)
     shared.prompt_styles.save_styles()
@@ -97,7 +97,7 @@ class UiPromptStyles:
 
         self.delete.click(
             fn=delete_style,
-            _js='function(name){ if(name == "") return ""; return confirm("Delete style " + name + "?") ? name : ""; }',
+            _js='function(name){ if(!name || name == "") return ""; return confirm("Delete style " + name + "?") ? name : ""; }',
             inputs=[self.selection],
             outputs=[self.selection, self.prompt, self.neg_prompt],
             show_progress=False,

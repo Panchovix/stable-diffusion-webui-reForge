@@ -45,6 +45,7 @@ Thumbs.db
 !/models/VAE/Put VAE here.txt
 !/models/VAE-approx/
 /models/VAE-approx/*
+!/models/VAE-approx/model.pt
 !/models/VAE-approx/vaeapprox-sdxl.pt
 /embeddings/*
 !/embeddings/Place Textual Inversion embeddings here.txt

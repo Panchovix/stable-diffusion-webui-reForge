@@ -59,15 +59,16 @@ def get_webui_config():
     webui_commit_date = None
     webui_branch = None
     if webui_repo and not webui_repo.bare:
+        remote = extensions._get_default_remote(webui_repo)
+        webui_remote = next(remote.urls, None) if remote is not None else None
         try:
-            webui_remote = next(webui_repo.remote().urls, None)
             head = webui_repo.head.commit
-            webui_commit_date = webui_repo.head.commit.committed_date
+            webui_commit_date = head.committed_date
             webui_commit_hash = head.hexsha
-            webui_branch = webui_repo.active_branch.name
+            webui_branch = webui_repo.active_branch.name if not webui_repo.head.is_detached else None
 
         except Exception:
-            webui_remote = None
+            pass
 
     return {
         "remote": webui_remote,

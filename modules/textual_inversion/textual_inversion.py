@@ -13,6 +13,7 @@ from modules.textual_inversion.image_embedding import embedding_from_b64, extrac
 
 TextualInversionTemplate = namedtuple("TextualInversionTemplate", ["name", "path"])
 textual_inversion_templates = {}
+_UNSET = object()
 
 
 def list_textual_inversion_templates():
@@ -162,7 +163,7 @@ class EmbeddingDatabase:
     def get_expected_shape(self):
         sd_model = getattr(shared, 'sd_model', None)
         cond_stage = getattr(sd_model, 'cond_stage_model', None)
-        if cond_stage is None or not hasattr(cond_stage, 'encode_embedding_init_text'):
+        if cond_stage is None or not hasattr(cond_stage, 'encode_embedding_init_text') or not hasattr(cond_stage, 'tokenize'):
             return None
         devices.torch_npu_set_device()
         vec = cond_stage.encode_embedding_init_text(",", 1)
@@ -189,7 +190,7 @@ class EmbeddingDatabase:
             errors.report(f"Error loading embedding {path}", exc_info=True)
         return None, None
 
-    def load_from_file(self, path, filename, *, _target_ids_lookup=None, _target_word_embeddings=None, _target_skipped_embeddings=None, _expected_shape=None):
+    def load_from_file(self, path, filename, *, _target_ids_lookup=None, _target_word_embeddings=None, _target_skipped_embeddings=None, _expected_shape=_UNSET):
         model_dirs.ensure_file_volume_available(path, label="embedding", fresh=True)
         name, ext = os.path.splitext(filename)
         ext = ext.upper()
@@ -211,20 +212,23 @@ class EmbeddingDatabase:
 
         if data is not None:
             embedding = create_embedding_from_data(data, name, filename=filename, filepath=path)
-            eff_shape = self.expected_shape if _expected_shape is None else _expected_shape
+            eff_shape = self.expected_shape if _expected_shape is _UNSET else _expected_shape
             ids_lookup = self.ids_lookup if _target_ids_lookup is None else _target_ids_lookup
             word_embeddings = self.word_embeddings if _target_word_embeddings is None else _target_word_embeddings
             skipped_embeddings = self.skipped_embeddings if _target_skipped_embeddings is None else _target_skipped_embeddings
 
-            if eff_shape == -1 or eff_shape == embedding.shape:
-                self._register_embedding_into(ids_lookup, word_embeddings, embedding, shared.sd_model, embedding.name)
+            sd_model = getattr(shared, 'sd_model', None)
+            cond_stage = getattr(sd_model, 'cond_stage_model', None)
+            can_register = cond_stage is not None and hasattr(cond_stage, 'tokenize')
+            if can_register and (eff_shape == -1 or eff_shape == embedding.shape):
+                self._register_embedding_into(ids_lookup, word_embeddings, embedding, sd_model, embedding.name)
             else:
                 skipped_embeddings[name] = embedding
         else:
             print(f"Unable to load Textual inversion embedding due to data issue: '{name}'.")
 
 
-    def load_from_dir(self, embdir, *, _target_ids_lookup=None, _target_word_embeddings=None, _target_skipped_embeddings=None, _expected_shape=None):
+    def load_from_dir(self, embdir, *, _target_ids_lookup=None, _target_word_embeddings=None, _target_skipped_embeddings=None, _expected_shape=_UNSET):
         scan_results = catalog_scan.scan_file_origins(
             "embeddings",
             [embdir.path],
