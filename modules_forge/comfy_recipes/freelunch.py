@@ -67,7 +67,9 @@ def freeu_v2(unet, b1, b2, s1, s2):
             B = hidden_mean.shape[0]
             hidden_max, _ = torch.max(hidden_mean.view(B, -1), dim=-1, keepdim=True)
             hidden_min, _ = torch.min(hidden_mean.view(B, -1), dim=-1, keepdim=True)
-            hidden_mean = (hidden_mean - hidden_min.unsqueeze(2).unsqueeze(3)) / (hidden_max - hidden_min).unsqueeze(2).unsqueeze(3)
+            denom = (hidden_max - hidden_min).unsqueeze(2).unsqueeze(3)
+            safe_denom = torch.where(denom > 0, denom, torch.ones_like(denom))
+            hidden_mean = torch.where(denom > 0, (hidden_mean - hidden_min.unsqueeze(2).unsqueeze(3)) / safe_denom, torch.zeros_like(hidden_mean))
 
             h[:,:h.shape[1] // 2] = h[:,:h.shape[1] // 2] * ((scale[0] - 1 ) * hidden_mean + 1)
 

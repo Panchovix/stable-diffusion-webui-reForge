@@ -160,10 +160,21 @@ class EmbeddingDatabase:
     def register_embedding_by_name(self, embedding, model, name):
         return self._register_embedding_into(self.ids_lookup, self.word_embeddings, embedding, model, name)
 
+    def _loaded_sd_model(self):
+        from modules import sd_models
+        model_data = sd_models.model_data
+        loaded = getattr(model_data, 'sd_model', None)
+        if loaded is not None:
+            return loaded
+        getter = getattr(model_data, 'get_sd_model', None)
+        if callable(getter) and getattr(getter, '__func__', None) is not getattr(type(model_data), 'get_sd_model', None):
+            return getter()
+        return None
+
     def get_expected_shape(self):
-        sd_model = getattr(shared, 'sd_model', None)
+        sd_model = self._loaded_sd_model()
         cond_stage = getattr(sd_model, 'cond_stage_model', None)
-        if cond_stage is None or not hasattr(cond_stage, 'encode_embedding_init_text') or not hasattr(cond_stage, 'tokenize'):
+        if cond_stage is None or not hasattr(cond_stage, 'encode_embedding_init_text'):
             return None
         devices.torch_npu_set_device()
         vec = cond_stage.encode_embedding_init_text(",", 1)
@@ -217,7 +228,7 @@ class EmbeddingDatabase:
             word_embeddings = self.word_embeddings if _target_word_embeddings is None else _target_word_embeddings
             skipped_embeddings = self.skipped_embeddings if _target_skipped_embeddings is None else _target_skipped_embeddings
 
-            sd_model = getattr(shared, 'sd_model', None)
+            sd_model = self._loaded_sd_model()
             cond_stage = getattr(sd_model, 'cond_stage_model', None)
             can_register = cond_stage is not None and hasattr(cond_stage, 'tokenize')
             if can_register and (eff_shape == -1 or eff_shape == embedding.shape):

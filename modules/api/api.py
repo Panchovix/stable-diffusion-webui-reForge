@@ -1,6 +1,7 @@
 import base64
 import enum
 import io
+import math
 import os
 from pathlib import Path
 import time
@@ -517,8 +518,13 @@ class Api:
                 if alwayson_script.alwayson is False:
                     raise HTTPException(status_code=422, detail="Cannot have a selectable script in the always on scripts params")
                 # always on script with no arg should always run so you don't really need to add them to the requests
-                if "args" in request.alwayson_scripts[alwayson_script_name]:
-                    incoming = request.alwayson_scripts[alwayson_script_name]["args"]
+                entry = request.alwayson_scripts[alwayson_script_name]
+                if not isinstance(entry, dict):
+                    raise HTTPException(status_code=422, detail=f"always on script {alwayson_script_name} entry must be an object")
+                if "args" in entry:
+                    incoming = entry["args"]
+                    if not isinstance(incoming, (list, tuple)):
+                        raise HTTPException(status_code=422, detail=f"always on script {alwayson_script_name} 'args' must be a list")
                     span = alwayson_script.args_to - (alwayson_script.args_from + arg_offset)
                     if max_arg_len is not None:
                         span = min(span, max_arg_len)
@@ -949,12 +955,22 @@ class Api:
                 raw_vid = base64.b64decode(video_b64.split(",", 1)[1] if video_b64.startswith("data:") else video_b64)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail="Invalid base64 'video' payload") from exc
-            frames_in, fps = media.read_video(BytesIO(raw_vid))
+            try:
+                frames_in, fps = media.read_video(BytesIO(raw_vid))
+            except (ValueError, OSError) as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid video payload: {exc}") from exc
+            if frames_in is None or frames_in.shape[0] == 0:
+                raise HTTPException(status_code=422, detail="Video payload contains no decodable frames")
             src = frames_in
             is_video = True
         elif image_b64 and isinstance(image_b64, str):
             src = [decode_base64_to_image(image_b64)]
-            fps = float(req.get("fps") or media.FPS)
+            try:
+                fps = float(req.get("fps") or media.FPS)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="Invalid 'fps' field") from exc
+            if not math.isfinite(fps) or fps <= 0:
+                raise HTTPException(status_code=422, detail="'fps' must be a positive finite number")
             is_video = False
         else:
             raise HTTPException(status_code=422, detail="Missing base64 'image' or 'video' field")

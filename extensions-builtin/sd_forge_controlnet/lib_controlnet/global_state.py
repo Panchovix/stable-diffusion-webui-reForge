@@ -6,7 +6,7 @@ import threading
 from collections import OrderedDict
 
 from modules import catalog_scan, model_dirs, shared, sd_models
-from lib_controlnet.enums import StableDiffusionVersion
+from lib_controlnet.enums import ControlNetUnionControlType, StableDiffusionVersion
 from modules_forge.shared import controlnet_dir, supported_preprocessors
 
 from typing import Dict, Tuple, List
@@ -139,12 +139,35 @@ def get_family_controlnet_names():
     return [x for x in names if x == 'None' or fits_loaded_family(x)]
 
 
+def resolve_controlnet_name(controlnet_name):
+    if not controlnet_name or controlnet_name == 'None':
+        return 'None'
+    cn_map = controlnet_filename_dict
+    if controlnet_name in cn_map:
+        return controlnet_name
+    norm = str(controlnet_name).strip()
+    norm_no_ext = os.path.splitext(norm)[0]
+    candidates = []
+    for key, path in cn_map.items():
+        if key == 'None':
+            continue
+        base_title = key.rsplit(' [', 1)[0]
+        filename = os.path.basename(path) if path else ''
+        file_stem = os.path.splitext(filename)[0]
+        if norm in (base_title, filename, file_stem) or norm_no_ext in (base_title, file_stem):
+            candidates.append(key)
+    if len(candidates) == 1:
+        return candidates[0]
+    return controlnet_name
+
+
 def get_controlnet_filename(controlnet_name):
     cn_map = controlnet_filename_dict
-    path = cn_map.get(controlnet_name)
+    resolved = resolve_controlnet_name(controlnet_name)
+    path = cn_map.get(resolved)
     if path is None:
         raise FileNotFoundError(f"ControlNet model '{controlnet_name}' not found in active ControlNet directories.")
-    if controlnet_name != 'None' and not model_dirs.is_path_volume_available(path, fresh=False):
+    if resolved != 'None' and not model_dirs.is_path_volume_available(path, fresh=False):
         model_dirs.ensure_file_volume_available(path, label="ControlNet model", fresh=True)
     return path
 
@@ -181,11 +204,12 @@ def get_filtered_controlnet_names(tag):
     model_filename_filters = []
     for p in filtered_preprocessors.values():
         model_filename_filters += p.model_filename_filters
+    allow_union = ControlNetUnionControlType.from_str(tag) != ControlNetUnionControlType.UNKNOWN
     names = controlnet_names
     return [
         x for x in names
         if x == 'None' or (
-            (any(f.lower() in x.lower() for f in model_filename_filters) or 'union' in x.lower()) and
+            (any(f.lower() in x.lower() for f in model_filename_filters) or (allow_union and 'union' in x.lower())) and
             fits_loaded_family(x)
         )
     ]

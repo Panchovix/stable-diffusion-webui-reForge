@@ -849,7 +849,13 @@ class ControlNetForForgeOfficial(scripts.Script):
     def process(self, p, *args, **kwargs):
         self.current_params, self.enabled_units = {}, None
         self.enabled_units = enabled_units = self.get_enabled_units(args)
+        for unit in enabled_units:
+            if unit.model and unit.model != "None":
+                unit.model = global_state.resolve_controlnet_name(unit.model)
         Infotext.write_infotext(enabled_units, p)
+        applied_count = 0
+        skipped_count = 0
+        unit_errors = []
         for i, unit in enumerate(enabled_units):
             try:
                 self.bound_check_params(unit)
@@ -861,14 +867,23 @@ class ControlNetForForgeOfficial(scripts.Script):
                 if reason is not None:
                     self.native_skip(p, unit, reason, label)
                     self.current_params[i] = None
+                    skipped_count += 1
                     continue
                 params = ControlNetCachedParameters()
                 self.process_unit_after_click_generate(p, unit, params, *args, **kwargs)
                 self.current_params[i] = params
+                applied_count += 1
             except Exception as e:
                 errors.display(e, f"ControlNet unit {i} setup")
                 p.extra_generation_params.pop(Infotext.unit_prefix(i), None)
+                unit_errors.append(f"unit {i}: {e}")
                 continue
+        if enabled_units and applied_count == 0 and skipped_count == 0 and unit_errors and getattr(p, "is_api", False):
+            from fastapi import HTTPException
+            raise HTTPException(
+                status_code=422,
+                detail="All enabled ControlNet units failed: " + "; ".join(unit_errors),
+            )
         self.drop_unused_union_types(p, enabled_units)
         return
 

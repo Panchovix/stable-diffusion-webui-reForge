@@ -212,19 +212,26 @@ def get_metadata(page: str = "", item: str = ""):
 
 
 def get_single_card(page: str = "", tabname: str = "", name: str = ""):
+    from fastapi import HTTPException
     from starlette.responses import JSONResponse
 
-    page = next(iter([x for x in extra_pages if x.name == page]), None)
+    page_obj = next(iter([x for x in extra_pages if x.name == page]), None)
+    if page_obj is None:
+        raise HTTPException(status_code=404, detail=f"Extra networks page {page!r} not found")
 
     try:
-        item = page.create_item(name, enable_filter=False)
-        page.items[name] = item
+        item = page_obj.create_item(name, enable_filter=False)
+        if item is not None:
+            page_obj.items[name] = item
     except Exception as e:
         errors.display(e, "creating item for extra network")
-        item = page.items.get(name)
+        item = page_obj.items.get(name)
 
-    page.read_user_metadata(item, use_cache=False)
-    item_html = page.create_item_html(tabname, item, shared.html("extra-networks-card.html"))
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Extra networks item {name!r} not found on page {page!r}")
+
+    page_obj.read_user_metadata(item, use_cache=False)
+    item_html = page_obj.create_item_html(tabname, item, shared.html("extra-networks-card.html"))
 
     return JSONResponse({"html": item_html})
 

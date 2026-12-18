@@ -219,6 +219,7 @@ class ControlNetUnionControlType(Enum):
             "segmentation",
             "inpaint",
             "tile",
+            "blur",
         ]
 
     @staticmethod

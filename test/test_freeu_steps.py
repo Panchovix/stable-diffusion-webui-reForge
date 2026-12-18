@@ -97,8 +97,8 @@ def run_checks():
     sigma_mid = float(ms.percent_to_sigma(0.50))
     sigma_low = float(ms.percent_to_sigma(0.90))
 
-    h = torch.ones((1, 16, 8, 8))
-    hsp = torch.ones((1, 16, 8, 8))
+    h = torch.linspace(0.0, 1.0, 1 * 16 * 8 * 8).reshape(1, 16, 8, 8)
+    hsp = torch.linspace(-1.0, 1.0, 1 * 16 * 8 * 8).reshape(1, 16, 8, 8)
     h_high, hsp_high = patch_fn(h.clone(), hsp.clone(), {"sigmas": torch.tensor([sigma_high])})
     h_mid, hsp_mid = patch_fn(h.clone(), hsp.clone(), {"sigmas": torch.tensor([sigma_mid])})
     h_low, hsp_low = patch_fn(h.clone(), hsp.clone(), {"sigmas": torch.tensor([sigma_low])})
@@ -108,9 +108,25 @@ def run_checks():
         and torch.equal(hsp_high, hsp)
         and torch.equal(h_low, h)
         and torch.equal(hsp_low, hsp)
+        and torch.isfinite(h_mid).all().item()
+        and torch.isfinite(hsp_mid).all().item()
         and (not torch.equal(h_mid, h) or not torch.equal(hsp_mid, hsp))
         and p7.extra_generation_params.get("freeu_start") == 0.25
         and p7.extra_generation_params.get("freeu_end") == 0.75
+    )
+
+    # 3b. Constant / 1x1 feature map (e.g. 64x64 SD1.5 deepest block) must not produce NaN
+    h_1x1 = torch.ones((1, 16, 1, 1))
+    hsp_1x1 = torch.ones((1, 16, 1, 1))
+    h_1x1_out, hsp_1x1_out = patch_fn(h_1x1.clone(), hsp_1x1.clone(), {"sigmas": torch.tensor([sigma_mid])})
+    h_const = torch.ones((1, 16, 8, 8))
+    hsp_const = torch.ones((1, 16, 8, 8))
+    h_const_out, hsp_const_out = patch_fn(h_const.clone(), hsp_const.clone(), {"sigmas": torch.tensor([sigma_mid])})
+    checks["freeu_v2 avoids 0/0 NaN on 1x1 and spatially constant feature maps"] = (
+        torch.isfinite(h_1x1_out).all().item()
+        and torch.isfinite(hsp_1x1_out).all().item()
+        and torch.isfinite(h_const_out).all().item()
+        and torch.isfinite(hsp_const_out).all().item()
     )
 
     # 4. freeu_start >= freeu_end is a no-op

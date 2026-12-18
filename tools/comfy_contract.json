@@ -453,7 +453,10 @@
   "freelunch.freeu_v2": {
    "body_hash": "ccf274406d10d272b21c0eecb4103f4585c91717a665c5cda138d43704b18fbe",
    "commit": "026ed501",
-   "local_delta": null,
+   "local_delta": {
+    "hash": "ff5b8c5fb659bf8fee83df7877f0ce885935767f97b4a4a2c6d40d2749a670e9",
+    "note": "guards 0/0 normalization when hidden_max == hidden_min (e.g. 1x1 block at 64x64) without changing positive-denominator results"
+   },
    "source": "comfy_extras/nodes_freelunch.py",
    "symbol": "FreeU_V2.execute"
   },

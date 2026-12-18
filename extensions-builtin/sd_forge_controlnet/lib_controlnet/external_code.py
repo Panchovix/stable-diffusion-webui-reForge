@@ -331,8 +331,13 @@ class ControlNetUnit:
     def from_dict(d: Dict) -> "ControlNetUnit":
         """Create ControlNetUnit from dict. This is primarily used to convert
         API json dict to ControlNetUnit."""
+        data = dict(d)
+        if data.get("image") is None and data.get("input_image") is not None:
+            data["image"] = data["input_image"]
+        if data.get("mask_image") is None and data.get("mask") is not None:
+            data["mask_image"] = data["mask"]
         unit = ControlNetUnit(
-            **{k: v for k, v in d.items() if k in vars(ControlNetUnit)}
+            **{k: v for k, v in data.items() if k in vars(ControlNetUnit)}
         )
         _decode_base64_fields(unit)
         # Convert strings to enums.
@@ -348,15 +353,39 @@ class ControlNetUnit:
 UiControlNetUnit = ControlNetUnit
 
 
+def _decode_unit_image_value(val):
+    if isinstance(val, str):
+        return np.array(api.decode_base64_to_image(val)).astype('uint8')
+    if isinstance(val, Image.Image):
+        return np.array(val).astype('uint8')
+    if isinstance(val, np.ndarray):
+        return val.astype('uint8', copy=False) if val.dtype != np.uint8 else val
+    return val
+
+
 def _decode_base64_fields(unit: ControlNetUnit) -> None:
     if isinstance(unit.image, str):
-        img = np.array(api.decode_base64_to_image(unit.image)).astype('uint8')
+        img = _decode_unit_image_value(unit.image)
         unit.image = {
             "image": img,
             "mask": np.zeros_like(img),
         }
+    elif isinstance(unit.image, dict):
+        raw_img = _decode_unit_image_value(unit.image.get("image"))
+        raw_mask = _decode_unit_image_value(unit.image.get("mask"))
+        if raw_img is None and raw_mask is None:
+            unit.image = None
+        else:
+            if raw_img is None:
+                raw_img = np.zeros_like(raw_mask)
+            if raw_mask is None:
+                raw_mask = np.zeros_like(raw_img)
+            unit.image = {
+                "image": raw_img,
+                "mask": raw_mask,
+            }
     if isinstance(unit.mask_image, str):
-        mask = np.array(api.decode_base64_to_image(unit.mask_image)).astype('uint8')
+        mask = _decode_unit_image_value(unit.mask_image)
         if unit.image is not None:
             # Attach mask on image if ControlNet has input image.
             assert isinstance(unit.image, dict)
@@ -368,6 +397,20 @@ def _decode_base64_fields(unit: ControlNetUnit) -> None:
             unit.mask_image = {
                 "image": mask,
                 "mask": np.zeros_like(mask),
+            }
+    elif isinstance(unit.mask_image, dict):
+        raw_img = _decode_unit_image_value(unit.mask_image.get("image"))
+        raw_mask = _decode_unit_image_value(unit.mask_image.get("mask"))
+        if raw_img is None and raw_mask is None:
+            unit.mask_image = None
+        else:
+            if raw_img is None:
+                raw_img = np.zeros_like(raw_mask)
+            if raw_mask is None:
+                raw_mask = np.zeros_like(raw_img)
+            unit.mask_image = {
+                "image": raw_img,
+                "mask": raw_mask,
             }
 
 

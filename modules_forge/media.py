@@ -417,57 +417,62 @@ def read_video(file, with_alpha=False):
 
     # VideoFromFile.get_components of the pin without trim or crop: frames float32 [N, H, W, 3] in 0..1 and the frame rate,
     # with_alpha adds its alpha [N, H, W, 1], None for a file without alpha
+    av_err_cls = getattr(av, "AVError", None) or getattr(getattr(av, "error", None), "FFmpegError", None)
+    catch_errs = (av_err_cls, OSError) if isinstance(av_err_cls, type) and issubclass(av_err_cls, BaseException) else (OSError,)
     alphas = []
-    with av.open(file, mode='r') as container:
-        if not container.streams.video:
-            raise ValueError("No video stream found in the file.")
-        stream = container.streams.video[0]
-        stream.thread_type = 'AUTO'
-        orientation, image_format, align, frames = Orientation(), None, None, []
-        apng, turn = container.format.name == 'apng', None
-        for frame in container.decode(stream):
-            if turn is None or not apng:
-                turn = orientation.read(frame)
-            if frame.pts < 0:
-                continue
-            if image_format is None:
-                alpha = frame.format.name == 'pal8' or any(c.is_alpha for c in frame.format.components)
-                if frame.format.name in EIGHT_BIT:
-                    image_format = 'rgba' if alpha else 'rgb24'
+    try:
+        with av.open(file, mode='r') as container:
+            if not container.streams.video:
+                raise ValueError("No video stream found in the file.")
+            stream = container.streams.video[0]
+            stream.thread_type = 'AUTO'
+            orientation, image_format, align, frames = Orientation(), None, None, []
+            apng, turn = container.format.name == 'apng', None
+            for frame in container.decode(stream):
+                if turn is None or not apng:
+                    turn = orientation.read(frame)
+                if frame.pts is not None and frame.pts < 0:
+                    continue
+                if image_format is None:
+                    alpha = frame.format.name == 'pal8' or any(c.is_alpha for c in frame.format.components)
+                    if frame.format.name in EIGHT_BIT:
+                        image_format = 'rgba' if alpha else 'rgb24'
+                    else:
+                        image_format = 'gbrapf32le' if alpha else 'gbrpf32le'
+                if frame.format.name in FLOAT_PLANES:
+                    dtype = numpy.dtype(f"{'>' if frame.format.is_big_endian else '<'}f{frame.format.components[0].bits // 8}")
+                    planes = [numpy.ndarray((frame.height, frame.width), dtype=dtype, buffer=frame.planes[c.plane], strides=(frame.planes[c.plane].line_size, dtype.itemsize))
+                              for c in frame.format.components]
+                    img = numpy.stack(planes * 3 if len(planes) == 1 else planes, axis=-1, dtype=numpy.float32)
+                elif image_format in ('gbrpf32le', 'gbrapf32le') and frame.width % 32 != 0:
+                    # the pin pads to a multiple of 32 and smears the border: the decode of other widths is not deterministic
+                    if align is None:
+                        pad_w, pad_h = ((frame.width + 31) // 32) * 32, ((frame.height + 31) // 32) * 32
+                        graph = av.filter.Graph()
+                        source = graph.add_buffer(width=frame.width, height=frame.height, format=frame.format.name, time_base=stream.time_base)
+                        pad = graph.add('pad', f'{pad_w}:{pad_h}:0:0')
+                        fill = graph.add('fillborders', f'left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear')
+                        sink = graph.add('buffersink')
+                        source.link_to(pad)
+                        pad.link_to(fill)
+                        fill.link_to(sink)
+                        graph.configure()
+                        align = (graph, source, sink)
+                    align[1].push(frame)
+                    img = numpy.ascontiguousarray(align[2].pull().to_ndarray(format=image_format)[:frame.height, :frame.width])
                 else:
-                    image_format = 'gbrapf32le' if alpha else 'gbrpf32le'
-            if frame.format.name in FLOAT_PLANES:
-                dtype = numpy.dtype(f"{'>' if frame.format.is_big_endian else '<'}f{frame.format.components[0].bits // 8}")
-                planes = [numpy.ndarray((frame.height, frame.width), dtype=dtype, buffer=frame.planes[c.plane], strides=(frame.planes[c.plane].line_size, dtype.itemsize))
-                          for c in frame.format.components]
-                img = numpy.stack(planes * 3 if len(planes) == 1 else planes, axis=-1, dtype=numpy.float32)
-            elif image_format in ('gbrpf32le', 'gbrapf32le') and frame.width % 32 != 0:
-                # the pin pads to a multiple of 32 and smears the border: the decode of other widths is not deterministic
-                if align is None:
-                    pad_w, pad_h = ((frame.width + 31) // 32) * 32, ((frame.height + 31) // 32) * 32
-                    graph = av.filter.Graph()
-                    source = graph.add_buffer(width=frame.width, height=frame.height, format=frame.format.name, time_base=stream.time_base)
-                    pad = graph.add('pad', f'{pad_w}:{pad_h}:0:0')
-                    fill = graph.add('fillborders', f'left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear')
-                    sink = graph.add('buffersink')
-                    source.link_to(pad)
-                    pad.link_to(fill)
-                    fill.link_to(sink)
-                    graph.configure()
-                    align = (graph, source, sink)
-                align[1].push(frame)
-                img = numpy.ascontiguousarray(align[2].pull().to_ndarray(format=image_format)[:frame.height, :frame.width])
-            else:
-                img = frame.to_ndarray(format=image_format)
-            rotation, mirrored = turn
-            if mirrored:
-                img = img[::-1]
-            if rotation or mirrored:
-                img = numpy.rot90(img, k=rotation).copy()
-            frames.append(img[..., :3])
-            if with_alpha and alpha:
-                alphas.append(img[..., -1:])
-        fps = Fraction(stream.average_rate) if stream.average_rate else Fraction(1)
+                    img = frame.to_ndarray(format=image_format)
+                rotation, mirrored = turn
+                if mirrored:
+                    img = img[::-1]
+                if rotation or mirrored:
+                    img = numpy.rot90(img, k=rotation).copy()
+                frames.append(img[..., :3])
+                if with_alpha and alpha:
+                    alphas.append(img[..., -1:])
+            fps = Fraction(stream.average_rate) if stream.average_rate else Fraction(1)
+    except catch_errs as exc:
+        raise ValueError(f"Failed to decode video: {exc}") from exc
     if not frames:
         return (torch.zeros(0, 0, 0, 3), fps) + ((None,) if with_alpha else ())
     images = torch.from_numpy(numpy.stack(frames))
@@ -483,16 +488,21 @@ def read_audio(file):
     import torch
 
     # load of nodes_audio.py in the pin (LoadAudio): float32 [channels, samples] and the sample rate
-    with av.open(file) as container:
-        if not container.streams.audio:
-            raise ValueError("No audio stream found in the file.")
-        stream = container.streams.audio[0]
-        rate, channels, parts = stream.codec_context.sample_rate, stream.channels, []
-        for frame in container.decode(streams=stream.index):
-            buf = torch.from_numpy(frame.to_ndarray())
-            if buf.shape[0] != channels:
-                buf = buf.view(-1, channels).t()
-            parts.append(buf)
+    av_err_cls = getattr(av, "AVError", None) or getattr(getattr(av, "error", None), "FFmpegError", None)
+    catch_errs = (av_err_cls, OSError) if isinstance(av_err_cls, type) and issubclass(av_err_cls, BaseException) else (OSError,)
+    try:
+        with av.open(file) as container:
+            if not container.streams.audio:
+                raise ValueError("No audio stream found in the file.")
+            stream = container.streams.audio[0]
+            rate, channels, parts = stream.codec_context.sample_rate, stream.channels, []
+            for frame in container.decode(streams=stream.index):
+                buf = torch.from_numpy(frame.to_ndarray())
+                if buf.shape[0] != channels:
+                    buf = buf.view(-1, channels).t()
+                parts.append(buf)
+    except catch_errs as exc:
+        raise ValueError(f"Failed to decode audio: {exc}") from exc
     if not parts:
         raise ValueError("No audio frames decoded.")
     wav = torch.cat(parts, dim=1)
