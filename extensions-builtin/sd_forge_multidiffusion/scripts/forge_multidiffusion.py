@@ -10,6 +10,11 @@ from lib_multidiffusion.tiled_diffusion import TiledDiffusion
 PASSES = ("Both passes", "First pass only", "Hires pass only")
 
 
+def opTiledDiffusion(*args, **kwargs):
+    # Keep the public entry point, but never share mutable tile buffers between jobs.
+    return TiledDiffusion().apply(*args, **kwargs)
+
+
 def _pass_mode(value):
     return value if value in PASSES else PASSES[0]
 
@@ -72,7 +77,7 @@ class MultiDiffusionForForge(scripts.Script):
                                   elem_id=f'{prefix}_copy', size='sm')
             copy_size.click(fn=None, js=f"(w,h) => multidiffusionSize('{tab}',w,h)",
                             inputs=[tile_width, tile_height], outputs=[tile_width, tile_height])
-            gr.HTML(value=f'<div id="{prefix}_grid" aria-live="polite"></div>')
+            gr.HTML(value=f'<div id="{prefix}_grid" title="Estimated before model-specific latent alignment" aria-live="polite"></div>')
             for control in (tile_width, tile_height, tile_overlap, tile_batch_size, apply_to):
                 control.change(fn=None, inputs=[], outputs=[],
                                js=f"() => requestAnimationFrame(() => updateMultidiffusionGrid('{tab}'))")
@@ -124,7 +129,7 @@ class MultiDiffusionForForge(scripts.Script):
         unet.model_options['tiled_diffusion_seed'] = int(raw_seed) if raw_seed is not None and int(raw_seed) >= 0 else 0
         unet.model_options['tiled_diffusion_dit_global_rope'] = bool(dit_global_rope)
 
-        unet = TiledDiffusion().apply(unet, method, tile_width, tile_height, tile_overlap, tile_batch_size)[0]
+        unet = opTiledDiffusion(unet, method, tile_width, tile_height, tile_overlap, tile_batch_size)[0]
         if shared_passes and mode != PASSES[0]:
             _select_pass(unet, p, mode == PASSES[2])
 
