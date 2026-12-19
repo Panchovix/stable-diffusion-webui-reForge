@@ -258,6 +258,7 @@ class AbstractDiffusion:
         self.shift_method: str = "random"
         self.seed: int = 0
         self.dit_global_rope: bool = True
+        self.anima_rope = None
         self.prev_wrapper: Callable = None
         self.device: torch.device = None
 
@@ -308,6 +309,7 @@ class AbstractDiffusion:
             self.shift_method,
             self.seed,
             self.dit_global_rope,
+            self.anima_rope,
             self.prev_wrapper,
         )
         self.__init__()
@@ -324,6 +326,7 @@ class AbstractDiffusion:
             self.shift_method,
             self.seed,
             self.dit_global_rope,
+            self.anima_rope,
             self.prev_wrapper,
         ) = saved
 
@@ -502,6 +505,24 @@ class AbstractDiffusion:
                     control.cond_hint = self.control_params[tuple_key][param_id][batch_id]
             control = control.previous_controlnet
 
+    def _anima_positions(self, boxes, batch, device):
+        # Anima computes rotary matrices before post_input. Build the two
+        # spatial axes separately so memory scales with tiles, not canvas area.
+        embed = self.anima_rope
+        p = self.patch_size
+        height, width = self.h // p, self.w // p
+        rows = embed.generate_embeddings((1, 1, height, 1, 1), device=device)
+        cols = embed.generate_embeddings((1, 1, 1, width, 1), device=device)
+        dx = embed.dim_spatial_range.numel()
+        h, w = boxes[0].h // p, boxes[0].w // p
+        # Match x_tile ordering (tile, sample, token, head, frequency, 2, 2).
+        pos = rows.new_empty(len(boxes), batch, h, w, *rows.shape[1:])
+        for i, box in enumerate(boxes):
+            y, x = box.y // p, box.x // p
+            pos[i, :, :, :, :-dx] = rows[y:y + h, None, :-dx]
+            pos[i, :, :, :, -dx:] = cols[None, x:x + w, -dx:]
+        return pos.reshape(len(boxes) * batch, h * w, 1, *rows.shape[1:])
+
     def _build_c_tile(
         self,
         c_in: dict,
@@ -577,7 +598,17 @@ class AbstractDiffusion:
             to["uuids"] = list(to["uuids"]) * num_tiles
 
         p = max(1, int(self.patch_size))
-        if self.dit_global_rope and shifts is None and bboxes:
+        global_rope = self.dit_global_rope and shifts is None and bboxes
+        if global_rope and self.anima_rope is not None and x_tile.ndim == 5 and x_tile.shape[2] == 1:
+            positions = self._anima_positions(bboxes, N, x_tile.device)
+
+            def _anima_attn(q, k, v, **kwargs):
+                return {"pe": positions}
+
+            patches = dict(to.get("patches") or {})
+            patches["attn1_patch"] = [_anima_attn, *patches.get("attn1_patch", ())]
+            to["patches"] = patches
+        elif global_rope:
             tile_h_tokens = (bboxes[0].h + p - 1) // p
             tile_w_tokens = (bboxes[0].w + p - 1) // p
             t_frames = int(x_tile.shape[2]) if x_tile.ndim == 5 else 1
@@ -877,7 +908,13 @@ class TiledDiffusion:
             compression = 4 if "CASCADE" in str(getattr(getattr(model, "model", None), "model_type", "")) else 8
 
         diffusion_model = getattr(getattr(model, "model", None), "diffusion_model", None)
-        raw_ps = getattr(diffusion_model, "patch_size", 1)
+        from comfy.ldm.anima.model import Anima
+
+        if isinstance(diffusion_model, Anima):
+            self.impl.anima_rope = diffusion_model.pos_embedder
+            raw_ps = diffusion_model.patch_spatial
+        else:
+            raw_ps = getattr(diffusion_model, "patch_size", 1)
         if isinstance(raw_ps, (tuple, list)):
             patch_size = max(1, int(raw_ps[-1]))
         else:

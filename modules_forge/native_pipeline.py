@@ -1940,6 +1940,8 @@ def generate(p):
             or getattr(p, 'hr_mu_by_resolution', None) is not None
         )
         p.sd_model.forge_objects.unet = shift(p, family, objects.unet, variant, silent_notices=has_hr_override)
+        if p.scripts is not None:
+            p.scripts.process_before_every_sampling(p, native_gallery=True)
         high_script_unet = p.sd_model.forge_objects.unet
         unet = apply_unet_tiling(recipes(p, family, high_script_unet), tiling)
         dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet)

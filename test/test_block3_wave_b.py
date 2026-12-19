@@ -201,12 +201,12 @@ def test_controlnet_fallback_wrapper_chaining_and_script_ui():
     )
     assert seen_sliced and seen_sliced[0][2:] == (4, 4)
 
-    # 2. MultiDiffusionForForge 8-arg UI + infotext + 7-arg compat
+    # 2. MultiDiffusionForForge 9-arg UI + infotext + 7/8-arg compat
     script = script_mod.MultiDiffusionForForge()
     with gr.Blocks():
         controls = script.ui()
-    assert len(controls) == 8
-    assert len(script.infotext_fields) == 8
+    assert len(controls) == 9
+    assert len(script.infotext_fields) == 9
 
     p7 = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
     script.process_before_every_sampling(p7, True, "MultiDiffusion", 512, 512, 64, 2, "random")
@@ -215,6 +215,82 @@ def test_controlnet_fallback_wrapper_chaining_and_script_ui():
     p8 = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
     script.process_before_every_sampling(p8, True, "MultiDiffusion", 512, 512, 64, 2, "random", False)
     assert p8.extra_generation_params["multidiffusion_dit_global_rope"] is False
+
+
+def test_multidiffusion_passes_and_gallery():
+    from modules import scripts
+    ext = os.path.join(ROOT, "extensions-builtin", "sd_forge_multidiffusion")
+    mod = _load_module("test_md_passes", os.path.join(ext, "scripts", "forge_multidiffusion.py"), ext)
+    md = mod.MultiDiffusionForForge()
+    md.args_from, md.args_to = 0, 9
+    class Job(types.SimpleNamespace):
+        pass
+
+    def run(mode, gallery=False, native=True, hr=False):
+        base = _make_patcher()
+        upstream = []
+        def previous(fn, args):
+            upstream.append(len(args["input"]))
+            return fn(args["input"], args["timestep"], **args["c"])
+        base.set_model_unet_function_wrapper(previous)
+        family = types.SimpleNamespace(sampling_mode="native" if native else "legacy")
+        job = Job(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base), family=family),
+                  script_args=(True, "Mixture of Diffusers", 64, 64, 0, 4, "random", False, mode),
+                  extra_generation_params={}, is_hr_pass=hr, enable_hr=True)
+        unexpected = []
+        other = types.SimpleNamespace(args_from=0, args_to=0, process_before_every_sampling=lambda *a, **kw: unexpected.append(True))
+        runner = types.SimpleNamespace(ordered_scripts=lambda _: [other, md])
+        scripts.ScriptRunner.process_before_every_sampling(runner, job, native_gallery=gallery)
+        assert bool(unexpected) != gallery
+        wrapper = job.sd_model.forge_objects.unet.model_options['model_function_wrapper']
+        x = torch.randn(1, 16, 1, 16, 16)
+        for phase in ([True] if gallery else [False, True] if native else [hr]):
+            job.is_hr_pass = phase
+            use = mode == "Both passes" or phase == (mode == "Hires pass only")
+            y = wrapper(lambda t, sigma, **c: t, dict(input=x, timestep=torch.ones(1), c={}, cond_or_uncond=[0]))
+            assert torch.allclose(x, y)
+            assert upstream == ([4] if use else [1]), (mode, phase, upstream)
+            upstream.clear()
+        if job.extra_generation_params:
+            assert job.extra_generation_params["multidiffusion_apply_to"] == mode
+
+    for mode in mod.PASSES:
+        run(mode)
+        run(mode, gallery=True)
+        run(mode, native=False)
+        run(mode, native=False, hr=True)
+
+
+def test_anima_global_positions():
+    from comfy.ldm.anima.model import Anima
+    from comfy.ldm.cosmos.position_embedding import VideoRopePosition3DEmb
+    ext = os.path.join(ROOT, "extensions-builtin", "sd_forge_multidiffusion")
+    td = _load_module("test_anima_grid", os.path.join(ext, "lib_multidiffusion", "tiled_diffusion.py"), ext)
+    base = _make_patcher()
+    model = Anima.__new__(Anima)
+    torch.nn.Module.__init__(model)
+    model.patch_spatial = 2
+    model.pos_embedder = VideoRopePosition3DEmb(head_dim=64, len_h=24, len_w=24, len_t=1)
+    base.model.diffusion_model = model
+    full = model.pos_embedder.generate_embeddings((1, 1, 14, 18, 1), device="cpu").reshape(14, 18, 32, 2, 2)
+    for method in ("MultiDiffusion", "Mixture of Diffusers"):
+        patched, = td.TiledDiffusion().apply(base, method, 128, 128, 32, 4)
+        wrapper = patched.model_options['model_function_wrapper']
+        assert wrapper.patch_size == 2
+        x = torch.randn(2, 16, 1, 28, 36)
+        captured = []
+        def forward(tile, sigma, **c):
+            hook = c["transformer_options"]["patches"]["attn1_patch"][0]
+            captured.append(hook(None, None, None)["pe"])
+            return tile
+        wrapper(forward, dict(input=x, timestep=torch.ones(2), c={}, cond_or_uncond=[0, 1]))
+        assert len(captured) == len(wrapper.batched_bboxes) == 2
+        for pos, boxes in zip(captured, wrapper.batched_bboxes):
+            for i, box in enumerate(boxes):
+                assert box.y % 2 == box.x % 2 == 0
+                y, x0 = box.y // 2, box.x // 2
+                expected = full[y:y+8, x0:x0+8].reshape(1, 64, 1, 32, 2, 2)
+                torch.testing.assert_close(pos[2*i:2*i+2], expected.expand(2, -1, -1, -1, -1, -1))
 
 
 def test_feature_gate_spatial_2d_and_cads():
@@ -283,6 +359,8 @@ def main():
             test_tiled_diffusion_5d_and_c_concat_bugfix,
             test_spot_diffusion_without_store_sigmas,
             test_controlnet_fallback_wrapper_chaining_and_script_ui,
+            test_multidiffusion_passes_and_gallery,
+            test_anima_global_positions,
             test_feature_gate_spatial_2d_and_cads,
         ]
         for fn in tests:

@@ -994,6 +994,10 @@ class ScriptRunner:
 
     def process_before_every_sampling(self, p, **kwargs):
         for script in self.ordered_scripts('process_before_every_sampling'):
+            # Native gallery upscale has no base noise or conditioning. Only run
+            # scripts that can install their patches without those inputs.
+            if kwargs.get('native_gallery') and not getattr(script, 'supports_native_gallery', False):
+                continue
             try:
                 script_args = p.script_args[script.args_from:script.args_to]
                 script.process_before_every_sampling(p, *script_args, **kwargs)
