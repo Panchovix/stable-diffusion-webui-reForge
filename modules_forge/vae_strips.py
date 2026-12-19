@@ -379,14 +379,16 @@ def decode_with_strips_or_tiled(
             "VAE strip decoding ran out of memory even at strip_height=%d; falling back to 2D tiled decode",
             MIN_STRIP_HEIGHT,
         )
-        model_management.soft_empty_cache()
-        with _bypass_strip_hook():
-            return vae.decode_tiled(
-                samples_in,
-                tile_x=tile_x,
-                tile_y=tile_y,
-                overlap=overlap,
-            )
+    # Run cache release and fallback outside the except block so the exception
+    # traceback does not retain local tensors from the last failed strip attempt.
+    model_management.soft_empty_cache()
+    with _bypass_strip_hook():
+        return vae.decode_tiled(
+            samples_in,
+            tile_x=tile_x,
+            tile_y=tile_y,
+            overlap=overlap,
+        )
 
 
 def _decode_strips_nchw_with_oom_retry(vae, samples, strip_height=None, offload_activations=True):
@@ -409,8 +411,8 @@ def _decode_strips_nchw_with_oom_retry(vae, samples, strip_height=None, offload_
                 height,
                 next_height,
             )
-            model_management.soft_empty_cache()
-            height = next_height
+        model_management.soft_empty_cache()
+        height = next_height
 
 
 def install_strip_decode_hook():
@@ -448,7 +450,7 @@ def install_strip_decode_hook():
                         "VAE strip decoding ran out of memory even at strip_height=%d; falling back to 2D tiled decode",
                         MIN_STRIP_HEIGHT,
                     )
-                    model_management.soft_empty_cache()
+                model_management.soft_empty_cache()
             return orig_decode_tiled_(self, samples, tile_x=tile_x, tile_y=tile_y, overlap=overlap)
 
         _decode_tiled_with_strips._reforge_strip_decode_hook = True
@@ -485,9 +487,9 @@ def install_strip_decode_hook():
                             "VAE strip decoding ran out of memory even at strip_height=%d; falling back to standard decode",
                             MIN_STRIP_HEIGHT,
                         )
-                        model_management.soft_empty_cache()
-                        with _bypass_strip_hook():
-                            return orig_decode(self, samples_in, vae_options=vae_options)
+                    model_management.soft_empty_cache()
+                    with _bypass_strip_hook():
+                        return orig_decode(self, samples_in, vae_options=vae_options)
             return orig_decode(self, samples_in, vae_options=vae_options)
 
         _decode_with_optional_strips._reforge_strip_decode_hook = True

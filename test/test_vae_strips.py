@@ -397,6 +397,80 @@ def main():
         opts.vae_strip_decode = "Automatic"
     print("ok   Enabled double-OOM bypasses duplicate strip retries and recovers via 2D tiled decode once")
 
+    # 12. OOM fallback runs outside except blocks so exception tracebacks release failed strip tensors
+    #     before soft_empty_cache() and before entering 2D tiled or Enabled orig_decode fallback.
+    import gc
+    import weakref
+
+    real_strip_nchw = vae_strips.decode_strips_nchw
+    real_decode_tiled = bn_vae.decode_tiled
+    orig_fs_decode = bn_vae.first_stage_model.decode
+    prev_tiled = forge_memory.VAE_ALWAYS_TILED
+    try:
+        # 12a. decode_with_strips_or_tiled (Never OOM path)
+        refs = []
+        alive_in_tiles = None
+
+        def _fail_with_local_tensor(vae_arg, samples_arg, strip_height=None, offload_activations=True):
+            buf = torch.ones((128, 128), device="cpu")
+            refs.append(weakref.ref(buf))
+            raise mm.OOM_EXCEPTION(f"synthetic OOM retaining local tensor at {strip_height}")
+
+        def _check_alive_in_tiles(samples_arg, tile_x=None, tile_y=None, overlap=None, **kw):
+            nonlocal alive_in_tiles
+            gc.collect()
+            alive_in_tiles = [r() is not None for r in refs]
+            return real_decode_tiled(samples_arg, tile_x=4, tile_y=4, overlap=1)
+
+        vae_strips.decode_strips_nchw = _fail_with_local_tensor
+        bn_vae.decode_tiled = _check_alive_in_tiles
+        forge_memory.VAE_ALWAYS_TILED = True
+        opts.vae_strip_decode = "Automatic"
+        opts.vae_strip_height = 64
+        out_gc_tiled = native_pipeline.decode(bn_vae, z_batch[:1])
+        gc.collect()
+        assert len(refs) == 3 and alive_in_tiles == [False, False, False], (
+            f"failed strip tensors must be released before entering decode_tiled, got {alive_in_tiles}"
+        )
+        assert [r() is not None for r in refs] == [False, False, False]
+        assert out_gc_tiled.shape == ref[:1].shape and bool(torch.isfinite(out_gc_tiled).all())
+
+        # 12b. _decode_with_optional_strips (Enabled mode fallback to orig_decode)
+        refs_en = []
+        alive_in_orig = None
+
+        def _fail_with_local_tensor_en(vae_arg, samples_arg, strip_height=None, offload_activations=True):
+            buf = torch.ones((128, 128), device="cpu")
+            refs_en.append(weakref.ref(buf))
+            raise mm.OOM_EXCEPTION(f"synthetic Enabled OOM retaining local tensor at {strip_height}")
+
+        def _check_alive_in_orig(samples_arg, *args, **kwargs):
+            nonlocal alive_in_orig
+            gc.collect()
+            alive_in_orig = [r() is not None for r in refs_en]
+            return orig_fs_decode(samples_arg, *args, **kwargs)
+
+        vae_strips.decode_strips_nchw = _fail_with_local_tensor_en
+        bn_vae.decode_tiled = real_decode_tiled
+        bn_vae.first_stage_model.decode = _check_alive_in_orig
+        forge_memory.VAE_ALWAYS_TILED = False
+        opts.vae_strip_decode = "Enabled"
+        opts.vae_strip_height = 64
+        out_gc_en = native_pipeline.decode(bn_vae, z_batch[:1])
+        gc.collect()
+        assert len(refs_en) == 3 and alive_in_orig == [False, False, False], (
+            f"failed strip tensors must be released before entering Enabled orig_decode fallback, got {alive_in_orig}"
+        )
+        assert [r() is not None for r in refs_en] == [False, False, False]
+        assert out_gc_en.shape == ref[:1].shape and bool(torch.isfinite(out_gc_en).all())
+    finally:
+        forge_memory.VAE_ALWAYS_TILED = prev_tiled
+        vae_strips.decode_strips_nchw = real_strip_nchw
+        bn_vae.decode_tiled = real_decode_tiled
+        bn_vae.first_stage_model.decode = orig_fs_decode
+        opts.vae_strip_decode = "Automatic"
+    print("ok   OOM fallbacks exit except blocks so failed strip tensors are freed before fallback decode")
+
     print("OK")
 
 
