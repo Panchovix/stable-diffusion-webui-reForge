@@ -941,6 +941,40 @@ class Api:
         import torch
         from modules_forge import sr_tools
 
+        def _parse_float(name: str, default: float, *, positive: bool = False, min_value: float | None = None) -> float:
+            if name not in req:
+                return default
+            raw = req[name]
+            if raw is None or isinstance(raw, bool):
+                raise HTTPException(status_code=422, detail=f"Invalid {name!r} field")
+            try:
+                val = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid {name!r} field") from exc
+            if not math.isfinite(val):
+                raise HTTPException(status_code=422, detail=f"{name!r} must be a finite number")
+            if positive and val <= 0:
+                raise HTTPException(status_code=422, detail=f"{name!r} must be a positive finite number")
+            if min_value is not None and val < min_value:
+                raise HTTPException(status_code=422, detail=f"{name!r} must be >= {min_value}")
+            return val
+
+        def _parse_int(name: str, default: int, *, min_value: int | None = None) -> int:
+            if name not in req:
+                return default
+            raw = req[name]
+            if raw is None or isinstance(raw, bool):
+                raise HTTPException(status_code=422, detail=f"Invalid {name!r} field")
+            if isinstance(raw, float) and (not math.isfinite(raw) or not raw.is_integer()):
+                raise HTTPException(status_code=422, detail=f"Invalid {name!r} field")
+            try:
+                val = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid {name!r} field") from exc
+            if min_value is not None and val < min_value:
+                raise HTTPException(status_code=422, detail=f"{name!r} must be >= {min_value}")
+            return val
+
         tool = str(req.get("tool") or "").strip()
         supported = ("seedvr2", "sd_x4_upscaler", "relayvsr", "pid", "hunyuan15_sr", "supir")
         if tool not in supported:
@@ -965,12 +999,7 @@ class Api:
             is_video = True
         elif image_b64 and isinstance(image_b64, str):
             src = [decode_base64_to_image(image_b64)]
-            try:
-                fps = float(req.get("fps") or media.FPS)
-            except (TypeError, ValueError) as exc:
-                raise HTTPException(status_code=422, detail="Invalid 'fps' field") from exc
-            if not math.isfinite(fps) or fps <= 0:
-                raise HTTPException(status_code=422, detail="'fps' must be a positive finite number")
+            fps = _parse_float("fps", media.FPS, positive=True)
             is_video = False
         else:
             raise HTTPException(status_code=422, detail="Missing base64 'image' or 'video' field")
@@ -978,98 +1007,105 @@ class Api:
         model_path = req.get("model")
         out_tensor = None
 
+        if tool == "seedvr2":
+            tool_kwargs = dict(
+                model_path=model_path,
+                vae_path=req.get("vae_path"),
+                scale=_parse_float("scale", 2.0, positive=True),
+                max_resolution=_parse_int("max_resolution", 0, min_value=0),
+                color_correction=str(req.get("color_correction", "lab")),
+                steps=_parse_int("steps", 1, min_value=1),
+                cfg=_parse_float("cfg", 1.0, min_value=0.0),
+                seed=_parse_int("seed", 42),
+            )
+        elif tool == "sd_x4_upscaler":
+            tool_kwargs = dict(
+                model_path=model_path,
+                prompt=str(req.get("prompt", "")),
+                negative_prompt=str(req.get("negative_prompt", "")),
+                scale_ratio=_parse_float("scale_ratio", 4.0, positive=True),
+                noise_augmentation=_parse_float("noise_augmentation", 0.0, min_value=0.0),
+                steps=_parse_int("steps", 20, min_value=1),
+                cfg=_parse_float("cfg", 7.0, min_value=0.0),
+                sampler_name=str(req.get("sampler_name", "euler")),
+                scheduler=str(req.get("scheduler", "normal")),
+                seed=_parse_int("seed", 42),
+            )
+        elif tool == "pid":
+            tool_kwargs = dict(
+                model_path=model_path,
+                vae_path=req.get("vae_path"),
+                clip_path=req.get("clip_path"),
+                prompt=str(req.get("prompt", "")),
+                latent_format=str(req.get("latent_format", "flux")),
+                degrade_sigma=_parse_float("degrade_sigma", 0.0, min_value=0.0),
+                steps=_parse_int("steps", 4, min_value=1),
+                cfg=_parse_float("cfg", 1.0, min_value=0.0),
+                sampler_name=str(req.get("sampler_name", "euler")),
+                scheduler=str(req.get("scheduler", "simple")),
+                seed=_parse_int("seed", 42),
+            )
+        elif tool == "relayvsr":
+            tool_kwargs = dict(
+                model_path=model_path,
+                vae_path=req.get("vae_path"),
+                detail=_parse_float("detail", 1.0, min_value=0.0),
+                steps=_parse_int("steps", 1, min_value=1),
+                cfg=_parse_float("cfg", 1.0, min_value=0.0),
+                sampler_name=str(req.get("sampler_name", "euler")),
+                scheduler=str(req.get("scheduler", "simple")),
+                seed=_parse_int("seed", 42),
+            )
+        elif tool == "hunyuan15_sr":
+            tool_kwargs = dict(
+                model_path=model_path,
+                latent_upscaler_path=req.get("latent_upscaler_path"),
+                vae_path=req.get("vae_path"),
+                clip_paths=req.get("clip_paths"),
+                prompt=str(req.get("prompt", "")),
+                negative_prompt=str(req.get("negative_prompt", "")),
+                width=_parse_int("width", 0, min_value=0),
+                height=_parse_int("height", 0, min_value=0),
+                scale=_parse_float("scale", 2.0, positive=True),
+                noise_augmentation=_parse_float("noise_augmentation", 0.70, min_value=0.0),
+                steps=_parse_int("steps", 4, min_value=1),
+                cfg=_parse_float("cfg", 1.0, min_value=0.0),
+                sampler_name=str(req.get("sampler_name", "euler")),
+                scheduler=str(req.get("scheduler", "simple")),
+                seed=_parse_int("seed", 42),
+            )
+        else:
+            tool_kwargs = dict(
+                model_path=model_path,
+                base_checkpoint=req.get("base_checkpoint"),
+                prompt=str(req.get("prompt", "")),
+                negative_prompt=str(req.get("negative_prompt", "lowres, blurry, ugly")),
+                scale=_parse_float("scale", 2.0, positive=True),
+                strength_start=_parse_float("strength_start", 1.0, min_value=0.0),
+                strength_end=_parse_float("strength_end", 1.0, min_value=0.0),
+                restore_cfg=_parse_float("restore_cfg", 4.0, min_value=0.0),
+                restore_cfg_s_tmin=_parse_float("restore_cfg_s_tmin", 0.05, min_value=0.0),
+                steps=_parse_int("steps", 20, min_value=1),
+                cfg=_parse_float("cfg", 5.0, min_value=0.0),
+                sampler_name=str(req.get("sampler_name", "euler")),
+                scheduler=str(req.get("scheduler", "karras")),
+                seed=_parse_int("seed", 42),
+            )
+
         try:
             with self.queue_lock:
                 if tool == "seedvr2":
-                    primary, out_tensor, info = sr_tools.run_seedvr2(
-                        src,
-                        model_path=model_path,
-                        vae_path=req.get("vae_path"),
-                        scale=float(req.get("scale", 2.0)),
-                        max_resolution=int(req.get("max_resolution", 0)),
-                        color_correction=str(req.get("color_correction", "lab")),
-                        steps=int(req.get("steps", 1)),
-                        cfg=float(req.get("cfg", 1.0)),
-                        seed=int(req.get("seed", 42)),
-                    )
+                    primary, out_tensor, info = sr_tools.run_seedvr2(src, **tool_kwargs)
                 elif tool == "sd_x4_upscaler":
-                    primary, info = sr_tools.run_sd_x4_upscaler(
-                        src,
-                        model_path=model_path,
-                        prompt=str(req.get("prompt", "")),
-                        negative_prompt=str(req.get("negative_prompt", "")),
-                        scale_ratio=float(req.get("scale_ratio", 4.0)),
-                        noise_augmentation=float(req.get("noise_augmentation", 0.0)),
-                        steps=int(req.get("steps", 20)),
-                        cfg=float(req.get("cfg", 7.0)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "normal")),
-                        seed=int(req.get("seed", 42)),
-                    )
+                    primary, info = sr_tools.run_sd_x4_upscaler(src, **tool_kwargs)
                 elif tool == "pid":
-                    primary, info = sr_tools.run_pid(
-                        src,
-                        model_path=model_path,
-                        vae_path=req.get("vae_path"),
-                        clip_path=req.get("clip_path"),
-                        prompt=str(req.get("prompt", "")),
-                        latent_format=str(req.get("latent_format", "flux")),
-                        degrade_sigma=float(req.get("degrade_sigma", 0.0)),
-                        steps=int(req.get("steps", 4)),
-                        cfg=float(req.get("cfg", 1.0)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "simple")),
-                        seed=int(req.get("seed", 42)),
-                    )
+                    primary, info = sr_tools.run_pid(src, **tool_kwargs)
                 elif tool == "relayvsr":
-                    primary, out_tensor, info = sr_tools.run_relayvsr(
-                        src,
-                        model_path=model_path,
-                        vae_path=req.get("vae_path"),
-                        detail=float(req.get("detail", 1.0)),
-                        steps=int(req.get("steps", 1)),
-                        cfg=float(req.get("cfg", 1.0)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "simple")),
-                        seed=int(req.get("seed", 42)),
-                    )
+                    primary, out_tensor, info = sr_tools.run_relayvsr(src, **tool_kwargs)
                 elif tool == "hunyuan15_sr":
-                    primary, out_tensor, info = sr_tools.run_hunyuan15_sr(
-                        src,
-                        model_path=model_path,
-                        latent_upscaler_path=req.get("latent_upscaler_path"),
-                        vae_path=req.get("vae_path"),
-                        clip_paths=req.get("clip_paths"),
-                        prompt=str(req.get("prompt", "")),
-                        negative_prompt=str(req.get("negative_prompt", "")),
-                        width=int(req.get("width", 0)),
-                        height=int(req.get("height", 0)),
-                        scale=float(req.get("scale", 2.0)),
-                        noise_augmentation=float(req.get("noise_augmentation", 0.70)),
-                        steps=int(req.get("steps", 4)),
-                        cfg=float(req.get("cfg", 1.0)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "simple")),
-                        seed=int(req.get("seed", 42)),
-                    )
+                    primary, out_tensor, info = sr_tools.run_hunyuan15_sr(src, **tool_kwargs)
                 else:
-                    primary, info = sr_tools.run_supir(
-                        src,
-                        model_path=model_path,
-                        base_checkpoint=req.get("base_checkpoint"),
-                        prompt=str(req.get("prompt", "")),
-                        negative_prompt=str(req.get("negative_prompt", "lowres, blurry, ugly")),
-                        scale=float(req.get("scale", 2.0)),
-                        strength_start=float(req.get("strength_start", 1.0)),
-                        strength_end=float(req.get("strength_end", 1.0)),
-                        restore_cfg=float(req.get("restore_cfg", 4.0)),
-                        restore_cfg_s_tmin=float(req.get("restore_cfg_s_tmin", 0.05)),
-                        steps=int(req.get("steps", 20)),
-                        cfg=float(req.get("cfg", 5.0)),
-                        sampler_name=str(req.get("sampler_name", "euler")),
-                        scheduler=str(req.get("scheduler", "karras")),
-                        seed=int(req.get("seed", 42)),
-                    )
+                    primary, info = sr_tools.run_supir(src, **tool_kwargs)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

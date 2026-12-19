@@ -7,6 +7,7 @@ import contextlib
 import functools
 import logging
 import math
+import threading
 
 import torch
 
@@ -28,6 +29,22 @@ _LOG = logging.getLogger(__name__)
 DEFAULT_STRIP_HEIGHT = 128
 MIN_STRIP_HEIGHT = 16
 MAX_STRIP_HEIGHT = 1024
+
+_STRIP_HOOK_STATE = threading.local()
+
+
+def _strip_hook_bypassed() -> bool:
+    return bool(getattr(_STRIP_HOOK_STATE, "bypass", False))
+
+
+@contextlib.contextmanager
+def _bypass_strip_hook():
+    prev = _strip_hook_bypassed()
+    _STRIP_HOOK_STATE.bypass = True
+    try:
+        yield
+    finally:
+        _STRIP_HOOK_STATE.bypass = prev
 
 
 def strip_decode_mode() -> str:
@@ -338,6 +355,40 @@ def decode_with_strips(vae, samples_in, strip_height=None, offload_activations=T
     return vae.seamless_crop(pixel_samples, (-3, -2), vae.spacial_compression_decode())
 
 
+def decode_with_strips_or_tiled(
+    vae,
+    samples_in,
+    *,
+    tile_x=None,
+    tile_y=None,
+    overlap=None,
+    strip_height=None,
+    offload_activations=True,
+):
+    """Decode with RAM-offloaded strips and fall back once to 2D tiled decode if even MIN_STRIP_HEIGHT OOMs."""
+    try:
+        return decode_with_strips(
+            vae,
+            samples_in,
+            strip_height=strip_height,
+            offload_activations=offload_activations,
+        )
+    except Exception as exc:
+        model_management.raise_non_oom(exc)
+        _LOG.warning(
+            "VAE strip decoding ran out of memory even at strip_height=%d; falling back to 2D tiled decode",
+            MIN_STRIP_HEIGHT,
+        )
+        model_management.soft_empty_cache()
+        with _bypass_strip_hook():
+            return vae.decode_tiled(
+                samples_in,
+                tile_x=tile_x,
+                tile_y=tile_y,
+                overlap=overlap,
+            )
+
+
 def _decode_strips_nchw_with_oom_retry(vae, samples, strip_height=None, offload_activations=True):
     height = strip_decode_height() if strip_height is None else max(MIN_STRIP_HEIGHT, int(strip_height))
     while True:
@@ -372,7 +423,8 @@ def install_strip_decode_hook():
         @functools.wraps(orig_decode_tiled_)
         def _decode_tiled_with_strips(self, samples, tile_x=64, tile_y=64, overlap=16):
             if (
-                strip_decode_mode() != "Disabled"
+                not _strip_hook_bypassed()
+                and strip_decode_mode() != "Disabled"
                 and supports_strip_decode(self)
                 and isinstance(samples, torch.Tensor)
                 and samples.ndim == 4
@@ -409,7 +461,8 @@ def install_strip_decode_hook():
         @functools.wraps(orig_decode)
         def _decode_with_optional_strips(self, samples_in, vae_options={}):
             if (
-                strip_decode_mode() == "Enabled"
+                not _strip_hook_bypassed()
+                and strip_decode_mode() == "Enabled"
                 and not vae_options
                 and supports_strip_decode(self)
                 and isinstance(samples_in, torch.Tensor)
@@ -433,6 +486,8 @@ def install_strip_decode_hook():
                             MIN_STRIP_HEIGHT,
                         )
                         model_management.soft_empty_cache()
+                        with _bypass_strip_hook():
+                            return orig_decode(self, samples_in, vae_options=vae_options)
             return orig_decode(self, samples_in, vae_options=vae_options)
 
         _decode_with_optional_strips._reforge_strip_decode_hook = True

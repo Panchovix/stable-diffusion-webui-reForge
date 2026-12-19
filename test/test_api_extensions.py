@@ -50,6 +50,7 @@ def run_checks(data):
     app.add_api_route("/sdapi/v1/cmd-flags", lambda: api.Api.get_cmd_flags(api_inst), methods=["GET"], response_model=models.FlagsModel)
     app.add_api_route("/sdapi/v1/options", lambda req=Body(...): api.Api.set_config(api_inst, req), methods=["POST"])
     app.add_api_route("/sdapi/v1/threed/run", lambda req=Body(...): api.Api.threed_run_api(api_inst, req), methods=["POST"])
+    app.add_api_route("/sdapi/v1/upscale/run", lambda req=Body(...): api.Api.upscale_run_api(api_inst, req), methods=["POST"])
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.get("/sdapi/v1/extensions")
@@ -308,6 +309,114 @@ def run_checks(data):
         and r_3d_bad_sched.status_code == 422
         and r_3d_valid.status_code == 200
         and seen_3d_calls == [("dpmpp_2m", "karras")]
+    )
+
+    # POST /sdapi/v1/options returns 422 (instead of 500) when sd_text_encoder='Automatic' cannot resolve
+    # for the active native diffusion model, while preserving the previous setting and allowing compatible pairs.
+    from modules import sd_text_encoder
+    from modules_forge import role_loader
+
+    fake_flux_info = types.SimpleNamespace(
+        filename=os.path.join(data, "models", "Stable-diffusion", "flux-2-klein-4b.safetensors"),
+        model_name="flux-2-klein-4b",
+        title="flux-2-klein-4b.safetensors",
+    )
+    fake_classic_info = types.SimpleNamespace(
+        filename=os.path.join(data, "models", "Stable-diffusion", "classic_sdxl.safetensors"),
+        model_name="classic_sdxl",
+        title="classic_sdxl.safetensors",
+    )
+    fake_flux_family = types.SimpleNamespace(name="Flux2", label="Flux2", roles={"text_encoder": None}, sampling_mode="native")
+    fake_flux_model = types.SimpleNamespace(sd_checkpoint_info=fake_flux_info, family=fake_flux_family)
+    fake_te_opt = types.SimpleNamespace(label="TE: qwen_3_4b", model_name="qwen_3_4b")
+    te_callback_calls = 0
+
+    def _fail_if_called():
+        nonlocal te_callback_calls
+        te_callback_calls += 1
+        raise RuntimeError("should not run callback when Automatic TE cannot resolve")
+
+    def _fake_native(path):
+        return fake_flux_family if path == fake_flux_info.filename else None
+
+    te_opt_info = shared.opts.data_labels["sd_text_encoder"]
+    ckpt_opt_info = shared.opts.data_labels["sd_model_checkpoint"]
+    with mock.patch.object(shared, "config_filename", cfg_file), \
+         mock.patch.object(sd_models.model_data, "sd_model", fake_flux_model), \
+         mock.patch.dict(sd_models.checkpoint_aliases, {fake_flux_info.title: fake_flux_info, fake_classic_info.title: fake_classic_info}, clear=False), \
+         mock.patch.object(sd_text_encoder, "text_encoder_options", [fake_te_opt]), \
+         mock.patch.object(role_loader, "native_diffusion_model", side_effect=_fake_native), \
+         mock.patch.object(role_loader, "automatic_text_encoder_option", return_value=None), \
+         mock.patch.object(te_opt_info, "onchange", _fail_if_called), \
+         mock.patch.object(ckpt_opt_info, "onchange", lambda: None), \
+         mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": fake_flux_info.title, "sd_text_encoder": fake_te_opt.label}, clear=False):
+        r_auto_missing = client.post("/sdapi/v1/options", json={"sd_text_encoder": "Automatic"})
+        kept_after_422 = shared.opts.data.get("sd_text_encoder")
+        r_manual_ok = client.post("/sdapi/v1/options", json={"sd_text_encoder": fake_te_opt.label})
+        r_pair_classic = client.post(
+            "/sdapi/v1/options",
+            json={"sd_model_checkpoint": fake_classic_info.title, "sd_text_encoder": "Automatic"},
+        )
+        after_pair_classic = (shared.opts.data.get("sd_model_checkpoint"), shared.opts.data.get("sd_text_encoder"))
+
+    checks["POST /sdapi/v1/options returns 422 on unresolvable Automatic TE without mutating or calling reload, and allows paired switch"] = (
+        r_auto_missing.status_code == 422
+        and "Flux2 needs a text encoder" in r_auto_missing.json().get("detail", "")
+        and kept_after_422 == fake_te_opt.label
+        and te_callback_calls == 0
+        and r_manual_ok.status_code == 200
+        and r_pair_classic.status_code == 200
+        and after_pair_classic == (fake_classic_info.title, "Automatic")
+    )
+
+    # POST /sdapi/v1/upscale/run distinguishes omitted fields from invalid values (0, bool, null, [], "") with 422
+    from modules_forge import sr_tools
+
+    upscale_calls = []
+
+    def fake_seedvr2(src, **kwargs):
+        upscale_calls.append(kwargs)
+        return ([Image.new("RGB", (8, 8), (1, 2, 3))], None, {"ok": True})
+
+    base_upscale = {"tool": "seedvr2", "image": img_b64}
+    bad_upscale_cases = [
+        {"fps": 0},
+        {"fps": "0"},
+        {"fps": -5},
+        {"fps": False},
+        {"fps": True},
+        {"fps": []},
+        {"fps": ""},
+        {"fps": "abc"},
+        {"fps": "nan"},
+        {"fps": None},
+        {"steps": None},
+        {"steps": 0},
+        {"steps": True},
+        {"steps": 1.5},
+        {"steps": "test"},
+        {"scale": None},
+        {"scale": 0},
+        {"scale": -2},
+        {"scale": False},
+        {"scale": "nan"},
+    ]
+    with mock.patch.object(sr_tools, "run_seedvr2", side_effect=fake_seedvr2):
+        bad_statuses = [client.post("/sdapi/v1/upscale/run", json={**base_upscale, **extra}).status_code for extra in bad_upscale_cases]
+        calls_after_bad = len(upscale_calls)
+        r_up_default = client.post("/sdapi/v1/upscale/run", json=base_upscale)
+        r_up_fps_int = client.post("/sdapi/v1/upscale/run", json={**base_upscale, "fps": 24, "steps": 2, "scale": 1.5})
+        r_up_fps_frac = client.post("/sdapi/v1/upscale/run", json={**base_upscale, "fps": 23.976})
+
+    checks["POST /sdapi/v1/upscale/run rejects invalid fps/steps/scale values with 422 before calling runner and accepts omitted/valid values"] = (
+        all(code == 422 for code in bad_statuses)
+        and calls_after_bad == 0
+        and r_up_default.status_code == 200
+        and r_up_fps_int.status_code == 200
+        and r_up_fps_frac.status_code == 200
+        and len(upscale_calls) == 3
+        and upscale_calls[1]["steps"] == 2
+        and upscale_calls[1]["scale"] == 1.5
     )
 
     return checks

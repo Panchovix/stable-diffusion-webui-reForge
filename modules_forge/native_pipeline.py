@@ -434,7 +434,12 @@ def decode(vae, samples, tiled=None):
             decode_fn = lambda: decode_tiled(vae, latent, **tiled)
         elif forge_memory.VAE_ALWAYS_TILED and latent.ndim == 4:
             if vae_strips.strip_decode_mode() != "Disabled" and vae_strips.supports_strip_decode(vae):
-                decode_fn = lambda: vae_strips.decode_with_strips(vae, latent)
+                decode_fn = lambda: vae_strips.decode_with_strips_or_tiled(
+                    vae,
+                    latent,
+                    tile_x=forge_memory.VAE_DECODE_TILE_SIZE_X,
+                    tile_y=forge_memory.VAE_DECODE_TILE_SIZE_Y,
+                )
             else:
                 decode_fn = lambda: vae.decode_tiled(
                     latent,

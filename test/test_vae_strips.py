@@ -252,26 +252,150 @@ def main():
     print("ok   adaptive OOM halving steps strip_height down (64 -> 32) and succeeds")
 
     # 9. native_pipeline.decode respects VAE_ALWAYS_TILED by routing batch-norm 2D VAE directly into strip decode
-    calls = {"strip": 0}
+    calls = {"strip": 0, "tiled": 0}
     real_strip_nchw = vae_strips.decode_strips_nchw
+    real_decode_tiled = bn_vae.decode_tiled
 
     def _count_np_strip(*args, **kwargs):
         calls["strip"] += 1
         return real_strip_nchw(*args, **kwargs)
 
+    def _count_np_tiled(*args, **kwargs):
+        calls["tiled"] += 1
+        return real_decode_tiled(*args, **kwargs)
+
     vae_strips.decode_strips_nchw = _count_np_strip
+    bn_vae.decode_tiled = _count_np_tiled
     prev_tiled = forge_memory.VAE_ALWAYS_TILED
     forge_memory.VAE_ALWAYS_TILED = True
     try:
         opts.vae_strip_decode = "Automatic"
         opts.vae_strip_height = 32
         out_np = native_pipeline.decode(bn_vae, z_batch[:1])
-        assert calls["strip"] == 1
+        assert calls["strip"] == 1 and calls["tiled"] == 0, f"happy path must use strip budget without upfront decode_tiled: {calls}"
         assert (out_np - ref[:1]).abs().max().item() < 5e-5
     finally:
         forge_memory.VAE_ALWAYS_TILED = prev_tiled
         vae_strips.decode_strips_nchw = real_strip_nchw
+        bn_vae.decode_tiled = real_decode_tiled
     print("ok   native_pipeline.decode routes VAE_ALWAYS_TILED straight into RAM-offloaded strip decode")
+
+    # 10. Exhausted strip OOM retries in Never OOM (Automatic & Enabled) fall back ONCE to 2D tiled decode;
+    #     non-OOM errors still propagate without invoking tiled fallback.
+    real_strip_nchw = vae_strips.decode_strips_nchw
+    real_decode_tiled = bn_vae.decode_tiled
+    prev_tiled = forge_memory.VAE_ALWAYS_TILED
+    prev_tile_x = forge_memory.VAE_DECODE_TILE_SIZE_X
+    prev_tile_y = forge_memory.VAE_DECODE_TILE_SIZE_Y
+    forge_memory.VAE_ALWAYS_TILED = True
+    forge_memory.VAE_DECODE_TILE_SIZE_X = 64
+    forge_memory.VAE_DECODE_TILE_SIZE_Y = 64
+    try:
+        for mode in ("Automatic", "Enabled"):
+            seen_heights = []
+            tiled_calls = []
+
+            def _always_oom_strip(vae_arg, samples_arg, strip_height=None, offload_activations=True):
+                seen_heights.append(strip_height)
+                raise mm.OOM_EXCEPTION(f"synthetic strip exhaustion at {strip_height}")
+
+            def _spy_decode_tiled(samples_arg, tile_x=None, tile_y=None, overlap=None, **kw):
+                tiled_calls.append((tile_x, tile_y, overlap))
+                return real_decode_tiled(samples_arg, tile_x=4, tile_y=4, overlap=1)
+
+            vae_strips.decode_strips_nchw = _always_oom_strip
+            bn_vae.decode_tiled = _spy_decode_tiled
+            opts.vae_strip_decode = mode
+            opts.vae_strip_height = 64
+            out_fb = native_pipeline.decode(bn_vae, z_batch[:1])
+            assert seen_heights == [64, 32, 16], f"{mode}: expected single strip retry sequence [64, 32, 16], got {seen_heights}"
+            assert tiled_calls == [(64, 64, None)], f"{mode}: expected exactly 1 tiled fallback with Never OOM sizes, got {tiled_calls}"
+            assert out_fb.shape == ref[:1].shape and bool(torch.isfinite(out_fb).all())
+
+        # Non-OOM error propagates untouched and never triggers 2D tiled fallback
+        non_oom_tiled_calls = []
+
+        def _non_oom_strip(*args, **kwargs):
+            raise RuntimeError("synthetic non-memory error")
+
+        def _spy_non_oom_tiled(*args, **kwargs):
+            non_oom_tiled_calls.append(True)
+            return real_decode_tiled(*args, **kwargs)
+
+        vae_strips.decode_strips_nchw = _non_oom_strip
+        bn_vae.decode_tiled = _spy_non_oom_tiled
+        opts.vae_strip_decode = "Automatic"
+        opts.vae_strip_height = 64
+        raised_non_oom = False
+        try:
+            native_pipeline.decode(bn_vae, z_batch[:1])
+        except RuntimeError as exc:
+            raised_non_oom = "synthetic non-memory error" in str(exc)
+        assert raised_non_oom, "non-OOM RuntimeError must propagate from Never OOM strip decode"
+        assert non_oom_tiled_calls == [], f"non-OOM error must not trigger tiled fallback: {non_oom_tiled_calls}"
+    finally:
+        forge_memory.VAE_ALWAYS_TILED = prev_tiled
+        forge_memory.VAE_DECODE_TILE_SIZE_X = prev_tile_x
+        forge_memory.VAE_DECODE_TILE_SIZE_Y = prev_tile_y
+        vae_strips.decode_strips_nchw = real_strip_nchw
+        bn_vae.decode_tiled = real_decode_tiled
+        opts.vae_strip_decode = "Automatic"
+    print("ok   Never OOM strip exhaustion falls back once to 2D tiled decode and propagates non-OOM errors")
+
+    # 11. Enabled mode (VAE_ALWAYS_TILED=False) when BOTH strips and untiled orig_decode OOM:
+    #     must NOT run a second strip retry cycle inside decode_tiled_.
+    real_strip_nchw = vae_strips.decode_strips_nchw
+    orig_fs_decode = bn_vae.first_stage_model.decode
+    seen_heights = []
+    untiled_oom_calls = 0
+    tiled_chunk_calls = 0
+
+    def _always_oom_enabled(vae_arg, samples_arg, strip_height=None, offload_activations=True):
+        seen_heights.append(strip_height)
+        raise mm.OOM_EXCEPTION(f"synthetic strip exhaustion at {strip_height}")
+
+    def _oom_untiled_only(samples_arg, *args, **kwargs):
+        nonlocal untiled_oom_calls, tiled_chunk_calls
+        # Full spatial latent OOMs (h=6, w=8); smaller 2D tiles succeed
+        if samples_arg.shape[-2] == z_batch.shape[-2] and samples_arg.shape[-1] == z_batch.shape[-1]:
+            untiled_oom_calls += 1
+            raise mm.OOM_EXCEPTION("synthetic untiled OOM")
+        tiled_chunk_calls += 1
+        return orig_fs_decode(samples_arg, *args, **kwargs)
+
+    vae_strips.decode_strips_nchw = _always_oom_enabled
+    bn_vae.first_stage_model.decode = _oom_untiled_only
+    orig_hook = comfy.sd.VAE.decode_tiled_
+    decode_tiled_calls = 0
+
+    def _spy_hook(self, samples, tile_x=64, tile_y=64, overlap=16):
+        nonlocal decode_tiled_calls
+        decode_tiled_calls += 1
+        # Keep tile smaller than 6x8 synthetic latent while executing the REAL _decode_tiled_with_strips hook
+        return orig_hook(self, samples, tile_x=4, tile_y=4, overlap=1)
+
+    prev_tiled = forge_memory.VAE_ALWAYS_TILED
+    forge_memory.VAE_ALWAYS_TILED = False
+    try:
+        opts.vae_strip_decode = "Enabled"
+        opts.vae_strip_height = 64
+        comfy.sd.VAE.decode_tiled_ = _spy_hook
+        try:
+            out_en_double = native_pipeline.decode(bn_vae, z_batch[:1])
+        finally:
+            comfy.sd.VAE.decode_tiled_ = orig_hook
+        assert seen_heights == [64, 32, 16], f"Enabled double-OOM must not retry strips twice, got {seen_heights}"
+        assert untiled_oom_calls == 1, f"expected 1 untiled OOM attempt, got {untiled_oom_calls}"
+        assert decode_tiled_calls == 1 and tiled_chunk_calls > 0, (
+            f"expected 1 2D tiled fallback through real hook, got decode_tiled_calls={decode_tiled_calls}, chunks={tiled_chunk_calls}"
+        )
+        assert out_en_double.shape == ref[:1].shape and bool(torch.isfinite(out_en_double).all())
+    finally:
+        forge_memory.VAE_ALWAYS_TILED = prev_tiled
+        vae_strips.decode_strips_nchw = real_strip_nchw
+        bn_vae.first_stage_model.decode = orig_fs_decode
+        opts.vae_strip_decode = "Automatic"
+    print("ok   Enabled double-OOM bypasses duplicate strip retries and recovers via 2D tiled decode once")
 
     print("OK")
 

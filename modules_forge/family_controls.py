@@ -1704,7 +1704,7 @@ def role_known(role, value):
 
 def role_error(settings):
     from modules import sd_models, sd_text_encoder, sd_vae
-    from modules_forge import family_ui, model_index
+    from modules_forge import family_ui, model_index, role_loader
     for key, value in settings.items():
         if not isinstance(value, str):
             continue
@@ -1717,6 +1717,19 @@ def role_error(settings):
         role = next((role for role, option in ROLES.items() if option == key), None)
         if role is not None and value != 'Automatic' and not role_known(role, value):
             return f"{key} {value!r} not found: put it in models/{'vae' if INDEX_ROLES[role] == 'vae' else model_index.FOLDERS[INDEX_ROLES[role]][0]} or use Automatic"
+    te_value = settings.get('sd_text_encoder')
+    if isinstance(te_value, str) and te_value in ('Automatic', 'None'):
+        ckpt_name = settings.get('sd_model_checkpoint')
+        if isinstance(ckpt_name, str):
+            target_info = sd_models.checkpoint_aliases.get(ckpt_name)
+        else:
+            current_model = getattr(sd_models.model_data, 'sd_model', None)
+            target_info = getattr(current_model, 'sd_checkpoint_info', None)
+        filename = getattr(target_info, 'filename', None)
+        if filename:
+            family = role_loader.native_diffusion_model(filename)
+            if family is not None and role_loader.automatic_text_encoder_option(family, target_info) is None:
+                return role_loader._missing_te_reason(family)
     return None
 
 
