@@ -51,7 +51,7 @@
   "comfy.clip_model.CLIPTextModel_.forward": "4565354fd260f5f046096611412210219726cf2e81a758a5e7f2feb95da1ebb9",
   "comfy.k_diffusion.sampling.default_noise_sampler": "ff99eda51ce1ef93d2c5508045840100f7cd18726278a7dca5d812aaca8871f2",
   "comfy.ldm.modules.attention.optimized_attention_for_device": "16e58e81fead33767c8f8b77002681e3e45a9642e5a2cee05cc428ff2b76d614",
-  "comfy.ldm.modules.attention.wrap_attn": "3b7f519175b6c28565e80d97fb6de96faed30c32171b8f2ef0c90efc2ece883b",
+  "comfy.ldm.modules.attention.wrap_attn": "e7c950cfddea698c5b5c282562a8b85ad6ade86217faa500964a2bd906e35273",
   "comfy.model_detection.model_config_from_unet_config": "2e3e3091359bb92bde9f3b76c3bfbce0cfe762ec44ef758b28392e8eae3a94c1",
   "comfy.model_management.LoadedModel.is_dead": "3f1fd506778d1e02c66de145e26a67e239e9ea4e49a810ae2ffb4ce5446649a1",
   "comfy.model_management.cleanup_models_gc": "847e5f48fea3a65f2c126c701d8847e3fa5cf8012b1a635e8a93a5ac4ba1a086",
@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "c6350a836ef6d76b9456adc068da868fcbb69a97",
-  "describe": "v0.49.0-26-gc6350a83"
+  "commit": "3345662d7ab15b79fad722a618152b8d3d4dc7a7",
+  "describe": "v0.49.0-34-g3345662d"
  },
  "flags": [
   "--async-offload",
