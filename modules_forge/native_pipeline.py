@@ -424,17 +424,25 @@ def decode_tiled(vae, latent, tile_size=512, overlap=64, temporal_size=64, tempo
 
 def decode(vae, samples, tiled=None):
     from modules import sd_vae
-    from modules_forge import dynamic_vram, forge_memory, vae_nan
+    from modules_forge import dynamic_vram, forge_memory, vae_nan, vae_strips
 
     if getattr(vae, 'first_stage_model', None) is not None:
         sd_vae.apply_vae_reflective_padding(vae)
     latent = samples.unbind()[0] if samples.is_nested else samples
     try:
-        decode_fn = (
-            (lambda: decode_tiled(vae, latent, **tiled))
-            if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1
-            else (lambda: vae.decode(latent))
-        )
+        if tiled is not None and latent.ndim == 5 and latent.shape[2] > 1:
+            decode_fn = lambda: decode_tiled(vae, latent, **tiled)
+        elif forge_memory.VAE_ALWAYS_TILED and latent.ndim == 4:
+            if vae_strips.strip_decode_mode() != "Disabled" and vae_strips.supports_strip_decode(vae):
+                decode_fn = lambda: vae_strips.decode_with_strips(vae, latent)
+            else:
+                decode_fn = lambda: vae.decode_tiled(
+                    latent,
+                    tile_x=forge_memory.VAE_DECODE_TILE_SIZE_X,
+                    tile_y=forge_memory.VAE_DECODE_TILE_SIZE_Y,
+                )
+        else:
+            decode_fn = lambda: vae.decode(latent)
         with forge_memory.match_inference_mode(vae):
             return vae_nan.decode_with_nan_fallback(vae, decode_fn, label="vae")
     finally:

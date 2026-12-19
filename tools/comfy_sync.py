@@ -125,6 +125,8 @@ HOT_PATCHES = [
     "comfy.ldm.modules.attention.register_attention_function",
     "comfy.ldm.modules.attention.flash_attn_wrapper",
     "comfy.model_management.cleanup_models_gc",
+    "comfy.sd.VAE.decode",
+    "comfy.sd.VAE.decode_tiled_",
     "comfy.text_encoders.tokenizer.FastTokenizer",
 ]
 RUNTIME_IMPORTS = ["comfy.sd", "comfy.samplers", "comfy.controlnet", "comfy.lora"]

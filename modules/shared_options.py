@@ -253,6 +253,8 @@ For img2img, VAE is used to process user's input image before the sampling, and 
     "sd_vae_overrides_per_model_preferences": OptionInfo(True, "Selected VAE overrides per-model preferences").info("you can set per-model VAE either by editing user metadata for checkpoints, or by making the VAE have same name as checkpoint"),
     "auto_vae_precision_bfloat16": OptionInfo(False, "Automatically convert VAE to bfloat16").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image; if enabled, overrides the option below"),
     "auto_vae_precision": OptionInfo(True, "Automatically revert VAE to 32-bit floats").info("triggers when a tensor with NaNs is produced in VAE; disabling the option in this case will result in a black square image"),
+    "vae_strip_decode": OptionInfo("Automatic", "VAE strip decoding (RAM offload)", gr.Radio, {"choices": ["Automatic", "Enabled", "Disabled"]}).info("Automatic keeps fast in-VRAM decoding and uses RAM-offloaded horizontal strip decoding instead of 2D tiled decode on OOM or Never OOM for batch-normalized 2D VAEs (preserves full-image GroupNorm and colors); Enabled always uses RAM-offloaded strip decoding; Disabled restores stock 2D tiled decode"),
+    "vae_strip_height": OptionInfo(128, "VAE strip decoding height (rows)", gr.Slider, {"minimum": 16, "maximum": 1024, "step": 16}).info("output pixel rows decoded per strip when VAE strip decoding runs; smaller values use less VRAM"),
 }))
 
 options_templates.update(options_section(('model-paths', "Extra model directories", "sd"), {

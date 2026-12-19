@@ -420,7 +420,7 @@ def initialize():
     tokenizer_compat.install()
 
     import comfy.model_management as model_management
-    from modules_forge import forge_memory, multigpu
+    from modules_forge import forge_memory, multigpu, vae_strips
     if not cpu_mode:
         if startup_primary_idx is not None:
             dev_type = "xpu" if model_management.is_intel_xpu() else "cuda"
@@ -431,6 +431,7 @@ def initialize():
     else:
         multigpu.set_startup_primary_device(model_management.get_torch_device())
     forge_memory.install_cleanup_models_gc(model_management)
+    vae_strips.install_strip_decode_hook()
     enable_mslk_xformers(args, model_management)
     dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))
     import comfy.ldm.modules.attention as attention
