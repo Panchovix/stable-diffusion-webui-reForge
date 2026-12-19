@@ -523,9 +523,166 @@ async function runSettingsHintsAndSearchChecks(hintsJsPath, settingsJsPath) {
     assert.strictEqual(mountedPanels.get("settings_unrelated").style.display, "block");
 }
 
+async function runUiJsTextareaAutoResizeChecks(uiJsPath) {
+    const code = fs.readFileSync(uiJsPath, "utf8");
+    const rafQueue = [];
+    const mountedCallbacks = [];
+    const tabChangeCallbacks = [];
+    let resizeCallback = null;
+    const observed = new Set();
+
+    class FakeResizeObserver {
+        constructor(cb) { resizeCallback = cb; }
+        observe(el) { observed.add(el); }
+        disconnect() { observed.clear(); }
+    }
+
+    function makeTextarea({ rows = 3, value = "", isPrompt = true, styleHeight = "78.8px", width = 0, contentHeight = 216, maxHeight = "none" }) {
+        let dispatchedInput = 0;
+        const ta = {
+            tagName: "TEXTAREA",
+            rows,
+            value,
+            isConnected: true,
+            scrollTop: 12,
+            style: { height: styleHeight, overflowY: "hidden" },
+            _width: width,
+            _contentHeight: contentHeight,
+            _maxHeight: maxHeight,
+            get offsetParent() { return this._width > 0 ? {} : null; },
+            get clientHeight() { return Math.max(0, Math.round((parseFloat(this.style.height) || 0) - 2)); },
+            get scrollHeight() {
+                if (this._width <= 0) return 0;
+                const h = parseFloat(this.style.height) || 0;
+                return Math.max(h <= 1 ? 0 : Math.round(h - 2), this._contentHeight);
+            },
+            getAttribute(name) { return name === "rows" ? String(this.rows) : null; },
+            getBoundingClientRect() { return { width: this._width, height: parseFloat(this.style.height) || 0 }; },
+            closest(sel) { return isPrompt && sel.includes(".prompt") ? {} : null; },
+            dispatchEvent() { dispatchedInput += 1; },
+            get dispatchedInputCount() { return dispatchedInput; },
+        };
+        return ta;
+    }
+
+    const activeTabTextareas = [];
+    const appEl = {
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => activeTabTextareas,
+    };
+
+    const winObj = {
+        getComputedStyle(ta) {
+            return {
+                paddingTop: "10px",
+                paddingBottom: "10px",
+                fontSize: "14px",
+                lineHeight: "19.6px",
+                maxHeight: ta._maxHeight || "none",
+            };
+        },
+    };
+
+    const ctx = {
+        window: winObj,
+        gradioApp: () => appEl,
+        get_uiCurrentTabContent: () => ({ querySelectorAll: () => activeTabTextareas }),
+        onUiLoaded: () => {},
+        onUiUpdate: () => {},
+        onAfterUiUpdate: () => {},
+        onUiTabChange: (cb) => { tabChangeCallbacks.push(cb); },
+        onOptionsChanged: () => {},
+        onElementMounted: (sel, cb) => { mountedCallbacks.push({ sel, cb }); },
+        ResizeObserver: FakeResizeObserver,
+        requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+        opts: {},
+        localGet: () => null,
+        localSet: () => {},
+        localRemove: () => {},
+        setTimeout: (fn) => { fn(); return 1; },
+        clearTimeout: () => {},
+    };
+
+    vm.runInNewContext(code, ctx);
+
+    const flushRaf = () => {
+        while (rafQueue.length) {
+            const fn = rafQueue.shift();
+            fn();
+        }
+    };
+
+    // 1. Prompt updated while hidden (width 0 -> 960) resizes from 78.8px to 216px without dispatching synthetic input
+    const posPrompt = makeTextarea({ rows: 3, value: "line1\n".repeat(10), isPrompt: true, styleHeight: "78.8px", width: 0, contentHeight: 216 });
+    const negPrompt = makeTextarea({ rows: 3, value: "neg1\n".repeat(10), isPrompt: true, styleHeight: "78.8px", width: 0, contentHeight: 216 });
+    activeTabTextareas.push(posPrompt, negPrompt);
+
+    ctx.observeGradioTextareaAutoResize(posPrompt);
+    ctx.observeGradioTextareaAutoResize(negPrompt);
+    assert.strictEqual(observed.has(posPrompt), true);
+    assert.strictEqual(observed.has(negPrompt), true);
+
+    // Hidden observation records width=0 and does not touch style.height
+    resizeCallback([
+        { target: posPrompt, contentRect: { width: 0 } },
+        { target: negPrompt, contentRect: { width: 0 } },
+    ]);
+    flushRaf();
+    assert.strictEqual(posPrompt.style.height, "78.8px");
+
+    // Tab becomes visible (Send to Inpaint / Send to txt2img): width 0 -> 960
+    posPrompt._width = 960;
+    negPrompt._width = 960;
+    resizeCallback([
+        { target: posPrompt, contentRect: { width: 960 } },
+        { target: negPrompt, contentRect: { width: 960 } },
+    ]);
+    flushRaf();
+    assert.strictEqual(posPrompt.style.height, "216px", "Positive prompt must auto-expand on reveal");
+    assert.strictEqual(negPrompt.style.height, "216px", "Negative prompt must auto-expand on reveal");
+    assert.strictEqual(posPrompt.style.overflowY, "hidden");
+    assert.strictEqual(posPrompt.scrollTop, 12, "scrollTop must be preserved");
+    assert.strictEqual(posPrompt.dispatchedInputCount, 0, "Must never dispatch synthetic input events");
+
+    // 2. Manual vertical resize (same width 960, user dragged taller to 340px) is NOT clobbered
+    posPrompt.style.height = "340px";
+    resizeCallback([{ target: posPrompt, contentRect: { width: 960 } }]);
+    flushRaf();
+    assert.strictEqual(posPrompt.style.height, "340px", "Manual vertical resize with unchanged width must be preserved");
+
+    // 3. Very long prompt (>20 lines) clamps to max_lines=20 (412px) and enables vertical scroll
+    const longPrompt = makeTextarea({ rows: 3, value: "line\n".repeat(30), isPrompt: true, styleHeight: "78.8px", width: 960, contentHeight: 610 });
+    assert.strictEqual(ctx.syncGradioTextareaHeight(longPrompt), true);
+    assert.strictEqual(longPrompt.style.height, "412px");
+    assert.strictEqual(longPrompt.style.overflowY, "scroll");
+
+    // 4. Empty prompt shrinks cleanly back to minHeight (78.8px)
+    longPrompt.value = "";
+    assert.strictEqual(ctx.syncGradioTextareaHeight(longPrompt), true);
+    assert.strictEqual(longPrompt.style.height, "78.8px");
+    assert.strictEqual(longPrompt.style.overflowY, "hidden");
+
+    // 5. Fixed-height non-prompt textarea (lines==max_lines, no inline style.height) and rows==1 are untouched
+    const fixedTa = makeTextarea({ rows: 4, value: "a\nb\nc\nd\ne\nf", isPrompt: false, styleHeight: "", width: 600, contentHeight: 200 });
+    assert.strictEqual(ctx.syncGradioTextareaHeight(fixedTa), false);
+    assert.strictEqual(fixedTa.style.height, "");
+    const singleLineTa = makeTextarea({ rows: 1, value: "hello", isPrompt: true, styleHeight: "40px", width: 600, contentHeight: 80 });
+    assert.strictEqual(ctx.syncGradioTextareaHeight(singleLineTa), false);
+    assert.strictEqual(singleLineTa.style.height, "40px");
+
+    // 6. onUiTabChange hook re-syncs visible textareas on tab switch
+    posPrompt.style.height = "78.8px";
+    assert.ok(tabChangeCallbacks.length >= 1, "onUiTabChange hook must be registered");
+    tabChangeCallbacks.forEach((cb) => cb());
+    flushRaf();
+    assert.strictEqual(posPrompt.style.height, "216px", "onUiTabChange must re-sync visible prompt heights");
+}
+
 (async () => {
     const [uiJs, hintsJs, settingsJs] = process.argv.slice(1);
     await runUiJsLatencyChecks(uiJs);
+    await runUiJsTextareaAutoResizeChecks(uiJs);
     await runSettingsHintsAndSearchChecks(hintsJs, settingsJs);
     console.log("NODE_FRONTEND_OK");
 })().catch((err) => {

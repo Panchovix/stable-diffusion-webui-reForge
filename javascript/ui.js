@@ -739,3 +739,166 @@ if (typeof onElementMounted === "function") {
 } else if (typeof onUiUpdate === "function") {
     onUiUpdate(initGradio6SliderSteppers);
 }
+
+// Gradio 6 auto-resizing Textboxes compute scrollHeight while hidden tabs/accordions
+// have display:none (scrollHeight === 0) and lock at min-lines height until the user types.
+// Re-sync auto-resizing multiline textareas whenever they become visible or change width.
+var _gradioTextareaResizeObserver = null;
+var _gradioTextareaLastWidth = typeof WeakMap === "function" ? new WeakMap() : null;
+var _gradioTextareaObserved = typeof WeakSet === "function" ? new WeakSet() : null;
+var _gradioTextareaPendingRaf = typeof WeakSet === "function" ? new WeakSet() : null;
+
+function isAutoResizeGradioTextarea(ta) {
+    if (!ta || ta.tagName !== "TEXTAREA") return false;
+    const rowsAttr = typeof ta.getAttribute === "function" ? ta.getAttribute("rows") : null;
+    const rows = parseInt(rowsAttr, 10) || ta.rows || 0;
+    if (rows <= 1) return false;
+    if (typeof ta.closest === "function" && ta.closest('.prompt, [id$="_prompt"], [id$="_neg_prompt"]')) {
+        return true;
+    }
+    return Boolean(ta.style && ta.style.height);
+}
+
+function syncGradioTextareaHeight(ta) {
+    if (!isAutoResizeGradioTextarea(ta)) return false;
+    if (ta.isConnected === false) return false;
+
+    const rect = typeof ta.getBoundingClientRect === "function" ? ta.getBoundingClientRect() : null;
+    if (rect) {
+        if (rect.width <= 0) return false;
+    } else if (ta.offsetParent === null) {
+        return false;
+    }
+
+    const cs = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(ta)
+        : null;
+    if (!cs) return false;
+
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const padBottom = parseFloat(cs.paddingBottom) || 0;
+    const fontSize = parseFloat(cs.fontSize) || 14;
+    const lineHeight = parseFloat(cs.lineHeight) || (fontSize * 1.4);
+    const rowsAttr = typeof ta.getAttribute === "function" ? ta.getAttribute("rows") : null;
+    const minLines = Math.max(1, parseInt(rowsAttr, 10) || ta.rows || 1);
+    const maxLines = Math.max(minLines, 20);
+    const minHeight = Math.round((padTop + padBottom + minLines * lineHeight) * 100) / 100;
+    let maxHeight = Math.round((padTop + padBottom + maxLines * lineHeight) * 100) / 100;
+
+    if (cs.maxHeight && cs.maxHeight !== "none") {
+        const cssMaxHeight = parseFloat(cs.maxHeight);
+        if (Number.isFinite(cssMaxHeight) && cssMaxHeight > 0) {
+            maxHeight = Math.min(maxHeight, cssMaxHeight);
+        }
+    }
+
+    if (!ta.value) {
+        const targetH = minHeight + "px";
+        if (ta.style.height !== targetH) ta.style.height = targetH;
+        if (ta.style.overflowY !== "hidden") ta.style.overflowY = "hidden";
+        return true;
+    }
+
+    const prevScrollTop = ta.scrollTop || 0;
+    const prevHeight = ta.style.height;
+    ta.style.height = "1px";
+    const sh = ta.scrollHeight;
+    if (!sh) {
+        ta.style.height = prevHeight;
+        return false;
+    }
+
+    const rawNextHeight = sh > maxHeight ? maxHeight : (sh < minHeight ? minHeight : sh);
+    const nextHeight = Math.round(rawNextHeight * 100) / 100;
+    const nextHeightPx = nextHeight + "px";
+    ta.style.height = nextHeightPx;
+    const needsScroll = (sh > maxHeight + 1) || (ta.scrollHeight > ta.clientHeight + lineHeight * 0.5);
+    ta.style.overflowY = needsScroll ? "scroll" : "hidden";
+    ta.scrollTop = prevScrollTop;
+    return true;
+}
+
+function scheduleGradioTextareaHeightSync(ta) {
+    if (!ta || !_gradioTextareaPendingRaf) {
+        syncGradioTextareaHeight(ta);
+        return;
+    }
+    if (_gradioTextareaPendingRaf.has(ta)) return;
+    _gradioTextareaPendingRaf.add(ta);
+    const run = function() {
+        _gradioTextareaPendingRaf.delete(ta);
+        syncGradioTextareaHeight(ta);
+    };
+    if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(run);
+    } else {
+        setTimeout(run, 0);
+    }
+}
+
+function ensureGradioTextareaResizeObserver() {
+    if (_gradioTextareaResizeObserver || typeof ResizeObserver !== "function") {
+        return _gradioTextareaResizeObserver;
+    }
+    _gradioTextareaResizeObserver = new ResizeObserver(function(entries) {
+        for (const entry of entries) {
+            const ta = entry.target;
+            const width = entry.contentRect ? entry.contentRect.width : 0;
+            const prevWidth = _gradioTextareaLastWidth ? _gradioTextareaLastWidth.get(ta) : undefined;
+            if (width <= 0) {
+                if (_gradioTextareaLastWidth) _gradioTextareaLastWidth.set(ta, 0);
+                continue;
+            }
+            if (prevWidth === undefined || prevWidth <= 0 || Math.abs(width - prevWidth) >= 1) {
+                if (_gradioTextareaLastWidth) _gradioTextareaLastWidth.set(ta, width);
+                scheduleGradioTextareaHeightSync(ta);
+            }
+        }
+    });
+    return _gradioTextareaResizeObserver;
+}
+
+function observeGradioTextareaAutoResize(ta) {
+    if (!ta || ta.tagName !== "TEXTAREA") return;
+    const rowsAttr = typeof ta.getAttribute === "function" ? ta.getAttribute("rows") : null;
+    const rows = parseInt(rowsAttr, 10) || ta.rows || 0;
+    if (rows <= 1) return;
+
+    const observer = ensureGradioTextareaResizeObserver();
+    if (observer && _gradioTextareaObserved && !_gradioTextareaObserved.has(ta)) {
+        _gradioTextareaObserved.add(ta);
+        observer.observe(ta);
+    } else if (!observer) {
+        scheduleGradioTextareaHeightSync(ta);
+    }
+}
+
+function syncVisibleGradioTextareas(container) {
+    const root = container || (typeof get_uiCurrentTabContent === "function" ? get_uiCurrentTabContent() : null) || (typeof gradioApp === "function" ? gradioApp() : null);
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll(".gradio-textbox textarea, .prompt textarea").forEach(function(ta) {
+        observeGradioTextareaAutoResize(ta);
+        if (ta.offsetParent !== null) {
+            scheduleGradioTextareaHeightSync(ta);
+        }
+    });
+}
+
+function initGradio6TextareaAutoResize() {
+    if (typeof gradioApp !== "function") return;
+    const root = gradioApp();
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll(".gradio-textbox textarea, .prompt textarea").forEach(observeGradioTextareaAutoResize);
+}
+
+if (typeof onUiLoaded === "function") {
+    onUiLoaded(initGradio6TextareaAutoResize);
+}
+if (typeof onElementMounted === "function") {
+    onElementMounted(".gradio-textbox textarea, .prompt textarea", observeGradioTextareaAutoResize);
+}
+if (typeof onUiTabChange === "function") {
+    onUiTabChange(function() {
+        syncVisibleGradioTextareas();
+    });
+}
