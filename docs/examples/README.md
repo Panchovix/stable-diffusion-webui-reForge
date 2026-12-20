@@ -58,15 +58,39 @@ collapsed. The browser remembers each tab's panel layout. Use **Settings → Def
 to save the current layout with your other defaults. Changing **Model family accordion display**
 overrides the remembered state of the main family panel.
 
+## Tab layout
+
+In **Settings → Tabs**, drag a row or use the arrows to change the order of the main tabs.
+Uncheck a tab to hide it. Choose **Apply settings**, then **Reload UI**. **Default order** restores
+the normal order and **Show all** makes hidden tabs visible again. Settings stays available
+for recovery. Hiding a tab changes navigation only. It does not disable extensions or API routes.
+
+## Spectrum Integrated
+
+Open **Spectrum Integrated** in txt2media, img2img or Video and enable it for the current job.
+The extension estimates some denoiser outputs from earlier evaluations. It trades accuracy for
+fewer model calls. It starts disabled. **Warmup Steps** and **Stop Caching Step** set the part
+of each pass in which prediction is allowed. A short run can finish without any predictions.
+Negative prompt skipping and a positive minimum sigma for negative guidance bypass Spectrum.
+
+**Spectrum presets** are stored in `spectrum-presets.json` under the data directory, separate from
+the main presets. The numeric fields follow the [Forge Neo implementation](https://github.com/Haoming02/sd-webui-forge-classic/tree/76586f6a/extensions-builtin/sd_forge_spectrum)
+and its [Spectrum forecaster](https://github.com/ruwwww/comfyui-spectrum-sdxl).
+
 ## Presets Editor
 
 Selecting a **Preset** in Quicksettings applies its saved fields to the chosen tabs immediately.
 **None** clears the active name and leaves the current controls unchanged. Reloading the UI restores
 the selected name without reapplying the preset.
 
-Use the gear beside **Preset** to edit the selection, reapply it, refresh the list, or **Save current tab**.
-That action captures the current generation tab and model settings. Enter a name to save a copy or
-leave the field blank to overwrite the selection. **Save** and **Save & Apply** use the editor fields instead.
+Open the gear beside **Preset** or go to **Settings → Presets**. Both views share one editor,
+including unsaved changes. Choose **Preset to edit** to browse without changing the active preset.
+**Save** writes the form to disk. **Apply saved** loads the saved profile into the generation
+controls and **Save & Apply** does both. **Refresh** reloads the selected profile from disk.
+
+**Save from tab** captures the current generation tab and model settings. In Settings, choose
+the source under **Capture from**. Enter a name to save a copy or leave the name blank to overwrite
+the edited profile. Saving a copy leaves the active selection unchanged.
 
 The **Presets** tab can browse, edit, duplicate, rename, and delete any saved preset independently
 of the active one. Use **Apply to UI** there to activate the selected preset.
