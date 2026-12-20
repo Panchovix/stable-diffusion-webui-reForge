@@ -347,6 +347,30 @@ def dynamic_notice(cmd_args):
         print("torch.compile is on in Settings but the server runs with dynamic VRAM: start it with --disable-dynamic-vram (or --torch-compile) to compile")
 
 
+def install_malloc_graph_guard():
+    """Let Dynamo compile the model without tracing Comfy's native allocation recorder."""
+    import comfy.model_prefetch as prefetch
+
+    def eager_only(fn, skipped):
+        if getattr(fn, "_reforge_eager_allocations", False):
+            return fn
+
+        @functools.wraps(fn)
+        def guarded(*args, **kwargs):
+            if torch.compiler.is_compiling():
+                return skipped
+            return fn(*args, **kwargs)
+
+        guarded._reforge_eager_allocations = True
+        return guarded
+
+    # A stream resumed by Dynamo can be torch.Stream, without the CUDA handle
+    # required by aimdo. Skip both edges so an enclosing eager scope stays intact.
+    prefetch.malloc_graph_enabled = eager_only(prefetch.malloc_graph_enabled, False)
+    prefetch.malloc_graph_begin = eager_only(prefetch.malloc_graph_begin, None)
+    prefetch.malloc_graph_end = eager_only(prefetch.malloc_graph_end, None)
+
+
 def apply(unet, cmd_args, family=None):
     from modules_forge import multigpu
 
@@ -396,6 +420,7 @@ def apply(unet, cmd_args, family=None):
     else:
         torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
     source_model = unet.get_model_object("diffusion_model")
+    install_malloc_graph_guard()
     compiled = torch.compile(source_model, **kwargs)
     static = kwargs["dynamic"] is False
     if not static:
