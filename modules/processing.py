@@ -1678,10 +1678,10 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
 
             self.extra_generation_params["Hires CFG Scale"] = self.hr_cfg
 
-            self.extra_generation_params["Hires schedule type"] = None  # to be set in sd_samplers_kdiffusion.py
-
             if self.hr_scheduler is None:
                 self.hr_scheduler = self.scheduler
+            # Native and Alter samplers also need the override on PNG round-trips.
+            self.extra_generation_params["Hires schedule type"] = self.hr_scheduler if self.hr_scheduler != self.scheduler else None
 
             self.latent_scale_mode = shared.latent_upscale_modes.get(self.hr_upscaler, None) if self.hr_upscaler is not None else shared.latent_upscale_modes.get(shared.latent_upscale_default_mode, "nearest")
             if self.enable_hr and self.latent_scale_mode is None:

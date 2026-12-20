@@ -163,6 +163,12 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         if p.sampler_noise_scheduler_override:
             sigmas = p.sampler_noise_scheduler_override(steps)
+        elif scheduler is not None and scheduler.name == 'flux2':
+            sigmas = scheduler.function(steps, *sd_schedulers.pass_size(p))
+            if not p.is_hr_pass:
+                p.extra_generation_params['Schedule type'] = scheduler.label
+            elif scheduler.label != p.extra_generation_params.get('Schedule type'):
+                p.extra_generation_params['Hires schedule type'] = scheduler.label
         elif scheduler is None or scheduler.function is None:
             sigmas = self.model_wrap.get_sigmas(steps)
         else:

@@ -357,6 +357,38 @@ def get_sigmas_karras_dynamic(n, sigma_min, sigma_max, device='cpu'):
         sigmas[i] = (max_inv_rho + ramp[i] * (min_inv_rho - max_inv_rho)) ** (math.cos(i*math.tau/n)*2+rho) 
     return torch.cat([sigmas, sigmas.new_zeros([1])])
 
+
+def flux2_scheduler(n, width=1024, height=1024, sigma_min=None, sigma_max=None, device='cpu'):
+    """Flux2Scheduler (ComfyUI nodes_flux / Forge Neo), on a fixed [1, 0] interval."""
+    if n < 1 or width <= 0 or height <= 0:
+        raise ValueError("Flux2 requires positive steps, width and height")
+
+    tokens = round(width * height / 256)
+    mu = 0.00016927 * tokens + 0.45666666
+    if tokens <= 4300:
+        mu_10 = 8.73809524e-05 * tokens + 1.89833333
+        slope = (mu - mu_10) / 190.0
+        mu = slope * n + (mu - 200.0 * slope)
+
+    t = torch.linspace(1, 0, n + 1, dtype=torch.float32, device='cpu')
+    # Use Neo's float32 arithmetic for ordinary sizes. Avoid inf/inf on
+    # very large canvases and underflow at extreme step counts.
+    if abs(mu) > 80:
+        sigmas = torch.sigmoid(torch.logit(t) + mu)
+    else:
+        shift = math.exp(mu)
+        sigmas = shift / (shift + (1 / t - 1))
+    return sigmas.to(device)
+
+
+def pass_size(p, hires=False):
+    if hires or getattr(p, 'is_hr_pass', False):
+        width, height = getattr(p, 'hr_upscale_to_x', None), getattr(p, 'hr_upscale_to_y', None)
+        if width and height:
+            return width, height
+    return p.width, p.height
+
+
 schedulers = [
     Scheduler('automatic', 'Automatic', None),
     Scheduler('karras', 'Karras', sampling.get_sigmas_karras, default_rho=7.0),
@@ -384,6 +416,7 @@ schedulers = [
     Scheduler('align_your_steps_GITS', 'Align Your Steps GITS', get_align_your_steps_sigmas_GITS),
     Scheduler('align_your_steps_11', 'Align Your Steps 11', ays_11_sigmas),
     Scheduler('align_your_steps_32', 'Align Your Steps 32', ays_32_sigmas),
+    Scheduler('flux2', 'Flux2', flux2_scheduler),
 ]
 
 schedulers_map = {**{x.name: x for x in schedulers}, **{x.label: x for x in schedulers}}

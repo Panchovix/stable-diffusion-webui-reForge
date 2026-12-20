@@ -64,11 +64,14 @@ def samplers():
     return [x.name for x in sd_samplers.all_samplers if x.name not in timesteps and sampler_name(x.name) in sampling_host.native_sampler_names()]
 
 
-def schedulers():
+def schedulers(family=None):
     import comfy.samplers
     from modules import sd_schedulers
 
-    return [x.label for x in sd_schedulers.schedulers if scheduler_name(x.name) in comfy.samplers.SCHEDULER_HANDLERS]
+    # Flux2 depends on the pixel grid, which an audio-only request lacks.
+    spatial = getattr(family, 'kind', None) != 'audio'
+    return [x.label for x in sd_schedulers.schedulers
+            if scheduler_name(x.name) in comfy.samplers.SCHEDULER_HANDLERS or (x.name == 'flux2' and spatial)]
 
 
 def check(family, sampler, scheduler):
@@ -77,7 +80,9 @@ def check(family, sampler, scheduler):
     if sampler not in samplers():
         raise ValueError(f'Sampler {sampler} is not available for {label(family)}: native sampling takes the ComfyUI samplers')
     known = sd_schedulers.schedulers_map.get(scheduler)
-    if known is None or known.label not in schedulers():
+    if known is None or known.label not in schedulers(family):
+        if known is not None and known.name == 'flux2':
+            raise ValueError(f'Schedule type Flux2 is not available for {label(family)}: it needs spatial dimensions')
         raise ValueError(f'Schedule type {scheduler} is not available for {label(family)}: native sampling takes the ComfyUI schedulers')
 
 
@@ -1482,7 +1487,7 @@ def sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=1.
             if not hires:
                 p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
             return sigmas
-    return sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler)
+    return sampling_link.pass_sigmas(unet, scheduler, steps, denoise, sampler, p=p, latent=latent, family=family, hires=hires)
 
 
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None, dual=None):
@@ -1518,7 +1523,7 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
                     stages.append(sampling_host.Stage(unet1, pos1, neg1, cfg, sampler, sigmas[:switch + 1], None, guider(p, family, pos1, neg1, cfg)))
                 sampler2 = sampler_name(ref_sampler) if ref_sampler is not None else sampler
                 if ref_scheduler is not None:
-                    sigmas_alt = sampling_link.native_sigmas(unet2.get_model_object("model_sampling"), scheduler_name(ref_scheduler), steps, denoise, sampler=sampler2)
+                    sigmas_alt = sampling_link.pass_sigmas(unet2, scheduler_name(ref_scheduler), steps, denoise, sampler2, p=p, latent=latent, family=family, hires=hires)
                     sigmas2 = sd_samplers_common.align_refiner_sigmas(sigmas_alt[switch:], sigmas[switch])
                 else:
                     sigmas2 = sigmas[switch:]

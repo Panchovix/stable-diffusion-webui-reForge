@@ -469,7 +469,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     if noise is None:
         noise = prepare_batch_noise(latent, seed, seeds, subseeds=subseeds, subseed_strength=subseed_strength)
     if sigmas is None:
-        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler_name)
+        sigmas = sampling_link.pass_sigmas(unet, scheduler, steps, denoise, sampler_name, p=p, latent=latent)
 
     if guider is None:
         guider = comfy.samplers.CFGGuider(unet)
@@ -598,7 +598,7 @@ def sample_processing(p, mode):
                         if label == p.sampler_name and isinstance(funcname, str)), p.sampler_name)
         scheduler = sd_schedulers.schedulers_map[p.scheduler].name
         scheduler = {"automatic": "normal", "ddim": "ddim_uniform"}.get(scheduler, scheduler)
-        sigmas = sampling_link.native_sigmas(unet.get_model_object("model_sampling"), scheduler, p.steps, denoise, sampler=sampler)
+        sigmas = sampling_link.pass_sigmas(unet, scheduler, p.steps, denoise, sampler, p=p, latent=latent)
         noise = None
     else:
         a1111 = sd_samplers.create_sampler(p.sampler_name, p.sd_model)
@@ -655,7 +655,7 @@ def sample_processing(p, mode):
                 if ref_scheduler is not None:
                     sched2 = sd_schedulers.schedulers_map[ref_scheduler].name
                     sched2 = {"automatic": "normal", "ddim": "ddim_uniform"}.get(sched2, sched2)
-                    sigmas_alt = sampling_link.native_sigmas(unet2.get_model_object("model_sampling"), sched2, p.steps, denoise, sampler=sampler2_name)
+                    sigmas_alt = sampling_link.pass_sigmas(unet2, sched2, p.steps, denoise, sampler2_name, p=p, latent=latent)
                     sigmas2 = sd_samplers_common.align_refiner_sigmas(sigmas_alt[switch:], sigmas[switch])
                 else:
                     sigmas2 = sigmas[switch:]

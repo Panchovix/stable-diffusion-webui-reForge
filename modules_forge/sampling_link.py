@@ -153,16 +153,40 @@ class CompVisVDenoiser(DiscreteVDDPMDenoiser):
         return self.inner_model.apply_model(x, t, cond)
 
 
-def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None):
+def pass_sigmas(unet, scheduler, steps, denoise, sampler, *, p=None, latent=None, family=None, hires=False):
+    """Pass a pixel size only to schedules that need one, including refiner overrides."""
+    kwargs = {}
+    if scheduler == 'flux2':
+        from modules import sd_schedulers
+
+        if family is None and p is not None:
+            family = getattr(getattr(p, 'sd_model', None), 'family', None)
+        spatial = (getattr(family, 'latent', None) or {}).get('spatial')
+        if not spatial and family is None:
+            fmt = getattr(getattr(unet, 'model', None), 'latent_format', None)
+            spatial = getattr(fmt, 'spacial_downscale_ratio', None)
+        if spatial and latent is not None and not getattr(latent, 'is_nested', False) and latent.ndim >= 4:
+            kwargs['size'] = (latent.shape[-1] * spatial, latent.shape[-2] * spatial)
+        elif p is not None:
+            kwargs['size'] = sd_schedulers.pass_size(p, hires)
+    return native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler, **kwargs)
+
+
+def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None, *, size=None):
     import comfy.samplers
 
-    model_sampling = copy.deepcopy(model_sampling).to("cpu")
+    if scheduler != "flux2":
+        model_sampling = copy.deepcopy(model_sampling).to("cpu")
     discard_penultimate = sampler in comfy.samplers.KSampler.DISCARD_PENULTIMATE_SIGMA_SAMPLERS
 
     def calculate(n):
         if discard_penultimate:
             n += 1
-        sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, n)
+        if scheduler == "flux2":
+            from modules.sd_schedulers import flux2_scheduler
+            sigmas = flux2_scheduler(n, *(size or ()))
+        else:
+            sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, n)
         if discard_penultimate:
             sigmas = torch.cat([sigmas[:-2], sigmas[-1:]])
         return sigmas

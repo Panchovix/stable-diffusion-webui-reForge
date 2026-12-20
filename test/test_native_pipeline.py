@@ -642,8 +642,8 @@ def run_checks():
         all(native_pipeline.sampler_name(x) in comfy.samplers.SAMPLER_NAMES or native_pipeline.sampler_name(x) in sampling_host.NATIVE_EXTRA_SAMPLERS for x in offered)
         and not {"DDIM", "PLMS", "UniPC", "Restart", "Euler Dy"} & set(offered) and {"Euler", "Euler a", "ER SDE", "DPM++ 2M", "Heun", "RES Multistep", "LCM"} <= set(offered)
         and native_pipeline.sampler_name("LCM") == "lcm")
-    checks["schedulers offered to native families: the ones calculate_sigmas knows, Automatic as normal"] = (
-        offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta", "Linear Quadratic"]
+    checks["native schedulers include resolution-aware Flux2, Automatic remains normal"] = (
+        offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta", "Linear Quadratic", "Flux2"]
         and set(comfy.samplers.SCHEDULER_NAMES) <= {native_pipeline.scheduler_name(x) for x in offered_schedulers}
     )
     known = []
@@ -653,7 +653,7 @@ def run_checks():
             known.append(x.label)
         except ValueError:
             pass
-    checks["calculate_sigmas takes exactly the offered schedulers"] = known == offered_schedulers
+    checks["native_sigmas takes exactly the offered schedulers"] = known == offered_schedulers
     lq_comfy = sampling_link.native_sigmas(anima_sampling, "linear_quadratic", 8)
     lq_classic = sd_schedulers.linear_quadratic_scheduler(8, float(anima_sampling.sigma_min), float(anima_sampling.sigma_max))
     kl_comfy = sampling_link.native_sigmas(anima_sampling, "kl_optimal", 8)
