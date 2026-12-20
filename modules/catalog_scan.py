@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 _OS = os
 
 DEFAULT_STALL_TIMEOUT = 1.5
+# Only a background recovery is allowed a longer idle gap. Interactive
+# callers still stop waiting at the normal foreground deadline.
+_RECOVERY_STALL_TIMEOUT = 8.0
 _MAX_SCAN_WORKERS = 8
 _MAX_SCAN_QUEUE = 64
 _IDLE_WORKER_TIMEOUT = 30.0
@@ -62,7 +65,7 @@ def _effective_stall_timeout(stall_timeout: float | None = None) -> float:
         return max(0.02, float(stall_timeout))
     if _STALL_TIMEOUT_OVERRIDE is not None:
         return max(0.02, float(_STALL_TIMEOUT_OVERRIDE))
-    return DEFAULT_STALL_TIMEOUT
+    return _RECOVERY_STALL_TIMEOUT if getattr(_WORKER_LOCAL, "recovering", False) else DEFAULT_STALL_TIMEOUT
 
 
 def _effective_max_workers() -> int:
@@ -193,6 +196,10 @@ _CATALOG_META_LOCK = threading.Lock()
 _CATALOG_SCOPE_LOCKS: dict[str, threading.RLock] = {}
 _CATALOG_BUILD_SEQ: dict[str, int] = {}
 _CATALOG_PUBLISHED_SEQ: dict[str, int] = {}
+# A retry runs outside the scan pool so it can wait for that pool without
+# occupying a worker. A blocked syscall needs no extra timer or waiting thread.
+_DEFERRED_SCANS: dict[str, tuple[int, set[str], Callable[[], None]]] = {}
+_RECOVERING_SCOPES: set[str] = set()
 
 
 def _get_scope_publish_lock(scope: str) -> threading.RLock:
@@ -225,6 +232,59 @@ def publish_catalog_if_latest(scope: str, build_seq: int, publish_fn: Callable[[
         with _CATALOG_META_LOCK:
             _CATALOG_PUBLISHED_SEQ[scope] = max(_CATALOG_PUBLISHED_SEQ.get(scope, 0), build_seq)
         return True
+
+
+def _start_recovery_locked(scope: str) -> None:
+    """Under _SCAN_LOCK, coalesce released origins into one fresh catalog build."""
+    if scope in _RECOVERING_SCOPES or scope not in _DEFERRED_SCANS:
+        return
+    seq, pending, retry = _DEFERRED_SCANS[scope]
+    with _CATALOG_META_LOCK:
+        if _CATALOG_BUILD_SEQ.get(scope) != seq:
+            _DEFERRED_SCANS.pop(scope)
+            return
+    ready = pending.difference(_STALLED_ORIGINS)
+    if not ready:
+        return
+    pending.difference_update(ready)
+    if not pending:
+        _DEFERRED_SCANS.pop(scope)
+    _RECOVERING_SCOPES.add(scope)
+
+    def run():
+        try:
+            with _CATALOG_META_LOCK:
+                if _CATALOG_BUILD_SEQ.get(scope) != seq:
+                    return
+            logger.info("[catalog_scan] Retrying %s after I/O resumed on %s", scope, sorted(ready))
+            _WORKER_LOCAL.recovering = True
+            retry()
+        except Exception:
+            logger.exception("[catalog_scan] Recovery failed for %s", scope)
+        finally:
+            with _SCAN_LOCK:
+                _RECOVERING_SCOPES.discard(scope)
+                _start_recovery_locked(scope)
+
+    threading.Thread(target=run, name=f"catalog-retry-{scope}", daemon=True).start()
+
+
+def recovery_pending(scope: str) -> bool:
+    with _SCAN_LOCK:
+        return scope in _DEFERRED_SCANS or scope in _RECOVERING_SCOPES
+
+
+def retry_after_stalls(scope: str, build_seq: int, origins: set[str], retry: Callable[[], None]) -> None:
+    """Retry once per stalled origin, only after its worker exits. Never reuse its stale result."""
+    with _SCAN_LOCK:
+        with _CATALOG_META_LOCK:
+            if _CATALOG_BUILD_SEQ.get(scope) != build_seq:
+                return
+        _DEFERRED_SCANS.pop(scope, None)
+        if origins:
+            _DEFERRED_SCANS[scope] = (build_seq, set(origins), retry)
+            # A worker might already have returned while other origins were scanning.
+            _start_recovery_locked(scope)
 
 
 def normalize_origin_key(raw: str) -> str:
@@ -359,7 +419,7 @@ def _scan_worker_loop() -> None:
                             )
                 if is_stale:
                     # Late result from a timed-out or superseded scan is discarded;
-                    # only clear the in_flight flag so the next explicit Refresh can retry cleanly.
+                    # clear in_flight so a fresh scan can verify the origin.
                     prev = _ORIGIN_HEALTH.get(task.health_key)
                     if prev is not None and prev.generation == task.generation and prev.in_flight:
                         _ORIGIN_HEALTH[task.health_key] = OriginHealth(
@@ -397,6 +457,11 @@ def _scan_worker_loop() -> None:
                 task.error = err if not is_stale else None
                 task.done = True
                 task.cond.notify_all()
+
+            if cleared_stall:
+                with _SCAN_LOCK:
+                    for scope in list(_DEFERRED_SCANS):
+                        _start_recovery_locked(scope)
 
 
 def _enqueue_scan_task_locked(task: _ScanTask) -> bool:
@@ -483,6 +548,7 @@ def reset_all_state() -> None:
         _ORIGIN_HEALTH.clear()
         _LATEST_GENERATION.clear()
         _LAST_SCOPE_ORIGINS.clear()
+        _DEFERRED_SCANS.clear()
         _LAST_POOL_PROGRESS = time.monotonic()
     with _CATALOG_META_LOCK:
         _CATALOG_BUILD_SEQ.clear()
@@ -1040,6 +1106,12 @@ def scan_origins(
                     remaining = (task.last_progress + wait_budget) - now
                     if remaining <= 0:
                         with _SCAN_LOCK:
+                            # Progress or completion can race the deadline under high CPU load.
+                            if not task.done and (task.last_progress + wait_budget > time.monotonic()
+                                                  or _IN_FLIGHT_SCANS.get(task.key) is not task):
+                                still_pending.append((raw_s, origin, task))
+                                min_remaining = 0.0
+                                continue
                             if not task.done:
                                 task.waiters = max(0, task.waiters - 1)
                                 task.timed_out = True
@@ -1050,7 +1122,7 @@ def scan_origins(
                                     status="timeout",
                                     items=(),
                                     generation=task.generation,
-                                    detail=f"Scan stalled without progress for {wait_budget:.2f}s on '{origin}' (possible hung NAS/SMB/FUSE subfolder)",
+                                    detail=f"Scan stalled without progress for {wait_budget:.2f}s on '{origin}' (scope: {scope}, possibly slow or unreachable storage)",
                                     code="timeout",
                                     error_count=1,
                                     failed_subpaths=(origin,),

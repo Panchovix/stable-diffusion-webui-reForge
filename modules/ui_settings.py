@@ -803,6 +803,15 @@ class UiSettings:
                     values.append(gr.skip())
             return values[0] if len(values) == 1 else values
 
+        # If the UI was built during a stalled scan, populate an already open
+        # session from the recovered snapshot on focus, without any disk scan.
+        from modules import catalog_scan
+        if in_demo(ckpt_comp) and catalog_scan.recovery_pending("checkpoint"):
+            def sync_recovered_checkpoints(request: Optional[gr.Request]):
+                return _sync_keys(["sd_model_checkpoint"], request=request)
+
+            ckpt_comp.focus(fn=sync_recovered_checkpoints, inputs=[], outputs=[ckpt_comp], queue=False, show_progress=False)
+
         include_text_settings = in_demo(self.text_settings)
         quick_outputs = [self.component_dict[k] for k in quick_keys] + ([self.text_settings] if include_text_settings else [])
 

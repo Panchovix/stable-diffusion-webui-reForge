@@ -2,6 +2,7 @@ import collections
 import os
 import sys
 import threading
+import time
 import enum
 
 import torch
@@ -104,6 +105,9 @@ model_dir = "Stable-diffusion"
 model_path = os.path.abspath(os.path.join(paths.models_path, model_dir))
 
 _CATALOG_LOCK = threading.RLock()
+_CHECKPOINT_READY = threading.Condition(_CATALOG_LOCK)
+_EMPTY_CATALOG_GRACE = 5.0
+_checkpoint_grace_until = 0.0
 checkpoints_list = {}
 checkpoint_aliases = {}
 checkpoint_alisases = checkpoint_aliases  # for compatibility with old name
@@ -308,10 +312,11 @@ def _wrap_storage_read_error(path, exc):
     return OSError(msg)
 
 
-def list_models():
+def list_models(*, _retry_for=None):
+    """Build a new snapshot. A recovery belongs to the original build, never a newer Refresh."""
     global checkpoints_list, checkpoint_aliases, checkpoint_alisases
 
-    build_seq = catalog_scan.begin_catalog_build("checkpoint")
+    build_seq = _retry_for if _retry_for is not None else catalog_scan.begin_catalog_build("checkpoint")
     prev_checkpoints = checkpoints_list
 
     cmd_ckpt = shared.cmd_opts.ckpt
@@ -325,7 +330,7 @@ def list_models():
             except OSError as exc:
                 log.warning("[sd_models] Cannot access --ckpt path '%s': %s", cmd_ckpt, exc)
 
-    if shared.cmd_opts.no_download_sd_model or cmd_ckpt != shared.sd_model_file or cmd_ckpt_exists:
+    if _retry_for is not None or shared.cmd_opts.no_download_sd_model or cmd_ckpt != shared.sd_model_file or cmd_ckpt_exists:
         model_url = None
     else:
         model_url = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
@@ -357,11 +362,12 @@ def list_models():
         excluded_suffixes=[".vae.ckpt", ".vae.safetensors"],
         skip_hidden=not getattr(shared.opts, "list_hidden_files", True),
         warn_unavailable=False,
-        prune_others=True,
+        prune_others=_retry_for is None,
         entry_builder=_build_ckpt_entry,
         task_key_extra="checkpoint_info",
     )
 
+    stalled = {r.origin for r in scan_results if r.code == "timeout"}
     scanned_ckpts = []
     seen_scanned_real = set()
     busy_origins = []
@@ -392,6 +398,8 @@ def list_models():
     if shared.opts.dit_checkpoints:
         from modules_forge import model_index
         entries = model_index.index()
+        diff_roots = [*diff_dirs, *(os.path.join(paths.models_path, d) for d in model_index.FOLDERS["diffusion_model"])]
+        stalled.update(h.origin for h in catalog_scan.has_unhealthy_origins("model_index", [*origins, *diff_roots]) if h.code == "timeout")
         # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
         rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
         scanned_ckpts = [item for item in scanned_ckpts if item[0] not in rejected]
@@ -575,9 +583,10 @@ def list_models():
                 dit_origin_order,
                 _dit_ckpt_worker,
                 warn_unavailable=False,
-                prune_others=True,
+                prune_others=_retry_for is None,
                 task_key_extra="dit_ckpt_info",
             )
+            stalled.update(r.origin for r in dit_results if r.code == "timeout")
             for res in dit_results:
                 if res.status not in ("ok", "partial_error"):
                     continue
@@ -585,21 +594,30 @@ def list_models():
                     _register_ckpt_info(ckpt_info, real_path, family=fam)
         else:
             catalog_scan.prune_removed_origins("checkpoint_dit", [])
-    else:
+    elif _retry_for is None:
         catalog_scan.prune_removed_origins("checkpoint_dit", [])
 
     def _publish_checkpoints():
-        global checkpoints_list, checkpoint_aliases, checkpoint_alisases
-        with _CATALOG_LOCK:
+        global checkpoints_list, checkpoint_aliases, checkpoint_alisases, _checkpoint_grace_until
+        with _CHECKPOINT_READY:
             checkpoints_list = new_checkpoints_list
             checkpoint_aliases = new_checkpoint_aliases
             checkpoint_alisases = new_checkpoint_aliases
-        if cmd_ckpt_title is not None:
+            if new_checkpoints_list or not stalled:
+                _checkpoint_grace_until = 0.0
+            elif _retry_for is None:
+                _checkpoint_grace_until = time.monotonic() + _EMPTY_CATALOG_GRACE
+            _CHECKPOINT_READY.notify_all()
+        # A background scan must never reapply --ckpt over a user's new selection.
+        if cmd_ckpt_title is not None and _retry_for is None:
             shared.opts.data['sd_model_checkpoint'] = cmd_ckpt_title
 
     published = catalog_scan.publish_catalog_if_latest("checkpoint", build_seq, _publish_checkpoints)
     if not published:
         return
+
+    if _retry_for is None:
+        catalog_scan.retry_after_stalls("checkpoint", build_seq, stalled, lambda: list_models(_retry_for=build_seq))
 
     selected_ckpt = getattr(shared.opts, 'sd_model_checkpoint', None)
     if selected_ckpt and selected_ckpt not in new_checkpoint_aliases and get_closet_checkpoint_match(selected_ckpt) is None:
@@ -658,9 +676,15 @@ def model_hash(filename, *, raise_on_error=False):
 
 def select_checkpoint():
     """Raises `FileNotFoundError` if no checkpoints are found."""
+    # Give an empty startup catalog one bounded chance to recover. The grace
+    # period is shared by all callers and never restarted by Generate.
+    with _CHECKPOINT_READY:
+        if not checkpoints_list and _checkpoint_grace_until:
+            _CHECKPOINT_READY.wait_for(lambda: checkpoints_list or not _checkpoint_grace_until,
+                                       timeout=max(0.0, _checkpoint_grace_until - time.monotonic()))
+        aliases = checkpoint_aliases
+        ckpts = checkpoints_list
     model_checkpoint = shared.opts.sd_model_checkpoint
-    aliases = checkpoint_aliases
-    ckpts = checkpoints_list
 
     checkpoint_info = aliases.get(model_checkpoint, None)
     if checkpoint_info is not None:
@@ -679,6 +703,11 @@ def select_checkpoint():
             break
 
     if available_fallback is None:
+        if catalog_scan.recovery_pending("checkpoint"):
+            raise FileNotFoundError(
+                "No checkpoints are available yet. A model directory is still responding slowly. "
+                "The catalog will retry automatically when the scan returns. Try Generate again or use Refresh."
+            )
         error_message = "No checkpoints found. When searching for checkpoints, looked at:"
         if shared.cmd_opts.ckpt is not None:
             ckpt_disp = shared.cmd_opts.ckpt if model_dirs.is_foreign_or_uri_path(shared.cmd_opts.ckpt) else os.path.abspath(shared.cmd_opts.ckpt)
