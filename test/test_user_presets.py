@@ -500,7 +500,7 @@ def run_checks():
         ed_form_defaults = [""] * 12 + ["Unchanged"] + [""] * 10
         ed_form_defaults[5] = "32"
         ed_form_defaults[6] = "5.0"
-        res_ed_save = fn_ed_save("None", "EditorCreated", *ed_form_defaults)
+        res_ed_save = fn_ed_save("None", None, "EditorCreated", *ed_form_defaults)
 
         ed_new_deps = [d for d in deps if ed.new_btn._id in [t[0] for t in d.get("targets", [])]]
         ed_dup_deps = [d for d in deps if ed.dup_btn._id in [t[0] for t in d.get("targets", [])]]
@@ -535,7 +535,24 @@ def run_checks():
         capture_values = [None] * n_cap
         steps_id = user_presets.tabs["img2img"]["steps"]._id
         capture_values[save_deps[0]["inputs"].index(steps_id) - 3] = 35
+        manager_before = demo_full.fns[manager_select["id"]].fn("UiSaved")
+        baseline = manager_before[-1]
         updated = fn_save("", "UiSaved", "img2img", *capture_values)
+        snapshot = output_for(save_deps[0], updated, qb.baseline)
+        synced = ed.receive_save(snapshot, "UiSaved", baseline, "", *baseline[2])
+        dirty_fields = list(baseline[2])
+        dirty_fields[5] = "42"
+        untouched = ed.receive_save(snapshot, "UiSaved", baseline, "", *dirty_fields)
+        stale_blocked = False
+        try:
+            fn_ed_save("UiSaved", baseline, "", *dirty_fields)
+        except gr.Error as exc:
+            stale_blocked = "changed since" in str(exc)
+        checks["Capture syncs the clean manager, preserves an edited draft and blocks stale writes"] = (
+            synced[5] == "35" and synced[-1][1]["steps"] == 35 and untouched == gr.skip() and stale_blocked
+            and ed.receive_save(snapshot, "Another", baseline, "", *baseline[2]) == gr.skip()
+            and user_presets.get_preset("UiSaved")["steps"] == 35
+        )
         invalid = fn_save("", "UiSaved", "settings", *([None] * n_cap))
         refresh = event_for(qb.refresh_btn, "click")
         refreshed = demo_full.fns[refresh["id"]].fn("UiSaved")
@@ -544,7 +561,7 @@ def run_checks():
             and output_for(save_deps[0], updated, qb.inline_fields[6]) == "35"
             and "preset-status-error" in output_for(save_deps[0], invalid, qb.status)
             and output_for(refresh, refreshed, qb.inline_fields[6]) == "35"
-            and all(comp._id not in save_deps[0]["outputs"] for comp in ed.form_outputs())
+            and qb.baseline._id in save_deps[0]["outputs"]
         )
 
         checks["Manager save, new, duplicate, rename and delete keep a different preset active"] = (
@@ -573,9 +590,9 @@ def run_checks():
         draft_change = event_for(qb.inline_select, "change")
         draft_form = demo_full.fns[draft_change["id"]].fn("EditorNew")
         save_draft = event_for(qb.inline_save_btn, "click")
-        values = [v.get("value") if isinstance(v, dict) and v.get("__type__") == "update" else v for v in draft_form[:-1]]
+        values = [v.get("value") if isinstance(v, dict) and v.get("__type__") == "update" else v for v in draft_form[:-2]]
         values[0], values[6] = "Edited", "31"
-        draft_saved = demo_full.fns[save_draft["id"]].fn("EditorNew", *values)
+        draft_saved = demo_full.fns[save_draft["id"]].fn("EditorNew", draft_form[-1], *values)
         deleted_draft = event_for(qb.inline_delete_btn, "click")
         draft_removed = demo_full.fns[deleted_draft["id"]].fn("Edited", "Edited")
         checks["Gear and Settings share a separate preset selector. Save and Delete leave the active preset alone"] = (
@@ -610,7 +627,8 @@ def run_checks():
 
             in_save_inputs = [getattr(demo_full.blocks[cid], "value", "") for cid in inline_save_deps[0]["inputs"]]
             in_save_inputs[0] = "None"
-            in_save_inputs[1] = "InlineCorrupt"
+            in_save_inputs[1] = None
+            in_save_inputs[2] = "InlineCorrupt"
             res_in_save_err = demo_full.fns[inline_save_deps[0]["id"]].fn(*in_save_inputs)
 
             res_in_del_err = demo_full.fns[inline_del_deps[0]["id"]].fn("InlineCorrupt", "InlineCorrupt")
@@ -640,7 +658,7 @@ def run_checks():
             f.write("{corrupt editor")
         with mock.patch.object(user_presets, "presets_path", return_value=corrupt_ed_file):
             for label, call in (
-                ("save", lambda: demo_full.fns[ed_save_deps[0]["id"]].fn("None", "CorruptSave", *ed_form_defaults)),
+                ("save", lambda: demo_full.fns[ed_save_deps[0]["id"]].fn("None", None, "CorruptSave", *ed_form_defaults)),
                 ("new", lambda: demo_full.fns[ed_new_deps[0]["id"]].fn("CorruptNew", *ed_form_defaults)),
                 ("rename", lambda: demo_full.fns[ed_ren_deps[0]["id"]].fn("Anima", "Anima2")),
                 ("delete", lambda: demo_full.fns[ed_del_deps[0]["id"]].fn("Anima")),

@@ -319,7 +319,7 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
     assert save_dep[0]["inputs"][0] == del_dep[0]["inputs"][0] == qb.inline_select._id
     assert qb.inline_name._id not in toggle_dep[0]["outputs"]  # opening must not replace unsaved fields
     draft = next(d for d in deps if (qb.inline_select._id, "change") in map(tuple, d["targets"]))
-    assert draft["outputs"] == [c._id for c in qb.inline_fields]
+    assert draft["outputs"] == [c._id for c in qb.inline_fields] + [qb.baseline._id]
     load_draft = demo.fns[draft["id"]].fn
 
     # Live negative + dynamic schedule visibility callbacks
@@ -354,7 +354,7 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
 
     # form_vals: name, ckpt, te, vae, sampler, scheduler, steps, cfg, shift, denoise, w, h, batch, hr_mode, hr_up, hr_scale, hr_steps, hr_cfg, prompt, neg_prompt
     form_args = ["CustomNoSteps", "", "", "", "Euler", "Simple", "", "4.5", "3.0", "", "1024", "1024", "", "Unchanged", "", "", "", "", "1girl", "lowres"]
-    res_save = demo.fns[save_dep[0]["id"]].fn("Krea2", *form_args)
+    res_save = demo.fns[save_dep[0]["id"]].fn("Krea2", None, *form_args)
     assert len(res_save) == len(save_dep[0]["outputs"])
     saved = user_presets.get_preset("CustomNoSteps")
     assert saved == {
@@ -375,7 +375,7 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
 
     # CFG=1.0 omits negative_prompt_prefix even if passed in form args
     form_no_neg = ["CustomNoNeg", "", "", "", "Euler", "Simple", "", "1.0", "", "", "1024", "1024", "", "Unchanged", "", "", "", "", "1girl", "should_omit"]
-    demo.fns[save_dep[0]["id"]].fn("CustomNoNeg", *form_no_neg)
+    demo.fns[save_dep[0]["id"]].fn("CustomNoNeg", None, *form_no_neg)
     saved_no_neg = user_presets.get_preset("CustomNoNeg")
     assert saved_no_neg == {
         "sampler_name": "Euler",
@@ -394,12 +394,12 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
 
     # Inline target_tabs tick selection: default all checked -> subset ["txt2media"] -> re-check all removes key
     n_sig = len(user_presets.sigmas_recipe_field_specs())
-    assert res_anima[-2] == ["txt2media", "img2img", "Video", "Audio"]
+    assert res_anima[-3] == ["txt2media", "img2img", "Video", "Audio"]
     form_txt_only = [
         "InlineTxtOnly", "", "", "", "Euler", "Simple", "24", "4.5", "", "", "1024", "1024", "",
         "Unchanged", "", "", "", "", "", "", "Unchanged", "Unchanged", *([""] * n_sig), ["txt2media"],
     ]
-    demo.fns[save_dep[0]["id"]].fn("None", *form_txt_only)
+    demo.fns[save_dep[0]["id"]].fn("None", None, *form_txt_only)
     saved_txt_only = user_presets.get_preset("InlineTxtOnly")
     assert saved_txt_only == {
         "sampler_name": "Euler",
@@ -411,9 +411,9 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
         "target_tabs": ["txt2img"],
     }
     reopen_txt_only = load_draft("InlineTxtOnly")
-    assert reopen_txt_only[-2] == ["txt2media"]
+    assert reopen_txt_only[-3] == ["txt2media"]
     form_recheck_all = [*form_txt_only[:-1], ["txt2media", "img2img", "Video", "Audio"]]
-    demo.fns[save_dep[0]["id"]].fn("InlineTxtOnly", *form_recheck_all)
+    demo.fns[save_dep[0]["id"]].fn("InlineTxtOnly", reopen_txt_only[-1], *form_recheck_all)
     assert "target_tabs" not in (user_presets.get_preset("InlineTxtOnly") or {})
     demo.fns[del_dep[0]["id"]].fn("InlineTxtOnly", "InlineTxtOnly")
 
