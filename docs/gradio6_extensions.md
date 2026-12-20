@@ -17,7 +17,9 @@
 
 | Extension | Branch | Upstream | Gradio 6 status & notes |
 |---|---|---|---|
-| [ADetailer-reForge](https://github.com/Panchovix/ADetailer-reForge) | `reforge` | [ADetailer Neo](https://github.com/Haoming02/ADetailer-Neo) / [ADetailer](https://github.com/Bing-su/adetailer) | Working on Gradio 6, SD1.5/SDXL and native families (`Anima`, `MOSS Image`). |
+| [ADetailer-reForge](https://github.com/Panchovix/ADetailer-reForge) | `reforge` | [ADetailer Neo](https://github.com/Haoming02/ADetailer-Neo) / [ADetailer](https://github.com/Bing-su/adetailer) | Working on Gradio 6, SD1.5/SDXL and native families (`Anima`, `MOSS Image`). Supports sequential masks, optional color matching and checkpoint restoration between tabs. |
+| [sd-regional-boxes-reforge](https://github.com/Panchovix/sd-regional-boxes-reforge) | `reforge` | [Regional Boxes](https://github.com/eduardoabreu81/sd-regional-boxes-neo) | MOSS-Image layout prompts with Dynamic Prompts and marks on the first Qwen-Image 2.1 reference. |
+| [stable-diffusion-webui-daam-reforge](https://github.com/Panchovix/stable-diffusion-webui-daam-reforge) | `reforge` | [DAAM](https://github.com/FallenIncursio/stable-diffusion-webui-daam) | Attention heatmaps for Anima and MOSS-Image. Enable sample saving and use full-frame denoising. |
 | [sd-forge-couple-reforge](https://github.com/Panchovix/sd-forge-couple-reforge) | `reforge` | [sd-forge-couple](https://github.com/Haoming02/sd-forge-couple) | Working; supports SD1.5, SDXL, Anima, and Krea2 regional attention (`Basic`, `Mask`, `Advanced` with `Global Effect`, Hires. fix, and `Tile` mode) on Gradio 6. |
 | [sd-forge-negpip-reforge](https://github.com/Panchovix/sd-forge-negpip-reforge) | `reforge` | [sd-forge-negpip](https://github.com/Haoming02/sd-forge-negpip) | Working; supports SD1.5/SD2, SDXL (including `batch_size > 1`), and native Anima (`2B` & `3.8B`), and coexists side-by-side with `neo-krea2-negpip`. |
 | [sd-webui-lora-block-weight-reforge](https://github.com/Panchovix/sd-webui-lora-block-weight-reforge) | `reforge` | [sd-webui-lora-block-weight](https://github.com/hako-mikan/sd-webui-lora-block-weight) | Working; updated for Gradio 6 lazy accordion mount, per-component occurrence/alias matching, and DynamicVRAM scheduled `start=`/`stop=` weights. |
@@ -48,6 +50,7 @@
 |---|---|---|
 | ControlNet Integrated | Working | Verified across `txt2media`, `img2img`, and `Video` tabs. |
 | ForgeCanvas | Working | `img2img`, `Inpaint`, and `Inpaint sketch` canvas tools verified on Gradio 6. |
+| MultiDiffusion Integrated | Working | Set **Tile Batch Size** in txt2img or img2img. Use **Hires pass only** to keep the first pass intact and apply tiles to Hires or gallery upscaling. |
 | LoRA Control | Working | Dynamic LoRA step schedules (`<lora:name:0@0,1@1>`). Disable external `sd_webui_loractl_reforge_y` if installed. |
 | Classic UNet Tweaks | Working | `FreeU`, `SelfAttentionGuidance`, `HyperTile`, `Kohya HRFix`, and `LatentModifier`. |
 | CFG & Guidance | Working | `Mahiro CFG`, `RescaleCFG`, `APG & Guidance Limiter`, `DynamicThresholding`, `SLG`/`NAG`, and `Advanced Model Sampling`. |
