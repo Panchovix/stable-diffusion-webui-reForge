@@ -364,6 +364,10 @@ def settings_reload_checks():
         load_mode_changed_val = rev_ui.next_model_revision()
         shared.opts.data["sd_model_checkpoint"] = "b.safetensors"
         ckpt_changed_val = rev_ui.next_model_revision()
+        shared.opts.data["sd_text_encoder_show_checkpoints"] = True
+        choices_changed_val = rev_ui.next_model_revision()
+        shared.opts.data["family_accordion_state"] = "Collapsed"
+        panels_changed_val = rev_ui.next_model_revision()
     checks["UiSettings.next_model_revision skips unrelated edits and bumps revision when model, VAE, TE, or load_mode state changes"] = (
         same_upd == gr.skip()
         and unrelated_upd == gr.skip()
@@ -372,6 +376,8 @@ def settings_reload_checks():
         and te_changed_val == "2"
         and load_mode_changed_val == "3"
         and ckpt_changed_val == "4"
+        and choices_changed_val == "5"
+        and panels_changed_val == "6"
     )
 
     # 5. Apply settings submit routes errors to result (not model_revision), run_settings handles save AssertionError/OSError,

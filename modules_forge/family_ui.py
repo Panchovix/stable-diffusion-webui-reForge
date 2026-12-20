@@ -143,11 +143,18 @@ MULTI_TE_COMPONENT_SETS = {
 
 def text_encoder_items():
     from modules import sd_text_encoder
-    if loaded_family() is None:
-        return None
-    return ['Automatic'] + list(dict.fromkeys(
-        option.label for option in sd_text_encoder.text_encoder_options if getattr(option, 'te_info', None)
-    )) + ['None']
+    family = loaded_family()
+    roles = {'text_encoder'}
+    if getattr(shared.opts, 'sd_text_encoder_show_checkpoints', False):
+        roles.add('checkpoint')
+    labels = []
+    for option in sd_text_encoder.text_encoder_options:
+        info = getattr(option, 'te_info', None)
+        if family is not None and not info:
+            continue
+        if roles.issuperset(getattr(info, 'source_roles', ())):
+            labels.append(option.label)
+    return ['Automatic', *dict.fromkeys(labels), 'None']
 
 
 def vae_items():

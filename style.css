@@ -130,6 +130,17 @@ div.compact{
     .gradio-dropdown ul.options li.item {
         padding: 0.05em 1.5em 0.05em 0.25em;
     }
+
+    /* Gradio 6 model menus. Leave the field itself and touch targets unchanged. */
+    .gradio-dropdown:is([id$="_checkpoint"], #video_model, #audio_model,
+        #setting_sd_text_encoder, #setting_sd_vae, #reforge_preset_inline_te,
+        #reforge_preset_inline_vae, #presets_editor_te, #presets_editor_vae)
+    ul.option-list li.item {
+        font-size: 0.93em;
+        line-height: 1.32;
+        padding: 0.12em 0.4em;
+        overflow-wrap: anywhere;
+    }
 }
 
 .gradio-dropdown ul.options li.item.selected {

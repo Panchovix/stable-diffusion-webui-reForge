@@ -31,6 +31,7 @@ class TextEncoderInfo:
     hash: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
     filenames: Optional[list] = None
+    source_roles: tuple[str, ...] = ("text_encoder",)
     
     @property
     def name_for_extra(self):
@@ -411,7 +412,7 @@ def infotext_name(info):
 
 def gguf_text_encoder(path):
     from modules_forge import model_index
-    entry = model_index.scan(path)
+    entry = model_index.scan_for_catalog(path)
     return entry['role'] == 'text_encoder' and entry.get('te_model') is not None
 
 
@@ -474,6 +475,24 @@ def list_text_encoders():
     loose_exts = (".safetensors", ".ckpt", ".pth", ".bin", ".gguf")
     part_exts = (".safetensors", ".ckpt", ".pth", ".bin")
 
+    # Keep the full catalog for API, infotext and preset lookups. Reuse the
+    # header index where possible and classify new files in the scan worker.
+    from modules_forge import model_index
+    known = model_index.cached_entries()
+
+    def source_role(path, real_path, file_stat, is_te_root):
+        if path.lower().endswith(".gguf"):
+            return "text_encoder" if gguf_text_encoder(path) else None
+        entry = model_index.cached_entry(known, real_path, file_stat) or model_index.scan_for_catalog(path)
+        role = entry.get("role", "unknown")
+        if role != "unknown":
+            return role
+        # Preserve new encoders and legacy .bin/.pth files in dedicated TE
+        # roots without unpickling weights. Treat .ckpt as a checkpoint.
+        if is_te_root and not path.lower().endswith(".ckpt"):
+            return "text_encoder"
+        return "checkpoint"
+
     def _te_worker(origin, heartbeat, gen):
         spec = origin_specs.get(origin) or {"raw": origin, "role": "text_encoder", "is_te_root": False, "is_extra": False}
         heartbeat()
@@ -499,30 +518,26 @@ def list_text_encoders():
             allowed_extensions=loose_exts,
             skip_hidden=skip_hidden,
             follow_symlinks=True,
+            collect_stat=True,
         )
         raw_count = len(walked_files)
         items = []
-        for full_path in walked_files:
+        roles = {}
+        for full_path, file_stat in walked_files:
             heartbeat()
             try:
                 real_path = os.path.realpath(full_path)
+                heartbeat()
+                role = source_role(full_path, real_path, file_stat, spec["is_te_root"])
             except OSError as exc:
                 st_err = model_dirs._classify_oserror(exc, full_path, full_path)
                 errs.append((full_path, st_err.code, st_err.detail))
                 logging.warning("[sd_text_encoder] Skipping unreadable file '%s': %s", full_path, exc)
                 continue
-            if full_path.lower().endswith(".gguf"):
-                try:
-                    is_gguf_te = gguf_text_encoder(full_path)
-                except OSError as exc:
-                    st_err = model_dirs._classify_oserror(exc, full_path, full_path)
-                    errs.append((full_path, st_err.code, st_err.detail))
-                    logging.warning("[sd_text_encoder] Skipping unreadable GGUF '%s': %s", full_path, exc)
-                    continue
-                heartbeat()
-                if not is_gguf_te:
-                    continue
-            items.append(("loose", st.normalized, full_path, real_path))
+            if role is None:
+                continue
+            roles[full_path] = role
+            items.append(("loose", st.normalized, full_path, real_path, role))
             heartbeat()
 
         if spec["is_te_root"]:
@@ -569,11 +584,8 @@ def list_text_encoders():
                                 lower_p = fpath.lower()
                                 if lower_p.endswith(part_exts):
                                     bundle_files.append(fpath)
-                                elif lower_p.endswith(".gguf"):
-                                    is_gguf_te = gguf_text_encoder(fpath)
-                                    heartbeat()
-                                    if is_gguf_te:
-                                        bundle_files.append(fpath)
+                                elif lower_p.endswith(".gguf") and fpath in roles:
+                                    bundle_files.append(fpath)
                             except OSError as exc:
                                 st_err = model_dirs._classify_oserror(exc, fpath, fpath)
                                 errs.append((fpath, st_err.code, st_err.detail))
@@ -586,7 +598,7 @@ def list_text_encoders():
                     continue
 
                 bundle_files.sort()
-                if len(bundle_files) in FOLDER_PARTS:
+                if len(bundle_files) in FOLDER_PARTS and all(path in roles for path in bundle_files):
                     try:
                         bundle_key = tuple(os.path.realpath(f) for f in bundle_files)
                     except OSError as exc:
@@ -594,7 +606,8 @@ def list_text_encoders():
                         errs.append((folder, st_err.code, st_err.detail))
                         logging.warning("[sd_text_encoder] Skipping unreadable text encoder bundle '%s': %s", folder, exc)
                         continue
-                    items.append(("bundle", name, tuple(bundle_files), bundle_key))
+                    bundle_roles = tuple(roles[path] for path in bundle_files)
+                    items.append(("bundle", name, tuple(bundle_files), bundle_key, bundle_roles))
                     heartbeat()
 
         root_failed = any(p == st.normalized or p == origin for p, _c, _d in errs)
@@ -651,7 +664,7 @@ def list_text_encoders():
         for item in res.items:
             if item[0] != "loose":
                 continue
-            _, checkpoint_dir, full_path, real_path = item
+            _, checkpoint_dir, full_path, real_path, role = item
             if real_path in seen_files:
                 continue
             seen_files.add(real_path)
@@ -670,6 +683,7 @@ def list_text_encoders():
                 filename=full_path,
                 title=title,
                 model_name=model_name,
+                source_roles=(role,),
             )
             te_info._realpath = real_path
             new_options.append(CheckpointTextEncoderOption(te_info))
@@ -680,7 +694,7 @@ def list_text_encoders():
         for item in res.items:
             if item[0] != "bundle":
                 continue
-            _, name, files_tuple, bundle_key = item
+            _, name, files_tuple, bundle_key, bundle_roles = item
             if bundle_key in seen_bundles:
                 continue
             seen_bundles.add(bundle_key)
@@ -690,6 +704,7 @@ def list_text_encoders():
                 title=f"TE: {name} ({FOLDER_PARTS[len(files_list)]})",
                 model_name=name,
                 filenames=files_list,
+                source_roles=bundle_roles,
             )
             bundle_info._bundle_key = bundle_key
             new_options.append(CheckpointTextEncoderOption(bundle_info))

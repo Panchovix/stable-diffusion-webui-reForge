@@ -316,11 +316,8 @@ def stamp():
     return [os.stat(module.__file__).st_mtime_ns for module in modules + (reader, remap)] + [os.stat(__file__).st_mtime_ns]
 
 
-def index(root_list=None, cache_file=None):
-    from modules import catalog_scan, model_dirs
-
-    build_scope = "model_index" if root_list is None else None
-    build_seq = catalog_scan.begin_catalog_build(build_scope) if build_scope is not None else 0
+def _cache_location(cache_file):
+    from modules import model_dirs
 
     raw_cache_file = cache_file or os.path.join(cache.cache_dir, 'model_index.json')
     raw_cache_str = str(raw_cache_file).strip() if raw_cache_file else ""
@@ -328,9 +325,16 @@ def index(root_list=None, cache_file=None):
     norm_cache_file = "" if foreign_cache else model_dirs.normalize_config_path(raw_cache_str)
     cache_dir = "" if foreign_cache else (os.path.dirname(norm_cache_file) or ".")
     cache_name = "" if foreign_cache else os.path.basename(norm_cache_file)
+    return raw_cache_str, cache_dir, cache_name
 
+
+def cached_entries(cache_file=None):
+    """Read the existing header index without walking model directories."""
+    from modules import model_dirs
+
+    _, cache_dir, cache_name = _cache_location(cache_file)
     saved = {}
-    if not foreign_cache and cache_name:
+    if cache_name:
         load_st = model_dirs.probe_path(cache_dir, check_write=False, role="model_index cache")
         if load_st.ok:
             validated_read_path = os.path.join(load_st.normalized, cache_name)
@@ -340,8 +344,21 @@ def index(root_list=None, cache_file=None):
             except (OSError, ValueError):
                 saved = {}
 
-    known = saved.get('files', {}) if saved.get('stamp') == stamp() else {}
-    entries, fresh = {}, False
+    if not isinstance(saved, dict) or saved.get('stamp') != stamp():
+        return {}
+    files = saved.get('files')
+    return files if isinstance(files, dict) else {}
+
+
+def cached_entry(known, real_path, st):
+    entry = known.get(real_path)
+    if isinstance(entry, dict) and (entry.get('size'), entry.get('mtime')) == (st.st_size, st.st_mtime_ns):
+        return entry
+    return None
+
+
+def scan_for_catalog(path):
+    """Keep filesystem errors distinct from genuinely unrecognized headers."""
     os_error_prefixes = (
         "OSError:",
         "PermissionError:",
@@ -351,6 +368,27 @@ def index(root_list=None, cache_file=None):
         "NotADirectoryError:",
     )
 
+    _LAST_SCAN_OSERROR.exc = None
+    try:
+        entry = scan(path)
+        if _LAST_SCAN_OSERROR.exc is not None:
+            raise _LAST_SCAN_OSERROR.exc
+        error = entry.get('error')
+        if isinstance(error, str) and error.startswith(os_error_prefixes):
+            raise OSError(errno.EIO, error, path)
+        return entry
+    finally:
+        _LAST_SCAN_OSERROR.exc = None
+
+
+def index(root_list=None, cache_file=None):
+    from modules import catalog_scan, model_dirs
+
+    build_scope = "model_index" if root_list is None else None
+    build_seq = catalog_scan.begin_catalog_build(build_scope) if build_scope is not None else 0
+    known = cached_entries(cache_file)
+    entries, fresh = {}, False
+
     def _build_index_entry(origin, raw_item, heartbeat, resolved_origin):
         path, st = raw_item
         if st.st_size <= 0:
@@ -358,20 +396,11 @@ def index(root_list=None, cache_file=None):
         heartbeat()
         real = os.path.realpath(path)
         heartbeat()
-        size, mtime = st.st_size, st.st_mtime_ns
-        cached = known.get(real)
-        if cached is not None and (cached['size'], cached['mtime']) == (size, mtime):
+        cached = cached_entry(known, real, st)
+        if cached is not None:
             return (real, path, cached, False)
-        _LAST_SCAN_OSERROR.exc = None
-        scanned = dict(scan(path), size=size, mtime=mtime)
+        scanned = dict(scan_for_catalog(path), size=st.st_size, mtime=st.st_mtime_ns)
         heartbeat()
-        orig_os_err = getattr(_LAST_SCAN_OSERROR, "exc", None)
-        _LAST_SCAN_OSERROR.exc = None
-        if orig_os_err is not None:
-            raise orig_os_err
-        err_msg = scanned.get('error')
-        if isinstance(err_msg, str) and err_msg.startswith(os_error_prefixes):
-            raise OSError(errno.EIO, err_msg, path)
         return (real, path, scanned, True)
 
     if root_list is None:
@@ -421,7 +450,8 @@ def index(root_list=None, cache_file=None):
             if model_dirs.matching_root(real, busy_origins) is not None and model_dirs.is_path_volume_available(real, fresh=False):
                 entries[real] = dict(cached, path=real, file=cached.get('file', real))
     if fresh:
-        if foreign_cache or not cache_name:
+        raw_cache_str, cache_dir, cache_name = _cache_location(cache_file)
+        if not cache_name:
             if raw_cache_str:
                 model_dirs._warn_once(
                     model_dirs.probe_path(raw_cache_str, check_write=True, role="model_index cache"),

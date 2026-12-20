@@ -55,7 +55,7 @@ def sd_text_encoder_items():
     from modules import shared
     from modules_forge import family_ui
 
-    base = family_ui.text_encoder_items() or ["Automatic"] + [x.label for x in modules.sd_text_encoder.text_encoder_options] + ["None"]
+    base = family_ui.text_encoder_items()
     opts_obj = getattr(shared, "opts", None)
     current = getattr(opts_obj, "sd_text_encoder", None) if opts_obj is not None else None
     active_tokens = modules.sd_text_encoder.to_ui_value(current) if current else []

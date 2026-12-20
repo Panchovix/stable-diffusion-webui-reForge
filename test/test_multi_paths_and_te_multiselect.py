@@ -215,6 +215,30 @@ def run_all_checks(data):
         "model.layers.0.self_attn.q_norm.weight": torch.zeros((128,)),
     })
 
+    # Discovery must use file roles even when the two roots contain mixed models.
+    write_st(os.path.join(disk1, "ckpts", "inline_clip.safetensors"), {
+        "text_model.encoder.layers.0.mlp.fc1.weight": torch.zeros((4, 4)),
+    })
+    mixed = os.path.join(disk1, "tes", "mixed")
+    write_st(os.path.join(mixed, "clip.safetensors"), {
+        "text_model.encoder.layers.0.mlp.fc1.weight": torch.zeros((4, 4)),
+    })
+    write_st(os.path.join(mixed, "aio.safetensors"), {
+        "model.t_embedder1.mlp.0.weight": torch.zeros((4, 4)),
+        "model.x_embedder.proj1.weight": torch.zeros((4, 4)),
+        "model.language_model.embed_tokens.weight": torch.zeros((4, 4)),
+    })
+    write_st(os.path.join(disk1, "tes", "dit.safetensors"), {
+        "content_mode_blocks.image.0.attn_out.weight": torch.zeros((256, 256)),
+        "single_stream_modulations.txt.lin.weight": torch.zeros((4, 256)),
+        "txt_mode_blocks.0.attn_out.weight": torch.zeros((4, 4)),
+        "single_blocks.0.qkv.weight": torch.zeros((4, 4)),
+    })
+    write_st(os.path.join(disk1, "tes", "custom.safetensors"), {"custom.weight": torch.zeros(1)})
+    for filename in ("legacy.bin", "legacy_ckpt.ckpt"):
+        with open(os.path.join(disk1, "tes", filename), "wb") as f:
+            f.write(b"legacy")
+
     # Also test a folder bundle alongside loose files
     bundle_dir = os.path.join(disk1, "tes", "sd3_bundle")
     write_st(os.path.join(bundle_dir, "01_l.safetensors"), {"text_model.encoder.layers.0.mlp.fc1.weight": torch.zeros((4, 4))})
@@ -240,7 +264,21 @@ def run_all_checks(data):
     }):
         sd_models.list_models()
         sd_vae.refresh_vae_list()
-        sd_text_encoder.list_text_encoders()
+        # Change one indexed header. Unchanged files must reuse the checkpoint scan.
+        changed = os.path.join(disk1, "ckpts", "inline_clip.safetensors")
+        write_st(changed, {"text_model.encoder.layers.0.mlp.fc1.weight": torch.zeros((8, 8))})
+        with mock.patch.object(model_index, "scan", return_value={"role": "unknown", "error": "OSError: stale handle"}):
+            sd_text_encoder.list_text_encoders()
+            readable = [option.label for option in sd_text_encoder.text_encoder_options]
+            checks["a failed header read omits only that file from the TE catalog"] = (
+                "TE: inline_clip" not in readable and "TE: mixed/clip" in readable
+            )
+        with mock.patch.object(model_index, "scan", wraps=model_index.scan) as scan, \
+                mock.patch.object(model_index, "index", side_effect=AssertionError("do not walk model roots twice")):
+            sd_text_encoder.list_text_encoders()
+        checks["TE discovery reads only changed headers from previously indexed roots"] = (
+            scan.call_args_list == [mock.call(changed)]
+        )
         lora_networks.list_available_networks()
         ui_extra_networks.refresh_allowed_dirs()
 
@@ -264,6 +302,38 @@ def run_all_checks(data):
             and fetched(ui_extra_networks.fetch_file, lora1_prev) == "FileResponse"
             and fetched(ui_extra_networks.fetch_file, lora2_prev) == "FileResponse"
         )
+
+        def te_choices():
+            return shared.opts.data_labels["sd_text_encoder"].component_args()["choices"]
+
+        switch = "sd_text_encoder_show_checkpoints"
+        encoders = {"TE: inline_clip", "TE: mixed/clip", "TE: legacy", "TE: custom", "TE: sd3_bundle (L+G+T5)"}
+        checkpoints = {"TE: Nested/one", "TE: two", "TE: mixed/aio", "TE: mixed (L+G)", "TE: legacy_ckpt"}
+        unrelated = {"TE: inline.vae", "TE: dit"}
+        with mock.patch.object(model_index, "index", side_effect=AssertionError("choices must not rescan roots")), \
+                mock.patch.object(model_index, "scan", side_effect=AssertionError("choices must not read model headers")):
+            for family in (None, types.SimpleNamespace(clip_type="FLUX")):
+                with mock.patch.object(family_ui, "loaded_family", return_value=family):
+                    choices = te_choices()
+                    with mock.patch.dict(shared.opts.data, {switch: True}):
+                        expanded = te_choices()
+                    checks[f"TE dropdown filters checkpoints and non-TE files by role with family {family}"] = (
+                        shared.opts.data_labels[switch].default is False
+                        and choices[0] == "Automatic" and choices[-1] == "None"
+                        and encoders <= set(choices)
+                        and not (checkpoints | unrelated).intersection(choices)
+                        and encoders | checkpoints <= set(expanded)
+                        and not unrelated.intersection(expanded)
+                    )
+            selected = "TE: two + TE: mixed/aio"
+            with mock.patch.dict(shared.opts.data, {"sd_text_encoder": selected}):
+                kept = te_choices()
+                checks["hidden checkpoint labels still resolve for saved pairs, API and presets"] = (
+                    kept.count("TE: two") == kept.count("TE: mixed/aio") == 1
+                    and "TE: Nested/one" not in kept
+                    and sd_text_encoder.get_text_encoder_option("TE: two").te_info.filename == ckpt2
+                    and user_presets.resolve_text_encoder({"text_encoders": ["two", "aio"]}) == selected
+                )
 
         # 4. Loose multi-TE combinations (2, 3, 4 files + reverse order + infotext + preset)
         opt_2 = sd_text_encoder.get_text_encoder_option("TE: clip_l + TE: t5xxl_fp8")
