@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 
@@ -18,6 +19,7 @@ class UiLoadsave:
         self.filename = filename
         self.ui_settings = {}
         self.component_mapping = {}
+        self.extension_panels = {}
         self.error_loading = False
         self.finalized_ui = False
 
@@ -124,10 +126,39 @@ class UiLoadsave:
         if type(x) == gr.Tabs:
             apply_field(x, 'selected', check_tab_id)
 
+    def _register_extension_panels(self, container, tab):
+        """Stable per-tab layout keys, including nested accordions in repeated extension tabs."""
+        occurrences = {}
+
+        def visit(block, parent):
+            if isinstance(block, (gr.Accordion, gr.TabItem)):
+                label = getattr(block, "label", None) or getattr(block, "elem_id", None) or "Panel"
+                base = f"{parent}/{label}"
+                count = occurrences[base] = occurrences.get(base, 0) + 1
+                parent = base if count == 1 else f"{base} ({count})"
+
+                if isinstance(block, gr.Accordion) and not getattr(block, "do_not_save_to_config", False):
+                    path = f"{parent}/open"
+                    # Use the original label path, independent of Gradio IDs and client-side translation.
+                    key = hashlib.sha256(path.encode()).hexdigest()[:20]
+                    self.extension_panels[key] = path
+                    classes = ["extension-panel", f"panel-key-{key}"]
+                    saved = self.ui_settings.get(path)
+                    if isinstance(saved, bool):
+                        classes.append("panel-default-open" if saved else "panel-default-closed")
+                    block.elem_classes = [*(block.elem_classes or []), *classes]
+
+            for child in getattr(block, "children", ()):
+                visit(child, parent)
+
+        visit(container, f"{tab}/Extension panels")
+
     def add_block(self, x, path=""):
         """adds all components inside a gradio block x to the registry of tracked components"""
 
         if hasattr(x, 'children'):
+            if getattr(x, 'elem_id', None) == f"{path}_script_container":
+                self._register_extension_panels(x, path)
             if isinstance(x, gr.Tabs) and x.elem_id is not None:
                 # Tabs element can't have a label, have to use elem_id instead
                 self.add_component(f"{path}/Tabs@{x.elem_id}", x)
@@ -181,6 +212,20 @@ class UiLoadsave:
 
             yield path, old_value, new_value
 
+        # Only explicit panel preferences are submitted. A PNG import or a lazy
+        # mount alone must not override the user's saved layout.
+        if self.extension_panels and len(values) > len(self.component_mapping):
+            try:
+                panels = json.loads(values[-1])
+            except (ValueError, TypeError):
+                return
+            if isinstance(panels, dict):
+                for key, path in self.extension_panels.items():
+                    new_value = panels.get(key)
+                    old_value = current_ui_settings.get(path)
+                    if isinstance(new_value, bool) and old_value != new_value:
+                        yield path, old_value, new_value
+
     def ui_view(self, *values):
         text = ["<table><thead><tr><th>Path</th><th>Old value</th><th>New value</th></thead><tbody>"]
 
@@ -223,7 +268,9 @@ class UiLoadsave:
             f"This page allows you to change default values in UI elements on other tabs.<br />"
             f"Make your changes, press 'View changes' to review the changed default values,<br />"
             f"then press 'Apply' to write them to {self.filename}.<br />"
-            f"New defaults will apply after you restart the UI.<br />"
+            "New defaults apply after restarting the UI.<br />"
+            "Your browser remembers which extension panels you open. Apply also saves that layout "
+            "and the controls each extension allows Defaults to manage."
         )
 
         with gr.Row():
@@ -238,5 +285,8 @@ class UiLoadsave:
         assert not self.finalized_ui
         self.finalized_ui = True
 
-        self.ui_defaults_view.click(fn=self.ui_view, inputs=list(self.component_mapping.values()), outputs=[self.ui_defaults_review])
-        self.ui_defaults_apply.click(fn=self.ui_apply, inputs=list(self.component_mapping.values()), outputs=[self.ui_defaults_review])
+        inputs = list(self.component_mapping.values())
+        if self.extension_panels:
+            inputs.append(gr.Textbox(value="{}", visible="hidden", interactive=True, elem_id="extension_panel_states"))
+        self.ui_defaults_view.click(fn=self.ui_view, inputs=inputs, outputs=[self.ui_defaults_review])
+        self.ui_defaults_apply.click(fn=self.ui_apply, inputs=inputs, outputs=[self.ui_defaults_review])

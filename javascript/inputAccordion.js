@@ -28,15 +28,18 @@ function setupAccordion(accordion, attempts = 100) {
         return labelWrap.classList.contains('open');
     };
 
-    var observerAccordionOpen = new MutationObserver(function(mutations) {
-        mutations.forEach(function(mutationRecord) {
-            accordion.classList.toggle('input-accordion-open', isOpen());
-
-            if (linked) {
-                accordion.visibleCheckbox.checked = isOpen();
-                accordion.onVisibleCheckboxChange();
-            }
-        });
+    var lastOpen = isOpen();
+    var restoring = false;
+    var observerAccordionOpen = new MutationObserver(function() {
+        var open = isOpen();
+        if (lastOpen === open) return;
+        lastOpen = open;
+        accordion.classList.toggle('input-accordion-open', open);
+        if (linked && !restoring) {
+            accordion.visibleCheckbox.checked = open;
+            accordion.onVisibleCheckboxChange();
+        }
+        restoring = false;
     });
     observerAccordionOpen.observe(labelWrap, {attributes: true, attributeFilter: ['class']});
 
@@ -70,7 +73,7 @@ function setupAccordion(accordion, attempts = 100) {
         var next = Boolean(checked);
         var changed = visibleCheckbox.checked !== next;
         visibleCheckbox.checked = next;
-        if (linked && isOpen() != next) {
+        if (linked && accordion.extensionPanelOpen === undefined && isOpen() != next) {
             labelWrap.click();
         }
         if (gradioCheckbox.checked !== next) {
@@ -86,6 +89,15 @@ function setupAccordion(accordion, attempts = 100) {
         event.stopPropagation();
     });
     visibleCheckbox.addEventListener('input', accordion.onVisibleCheckboxChange);
+
+    // Restoring the layout must never write to the underlying feature checkbox.
+    accordion.restorePanelOpen = function(open) {
+        if (isOpen() !== open) {
+            restoring = true;
+            labelWrap.click();
+        }
+    };
+    if (accordion.extensionPanelOpen !== undefined) accordion.restorePanelOpen(accordion.extensionPanelOpen);
 }
 
 onUiLoaded(function() {

@@ -58,6 +58,19 @@ collapsed. The browser remembers each tab's panel layout. Use **Settings → Def
 to save the current layout with your other defaults. Changing **Model family accordion display**
 overrides the remembered state of the main family panel.
 
+## Extension panels and defaults
+
+The browser remembers open and closed extension panels separately on txt2media, img2img,
+Video and Audio, including nested panels. Restoring a panel leaves the extension's enable
+switch alone. Sending PNG Info to a generation tab can change the switch and parameters
+while preserving the panel layout you chose.
+
+Use **Settings → Defaults → View changes** to see which values will be saved. **Apply**
+writes those changes and your panel preferences to the UI configuration for the next
+startup. This includes supported controls such as dropdown selections, sliders and
+checkboxes. Some extensions exclude controls or manage their own settings. ADetailer
+offers its own **Enable "UI Defaults" integration** setting.
+
 ## Tab layout
 
 In **Settings → Tabs**, drag a row or use the arrows to change the order of the main tabs.
