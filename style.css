@@ -861,6 +861,33 @@ table.popup-table .link{
     margin: 0.4em 0 0.8em 1em;
 }
 
+/* Saved gallery files, including ZIPs. Keep Gradio's download links intact. */
+.gradio-file[id^="download_files_"] .file-preview-holder {
+    padding: 0;
+    margin: 0;
+}
+
+.gradio-file[id^="download_files_"] .file-preview {
+    padding: 0;
+    margin: 0;
+    border-spacing: 0;
+}
+
+.gradio-file[id^="download_files_"] .file-preview tr.file {
+    margin: 0;
+    padding: 0.25em 0.65em;
+    min-height: 2.35em;
+    align-items: center;
+}
+
+.gradio-file[id^="download_files_"] .file-preview td {
+    padding: 0.1em 0.25em;
+}
+
+.gradio-file[id^="download_files_"] .download-link {
+    white-space: nowrap;
+}
+
 #sysinfo_download a.sysinfo_big_link{
     font-size: 24pt;
 }
