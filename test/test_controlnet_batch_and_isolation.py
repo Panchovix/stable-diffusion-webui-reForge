@@ -46,7 +46,7 @@ def run_checks() -> dict[str, bool]:
             sys.path.insert(0, p)
 
     from lib_controlnet import external_code, global_state, infotext as cn_infotext, utils as cn_utils
-    from lib_controlnet.controlnet_ui.controlnet_ui_group import ControlNetUiGroup
+    from lib_controlnet.controlnet_ui.controlnet_ui_group import A1111Context, ControlNetUiGroup
     from lib_controlnet.enums import InputMode
 
     cn_path = os.path.join(CN_ROOT, "scripts", "controlnet.py")
@@ -419,6 +419,14 @@ def run_checks() -> dict[str, bool]:
         def select(self, fn=None, inputs=None, outputs=None, **kwargs):
             self.fn = fn
             self.outputs = outputs
+
+    media_ctx = A1111Context()
+    media_ctx.set_component(types.SimpleNamespace(elem_id="video_generate"))
+    pending = not media_ctx.media_ready("video")
+    media_ctx.set_component(types.SimpleNamespace(elem_id="video_width"))
+    pending = pending and not media_ctx.media_ready("video")
+    media_ctx.set_component(types.SimpleNamespace(elem_id="video_height"))
+    checks["ControlNet waits for both video dimensions when UI sections are reordered"] = pending and media_ctx.media_ready("video")
 
     fake_ui_group = types.SimpleNamespace(
         upload_tab=_DummyTab(),

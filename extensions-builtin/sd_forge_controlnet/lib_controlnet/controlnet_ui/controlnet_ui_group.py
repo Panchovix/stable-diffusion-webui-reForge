@@ -111,7 +111,10 @@ class A1111Context:
         )
 
     def media_ready(self, tabname: str) -> bool:
-        return f"{tabname}_generate" in self.media_components
+        # Custom section order can place Scripts before Dimensions. The
+        # video annotator needs both sliders before binding its inputs.
+        required = ("generate", "width", "height") if tabname == "video" else ("generate",)
+        return all(f"{tabname}_{name}" in self.media_components for name in required)
 
     def set_component(self, component: gr.components.Component):
         id_mapping = {
