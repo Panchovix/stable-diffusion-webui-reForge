@@ -75,6 +75,10 @@ class ExtraOptionsSection(scripts.Script):
 
     def before_process(self, p, *args):
         for name, value in zip(self.setting_names, args):
+            # An empty checkpoint selector means "use the current model". Restoring
+            # it as an override would undo the first deferred load's selection.
+            if name == "sd_model_checkpoint" and (value is None or not str(value).strip()):
+                continue
             if name not in p.override_settings:
                 p.override_settings[name] = value
 
