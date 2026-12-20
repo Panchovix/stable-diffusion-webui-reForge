@@ -456,6 +456,14 @@ div.form:has(> [id$=_subseed_show]) {
 .generate-box{
     position: relative;
 }
+/* Leave the second Interrupt click accessible even with stacked notices. */
+body:has(.generate-box-interrupt[style*="display: block"], .generate-box-interrupting[style*="display: block"]) .toast-wrap {
+    top: auto;
+    bottom: var(--size-3, 12px);
+    max-height: 40vh;
+    overflow-y: auto;
+}
+
 .gradio-button.generate-box-skip, .gradio-button.generate-box-interrupt, .gradio-button.generate-box-interrupting{
     position: absolute;
     width: 50%;
