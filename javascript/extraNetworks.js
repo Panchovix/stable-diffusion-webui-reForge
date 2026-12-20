@@ -640,7 +640,7 @@ function extraNetworksRefreshSingleCard(page, tabname, name) {
 }
 
 window.addEventListener("keydown", function(event) {
-    if (event.key == "Escape") {
+    if (event.key == "Escape" && !event.defaultPrevented) {
         closePopup();
     }
 });

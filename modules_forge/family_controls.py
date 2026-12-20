@@ -762,7 +762,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
     from modules.ui_components import FormRow
     from modules_forge import family_hints, family_ui
 
-    c = types.SimpleNamespace(accordion=None, variant=None, defaults=None, shift=None, mu_by_resolution=None, ztsnr=None, sigmas_recipes=None,
+    c = types.SimpleNamespace(accordion=None, optional_rows={}, variant=None, defaults=None, shift=None, mu_by_resolution=None, ztsnr=None, sigmas_recipes=None,
                               low_noise_expert=None, expert_split=None, expert_boundary=None, low_noise_cfg=None,
                               dual_connector=None, dual_connector_strength=None, dual_connector_negative=None, dual_connector_neg_strength=None,
                               mosstard_source=None, mosstard_mix=None, mosstard_strength=None, mosstard_extra=None, mosstard_search_box=None,
@@ -772,6 +772,13 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
                               generate_audio_codes=None, video_mode=None, video_mode_boxes={}, video_recipes=None, audio_recipes=None,
                               reference_images=None, reference_videos=None, reference_video_audios=None, reference_audios=None,
                               control_video=None, camera_pose=None, pose_video=None, face_video=None, background_video=None, character_mask=None)
+
+    def optional_row(feature):
+        # Hide the row itself too. An empty rendered Row still adds a flex gap.
+        row = gr.Row(visible=False)
+        c.optional_rows[row] = feature
+        return row
+
     if 'family' in sections:
         c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0,
                             min_width=210, visible=False, render=not defer_guidance, elem_id=elem_id('family_shift'))
@@ -786,25 +793,25 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
                 c.variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
                 c.defaults = gr.Button('Family defaults', visible=False, elem_id=elem_id('family_defaults'))
             c.sigmas_recipes = recipe_ui.build_panel(elem_id, sigmas_recipe_names(), toggle=True, accordion=False, visible=False)
-            with FormRow():
+            with optional_row('expert'):
                 c.low_noise_expert = gr.Dropdown(label='Low-noise expert', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_low_noise_expert'))
                 c.expert_split = gr.Dropdown(label='Expert split', choices=['sigma', 'step'], value='sigma', visible=False, elem_id=elem_id('family_expert_split'))
-            with FormRow():
+            with optional_row('expert'):
                 c.expert_boundary = gr.Slider(label='Expert boundary', minimum=0.0, maximum=1.0, step=0.005, value=0.875, visible=False, elem_id=elem_id('family_expert_boundary'))
                 c.low_noise_cfg = gr.Slider(label='Low-noise CFG (0 = same as CFG)', minimum=0.0, maximum=30.0, step=0.1, value=0.0, visible=False, elem_id=elem_id('family_low_noise_cfg'))
             if 'dual_connector' in sections:
-                with FormRow():
+                with optional_row('connector'):
                     c.dual_connector = gr.Dropdown(label='Semantic connector', choices=['Off'], value='Off', visible=False, allow_custom_value=True, elem_id=elem_id('family_dual_connector'))
                     c.dual_connector_strength = gr.Slider(label='Connector strength', minimum=0.0, maximum=2.0, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_dual_connector_strength'))
-                with FormRow():
+                with optional_row('connector'):
                     c.dual_connector_negative = gr.Checkbox(label='Connector on negative', value=False, visible=False, elem_id=elem_id('family_dual_connector_negative'))
                     c.dual_connector_neg_strength = gr.Slider(label='Negative connector strength', minimum=0.0, maximum=2.0, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_dual_connector_neg_strength'))
             if 'mosstard' in sections:
                 from modules_forge import mosstard
-                with FormRow():
+                with optional_row('artist'):
                     c.mosstard_source = gr.Dropdown(label='Artist engrams (MOSS-TARD)', choices=['Off'], value='Off', visible=False, allow_custom_value=True, elem_id=elem_id('family_mosstard_source'))
                     c.mosstard_mix = gr.Dropdown(label='Artist mix mode', choices=['concat', 'blend', 'auto'], value='concat', visible=False, elem_id=elem_id('family_mosstard_mix'))
-                with FormRow():
+                with optional_row('artist'):
                     c.mosstard_strength = gr.Slider(label='Engram strength', minimum=0.0, maximum=2.5, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_mosstard_strength'))
                     c.mosstard_extra = gr.Textbox(label='Extra artists (optional)', placeholder='by chen bin, (@mika pikazo:0.7), diives', lines=1, visible=False, elem_id=elem_id('family_mosstard_extra'))
                 with gr.Accordion('Fuzzy artist search (5,002 artists)', open=False, visible=False, elem_id=elem_id('family_mosstard_search')) as c.mosstard_search_box:
@@ -815,11 +822,11 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
                     mt_btn.click(fn=mosstard.search_artists_ui, inputs=[mt_q, c.mosstard_source], outputs=[mt_out], show_progress='hidden', queue=False)
                     mt_q.submit(fn=mosstard.search_artists_ui, inputs=[mt_q, c.mosstard_source], outputs=[mt_out], show_progress='hidden', queue=False)
     if 'references' in sections:
-        with gr.Accordion('Reference images', open=True, visible=False, elem_id=elem_id('family_references')) as c.references:
+        with gr.Accordion('Reference images', open=False, visible=False, elem_id=elem_id('family_references')) as c.references:
             with FormRow():
                 c.images = [gr.Image(label=f'Reference {i + 1}', type='pil', height=200, elem_id=elem_id(f'family_reference_{i + 1}')) for i in range(family_ui.REFERENCE_SLOTS)]
     if 'enhancer' in sections:
-        with gr.Accordion('Prompt enhancer', open=True, visible=False, elem_id=elem_id('family_enhancer')) as c.enhancer:
+        with gr.Accordion('Prompt enhancer', open=False, visible=False, elem_id=elem_id('family_enhancer')) as c.enhancer:
             with FormRow():
                 c.enhance = gr.Button('Enhance prompt', elem_id=elem_id('family_enhance'))
                 c.max_length = gr.Slider(label='Max tokens', minimum=16, maximum=4096, step=16, value=512, elem_id=elem_id('family_enhance_max_length'))
@@ -886,6 +893,21 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
                     c.generate_audio_codes = gr.Checkbox(label='Audio codes', value=defaults['generate_audio_codes'], elem_id=elem_id('family_generate_audio_codes'))
             if 'audio_recipes' in sections:
                 c.audio_recipes = recipe_ui.build_panel(elem_id, AUDIO_RECIPES, toggle=True, accordion=True, visible=False)
+
+    # Defaults tracks input values, not layout blocks. Keep these mirrors outside
+    # the lazy panels and out of the script's generation inputs.
+    panels = [c.accordion, c.references, c.enhancer, c.video, c.audio, c.mosstard_search_box]
+    if c.audio_recipes is not None:
+        panels.extend(panel.container for panel in c.audio_recipes.panels.values())
+    with gr.Row(elem_classes='hidden'):
+        for panel in panels:
+            if panel is None:
+                continue
+            panel.elem_classes.append('family-accordion')
+            initial = 'Default' if panel is c.accordion else ('Open' if panel.open else 'Collapsed')
+            gr.Textbox(label=f'{panel.label} accordion', value=initial, visible='hidden', interactive=True,
+                       elem_id=f'{panel.elem_id}_state', elem_classes='family-accordion-state')
+
     def _pasted_ztsnr(d):
         raw = d.get('Zero Terminal SNR')
         if raw is None:
@@ -1351,7 +1373,7 @@ def outputs():
     found = [memo.state, *parts.values(), *clip_options.values()]
     for tab in tabs.values():
         c = tab.controls
-        found += [x for x in (c.accordion, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, c.ztsnr,
+        found += [x for x in (c.accordion, *c.optional_rows, c.references, c.enhancer, c.variant, c.defaults, c.shift, c.mu_by_resolution, c.ztsnr,
                                 *recipe_ui.output_components(c.sigmas_recipes),
                                 c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
                                 c.dual_connector, c.dual_connector_strength, c.dual_connector_negative, c.dual_connector_neg_strength,
@@ -1571,7 +1593,10 @@ def refresh(previous, *values, skip_unchanged=False):
         )
         accordion_label = label(v.family) if v.family is not None else (classic['label'] if classic is not None else 'Family')
         acc_kw = {'visible': accordion_visible, 'label': accordion_label}
-        if (mode_changed or is_initial) and acc_mode in ('Open', 'Collapsed'):
+        # The browser restores each panel on mount. A late boot response must
+        # not undo that choice. Explicit setting changes still apply live.
+        apply_mode = not skip_unchanged if is_initial else mode_changed
+        if apply_mode and acc_mode in ('Open', 'Collapsed'):
             acc_kw['open'] = (acc_mode == 'Open')
         put(c.accordion, gr.update(**acc_kw))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
@@ -1612,6 +1637,9 @@ def refresh(previous, *values, skip_unchanged=False):
         put(c.mosstard_strength, gr.update(visible=mt_visible, **({'value': 1.0} if fresh else {})))
         put(c.mosstard_extra, gr.update(visible=mt_visible, **({'value': ''} if fresh else {})))
         put(c.mosstard_search_box, gr.update(visible=mt_visible))
+        row_visibility = {'expert': dual is not None, 'connector': conn_visible, 'artist': mt_visible}
+        for row, feature in c.optional_rows.items():
+            put(row, gr.update(visible=row_visibility[feature]))
         step = v.family.size_multiple if v.family is not None and v.family.size_multiple else SIZE_STEP
         audio = v.family is not None and v.family.kind == 'audio'
         # an audio family takes no size: the gallery shows a waveform image of a fixed size

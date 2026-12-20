@@ -580,9 +580,46 @@ div.toprow-compact-tools{
     background: none;
 }
 #quicksettings > div.gradio-dropdown{
-    min-width: 16em !important;
+    min-width: min(14em, 100%) !important;
     max-width: 30em;
-    flex: 1 1 20em;
+    flex: 1 1 14em;
+}
+
+#quicksettings > .quicksetting-with-refresh {
+    align-items: flex-end;
+    flex-wrap: nowrap;
+    gap: 0.5em;
+    min-width: min(16em, 100%) !important;
+    max-width: 33em;
+    flex: 1 1 16em;
+}
+
+#quicksettings > .quicksetting-with-refresh:has(> #setting_sd_model_checkpoint) {
+    flex: 2 1 20em;
+    max-width: 43em;
+}
+
+#quicksettings > .quicksetting-with-refresh:has(> #setting_sd_text_encoder) {
+    flex-basis: 18em;
+    min-width: min(18em, 100%) !important;
+}
+
+#quicksettings .gradio-dropdown:not(.multiselect) .wrap-inner {
+    padding-inline-end: 2.4em;
+}
+
+#quicksettings .gradio-dropdown:not(.multiselect) .icon-wrap {
+    inset-inline-end: 0.6em;
+}
+
+#quicksettings .gradio-dropdown .wrap-inner input {
+    min-width: 0;
+    text-overflow: ellipsis;
+}
+
+#quicksettings .quicksetting-with-refresh > .gradio-dropdown {
+    flex: 1 1 0;
+    min-width: 0 !important;
 }
 
 #quicksettings #setting_sd_text_encoder .wrap-inner{
@@ -593,7 +630,7 @@ div.toprow-compact-tools{
 
 #quicksettings #setting_sd_text_encoder .token{
     max-width: 100%;
-    padding: 0.15em 0.45em;
+    padding: 0.09em 0.45em;
 }
 
 #quicksettings #setting_sd_text_encoder .token > span{
@@ -1685,6 +1722,8 @@ div.accordions > div.gradio-accordion .label-wrap span{
 
 div.accordions > div.gradio-accordion:has(> .label-wrap.open),
 div.accordions > div.input-accordion.input-accordion-open{
+    /* Keep collapsed headers together above the full-width panels. */
+    order: 1;
     flex: 1 1 100% !important;
     width: 100% !important;
     min-width: 100% !important;
@@ -2261,19 +2300,49 @@ body.resizing .resize-handle {
     width: 100%;
 }
 
-#reforge_presets_bar {
+#quicksettings #reforge_presets_bar {
+    flex: 0 1 12em;
+    min-width: min(10em, 100%) !important;
+    max-width: 100%;
+    flex-wrap: nowrap;
     align-items: flex-end;
     gap: 0.5em;
-    margin-top: 0.25em;
 }
 
-#reforge_presets_bar > div.gradio-dropdown {
-    min-width: 14em !important;
+#reforge_preset_select {
+    flex: 1 1 0;
+    min-width: 0 !important;
 }
 
-#reforge_presets_bar > div.gradio-html {
-    align-self: center;
-    padding: 0 0.5em;
+/* Match the single-select field height independently of the icon font. */
+#quicksettings .gradio-button.tool {
+    flex: none;
+    min-width: 40px !important;
+    max-width: 40px;
+    height: 40px;
+}
+
+#reforge_preset_edit_btn {
+    font-size: 1.65em;
+}
+
+#reforge_preset_quick_actions {
+    align-items: center;
+    gap: 0.5em;
+    padding-bottom: 0.6em;
+    border-bottom: 1px solid var(--block-border-color);
+}
+
+#reforge_preset_status:not(:has(.preset-status)) {
+    display: none;
+}
+
+@media (max-width: 820px) {
+    .preset-popup-topbar, .preset-popup-actions {
+        flex-wrap: wrap !important;
+        max-width: 100%;
+        justify-content: flex-start !important;
+    }
 }
 
 #reforge_presets_editor {

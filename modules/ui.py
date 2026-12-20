@@ -1192,7 +1192,7 @@ def create_ui():
         family_controls.model_parts(settings)
         if multigpu.has_gpu():
             multigpu.create_quick_bar(settings)
-        user_presets.create_quick_bar()
+        user_presets.create_quick_editor()
 
         extensions_tab = None
         with gr.Tabs(elem_id="tabs") as tabs:

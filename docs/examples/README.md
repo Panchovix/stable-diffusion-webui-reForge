@@ -43,7 +43,33 @@ Additional dark-theme UI captures scaled from `3840x2160` (`3840x4148` for full-
 | ![MiniMax H3 HTML5 player](minimax_h3_video_player.webp) | ![MiniMax Music 3 Family and Audio controls](minimax_music3_audio_controls.webp) |
 | `minimax_h3_fl2va_pruned_bf16` · 768×448 · 39 frames @ 24 fps · `fl2va` (`minimax_h3_audio_vae_fp32`) | `minimax_music3_dit_fp16` · 20.0 s (`44100 Hz`), `Lyrics`, and `minimax_music_encode` recipe |
 
+## Model controls
+
+**Load on Generation** is the default. Picking a checkpoint updates the controls for its model family
+right away. To load weights immediately, select **Load when selected (instant)** in Quicksettings.
+An existing choice is preserved.
+
+The **Text Encoder** list shows standalone encoders and bundles by default. Enable
+**Settings → Diffusion models → Show checkpoints in the Text Encoder list** to pick a compatible
+encoder from a full checkpoint. Existing selections remain available with this option off.
+
+Collapsed panels stay above expanded panels. **Reference images** and **Prompt enhancer** start
+collapsed. The browser remembers each tab's panel layout. Use **Settings → Defaults → Apply**
+to save the current layout with your other defaults. Changing **Model family accordion display**
+overrides the remembered state of the main family panel.
+
 ## Presets Editor
+
+Selecting a **Preset** in Quicksettings applies its saved fields to the chosen tabs immediately.
+**None** clears the active name and leaves the current controls unchanged. Reloading the UI restores
+the selected name without reapplying the preset.
+
+Use the gear beside **Preset** to edit the selection, reapply it, refresh the list, or **Save current tab**.
+That action captures the current generation tab and model settings. Enter a name to save a copy or
+leave the field blank to overwrite the selection. **Save** and **Save & Apply** use the editor fields instead.
+
+The **Presets** tab can browse, edit, duplicate, rename, and delete any saved preset independently
+of the active one. Use **Apply to UI** there to activate the selected preset.
 
 | `Presets` tab — Quick editor & JSON preview |
 | :---: |

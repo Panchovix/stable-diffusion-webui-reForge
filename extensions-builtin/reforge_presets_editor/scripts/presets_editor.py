@@ -249,6 +249,17 @@ def _model_choices():
     return ckpts, tes, vaes
 
 
+def _load_editor_form(preset):
+    """Refresh model choices while preserving custom and previously saved values."""
+    values = _dict_to_form(preset)
+    for index, choices in enumerate(_model_choices()):
+        value = values[index]
+        if value and value not in choices:
+            choices.append(value)
+        values[index] = gr.update(choices=choices, value=value)
+    return values
+
+
 class PresetsEditorUI:
     """Gradio UI wrapper for managing user-defined presets in presets.json."""
 
@@ -289,6 +300,7 @@ class PresetsEditorUI:
             with gr.Group(elem_id="reforge_presets_editor"):
                 gr.Markdown(
                     "Create and manage custom presets stored in `presets.json` inside your data directory. "
+                    "Select a preset here to edit it. Click **Apply to UI** to activate it. "
                     "Leave any field blank (`Unchanged`) to avoid overriding it when applying a preset."
                 )
 
@@ -462,7 +474,7 @@ class PresetsEditorUI:
                     preset = user_presets.get_preset(name)
                 except (RuntimeError, OSError) as exc:
                     raise gr.Error(str(exc)) from exc
-                return _dict_to_form(preset)
+                return _load_editor_form(preset)
 
             self.select.change(
                 fn=_on_select,
@@ -532,24 +544,20 @@ class PresetsEditorUI:
         """Wire cross-tab actions once demo Blocks are assembled."""
 
         def _refresh_all(selected_name):
-            ckpts, tes, vaes = _model_choices()
             try:
                 preset = user_presets.get_preset(selected_name)
             except (RuntimeError, OSError) as exc:
                 raise gr.Error(str(exc)) from exc
             return [
-                *refresh_dropdown_updates(),
-                gr.update(choices=ckpts),
-                gr.update(choices=tes),
-                gr.update(choices=vaes),
-                *_dict_to_form(preset),
+                *refresh_dropdown_updates(selected=selected_name),
+                *_load_editor_form(preset),
                 *[user_presets._format_status("Presets and model lists refreshed") for _ in status_targets],
             ]
 
         self.refresh_btn.click(
             fn=_refresh_all,
             inputs=[self.select],
-            outputs=[*sync_dropdowns, self.checkpoint_comp, self.te_comp, self.vae_comp, *self.form_outputs(), *status_targets],
+            outputs=[*sync_dropdowns, *self.form_outputs(), *status_targets],
             show_progress=False,
         )
 

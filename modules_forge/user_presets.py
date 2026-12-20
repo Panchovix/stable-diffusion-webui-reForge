@@ -1414,58 +1414,42 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
     return normalized
 
 
-def create_quick_bar():
-    """Create the compact top preset selector, apply, refresh, quick-save bar, and inline editor."""
+def create_quick_bar(*, with_editor=True):
+    """Put the preset selector first in Quicksettings. The popup can render separately."""
     global quickbar
-    from modules import shared, ui_common, ui_components
+    from modules import shared, ui_components
 
     choices = list_preset_choices()
     current = getattr(shared.opts, "reForge_preset", NONE_CHOICE)
     if current not in choices:
         current = NONE_CHOICE
 
-    with ui_components.FormRow(elem_id="reforge_presets_bar", variant="compact") as row:
+    with ui_components.FormRow(elem_id="reforge_presets_bar", variant="compact", equal_height=False) as row:
         dropdown = gr.Dropdown(
             label="Preset",
             choices=choices,
             value=current,
-            allow_custom_value=True,
+            allow_custom_value=False,
             elem_id="reforge_preset_select",
-            scale=3,
-        )
-        refresh_btn = ui_components.ToolButton(
-            value=ui_common.refresh_symbol,
-            elem_id="reforge_preset_refresh",
-            tooltip="Refresh presets list",
-        )
-        apply_btn = ui_components.ToolButton(
-            value="▶",
-            elem_id="reforge_preset_apply",
-            tooltip="Apply selected preset",
-        )
-        edit_btn = gr.Button(
-            value="Edit preset",
-            elem_id="reforge_preset_edit_btn",
-            size="sm",
-            scale=0,
             min_width=100,
+            scale=1,
         )
-        save_name = gr.Textbox(
-            label="Save as",
-            show_label=False,
-            placeholder="Preset name (blank = selected)",
-            max_lines=1,
-            elem_id="reforge_preset_save_name",
-            scale=2,
+        edit_btn = ui_components.ToolButton(
+            value="⚙",
+            elem_id="reforge_preset_edit_btn",
+            tooltip="Edit preset, reapply, refresh or save the current tab",
         )
-        save_btn = ui_components.ToolButton(
-            value="💾",
-            elem_id="reforge_preset_save",
-            tooltip="Save current tab & model settings as preset",
-        )
-        status = gr.HTML(value="", elem_id="reforge_preset_status")
-        active_tab = gr.Textbox(value="txt2img", visible=False, elem_id="reforge_preset_active_tab")
+    for comp in (dropdown, edit_btn):
+        comp.do_not_save_to_config = True
+    quickbar = types.SimpleNamespace(row=row, dropdown=dropdown, edit_btn=edit_btn)
+    if with_editor:
+        create_quick_editor()
+    return quickbar
 
+
+def create_quick_editor():
+    """Keep the full editor and quick actions outside the Quicksettings row."""
+    current = quickbar.dropdown.value
     ckpts, tes, vaes, samplers, schedulers, upscalers = _inline_choice_lists()
     with gr.Column(visible=False, elem_id="reforge_preset_inline_editor", elem_classes=["popup-dialog", "preset-editor-popup"]) as inline_group:
         with gr.Row(elem_id="reforge_preset_inline_topbar", elem_classes=["preset-popup-topbar"], equal_height=False):
@@ -1476,6 +1460,24 @@ def create_quick_bar():
                 inline_delete_btn = gr.Button("Delete", variant="stop", size="sm", scale=0, min_width=80, elem_id="reforge_preset_inline_delete")
                 inline_starters_btn = gr.Button("Add starter presets", size="sm", scale=0, min_width=142, elem_id="reforge_preset_inline_starters")
                 inline_close_btn = gr.Button("Close", size="sm", scale=0, min_width=76, elem_id="reforge_preset_inline_close")
+
+        with gr.Row(elem_id="reforge_preset_quick_actions", equal_height=False):
+            apply_btn = gr.Button("Reapply", size="sm", scale=0, min_width=80, elem_id="reforge_preset_apply",
+                                  tooltip="Reapply the selected preset from disk")
+            refresh_btn = gr.Button("Refresh", size="sm", scale=0, min_width=80, elem_id="reforge_preset_refresh",
+                                    tooltip="Reload presets and the editor fields from disk")
+            save_name = gr.Textbox(
+                label="Save as",
+                show_label=False,
+                placeholder="Preset name (blank uses selected)",
+                max_lines=1,
+                elem_id="reforge_preset_save_name",
+                min_width=180,
+            )
+            save_btn = gr.Button("Save current tab", size="sm", scale=0, min_width=130, elem_id="reforge_preset_save",
+                                 tooltip="Save the current tab and model settings, ignoring the editor fields below")
+        status = gr.HTML(value="", elem_id="reforge_preset_status")
+        active_tab = gr.Textbox(value="txt2img", visible=False, elem_id="reforge_preset_active_tab")
 
         with gr.Row(elem_id="reforge_preset_inline_header", elem_classes=["preset-popup-row", "preset-popup-identity"], equal_height=False):
             inline_name = gr.Textbox(
@@ -1587,19 +1589,16 @@ def create_quick_bar():
         inline_summary,
     ]
     for comp in (
-        dropdown, refresh_btn, apply_btn, edit_btn, save_name, save_btn, active_tab,
+        refresh_btn, apply_btn, save_name, save_btn, status, active_tab,
         inline_group, inline_title, inline_save_btn, inline_save_apply_btn, inline_delete_btn,
         inline_starters_btn, inline_close_btn, inline_clear_models_btn,
         inline_clear_hires_btn, inline_clear_prompts_btn, *inline_fields,
     ):
         comp.do_not_save_to_config = True
 
-    quickbar = types.SimpleNamespace(
-        row=row,
-        dropdown=dropdown,
+    vars(quickbar).update(
         refresh_btn=refresh_btn,
         apply_btn=apply_btn,
-        edit_btn=edit_btn,
         save_name=save_name,
         save_btn=save_btn,
         status=status,
@@ -1684,15 +1683,22 @@ def bind_demo(demo, settings, load_hooks=None):
     if qs_preset is not None:
         sync_dropdowns.append(qs_preset)
 
-    def refresh_dropdown_updates(selected=None):
+    def refresh_dropdown_updates(selected=None, *, editor_selected=None):
+        # The manager browses its own preset. Only Apply changes the active preset.
         choices = list_preset_choices()
         out = []
-        for _comp in sync_dropdowns:
-            if selected is not None and selected in choices:
-                out.append(gr.update(choices=choices, value=selected))
-            else:
+        for comp in sync_dropdowns:
+            name = editor_selected if editor is not None and comp is editor.select else selected
+            if name is None:
                 out.append(gr.update(choices=choices))
+            else:
+                out.append(gr.update(choices=choices, value=name if name in choices else NONE_CHOICE))
         return out
+
+    def refresh_from_editor(selected=None):
+        # Rename/delete can change the active name even when nothing was applied.
+        active = getattr(shared.opts, "reForge_preset", NONE_CHOICE)
+        return refresh_dropdown_updates(active, editor_selected=selected)
 
     def apply_models_step(preset_name):
         if not preset_name or preset_name == NONE_CHOICE:
@@ -1710,6 +1716,8 @@ def bind_demo(demo, settings, load_hooks=None):
 
         from modules import ui_settings
         res = apply_preset(preset_name, apply_opts=True, save_config=not getattr(shared.cmd_opts, "freeze_settings", False))
+        for warning in res["warnings"]:
+            gr.Warning(warning)
         out_models = []
         for k in model_keys:
             if k in res["opts_changed"]:
@@ -1803,69 +1811,55 @@ def bind_demo(demo, settings, load_hooks=None):
     if editor is not None and _in_demo(demo, editor.status):
         status_targets.append(editor.status)
 
-    editor_form_outputs = (
-        editor.form_outputs()
-        if (editor is not None and hasattr(editor, "form_outputs") and all(_in_demo(demo, c) for c in editor.form_outputs()))
-        else []
-    )
-
-    def _editor_form_updates(preset):
-        if not editor_form_outputs:
-            return []
-        return editor.form_updates_for(preset)
-
-    def _editor_form_noops():
-        if not editor_form_outputs:
-            return []
-        return editor.form_noop_updates()
-
     if quickbar is not None:
+        inline_fields = quickbar.inline_fields
         wire_apply(quickbar.dropdown.input, quickbar.dropdown, status_targets)
         wire_apply(quickbar.apply_btn.click, quickbar.dropdown, status_targets)
 
-        quickbar_refresh_inputs = [editor.select] if editor_form_outputs else []
-        quickbar_refresh_outputs = [*sync_dropdowns, *editor_form_outputs, *status_targets]
-
-        def refresh_quickbar(*args):
-            ed_updates = []
-            if editor_form_outputs:
-                sel = args[0] if args else NONE_CHOICE
-                try:
-                    ed_updates = _editor_form_updates(get_preset(sel))
-                except (RuntimeError, OSError):
-                    ed_updates = _editor_form_noops()
+        def refresh_quickbar(selected_name):
+            preset = get_preset(selected_name)
+            name = selected_name if preset is not None else NONE_CHOICE
             msg = _format_status("Presets refreshed")
-            return _gradio_return(quickbar_refresh_outputs, [*refresh_dropdown_updates(), *ed_updates, *[msg for _ in status_targets]])
+            return [
+                *refresh_dropdown_updates(selected=name),
+                *_inline_values_from_preset(preset, name, with_choices=True),
+                *[msg for _ in status_targets],
+            ]
 
         quickbar.refresh_btn.click(
             fn=refresh_quickbar,
-            inputs=quickbar_refresh_inputs,
-            outputs=quickbar_refresh_outputs,
+            inputs=[quickbar.dropdown],
+            outputs=[*sync_dropdowns, *inline_fields, *status_targets],
             show_progress=False,
         )
 
         capture_fields = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items() if field not in ("prompt", "negative_prompt")]
         save_inputs = [quickbar.save_name, quickbar.dropdown, quickbar.active_tab, *[comp for _, _, comp in capture_fields]]
-        save_outputs = [*sync_dropdowns, quickbar.save_name, *editor_form_outputs, *status_targets]
+        save_outputs = [*sync_dropdowns, quickbar.save_name, *inline_fields, *status_targets]
 
         def quick_save(new_name, selected_name, active_tab, *field_values):
+            def fail(message):
+                unchanged = [gr.update() for _ in [*sync_dropdowns, quickbar.save_name, *inline_fields]]
+                return [*unchanged, *[_format_status(message, is_error=True) for _ in status_targets]]
+
             target = (new_name or "").strip()
             if not target:
                 target = (selected_name or "").strip()
             if not target or target == NONE_CHOICE:
-                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *_editor_form_noops(), *[_format_status("Enter a preset name first.", is_error=True) for _ in status_targets]]
+                return fail("Enter a preset name first.")
+            if active_tab not in tabs:
+                return fail("Open a generation tab before saving its settings.")
 
-            chosen_tab = active_tab if active_tab in tabs else ("txt2img" if "txt2img" in tabs else next(iter(tabs), None))
             raw_vals = {}
             for (tabname, field, _), val in zip(capture_fields, field_values, strict=True):
-                if tabname == chosen_tab:
+                if tabname == active_tab:
                     raw_vals[field] = val
 
             existing = get_preset(target)
             preset_data = capture_from_ui(
                 raw_vals,
                 include_models=True,
-                include_hires=(chosen_tab == "txt2img"),
+                include_hires=(active_tab == "txt2img"),
                 include_shift=True,
             )
             if existing and "target_tabs" in existing:
@@ -1873,20 +1867,20 @@ def bind_demo(demo, settings, load_hooks=None):
             try:
                 saved = upsert_preset(target, preset_data)
             except (RuntimeError, OSError) as exc:
-                msg = _format_status(str(exc), is_error=True)
-                return [*[gr.update() for _ in sync_dropdowns], gr.update(), *_editor_form_noops(), *[msg for _ in status_targets]]
+                return fail(str(exc))
             _persist_active_preset(target, save_config=True)
 
-            msg = _format_status(f"Saved '{target}'" + (f" ({chosen_tab})" if chosen_tab else ""))
-            return [*refresh_dropdown_updates(selected=target), "", *_editor_form_updates(saved), *[msg for _ in status_targets]]
+            msg = _format_status(f"Saved '{target}' ({active_tab})")
+            return [
+                *refresh_dropdown_updates(selected=target), "",
+                *_inline_values_from_preset(saved, target, with_choices=True),
+                *[msg for _ in status_targets],
+            ]
 
         save_js = (
             "function(){ "
             f"var args = Array.from(arguments).slice(0, {len(save_inputs)}); "
-            "var tabEl = (typeof get_uiCurrentTabContent === 'function') ? get_uiCurrentTabContent() : null; "
-            "var tabId = (tabEl && tabEl.id) ? tabEl.id.replace(/^tab_/, '') : 'txt2img'; "
-            "if (['txt2img', 'img2img', 'video', 'audio'].indexOf(tabId) === -1) tabId = 'txt2img'; "
-            "args[2] = tabId; "
+            "args[2] = get_uiCurrentGenerationTab() || ''; "
             "return args; "
             "}"
         )
@@ -1899,15 +1893,14 @@ def bind_demo(demo, settings, load_hooks=None):
         )
 
         if _in_demo(demo, getattr(quickbar, "edit_btn", None)) and _in_demo(demo, quickbar.inline_group):
-            inline_fields = quickbar.inline_fields
             inline_edit_inputs = inline_fields[:-1]
 
-            close_popup_js = "function(){ if (typeof closePopup === 'function') closePopup(); }"
+            close_popup_js = "function(){ if (typeof closePopup === 'function') closePopup(); gradioApp().getElementById('reforge_preset_edit_btn')?.focus(); }"
             open_popup_js = (
                 "function(){"
                 " if (typeof popupId === 'function') popupId('reforge_preset_inline_editor');"
                 " var el = document.getElementById('reforge_preset_inline_editor') || (typeof gradioApp === 'function' ? gradioApp().getElementById('reforge_preset_inline_editor') : null);"
-                " if (el) el.classList.remove('hidden');"
+                " if (el) { el.classList.remove('hidden'); el.querySelector('#reforge_preset_inline_name textarea, #reforge_preset_inline_name input')?.focus(); }"
                 "}"
             )
 
@@ -1923,18 +1916,6 @@ def bind_demo(demo, settings, load_hooks=None):
                 show_progress=False,
             )
             open_dep.then(fn=None, _js=open_popup_js, inputs=[], outputs=[], show_progress=False)
-
-            def sync_inline_on_select(selected_name):
-                clean = (selected_name or "").strip()
-                preset = get_preset(clean)
-                return _inline_values_from_preset(preset, clean, with_choices=True)
-
-            quickbar.dropdown.change(
-                fn=sync_inline_on_select,
-                inputs=[quickbar.dropdown],
-                outputs=inline_fields,
-                show_progress=False,
-            )
 
             def sync_neg_prompt_visibility(ckpt_name, cfg_raw):
                 return gr.update(visible=_preset_accepts_negative(ckpt_name, cfg_raw))
@@ -2011,7 +1992,6 @@ def bind_demo(demo, settings, load_hooks=None):
                     return [
                         *[gr.update() for _ in sync_dropdowns],
                         *[gr.update() for _ in inline_fields],
-                        *_editor_form_noops(),
                         *[msg for _ in status_targets],
                     ]
                 _persist_active_preset(target, save_config=True)
@@ -2019,11 +1999,10 @@ def bind_demo(demo, settings, load_hooks=None):
                 return [
                     *refresh_dropdown_updates(selected=target),
                     *_inline_values_from_preset(saved, target, with_choices=True),
-                    *_editor_form_updates(saved),
                     *[msg for _ in status_targets],
                 ]
 
-            inline_save_outputs = [*sync_dropdowns, *inline_fields, *editor_form_outputs, *status_targets]
+            inline_save_outputs = [*sync_dropdowns, *inline_fields, *status_targets]
             save_dep = quickbar.inline_save_btn.click(
                 fn=save_inline_preset,
                 inputs=[quickbar.dropdown, *inline_edit_inputs],
@@ -2049,7 +2028,6 @@ def bind_demo(demo, settings, load_hooks=None):
                     return [
                         *refresh_dropdown_updates(),
                         *_inline_values_from_preset(None, "", with_choices=False),
-                        *_editor_form_noops(),
                         *[_format_status("Select a preset to delete.", is_error=True) for _ in status_targets],
                     ]
                 try:
@@ -2059,14 +2037,12 @@ def bind_demo(demo, settings, load_hooks=None):
                     return [
                         *[gr.update() for _ in sync_dropdowns],
                         *[gr.update() for _ in inline_fields],
-                        *_editor_form_noops(),
                         *[msg for _ in status_targets],
                     ]
                 msg = _format_status(f"Deleted '{target}'" if ok else f"Preset '{target}' not found.", is_error=not ok)
                 return [
                     *refresh_dropdown_updates(selected=NONE_CHOICE),
                     *_inline_values_from_preset(None, "", with_choices=False),
-                    *_editor_form_updates(None),
                     *[msg for _ in status_targets],
                 ]
 
@@ -2101,13 +2077,13 @@ def bind_demo(demo, settings, load_hooks=None):
 
     if editor is not None:
         wire_apply(editor.apply_btn.click, editor.select, status_targets)
-        editor.bind_demo_events(demo, tabs, sync_dropdowns, refresh_dropdown_updates, status_targets)
+        editor.bind_demo_events(demo, tabs, sync_dropdowns, refresh_from_editor, status_targets)
 
     if sync_dropdowns:
         def sync_on_load():
             current = getattr(shared.opts, "reForge_preset", NONE_CHOICE)
             selected = current if current in list_preset_choices() else NONE_CHOICE
-            return _gradio_return(sync_dropdowns, refresh_dropdown_updates(selected=selected))
+            return _gradio_return(sync_dropdowns, refresh_dropdown_updates(selected=selected, editor_selected=selected))
 
         if load_hooks is not None:
             load_hooks.append({

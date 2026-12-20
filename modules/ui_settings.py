@@ -110,13 +110,11 @@ def create_setting_component(key, is_quicksettings=False):
         deferred_full_choices = True
 
     if info.refresh is not None:
-        if is_quicksettings:
+        # Keep each refresh button on the same line as its setting.
+        row_args = dict(elem_classes="quicksetting-with-refresh", variant="compact", equal_height=False) if is_quicksettings else {}
+        with FormRow(**row_args):
             res = comp(label=info.label, value=val, elem_id=elem_id, **(build_args or {}))
             ui_common.create_refresh_button(res, info.refresh, info.component_args, f"refresh_{key}")
-        else:
-            with FormRow():
-                res = comp(label=info.label, value=val, elem_id=elem_id, **(build_args or {}))
-                ui_common.create_refresh_button(res, info.refresh, info.component_args, f"refresh_{key}")
     else:
         res = comp(label=info.label, value=val, elem_id=elem_id, **(build_args or {}))
 
@@ -318,7 +316,7 @@ class UiSettings:
             self.result = gr.HTML(elem_id="settings_result")
 
             self.quicksettings_names = opts.quicksettings_list
-            self.quicksettings_names = {x: i for i, x in enumerate(self.quicksettings_names) if x != 'quicksettings'}
+            self.quicksettings_names = {x: i for i, x in enumerate(self.quicksettings_names) if x not in ('quicksettings', 'reForge_preset')}
 
             self.quicksettings_list = []
 
@@ -580,7 +578,10 @@ class UiSettings:
     def add_quicksettings(self):
         if self.component_snapshots is None:
             self.component_snapshots = {}
+        from modules_forge import user_presets
+
         with gr.Row(elem_id="quicksettings", variant="compact") as quicksettings_row:
+            user_presets.create_quick_bar(with_editor=False)
             for _i, k, _item in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
                 component = create_setting_component(k, is_quicksettings=True)
                 self.component_dict[k] = component
