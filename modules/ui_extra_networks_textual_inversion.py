@@ -16,7 +16,8 @@ class ExtraNetworksPageTextualInversion(ui_extra_networks.ExtraNetworksPage):
                 sd_models.model_data.sd_model is not None, shared.opts.textual_inversion_show_all)
 
     def create_card_view_html(self, tabname, *, none_message):
-        if not self.items and not none_message and not self.cards_revision[1]:
+        from modules import sd_models
+        if not self.items and not none_message and sd_models.model_data.sd_model is None:
             none_message = (
                 '<div class="nocards ti-awaiting-model" role="status">'
                 'Generate an image or load a checkpoint to see compatible embeddings here.</div>'

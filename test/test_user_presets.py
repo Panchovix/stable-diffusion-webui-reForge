@@ -682,7 +682,7 @@ def run_checks():
 
         with mock.patch.object(user_presets, "upsert_preset", side_effect=OSError("disk full")):
             try:
-                demo_full.fns[ed_save_deps[0]["id"]].fn("None", "IoErrSave", *ed_form_defaults)
+                demo_full.fns[ed_save_deps[0]["id"]].fn("None", None, "IoErrSave", *ed_form_defaults)
                 ed_corrupt_errs["save_oserror"] = ("none", "")
             except gr.Error as exc:
                 ed_corrupt_errs["save_oserror"] = ("gr.Error", exc.message)

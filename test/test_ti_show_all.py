@@ -24,6 +24,7 @@ def run_checks():
         word_embeddings={"emb_ok": make_emb("emb_ok"), "emb_dup": make_emb("emb_dup")},
         skipped_embeddings={"emb_skip": make_emb("emb_skip"), "emb_dup": make_emb("emb_dup")},
         embedding_dirs={},
+        catalog_revision=0,
     )
     fake_hijack = types.SimpleNamespace(embedding_db=fake_db)
 
@@ -37,6 +38,20 @@ def run_checks():
     )
 
     with mock.patch.object(sd_hijack, "model_hijack", fake_hijack):
+        from modules import sd_models
+        with mock.patch.object(sd_models.model_data, "sd_model", None):
+            before = page.cards_revision
+            checks["no checkpoint explains when embeddings appear"] = (
+                "ti-awaiting-model" in page.create_card_view_html("txt2img", none_message=None)
+                and page.create_card_view_html("txt2img", none_message="Loading...") == "Loading..."
+            )
+        with mock.patch.object(sd_models.model_data, "sd_model", object()):
+            loaded = page.cards_revision
+            fake_db.catalog_revision += 1
+            checks["loading a model and publishing embeddings invalidate cached cards"] = (
+                loaded != before and page.cards_revision != loaded
+                and "ti-awaiting-model" not in page.create_card_view_html("txt2img", none_message=None)
+            )
         with mock.patch.dict(shared.opts.data, {"textual_inversion_show_all": False}):
             items_default = [item["name"] for item in page.list_items()]
             skip_filtered = page.create_item("emb_skip", enable_filter=True)

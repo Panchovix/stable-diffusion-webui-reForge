@@ -24,6 +24,27 @@ def _bootstrap_cpu(data_dir):
     import modules.processing  # noqa: F401
 
 
+def _check_empty_checkpoint_setting():
+    import importlib.util
+
+    path = os.path.join(ROOT, "extensions-builtin", "extra-options-section", "scripts", "extra_options_section.py")
+    spec = importlib.util.spec_from_file_location("extra_options_during_generation", path)
+    module = importlib.util.module_from_spec(spec)
+    from modules import shared
+    with mock.patch.dict(shared.options_templates, {}):
+        spec.loader.exec_module(module)
+    script = module.ExtraOptionsSection()
+    script.setting_names = ["sd_model_checkpoint", "sd_vae", "CLIP_stop_at_last_layers", "tiling"]
+    for blank in (None, "", " "):
+        p = types.SimpleNamespace(override_settings={})
+        script.before_process(p, blank, "None", 0, False)
+        assert p.override_settings == {"sd_vae": "None", "CLIP_stop_at_last_layers": 0, "tiling": False}
+    p = types.SimpleNamespace(override_settings={})
+    script.before_process(p, "selected.safetensors")
+    script.before_process(p, "other.safetensors")
+    assert p.override_settings == {"sd_model_checkpoint": "selected.safetensors"}
+
+
 def _check_update_token_counter_tooltip_and_models():
     from modules import sd_models, shared, ui
 
@@ -221,6 +242,7 @@ def _check_alter_sampler_resolves_dynamic_scheduler():
 
 def main():
     checks = (
+        ("empty checkpoint in Settings in UI", _check_empty_checkpoint_setting),
         ("_check_update_token_counter_tooltip_and_models", _check_update_token_counter_tooltip_and_models),
         ("_check_token_counter_bindings_and_js", _check_token_counter_bindings_and_js),
         ("_check_alter_sampler_resolves_dynamic_scheduler", _check_alter_sampler_resolves_dynamic_scheduler),
