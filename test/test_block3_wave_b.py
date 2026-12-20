@@ -215,6 +215,11 @@ def test_controlnet_fallback_wrapper_chaining_and_script_ui():
     p8 = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
     script.process_before_every_sampling(p8, True, "MultiDiffusion", 512, 512, 64, 2, "random", False)
     assert p8.extra_generation_params["multidiffusion_dit_global_rope"] is False
+    script.is_img2img = True
+    img = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
+    script.process_before_every_sampling(img, True, "MultiDiffusion", 512, 512, 64, 2, "random", True, "Hires pass only")
+    assert img.extra_generation_params['multidiffusion_enabled']
+    assert "multidiffusion_apply_to" not in img.extra_generation_params
 
 
 def test_multidiffusion_passes_and_gallery():
@@ -291,6 +296,22 @@ def test_anima_global_positions():
                 y, x0 = box.y // 2, box.x // 2
                 expected = full[y:y+8, x0:x0+8].reshape(1, 64, 1, 32, 2, 2)
                 torch.testing.assert_close(pos[2*i:2*i+2], expected.expand(2, -1, -1, -1, -1, -1))
+
+        # One axis shorter than the tile, or the last row/column ending on
+        # an odd edge. Padded Q/K must always have one rotary per token.
+        for height, width in [(15, 36), (36, 15), (29, 36), (36, 29)]:
+            captured.clear()
+            x = torch.randn(2, 16, 1, height, width)
+            wrapper(forward, dict(input=x, timestep=torch.ones(2), c={}, cond_or_uncond=[0, 1]))
+            rows, cols = (height + 1) // 2, (width + 1) // 2
+            full_grid = model.pos_embedder.generate_embeddings((1, 1, rows, cols, 1), device="cpu").reshape(rows, cols, 32, 2, 2)
+            assert len(captured) == len(wrapper.batched_bboxes) > 0
+            for pos, boxes in zip(captured, wrapper.batched_bboxes):
+                for i, box in enumerate(boxes):
+                    h, w = (box.h + 1) // 2, (box.w + 1) // 2
+                    y, x0 = box.y // 2, box.x // 2
+                    expected = full_grid[y:y+h, x0:x0+w].reshape(1, h*w, 1, 32, 2, 2)
+                    torch.testing.assert_close(pos[2*i:2*i+2], expected.expand(2, -1, -1, -1, -1, -1))
 
 
 def test_feature_gate_spatial_2d_and_cads():

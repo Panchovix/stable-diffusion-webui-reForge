@@ -135,9 +135,10 @@ class MultiDiffusionForForge(scripts.Script):
 
         p.sd_model.forge_objects.unet = unet
 
+        if not self.is_img2img:
+            p.extra_generation_params["multidiffusion_apply_to"] = mode
         p.extra_generation_params.update(dict(
             multidiffusion_enabled=True,
-            multidiffusion_apply_to=mode,
             multidiffusion_method=method,
             multidiffusion_tile_width=tile_width,
             multidiffusion_tile_height=tile_height,

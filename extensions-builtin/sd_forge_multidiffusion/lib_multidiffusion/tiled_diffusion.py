@@ -510,15 +510,16 @@ class AbstractDiffusion:
         # spatial axes separately so memory scales with tiles, not canvas area.
         embed = self.anima_rope
         p = self.patch_size
-        height, width = self.h // p, self.w // p
+        # Anima pads odd spatial dimensions before patch embedding.
+        height, width = ceildiv(self.h, p), ceildiv(self.w, p)
         rows = embed.generate_embeddings((1, 1, height, 1, 1), device=device)
         cols = embed.generate_embeddings((1, 1, 1, width, 1), device=device)
         dx = embed.dim_spatial_range.numel()
-        h, w = boxes[0].h // p, boxes[0].w // p
+        h, w = ceildiv(boxes[0].h, p), ceildiv(boxes[0].w, p)
         # Match x_tile ordering (tile, sample, token, head, frequency, 2, 2).
         pos = rows.new_empty(len(boxes), batch, h, w, *rows.shape[1:])
         for i, box in enumerate(boxes):
-            y, x = box.y // p, box.x // p
+            y, x = min(box.y // p, height - h), min(box.x // p, width - w)
             pos[i, :, :, :, :-dx] = rows[y:y + h, None, :-dx]
             pos[i, :, :, :, -dx:] = cols[None, x:x + w, -dx:]
         return pos.reshape(len(boxes) * batch, h * w, 1, *rows.shape[1:])
