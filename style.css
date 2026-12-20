@@ -1680,6 +1680,11 @@ div.accordions > div.input-accordion.input-accordion-open{
     flex-flow: column;
 }
 
+/* Leave room for both Hires Mu and its resolution selector on wide layouts. */
+#txt2img_hires_fix_row_family:has(#txt2img_hr_mu_by_resolution) {
+    flex-grow: 2;
+}
+
 [id$="_family_defaults"] {
     flex: 0 0 auto !important;
     width: auto !important;

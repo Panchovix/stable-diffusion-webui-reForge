@@ -450,8 +450,7 @@ def create_tab(tabname):
                                     batch_count, batch_size = batch_sliders(tabname)
 
                     elif category == "cfg":
-                        with gr.Row():
-                            cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label='CFG Scale', value=7.0, elem_id=f"{tabname}_cfg_scale")
+                        cfg_row = gr.Row(elem_id=f"{tabname}_cfg_row", equal_height=False)
 
                     elif category == "accordions":
                         with gr.Row(elem_id=f"{tabname}_accordions", elem_classes="accordions", equal_height=False):
@@ -474,6 +473,10 @@ def create_tab(tabname):
 
                     if category not in {"accordions"}:
                         runner.setup_ui_for_section(category)
+
+                with cfg_row:
+                    cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label='CFG Scale', value=7.0, min_width=210, elem_id=f"{tabname}_cfg_scale")
+                    family_controls.render_guidance(runner)
 
                 tab.extra_extensions_choices = _create_extra_extensions_ui(tabname)
 

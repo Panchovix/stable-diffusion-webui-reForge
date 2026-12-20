@@ -484,8 +484,7 @@ def create_ui():
                                     batch_size = gr.Slider(minimum=1, maximum=50, step=1, label='Batch size', value=1, elem_id="txt2img_batch_size")
 
                     elif category == "cfg":
-                        with gr.Row():
-                            cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label='CFG Scale', value=7.0, elem_id="txt2img_cfg_scale")
+                        cfg_row = gr.Row(elem_id="txt2img_cfg_row", equal_height=False)
 
                     elif category == "checkboxes":
                         with FormRow(elem_classes="checkboxes-row", variant="compact"):
@@ -508,12 +507,11 @@ def create_ui():
                                     hr_resize_y = gr.Slider(minimum=0, maximum=2048, step=8, label="Resize height to", value=0, elem_id="txt2img_hr_resize_y")
 
                                 with FormRow(elem_id="txt2img_hires_fix_row_cfg", variant="compact"):
-                                    hr_cfg = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label="Hires CFG Scale", value=0.0, elem_id="txt2img_hr_cfg")
-
-                                with FormRow(elem_id="txt2img_hires_fix_row_family", variant="compact", visible=False) as hr_family_row:
-                                    hr_shift = gr.Slider(minimum=0.0, maximum=100.0, step=0.01, label="Hires Shift (0 = same)", value=0.0, visible=False, elem_id="txt2img_hr_shift")
-                                    hr_mu_by_resolution = gr.Dropdown(label="Hires Mu by resolution", choices=["Use same", "Enabled", "Disabled"], value="Use same", visible=False, elem_id="txt2img_hr_mu_by_resolution")
-                                    hr_ztsnr = gr.Dropdown(label="Hires Zero Terminal SNR", choices=["Use same", "Enabled", "Disabled"], value="Use same", visible=False, elem_id="txt2img_hr_ztsnr")
+                                    hr_cfg = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label="Hires CFG Scale", min_width=200, value=0.0, elem_id="txt2img_hr_cfg")
+                                    with FormRow(elem_id="txt2img_hires_fix_row_family", variant="compact", visible=False) as hr_family_row:
+                                        hr_shift = gr.Slider(minimum=0.0, maximum=100.0, step=0.01, label="Hires Shift (0 = same)", value=0.0, visible=False, min_width=224, scale=3, elem_id="txt2img_hr_shift")
+                                        hr_mu_by_resolution = gr.Dropdown(label="Hires Mu by resolution", choices=["Use same", "Enabled", "Disabled"], value="Use same", visible=False, min_width=170, scale=2, elem_id="txt2img_hr_mu_by_resolution")
+                                        hr_ztsnr = gr.Dropdown(label="Hires Zero Terminal SNR", choices=["Use same", "Enabled", "Disabled"], value="Use same", visible=False, min_width=175, elem_id="txt2img_hr_ztsnr")
                                 for _hr_fam_comp in (hr_shift, hr_mu_by_resolution, hr_ztsnr):
                                     _hr_fam_comp.do_not_save_to_config = True
 
@@ -553,6 +551,10 @@ def create_ui():
 
                     if category not in {"accordions"}:
                         scripts.scripts_txt2img.setup_ui_for_section(category)
+
+                with cfg_row:
+                    cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.1, label='CFG Scale', min_width=210, value=7.0, elem_id="txt2img_cfg_scale")
+                    family_controls.render_guidance(scripts.scripts_txt2img)
 
             hr_resolution_preview_inputs = [enable_hr, width, height, hr_scale, hr_resize_x, hr_resize_y]
 
@@ -893,9 +895,7 @@ def create_ui():
                         denoising_strength = gr.Slider(minimum=0.0, maximum=1.0, step=0.01, label='Denoising strength', value=0.75, elem_id="img2img_denoising_strength")
 
                     elif category == "cfg":
-                        with gr.Row():
-                            cfg_scale = gr.Slider(minimum=1.0, maximum=30.0, step=0.5, label='CFG Scale', value=7.0, elem_id="img2img_cfg_scale")
-                            image_cfg_scale = gr.Slider(minimum=0, maximum=3.0, step=0.05, label='Image CFG Scale', value=1.5, elem_id="img2img_image_cfg_scale", visible=False)
+                        cfg_row = gr.Row(elem_id="img2img_cfg_row", equal_height=False)
 
                     elif category == "checkboxes":
                         with FormRow(elem_classes="checkboxes-row", variant="compact"):
@@ -940,6 +940,11 @@ def create_ui():
 
                     if category not in {"accordions"}:
                         scripts.scripts_img2img.setup_ui_for_section(category)
+
+                with cfg_row:
+                    cfg_scale = gr.Slider(minimum=1.0, maximum=30.0, step=0.5, label='CFG Scale', min_width=210, value=7.0, elem_id="img2img_cfg_scale")
+                    image_cfg_scale = gr.Slider(minimum=0, maximum=3.0, step=0.05, label='Image CFG Scale', value=1.5, elem_id="img2img_image_cfg_scale", visible=False)
+                    family_controls.render_guidance(scripts.scripts_img2img)
 
             # the code below is meant to update the resolution label after the image in the image selection UI has changed.
             # as it is now the event keeps firing continuously for inpaint edits, which ruins the page with constant requests.

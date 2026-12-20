@@ -12,7 +12,7 @@ class ScriptFamily(scripts.ScriptBuiltinUI):
 
     def ui(self, is_img2img):
         media = self.tabname in scripts.MEDIA_TABS
-        self.family = family_controls.create(self.elem_id, family_controls.TAB_SECTIONS[self.tabname] if media else family_controls.SECTIONS, media_tab=media)
+        self.family = family_controls.create(self.elem_id, family_controls.TAB_SECTIONS[self.tabname] if media else family_controls.SECTIONS, media_tab=media, defer_guidance=True)
         self.infotext_fields = self.family.paste_fields
         return self.family.inputs
 

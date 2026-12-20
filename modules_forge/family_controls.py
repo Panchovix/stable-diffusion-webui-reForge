@@ -591,7 +591,7 @@ def native_lists(family, native_only=False):
     if family is None and not native_only:
         return None, None
     from modules_forge import native_pipeline
-    return native_pipeline.samplers(), native_pipeline.schedulers()
+    return native_pipeline.samplers(), native_pipeline.schedulers(family)
 
 
 def sampler_choices(family, native_only=False):
@@ -747,7 +747,15 @@ def pasted_camera_pose(params):
     return None
 
 
-def create(elem_id, sections=SECTIONS, media_tab=False):
+def render_guidance(runner):
+    # The Family script owns these inputs and their positions in the API.
+    # Render them in the CFG row once both reorderable sections exist.
+    controls = runner.script('Family').family
+    for component in (controls.shift, controls.mu_by_resolution, controls.ztsnr):
+        component.render()
+
+
+def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False):
     """media_tab: the Video and Audio tabs, whose files keep their bytes (gr.File) as the API takes them, with the ranges of the API"""
 
     from modules.infotext_utils import PasteField
@@ -765,16 +773,18 @@ def create(elem_id, sections=SECTIONS, media_tab=False):
                               reference_images=None, reference_videos=None, reference_video_audios=None, reference_audios=None,
                               control_video=None, camera_pose=None, pose_video=None, face_video=None, background_video=None, character_mask=None)
     if 'family' in sections:
+        c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0,
+                            min_width=210, visible=False, render=not defer_guidance, elem_id=elem_id('family_shift'))
+        c.mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, min_width=144, scale=0,
+                                         visible=False, render=not defer_guidance, elem_id=elem_id('family_mu_by_resolution'))
+        c.ztsnr = gr.Checkbox(label='Zero Terminal SNR', value=False, min_width=162, scale=0,
+                              visible=False, render=not defer_guidance, elem_id=elem_id('family_ztsnr'))
         acc_mode = accordion_state()
         memo.accordion_mode = acc_mode
         with gr.Accordion('Family', open=(acc_mode != 'Collapsed'), visible=False, elem_id=elem_id('family')) as c.accordion:
             with FormRow():
                 c.variant = gr.Dropdown(label='Variant', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_variant'))
                 c.defaults = gr.Button('Family defaults', visible=False, elem_id=elem_id('family_defaults'))
-            with FormRow():
-                c.shift = gr.Slider(label='Shift', minimum=0.0, maximum=100.0, step=0.01, value=0.0, visible=False, elem_id=elem_id('family_shift'))
-                c.mu_by_resolution = gr.Checkbox(label='Mu by resolution', value=False, visible=False, elem_id=elem_id('family_mu_by_resolution'))
-                c.ztsnr = gr.Checkbox(label='Zero Terminal SNR', value=False, visible=False, elem_id=elem_id('family_ztsnr'))
             c.sigmas_recipes = recipe_ui.build_panel(elem_id, sigmas_recipe_names(), toggle=True, accordion=False, visible=False)
             with FormRow():
                 c.low_noise_expert = gr.Dropdown(label='Low-noise expert', choices=['None'], value='None', visible=False, allow_custom_value=True, elem_id=elem_id('family_low_noise_expert'))
@@ -1629,7 +1639,11 @@ def refresh(previous, *values, skip_unchanged=False):
             out.update(_video_mode_updates(c, v.family if video else None, chosen_variant, mode=chosen_mode, fresh=fresh))
         keep = v.family is None and tab.kinds is None
         put(tab.sampler, pick(current.get(tab.sampler), v.choices[0], v.preferred[0], keep=keep))
-        put(tab.scheduler, pick(current.get(tab.scheduler), v.choices[1], v.preferred[1], keep=keep))
+        schedules = v.choices[1]
+        if tab.kinds == TAB_KINDS['audio'] and v.family is None:
+            # The Audio tab has no dimensions even before a checkpoint is selected.
+            schedules = [name for name in schedules if name != 'Flux2']
+        put(tab.scheduler, pick(current.get(tab.scheduler), schedules, v.preferred[1], keep=keep))
         put(tab.hr_sampler, pick(current.get(tab.hr_sampler), v.choices[0], None, ['Use same sampler'], keep) if tab.hr_sampler is not None else None)
         put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), v.choices[1], None, ['Use same scheduler'], keep) if tab.hr_scheduler is not None else None)
 
