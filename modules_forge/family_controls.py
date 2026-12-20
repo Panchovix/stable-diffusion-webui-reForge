@@ -85,7 +85,7 @@ def checkpoint_family(info):
 
 def effective(override_settings):
     """The checkpoint a generation runs with, as process_images loads it (its override, else the one of the settings), with its
-    native family, and its model sampling when it is the loaded model."""
+    native family, and the loaded or inferred sampling for that checkpoint."""
     from modules import sd_models
     model, family, sampling = loaded()
     current = getattr(model, 'sd_checkpoint_info', None)
@@ -94,7 +94,10 @@ def effective(override_settings):
         return current, family, sampling
     if current is not None and getattr(info, 'filename', None) == getattr(current, 'filename', None):
         return info, family, sampling
-    return info, checkpoint_family(info), None
+    # ScriptFamily.setup runs before the loader swaps a deferred checkpoint.
+    # Resolve the same sampling capabilities used to display its controls.
+    target = checkpoint_family(info)
+    return info, target, _infer_native_class_sampling(getattr(target, 'cls', None))
 
 
 def label(family):
@@ -1078,13 +1081,10 @@ def setup_values(p, values, checkpoint=None, controls=None):
     xyz_overrides = getattr(p, '_xyz_family_overrides', ())
     if family is None:
         sd_model = getattr(p, 'sd_model', None) or model
-        classic = classic_loaded_sampling(sd_model) if sd_model is not None else None
-        if classic is None and info is not None and getattr(info, 'filename', None):
-            h_info = classic_header_sampling_info(info.filename)
-            if h_info.get('prediction') == 'flow':
-                classic = {'kind': 'flow', 'shift_default': float(h_info.get('shift') or 1.0)}
-            elif h_info.get('prediction') == 'v':
-                classic = {'kind': 'v', 'ztsnr_default': bool(h_info.get('ztsnr', False))}
+        current = getattr(sd_model, 'sd_checkpoint_info', None)
+        if info is not None and getattr(current, 'filename', None) != getattr(info, 'filename', None):
+            sd_model = None
+        classic = classic_info_sampling(sd_model, info)
         if classic is not None:
             if classic['kind'] == 'flow' and 'shift' not in xyz_overrides and values.get('shift') and getattr(p, 'shift', None) is None:
                 p.shift = float(values['shift'])

@@ -129,6 +129,30 @@ def _run_native_checks(checks):
 
     by_name, family, calls, cpu_unet, hires_p = _make_native_stubs()
 
+    # Gradio calls ScriptFamily.setup before the selected checkpoint is loaded.
+    # A different model can still be resident during the first deferred request.
+    from modules import sd_models, shared
+    from modules.processing_scripts.family import ScriptFamily
+    from modules_forge import family_controls
+    script = ScriptFamily()
+    script.family = types.SimpleNamespace(names=['shift', 'variant', 'mu_by_resolution'])
+    prev = hires_p('Anima', 64, 64).sd_model
+    for name, variant, value in [('MOSSImage', None, 4.25), ('Krea2', 'raw', 1.1), ('Anima', None, 3.25)]:
+        choice = types.SimpleNamespace(filename=f'/models/{name}.safetensors', family=family[name])
+        with mock.patch.object(sd_models.model_data, 'sd_model', prev if name != 'Anima' else None), \
+                mock.patch.dict(sd_models.checkpoint_aliases, {name: choice}), \
+                mock.patch.dict(shared.opts.data, {'sd_checkpoint_load_mode': sd_models.LOAD_MODE_DEFERRED, 'sd_model_checkpoint': name}):
+            req = types.SimpleNamespace(override_settings={}, shift=None, mu_by_resolution=None, hr_shift=2.75)
+            script.setup(req, value, variant, False)
+            checks[f'first deferred {name} request retains manual base Shift/Mu and separate Hires Shift'] = (
+                req.shift == value and req.hr_shift == 2.75 and (name != 'Krea2' or req.mu_by_resolution is False)
+            )
+    with mock.patch.object(family_controls, 'classic_header_sampling_info', return_value={'prediction': 'v', 'ztsnr': False}):
+        stale = types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(filename='/old'), sampling_info={'prediction': 'flow', 'shift': 2.0})
+        req = types.SimpleNamespace(sd_model=stale, shift=None, ztsnr=None)
+        family_controls.setup_values(req, {'shift': 3.0, 'ztsnr': True}, (types.SimpleNamespace(filename='/new'), None, None))
+        checks['deferred classic sampling uses the target header, not the prior checkpoint'] = req.shift is None and req.ztsnr is True
+
     def toy_generate(p):
         calls.clear()
         buf = io.StringIO()
