@@ -463,11 +463,14 @@ options_templates.update(options_section(('presets', "Presets", "ui"), {
     ).info("user-defined model and sampling preset from presets.json; None leaves settings unchanged"),
 }))
 
-options_templates.update(options_section(('ui', "User interface", "ui"), {
-    "localization": OptionInfo("None", "Localization", gr.Dropdown, lambda: {"choices": ["None"] + list(localization.localizations.keys()), "allow_custom_value": True}, refresh=lambda: localization.list_localizations(cmd_opts.localizations_dir)).needs_reload_ui(),
-    "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": [k for k, v in shared.opts.data_labels.items() if v.section[0] is not None]}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
+options_templates.update(options_section(('ui_tabs', "Tabs", "ui"), {
     "ui_tab_order": OptionInfo([], "UI tab order", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
     "hidden_tabs": OptionInfo([], "Hidden UI tabs", ui_components.DropdownMulti, lambda: {"choices": list(shared.tab_names)}).needs_reload_ui(),
+}))
+
+options_templates.update(options_section(('ui', "User interface", "ui"), {
+    "localization": OptionInfo("None", "Localization", gr.Dropdown, lambda: {"choices": ["None"] + list(localization.localizations.keys()), "allow_custom_value": True}, refresh=lambda: localization.list_localizations(cmd_opts.localizations_dir)).needs_reload_ui(),
+    "quicksettings_list": OptionInfo(["sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"], "Quicksettings list", ui_components.DropdownMulti, lambda: {"choices": [k for k, v in shared.opts.data_labels.items() if v.section[0] is not None and k != "reForge_preset"]}).js("info", "settingsHintsShowQuicksettings").info("setting entries that appear at the top of page rather than in settings tab").needs_reload_ui(),
     "media_tab_extra_scripts_video": OptionInfo([], "Extra extensions enabled in Video tab", ui_components.DropdownMulti, lambda: {"choices": _media_opt_in_choices("video")}).info("Opt-in txt2img extensions shown in the Video tab. Extensions targeting image models may not work on video models.").needs_reload_ui(),
     "media_tab_extra_scripts_audio": OptionInfo([], "Extra extensions enabled in Audio tab", ui_components.DropdownMulti, lambda: {"choices": _media_opt_in_choices("audio")}).info("Opt-in txt2img extensions shown in the Audio tab. Extensions targeting image models may not work on audio models.").needs_reload_ui(),
     "ui_reorder_list": OptionInfo([], "UI item order for txt2img/img2img tabs", ui_components.DropdownMulti, lambda: {"choices": list(shared_items.ui_reorder_categories())}).info("selected items appear first").needs_reload_ui(),

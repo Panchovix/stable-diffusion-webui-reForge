@@ -488,6 +488,11 @@ def run_checks():
         n_cap = len(save_deps[0]["inputs"]) - 3
         res_save = fn_save("UiSaved", "None", "txt2img", *([None] * n_cap))
 
+        checks["Capture writes the draft without changing the active preset"] = (
+            shared.opts.reForge_preset == "QuickSteps" and qb.inline_select._id in save_deps[0]["inputs"]
+        )
+        fn_step1("UiSaved")
+
         fn_ed_cap = demo_full.fns[ed_capture_t2i[0]["id"]].fn
         res_ed_cap = fn_ed_cap(*([None] * len(ed_capture_t2i[0]["inputs"])))
 
@@ -565,6 +570,23 @@ def run_checks():
             and shared.opts.reForge_preset == "UiSaved"
         )
 
+        draft_change = event_for(qb.inline_select, "change")
+        draft_form = demo_full.fns[draft_change["id"]].fn("EditorNew")
+        save_draft = event_for(qb.inline_save_btn, "click")
+        values = [v.get("value") if isinstance(v, dict) and v.get("__type__") == "update" else v for v in draft_form[:-1]]
+        values[0], values[6] = "Edited", "31"
+        draft_saved = demo_full.fns[save_draft["id"]].fn("EditorNew", *values)
+        deleted_draft = event_for(qb.inline_delete_btn, "click")
+        draft_removed = demo_full.fns[deleted_draft["id"]].fn("Edited", "Edited")
+        checks["Gear and Settings share a separate preset selector. Save and Delete leave the active preset alone"] = (
+            shared.opts.reForge_preset == "UiSaved"
+            and save_draft["inputs"][0] == qb.inline_select._id
+            and "value" not in output_for(save_draft, draft_saved, qb.dropdown)
+            and output_for(save_draft, draft_saved, qb.inline_select)["value"] == "Edited"
+            and output_for(deleted_draft, draft_removed, qb.dropdown)["value"] == "UiSaved"
+            and user_presets.get_preset("Edited") is None
+            and user_presets.get_preset("EditorNew")["steps"] == 32
+        )
         selected = demo_full.fns[select_step1["id"]].fn("EditorNew")
         renamed = demo_full.fns[ed_ren_deps[0]["id"]].fn("EditorNew", "ActiveRenamed")
         deleted = demo_full.fns[ed_del_deps[0]["id"]].fn("ActiveRenamed")

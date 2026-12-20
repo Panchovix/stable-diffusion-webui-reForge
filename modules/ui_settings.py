@@ -153,6 +153,7 @@ class UiSettings:
     show_one_page = None
     search_input = None
     settings_tab = None
+    tab_layout = None
 
     def _current_model_state(self):
         m = sd_models.model_data.sd_model
@@ -354,10 +355,16 @@ class UiSettings:
 
                     if section_must_be_skipped:
                         self.components.append(dummy_component)
+                    elif k == "reForge_preset":
+                        # Applying Settings must never activate the preset being edited.
+                        gr.HTML('<div id="reforge_preset_settings_mount"></div>')
+                        self.components.append(dummy_component)
                     elif k in self.quicksettings_names and not shared.cmd_opts.freeze_settings:
                         self.quicksettings_list.append((i, k, item))
                         self.components.append(dummy_component)
                     else:
+                        if k == "ui_tab_order" and "hidden_tabs" not in self.quicksettings_names:
+                            self.tab_layout = gr.HTML(elem_id="reforge_tab_layout")
                         component = create_setting_component(k)
                         self.component_dict[k] = component
                         self.component_snapshots[k] = getattr(component, "_initial_setting_snapshot", None)
@@ -527,6 +534,10 @@ class UiSettings:
         self.interface = settings_interface
 
     def refresh_dynamic_components(self, keys=None):
+        if self.tab_layout is not None:
+            # Extension tabs are registered after Settings is built.
+            names = html.escape(json.dumps(shared.tab_names, ensure_ascii=False), quote=True)
+            self.tab_layout.value = f'<div class="tab-layout" data-tabs="{names}"></div>'
         if not self.component_dict:
             return
         if self.component_snapshots is None:
@@ -695,10 +706,18 @@ class UiSettings:
             submit_outputs = [self.text_settings, self.result, self.model_revision]
             if include_dirs_status:
                 submit_outputs.append(model_dirs_status_comp)
+            # The layout is a client-side draft. Use the existing two settings,
+            # including their normal Apply, freeze and reload semantics.
+            layout_js = None
+            if in_demo(self.tab_layout):
+                keys = list(opts.data_labels)
+                order_index, hidden_index = keys.index("ui_tab_order"), keys.index("hidden_tabs")
+                layout_js = f"(...args) => reforgeTabSettings(args, {order_index}, {hidden_index})"
             self.submit.click(
                 fn=_on_settings_submit,
                 inputs=self.components,
                 outputs=submit_outputs,
+                _js=layout_js,
             )
 
         model_refresh_keys = {

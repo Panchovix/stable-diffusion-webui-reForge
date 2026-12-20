@@ -128,10 +128,10 @@ def run_checks():
     )
 
     from modules_forge import family_controls
-    for hidden in (["Video", "Audio"], ["Audio"], ["Video"]):
+    for hidden in (["Video", "Audio"], ["Audio"], ["Video"], ["txt2media", "Video", "Presets"], ["img2img", "Audio", "Extras"]):
         # a new build of the UI takes new scripts, as Reload UI
         scripts.load_scripts()
-        with mock.patch.dict(shared.opts.data, {"hidden_tabs": hidden}):
+        with mock.patch.dict(shared.opts.data, {"hidden_tabs": hidden, "ui_tab_order": ["img2img", "Settings", "txt2img"]}):
             media_demo = ui.create_ui()
         media_cfg = media_demo.get_config_file()
         media_ids = {c["id"] for c in media_cfg["components"]}
@@ -146,6 +146,9 @@ def run_checks():
         tab_keys_ok = all((tab in family_controls.tabs) == (tab in shown) for tab in ("video", "audio"))
         checks[f"real ui.create_ui() with hidden {' and '.join(hidden)} compiles with missing == [], the family refresh has only rendered components"] = (
             media_missing == [] and refresh == [] and tab_keys_ok
+            and all((f"tab_{tab}" not in elems and f"hidden_{tab}_components" in elems)
+                    for tab, label in (("txt2img", "txt2media"), ("img2img", "img2img")) if label in hidden)
+            and "reforge_tab_layout" in elems
             and shown == [x.lower() for x in ("Video", "Audio") if x not in hidden]
             and shared.tab_names[2:4] == ["Video", "Audio"]
         )

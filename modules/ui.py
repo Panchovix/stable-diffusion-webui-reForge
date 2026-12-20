@@ -1178,6 +1178,9 @@ def create_ui():
         if any(name in renamed for name in saved):
             opts.data[key] = [renamed.get(name, name) for name in saved]
 
+    if all(label in opts.hidden_tabs for label in shared.tab_names):
+        # Keep a recovery route for an old config that hid every available tab.
+        opts.data["hidden_tabs"] = [name for name in opts.hidden_tabs if name != "Settings"]
     settings.refresh_dynamic_components()
 
     with gr.Blocks(analytics_enabled=False, title="Stable Diffusion") as demo:
@@ -1211,6 +1214,13 @@ def create_ui():
 
                 if ifid not in ["extensions", "settings"]:
                     loadsave.add_block(interface, ifid)
+
+        # ControlNet, prompt tools and other extensions bind across generation
+        # tabs. Keep their endpoints registered when a tab has no navigation item.
+        for interface, label, ifid in interfaces:
+            if ifid in ("txt2img", "img2img") and label in opts.hidden_tabs:
+                with gr.Column(visible=False, elem_id=f"hidden_{ifid}_components"):
+                    interface.render()
 
         parameters_copypaste.connect_paste_params_buttons()
 

@@ -432,6 +432,7 @@ var globalPopupInner = null;
 function closePopup() {
     if (!globalPopup) return;
     globalPopup.style.display = "none";
+    globalPopupInner.firstElementChild?.dispatchEvent(new Event("popup-close"));
 }
 
 function popup(contents) {

@@ -638,6 +638,72 @@ div.toprow-compact-tools{
     word-break: break-word;
 }
 
+/* Settings, Tabs */
+#settings_ui_tabs:has(.tab-layout.ready) :is(#setting_ui_tab_order, #setting_hidden_tabs) {
+    display: none !important;
+}
+
+#reforge_tab_layout .tab-layout {
+    max-width: 44rem;
+}
+
+#reforge_tab_layout ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+#reforge_tab_layout li, #reforge_tab_layout .tab-layout-toolbar, #reforge_tab_layout label {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    margin: 0;
+    padding: 0.2em;
+}
+
+#reforge_tab_layout li {
+    border-bottom: 1px solid var(--border-color-primary);
+    cursor: grab;
+}
+
+#reforge_tab_layout label {
+    flex: 1;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+#reforge_tab_layout label:has(:not(:checked)) {
+    opacity: 0.7;
+}
+
+#reforge_tab_layout .tab-layout-toolbar {
+    flex-wrap: wrap;
+    margin-block: 0.35em;
+}
+
+#reforge_tab_layout .tab-layout-grip {
+    color: var(--body-text-color-subdued);
+    font-size: 1.25em;
+}
+
+#reforge_tab_layout button {
+    min-width: 2.1em;
+    padding: 0.25em 0.55em;
+    border: 1px solid var(--block-border-color);
+    border-radius: 6px;
+    background: var(--button-secondary-background-fill);
+    color: var(--body-text-color);
+}
+
+#reforge_tab_layout button:disabled {
+    opacity: 0.35;
+}
+
+#reforge_tab_layout button:hover:not(:disabled), #reforge_tab_layout li.drag-target {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+}
+
 #settings{
     display: block;
     position: relative;
@@ -1452,12 +1518,48 @@ div.gradio-group.popup-dialog.preset-editor-popup, .popup-dialog.preset-editor-p
 
 .preset-popup-topbar {
     display: flex !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
+    flex-wrap: wrap !important;
+    align-items: flex-end !important;
     justify-content: space-between !important;
     gap: 0.75em !important;
     padding-bottom: 0.6em;
     border-bottom: 1px solid var(--block-border-color);
+}
+
+#reforge_preset_inline_editor:not(.global-popup *, #reforge_preset_settings_mount *) {
+    display: none !important;
+}
+
+#reforge_preset_settings_mount {
+    max-width: 80rem;
+}
+
+#reforge_preset_quick_actions > button {
+    min-width: max-content !important;
+    white-space: nowrap;
+}
+
+#reforge_preset_active_tab {
+    min-width: 10em !important;
+}
+
+#reforge_preset_settings_mount #reforge_preset_inline_editor {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none;
+    padding: 0 !important;
+    overflow: visible;
+    border: none;
+}
+
+.global-popup #reforge_preset_active_tab,
+#reforge_preset_settings_mount #reforge_preset_inline_close {
+    display: none !important;
+}
+
+#reforge_preset_inline_select {
+    min-width: 12em !important;
+    max-width: 26em;
 }
 
 .preset-popup-topbar > .gradio-html {
@@ -2327,7 +2429,7 @@ body.resizing .resize-handle {
 }
 
 #reforge_preset_quick_actions {
-    align-items: center;
+    align-items: flex-end;
     gap: 0.5em;
     padding-bottom: 0.6em;
     border-bottom: 1px solid var(--block-border-color);
