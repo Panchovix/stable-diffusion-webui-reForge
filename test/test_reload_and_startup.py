@@ -80,6 +80,10 @@ def startup_checks():
 
     checks = {}
     queued = []
+    checks["a fresh configuration defers checkpoint loading until generation"] = (
+        shared.opts.get_default("sd_checkpoint_load_mode") == sd_models.LOAD_MODE_DEFERRED
+        and sd_models.is_deferred_load_mode()
+    )
     noop = lambda *a, **kw: None
     with mock.patch.object(sd_samplers, "set_samplers", noop), \
             mock.patch.object(extensions, "list_extensions", noop), \
@@ -94,7 +98,15 @@ def startup_checks():
             mock.patch.object(ui_extra_networks, "register_default_pages", noop), \
             mock.patch.object(extra_networks, "initialize", noop), \
             mock.patch.object(extra_networks, "register_default_extra_networks", noop), \
-            mock.patch.object(main_thread, "run_detached", lambda fn, *a, **kw: queued.append(fn)):
+            mock.patch.object(main_thread, "run_detached", lambda fn, *a, **kw: queued.append(fn)), \
+            mock.patch.dict(shared.opts.data, {}):
+        with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", False), \
+                mock.patch.dict(shared.opts.data, {"skip_load_model_at_start": False}), \
+                mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
+            initialize.initialize_rest(reload_script_modules=False)
+        checks["default startup does not enqueue a model load"] = not queued
+        queued.clear()
+        shared.opts.data["sd_checkpoint_load_mode"] = sd_models.LOAD_MODE_INSTANT
         with mock.patch.object(shared.cmd_opts, "skip_load_model_at_start", True), \
                 mock.patch.dict(shared.opts.data, {"skip_load_model_at_start": False}), \
                 mock.patch.object(shared.cmd_opts, "ui_debug_mode", False):
@@ -113,7 +125,7 @@ def startup_checks():
             initialize.initialize_rest(reload_script_modules=False)
         enqueued = list(queued)
 
-    checks["initialize_rest skips main_thread.run_detached(get_sd_model) when skip_load_model_at_start is True (cmd_opts or opts) and enqueues it when False"] = (
+    checks["an explicit instant load respects both skip_load_model_at_start settings"] = (
         skipped == [] and opts_skipped == [] and enqueued == [sd_models.model_data.get_sd_model]
     )
     return checks

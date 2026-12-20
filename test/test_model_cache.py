@@ -73,9 +73,15 @@ def cache_checks():
         result is a and seen == [('set', 'a', True)])
 
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='TE: clip_l', vae_file=None)
-    result, seen, loaded, printed = run([a, b], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'}, active=a)
-    checks['model cache: the active checkpoint is reused without comparing its load settings or resolving its VAE, as on every generation and with override_settings'] = (
+    changed = {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'}
+    result, seen, loaded, printed = run([a, b], 'a', dict(changed, sd_checkpoint_load_mode=sd_models.LOAD_MODE_INSTANT), active=a)
+    checks['model cache: instant mode reuses the active checkpoint without rechecking its load settings or VAE'] = (
         result is a and loaded == [a, b] and seen == [('set', 'a', True)] and 'Reloading' not in printed)
+
+    result, seen, loaded, printed = run([a, b], 'a', changed, active=a)
+    checks['model cache: default generation reconciles pending changes on the active checkpoint'] = (
+        result is not a and result.load_settings['sd_unet_dtype'] == 'bf16'
+        and loaded == [result, b] and seen.count(('teardown', 'a')) == seen.count(('load', 'a')) == 1)
 
     a = model('a', sd_unet_dtype='fp16', sd_text_encoder='Automatic')
     result, seen, loaded, printed = run([b, a], 'a', {'sd_unet_dtype': 'bf16', 'sd_text_encoder': 'Automatic'})

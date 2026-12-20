@@ -48,7 +48,12 @@ def _check_update_token_counter_tooltip_and_models():
                 return 75
 
         sd_models.model_data.sd_model = types.SimpleNamespace(cond_stage_model=ClassicCondStage())
-        html_classic = ui.update_token_counter("1girl, blonde hair", 20, [])
+        selected = types.SimpleNamespace(filename="selected.safetensors")
+        with mock.patch.object(sd_models, "get_closet_checkpoint_match", return_value=selected):
+            sd_models.model_data.sd_model.sd_checkpoint_info = types.SimpleNamespace(filename="previous.safetensors")
+            assert "?/?" in ui.update_token_counter("test", 20, [])
+            sd_models.model_data.sd_model.sd_checkpoint_info = selected
+            html_classic = ui.update_token_counter("1girl, blonde hair", 20, [])
         assert html_classic == "<span class='gr-box gr-text-input'>12/75</span>"
 
         class NativeCondStage:
@@ -56,7 +61,9 @@ def _check_update_token_counter_tooltip_and_models():
                 return {"qwen3": [list(range(25))]}
 
         sd_models.model_data.sd_model = types.SimpleNamespace(cond_stage_model=NativeCondStage())
-        html_native = ui.update_token_counter("REFORGE 4.6", 12, [])
+        sd_models.model_data.sd_model.sd_checkpoint_info = selected
+        with mock.patch.object(sd_models, "get_closet_checkpoint_match", return_value=selected):
+            html_native = ui.update_token_counter("REFORGE 4.6", 12, [])
         assert html_native == "<span class='gr-box gr-text-input'>25</span>"
     finally:
         sd_models.model_data.sd_model = orig_model

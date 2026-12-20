@@ -686,7 +686,7 @@ def model_selector_checks(checks, demo):
 
         # Verify select_model yields a loading banner when active and loads once only when selection changes
         called = []
-        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title}):
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title, "sd_checkpoint_load_mode": sd_models.LOAD_MODE_INSTANT}):
             sd_models.model_data.sd_model = types.SimpleNamespace(sd_checkpoint_info=infos["MiniMaxH3"])
             # Locate UiSettings callback bound inside closure by patching opts.set
             with mock.patch.object(shared.opts, "set", side_effect=lambda k, v: called.append((k, v)) or True), mock.patch.object(shared.opts, "save"):
@@ -694,6 +694,15 @@ def model_selector_checks(checks, demo):
                 no_reload_same = called == []
                 frames = list(demo.fns[select_dep["id"]].fn(infos["WAN22_T2V"].title))
                 reloads_once_new = called == [("sd_model_checkpoint", infos["WAN22_T2V"].title)] and len(frames) == 2 and "Loading checkpoint" in frames[0][-1].get("value", "")
+
+        called.clear()
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title}), \
+                mock.patch.object(shared.opts, "set", side_effect=lambda k, v: called.append((k, v)) or True), mock.patch.object(shared.opts, "save"):
+            frames = list(demo.fns[select_dep["id"]].fn(infos["WAN22_T2V"].title))
+            checks["model selector: default mode changes the selection without a loading frame"] = (
+                called == [("sd_model_checkpoint", infos["WAN22_T2V"].title)] and len(frames) == 1
+                and "Loading checkpoint" not in str(frames[0][-1])
+            )
 
         with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": "Load on Generation", "sd_model_checkpoint": infos["ACEStep15"].title}):
             sd_models.model_data.sd_model = types.SimpleNamespace(sd_checkpoint_info=infos["MiniMaxH3"], family=infos["MiniMaxH3"].family)

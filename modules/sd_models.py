@@ -1531,7 +1531,7 @@ LOAD_MODE_DEFERRED = "Load on Generation"
 
 
 def is_deferred_load_mode():
-    return getattr(shared.opts, 'sd_checkpoint_load_mode', LOAD_MODE_INSTANT) == LOAD_MODE_DEFERRED
+    return getattr(shared.opts, 'sd_checkpoint_load_mode', LOAD_MODE_DEFERRED) == LOAD_MODE_DEFERRED
 
 
 def selected_checkpoint_is_loaded():
