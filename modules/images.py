@@ -407,8 +407,8 @@ class FilenameGenerator:
         'sampler': lambda self: self.p and sanitize_filename_part(self.p.sampler_name, replace_spaces=False),
         'sampler_scheduler': lambda self: self.p and get_sampler_scheduler(self.p, True),
         'scheduler': lambda self: self.p and get_sampler_scheduler(self.p, False),
-        'model_hash': lambda self: getattr(self.p, "sd_model_hash", shared.sd_model.sd_model_hash),
-        'model_name': lambda self: sanitize_filename_part(shared.sd_model.sd_checkpoint_info.name_for_extra, replace_spaces=False),
+        'model_hash': lambda self: self.model_identifier("sd_model_hash"),
+        'model_name': lambda self: self.model_identifier("sd_model_name"),
         'date': lambda self: datetime.datetime.now().strftime('%Y-%m-%d'),
         'datetime': lambda self, *args: self.datetime(*args),  # accepts formats: [datetime], [datetime<Format>], [datetime<Format><Time Zone>]
         'job_timestamp': lambda self: getattr(self.p, "job_timestamp", shared.state.job_timestamp),
@@ -439,6 +439,19 @@ class FilenameGenerator:
         self.image = image
         self.zip = zip
         self.basename = basename
+
+    def model_identifier(self, field):
+        # The gallery may outlive the model or show a result from an earlier
+        # checkpoint. Avoid loading a model just to format a filename.
+        value = getattr(self.p, field, None)
+        if not value and not getattr(self.p, "sd_model_name", None):
+            from modules import sd_models
+            model = sd_models.model_data.sd_model
+            if field == "sd_model_name":
+                value = getattr(getattr(model, "sd_checkpoint_info", None), "name_for_extra", None)
+            else:
+                value = getattr(model, field, None)
+        return sanitize_filename_part(str(value or "unknown"), replace_spaces=False) or "unknown"
 
     def get_vae_filename(self):
         """Get the name of the VAE file."""
