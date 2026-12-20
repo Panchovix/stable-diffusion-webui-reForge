@@ -199,6 +199,74 @@ def run_checks():
             and len(family_controls._variant_header_cache) >= 3
         )
 
+    q21 = families.describe(by_name["QwenImage21"])
+    class Clip21(FakeClip):
+        def tokenize(self, text, **kw):
+            tokens = super().tokenize(text, **kw)
+            if kw.get("images"):
+                assert kw["keep_vision"] is False and kw["prevent_empty_text"] is True
+                tokens["slots"] = list(range(len(kw["images"])))
+            return tokens
+
+        def encode_from_tokens_scheduled(self, tokens):
+            return [[torch.ones(1, 2, 4), {"image_slots": tokens.get("slots", [])}]]
+
+    def run21(images, recipes=None):
+        p = make_p(images, recipes=recipes)
+        p.sd_model.family = q21
+        clip = Clip21()
+        pair = native_pipeline.conds(p, clip, "a mug", "", 4)
+        return p, clip, [prompt_route.flat(side)[0][1] for side in pair]
+
+    plain, _, no_refs = run21([])
+    refs, clip, pair = run21([img1, img2], {"qwen21_edit": {"resolution": 0}})
+    shape = [[1, 96, 128, 3], [1, 64, 64, 3]]
+    checks["Qwen 2.1 shares ordered reference latents across positive and empty negative conditioning"] = (
+        family_ui.takes_references(q21)
+        and all("reference_latents" not in entry for entry in no_refs)
+        and plain.sd_model.forge_objects.vae.seen == []
+        and refs.sd_model.forge_objects.vae.seen == shape
+        and [seen[1] for seen in clip.seen] == [shape, shape]
+        and all(entry["image_slots"] == [0, 1] and len(entry["reference_latents"]) == 2 for entry in pair)
+        and all(a is b for a, b in zip(pair[0]["reference_latents"], pair[1]["reference_latents"]))
+        and not getattr(refs, "native_notices", set())
+    )
+    _, _, resized = run21([img2], {"qwen21_edit": 128})
+    checks["Qwen 2.1 uses the specified reference resolution"] = resized[0]["reference_latents"][0].shape[-2:] == (16, 16)
+    from comfy.text_encoders.qwen_image21 import QwenImage21Tokenizer
+    tokenizer = QwenImage21Tokenizer()
+    class VisionClip(FakeClip):
+        def tokenize(self, text, **kwargs):
+            return tokenizer.tokenize_with_weights(text, **kwargs)
+
+        def encode_from_tokens_scheduled(self, tokens):
+            images = [item[0]["data"] for item in tokens["qwen3vl_8b"][0]
+                      if isinstance(item[0], dict) and item[0].get("type") == "image"]
+            self.seen.append((tokens["keep_vision"], images))
+            return [[torch.ones(1, 2, 4), {"image_slots": list(range(len(images)))}]]
+
+    raw, real = make_p([img1, img2], recipes={"qwen21_edit": 0}), VisionClip()
+    raw.sd_model.family = q21
+    native_pipeline.conds(raw, real, "change the color", "", 4)
+    checks["Qwen 2.1 tokenizer inserts both image slots in order even in the empty negative"] = (
+        len(real.seen) == 2 and all(not keep and len(images) == 2
+        and torch.equal(images[0], native_pipeline.picture(img1))
+        and torch.equal(images[1], native_pipeline.picture(img2)) for keep, images in real.seen)
+    )
+    try:
+        native_pipeline.conds(raw, FakeClip(), "test", "", 4)
+        checks["Qwen 2.1 must reject a text encoder silently dropping the references"] = False
+    except ValueError as exc:
+        checks["Qwen 2.1 must reject a text encoder silently dropping the references"] = "image slot" in str(exc)
+    _, _, off = run21([img1], {"qwen21_edit": None})
+    checks["Qwen 2.1 honors explicit reference opt-out"] = all("reference_latents" not in entry for entry in off)
+    for key, images, resolution in [("too many images", [img1] * 17, 0), ("invalid size", [img2], 17)]:
+        try:
+            run21(images, {"qwen21_edit": resolution})
+            checks["Qwen 2.1 rejects " + key] = False
+        except ValueError:
+            checks["Qwen 2.1 rejects " + key] = True
+
     failed = [name for name, ok in checks.items() if not ok]
     for name, ok in checks.items():
         print(f"{'ok' if ok else 'FAIL'}  {name}")

@@ -748,7 +748,7 @@ def picture(x):
 
 def references(p, family):
     import inspect
-    from modules_forge import prompt_route
+    from modules_forge import family_hints, prompt_route
 
     p._reference_pixels = None
     images = getattr(p, 'reference_images', None) or []
@@ -762,9 +762,15 @@ def references(p, family):
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
     p._reference_pixels = pixels
     vae = p.sd_model.forge_objects.vae
-    if takes_latent and getattr(vae, 'first_stage_model', None) is not None:
+    prepare = encode and family_hints.RECIPES[encode[0][0]].get('prepare')
+    if (takes_latent or prepare) and getattr(vae, 'first_stage_model', None) is not None:
         from modules import sd_vae
         sd_vae.apply_vae_reflective_padding(vae)
+    if prepare:
+        name, function, args = encode[0]
+        encoder = call(name, function, **keywords(name, dict(vae=vae, images=pixels), args))
+        p.extra_generation_params['Reference images'] = len(pixels)
+        return encoder
     latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []
 
     def encoder(clip, route, text):

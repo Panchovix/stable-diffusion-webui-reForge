@@ -106,6 +106,7 @@ RECIPES = {
     'reference_latent': {'function': 'edit_model.reference_latent', 'applies_to': 'cond'},
     'qwen_edit_plus': {'function': 'qwen.text_encode_qwen_image_edit_plus', 'applies_to': 'encode'},
     'qwen_edit': {'function': 'qwen.text_encode_qwen_image_edit', 'applies_to': 'encode'},
+    'qwen21_edit': {'function': 'qwen21.reference_encoder', 'host': True, 'applies_to': 'encode', 'prepare': True, 'value': 'resolution'},
     'style_ref': {
         'function': 'flux.flux_kontext_multi_reference_latent_method', 'applies_to': 'cond', 'value': 'reference_latents_method',
         'choices': {'reference_latents_method': ('offset', 'index', 'uxo/uno', 'index_timestep_zero', 'index_timestep_zero_isolated', 'index_timestep_zero_text_start')},
@@ -412,7 +413,7 @@ HINTS = {
         },
         'smoke_verified': True,
     },
-    'QwenImage21': {'label': 'Qwen-Image 2.1', 'recipes': ('qwen21_fun',), 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'qwen_image_2.1_vae_bf16'}, 'smoke_verified': True},
+    'QwenImage21': {'label': 'Qwen-Image 2.1', 'recipes': ('qwen21_edit', 'qwen21_fun'), 'defaults': {'recipes': {'qwen21_edit': {}}}, 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'qwen_image_2.1_vae_bf16'}, 'smoke_verified': True},
     'JoyImage': {'label': 'JoyImage Edit', 'kind': 'image', 'roles': {'text_encoder': 'qwen3vl_8b_joyimage_edit_int8_convrot', 'vae': 'wan_2.1_vae'}, 'smoke_verified': True},
     'Boogu': {'label': 'Boogu Image Edit', 'roles': {'text_encoder': 'qwen3vl_8b_fp8_scaled', 'vae': 'ae'}, 'smoke_verified': True},
     'MageFlow': {'label': 'Mage-Flow', 'roles': {'text_encoder': 'qwen3vl_4b_fp8_scaled', 'vae': 'mage_flow_vae_bf16'}, 'smoke_verified': True},

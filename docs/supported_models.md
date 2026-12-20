@@ -119,7 +119,7 @@ How the classes without hints for every part load by role:
 | `Boogu` | Boogu Image Edit, image editing | loads, smoke-verified |
 | `MageFlow` | Mage-Flow, image | loads, smoke-verified |
 | `QwenImage` | Qwen-Image, image | loads, smoke-verified |
-| `QwenImage21` | Qwen-Image 2.1, image | loads, smoke-verified |
+| `QwenImage21` | Qwen-Image 2.1, image | accepts up to 16 reference images via `qwen21_edit`. Reference resolution defaults to 1024, with 0 preserving input sizes rounded to 32 pixels. Width and height still set the output size. |
 | `JoyImage` | JoyImage Edit, image editing | loads, smoke-verified |
 | `Ideogram46` | Ideogram 4.6, image and multi-reference editing with diff snapback and Magic Prompt LoRA | generates natively (BF16 and INT8 ConvRot) |
 | `Ideogram4` | Ideogram 4, image | loads, smoke-verified |

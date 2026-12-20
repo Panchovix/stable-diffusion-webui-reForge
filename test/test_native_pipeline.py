@@ -1777,7 +1777,7 @@ def run_checks():
     checks["CN6: Qwen-Image 2.1 Fun is the model patch recipe qwen21_fun, found by the keys ModelPatchLoader tests for QwenImage21FunControl and not a ControlNet of the pinned loader, Qwen-Image 2.1 takes it and Qwen-Image does not"] = (
         family_hints.RECIPES["qwen21_fun"] == {"function": "model_patch.diffsynth_controlnet", "applies_to": "patch", "keys": ("control_img_in.weight", "control_blocks.0.img_mlp.out.weight")}
         and qwen21_found == (None, "qwen21_fun", {"patch": "qwen21_fun"}) and qwen21_built == [{"num_blocks": 1, "inner_dim": 8, "attention_head_dim": 4, "mlp_ratio": 2, "fused_mlp": True}]
-        and families.describe(by_name["QwenImage21"]).recipes == ("qwen21_fun",) and "qwen21_fun" not in families.describe(by_name["QwenImage"]).recipes
+        and families.describe(by_name["QwenImage21"]).recipes == ("qwen21_edit", "qwen21_fun") and "qwen21_fun" not in families.describe(by_name["QwenImage"]).recipes
         and qwen21_problems == [None, "qwen_image_2.1_fun_controlnet.safetensors is a model patch Qwen-Image has no recipe for"])
     checks["CN6: a Qwen-Image 2.1 Fun unit patches the model with QwenImageDiffsynthControlnet, with the model patch, the VAE, the image as IMAGE BHWC, the strength and the range"] = (
         qwen21_unet == "unet+qwen21_fun" and qwen21_called == [("unet", qwen21_loaded, "vae", [1, 32, 32, 3], 0.7, 0.1, 0.9, None, None)])
