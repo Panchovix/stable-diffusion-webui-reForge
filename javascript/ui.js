@@ -267,6 +267,10 @@ function submit_tab(tabname, args, outputCount) {
             if (typeof recalculate_unknown_prompt_tokens === 'function') {
                 recalculate_unknown_prompt_tokens();
             }
+            const pending = gradioApp().getElementById(tabname + '_textual_inversion_cards')?.querySelector('.ti-awaiting-model');
+            if (pending?.getClientRects().length) {
+                gradioApp().getElementById(tabname + '_sync_embeddings')?.click();
+            }
         }
     });
 

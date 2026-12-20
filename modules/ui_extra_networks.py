@@ -884,7 +884,11 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
             button_refresh = gr.Button("Refresh", elem_id=f"{tabname}_{page.extra_networks_tabname}_extra_refresh_internal", visible=False)
         button_refresh.click(fn=refresh, inputs=[], outputs=ui.pages).then(fn=None, _js=f"function(){{ applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles(); }}", inputs=[], outputs=[], show_progress=False)
 
+    def revisions():
+        return tuple(getattr(pg, "cards_revision", None) for pg in ui.stored_extra_pages)
+
     def create_html():
+        ui.page_revisions = revisions()
         ui.pages_contents = [pg.create_html(ui.tabname) for pg in ui.stored_extra_pages]
 
     def pages_html():
@@ -897,13 +901,29 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
         return ui
 
     with related_tabs[0] if related_tabs else nullcontext():
-        filled = gr.State(False)
+        filled = gr.State(None)
 
     def pages_once(done):
-        return [True, *([gr.skip()] * len(ui.pages) if done else pages_html())]
+        # A deferred load can publish embeddings after the tabs were built.
+        # Refresh only the changed cards, including for an already open client.
+        current = revisions()
+        pages_html()
+        if current != ui.page_revisions:
+            ui.pages_contents = [
+                pg.create_html(ui.tabname) if rev != old else content
+                for pg, rev, old, content in zip(ui.stored_extra_pages, current, ui.page_revisions, ui.pages_contents)
+            ]
+            ui.page_revisions = current
+        return [current, *[gr.skip() if done is not None and done[i] == rev else ui.pages_contents[i]
+                           for i, rev in enumerate(current)]]
 
     for page, tab in zip(ui.stored_extra_pages, related_tabs):
-        tab.select(fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], queue=False, show_progress=False).then(
+        triggers = [tab.select]
+        if page.extra_networks_tabname == "textual_inversion":
+            with tab:
+                sync = gr.Button(visible="hidden", elem_id=f"{tabname}_sync_embeddings")
+            triggers.append(sync.click)
+        gr.on(triggers=triggers, fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], queue=False, show_progress=False).then(
             fn=None, _js=f"function(){{applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles();}}", inputs=[], outputs=[], queue=False, show_progress=False)
 
     return ui

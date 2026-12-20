@@ -85,6 +85,8 @@ function setupExtraNetworksForTab(tabname) {
             var sortKeyDataField = "sort" + sortKey.charAt(0).toUpperCase() + sortKey.slice(1);
             var sortKeyStore = sortKey + "-" + sort_dir.dataset.sortdir + "-" + cards.length;
 
+            // A loading hint or an empty-state message is not a sortable card.
+            if (!parent || !cards.length) return;
             if (sortKeyStore == currentSort && !force) {
                 return;
             }

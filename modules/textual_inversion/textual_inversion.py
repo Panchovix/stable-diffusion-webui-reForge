@@ -119,6 +119,7 @@ class EmbeddingDatabase:
     def __init__(self):
         self.ids_lookup = {}
         self.word_embeddings = {}
+        self.catalog_revision = 0
         self.skipped_embeddings = {}
         self.expected_shape = -1
         self.embedding_dirs = {}
@@ -318,6 +319,7 @@ class EmbeddingDatabase:
             self.ids_lookup = new_ids_lookup
             self.word_embeddings = sorted_word_embeddings
             self.skipped_embeddings = new_skipped_embeddings
+            self.catalog_revision = build_seq
 
             displayed_embeddings = (tuple(sorted_word_embeddings.keys()), tuple(new_skipped_embeddings.keys()))
             if shared.opts.textual_inversion_print_at_load and self.previously_displayed_embeddings != displayed_embeddings:

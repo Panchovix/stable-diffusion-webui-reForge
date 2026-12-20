@@ -9,6 +9,20 @@ class ExtraNetworksPageTextualInversion(ui_extra_networks.ExtraNetworksPage):
         super().__init__('Textual Inversion')
         self.allow_negative_prompt = True
 
+    @property
+    def cards_revision(self):
+        from modules import sd_models
+        return (sd_hijack.model_hijack.embedding_db.catalog_revision,
+                sd_models.model_data.sd_model is not None, shared.opts.textual_inversion_show_all)
+
+    def create_card_view_html(self, tabname, *, none_message):
+        if not self.items and not none_message and not self.cards_revision[1]:
+            none_message = (
+                '<div class="nocards ti-awaiting-model" role="status">'
+                'Generate an image or load a checkpoint to see compatible embeddings here.</div>'
+            )
+        return super().create_card_view_html(tabname, none_message=none_message)
+
     def refresh(self):
         sd_hijack.model_hijack.embedding_db.load_textual_inversion_embeddings(force_reload=True)
 
