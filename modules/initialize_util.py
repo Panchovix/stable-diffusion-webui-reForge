@@ -217,12 +217,17 @@ def reload_model_for_compile_change():
     return sd_models.reload_model_weights(forced_reload=True)
 
 def configure_opts_onchange():
-    from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack
+    from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack, script_callbacks
     from modules.call_queue import wrap_queued_call
-    from modules_forge import main_thread, multigpu, vae_nan
+    from modules_forge import main_thread, multigpu, unlocked_fp32_linear, vae_nan
 
     vae_nan.sync_disable_mmap()
     vae_nan.sync_upcast_attn()
+    try:
+        unlocked_fp32_linear.sync_from_opts()
+    except Exception as exc:
+        errors.display(exc, "initializing unlocked_fp32_linear")
+    script_callbacks.on_app_started(lambda _demo, _app: unlocked_fp32_linear.on_app_started())
 
     def _unless_deferred(fn):
         def guarded():
@@ -260,7 +265,14 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
     shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
     shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_compile_change))), call=False)
-    shared.opts.onchange("sd_primary_gpu", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_primary_device_change))), call=False)
+    def _on_primary_gpu_change():
+        res = _unless_deferred(multigpu.on_primary_device_change)()
+        unlocked_fp32_linear.sync_from_opts()
+        return res
+
+    shared.opts.onchange("sd_primary_gpu", wrap_queued_call(lambda: main_thread.run_and_wait_result(_on_primary_gpu_change)), call=False)
+    for _u_key in ("unlocked_fp32_linear_mode", "unlocked_fp32_linear_dtypes", "unlocked_fp32_linear_min_speedup"):
+        shared.opts.onchange(_u_key, wrap_queued_call(lambda: main_thread.run_and_wait_result(unlocked_fp32_linear.sync_from_opts)), call=False)
     shared.opts.onchange("sd_checkpoint_load_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(_on_checkpoint_load_mode_change)), call=False)
     for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
         shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_component_device_change))), call=False)

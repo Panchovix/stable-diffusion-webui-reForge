@@ -14,6 +14,11 @@ def _attention_kernel_status_html():
     return attention_kernel.status_html()
 
 
+def _unlocked_fp32_linear_status_html():
+    from modules_forge import unlocked_fp32_linear
+    return unlocked_fp32_linear.status_html()
+
+
 def _media_opt_in_choices(tabname):
     from modules import scripts
     return scripts.media_opt_in_choices(tabname)
@@ -339,6 +344,10 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "fast_features": OptionInfo([], "Comfy backend fast features", gr.CheckboxGroup, {"choices": ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune", "diffusion_graphs"]}).info("startup --fast features applied when --fast is not passed on the command line").needs_restart(),
     "attention_kernel": OptionInfo("Automatic", "Attention kernel", gr.Radio, {"choices": ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck"]}).info("kernel of the attention of the diffusion model (UNet or DiT), the VAE and the text encoders keep the default; Automatic follows the command line flags; a kernel that is not installed (xformers also needs --xformers) falls back to Automatic with a notice; the kernel in use goes to the infotext as Attention when it is not the backend default; changing it reloads the model"),
     "attention_kernel_status": OptionHTML(_attention_kernel_status_html),
+    "unlocked_fp32_linear_mode": OptionInfo("Automatic", "Unlocked FP32-accumulate Triton Linear", gr.Radio, {"choices": ["Automatic", "Force On", "Off"]}).info("accelerates dense BF16/FP16->FP32 linear layers via custom Triton GEMM on unlocked GeForce Turing/Ampere/Ada GPUs where cuBLAS heuristics stay capped at half rate; Automatic benchmarks Triton vs cuBLAS once on the active GPU and stays off with zero overhead when cuBLAS is already full rate; applies live without restart"),
+    "unlocked_fp32_linear_dtypes": OptionInfo("BF16 + FP16", "Unlocked FP32 Linear dtypes", gr.Dropdown, {"choices": ["BF16 + FP16", "BF16 only", "FP16 only"]}).info("Turing uses FP16 only; FP16 automatically defers to cuBLAS when fp16_accumulation is enabled"),
+    "unlocked_fp32_linear_min_speedup": OptionInfo(1.40, "Unlocked FP32 Linear auto speedup threshold", gr.Slider, {"minimum": 1.05, "maximum": 1.80, "step": 0.05}).info("minimum Triton/cuBLAS GEMM speedup factor required for Automatic mode to enable (1.40 = +40%)"),
+    "unlocked_fp32_linear_status": OptionHTML(_unlocked_fp32_linear_status_html),
 }))
 
 options_templates.update(options_section(multigpu.settings_section(), {
