@@ -431,6 +431,12 @@ options_templates.update(options_section(('ui_prompt_editing', "Prompt editing",
 options_templates.update(options_section(('ui_gallery', "Gallery", "ui"), {
     "return_grid": OptionInfo(True, "Show grid in gallery"),
     "do_not_show_images": OptionInfo(False, "Do not show any images in gallery"),
+    "gallery_auto_select": OptionInfo(
+        "First individual image",
+        "Auto-select image in gallery after generation",
+        gr.Radio,
+        {"choices": ["First individual image", "First gallery item (grid if enabled)", "Stay in grid view"]},
+    ).info("First individual image skips the batch grid preview; First gallery item matches classic Gradio 3 behavior; Stay in grid view keeps Gradio 6 multi-column grid"),
     "js_modal_lightbox": OptionInfo(True, "Full page image viewer: enable"),
     "js_modal_lightbox_initially_zoomed": OptionInfo(True, "Full page image viewer: show images zoomed in by default"),
     "js_modal_lightbox_gamepad": OptionInfo(False, "Full page image viewer: navigate with gamepad"),

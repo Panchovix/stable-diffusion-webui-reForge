@@ -282,14 +282,21 @@ function submit_tab(tabname, args, outputCount) {
 }
 
 function submit() {
+    if (typeof setPendingGalleryUpscaleIndex === "function") {
+        setPendingGalleryUpscaleIndex('txt2img', null);
+    }
     // outputs: gallery, generation_info, html_info, html_log
     return submit_tab('txt2img', arguments, 4);
 }
 
 function submit_txt2img_upscale() {
     var res = submit(...arguments);
+    var idx = selected_gallery_index();
 
-    res[2] = selected_gallery_index();
+    res[2] = idx;
+    if (typeof setPendingGalleryUpscaleIndex === "function") {
+        setPendingGalleryUpscaleIndex('txt2img', idx);
+    }
 
     return res;
 }
