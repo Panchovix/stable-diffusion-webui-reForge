@@ -25,6 +25,11 @@
     overflow: hidden;
 }
 
+/* Only the embedded editor needs space for the resize handle. */
+.forge-canvas-maximized > .forge-image-container {
+    height: 100%;
+}
+
 .forge-image {
     position: absolute;
     top: 0;

@@ -523,6 +523,11 @@ div#extras_scale_to_tab div.form{
     z-index: 5;
 }
 
+/* Let the fixed canvas escape the editor's stacking context above Gradio labels and counters. */
+:is(#img2img_sketch, #img2maskimg, #inpaint_sketch):has(.forge-canvas-maximized) {
+    z-index: auto;
+}
+
 .image-buttons, .image-buttons > .form{
     justify-content: center;
 }

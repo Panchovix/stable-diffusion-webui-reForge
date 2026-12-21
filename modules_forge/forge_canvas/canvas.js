@@ -833,6 +833,7 @@ class ForgeCanvas {
             zIndex: container.style.zIndex,
         };
 
+        container.classList.add("forge-canvas-maximized");
         container.style.width = "100vw";
         container.style.height = "100vh";
         container.style.top = "0";
@@ -850,6 +851,7 @@ class ForgeCanvas {
         const maxButton = document.getElementById(`maxButton_${this.uuid}`);
         const minButton = document.getElementById(`minButton_${this.uuid}`);
 
+        container.classList.remove("forge-canvas-maximized");
         container.style.width = this.originalState.width;
         container.style.height = this.originalState.height;
         container.style.top = this.originalState.top;
