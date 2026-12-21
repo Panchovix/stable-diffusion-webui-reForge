@@ -216,6 +216,12 @@ def setup_progressbar(*args, **kwargs):
 
 
 def apply_setting(key, value):
+    from modules.call_queue import manual_model_selection
+    with manual_model_selection((key,)):
+        return _apply_setting(key, value)
+
+
+def _apply_setting(key, value):
     if value is None:
         return gr.update()
 

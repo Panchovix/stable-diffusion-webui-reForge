@@ -1,16 +1,36 @@
 import os.path
+from contextlib import contextmanager, nullcontext
 from functools import wraps
+import threading
 import html
 import time
 
 from modules import shared, progress, errors, devices, fifo_lock, profiling
 
 queue_lock = fifo_lock.FIFOLock()
+_model_selection = threading.local()
+_MODEL_KEYS = frozenset(("sd_model_checkpoint", "sd_vae", "sd_text_encoder", "sd_checkpoint_load_mode"))
+
+
+@contextmanager
+def manual_model_selection(keys):
+    """Serialize external writes before changing shared opts. In-job overrides stay independent."""
+    if (_MODEL_KEYS.isdisjoint(keys) or getattr(shared.opts, "allow_mid_generation_model_changes", False)
+            or getattr(_model_selection, "active", False)):
+        yield
+        return
+    with queue_lock:
+        _model_selection.active = True
+        try:
+            yield
+        finally:
+            _model_selection.active = False
 
 
 def wrap_queued_call(func):
     def f(*args, **kwargs):
-        with queue_lock:
+        # Option callbacks run synchronously on the thread that already owns the queue.
+        with nullcontext() if getattr(_model_selection, "active", False) else queue_lock:
             from modules_forge import multigpu
             multigpu.sync_thread_device()
             res = func(*args, **kwargs)

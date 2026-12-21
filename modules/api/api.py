@@ -1357,6 +1357,12 @@ class Api:
         return JSONResponse(jsonable_encoder({k: getattr(values, k) if k in values.model_fields_set else field.default for k, field in models.OptionsModel.model_fields.items()}))
 
     def set_config(self, req: dict[str, Any]):
+        from modules.call_queue import manual_model_selection
+        with manual_model_selection(req):
+            return Api._set_config(req)
+
+    @staticmethod
+    def _set_config(req):
         for k, v in req.items():
             if k not in shared.opts.data_labels:
                 raise HTTPException(status_code=422, detail=f"Unknown option: {k}")

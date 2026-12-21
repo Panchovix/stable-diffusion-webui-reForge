@@ -226,7 +226,8 @@ options_templates.update(options_section(('API', "API", "system"), {
 
 options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "sd_model_checkpoint": OptionInfo(None, "Diffusion checkpoint", gr.Dropdown, lambda: {"choices": shared_items.list_checkpoint_tiles(shared.opts.sd_checkpoint_dropdown_use_short), "allow_custom_value": True}, refresh=shared_items.refresh_checkpoints, infotext='Model hash'),
-    "sd_checkpoint_load_mode": OptionInfo("Load on Generation", "Checkpoint load mode", gr.Dropdown, {"choices": ["Load on Generation", "Load when selected (instant)"]}).info("Load on Generation updates the controls immediately and waits until Generate to load weights. Instant loads weights when you select a checkpoint, VAE or Text Encoder."),
+    "sd_checkpoint_load_mode": OptionInfo("Load on Generation", "Checkpoint load mode", gr.Dropdown, {"choices": ["Load on Generation", "Load when selected (instant)"]}).info("Load on Generation waits until the next Generate to load the selected weights. Instant loads the checkpoint, VAE or text encoder as soon as the current job finishes, or immediately when idle."),
+    "allow_mid_generation_model_changes": OptionInfo(False, "Allow manual model changes during generation").info("By default, checkpoint, VAE and text encoder changes wait for the entire job, including all batches and X/Y/Z cells. Enable to let later batches or cells use a new selection."),
     "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),

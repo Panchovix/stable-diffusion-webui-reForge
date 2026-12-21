@@ -184,7 +184,6 @@ class UiSettings:
         return str(self._model_rev)
 
     def run_settings(self, *args):
-        changed = []
         pending = []
 
         for key, value, comp in zip(opts.data_labels.keys(), args, self.components):
@@ -196,6 +195,12 @@ class UiSettings:
             if not option.do_not_save and opts.data.get(key, option.default) != value:
                 pending.append((key, value))
 
+        from modules.call_queue import manual_model_selection
+        with manual_model_selection(k for k, _ in pending):
+            return self._apply_settings(pending)
+
+    def _apply_settings(self, pending):
+        changed = []
         reload_pending = [(k, v) for k, v in pending if k in _COALESCED_RELOAD_KEYS]
         if len(reload_pending) <= 1:
             for key, value in pending:
@@ -252,6 +257,11 @@ class UiSettings:
         return opts.dumpjson(include_comments=False), f'{len(changed)} settings changed{": " if changed else ""}{", ".join(changed)}.'
 
     def run_settings_single(self, value, key):
+        from modules.call_queue import manual_model_selection
+        with manual_model_selection((key,)):
+            return self._apply_setting_single(value, key)
+
+    def _apply_setting_single(self, value, key):
         raw_value = value
         value = from_ui_value(key, value)
 

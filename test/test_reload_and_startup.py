@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 from unittest import mock
 
@@ -482,6 +483,52 @@ def settings_reload_checks():
     return checks
 
 
+def manual_selection_checks():
+    from modules import call_queue, fifo_lock, shared, ui_settings
+
+    checks = {}
+    flag = "allow_mid_generation_model_changes"
+    checks["manual model changes wait for the full job by default"] = shared.opts.get_default(flag) is False
+    key = "sd_model_checkpoint"
+    ui = ui_settings.UiSettings()
+    for enabled in (False, True):
+        # Hold the real FIFO like a multi-cell job. Observe the exact point where the
+        # request joins the queue, instead of racing a sleep against the UI worker.
+        joined = threading.Event()
+        results = []
+        callbacks = []
+
+        class ObservedQueue(fifo_lock.FIFOLock):
+            def __enter__(self):
+                joined.set()
+                return super().__enter__()
+
+        def change():
+            results.append(ui.run_settings_single("next.safetensors", key))
+
+        callback = call_queue.wrap_queued_call(lambda: callbacks.append(shared.opts.sd_model_checkpoint))
+        with mock.patch.dict(shared.opts.data, {key: "base.safetensors", flag: enabled}), \
+                mock.patch.object(shared.opts, "save"), \
+                mock.patch.object(ui_settings, "get_value_for_setting", return_value=None), \
+                mock.patch.object(shared.opts.data_labels[key], "onchange", callback):
+            with mock.patch.object(call_queue, "queue_lock", ObservedQueue()):
+                with call_queue.queue_lock:
+                    joined.clear()
+                    worker = threading.Thread(target=change, daemon=True)
+                    worker.start()
+                    assert joined.wait(4), "selection did not reach the generation queue"
+                    expected = "next.safetensors" if enabled else "base.safetensors"
+                    checks[f"during a job the quicksetting honors mid-generation changes={enabled}"] = (
+                        shared.opts.sd_model_checkpoint == expected and not callbacks
+                    )
+                worker.join(4)
+            assert not worker.is_alive(), "model callback tried to acquire its own queue lock"
+            checks[f"one callback after the job with mid-generation changes={enabled}"] = (
+                len(results) == 1 and callbacks == ["next.safetensors"] and shared.opts.sd_model_checkpoint == "next.safetensors"
+            )
+    return checks
+
+
 def main():
     sys.path.insert(0, ROOT)
     with tempfile.TemporaryDirectory() as data:
@@ -491,7 +538,7 @@ def main():
         from modules import shared_init
         shared_init.initialize()
         importlib.import_module("modules.processing")
-        checks = {**reload_checks(), **startup_checks(), **reload_if_changed_checks(), **settings_reload_checks()}
+        checks = {**reload_checks(), **startup_checks(), **reload_if_changed_checks(), **settings_reload_checks(), **manual_selection_checks()}
     for name, ok in checks.items():
         print("ok  " if ok else "FAIL", name)
     print("OK" if all(checks.values()) else "FAIL")

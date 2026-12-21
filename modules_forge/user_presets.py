@@ -1029,9 +1029,16 @@ def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_co
     opts_changed = {}
     warnings = []
     if apply_opts:
-        opts_changed, warnings = _apply_model_opts(preset, clean_name)
-        if save_config and not getattr(shared.cmd_opts, "freeze_settings", False):
-            shared.opts.save(shared.config_filename)
+        from modules.call_queue import manual_model_selection
+        keys = {"sd_model_checkpoint"} if "checkpoint" in preset else set()
+        if "sd_text_encoder" in preset or "text_encoders" in preset:
+            keys.add("sd_text_encoder")
+        if "sd_vae" in preset:
+            keys.add("sd_vae")
+        with manual_model_selection(keys):
+            opts_changed, warnings = _apply_model_opts(preset, clean_name)
+            if save_config and not getattr(shared.cmd_opts, "freeze_settings", False):
+                shared.opts.save(shared.config_filename)
 
     updates = {}
     for field in (*SHARED_TAB_FIELDS, *HIRES_FIELDS):
