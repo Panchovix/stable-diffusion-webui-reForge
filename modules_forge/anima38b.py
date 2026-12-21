@@ -1291,14 +1291,35 @@ class _V2AdapterRun:
         *,
         model_adapter=None,
         model_native_adapter=None,
+        target_device: torch.device | None = None,
+        target_dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         adapter = model_adapter if self.model_managed else self.adapter
         native_adapter = model_native_adapter if self.model_managed else self.native_adapter
         if adapter is None or native_adapter is None:
             raise RuntimeError("Loaded Anima model has no Semantic Connector v2 attached.")
 
-        device = context.device
-        dtype = _native_adapter_dtype(native_adapter)
+        device = target_device if target_device is not None else context.device
+        if getattr(device, "type", None) in ("cpu", "meta"):
+            adapter_dev = _native_adapter_device(native_adapter)
+            if getattr(adapter_dev, "type", None) not in ("cpu", "meta", None):
+                device = adapter_dev
+
+        resident_dtype = None
+        if self.model_managed:
+            time_mlp = getattr(getattr(adapter, "semantic_resampler", None), "time_mlp", None)
+            first_layer = time_mlp[0] if isinstance(time_mlp, nn.Sequential) and len(time_mlp) > 0 else None
+            if first_layer is not None and not getattr(first_layer, "comfy_cast_weights", False):
+                w_dtype = getattr(getattr(first_layer, "weight", None), "dtype", None)
+                if w_dtype in (torch.float16, torch.bfloat16, torch.float32):
+                    resident_dtype = w_dtype
+        if resident_dtype is not None:
+            dtype = resident_dtype
+        elif target_dtype in (torch.float16, torch.bfloat16, torch.float32):
+            dtype = target_dtype
+        else:
+            dtype = _native_adapter_dtype(native_adapter)
+
         if not self.model_managed:
             adapter.to(device=device, dtype=dtype)
         source = context.to(device=device, dtype=dtype)
@@ -1320,7 +1341,8 @@ class _V2AdapterRun:
         if target_weights is not None:
             weights = target_weights.to(device=device, dtype=expanded.dtype).reshape(expanded.shape[0], -1, 1)
             expanded = expanded * weights[:, : expanded.shape[1]]
-        return _pad_context(expanded).to(context.dtype)
+        out_dtype = context.dtype if context.dtype in (torch.float16, torch.bfloat16, torch.float32) else dtype
+        return _pad_context(expanded).to(device=device, dtype=out_dtype)
 
 
 def _register_v2_run(run: _V2AdapterRun) -> int:
@@ -1385,6 +1407,7 @@ def _v2_apply_model_wrapper(executor, x, t, c_concat=None, c_crossattn=None, con
     semantic_states = [_broadcast(s) for s in semantic_states]
     semantic_mask = _broadcast(semantic_mask)
 
+    infer_dtype = base_model.get_dtype_inference() if hasattr(base_model, "get_dtype_inference") else None
     unique_ids = flat_ids.unique().tolist()
     if len(unique_ids) == 1:
         run = _V2_RUNS.get(int(unique_ids[0]))
@@ -1399,6 +1422,8 @@ def _v2_apply_model_wrapper(executor, x, t, c_concat=None, c_crossattn=None, con
             timestep_rows,
             model_adapter=model_adapter,
             model_native_adapter=model_native_adapter,
+            target_device=x.device,
+            target_dtype=infer_dtype,
         )
     else:
         outputs: list[torch.Tensor | None] = [None] * batch_total
@@ -1416,6 +1441,8 @@ def _v2_apply_model_wrapper(executor, x, t, c_concat=None, c_crossattn=None, con
                 timestep_rows[indices],
                 model_adapter=model_adapter,
                 model_native_adapter=model_native_adapter,
+                target_device=x.device,
+                target_dtype=infer_dtype,
             )
             for out_idx, row_idx in enumerate(indices.tolist()):
                 outputs[row_idx] = part[out_idx : out_idx + 1]
@@ -1439,7 +1466,7 @@ def install_v2_hooks(patcher) -> None:
             if cross_attn is None:
                 return out
             device = kwargs["device"]
-            out["c_crossattn"] = comfy.conds.CONDRegular(cross_attn)
+            out["c_crossattn"] = comfy.conds.CONDRegular(cross_attn.to(device))
             out["anima_v2_run"] = comfy.conds.CONDRegular(torch.tensor([[int(run_id)]], dtype=torch.long, device=device))
             target_ids = kwargs.get("t5xxl_ids")
             if target_ids is None:

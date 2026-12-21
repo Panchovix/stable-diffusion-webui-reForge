@@ -89,6 +89,15 @@ class ForgeCanvas {
         this.temp_draw_bg = null;
 
         this._original_alpha = null;
+        this._eraserKeyActive = null;
+        this._heldKeys = new Set();
+        this._tapCandidate = null;
+        this._deferredKeyAction = null;
+        this._wheelUsedDuringHold = false;
+        this._moveKeyHeld = false;
+        this._moveUsedDuringHold = false;
+        this._lastPointerX = null;
+        this._lastPointerY = null;
 
         this.mounted_canvas = null;
         if (typeof onElementMounted === "function") {
@@ -158,6 +167,215 @@ class ForgeCanvas {
         const scribbleSoftnessLabel = document.getElementById(`softnessLabel_${self.uuid}`);
         scribbleSoftness.value = self.scribbleSoftness;
         scribbleSoftnessLabel.textContent = `Brush Softness (${self.scribbleSoftness})`;
+
+        function getOpts() {
+            if (typeof opts !== "undefined" && opts) return opts;
+            if (typeof window !== "undefined" && window.opts) return window.opts;
+            return {};
+        }
+
+        function normalizeWheelSpec(raw, fallback) {
+            const val = (raw === undefined || raw === null || String(raw).trim() === "") ? fallback : String(raw).trim();
+            const low = val.toLowerCase();
+            if (low === "disable" || low === "disabled" || low === "none") return "Disable";
+            if (low === "scroll") return "Scroll";
+            if (low === "ctrl + scroll" || low === "ctrl+scroll" || low === "ctrl") return "Ctrl + Scroll";
+            if (low === "alt + scroll" || low === "alt+scroll" || low === "alt") return "Alt + Scroll";
+            if (low === "shift + scroll" || low === "shift+scroll" || low === "shift") return "Shift + Scroll";
+            const m = /^([a-z0-9\[\]\-\=])\s*\+\s*scroll$/i.exec(val);
+            if (m) return `${m[1].toUpperCase()} + Scroll`;
+            return fallback;
+        }
+
+        function normalizeKeySpec(raw, fallback) {
+            if (raw === undefined || raw === null) raw = fallback;
+            const trimmed = String(raw).trim();
+            if (trimmed === "") return "Disable";
+            const low = trimmed.toLowerCase();
+            if (low === "disable" || low === "disabled" || low === "none") return "Disable";
+            if (low === "ctrl" || low === "control") return "Ctrl";
+            if (low === "alt") return "Alt";
+            if (low === "shift") return "Shift";
+            if (low === "space" || low === "spacebar") return "Space";
+            if (trimmed.length === 1) return trimmed.toLowerCase();
+            return fallback === "" ? "Disable" : normalizeKeySpec(fallback, "");
+        }
+
+        function displayKeySpec(spec) {
+            if (!spec || spec === "Disable") return "";
+            if (spec === "Ctrl" || spec === "Alt" || spec === "Shift" || spec === "Space") return spec;
+            return spec.toUpperCase();
+        }
+
+        function getHotkeys() {
+            const o = getOpts();
+            return {
+                zoom: normalizeWheelSpec(o.forge_canvas_zoom_hotkey, "Scroll"),
+                brushWidth: normalizeWheelSpec(o.forge_canvas_brush_size_hotkey, "W + Scroll"),
+                opacity: normalizeWheelSpec(o.forge_canvas_opacity_hotkey, "A + Scroll"),
+                softness: normalizeWheelSpec(o.forge_canvas_softness_hotkey, "S + Scroll"),
+                eraser: normalizeKeySpec(o.forge_canvas_hotkey_eraser, "Shift"),
+                center: normalizeKeySpec(o.forge_canvas_hotkey_center, "R"),
+                maximize: normalizeKeySpec(o.forge_canvas_hotkey_maximize, "F"),
+                move: normalizeKeySpec(o.forge_canvas_hotkey_move, "Disable"),
+                color: normalizeKeySpec(o.forge_canvas_hotkey_color, "E"),
+                shrinkBrush: normalizeKeySpec(o.forge_canvas_hotkey_shrink_brush, ""),
+                growBrush: normalizeKeySpec(o.forge_canvas_hotkey_grow_brush, ""),
+            };
+        }
+
+        function eventKey(e) {
+            if (!e) return "";
+            const k = e.key || "";
+            if (k === "Control") return "Ctrl";
+            if (k === "Alt" || k === "AltGraph") return "Alt";
+            if (k === "Shift") return "Shift";
+            if (k === " " || e.code === "Space") return "Space";
+            if (e.code && /^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
+            if (k.length === 1) return k.toLowerCase();
+            return k;
+        }
+
+        function isTypingTarget(target) {
+            if (!target) return false;
+            if (target.isContentEditable) return true;
+            const tag = (target.tagName || "").toUpperCase();
+            if (tag === "TEXTAREA") return true;
+            if (tag === "INPUT") {
+                const type = String(target.type || "text").toLowerCase();
+                return !["range", "color", "button", "checkbox", "radio", "file", "submit", "reset"].includes(type);
+            }
+            return false;
+        }
+
+        function wheelLetterFor(spec) {
+            const m = /^([A-Z0-9\[\]\-\=]) \+ Scroll$/.exec(spec || "");
+            return m ? m[1].toLowerCase() : null;
+        }
+
+        function getActiveWheelLetters(hk) {
+            const letters = new Set();
+            if (!self.no_scribbles) {
+                if (!self.scribbleWidthFixed) {
+                    const l = wheelLetterFor(hk.brushWidth);
+                    if (l && self._heldKeys.has(l)) letters.add(l);
+                }
+                if (!self.scribbleAlphaFixed) {
+                    const l = wheelLetterFor(hk.opacity);
+                    if (l && self._heldKeys.has(l)) letters.add(l);
+                }
+                if (!self.scribbleSoftnessFixed) {
+                    const l = wheelLetterFor(hk.softness);
+                    if (l && self._heldKeys.has(l)) letters.add(l);
+                }
+            }
+            return letters;
+        }
+
+        function isConfiguredWheelLetter(key, hk) {
+            if (!key || key.length !== 1 || self.no_scribbles) return false;
+            if (!self.scribbleWidthFixed && wheelLetterFor(hk.brushWidth) === key) return true;
+            if (!self.scribbleAlphaFixed && wheelLetterFor(hk.opacity) === key) return true;
+            if (!self.scribbleSoftnessFixed && wheelLetterFor(hk.softness) === key) return true;
+            return false;
+        }
+
+        function matchesWheelBinding(spec, e, activeWheelLetters) {
+            if (!spec || spec === "Disable") return false;
+            const letter = wheelLetterFor(spec);
+            if (letter) {
+                return self._heldKeys.has(letter) && !e.ctrlKey && !e.altKey && !e.metaKey;
+            }
+            if (spec === "Ctrl + Scroll") {
+                return Boolean(e.ctrlKey) && !e.altKey && !e.shiftKey && !e.metaKey && activeWheelLetters.size === 0;
+            }
+            if (spec === "Alt + Scroll") {
+                return Boolean(e.altKey) && !e.ctrlKey && !e.shiftKey && !e.metaKey && activeWheelLetters.size === 0;
+            }
+            if (spec === "Shift + Scroll") {
+                return Boolean(e.shiftKey) && !e.ctrlKey && !e.altKey && !e.metaKey && activeWheelLetters.size === 0;
+            }
+            if (spec === "Scroll") {
+                return !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && activeWheelLetters.size === 0;
+            }
+            return false;
+        }
+
+        function syncHotkeyTooltips() {
+            const hk = getHotkeys();
+            if (!self.no_scribbles) {
+                const er = displayKeySpec(hk.eraser);
+                if (er) toolbar.title = `[${er}] for Eraser`;
+                else toolbar.removeAttribute("title");
+            }
+            const maxK = displayKeySpec(hk.maximize);
+            maxButton.title = maxK ? `Maximize [${maxK}]` : "Maximize";
+            minButton.title = maxK ? `Minimize [${maxK}]` : "Minimize";
+            const centerK = displayKeySpec(hk.center);
+            centerButton.title = centerK ? `Center Position [${centerK}]` : "Center Position";
+            const colorK = displayKeySpec(hk.color);
+            scribbleColorBlock.title = colorK ? `Color Picker [${colorK}]` : "Color Picker";
+
+            const widthHints = [];
+            if (hk.brushWidth !== "Disable") widthHints.push(`adjust with [${hk.brushWidth}]`);
+            const shrinkK = displayKeySpec(hk.shrinkBrush);
+            const growK = displayKeySpec(hk.growBrush);
+            if (shrinkK || growK) widthHints.push(`keys [${shrinkK || "-"}/${growK || "-"}]`);
+            scribbleWidthBlock.title = widthHints.join("\n");
+
+            const alphaHints = [];
+            if (hk.opacity !== "Disable") alphaHints.push(`adjust with [${hk.opacity}]`);
+            alphaHints.push("function as eraser if 0");
+            scribbleAlphaBlock.title = alphaHints.join("\n");
+
+            scribbleSoftnessBlock.title = hk.softness !== "Disable" ? `adjust with [${hk.softness}]` : "";
+        }
+
+        self.syncHotkeyTooltips = syncHotkeyTooltips;
+
+        function restoreEraser() {
+            if (self._original_alpha !== null) {
+                scribbleAlpha.value = self._original_alpha;
+                self._original_alpha = null;
+                self._eraserKeyActive = null;
+                updateInput(scribbleAlpha);
+                scribbleIndicator.style.border = "1px solid";
+            }
+        }
+
+        function endMoveKeyPan() {
+            if (self._moveKeyHeld) {
+                self._moveKeyHeld = false;
+                self._moveUsedDuringHold = false;
+                if (!self.dragging && !self.drawing) {
+                    imageContainer.style.cursor = "";
+                    drawingCanvas.style.cursor = "";
+                }
+            }
+        }
+
+        function stepBrushWidth(deltaStep) {
+            if (self.no_scribbles || self.scribbleWidthFixed) return;
+            const nextVal = Math.min(100, Math.max(1, (parseInt(scribbleWidth.value, 10) || 1) + deltaStep));
+            scribbleWidth.value = nextVal;
+            updateInput(scribbleWidth);
+        }
+
+        function fireAction(action) {
+            if (action === "center") {
+                centerButton.click();
+            } else if (action === "maximize") {
+                if (maxButton.style.display === "none") minButton.click();
+                else maxButton.click();
+            } else if (action === "color") {
+                if (!self.no_scribbles && !self.scribbleColorFixed) scribbleColor.click();
+            }
+        }
+
+        syncHotkeyTooltips();
+        if (typeof onOptionsChanged === "function") {
+            onOptionsChanged(() => syncHotkeyTooltips());
+        }
 
         const indicatorSize = self.scribbleWidth * 4;
         scribbleIndicator.style.width = `${indicatorSize}px`;
@@ -280,7 +498,8 @@ class ForgeCanvas {
         });
 
         drawingCanvas.addEventListener("pointerdown", (e) => {
-            if (!self.img || e.button !== 0 || self.no_scribbles) return;
+            if (!self.img || e.button !== 0 || self.no_scribbles || self._moveKeyHeld) return;
+            self._tapCandidate = null;
             e.preventDefault();
             drawingCanvas.setPointerCapture(e.pointerId);
             self.drawing = true;
@@ -293,7 +512,7 @@ class ForgeCanvas {
 
         drawingCanvas.addEventListener("pointermove", (e) => {
             if (self.drawing) self.handleDraw(e);
-            if (self.img && !self.drawing && !self.dragging && !self.no_scribbles) {
+            if (self.img && !self.drawing && !self.dragging && !self._moveKeyHeld && !self.no_scribbles) {
                 const rect = container.getBoundingClientRect();
                 resetScribble(e, rect);
                 scribbleIndicator.style.display = "inline-block";
@@ -321,6 +540,7 @@ class ForgeCanvas {
         });
 
         container.addEventListener("pointerdown", (e) => {
+            self._tapCandidate = null;
             const rect = container.getBoundingClientRect();
             const x = e.clientX - rect.left;
             const y = e.clientY - rect.top;
@@ -337,15 +557,28 @@ class ForgeCanvas {
         });
 
         container.addEventListener("pointermove", (e) => {
+            const rect = container.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
             if (self.dragging) {
-                const rect = container.getBoundingClientRect();
-                const x = e.clientX - rect.left;
-                const y = e.clientY - rect.top;
                 self.imgX = x - self.offsetX;
                 self.imgY = y - self.offsetY;
                 self.drawImage();
                 self.dragged_just_now = true;
+            } else if (self._moveKeyHeld && self.img && !self.drawing) {
+                if (self._lastPointerX !== null && self._lastPointerY !== null) {
+                    const dx = x - self._lastPointerX;
+                    const dy = y - self._lastPointerY;
+                    if (dx !== 0 || dy !== 0) {
+                        self.imgX += dx;
+                        self.imgY += dy;
+                        self.drawImage();
+                        self._moveUsedDuringHold = true;
+                    }
+                }
             }
+            self._lastPointerX = x;
+            self._lastPointerY = y;
         });
 
         container.addEventListener("pointerup", (e) => {
@@ -358,45 +591,65 @@ class ForgeCanvas {
 
         container.addEventListener("wheel", (e) => {
             if (!self.img) return;
-            e.preventDefault();
-            const delta = e.deltaY * -0.001;
-            let scale = true;
+            const rawDelta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+            if (!rawDelta) return;
 
-            if (this._held_W) {
-                // Width
-                scribbleWidth.value = parseInt(scribbleWidth.value) - Math.sign(e.deltaY) * 3;
-                updateInput(scribbleWidth);
-                const rect = container.getBoundingClientRect();
-                resetScribble(e, rect);
-                scale = false;
-            }
-            if (this._held_A) {
-                // Alpha (Opacity)
-                scribbleAlpha.value = parseInt(scribbleAlpha.value) - Math.sign(e.deltaY) * 5;
-                updateInput(scribbleAlpha);
-                scale = false;
-            }
-            if (this._held_S) {
-                // Softness
-                scribbleSoftness.value = parseInt(scribbleSoftness.value) - Math.sign(e.deltaY) * 5;
-                updateInput(scribbleSoftness);
-                scale = false;
-            }
-
-            if (!scale) return;
-
+            const hk = getHotkeys();
+            const activeWheelLetters = getActiveWheelLetters(hk);
             const rect = container.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
-            const oldScale = self.imgScale;
-            self.imgScale += delta;
-            self.imgScale = Math.max(0.1, self.imgScale);
-            const newScale = self.imgScale / oldScale;
-            self.imgX = x - (x - self.imgX) * newScale;
-            self.imgY = y - (y - self.imgY) * newScale;
-            self.drawImage();
-            resetScribble(e, rect);
-        });
+            const stepSign = Math.sign(rawDelta);
+            let handled = false;
+            let didNonZoom = false;
+
+            if (!self.no_scribbles && !self.scribbleWidthFixed && matchesWheelBinding(hk.brushWidth, e, activeWheelLetters)) {
+                const nextVal = Math.min(100, Math.max(1, (parseInt(scribbleWidth.value, 10) || 1) - stepSign * 3));
+                scribbleWidth.value = nextVal;
+                updateInput(scribbleWidth);
+                resetScribble(e, rect);
+                if (!self.drawing && !self.dragging && !self._moveKeyHeld) {
+                    scribbleIndicator.style.display = "inline-block";
+                }
+                handled = true;
+                didNonZoom = true;
+            }
+
+            if (!self.no_scribbles && !self.scribbleAlphaFixed && matchesWheelBinding(hk.opacity, e, activeWheelLetters)) {
+                const nextVal = Math.min(100, Math.max(0, (parseInt(scribbleAlpha.value, 10) || 0) - stepSign * 5));
+                scribbleAlpha.value = nextVal;
+                updateInput(scribbleAlpha);
+                handled = true;
+                didNonZoom = true;
+            }
+
+            if (!self.no_scribbles && !self.scribbleSoftnessFixed && matchesWheelBinding(hk.softness, e, activeWheelLetters)) {
+                const nextVal = Math.min(100, Math.max(0, (parseInt(scribbleSoftness.value, 10) || 0) - stepSign * 5));
+                scribbleSoftness.value = nextVal;
+                updateInput(scribbleSoftness);
+                handled = true;
+                didNonZoom = true;
+            }
+
+            if (!didNonZoom && matchesWheelBinding(hk.zoom, e, activeWheelLetters)) {
+                const delta = rawDelta * -0.001;
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                const oldScale = self.imgScale;
+                self.imgScale += delta;
+                self.imgScale = Math.max(0.1, self.imgScale);
+                const newScale = self.imgScale / oldScale;
+                self.imgX = x - (x - self.imgX) * newScale;
+                self.imgY = y - (y - self.imgY) * newScale;
+                self.drawImage();
+                resetScribble(e, rect);
+                handled = true;
+            }
+
+            if (handled) {
+                e.preventDefault();
+                self._wheelUsedDuringHold = true;
+                self._tapCandidate = null;
+            }
+        }, {passive: false});
 
         container.addEventListener("contextmenu", (e) => {
             e.preventDefault();
@@ -441,13 +694,17 @@ class ForgeCanvas {
 
         container.addEventListener("pointerenter", () => {
             self.pointerInsideContainer = true;
+            syncHotkeyTooltips();
             toolbar.style.opacity = "1";
             if (!self.img && !self.no_upload) container.style.cursor = "pointer";
         });
 
         container.addEventListener("pointerleave", () => {
             self.pointerInsideContainer = false;
+            self._lastPointerX = null;
+            self._lastPointerY = null;
             toolbar.style.opacity = "0";
+            endMoveKeyPan();
         });
 
         document.addEventListener("paste", (e) => {
@@ -456,54 +713,179 @@ class ForgeCanvas {
 
         document.addEventListener("keydown", (e) => {
             if (!self.pointerInsideContainer) return;
-            if (e.shiftKey) {
+            if (isTypingTarget(e.target)) return;
+
+            const hk = getHotkeys();
+            const key = eventKey(e);
+            if (!key) return;
+
+            const isModifier = key === "Shift" || key === "Ctrl" || key === "Alt";
+            if (!isModifier) {
+                self._tapCandidate = null;
+            }
+
+            // Ctrl+Z / Ctrl+Y / Ctrl+X always stay active when not combined with Alt/Shift
+            if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+                if (key === "z") {
+                    e.preventDefault();
+                    self.undo();
+                    return;
+                }
+                if (key === "y") {
+                    e.preventDefault();
+                    self.redo();
+                    return;
+                }
+                if (key === "x") {
+                    e.preventDefault();
+                    self.resetImage();
+                    return;
+                }
+            }
+
+            // Hold key for eraser (Shift / Alt / Ctrl)
+            if (!self.no_scribbles && hk.eraser !== "Disable" && key === hk.eraser) {
                 e.preventDefault();
-                if (this._original_alpha === null) this._original_alpha = scribbleAlpha.value;
-                scribbleAlpha.value = 0.0;
-                updateInput(scribbleAlpha);
-                scribbleIndicator.style.border = "2px dotted";
+                if (self._original_alpha === null) {
+                    self._original_alpha = scribbleAlpha.value;
+                    self._eraserKeyActive = hk.eraser;
+                    scribbleAlpha.value = 0.0;
+                    updateInput(scribbleAlpha);
+                    scribbleIndicator.style.border = "2px dotted";
+                }
+            }
+
+            // Modifier-tap actions (e.g. Alt for Center Position or Maximize)
+            if (isModifier && (key === hk.center || key === hk.maximize)) {
+                const onlyThisMod =
+                    (key === "Alt" && !e.ctrlKey && !e.shiftKey && !e.metaKey) ||
+                    (key === "Ctrl" && !e.altKey && !e.shiftKey && !e.metaKey) ||
+                    (key === "Shift" && !e.ctrlKey && !e.altKey && !e.metaKey);
+                if (onlyThisMod && !e.repeat) {
+                    if (key === "Alt") e.preventDefault();
+                    self._tapCandidate = key;
+                    self._wheelUsedDuringHold = false;
+                } else if (!onlyThisMod) {
+                    self._tapCandidate = null;
+                }
                 return;
             }
-            if (e.ctrlKey && e.key === "z") {
-                e.preventDefault();
-                this.undo();
-            }
-            if (e.ctrlKey && e.key === "y") {
-                e.preventDefault();
-                this.redo();
-            }
-            if (e.ctrlKey && e.key === "x") {
-                e.preventDefault();
-                this.resetImage();
-            }
-            if (e.key === "e") {
-                scribbleColor.click();
-            }
-            if (e.key === "r") {
-                centerButton.click();
-            }
-            if (e.key === "f") {
-                if (maxButton.style.display === "none") minButton.click();
-                else maxButton.click();
+
+            if (isModifier) {
+                self._tapCandidate = null;
+                return;
             }
 
-            if (e.key === "w") this._held_W = true;
-            if (e.key === "a") this._held_A = true;
-            if (e.key === "s") this._held_S = true;
+            if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+            const isWheelLetter = isConfiguredWheelLetter(key, hk);
+            const isMoveKey = hk.move !== "Disable" && key === hk.move;
+
+            if (isWheelLetter) {
+                if (!self._heldKeys.has(key)) self._wheelUsedDuringHold = false;
+                self._heldKeys.add(key);
+            }
+
+            if (isMoveKey && self.img) {
+                e.preventDefault();
+                if (!self._moveKeyHeld) {
+                    self._moveKeyHeld = true;
+                    self._moveUsedDuringHold = false;
+                    imageContainer.style.cursor = "grabbing";
+                    drawingCanvas.style.cursor = "grabbing";
+                    scribbleIndicator.style.display = "none";
+                }
+            }
+
+            const matchedAction =
+                key === hk.center ? "center" :
+                key === hk.maximize ? "maximize" :
+                key === hk.color ? "color" :
+                null;
+
+            if (matchedAction) {
+                e.preventDefault();
+                if (isWheelLetter || isMoveKey) {
+                    if (!e.repeat) self._deferredKeyAction = {key, action: matchedAction};
+                } else if (!e.repeat) {
+                    fireAction(matchedAction);
+                }
+                return;
+            }
+
+            if (hk.shrinkBrush !== "Disable" && key === hk.shrinkBrush) {
+                e.preventDefault();
+                if (isWheelLetter) {
+                    if (!e.repeat) self._deferredKeyAction = {key, action: "shrinkBrush"};
+                } else {
+                    stepBrushWidth(-3);
+                }
+                return;
+            }
+
+            if (hk.growBrush !== "Disable" && key === hk.growBrush) {
+                e.preventDefault();
+                if (isWheelLetter) {
+                    if (!e.repeat) self._deferredKeyAction = {key, action: "growBrush"};
+                } else {
+                    stepBrushWidth(3);
+                }
+            }
         });
 
-        document.addEventListener("keyup", () => {
-            this._held_W = false;
-            this._held_A = false;
-            this._held_S = false;
+        document.addEventListener("keyup", (e) => {
+            const hk = getHotkeys();
+            const key = eventKey(e);
 
-            if (this._original_alpha !== null) {
-                scribbleAlpha.value = this._original_alpha;
-                this._original_alpha = null;
-                updateInput(scribbleAlpha);
-                scribbleIndicator.style.border = "1px solid";
+            if (key && self._heldKeys.has(key)) {
+                self._heldKeys.delete(key);
+            }
+
+            if (self._eraserKeyActive && key === self._eraserKeyActive) {
+                restoreEraser();
+            }
+
+            if (self._tapCandidate && key === self._tapCandidate) {
+                const candidate = self._tapCandidate;
+                self._tapCandidate = null;
+                if (self.pointerInsideContainer && !self._wheelUsedDuringHold) {
+                    if (candidate === "Alt") e.preventDefault();
+                    if (candidate === hk.center) fireAction("center");
+                    else if (candidate === hk.maximize) fireAction("maximize");
+                }
+            } else if (key === "Alt" && self._wheelUsedDuringHold) {
+                e.preventDefault();
+            }
+
+            if (self._deferredKeyAction && key === self._deferredKeyAction.key) {
+                const pending = self._deferredKeyAction;
+                self._deferredKeyAction = null;
+                if (self.pointerInsideContainer && !self._wheelUsedDuringHold && !self._moveUsedDuringHold) {
+                    if (pending.action === "shrinkBrush") stepBrushWidth(-3);
+                    else if (pending.action === "growBrush") stepBrushWidth(3);
+                    else fireAction(pending.action);
+                }
+            }
+
+            if (hk.move !== "Disable" && key === hk.move) {
+                endMoveKeyPan();
+            }
+
+            if (self._heldKeys.size === 0 && !self._moveKeyHeld) {
+                self._wheelUsedDuringHold = false;
             }
         });
+
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+            window.addEventListener("blur", () => {
+                self._heldKeys.clear();
+                self._tapCandidate = null;
+                self._deferredKeyAction = null;
+                self._wheelUsedDuringHold = false;
+                restoreEraser();
+                endMoveKeyPan();
+            });
+        }
 
         maxButton.addEventListener("click", () => {
             self.maximize();
@@ -571,12 +953,6 @@ class ForgeCanvas {
         }
 
         if (this.scribbleSoftness <= 0) {
-            ctx.save();
-            ctx.globalCompositeOperation = "destination-out";
-            ctx.globalAlpha = 1.0;
-            ctx.stroke();
-            ctx.restore();
-
             ctx.globalCompositeOperation = "source-over";
             ctx.globalAlpha = drawingAlpha / 100.0;
             ctx.stroke();

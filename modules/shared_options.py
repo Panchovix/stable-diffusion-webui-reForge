@@ -461,6 +461,17 @@ options_templates.update(options_section(('ui_forgecanvas', "Forge Canvas", "ui"
     "forge_canvas_consistent_brush": OptionInfo(False, "Fixed Brush Size").info("disabled: the brush size is <b>pixel-space</b> and stays small when zoomed out. enabled: the brush size is <b>canvas-space</b> and stays big when zoomed in").needs_reload_ui(),
     "forge_canvas_plain": OptionInfo(False, "Plain Background").info("disabled: checkerboard pattern. enabled: solid color").needs_reload_ui(),
     "forge_canvas_plain_color": OptionInfo("#808080", "Solid Color for Plain Background", ui_components.FormColorPicker, {}).needs_reload_ui(),
+    "forge_canvas_zoom_hotkey": OptionInfo("Scroll", "Zoom canvas with scroll wheel", gr.Radio, {"choices": ["Scroll", "Ctrl + Scroll", "Alt + Scroll", "Shift + Scroll", "Disable"]}).info("Modern default is Scroll; Gradio v3 / classic style uses Ctrl + Scroll or Alt + Scroll"),
+    "forge_canvas_brush_size_hotkey": OptionInfo("W + Scroll", "Adjust brush width with scroll wheel", gr.Radio, {"choices": ["W + Scroll", "Scroll", "Ctrl + Scroll", "Alt + Scroll", "Shift + Scroll", "Disable"]}).info("Modern default is W + Scroll; set to Scroll (with Zoom on Ctrl + Scroll or Alt + Scroll) for classic wheel brush sizing"),
+    "forge_canvas_opacity_hotkey": OptionInfo("A + Scroll", "Adjust brush opacity with scroll wheel", gr.Radio, {"choices": ["A + Scroll", "Ctrl + Scroll", "Alt + Scroll", "Shift + Scroll", "Disable"]}),
+    "forge_canvas_softness_hotkey": OptionInfo("S + Scroll", "Adjust brush softness with scroll wheel", gr.Radio, {"choices": ["S + Scroll", "Ctrl + Scroll", "Alt + Scroll", "Shift + Scroll", "Disable"]}),
+    "forge_canvas_hotkey_eraser": OptionInfo("Shift", "Hold key for eraser", gr.Radio, {"choices": ["Shift", "Alt", "Ctrl", "Disable"]}).info("Temporarily sets brush opacity to 0 while held"),
+    "forge_canvas_hotkey_center": OptionInfo("R", "Center / reset view hotkey").info("Single key (e.g. R), modifier tap (Alt or Ctrl), or Disable"),
+    "forge_canvas_hotkey_maximize": OptionInfo("F", "Maximize / fullscreen hotkey").info("Single key (e.g. F, or S for Gradio v3 style) or Disable"),
+    "forge_canvas_hotkey_move": OptionInfo("Disable", "Hold key to pan canvas with cursor").info("Right-click drag always pans; set a key (e.g. F for Gradio v3 style, or Space) to pan while moving the pointer"),
+    "forge_canvas_hotkey_color": OptionInfo("E", "Color picker hotkey").info("Single key (e.g. E) or Disable"),
+    "forge_canvas_hotkey_shrink_brush": OptionInfo("", "Shrink brush width hotkey").info("Optional single key (e.g. Q or [); leave empty to disable"),
+    "forge_canvas_hotkey_grow_brush": OptionInfo("", "Enlarge brush width hotkey").info("Optional single key (e.g. W or ]); leave empty to disable"),
 }))
 
 options_templates.update(options_section(('presets', "Presets", "ui"), {
