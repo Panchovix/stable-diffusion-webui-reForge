@@ -2691,3 +2691,8 @@ ul.options li.item[aria-selected="true"] .inner-item {
     color: var(--color-accent, #f97316);
     font-weight: 700;
 }
+
+/* Keep the panel mounted for infotext, defaults and extensions. */
+.hide-inactive-refiner .reforge-refiner.input-accordion:has(.input-accordion-checkbox:not(:checked)){
+    display: none !important;
+}

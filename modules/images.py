@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import functools
 import pytz
 import io
@@ -20,6 +21,7 @@ import pillow_avif # noqa: F401
 import string
 import json
 import hashlib
+from uuid import uuid4
 
 from modules import sd_samplers, shared, script_callbacks, errors, stealth_infotext, model_dirs
 from modules.paths_internal import roboto_ttf_file
@@ -703,6 +705,10 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
             If a text file is saved for this image, this will be its full path. Otherwise None.
     """
     namegen = FilenameGenerator(p, seed, prompt, image, basename=basename)
+    # Batch can write into its input folder, even when the user keeps the
+    # normal filename pattern. Never replace an input or a previous result.
+    batch_input_stem = getattr(p, "_img2img_batch_input_stem", None)
+    replace_existing = not hasattr(p, "_img2img_batch_input_stem") and opts.save_images_replace_action == "Replace"
 
     # WebP and JPG formats have maximum dimension limits of 16383 and 65535 respectively. switch to PNG which has a much higher limit
     if (image.height > 65535 or image.width > 65535) and extension.lower() in ("jpg", "jpeg") or (image.height > 16383 or image.width > 16383) and extension.lower() == "webp":
@@ -721,12 +727,16 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
     if forced_filename is None:
         if short_filename or seed is None:
             file_decoration = ""
+        elif batch_input_stem is not None:
+            file_decoration = batch_input_stem + namegen.apply("-[generation_number]")
         elif opts.save_to_dirs:
             file_decoration = opts.samples_filename_pattern or "[seed]"
         else:
             file_decoration = opts.samples_filename_pattern or "[seed]-[prompt_spaces]"
 
-        file_decoration = namegen.apply(file_decoration) + suffix
+        if batch_input_stem is None:
+            file_decoration = namegen.apply(file_decoration)
+        file_decoration += suffix
 
         add_number = opts.save_images_add_number or file_decoration == ''
 
@@ -757,32 +767,61 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
     script_callbacks.before_image_saved_callback(params)
 
     image = params.image
-    fullfn = params.filename
     info = params.pnginfo.get(pnginfo_section_name, None)
+    save_txt = opts.save_txt and info is not None
 
-    def _atomically_save_image(image_to_save, filename_without_extension, extension):
-        """
-        save image with .tmp extension to avoid race condition when another process detects new image in the directory
-        """
-        temp_file_path = f"{filename_without_extension}.tmp"
+    def _atomically_save_image(image_to_save, filename_without_extension, extension, with_text=False):
+        directory, stem = os.path.split(filename_without_extension)
+        max_name_len = model_dirs.safe_statvfs_namemax(directory or path)
+        temp_file_path = os.path.join(directory, f".{uuid4().hex}.tmp")
 
-        save_image_with_geninfo(image_to_save, info, temp_file_path, extension, existing_pnginfo=params.pnginfo, pnginfo_section_name=pnginfo_section_name)
-
-        filename = filename_without_extension + extension
-        if shared.opts.save_images_replace_action != "Replace":
+        try:
+            save_image_with_geninfo(image_to_save, info, temp_file_path, extension, existing_pnginfo=params.pnginfo, pnginfo_section_name=pnginfo_section_name)
             n = 0
-            while os.path.exists(filename):
-                n += 1
-                filename = f"{filename_without_extension}-{n}{extension}"
-        os.replace(temp_file_path, filename)
+            while True:
+                number_suffix = f"-{n}" if n else ""
+                stem_limit = max_name_len - len(os.fsencode(number_suffix + extension))
+                if stem_limit < 1:
+                    raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), filename_without_extension)
+                candidate = stem[:stem_limit]
+                while len(os.fsencode(candidate)) > stem_limit:
+                    candidate = candidate[:-1]
+                filename = os.path.join(directory, f"{candidate}{number_suffix}{extension}")
+
+                if replace_existing:
+                    os.replace(temp_file_path, filename)
+                    return filename
+
+                if with_text and os.path.lexists(os.path.splitext(filename)[0] + ".txt"):
+                    n += 1
+                    continue
+
+                try:
+                    # Publish the complete image without allowing concurrent writers to replace it.
+                    try:
+                        os.link(temp_file_path, filename)
+                    except OSError as e:
+                        if e.errno not in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EPERM, errno.EINVAL, errno.EACCES):
+                            raise
+                        # Some output filesystems do not support hard links.
+                        fd = os.open(filename, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                        os.close(fd)
+                        try:
+                            os.replace(temp_file_path, filename)
+                        except OSError:
+                            os.unlink(filename)
+                            raise
+                    return filename
+                except FileExistsError:
+                    n += 1
+        finally:
+            if os.path.lexists(temp_file_path):
+                os.unlink(temp_file_path)
 
     fullfn_without_extension, extension = os.path.splitext(params.filename)
-    if hasattr(os, 'statvfs'):
-        max_name_len = model_dirs.safe_statvfs_namemax(path, default=255)
-        fullfn_without_extension = fullfn_without_extension[:max_name_len - max(4, len(extension))]
-        params.filename = fullfn_without_extension + extension
-        fullfn = params.filename
-    _atomically_save_image(image, fullfn_without_extension, extension)
+    fullfn = _atomically_save_image(image, fullfn_without_extension, extension, with_text=save_txt)
+    params.filename = fullfn
+    fullfn_without_extension = os.path.splitext(fullfn)[0]
 
     image.already_saved_as = fullfn
 
@@ -806,7 +845,7 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
         except Exception as e:
             errors.display(e, "saving image as downscaled JPG")
 
-    if opts.save_txt and info is not None:
+    if save_txt:
         txt_fullfn = f"{fullfn_without_extension}.txt"
         with open(txt_fullfn, "w", encoding="utf8") as file:
             file.write(f"{info}\n")

@@ -1871,6 +1871,8 @@ def bind_demo(demo, settings, load_hooks=None):
         wire_apply(quickbar.dropdown.input, quickbar.dropdown, status_targets)
         wire_apply(quickbar.apply_btn.click, quickbar.inline_select, status_targets)
 
+        # A failed save leaves the baseline untouched, keeping the leave warning active.
+        quickbar.baseline.change(fn=None, js="() => reforgeDrafts.clear('inline')", show_progress=False)
         draft_outputs = [*inline_fields, quickbar.baseline]
 
         def render_inline(preset, name):
@@ -2149,6 +2151,7 @@ def bind_demo(demo, settings, load_hooks=None):
         wire_apply(qs_preset.input, qs_preset, status_targets)
 
     if editor is not None:
+        editor.baseline.change(fn=None, js="() => reforgeDrafts.clear('manager')", show_progress=False)
         wire_apply(editor.apply_btn.click, editor.select, status_targets)
         saved_event = editor.bind_demo_events(demo, tabs, sync_dropdowns, refresh_from_editor, status_targets)
         if quickbar is not None:

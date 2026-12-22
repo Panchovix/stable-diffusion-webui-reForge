@@ -1367,6 +1367,12 @@ class Api:
             if k not in shared.opts.data_labels:
                 raise HTTPException(status_code=422, detail=f"Unknown option: {k}")
             info = shared.opts.data_labels[k]
+            if k == "reference_max_side":
+                from modules_forge.qwen21 import reference_side_limit
+                try:
+                    reference_side_limit(v)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
             if k == "sd_model_checkpoint" and v is not None and not isinstance(v, str):
                 raise HTTPException(status_code=422, detail="sd_model_checkpoint must be a string")
             if hasattr(info, "default") and info.default is not None and not shared.opts.same_type(v, info.default):

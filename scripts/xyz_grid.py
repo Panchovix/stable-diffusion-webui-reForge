@@ -781,24 +781,25 @@ class Script(scripts.Script):
         # `for` loop.
         first_axes_processed = 'z'
         second_axes_processed = 'y'
-        if x_opt.cost > y_opt.cost and x_opt.cost > z_opt.cost:
-            first_axes_processed = 'x'
-            if y_opt.cost > z_opt.cost:
-                second_axes_processed = 'y'
-            else:
-                second_axes_processed = 'z'
-        elif y_opt.cost > x_opt.cost and y_opt.cost > z_opt.cost:
-            first_axes_processed = 'y'
-            if x_opt.cost > z_opt.cost:
-                second_axes_processed = 'x'
-            else:
-                second_axes_processed = 'z'
-        elif z_opt.cost > x_opt.cost and z_opt.cost > y_opt.cost:
-            first_axes_processed = 'z'
-            if x_opt.cost > y_opt.cost:
-                second_axes_processed = 'x'
-            else:
-                second_axes_processed = 'y'
+        if opts.xyz_use_cost:
+            if x_opt.cost > y_opt.cost and x_opt.cost > z_opt.cost:
+                first_axes_processed = 'x'
+                if y_opt.cost > z_opt.cost:
+                    second_axes_processed = 'y'
+                else:
+                    second_axes_processed = 'z'
+            elif y_opt.cost > x_opt.cost and y_opt.cost > z_opt.cost:
+                first_axes_processed = 'y'
+                if x_opt.cost > z_opt.cost:
+                    second_axes_processed = 'x'
+                else:
+                    second_axes_processed = 'z'
+            elif z_opt.cost > x_opt.cost and z_opt.cost > y_opt.cost:
+                first_axes_processed = 'z'
+                if x_opt.cost > y_opt.cost:
+                    second_axes_processed = 'x'
+                else:
+                    second_axes_processed = 'y'
 
         grid_infotext = [None] * (1 + len(zs))
 

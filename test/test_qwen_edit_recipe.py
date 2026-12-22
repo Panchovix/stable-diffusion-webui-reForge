@@ -233,6 +233,46 @@ def run_checks():
     )
     _, _, resized = run21([img2], {"qwen21_edit": 128})
     checks["Qwen 2.1 uses the specified reference resolution"] = resized[0]["reference_latents"][0].shape[-2:] == (16, 16)
+    from unittest import mock
+    from modules import shared
+    wide = Image.new("RGB", (512, 128))
+    tall = Image.new("RGB", (128, 512))
+    control = make_p([wide])
+    native_pipeline.conds(control, FakeClip(), "a mug", "", 4)
+    with mock.patch.dict(shared.opts.data, {"reference_max_side": 256.0}):
+        limited, vis, _ = run21([wide, tall])
+        shape_limit = [[1, 64, 256, 3], [1, 256, 64, 3]]
+        checks["Qwen 2.1 caps either long side once for vision and VAE"] = (
+            limited.sd_model.forge_objects.vae.seen == shape_limit
+            and [seen[1] for seen in vis.seen] == [shape_limit, shape_limit]
+            and limited.extra_generation_params.get("Reference max side") == 256
+        )
+        small, _, _ = run21([img2], {"qwen21_edit": 0})
+        checks["reference cap does not enlarge aligned originals or enable a disabled recipe"] = (
+            small.sd_model.forge_objects.vae.seen == [[1, 64, 64, 3]]
+            and not run21([wide], {"qwen21_edit": False})[0].sd_model.forge_objects.vae.seen
+            and "Reference max side" not in run21([])[0].extra_generation_params
+        )
+        prior = make_p([wide])
+        native_pipeline.conds(prior, FakeClip(), "a mug", "", 4)
+        checks["Qwen Image 2.1 cap is not applied to the Qwen Edit Plus recipe"] = (
+            "Reference max side" not in prior.extra_generation_params
+            and prior.sd_model.forge_objects.vae.seen == control.sd_model.forge_objects.vae.seen
+        )
+    with mock.patch.dict(shared.opts.data, {"reference_max_side": 0}):
+        original, _, _ = run21([wide], {"qwen21_edit": 256})
+        checks["disabled cap preserves the target area in qwen21_edit"] = (
+            original.sd_model.forge_objects.vae.seen == [[1, 128, 512, 3]]
+            and "Reference max side" not in original.extra_generation_params
+        )
+    for bad_limit in (-32, 17, 4128, 256.1, True):
+        with mock.patch.dict(shared.opts.data, {"reference_max_side": bad_limit}):
+            try:
+                run21([wide])
+            except ValueError as ex:
+                checks[f"invalid Qwen reference limit {bad_limit}"] = "reference_max_side" in str(ex)
+            else:
+                checks[f"invalid Qwen reference limit {bad_limit}"] = False
     from comfy.text_encoders.qwen_image21 import QwenImage21Tokenizer
     tokenizer = QwenImage21Tokenizer()
     class VisionClip(FakeClip):

@@ -588,7 +588,7 @@ def media(p, index, infotext, saved=None):
     else:
         return []
     if saved is not None:
-        media.save(result, os.path.splitext(saved)[0] + media.extension(result))
+        media.save(result, os.path.splitext(saved)[0] + media.extension(result), sample=True)
     elif not getattr(p, 'is_api', False):
         media.save(result, media.temp_file(result))
     return [result]
@@ -789,7 +789,14 @@ def references(p, family):
         sd_vae.apply_vae_reflective_padding(vae)
     if prepare:
         name, function, args = encode[0]
-        encoder = call(name, function, **keywords(name, dict(vae=vae, images=pixels), args))
+        inputs = dict(vae=vae, images=pixels)
+        if name == 'qwen21_edit':
+            from modules import shared
+            limit = shared.opts.reference_max_side
+            inputs['max_side'] = limit
+            if limit:
+                p.extra_generation_params['Reference max side'] = limit
+        encoder = call(name, function, **keywords(name, inputs, args))
         p.extra_generation_params['Reference images'] = len(pixels)
         return encoder
     latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []

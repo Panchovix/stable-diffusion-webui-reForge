@@ -1,0 +1,180 @@
+import importlib.util
+from itertools import product
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+from unittest import mock
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_gallery_seeds():
+    from modules import processing, scripts, shared, txt2img
+    from modules.processing_scripts.seed import ScriptSeed
+
+    def infotext(seed, subseed):
+        return f"a cat\nSteps: 20, Size: 64x64, Seed: {seed}, Variation seed: {subseed}"
+
+    seed_script = ScriptSeed()
+    seed_script.filename = __file__
+    seed_script.args_from = 1
+    seed_script.args_to = 7
+    runner = scripts.ScriptRunner()
+    runner.alwayson_scripts = [seed_script]
+    source = [Image.new("RGB", (64, 64), (i, 0, 0)) for i in range(4)]
+    gallery = [(im, None) for im in source]
+    info = json.dumps({
+        "index_of_first_image": 1,
+        "infotexts": ["grid", infotext(11, 21), infotext(12, 22)],
+        "all_seeds": [11, 12], "all_subseeds": [21, 22], "seed": 11, "subseed": 21,
+    })
+    req = SimpleNamespace(username="test")
+
+    expected = []
+    result_image = Image.new("RGB", (80, 80))
+
+    def finish_processing(p):
+        assert (p.batch_size, p.n_iter, p.do_not_save_grid, p.enable_hr) == (1, 1, True, True)
+        assert (p.seed, p.subseed) == expected.pop(0)
+        assert p.subseed_strength == 0.5
+        processing.fix_seed(p)
+        text = infotext(p.seed, p.subseed)
+        return processing.Processed(p, [result_image], p.seed, text, subseed=p.subseed)
+
+    def upscale(index, seed=91, subseed=92, images=gallery, generation_info=info):
+        return txt2img.txt2img_upscale_function(
+            "test", req, images, index, generation_info,
+            "a cat", "", [], 3, 4, 7.0, 64, 64, False, 0.5, 1.25, "Latent",
+            0, 0, 0, "Use same checkpoint", "Use same sampler", "Use same scheduler",
+            "", "", 0.0, 0.0, "Use same", "Use same", [],
+            0, seed, True, subseed, 0.5, 0, 0,
+        )
+
+    assert shared.opts.txt2img_upscale_same_seed is True
+    with mock.patch.object(scripts, "scripts_txt2img", runner), \
+         mock.patch.object(processing, "process_images", side_effect=finish_processing), \
+         mock.patch.dict(shared.opts.data, {"hires_button_gallery_inset": False}):
+        expected.append(("12", "22"))
+        items, text, html, _ = upscale("2")
+        data = json.loads(text)
+        assert items[2] is result_image and len(items) == 4
+        assert data["all_seeds"] == [11, 12] and data["all_subseeds"] == [21, 22]
+        assert data["infotexts"][2] == infotext(12, 22) and "Seed: 12" in html
+
+        with mock.patch.dict(shared.opts.data, {
+            "txt2img_upscale_same_seed": False, "hires_button_gallery_inset": True,
+        }):
+            expected.append((91, 92))
+            items, text, _, _ = upscale(1)
+        data = json.loads(text)
+        assert items[2] is result_image and len(items) == 5
+        assert data["all_seeds"] == [11, 91, 12] and data["all_subseeds"] == [21, 92, 22]
+        assert data["infotexts"][1:] == [infotext(11, 21), infotext(91, 92), infotext(12, 22)]
+
+        expected.append(("91", "92"))
+        _, text, _, _ = upscale(2, images=items, generation_info=text)
+        assert json.loads(text)["infotexts"][2] == infotext(91, 92)
+
+        with mock.patch.dict(shared.opts.data, {"txt2img_upscale_same_seed": False}), \
+             mock.patch.object(processing.random, "randrange", side_effect=[71, 72]) as rand:
+            expected.append((-1, -1))
+            _, text, _, _ = upscale(-1, seed=-1, subseed=-1)
+            assert rand.call_count == 2
+        data = json.loads(text)
+        assert data["seed"] == 71 and data["subseed"] == 72
+        assert data["all_seeds"] == [71, 12] and data["all_subseeds"] == [72, 22]
+        assert data["infotexts"][1] == infotext(71, 72)
+
+        with mock.patch.dict(shared.opts.data, {
+            "txt2img_upscale_same_seed": False, "hires_button_gallery_inset": True,
+        }):
+            expected.append((91, 92))
+            items, text, _, _ = upscale(0, images=gallery[:1], generation_info="{}")
+        data = json.loads(text)
+        assert len(items) == 2 and items[1] is result_image
+        assert data["infotexts"] == [None, infotext(91, 92)]
+        assert data["all_seeds"] == [-1, 91] and data["all_subseeds"] == [-1, 92]
+
+        for idx, source_items in ((0, gallery), (0, gallery[:1]), (3, gallery)):
+            returned, text, html, _ = upscale(idx, images=source_items)
+            assert returned is source_items and text == info and "Unable to upscale" in html
+
+    assert not expected
+    print("OK gallery: source seed, form seed, random seed, insert, replacement, grid and control safeguards")
+
+
+def check_xyz_order():
+    from modules import processing, shared
+
+    spec = importlib.util.spec_from_file_location("xyz_grid_settings_tested", ROOT / "scripts/xyz_grid.py")
+    xyz = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(xyz)
+    script = xyz.Script()
+    script.current_axis_options = [
+        xyz.AxisOption("Nothing", str, lambda *args: None),
+        xyz.AxisOption("Test X", int, xyz.apply_field("test_x"), cost=1.0),
+        xyz.AxisOption("Test Y", int, xyz.apply_field("test_y"), cost=0.7),
+        xyz.AxisOption("Test Z", int, xyz.apply_field("test_z")),
+    ]
+    executed = []
+
+    def process_cell(p):
+        coord = p.test_x, p.test_y, p.test_z
+        executed.append(coord)
+        text = str(coord)
+        return processing.Processed(p, [Image.new("RGB", (8, 8), coord)], seed=1, info=text)
+
+    def run():
+        executed.clear()
+        p = processing.StableDiffusionProcessingTxt2Img(prompt="test", seed=1, width=8, height=8)
+        result = script.run(
+            p, 1, "1,2", [], 2, "3,4", [], 3, "5,6", [],
+            False, False, False, 0, True, False, True, False, False, False, 0, True,
+        )
+        return list(executed), [im.getpixel((0, 0)) for im in result.images[1:]], result.infotexts[1:]
+
+    assert shared.opts.xyz_use_cost is True
+    with mock.patch.object(xyz, "process_images", side_effect=process_cell), \
+         mock.patch.object(processing, "create_infotext", return_value="grid"), \
+         mock.patch.object(xyz.modules.sd_models, "reload_model_weights"), \
+         mock.patch.object(xyz.modules.sd_vae, "reload_vae_weights"), \
+         mock.patch.dict(shared.opts.data, {"return_grid": False, "grid_save": False}):
+        optimized, pixels_optimized, texts_optimized = run()
+        with mock.patch.dict(shared.opts.data, {"xyz_use_cost": False}):
+            manual, pixels_manual, texts_manual = run()
+
+    expected_manual = [(x, y, z) for z, y, x in product((5, 6), (3, 4), (1, 2))]
+    assert optimized == list(product((1, 2), (3, 4), (5, 6)))
+    assert manual == pixels_optimized == pixels_manual == expected_manual
+    assert texts_optimized == texts_manual == list(map(str, expected_manual))
+    print("OK XYZ: runtime setting controls time order and preserves grid coordinates and infotext")
+
+
+def main():
+    sys.path.insert(0, str(ROOT))
+    with tempfile.TemporaryDirectory() as data:
+        sys.argv = [
+            str(ROOT / "launch.py"), "--always-cpu", "--skip-torch-cuda-test",
+            "--skip-load-model-at-start", "--no-download-sd-model", "--data-dir", data,
+        ]
+        from modules_forge import bootstrap
+        bootstrap.initialize()
+        from modules import shared_init
+        shared_init.initialize()
+        check_gallery_seeds()
+        check_xyz_order()
+
+
+def test_gallery_xyz_settings():
+    import subprocess
+
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+if __name__ == "__main__":
+    main()

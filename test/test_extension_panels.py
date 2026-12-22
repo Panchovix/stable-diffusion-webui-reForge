@@ -36,7 +36,7 @@ function boot(key, initial, enabled, delayed, blocked = false) {
     };
     const context = {
         onElementMounted: (sel, fn) => { handlers[sel] = fn; },
-        onUiLoaded() {}, location: {pathname: '/ui/'},
+        onOptionsChanged() {}, onUiLoaded() {}, location: {pathname: '/ui/'},
         localGet: k => blocked ? null : storage.get(k),
         localSet: (k,v) => {if (!blocked) storage.set(k,v);},
         queueMicrotask: fn => fn(),

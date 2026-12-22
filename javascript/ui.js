@@ -271,6 +271,7 @@ function showRestoreProgressButton(tabname, show) {
 }
 
 function submit_tab(tabname, args, outputCount) {
+    if (typeof reforgeDrafts !== "undefined") reforgeDrafts.clear(tabname);
     clearTabSubmitPending(tabname);
     showSubmitButtons(tabname, false);
 
@@ -555,6 +556,7 @@ onOptionsChanged(function() {
 let txt2img_textarea, img2img_textarea = undefined;
 
 function restart_reload() {
+    if (typeof reforgeDrafts !== "undefined") reforgeDrafts.stop();
     document.body.style.backgroundColor = "var(--background-fill-primary)";
     // hide the page instead of replacing it: Gradio 4 keeps updating its components until the reload and logs an
     // error for each one that is no longer in the document

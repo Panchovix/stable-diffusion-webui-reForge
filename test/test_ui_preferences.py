@@ -22,6 +22,11 @@ def run_checks():
         assert getattr(shared.opts, key) is False, key
     assert shared.opts.quicksettings_accordion == "Off" and shared.opts.prompt_box_style == "Default"
     assert shared.opts.video_preset == "Automatic"
+    assert shared.opts.reference_max_side == 0
+    for key in ("txt2img_upscale_same_seed", "xyz_use_cost", "show_refiner"):
+        assert getattr(shared.opts, key) is True, key
+    for key in ("confirm_leave", "video_save_frames", "img2img_batch_use_original_name"):
+        assert getattr(shared.opts, key) is False, key
     assert family_controls.resolution_step() == 8
     assert family_controls.resolution_step(SimpleNamespace(size_multiple=16)) == 16
     with patch.dict(shared.opts.data, res_step="32"):

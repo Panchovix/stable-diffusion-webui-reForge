@@ -120,6 +120,7 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
 options_templates.update(options_section(('saving-media', "Saving video / audio", "saving"), {
     "video_codec": OptionInfo("h264", "Video codec", gr.Radio, {"choices": ["h264", "h265"]}).info("codec for saved MP4 videos; h265 falls back to h264 if HEVC encoding is unavailable"),
     "video_preset": OptionInfo("Automatic", "Video encoding preset", gr.Dropdown, {"choices": list(media.VIDEO_PRESETS)}).info("Adjust MP4 encoding speed and compression for libx264 and libx265. Automatic keeps the encoder default."),
+    "video_save_frames": OptionInfo(False, "Save individual video frames as PNG files").info("Save numbered frames in a separate folder beside each saved video. This can use considerably more disk space than the video itself."),
     "video_player_loop": OptionInfo(False, "Loop generated videos in the output player").info("Playback only. Does not change the saved video."),
     "video_crf": OptionInfo(18, "Video CRF quality", gr.Slider, {"minimum": 0, "maximum": 51, "step": 1}).info("Constant Rate Factor for MP4 encoding (lower = higher quality and larger file, default 18)"),
     "audio_format": OptionInfo("flac", "Audio output format", gr.Radio, {"choices": ["flac", "wav", "mp3"]}).info("format for saved audio files; mp3 falls back to flac if the MP3 encoder is unavailable"),
@@ -237,6 +238,7 @@ options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),
     "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", ui_components.DropdownMulti, lambda: {"choices": shared_items.module_choices(shared_items.sd_text_encoder_items()), "allow_custom_value": False, "max_choices": 4}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model(s): Automatic = match checkpoint; None = built-in only; select 1 or up to 4 loose TE files to combine them"),
+    "reference_max_side": OptionInfo(0, "Qwen Image 2.1 maximum reference side (px)", gr.Slider, {"minimum": 0, "maximum": 4096, "step": 32}).info("0 keeps the recipe size. Caps the longest side after applying the target area, using the same size for vision and VAE. Output dimensions stay unchanged."),
     "sd_text_encoder_show_checkpoints": OptionInfo(False, "Show checkpoints in the Text Encoder list").info("Include full checkpoints and unclassified files from checkpoint directories. Saved selections remain available when disabled."),
     "family_auto_apply_defaults": OptionInfo(False, "Auto-apply family defaults when switching native model").info("when enabled, switching to a different native checkpoint updates steps, CFG, shift, and empty negative prompt automatically"),
     "enable_quantization": OptionInfo(False, "Enable quantization in K samplers for sharper and cleaner results. This may change existing seeds").needs_reload_ui(),
@@ -325,6 +327,7 @@ options_templates.update(options_section(('img2img', "img2img", "sd"), {
     "return_mask": OptionInfo(False, "For inpainting, include the greyscale mask in results for web"),
     "return_mask_composite": OptionInfo(False, "For inpainting, include masked composite in results for web"),
     "img2img_batch_show_results_limit": OptionInfo(32, "Show the first N batch img2img results in UI", gr.Slider, {"minimum": -1, "maximum": 1000, "step": 1}).info('0: disable, -1: show all images. Too many images can cause lag'),
+    "img2img_batch_use_original_name": OptionInfo(False, "Use input filenames in img2img Batch").info("Keep the source name even when using the default output directory. An explicit Batch output directory already uses the source name."),
     "img2img_batch_process_order": OptionInfo("Natural (A to Z)", "Batch img2img process order", gr.Dropdown, {"choices": IMG2IMG_BATCH_ORDER_CHOICES}),
     "overlay_inpaint": OptionInfo(True, "Overlay original for inpaint").info("when inpainting, overlay the original image over the areas that weren't inpainted."),
     "img2img_inpaint_precise_mask": OptionInfo(False, "High precision inpaint mask blur and compositing", infotext="High precision mask").info("Keep the mask in FP32 when blurring and blending. Uses more system RAM."),
@@ -453,12 +456,15 @@ options_templates.update(options_section(('ui_gallery', "Gallery", "ui"), {
     "sd_webui_modal_lightbox_toolbar_opacity": OptionInfo(0.9, "Full page image viewer: tool bar opacity", gr.Slider, {"minimum": 0.0, "maximum": 1, "step": 0.01}, onchange=shared.reload_gradio_theme).info('for mouse only').needs_reload_ui(),
     "gallery_height": OptionInfo("", "Gallery height", gr.Textbox).info("can be any valid CSS value, for example 768px or 20em").needs_reload_ui(),
     "open_dir_button_choice": OptionInfo("Subdirectory", "What directory the [📂] button opens", gr.Radio, {"choices": ["Output Root", "Subdirectory", "Subdirectory (even temp dir)"]}),
+    "txt2img_upscale_same_seed": OptionInfo(True, "Use the selected image's seed for gallery upscale [✨]").info("Turn off to use the current Seed and Variation seed fields instead."),
     "hires_button_gallery_inset": OptionInfo(False, "Insert [✨] hires button results to gallery").info("when False the original first pass image is replaced by the results"),
 }))
 
 options_templates.update(options_section(('ui_alternatives', "UI alternatives", "ui"), {
+    "xyz_use_cost": OptionInfo(True, "Optimize X/Y/Z plot execution order").info("Group expensive changes such as checkpoint swaps. Turn off to step through X first, then Y, then Z. The grid layout stays the same."),
     "prompt_box_style": OptionInfo("Default", "Prompt layout", gr.Radio, {"choices": ["Default", "Scrollable", "Accordion"]}).info("Use auto-growing prompts, resizable text areas with scrollbars, or one collapsible prompt panel. Works with Compact prompt layout.").needs_reload_ui(),
     "quicksettings_accordion": OptionInfo("Off", "Quicksettings accordion", gr.Radio, {"choices": ["Off", "Opened", "Closed"]}).info("Optionally collapse the top bar. This browser remembers changes to its initial state.").needs_reload_ui(),
+    "show_refiner": OptionInfo(True, "Show the Refiner panel when inactive").info("An enabled Refiner always remains visible, including when restored from generation parameters."),
     "compact_prompt_box": OptionInfo(False, "Compact prompt layout").info("puts prompt and negative prompt inside the Generate tab, leaving more vertical space for the image on the right").needs_reload_ui(),
     "samplers_in_dropdown": OptionInfo(True, "Use dropdown for sampler selection instead of radio group").needs_reload_ui(),
     "dimensions_and_batch_together": OptionInfo(True, "Show Width/Height and Batch sliders in same row").needs_reload_ui(),
@@ -520,6 +526,7 @@ options_templates.update(options_section(('ui', "User interface", "ui"), {
     "send_image_info_not_ui": OptionInfo(False, "Use the selected image's parameters for Send to").info("Read the gallery result instead of the current form in txt2media and img2img. Grids and results without parameters leave the destination fields unchanged.").needs_reload_ui(),
     "allow_i2i_send_info": OptionInfo(False, "Send parameters from img2img").info("Include generation fields when sending an img2img result to Inpaint or img2img, and show Send to txt2media.").needs_reload_ui(),
     "send_size": OptionInfo(True, "Send size when sending prompt or image to another interface"),
+    "confirm_leave": OptionInfo(False, "Warn before leaving with unsaved edits").info("Ask before closing or refreshing a tab with unsubmitted prompts, unapplied settings or preset edits. The Reload UI button bypasses the warning."),
     "ctrl_enter_interrupt": OptionInfo(False, "Ctrl+Enter only interrupts while generating").info("Do not start a replacement job. When idle, Ctrl+Enter still generates."),
     "no_spellcheck": OptionInfo(False, "Disable spellcheck and autocorrect in prompts"),
     "undo_redo": OptionInfo(False, "Enable prompt undo and redo history").info("Ctrl+Z to undo. Ctrl+Y or Ctrl+Shift+Z to redo. History stays in memory for each prompt until this page is closed."),

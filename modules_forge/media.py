@@ -3,6 +3,7 @@ import io
 import logging
 import math
 import os
+import shutil
 import tempfile
 import types
 from fractions import Fraction
@@ -287,7 +288,46 @@ def extension(result):
     return f'.{audio_writer()[0]}' if result.kind == 'audio' else '.mp4'
 
 
-def save(result, path):
+def _remove_frames(folder):
+    try:
+        shutil.rmtree(folder)
+    except OSError as err:
+        logger.warning("Could not remove incomplete video frames in '%s': %s", folder, err)
+
+
+def _save_video_frames(frames, video_path):
+    import numpy
+    from PIL import Image
+    from modules import model_dirs
+
+    parent = os.path.dirname(video_path) or '.'
+    parent = model_dirs.validate_output_dir(parent, label="video frames").normalized
+    count, height, width, channels = frames.shape
+    raw_bytes = height * (width * channels + 1)
+    # Allow for PNG scanlines, worst-case compression overhead and filesystem allocation.
+    # Leave a raw-video-sized allowance for the subsequent MP4 write.
+    required = count * (2 * raw_bytes + raw_bytes // 100 + 8192)
+    free = shutil.disk_usage(parent).free
+    if free < required:
+        raise OSError(f"need about {required:,} bytes, only {free:,} bytes available")
+
+    stem = os.path.splitext(os.path.basename(video_path))[0]
+    stem_limit = max(0, model_dirs.safe_statvfs_namemax(parent) - 32)
+    while len(os.fsencode(stem)) > stem_limit:
+        stem = stem[:-1]
+    folder = tempfile.mkdtemp(prefix=f'{stem}.frames-', dir=parent)
+    digits = max(5, len(str(count - 1)))
+    try:
+        for i, frame in enumerate(frames):
+            with open(os.path.join(folder, f'{i:0{digits}d}.png'), 'xb') as file:
+                Image.fromarray(numpy.asarray(frame)).save(file, format='PNG', compress_level=1)
+    except BaseException:
+        _remove_frames(folder)
+        raise
+    return folder
+
+
+def save(result, path, *, sample=False):
     stem, _ = os.path.splitext(path)
     if result.kind == 'audio':
         fmt, writer = audio_writer()
@@ -301,7 +341,21 @@ def save(result, path):
         result.path = target
         return target
     actual_path = f'{stem}.mp4'
-    mp4(result, actual_path, result.infotext)
+    frames_folder = None
+    if sample:
+        from modules import shared
+
+        if getattr(shared.opts, 'video_save_frames', False):
+            try:
+                frames_folder = _save_video_frames(result.frames, actual_path)
+            except (OSError, ValueError) as err:
+                logger.warning("Could not export video frames for '%s': %s", actual_path, err)
+    try:
+        mp4(result, actual_path, result.infotext)
+    except BaseException:
+        if frames_folder is not None:
+            _remove_frames(frames_folder)
+        raise
     result.path = actual_path
     return actual_path
 

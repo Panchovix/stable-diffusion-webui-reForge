@@ -100,6 +100,11 @@ function setupAccordion(accordion, attempts = 100) {
     if (accordion.extensionPanelOpen !== undefined) accordion.restorePanelOpen(accordion.extensionPanelOpen);
 }
 
+// Only the presentation changes. Pasting parameters can still check a hidden Refiner.
+onOptionsChanged(function() {
+    document.documentElement.classList.toggle("hide-inactive-refiner", opts.show_refiner === false);
+});
+
 onUiLoaded(function() {
     for (var accordion of gradioApp().querySelectorAll('.input-accordion')) {
         setupAccordion(accordion);
