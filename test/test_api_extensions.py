@@ -208,6 +208,7 @@ def run_checks(data):
             "token_merging_downsample": [0, 5, 2.75, False, "4"],
             "token_merging_no_rand": [None, 1],
             "txt2img_upscale_single_batch": [None, "true"],
+            "video_container": [None, "webm", "MP4", "", False, 0, [], {}],
             "video_profile": [None, "ultrafast", "main10", []],
             "sdxl_zero_neg": [None, 1],
             "strip_whitespaces": [None, "false"],

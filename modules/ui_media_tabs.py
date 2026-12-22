@@ -106,7 +106,7 @@ def players(found, index=0):
         return gr.update(), gr.update()
     video = videos[index] if index < len(videos) else None
     audio = audios[index] if index < len(audios) else None
-    return gr.update(value=video, visible=video is not None), gr.update(value=audio, visible=audio is not None)
+    return ui_common.video_player(video), gr.update(value=audio, visible=audio is not None)
 
 
 def selected_media(tabname):
@@ -482,7 +482,7 @@ def create_tab(tabname):
 
             output_panel = ui_common.create_output_panel(tabname, _tab_outdir(tabname), toprow, send_to=('txt2img', 'img2img', 'inpaint', 'extras', '3d') if tabname == 'video' else False)
             output_panel.generation_info_button.click(fn=selected_media(tabname), _js="function(x, y){ return [x, selected_gallery_index()] }", inputs=[output_panel.generation_info, output_panel.infotext],
-                                                      outputs=[output_panel.video, output_panel.audio], show_progress=False)
+                                                      outputs=[output_panel.video, output_panel.audio], show_progress=False, trigger_mode="always_last")
             output_panel.save.click(
                 fn=call_queue.wrap_gradio_call_no_job(lambda js_data, _a, _b, idx, t=tabname: save_media(t, js_data, False, idx)),
                 _js="(x, y, z, w) => [x, y, z, selected_gallery_index()]",

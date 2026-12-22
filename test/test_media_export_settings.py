@@ -86,6 +86,37 @@ def run_checks(data):
         h264_meta == ("h264", 6, "aac", text) and len(h264_high) > len(h264_low)
     )
 
+    with mock.patch.dict(shared.opts.data, video_container="mkv", video_profile="main", video_preset="ultrafast"):
+        for codec, expected in (("h264", "h264"), ("h265", "hevc")):
+            shared.opts.data["video_codec"] = codec
+            item = media.MediaResult("av", video, 24, audio, 44100, infotext=text)
+            path = media.save(item, os.path.join(data, f"clip.{codec}.png"))
+            with av.open(path) as c:
+                stream = c.streams.video[0]
+                checks[f"Matroska: {codec} encoding, AAC audio and embedded generation comment"] = (
+                    path.endswith(f".{codec}.mkv") and "matroska" in c.format.name
+                    and stream.name == expected and (codec != "h264" or stream.profile == "Main")
+                    and c.streams.audio[0].name == "aac" and c.metadata.get("COMMENT") == text
+                    and len(list(c.decode(stream))) == len(video)
+                )
+
+        def fail_hevc_mkv(result, file, info, codec, crf):
+            if codec == "hevc":
+                file.write(b"bad prefix")
+                raise RuntimeError("mock HEVC failure")
+            return real_write_mkv(result, file, info, codec, crf)
+
+        real_write_mkv = media._write_mkv
+        with mock.patch.object(media, "_pick_encoder", return_value="hevc"), mock.patch.object(media, "_write_mkv", side_effect=fail_hevc_mkv):
+            fallback = media.encode(av_res)
+        with av.open(io.BytesIO(fallback)) as c:
+            checks["HEVC failure retains MKV and retries from byte zero with H.264"] = (
+                fallback.startswith(bytes.fromhex("1a45dfa3")) and c.streams.video[0].name == "h264"
+                and c.metadata.get("COMMENT") == text
+            )
+    with mock.patch.dict(shared.opts.data, video_container="webm"):
+        checks["unsupported container in old config falls back to MP4"] = media.video_container() == "mp4"
+
     profiles = {"baseline": "Constrained Baseline", "main": "Main", "high": "High"}
     for preset in ("Automatic", "ultrafast"):
         for profile, expected in profiles.items():
@@ -271,7 +302,7 @@ def run_checks(data):
     os.makedirs(coll_dir, exist_ok=True)
     p_coll = types.SimpleNamespace(outpath_samples=coll_dir, batch_size=1, n_iter=1, iteration=0, batch_index=0, styles=[], sampler_name="Euler", scheduler="Simple", steps=20, cfg_scale=7.0, negative_prompt="", denoising_strength=None, user=None)
     with mock.patch.dict(shared.opts.data, {"save_to_dirs": False, "samples_filename_pattern": "[seed]-[prompt]", "save_images_add_number": True}):
-        for idx, ext in enumerate((".png", ".mp4", ".flac", ".wav", ".mp3", ".webm")):
+        for idx, ext in enumerate((".png", ".mp4", ".mkv", ".flac", ".wav", ".mp3", ".webm")):
             with open(os.path.join(coll_dir, f"{5 + idx:05}-7-cat{ext}"), "wb") as f:
                 f.write(b"x")
         with mock.patch.object(images, "get_next_sequence_number", return_value=5):
@@ -295,7 +326,7 @@ def run_checks(data):
         dir_created
         and stem1 == os.path.join(expected_dir, "00001-42")
         and stem4 == os.path.join(expected_dir, "00004-42")
-        and stem_coll == os.path.join(coll_dir, "00011-7-cat")
+        and stem_coll == os.path.join(coll_dir, "00012-7-cat")
         and dot_num == os.path.join(dots_dir, "00000-123-v1.5.beta")
         and dot_nonumber == os.path.join(dots_dir, "123-v1.5.beta")
         and saved_dot == os.path.join(dots_dir, "123-v1.5.beta.flac")

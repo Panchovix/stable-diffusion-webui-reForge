@@ -119,13 +119,14 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
 }))
 
 options_templates.update(options_section(('saving-media', "Saving video / audio", "saving"), {
-    "video_codec": OptionInfo("h264", "Video codec", gr.Radio, {"choices": ["h264", "h265"]}).info("codec for saved MP4 videos; h265 falls back to h264 if HEVC encoding is unavailable"),
+    "video_container": OptionInfo("mp4", "Video container", gr.Radio, {"choices": list(media.VIDEO_CONTAINERS)}).info("Use the file list to download the original MKV. The browser player may use an MP4 preview."),
+    "video_codec": OptionInfo("h264", "Video codec", gr.Radio, {"choices": ["h264", "h265"]}).info("Codec for saved videos. H.265 falls back to H.264 if HEVC encoding is unavailable."),
     "video_profile": OptionInfo("Automatic", "H.264 compatibility profile", gr.Dropdown, {"choices": list(media.VIDEO_PROFILES)}).info("Automatic lets the encoder choose. H.265 and lossless H.264 (CRF 0) ignore this preference."),
-    "video_preset": OptionInfo("Automatic", "Video encoding preset", gr.Dropdown, {"choices": list(media.VIDEO_PRESETS)}).info("Adjust MP4 encoding speed and compression for libx264 and libx265. Automatic keeps the encoder default."),
+    "video_preset": OptionInfo("Automatic", "Video encoding preset", gr.Dropdown, {"choices": list(media.VIDEO_PRESETS)}).info("Adjust video encoding speed and compression for libx264 and libx265. Automatic keeps the encoder default."),
     "video_save_frames": OptionInfo(False, "Save individual video frames as PNG files").info("Save numbered frames in a separate folder beside each saved video. This can use considerably more disk space than the video itself."),
     "video_player_auto": OptionInfo(False, "Autoplay generated videos").info("Start playback when a video is ready, if allowed by the browser. Does not change the audio in the saved file.").needs_reload_ui(),
     "video_player_loop": OptionInfo(False, "Loop generated videos in the output player").info("Playback only. Does not change the saved video."),
-    "video_crf": OptionInfo(18, "Video CRF quality", gr.Slider, {"minimum": 0, "maximum": 51, "step": 1}).info("Constant Rate Factor for MP4 encoding (lower = higher quality and larger file, default 18)"),
+    "video_crf": OptionInfo(18, "Video CRF quality", gr.Slider, {"minimum": 0, "maximum": 51, "step": 1}).info("Constant Rate Factor for video encoding (lower = higher quality and larger file, default 18)"),
     "audio_format": OptionInfo("flac", "Audio output format", gr.Radio, {"choices": ["flac", "wav", "mp3"]}).info("format for saved audio files; mp3 falls back to flac if the MP3 encoder is unavailable"),
     "media_save_preview_png": OptionInfo(True, "Save companion preview PNG alongside video/audio").info("when disabled, video and audio generations save only the media file without writing a companion PNG"),
 }))

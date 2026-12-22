@@ -185,8 +185,8 @@ StableDiffusionImg2ImgProcessingAPI = PydanticModelGenerator(
 ).generate_model()
 
 class MediaItem(BaseModel):
-    data: str = Field(title="Data", description="the file in base64: an mp4 with h264 video and, when the model makes sound, an aac audio track for a video, a flac file for an audio")
-    mime: str = Field(title="MIME type", description="video/mp4 for a video, audio/flac for an audio")
+    data: str = Field(title="Data", description="Base64 MP4 or MKV video with optional AAC, or a standalone audio file.")
+    mime: str = Field(title="MIME type", description="video/mp4 or video/x-matroska for video, audio/flac, audio/wav or audio/mpeg for audio")
     fps: Optional[float] = Field(default=None, title="FPS", description="frames per second of a video")
     frames: Optional[int] = Field(default=None, title="Frames", description="number of frames of a video")
     sample_rate: Optional[int] = Field(default=None, title="Sample rate", description="sample rate of an audio or of the audio track of a video, null for a video without sound")

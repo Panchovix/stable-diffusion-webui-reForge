@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JS_KEYS = {"prompt", "all_prompts", "negative_prompt", "all_negative_prompts", "seed", "all_seeds", "subseed", "all_subseeds", "subseed_strength", "width", "height", "sampler_name",
@@ -36,7 +37,7 @@ def run_checks(data):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from PIL import Image
-    from modules import call_queue, processing
+    from modules import call_queue, processing, shared
     from modules.api import api
     from modules_forge import families, media, native_pipeline
 
@@ -115,6 +116,24 @@ def run_checks(data):
             list(frames.shape) == [25, 48, 64, 3] and frames.dtype == torch.float32 and 0 <= float(frames.min()) and float(frames.max()) <= 1 and fps == Fraction(24)
             and wave.dtype == torch.float32 and rate == 44100)
         checks["mux: the first frame read back is close to the image of the first frame (h264 at crf 18)"] = float((frames[0] * 255 - video[0].float()).abs().mean()) < 8
+        # A per-request setting is gone by the time api_media encodes an unsaved result.
+        with mock.patch.dict(shared.opts.data, video_container="mkv"):
+            output = types.SimpleNamespace(native_frames=[video], native_audio=[audio], native_sample_rate=44100, fps=24, is_api=True)
+            results["mkv"] = native_pipeline.media(output, 0, text)[0]
+            status, old = post("video", "img2img")
+            assert status == 200 and old["videos"][0]["mime"] == "video/mp4"
+        status, body = post("mkv")
+        item = body["videos"][0]
+        mkv = base64.b64decode(item["data"])
+        with av.open(io.BytesIO(mkv)) as container:
+            checks["API: MKV override survives restore, existing MP4 keeps its MIME"] = (
+                status == 200 and item["mime"] == "video/x-matroska" and "matroska" in container.format.name
+                and container.streams.audio[0].name == "aac" and container.metadata.get("COMMENT") == text
+                and len(list(container.decode(video=0))) == len(video)
+            )
+        checks["API: invalid container overrides are refused before generation"] = all(
+            post("none", endpoint, override_settings={"video_container": "avi"})[0] == 422 for endpoint in ("txt2img", "img2img")
+        )
         status, body = post("video", "img2img")
         item = body["videos"][0] if body.get("videos") else {}
         checks["API img2img: a video written to disk is sent as the file, without sound it has no sample_rate"] = (
@@ -161,8 +180,8 @@ def tempdir_checks(data):
 
     checks = {}
     default, user, own = paths_internal.default_gradio_temp_dir, os.path.join(data, "user-gradio"), os.path.join(data, "opts-temp")
-    swept = seed(default, ("abc/old.png", "abc/old.mp4", "old.flac"))
-    kept = seed(default, ("keep.txt",)) + seed(user, ("old.png", "def/old.mp4", "old.flac")) + seed(own, ("old.png",))
+    swept = seed(default, ("abc/old.png", "abc/old.mp4", "abc/old.mkv", "old.flac"))
+    kept = seed(default, ("keep.txt",)) + seed(user, ("old.png", "def/old.mp4", "def/old.mkv", "old.flac")) + seed(own, ("old.png",))
     previous, shared.opts.temp_dir = shared.opts.temp_dir, own
     os.environ["GRADIO_TEMP_DIR"] = user
     try:
@@ -177,7 +196,7 @@ def tempdir_checks(data):
         shared.opts.temp_dir = previous
         os.environ["GRADIO_TEMP_DIR"] = default
     checks["temp dir: a GRADIO_TEMP_DIR set by the user is not touched, nor is opts.temp_dir without clean_temp_dir_at_start"] = untouched
-    checks["temp dir: the default Gradio folder under the data dir loses its png, mp4 and flac, other files stay"] = cleaned
+    checks["temp dir: the default Gradio folder under the data dir loses its png, mp4, mkv and flac, other files stay"] = cleaned
     checks["temp dir: with clean_temp_dir_at_start opts.temp_dir loses its png as before"] = own_cleaned
     return checks
 
@@ -290,6 +309,16 @@ def output_checks(data, by_name, video, audio, text):
     checks["output: an unsaved video from the UI goes to a temp file under the data dir, from the API it stays in memory"] = (
         unsaved.path is not None and unsaved.path.startswith(temp + os.sep) and os.path.isfile(unsaved.path) and api_result.path is None)
 
+    with mock.patch.dict(shared.opts.data, video_container="mkv"):
+        p.is_api = False
+        tmp_mkv = native_pipeline.media(p, 0, text)[0]
+        saved_mkv = native_pipeline.media(p, 0, text, os.path.join(outdir, "saved.v2.png"))[0]
+    checks["output: temporary and saved MKV, silent video and dotted basename"] = (
+        tmp_mkv.path.startswith(temp + os.sep) and tmp_mkv.path.endswith(".mkv")
+        and saved_mkv.path == os.path.join(outdir, "saved.v2.mkv") and media.mime(saved_mkv) == "video/x-matroska"
+        and media.read_video(saved_mkv.path)[0].shape == video.shape
+    )
+
     av_result = media.MediaResult("av", video, 24.0, audio, 44100, infotext=text)
     media.save(av_result, os.path.join(outdir, "av-check.mp4"))
     flac_result = media.MediaResult("audio", audio=audio, sample_rate=44100, infotext=text)
@@ -297,7 +326,16 @@ def output_checks(data, by_name, video, audio, text):
     ui_p = types.SimpleNamespace(is_api=False)
     shown = processing.Processed(processing.StableDiffusionProcessingTxt2Img(sd_model=None, prompt="a cat"), [first], seed=1, info=text, infotexts=[text], media=[av_result, flac_result])
     media.remember(ui_p, shown)
-    video_update, audio_update = ui_common.media_outputs(shown.js())
+    with mock.patch.object(media.latest, "files", [("video", tmp_mkv.path), ("video", saved_mkv.path)]):
+        preview, _, downloads = ui_common.media_outputs(shown.js(), include_downloads=True)
+        checks["UI: the preview has no misleading MP4 download, both original MKVs are offered"] = (
+            preview["buttons"] == [] and preview["value"] == tmp_mkv.path
+            and downloads["visible"] and downloads["value"] == [tmp_mkv.path, saved_mkv.path]
+        )
+    video_update, audio_update, downloads = ui_common.media_outputs(shown.js(), include_downloads=True)
+    checks["UI: switching to MP4 restores player download and clears original MKV files"] = (
+        video_update["buttons"] == ["download"] and not downloads["visible"] and downloads["value"] is None
+    )
 
     def served_copy(component, value):
         """The path Gradio serves for an output value: postprocess, then the move to its cache that a running demo does."""

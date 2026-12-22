@@ -287,6 +287,7 @@ _NO_GZIP_EXTS = (
     ".stl",
     ".obj",
     ".mp4",
+    ".mkv",
     ".flac",
     ".wav",
     ".mp3",

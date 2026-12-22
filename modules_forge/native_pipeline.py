@@ -582,7 +582,8 @@ def media(p, index, infotext, saved=None):
         if index >= len(frames):
             return []
         track = sounds[index] if index < len(sounds) else None
-        result = media.MediaResult('video' if track is None else 'av', frames[index], fps(p), track, None if track is None else p.native_sample_rate, infotext=infotext)
+        result = media.MediaResult('video' if track is None else 'av', frames[index], fps(p), track, None if track is None else p.native_sample_rate,
+                                   infotext=infotext, container=media.video_container())
     elif index < len(sounds):
         result = media.MediaResult('audio', audio=sounds[index], sample_rate=p.native_sample_rate, infotext=infotext)
     else:

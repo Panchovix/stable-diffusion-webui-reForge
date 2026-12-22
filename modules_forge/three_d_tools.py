@@ -937,7 +937,7 @@ def run_sv3d(
         )
         decoded = vae.decode(samples).detach().cpu().float().clamp(0.0, 1.0)
         uint8_frames = (decoded * 255.0).round().to(torch.uint8).numpy()
-        mp4_bytes = media.encode(media.MediaResult(kind="video", frames=uint8_frames, fps=float(fps)))
+        mp4_bytes = media.encode(media.MediaResult(kind="video", frames=uint8_frames, fps=float(fps), container="mp4"))
         mid_idx = max(0, uint8_frames.shape[0] // 2)
         preview_pil = Image.fromarray(uint8_frames[mid_idx, ..., :3], mode="RGB")
         info = {

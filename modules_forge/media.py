@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import types
 from fractions import Fraction
+from functools import partial
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +35,21 @@ class MediaResult:
     sample_rate: int = None
     infotext: str = None
     path: str = None
+    container: str = None
 
 
+VIDEO_MIMES = {"mp4": "video/mp4", "mkv": "video/x-matroska"}
+VIDEO_CONTAINERS = tuple(VIDEO_MIMES)
 VIDEO_PRESETS = ("Automatic", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
 VIDEO_PROFILES = ("Automatic", "baseline", "main", "high")
+
+
+def video_container(result=None):
+    from modules import shared
+
+    # API responses may be encoded after the request's overrides are restored.
+    selected = getattr(result, "container", None) or getattr(shared.opts, "video_container", "mp4")
+    return selected if selected in VIDEO_CONTAINERS else "mp4"
 
 
 def video_codec():
@@ -91,7 +103,10 @@ def _reset_buffer(file, pos):
 
 
 def mime(result):
-    return AUDIO_MIMES[audio_writer()[0]] if result.kind == 'audio' else 'video/mp4'
+    if result.kind == "audio":
+        return AUDIO_MIMES[audio_writer()[0]]
+    ext = os.path.splitext(result.path)[1].lower()[1:] if result.path else ""
+    return VIDEO_MIMES[ext if ext in VIDEO_MIMES else video_container(result)]
 
 
 def color(target):
@@ -112,13 +127,15 @@ def pcm(audio):
     return audio.float().cpu().contiguous().numpy()
 
 
-def _write_mp4(result, file, infotext, codec_name, crf):
+def _write_video(result, file, infotext, codec_name, crf, *, muxer):
     import av
     import numpy
 
     # VideoFromComponents.save_to of the pin with the CreateVideo and SaveVideo defaults: 8-bit yuv420p, sRGB, aac
-    options = {'movflags': 'use_metadata_tags+faststart' if isinstance(file, (str, os.PathLike)) else 'use_metadata_tags'}
-    with av.open(file, mode='w', format='mp4', options=options) as output:
+    options = {}
+    if muxer == 'mp4':
+        options['movflags'] = 'use_metadata_tags+faststart' if isinstance(file, (str, os.PathLike)) else 'use_metadata_tags'
+    with av.open(file, mode='w', format=muxer, options=options) as output:
         if infotext:
             output.metadata['comment'] = infotext
         frames = result.frames
@@ -126,7 +143,7 @@ def _write_mp4(result, file, infotext, codec_name, crf):
         video = output.add_stream(codec_name, rate=frame_rate)
         video.width, video.height = frames.shape[2], frames.shape[1]
         video.pix_fmt = 'yuv420p'
-        if codec_name in ('hevc', 'libx265'):
+        if muxer == 'mp4' and codec_name in ('hevc', 'libx265'):
             try:
                 video.codec_tag = 'hvc1'
             except Exception:
@@ -167,7 +184,11 @@ def _write_mp4(result, file, infotext, codec_name, crf):
             output.mux(audio.encode(None))
 
 
-def mp4(result, file, infotext=None):
+_write_mp4 = partial(_write_video, muxer="mp4")
+_write_mkv = partial(_write_video, muxer="matroska")
+
+
+def _encode_video(result, file, infotext, writer):
     crf = video_crf()
     if video_codec() == 'h265':
         hevc = _pick_encoder('hevc', 'libx265')
@@ -176,12 +197,25 @@ def mp4(result, file, infotext=None):
         else:
             pos = _seek_pos(file)
             try:
-                _write_mp4(result, file, infotext, hevc, crf)
+                writer(result, file, infotext, hevc, crf)
                 return
             except Exception as err:
                 logger.warning("H.265/HEVC encoding failed (%s); falling back to h264.", err)
                 _reset_buffer(file, pos)
-    _write_mp4(result, file, infotext, 'h264', crf)
+    writer(result, file, infotext, 'h264', crf)
+
+
+def mp4(result, file, infotext=None):
+    _encode_video(result, file, infotext, _write_mp4)
+
+
+def mkv(result, file, infotext=None):
+    _encode_video(result, file, infotext, _write_mkv)
+
+
+def video_writer(result):
+    container = video_container(result)
+    return container, mkv if container == 'mkv' else mp4
 
 
 def flac(result, file, infotext=None):
@@ -289,13 +323,13 @@ def waveform_image(audio):
 
 def encode(result):
     buffer = io.BytesIO()
-    writer = audio_writer()[1] if result.kind == 'audio' else mp4
+    _, writer = audio_writer() if result.kind == 'audio' else video_writer(result)
     writer(result, buffer, result.infotext)
     return buffer.getvalue()
 
 
 def extension(result):
-    return f'.{audio_writer()[0]}' if result.kind == 'audio' else '.mp4'
+    return f'.{audio_writer()[0]}' if result.kind == 'audio' else f'.{video_container(result)}'
 
 
 def _remove_frames(folder):
@@ -315,7 +349,7 @@ def _save_video_frames(frames, video_path):
     count, height, width, channels = frames.shape
     raw_bytes = height * (width * channels + 1)
     # Allow for PNG scanlines, worst-case compression overhead and filesystem allocation.
-    # Leave a raw-video-sized allowance for the subsequent MP4 write.
+    # Leave a raw-video-sized allowance for the subsequent video write.
     required = count * (2 * raw_bytes + raw_bytes // 100 + 8192)
     free = shutil.disk_usage(parent).free
     if free < required:
@@ -350,7 +384,8 @@ def save(result, path, *, sample=False):
             target = actual_path
         result.path = target
         return target
-    actual_path = f'{stem}.mp4'
+    container, writer = video_writer(result)
+    actual_path = f"{stem}.{container}"
     frames_folder = None
     if sample:
         from modules import shared
@@ -361,7 +396,7 @@ def save(result, path, *, sample=False):
             except (OSError, ValueError) as err:
                 logger.warning("Could not export video frames for '%s': %s", actual_path, err)
     try:
-        mp4(result, actual_path, result.infotext)
+        writer(result, actual_path, result.infotext)
     except BaseException:
         if frames_folder is not None:
             _remove_frames(frames_folder)
@@ -407,7 +442,7 @@ def next_sample_stem(p, image, seed, prompt, ext=''):
         file_decoration = f"-{file_decoration}"
 
     ext_norm = (f'.{ext}' if ext and not ext.startswith('.') else ext) or ''
-    exts = tuple(dict.fromkeys(e for e in ('.png', '.mp4', '.flac', '.wav', '.mp3', ext_norm) if e))
+    exts = tuple(dict.fromkeys(e for e in ('.png', '.mp4', '.mkv', '.flac', '.wav', '.mp3', ext_norm) if e))
     ext_len = max(4, len(ext_norm)) if ext_norm else max(4, *(len(e) for e in exts))
 
     if add_number:

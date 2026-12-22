@@ -311,7 +311,7 @@ def cleanup_tmpdr(user_dir=True):
     if os.environ.get("GRADIO_TEMP_DIR") == default:
         st_default = model_dirs.probe_path(default, check_write=True, role="gradio_temp_dir", force_refresh=True)
         if st_default.code == "ok":
-            folders.append((st_default.normalized, (".png", ".mp4", ".flac")))
+            folders.append((st_default.normalized, (".png", ".mp4", ".mkv", ".flac")))
 
     for folder, extensions in folders:
         try:

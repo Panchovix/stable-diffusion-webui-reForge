@@ -173,6 +173,8 @@ def decode_base64_to_image(encoding):
 
 
 def _validate_stage_options(values):
+    if "video_container" in values and values["video_container"] not in media.VIDEO_CONTAINERS:
+        raise HTTPException(status_code=422, detail="video_container must be mp4 or mkv")
     for key, maximum in (("token_merging_stride", 8), ("token_merging_downsample", 4)):
         if key in values:
             value = values[key]
@@ -1142,7 +1144,7 @@ class Api:
         video_out_b64 = None
         if is_video and out_tensor is not None:
             uint8_frames = (out_tensor.detach().cpu().float().clamp(0.0, 1.0) * 255.0).round().to(torch.uint8).numpy()
-            mp4_bytes = media.encode(media.MediaResult(kind="video", frames=uint8_frames, fps=float(fps)))
+            mp4_bytes = media.encode(media.MediaResult(kind="video", frames=uint8_frames, fps=float(fps), container="mp4"))
             video_out_b64 = base64.b64encode(mp4_bytes).decode("ascii")
 
         return {

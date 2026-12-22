@@ -73,6 +73,15 @@ def run_checks(data):
         print("ok   same stem gets a separate directory without overwriting PNGs")
 
         before = folders()
+        with mock.patch.dict(shared.opts.data, video_container="mkv"):
+            saved_mkv = export("matroska")
+            assert Path(saved_mkv.path) == output / "matroska.mkv"
+            check_video(saved_mkv.path)
+            mkv_folder, = folders() - before
+            check_frames(mkv_folder, source)
+        print("ok   MKV saves the same numbered frames")
+
+        before = folders()
         unsaved = native_pipeline.media(processing, 0, "test video")[0]
         assert Path(unsaved.path).parent == temp
         assert sorted(temp.iterdir()) == [Path(unsaved.path)]

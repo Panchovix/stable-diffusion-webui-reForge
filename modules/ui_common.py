@@ -163,7 +163,15 @@ def save_files(js_data, images, do_make_zip, index):
     return gr.update(value=fullfns, visible=True), plaintext_to_html(f"Saved: {filenames[0]}")
 
 
-def media_outputs(generation_info):
+def video_player(path):
+    # Gradio may remux or transcode MKV to a browser-compatible MP4. Only the
+    # separate file list can reliably offer the original container for download.
+    preview = path is not None and os.path.splitext(path)[1].lower() == ".mkv"
+    return gr.update(value=path, visible=path is not None, label="Video preview" if preview else "Video",
+                     buttons=[] if preview else ["download"])
+
+
+def media_outputs(generation_info, *, include_downloads=False):
     from modules_forge import media
     try:
         info = json.loads(generation_info)
@@ -172,7 +180,11 @@ def media_outputs(generation_info):
     found = media.recall(info.get("job_timestamp"), info.get("infotexts"))
     video = next((path for kind, path in found if kind != "audio"), None)
     audio = next((path for kind, path in found if kind == "audio"), None)
-    return gr.update(value=video, visible=video is not None), gr.update(value=audio, visible=audio is not None)
+    players = video_player(video), gr.update(value=audio, visible=audio is not None)
+    if not include_downloads:
+        return players
+    originals = [path for _, path in found if os.path.splitext(path)[1].lower() == ".mkv"]
+    return *players, gr.update(value=originals or None, visible=bool(originals))
 
 
 @dataclasses.dataclass
@@ -278,7 +290,8 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                     res.html_log = gr.HTML(elem_id=f'html_log_{tabname}', elem_classes="html-log")
 
                     res.generation_info = gr.Textbox(visible=False, elem_id=f'generation_info_{tabname}')
-                    res.media_args = dict(fn=media_outputs, inputs=[res.generation_info], outputs=[res.video, res.audio], show_progress=False)
+                    res.media_args = dict(fn=lambda info: media_outputs(info, include_downloads=True), inputs=[res.generation_info],
+                                          outputs=[res.video, res.audio, download_files], show_progress=False)
                     if tabname in ('txt2img', 'img2img', *modules.scripts.MEDIA_TABS):
                         generation_info_button = res.generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
                         generation_info_button.click(
