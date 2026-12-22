@@ -283,6 +283,7 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                         generation_info_button = res.generation_info_button = gr.Button(visible=False, elem_id=f"{tabname}_generation_info_button")
                         generation_info_button.click(
                             fn=update_generation_info,
+                            trigger_mode="always_last",
                             _js="function(x, y, z){ return [x, y, selected_gallery_index()] }",
                             inputs=[res.generation_info, res.infotext, res.infotext],
                             outputs=[res.infotext, res.infotext],
