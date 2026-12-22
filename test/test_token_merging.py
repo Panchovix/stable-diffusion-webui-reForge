@@ -102,6 +102,24 @@ def attention_checks():
     assert output.shape == tensor.shape and torch.isfinite(output).all()
 
 
+def fixed_merge_checks():
+    from modules_forge.token_merging import _merge_fixed_cuda, bipartite_soft_matching_random2d
+
+    # Exercise the CUDA reduction algorithm on CPU as well, including the
+    # upstream cap on merged tokens and independent mappings for each batch row.
+    generator = torch.Generator().manual_seed(421)
+    for dtype in (torch.float32, torch.float16, torch.bfloat16):
+        for h, w, stride, remove in ((8, 10, 2, 24), (9, 11, 3, 999), (12, 8, 4, 1)):
+            x = torch.randn(3, h * w, 16, generator=generator).to(dtype)
+            merge, unmerge = bipartite_soft_matching_random2d(x.float(), w, h, stride, stride, remove, True)
+            reference = merge(x.float()).to(dtype)
+            count = reference.shape[1]
+            actual = _merge_fixed_cuda(x, unmerge, count)
+            torch.testing.assert_close(actual, reference, atol=1e-5, rtol=1e-5)
+            assert torch.equal(actual, _merge_fixed_cuda(x, unmerge, count))
+            assert unmerge(actual).shape == x.shape
+
+
 def generation_checks():
     from modules import processing, shared
 
@@ -173,6 +191,8 @@ def main():
         torch.set_num_threads(1)
         attention_checks()
         print("ok  ToMe attention, odd grids, alias parity and isolated callbacks")
+        fixed_merge_checks()
+        print("ok  Fixed ToMe means match the original groups in FP32, FP16 and BF16")
         generation_checks()
         print("ok  ToMe base and Hires passes, live options and baseline restoration")
     return 0

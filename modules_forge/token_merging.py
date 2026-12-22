@@ -1,4 +1,20 @@
+import torch
+
 from modules_forge.comfy_recipes.tomesd import bipartite_soft_matching_random2d
+
+
+def _merge_fixed_cuda(q, unmerge, groups):
+    # scatter_reduce(mean) can accumulate the same destination in different
+    # orders on CUDA, even with fixed anchors. Unmerge group IDs to reuse the
+    # upstream matching, then average each group in original token order.
+    ids = torch.arange(groups + 1, device=q.device).repeat(q.shape[0], 1)
+    labels = unmerge(ids[:, :-1, None]).squeeze(-1)
+    labels, order = labels.sort(dim=1, stable=True)
+    offsets = torch.searchsorted(labels, ids)
+    values = q.gather(1, order.unsqueeze(-1).expand_as(q))
+    if q.dtype in (torch.float16, torch.bfloat16):
+        values = values.float()
+    return torch.segment_reduce(values, "mean", offsets=offsets, axis=1).to(q.dtype)
 
 
 def patch_model(unet, ratio, *, stride, max_downsample, no_rand):
@@ -29,7 +45,11 @@ def patch_model(unet, ratio, *, stride, max_downsample, no_rand):
             return q, k, v
 
         merge, unmerge = bipartite_soft_matching_random2d(q, width, height, stride, stride, remove, no_rand)
-        q = merge(q)
+        if no_rand and q.is_cuda:
+            anchors = (height // stride) * (width // stride)
+            q = _merge_fixed_cuda(q, unmerge, max(tokens - remove, anchors))
+        else:
+            q = merge(q)
         # BasicTransformerBlock passes the same local options to both hooks.
         extra_options["_reforge_tome_unmerge"] = unmerge
         return q, k, v
