@@ -34,6 +34,7 @@ import modules.sd_vae as sd_vae
 
 from einops import repeat, rearrange
 from blendmodes.blend import blendLayers, BlendType
+from modules_forge import refiner_stage
 from modules.sd_models import apply_token_merging
 from modules_forge.forge_util import apply_circular_forge
 from modules_forge import args_parser, attention_kernel, dynamic_vram, media, multigpu, native_pipeline, sampling_host, sampling_link, torch_compile, vae_nan
@@ -218,6 +219,7 @@ class StableDiffusionProcessing:
     refiner_cfg_scale: float = None
     refiner_sampler: str = None
     refiner_scheduler: str = None
+    refiner_lora_replacement: str = None
     token_merging_ratio = 0
     token_merging_ratio_hr = 0
     disable_extra_networks: bool = False
@@ -851,7 +853,7 @@ def _non_native_text_encoder_infotext(sd_model):
     return sd_text_encoder.infotext_name(te_info)
 
 
-def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iteration=0, position_in_batch=0, use_main_prompt=False, index=None, all_negative_prompts=None):
+def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iteration=0, position_in_batch=0, use_main_prompt=False, index=None, all_negative_prompts=None, batch_offset=0):
     """
     this function is used to generate the infotext that is stored in the generated images, it's contains the parameters that are required to generate the imagee
     Args:
@@ -908,6 +910,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
     enable_hr = getattr(p, 'enable_hr', False)
     token_merging_ratio = p.get_token_merging_ratio()
     token_merging_ratio_hr = p.get_token_merging_ratio(for_hr=True)
+    merging = (token_merging_ratio > 0 or (enable_hr and token_merging_ratio_hr > 0)) and not native_pipeline.applies(p.sd_model)
 
     prompt_text = p.main_prompt if use_main_prompt else all_prompts[index]
     negative_prompt = p.main_negative_prompt if use_main_prompt else all_negative_prompts[index]
@@ -947,6 +950,9 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "SDXL zero negative": "False" if not opts.sdxl_zero_neg and getattr(p.sd_model, "is_sdxl", False) and not negative_prompt else None,
         "Token merging ratio": None if token_merging_ratio == 0 else token_merging_ratio,
         "Token merging ratio hr": None if not enable_hr or token_merging_ratio_hr == 0 else token_merging_ratio_hr,
+        "Token merging stride": opts.token_merging_stride if merging and opts.token_merging_stride != 2 else None,
+        "Token merging downsample": opts.token_merging_downsample if merging and opts.token_merging_downsample != 1 else None,
+        "Token merging fixed anchors": True if merging and opts.token_merging_no_rand else None,
         "Init image hash": getattr(p, 'init_img_hash', None),
         "RNG": opts.randn_source if opts.randn_source != "GPU" else None,
         "Tiling": "True" if p.tiling else None,
@@ -1204,6 +1210,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     if sd_models.model_data.sd_model is None:
         sd_models.reload_model_weights()
 
+    refiner_stage.prepare(p)
+
     if hasattr(shared.sd_model, 'fix_dimensions'):
         p.width, p.height = shared.sd_model.fix_dimensions(p.width, p.height)
 
@@ -1346,10 +1354,13 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 elif opts.sampling_host_mode == "a1111":
                     samples_ddim = p.sample(conditioning=p.c, unconditional_conditioning=p.uc, seeds=p.seeds, subseeds=p.subseeds, subseed_strength=p.subseed_strength, prompts=p.prompts)
                 else:
-                    samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
+                    with refiner_stage.sampling_pass(p):
+                        samples_ddim = sampling_host.sample_processing(p, opts.sampling_host_mode)
             if not native:
                 dynamic_vram.after_stage()
 
+            if samples_ddim is None and getattr(p, "txt2img_upscale", False) and (state.interrupted or state.skipped):
+                break
             if samples_ddim is not None:
                 for x_sample in samples_ddim:
                     p.latents_after_sampling.append(x_sample)
@@ -1419,11 +1430,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                         getattr(p, 'stripped_all_negative_prompts_snapshot', None),
                         batch_offset,
                     )
-                    return create_infotext(p, commented_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=commented_negative_prompts)
+                    return create_infotext(p, commented_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=commented_negative_prompts, batch_offset=n * p.batch_size)
                 else:
                     clean_prompts = [comments_parser.strip_comments(prompt) for prompt in p.prompts]
                     clean_negative_prompts = [comments_parser.strip_comments(negative_prompt) for negative_prompt in p.negative_prompts]
-                    return create_infotext(p, clean_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=clean_negative_prompts)
+                    return create_infotext(p, clean_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=clean_negative_prompts, batch_offset=n * p.batch_size)
 
             save_samples = p.save_samples()
             sample_dir = _sample_output_dir(p)
@@ -1705,7 +1716,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     else:
                         target_prompt = comments_parser.strip_comments(prompt_text)
                     return hr_prompt if hr_prompt != target_prompt else None
-                hr_prompt = p.all_hr_prompts[index]
+                hr_prompt = p.all_hr_prompts[kwargs.get("batch_offset", 0) + index]
                 return hr_prompt if hr_prompt != (comments_parser.strip_comments(prompt_text) if shared.opts.enable_prompt_comments_def else prompt_text) else None
 
             def get_hr_negative_prompt(p, index, negative_prompt, use_main_prompt=False, **kwargs):
@@ -1726,7 +1737,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     else:
                         target_neg = comments_parser.strip_comments(negative_prompt)
                     return hr_negative_prompt if hr_negative_prompt != target_neg else None
-                hr_negative_prompt = p.all_hr_negative_prompts[index]
+                hr_negative_prompt = p.all_hr_negative_prompts[kwargs.get("batch_offset", 0) + index]
                 return hr_negative_prompt if hr_negative_prompt != (comments_parser.strip_comments(negative_prompt) if shared.opts.enable_prompt_comments_def else negative_prompt) else None
 
             self.extra_generation_params["Hires prompt"] = get_hr_prompt
@@ -1753,8 +1764,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     total_steps = (self.hr_second_pass_steps or self.steps) * state.job_count
                 else:
                     total_steps = (self.steps + (self.hr_second_pass_steps or self.steps)) * state.job_count
+                    state.job_count *= 2
                 shared.total_tqdm.updateTotal(total_steps)
-                state.job_count = state.job_count * 2
                 state.processing_has_refined_job_count = True
 
             if self.hr_second_pass_steps:
@@ -1810,7 +1821,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                 x = self.modified_noise
                 self.modified_noise = None
 
-            samples = self.sampler.sample(self, x, conditioning, unconditional_conditioning, image_conditioning=self.txt2img_image_conditioning(x))
+            with refiner_stage.sampling_pass(self):
+                samples = self.sampler.sample(self, x, conditioning, unconditional_conditioning, image_conditioning=self.txt2img_image_conditioning(x))
             del x
 
             if not self.enable_hr:
@@ -1840,6 +1852,13 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         target_width = self.hr_upscale_to_x
         target_height = self.hr_upscale_to_y
 
+        def gallery_batch(tensor):
+            # An upscale has one source image but one noise sample per seed.
+            # Resize and encode once, then materialize independent batch rows.
+            if self.firstpass_image is not None and len(seeds) > 1 and tensor.shape[0] == 1:
+                return tensor.expand(len(seeds), *tensor.shape[1:]).contiguous()
+            return tensor
+
         def save_intermediate(image, index):
             """saves image before applying hires fix, if enabled in options; takes as an argument either an image or batch with latent space images"""
 
@@ -1862,6 +1881,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                         save_intermediate(samples, i)
 
                     samples = torch.nn.functional.interpolate(samples, size=(target_height // opt_f, target_width // opt_f), mode=self.latent_scale_mode["mode"], antialias=self.latent_scale_mode["antialias"])
+
+                    samples = gallery_batch(samples)
 
                     # Avoid making the inpainting conditioning unless necessary as
                     # this does need some extra compute to decode / encode the image again.
@@ -1892,10 +1913,12 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                         self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
                     samples = images_tensor_to_samples(decoded_samples, approximation_indexes.get(opts.sd_vae_encode_method))
 
-                    image_conditioning = self.img2img_image_conditioning(decoded_samples, samples)
+                    samples = gallery_batch(samples)
+                    image_conditioning = self.img2img_image_conditioning(gallery_batch(decoded_samples), samples)
 
                 dynamic_vram.after_stage()
-                shared.state.nextjob()
+                if self.firstpass_image is None:
+                    shared.state.nextjob()
 
                 samples = samples[:, :, self.truncate_y//2:samples.shape[2]-(self.truncate_y+1)//2, self.truncate_x//2:samples.shape[3]-(self.truncate_x+1)//2]
 
@@ -1933,7 +1956,8 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     noise = self.modified_noise
                     self.modified_noise = None
 
-                samples = self.sampler.sample_img2img(self, samples, noise, self.hr_c, self.hr_uc, steps=self.hr_second_pass_steps or self.steps, image_conditioning=image_conditioning)
+                with refiner_stage.sampling_pass(self):
+                    samples = self.sampler.sample_img2img(self, samples, noise, self.hr_c, self.hr_uc, steps=self.hr_second_pass_steps or self.steps, image_conditioning=image_conditioning)
                 dynamic_vram.after_stage()
 
                 self.sampler = None
@@ -2024,6 +2048,9 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             return
 
         super().setup_conds()
+        if getattr(self, "_refiner_lora_active", False):
+            # Do not precompute Hires with the first pass's refiner CLIP.
+            return
 
         self.hr_uc = None
         self.hr_c = None
@@ -2314,7 +2341,8 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             x = self.modified_noise
             self.modified_noise = None
 
-        samples = self.sampler.sample_img2img(self, self.init_latent, x, conditioning, unconditional_conditioning, image_conditioning=self.image_conditioning)
+        with refiner_stage.sampling_pass(self):
+            samples = self.sampler.sample_img2img(self, self.init_latent, x, conditioning, unconditional_conditioning, image_conditioning=self.image_conditioning)
 
         if self.mask is not None:
             blended_samples = samples * self.nmask + self.init_latent * self.mask

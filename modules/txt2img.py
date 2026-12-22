@@ -120,8 +120,9 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
         return gallery, generation_info, plaintext_to_html("Unable to upscale grid or control images."), ""
 
     p = txt2img_create_processing(id_task, request, *args, force_enable_hr=True)
-    p.batch_size = 1
-    p.n_iter = 1
+    if shared.opts.txt2img_upscale_single_batch:
+        p.batch_size = 1
+        p.n_iter = 1
     # txt2img_upscale attribute that signifies this is called by txt2img_upscale
     p.txt2img_upscale = True
 
@@ -144,7 +145,8 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     with closing(p):
         processed = modules.scripts.scripts_txt2img.run(p, *p.script_args)
 
-        if processed is None:
+        standard_processing = processed is None
+        if standard_processing:
             p.do_not_save_grid = True
             processed = processing.process_images(p)
 
@@ -180,8 +182,11 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
         ("all_subseeds", "subseed", "Variation seed", -1),
     ):
         values = _gallery_sample_values(source_infotexts, geninfo.get(key) or [], label, default)
+        output_values = getattr(processed, key, None) or []
+        if standard_processing and (shared.state.interrupted or shared.state.stopping_generation):
+            output_values = output_values[:len(output_infotexts) - output_first_sample]
         output_values = _gallery_sample_values(
-            output_infotexts, getattr(processed, key, None) or [], label, default, output_first_sample,
+            output_infotexts, output_values, label, default, output_first_sample,
         )
         values[sample_position] = output_values
         geninfo[key] = values

@@ -40,3 +40,43 @@ MOSS-Image, Anima, MiniMax H3 (video with audio, and MiniMax H3 Image), LTX 2.5 
 | YuE2 | checkpoint `yue2_3b_int8_convrot` in `models/Stable-diffusion` with its text encoder and the Oobleck VAE inside | none | text to music from a style (the prompt) and lyrics, flac at 48 kHz. The duration is the longest the song can be: its language model sets the length, given as `Audio duration`. Defaults 32 steps, CFG 1, DPM2, SGM Uniform and 120 s | `yue2_encode` (ComfyUI's YuE2GenerateMusic with `mode`, `temperature`, `top_p`, `top_k`, `repetition_penalty`, `abc` and `cfg_scale` in the Audio tab and API, cannot be turned off), `yue2_latent` (EmptyYuE2LatentAudio from the seconds of the music tokens) | the negative is the zeroed prompt, so the negative prompt is ignored with a notice. No ABC planning (YuE2GenerateABC): an ABC score goes in `abc`. No cover from a reference audio. Verified with the 3B int8 file |
 
 The other model classes the backend knows, with their status: [supported_models.md](supported_models.md).
+
+## Gallery upscale variants
+
+The ✨ button processes one selected image by default. Turn off **Limit gallery upscale [✨] to one image** in **Settings → Gallery** to request **Batch count × Batch size** variants. The button shows the requested count when it exceeds one. For example, two batches of two request four upscales of the same image. More images per batch use more memory.
+
+Choose the starting seed with **Use the selected image’s seed for gallery upscale**. The normal seed and variation seed rules apply to each result. **Insert [✨] hires button results to gallery** keeps the original. Otherwise the variants replace the selected image. Check each result's infotext for its actual seed.
+
+## Independent LoRAs for Refiner
+
+Enable **Refiner**, expand **Refiner LoRAs** and enter one rule per line. Keep the field empty to use the base LoRAs. Use the names shown in the LoRA browser. Exact names and unambiguous aliases are supported. Replacements preserve strength, schedules and other tag arguments.
+
+| Rule | Effect |
+| --- | --- |
+| `portrait=portrait_detail` | Replace every matching instance, leaving unrelated names intact. |
+| `-portrait` | Remove one named LoRA. |
+| `-*` | Remove all inherited LoRAs, including the default LoRA. |
+| `detail+0.75` | Add a LoRA at the specified strength, including when the base has none. |
+
+Removals run first, then replacements, then additions. To use only `detail` after 60% of the steps, set **Switch at** to 0.6 and enter `-*` followed by `detail+0.75` on the next line. The equivalent API fields are:
+
+```json
+{
+  "refiner_switch_at": 0.6,
+  "refiner_lora_replacement": "-*\ndetail+0.75"
+}
+```
+
+The default rules under **Settings → Classic SD1 / SD2 / SDXL** initialize the panel after Reload UI. API requests with an active refiner can override the default, including with an empty string. Rules can also trigger refinement without changing checkpoints. Hires respects the configured refiner pass. Classic models can use another compatible checkpoint. Single-stage native image models keep their current checkpoint. For Wan dual experts, use the existing `expert=high`, `expert=low` and `expert=both` LoRA tags.
+
+## Token merging
+
+Set a positive token merging ratio to enable ToMe on the classic A1111 sampling path. The base, img2img and Hires ratios still apply. The advanced controls are also available in API `override_settings`.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `token_merging_stride` | 2 | Cell spacing from 1 to 8. A value of 1 bypasses merging. |
+| `token_merging_downsample` | 1 | Maximum downsample factor from 1 to 4. Try 2 to include the first attention level on SDXL base. |
+| `token_merging_no_rand` | false | Select a fixed anchor in the top left of each cell instead of a random token. |
+
+Layers are skipped if their actual grid cannot be matched to the token count or has no valid anchor. Native DiT pipelines do not use this UNet feature.

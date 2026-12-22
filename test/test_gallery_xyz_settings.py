@@ -152,7 +152,60 @@ def check_gallery_seeds():
     assert data["all_seeds"] == [11, -1, 31, 32, 12] and data["all_subseeds"] == [21, -1, 41, -1, 22]
 
     assert not expected
-    print("OK gallery: prompt and seed metadata, legacy arrays, scripted outputs, grid and control safeguards")
+
+    def finish_variants(p):
+        assert (p.batch_size, p.n_iter, p.do_not_save_grid, p.enable_hr) == (4, 3, True, True)
+        assert p.firstpass_image.size == (64, 64)
+        processing.fix_seed(p)
+        count = p.batch_size * p.n_iter
+        seeds = [p.seed] * count
+        subseeds = list(range(p.subseed, p.subseed + count))
+        prompts = [f" variant {i} " for i in range(count)]
+        negatives = [f"negative {i}" for i in range(count)]
+        texts = [infotext(seed, subseed, prompt.strip(), negative)
+                 for seed, subseed, prompt, negative in zip(seeds, subseeds, prompts, negatives)]
+        rendered = 5 if shared.state.interrupted else count
+        return processing.Processed(
+            p, [result_image] * rendered, p.seed, texts[0], subseed=p.subseed,
+            all_prompts=prompts, all_negative_prompts=negatives, all_seeds=seeds,
+            all_subseeds=subseeds, infotexts=texts[:rendered],
+        )
+
+    assert shared.opts.txt2img_upscale_single_batch is True
+    for insert, same_seed, interrupted in ((False, True, False), (True, False, True)):
+        with mock.patch.object(scripts, "scripts_txt2img", runner), \
+             mock.patch.object(processing, "process_images", side_effect=finish_variants), \
+             mock.patch.object(shared.state, "interrupted", interrupted), \
+             mock.patch.dict(shared.opts.data, {
+                 "txt2img_upscale_single_batch": False, "hires_button_gallery_inset": insert,
+                 "txt2img_upscale_same_seed": same_seed,
+             }):
+            items, text, _, _ = upscale(1)
+        data = json.loads(text)
+        count = 5 if interrupted else 12
+        seed, subseed = (11, 21) if same_seed else (91, 92)
+        start = 1 + int(insert)
+        assert len(items) == 3 + int(insert) + count
+        assert items[start:start + count] == [result_image] * count
+        assert data["all_seeds"][start - 1:start - 1 + count] == [seed] * count
+        assert data["all_subseeds"][start - 1:start - 1 + count] == list(range(subseed, subseed + count))
+        assert data["all_prompts"][start - 1:start - 1 + count] == [f" variant {i} " for i in range(count)]
+        assert data["all_negative_prompts"][start - 1:start - 1 + count] == [f"negative {i}" for i in range(count)]
+        assert data["infotexts"][start:start + count] == [
+            infotext(seed, subseed + i, f"variant {i}", f"negative {i}") for i in range(count)
+        ]
+        assert data["index_of_first_image"] == 1
+        assert data["infotexts"][-1] == infotext(12, 22)
+        assert items[-1].getpixel((0, 0)) == source[-1].getpixel((0, 0))
+
+        with mock.patch.object(scripts, "scripts_txt2img", runner), \
+             mock.patch.object(processing, "process_images", side_effect=finish_processing), \
+             mock.patch.dict(shared.opts.data, {"txt2img_upscale_same_seed": True}):
+            expected.append((str(seed), str(subseed + 1)))
+            _, text, _, _ = upscale(start + 1, images=items, generation_info=text)
+            assert json.loads(text)["infotexts"][start + 1] == upscale_infotext(seed, subseed + 1)
+    assert not expected
+    print("OK gallery: seeds, prompt metadata, grids, control images, scripted outputs, and upscale variants")
 
 
 def check_xyz_order():

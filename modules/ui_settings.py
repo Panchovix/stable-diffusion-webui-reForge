@@ -26,6 +26,12 @@ def to_ui_value(key, value):
 
 
 def from_ui_value(key, value):
+    if key == "refiner_lora_replacement":
+        from modules_forge.refiner_loras import parse_rules
+        try:
+            parse_rules(value)
+        except ValueError as exc:
+            raise gr.Error(f"Invalid Refiner LoRA rules. {exc}") from exc
     if key == "sd_text_encoder":
         from modules import sd_text_encoder
         previous = opts.data.get(key, opts.data_labels[key].default)

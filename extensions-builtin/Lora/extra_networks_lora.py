@@ -49,7 +49,7 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
     def activate(self, p, params_list):
         from modules_forge import lora_hooks
 
-        additional = shared.opts.sd_lora
+        additional = "None" if getattr(p, "_refiner_lora_active", False) else shared.opts.sd_lora
 
         self.errors.clear()
         p._lora_hook_specs = []
@@ -175,7 +175,7 @@ class ExtraNetworkLora(extra_networks.ExtraNetwork):
             set_cond_area = params.named.get("area", "default")
             default_uncond = "false" if mask_spec is not None else "true"
             apply_to_uncond = str(params.named.get("uncond", default_uncond)).strip().lower() not in ("false", "0", "no", "off")
-            subprompt_index = int(params.named["subprompt"]) if "subprompt" in params.named else _infer_subprompt_index(p, name)
+            subprompt_index = int(params.named["subprompt"]) if "subprompt" in params.named else _infer_subprompt_index(p, getattr(params, "refiner_source_name", name))
 
             try:
                 model_dirs.ensure_file_volume_available(net_on_disk.filename, label="LoRA", fresh=True)

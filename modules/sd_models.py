@@ -1726,13 +1726,22 @@ def apply_token_merging(sd_model, token_merging_ratio):
     if token_merging_ratio <= 0:
         return
 
+    family = getattr(sd_model, "family", None)
+    if getattr(family, "caps", {}).get("unet_blocks") is False:
+        return
+
+    stride = int(shared.opts.token_merging_stride)
+    if stride <= 1:
+        return
+
     print(f'token_merging_ratio = {token_merging_ratio}')
 
-    from modules_forge.comfy_recipes import tomesd
+    from modules_forge import token_merging
 
-    sd_model.forge_objects.unet = tomesd.tome_patch_model(
+    sd_model.forge_objects.unet = token_merging.patch_model(
         unet=sd_model.forge_objects.unet,
-        ratio=token_merging_ratio
+        ratio=token_merging_ratio,
+        stride=stride,
+        max_downsample=int(shared.opts.token_merging_downsample),
+        no_rand=shared.opts.token_merging_no_rand,
     )
-
-    return

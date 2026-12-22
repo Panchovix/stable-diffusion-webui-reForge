@@ -24,7 +24,7 @@ def run_checks():
     with gr.Blocks():
         ref_script = ScriptRefiner()
         controls = ref_script.ui(False)
-    enable_c, ckpt_c, switch_c, samp_c, sched_c, cfg_c = controls
+    enable_c, ckpt_c, switch_c, samp_c, sched_c, cfg_c, loras_c = controls
     paste_map = {pf.api: pf[1] for pf in ref_script.infotext_fields if getattr(pf, "api", None)}
     sample_infotext = {
         "Refiner": "",
@@ -42,8 +42,8 @@ def run_checks():
     p_noop = types.SimpleNamespace()
     ref_script.setup(p_noop, True, "", 0.8, "Use same sampler", "Use same scheduler", 0.0)
     checks["ScriptRefiner UI exposes sampler/scheduler/cfg and setup normalizes overrides with or without ckpt"] = (
-        len(controls) == 6
-        and set(paste_map) == {"refiner_checkpoint", "refiner_switch_at", "refiner_sampler", "refiner_scheduler", "refiner_cfg_scale"}
+        len(controls) == 7
+        and set(paste_map) == {"refiner_checkpoint", "refiner_switch_at", "refiner_sampler", "refiner_scheduler", "refiner_cfg_scale", "refiner_lora_replacement"}
         and parsed["enable"] is True
         and parsed["refiner_sampler"] == "DPM++ 2M"
         and parsed["refiner_scheduler"] == "Karras"
@@ -54,6 +54,59 @@ def run_checks():
         and p_ui.refiner_scheduler == "Karras"
         and p_ui.refiner_cfg_scale == 3.5
         and all(getattr(p_noop, f) is None for f in ("refiner_checkpoint", "refiner_switch_at", "refiner_sampler", "refiner_scheduler", "refiner_cfg_scale"))
+    )
+
+    rules = "-*\nB+0.5"
+    ref_script.setup(p_ui, True, "", 0.4, "Use same sampler", "Use same scheduler", 0.0, rules)
+    checks["LoRA-only refiner runs without checkpoint, sampler or CFG changes"] = (
+        p_ui.refiner_lora_replacement == rules and p_ui.refiner_switch_at == 0.4
+        and paste_map["refiner_lora_replacement"]({"Refiner LoRA rules": rules}) == rules
+    )
+    ref_script.setup(p_ui, False, "", 0.4, "Use same sampler", "Use same scheduler", 0.0, rules)
+    checks["disabled refiner ignores rules still in the editor"] = p_ui.refiner_switch_at is None and not p_ui.refiner_lora_replacement
+
+    # Simulate an activation that mutates the target and then fails. The next
+    # pass must see the original object references, tags, hashes and hooks.
+    from modules import extra_networks
+    from modules_forge import refiner_stage
+
+    _, base_tags = extra_networks.parse_prompt("<lora:A:1>")
+    _, hr_tags = extra_networks.parse_prompt("<lora:H:0.5>")
+    catalog = types.SimpleNamespace(available_networks={"Default": types.SimpleNamespace()}, loaded_networks=["old"])
+    original, baseline = object(), types.SimpleNamespace(shallow_copy=lambda: types.SimpleNamespace())
+    model = types.SimpleNamespace(forge_objects=original, forge_objects_after_applying_lora=baseline, current_lora_hash="base")
+    p_rules = types.SimpleNamespace(
+        sd_model=model, disable_extra_networks=False, extra_network_data=base_tags, hr_extra_network_data=hr_tags,
+        refiner_lora_replacement="H=B\n-Default", refiner_switch_at=0.5, is_hr_pass=True, c="original",
+        extra_generation_params={"Lora hashes": "A: old"}, _lora_hook_specs=["base"],
+    )
+    refiner_stage.prepare(p_rules)
+    def failing_activation(p, data):
+        assert p._refiner_lora_active and data is p.hr_extra_network_data
+        assert [entry.items for entry in data["lora"]] == [["B", "0.5"]]
+        p.sd_model.current_lora_hash = "modified"
+        p.sd_model.forge_objects_after_applying_lora = None
+        p.extra_generation_params["Lora hashes"] = "B: refiner"
+        p.c = "changed"
+        p._lora_hook_specs = []
+        catalog.loaded_networks.clear()
+        raise RuntimeError("activation aborted")
+
+    with mock.patch.dict(sys.modules, {"networks": catalog}), mock.patch.dict(shared.opts.data, sd_lora="Default"), \
+            mock.patch.object(extra_networks, "activate", side_effect=failing_activation):
+        try:
+            with refiner_stage.sampling_pass(p_rules):
+                refiner_stage.activate(p_rules)
+        except RuntimeError as error:
+            assert str(error) == "activation aborted"
+        else:
+            raise AssertionError("the activation exception must propagate")
+    checks["refiner LoRA failure restores model, conditioning, tags, hash state and hooks"] = (
+        model.current_lora_hash == "base" and model.forge_objects is original and model.forge_objects_after_applying_lora is baseline
+        and p_rules.c == "original" and p_rules._lora_hook_specs == ["base"] and catalog.loaded_networks == ["old"]
+        and p_rules.extra_network_data is base_tags and p_rules.hr_extra_network_data is hr_tags
+        and p_rules.extra_generation_params["Lora hashes"] == "A: old" and not hasattr(p_rules, "_refiner_lora_stack")
+        and not hasattr(p_rules, "_refiner_lora_active")
     )
 
     # 2. align_refiner_sigmas continuity & edge case

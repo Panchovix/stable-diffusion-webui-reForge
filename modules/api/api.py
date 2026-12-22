@@ -172,6 +172,32 @@ def decode_base64_to_image(encoding):
         raise HTTPException(status_code=500, detail="Invalid encoded image") from e
 
 
+def _validate_stage_options(values):
+    for key, maximum in (("token_merging_stride", 8), ("token_merging_downsample", 4)):
+        if key in values:
+            value = values[key]
+            if type(value) not in (int, float) or not 1 <= value <= maximum or int(value) != value:
+                raise HTTPException(status_code=422, detail=f"{key} must be an integer between 1 and {maximum}")
+    for key in ("token_merging_no_rand", "txt2img_upscale_single_batch"):
+        if key in values and not isinstance(values[key], bool):
+            raise HTTPException(status_code=422, detail=f"{key} must be a boolean")
+    if "refiner_lora_replacement" in values:
+        from modules_forge.refiner_loras import parse_rules
+        if not isinstance(values["refiner_lora_replacement"], str):
+            raise HTTPException(status_code=422, detail="Refiner LoRA rules must be text")
+        try:
+            parse_rules(values["refiner_lora_replacement"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid Refiner LoRA rules. {exc}") from exc
+
+
+def _validate_refiner_request(req):
+    _validate_stage_options(getattr(req, "override_settings", None) or {})
+    rules = getattr(req, "refiner_lora_replacement", None)
+    if rules is not None:
+        _validate_stage_options({"refiner_lora_replacement": rules})
+
+
 def validate_family_request(req):
     message = family_controls.request_error(req)
     if message is not None:
@@ -654,6 +680,7 @@ class Api:
 
         infotext_script_args = {}
         self.apply_infotext(txt2imgreq, "txt2img", script_runner=script_runner, mentioned_script_args=infotext_script_args)
+        _validate_refiner_request(txt2imgreq)
 
         selectable_scripts, selectable_script_idx = self.get_selectable_script(txt2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(txt2imgreq.sampler_name or txt2imgreq.sampler_index, txt2imgreq.scheduler)
@@ -727,6 +754,7 @@ class Api:
 
         infotext_script_args = {}
         self.apply_infotext(img2imgreq, "img2img", script_runner=script_runner, mentioned_script_args=infotext_script_args)
+        _validate_refiner_request(img2imgreq)
 
         selectable_scripts, selectable_script_idx = self.get_selectable_script(img2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(img2imgreq.sampler_name or img2imgreq.sampler_index, img2imgreq.scheduler)
@@ -1363,6 +1391,7 @@ class Api:
 
     @staticmethod
     def _set_config(req):
+        _validate_stage_options(req)
         for k, v in req.items():
             if k not in shared.opts.data_labels:
                 raise HTTPException(status_code=422, detail=f"Unknown option: {k}")

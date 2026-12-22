@@ -6,7 +6,6 @@ from PIL import Image
 from modules import devices, images, sd_vae_approx, sd_samplers, sd_vae_taesd, shared, sd_models
 from modules.shared import opts, state
 from modules_forge.forge_sampler import sampling_prepare, sampling_cleanup
-from modules import extra_networks
 from modules_forge.sampling_host import scoped_torch_hijack
 
 SamplerDataTuple = namedtuple('SamplerData', ['name', 'constructor', 'aliases', 'options'])
@@ -267,11 +266,12 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
 
     need_ckpt = refiner_checkpoint_info is not None and shared.sd_model.sd_checkpoint_info != refiner_checkpoint_info
     need_cfg = refiner_cfg is not None and not getattr(cfg_denoiser, "_refiner_cfg_applied", False)
+    need_loras = bool(getattr(cfg_denoiser.p, "_refiner_lora_rules", ())) and not getattr(cfg_denoiser.p, "_refiner_lora_active", False)
 
     if refiner_switch_at is not None and completed_ratio < refiner_switch_at:
         return False
 
-    if not need_ckpt and not need_cfg:
+    if not need_ckpt and not need_cfg and not need_loras:
         return False
 
     if not refiner_allowed_for_pass(cfg_denoiser.p):
@@ -282,23 +282,20 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
         cfg_denoiser._refiner_cfg_scale = refiner_cfg
         record_refiner_params(cfg_denoiser.p, switch_at=refiner_switch_at, cfg=refiner_cfg)
 
-    if not need_ckpt:
+    if not need_ckpt and not need_loras:
         return False
 
-    cfg_denoiser.p.extra_generation_params['Refiner'] = refiner_checkpoint_info.short_title
-    cfg_denoiser.p.extra_generation_params['Refiner switch at'] = refiner_switch_at
-
+    from modules_forge import refiner_stage
     sampling_cleanup(sd_models.model_data.get_sd_model().forge_objects.unet)
+    if need_ckpt:
+        record_refiner_params(cfg_denoiser.p, switch_at=refiner_switch_at, ckpt_info=refiner_checkpoint_info)
+        with sd_models.SkipWritingToConfig():
+            sd_models.reload_model_weights(info=refiner_checkpoint_info)
+        from modules_forge import args_parser, torch_compile
+        torch_compile.reconcile(sd_models.model_data.get_sd_model(), args_parser.args)
+        torch_compile.new_batch(sd_models.model_data.get_sd_model())
 
-    with sd_models.SkipWritingToConfig():
-        sd_models.reload_model_weights(info=refiner_checkpoint_info)
-    from modules_forge import args_parser, torch_compile
-    torch_compile.reconcile(sd_models.model_data.get_sd_model(), args_parser.args)
-    torch_compile.new_batch(sd_models.model_data.get_sd_model())
-
-    if not cfg_denoiser.p.disable_extra_networks:
-        extra_networks.activate(cfg_denoiser.p, cfg_denoiser.p.extra_network_data)
-
+    refiner_stage.activate(cfg_denoiser.p)
     cfg_denoiser.p.setup_conds()
     p = cfg_denoiser.p
     sd_model = sd_models.model_data.get_sd_model()

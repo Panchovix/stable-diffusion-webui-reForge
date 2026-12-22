@@ -940,6 +940,44 @@ def run_checks():
     from unittest import mock
     from modules import processing
 
+    for upscaler in ("Latent", "Lanczos"):
+        for prompts in (["cat", "cat"], ["cat", "dog"]):
+            p = hires_p("Anima", 48, 48, upscaler, firstpass_image=firstpass, batch_size=3,
+                        prompts=prompts, negative_prompts=["neg", "neg"],
+                        hr_prompts=prompts, hr_negative_prompts=["neg", "neg"],
+                        seeds=[12345, 12346], subseeds=[54321, 54322], subseed_strength=0.3, hr_cfg=1.0)
+            variants, _, _ = toy_generate(p)
+            singles = [
+                toy_generate(hires_p(
+                    "Anima", 48, 48, upscaler, firstpass_image=firstpass,
+                    prompts=[prompt], hr_prompts=[prompt], seeds=[seed],
+                    subseeds=[subseed], subseed_strength=p.subseed_strength, hr_cfg=p.hr_cfg,
+                ))[0][0]
+                for prompt, seed, subseed in zip(prompts, p.seeds, p.subseeds)
+            ]
+            checks[f"gallery hires {upscaler} {prompts}: actual batch rows and noise match single variants after one encode"] = (
+                len(variants) == 2
+                and all(torch.allclose(actual, expected, atol=1e-5) for actual, expected in zip(variants, singles))
+                and not torch.equal(variants[0], variants[1])
+                and sum(call[0] == "encode" for call in p.sd_model.forge_objects.vae.calls) == 1
+            )
+
+    sample_gallery_group = native_pipeline.sample
+
+    def interrupt_after_group(*args, **kwargs):
+        result = sample_gallery_group(*args, **kwargs)
+        webui_shared.state.interrupted = True
+        return result
+
+    interrupted_p = hires_p("Anima", 48, 48, firstpass_image=firstpass, batch_size=2,
+                            prompts=["cat", "dog"], negative_prompts=["neg", "neg"],
+                            hr_prompts=["cat", "dog"], hr_negative_prompts=["neg", "neg"], seeds=[12345, 12346])
+    with mock.patch.object(native_pipeline, "_can_parallel_batch", return_value=False), \
+         mock.patch.object(native_pipeline, "sample", side_effect=interrupt_after_group) as sampled, \
+         mock.patch.object(webui_shared.state, "interrupted", False):
+        partial, _, _ = toy_generate(interrupted_p)
+    checks["gallery hires: interruption keeps the completed group without starting additional groups"] = len(partial) == sampled.call_count == 1
+
     with mock.patch.dict(webui_shared.opts.data, {"save_images_before_highres_fix": True, "batch_seed_exact_parity": True}), \
             mock.patch.object(processing, "create_infotext", return_value="first pass") as info, \
             mock.patch.object(processing.images, "save_image") as save:
@@ -992,6 +1030,164 @@ def run_checks():
         native_pipeline.passes = original_passes
     checks["toy generate hires: p.is_hr_pass is True during the hires pass only and False after it, also when the hires pass fails"] = (
         flags == [False, True, False, True] and done is False and raised and failing.is_hr_pass is False)
+
+    from modules import extra_networks
+    from modules_forge import refiner_loras, refiner_stage
+    from modules_forge.forge_loader import ForgeSD
+
+    class RefinerTestEncoder(ToyEncoder):
+        def __init__(self, bias=0, fail=False):
+            self.bias = bias
+            self.fail = fail
+            self.prompts = []
+
+        def encode_from_tokens_scheduled(self, text):
+            self.prompts.append(text)
+            if self.fail:
+                raise RuntimeError("refiner CLIP failed")
+            encoded, = super().encode_from_tokens_scheduled(text)
+            return [[encoded[0] + self.bias, encoded[1]]]
+
+    refiner_base_key = "diffusion_model.scale"
+    refiner_wrapper_type = comfy.patcher_extension.WrappersMP.PREDICT_NOISE
+
+    def refiner_test_wrapper(executor, *args, **kwargs):
+        return executor(*args, **kwargs)
+
+    def refiner_test_script(p, **kwargs):
+        script_patcher = p.sd_model.forge_objects.unet.clone()
+        script_patcher.add_wrapper_with_key(refiner_wrapper_type, "test-script", refiner_test_wrapper)
+        p.sd_model.forge_objects.unet = script_patcher
+
+    def make_refiner_case(p):
+        model = p.sd_model
+        original = model.forge_objects_original = ForgeSD(model.forge_objects.unet, ToyEncoder(), LatentVAE(), None)
+        original.unet.set_model_patch(refiner_test_wrapper, "test-common-patch")
+        base = model.forge_objects_after_applying_lora = original.shallow_copy()
+        base.unet = original.unet.clone()
+        base.unet.add_patches({refiner_base_key: (torch.tensor(0.1),)}, strength_patch=0.5)
+        base.unet.model_options["reforge_lora_hook_specs"] = ["base hook"]
+        base.clip = RefinerTestEncoder()
+        model.forge_objects = base.shallow_copy()
+        model.current_lora_hash = "base lora"
+        p.disable_extra_networks = False
+        p.extra_network_data = extra_networks.parse_prompt("<lora:base:0.5>")[1]
+        p.hr_extra_network_data = extra_networks.parse_prompt("<lora:hires:0.3>")[1]
+        p.refiner_lora_replacement = "base=refined\nhires=hires_refined"
+        p._refiner_lora_rules = refiner_loras.parse_rules(p.refiner_lora_replacement)
+        p.refiner_switch_at = 0.5
+        p.scripts = types.SimpleNamespace(process_before_every_sampling=refiner_test_script)
+        return p
+
+    def run_refiner_case(p, *, fail_clip=False, skip_first_stage=False, hr_pass="second pass"):
+        activations, sampled = [], []
+        native_sample = sampling_host.sample_native
+        model = p.sd_model
+        base, active = model.forge_objects_after_applying_lora, model.forge_objects
+        base_extra, hr_extra = p.extra_network_data, p.hr_extra_network_data
+
+        def activate(processing, data):
+            name, multiplier = data["lora"][0].items
+            activations.append((name, tuple(processing.hr_extra_network_data["lora"][0].items)))
+            stage_objects = model.forge_objects_original.shallow_copy()
+            stage_objects.unet = stage_objects.unet.clone()
+            stage_objects.unet.add_patches({refiner_base_key: (torch.tensor(0.25),)}, strength_patch=float(multiplier))
+            stage_objects.unet.model_options["reforge_lora_hook_specs"] = ["refiner hook"]
+            stage_objects.clip = RefinerTestEncoder(bias=0.25, fail=fail_clip)
+            model.forge_objects_after_applying_lora = stage_objects
+            model.forge_objects = stage_objects.shallow_copy()
+            model.current_lora_hash = name
+
+        def trace_sample(unet, positive, negative, latent, **kwargs):
+            result = native_sample(unet, positive, negative, latent, **kwargs)
+            sampled.append((
+                p.sd_model.forge_objects.clip,
+                unet.get_model_object("model_sampling").shift,
+                unet.patches[refiner_base_key],
+                unet.model_options["reforge_lora_hook_specs"],
+                unet.get_wrappers(refiner_wrapper_type, "test-script"),
+                kwargs,
+                latent,
+                result,
+                positive[0][0],
+                negative[0][0],
+                unet.model_options["transformer_options"]["patches"]["test-common-patch"],
+            ))
+            if skip_first_stage:
+                webui_shared.state.skipped = True
+            return result
+
+        with mock.patch.object(refiner_stage.extra_networks, "activate", side_effect=activate), \
+             mock.patch.object(sampling_host, "sample_native", side_effect=trace_sample), \
+             mock.patch.object(webui_shared.state, "skipped", False), \
+             mock.patch.dict(webui_shared.opts.data, {"hires_fix_refiner_pass": hr_pass}):
+            if fail_clip:
+                try:
+                    toy_generate(p)
+                except RuntimeError as exc:
+                    assert str(exc) == "refiner CLIP failed"
+                else:
+                    raise AssertionError("refiner should propagate the encoder failure")
+                out = []
+            else:
+                out, _, _ = toy_generate(p)
+        assert model.forge_objects is active and model.forge_objects_after_applying_lora is base
+        assert model.current_lora_hash == "base lora"
+        assert not hasattr(p, "_refiner_lora_stack") and not hasattr(p, "_refiner_lora_active")
+        assert p.extra_network_data is base_extra and p.hr_extra_network_data is hr_extra
+        assert model.forge_objects_original.unet.get_model_object("model_sampling").shift == 3.0
+        return out, activations, sampled
+
+    refiner_case = make_refiner_case(toy_p(["cat", "dog"], shift=4.0))
+    refiner_out, refiner_activations, refiner_samples = run_refiner_case(refiner_case)
+    checks["native Anima LoRA refiner: group-specific encoding, fresh LoRA patches and a continuous latent without new noise"] = (
+        len(refiner_out) == 2 and len(refiner_samples) == 4
+        and refiner_activations == [("refined", ("hires", "0.3"))] * 2
+        and [s[0].prompts for s in refiner_samples[1::2]] == [["cat", "neg"], ["dog", "neg"]]
+        and all(s[1] == 4.0 and len(s[2]) == 1 and s[4] == s[10] == [refiner_test_wrapper] for s in refiner_samples)
+        and all(s1[8].shape == s2[8].shape and s1[9].shape == s2[9].shape
+                and torch.equal(s1[8] + 0.25, s2[8]) and torch.equal(s1[9] + 0.25, s2[9])
+                for s1, s2 in zip(refiner_samples[::2], refiner_samples[1::2]))
+        and [s[3] for s in refiner_samples] == [["base hook"], ["refiner hook"]] * 2
+        and [float(s[2][0][1][0]) for s in refiner_samples] == [torch.tensor(0.1).item(), 0.25] * 2
+        and [s[5]["seed"] for s in refiner_samples] == [12345, 12345, 12346, 12346]
+        and all(torch.equal(s1[7], s2[6]) and torch.count_nonzero(s2[5]["noise"]) == 0
+                and s1[5]["sigmas"][-1] == s2[5]["sigmas"][0]
+                for s1, s2 in zip(refiner_samples[::2], refiner_samples[1::2]))
+        and refiner_case.extra_generation_params["Refiner LoRA rules"] == refiner_case.refiner_lora_replacement
+    )
+    with_overrides = make_refiner_case(toy_p(
+        ["cat"], refiner_cfg_scale=2.0, refiner_sampler="DPM++ 2M", refiner_scheduler="Karras",
+    ))
+    _, _, override_samples = run_refiner_case(with_overrides)
+    checks["native Anima LoRA refiner combines the new conditions with its sampler, CFG and aligned scheduler"] = (
+        len(override_samples) == 2
+        and [s[5]["sampler"] for s in override_samples] == ["euler", "dpmpp_2m"]
+        and [s[5]["cfg"] for s in override_samples] == [4.0, 2.0]
+        and override_samples[0][5]["sigmas"][-1] == override_samples[1][5]["sigmas"][0]
+        and with_overrides.extra_generation_params["Refiner schedule type"] == "Karras"
+    )
+    refiner_hires = make_refiner_case(hires_p("Anima", 48, 48, shift=4.0, hr_shift=6.0, hr_prompts=["fox"], hr_negative_prompts=["other"]))
+    _, hr_activations, hr_samples = run_refiner_case(refiner_hires)
+    checks["native Anima LoRA refiner: hires rules and conditions follow the allowed pass and keep its shift"] = (
+        hr_activations == [("hires_refined", ("hires_refined", "0.3"))]
+        and len(hr_samples) == 3 and [s[1] for s in hr_samples] == [4.0, 6.0, 6.0]
+        and hr_samples[-1][0].prompts == ["fox", "other"]
+        and not refiner_hires.is_hr_pass
+    )
+    refiner_first = make_refiner_case(hires_p("Anima", 48, 48, shift=4.0, hr_shift=6.0))
+    _, first_activations, first_samples = run_refiner_case(refiner_first, hr_pass="first pass")
+    checks["native Anima LoRA refiner: first-pass mode leaves hires on the base LoRA"] = (
+        first_activations == [("refined", ("hires", "0.3"))]
+        and len(first_samples) == 3 and [s[3] for s in first_samples] == [["base hook"], ["refiner hook"], ["base hook"]]
+    )
+    refiner_skip = make_refiner_case(toy_p(["cat"]))
+    _, skip_activations, skip_samples = run_refiner_case(refiner_skip, skip_first_stage=True)
+    refiner_failure = make_refiner_case(toy_p(["cat"]))
+    _, failure_activations, failure_samples = run_refiner_case(refiner_failure, fail_clip=True)
+    checks["native Anima LoRA refiner: skip avoids activation and refiner CLIP errors restore base state"] = (
+        not skip_activations and len(skip_samples) == 1 and len(failure_activations) == len(failure_samples) == 1
+    )
 
     def krea2_hires(**fields):
         p = hires_p("Krea2", 64, 64, **fields)

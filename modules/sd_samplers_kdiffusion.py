@@ -341,7 +341,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             ckpt_info = getattr(p, "refiner_checkpoint_info", None)
             need_ckpt = ckpt_info is not None and shared.sd_model.sd_checkpoint_info != ckpt_info
             cond2, uncond2 = conditioning, unconditional_conditioning
-            if need_ckpt:
+            change_model = need_ckpt or bool(getattr(p, "_refiner_lora_rules", ()))
+            if change_model:
                 self.model_wrap_cfg._refiner_stage_done = False
                 self.model_wrap_cfg.step = 1
                 self.model_wrap_cfg.total_steps = 1
@@ -352,7 +353,7 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
             unet2 = shared.sd_model.forge_objects.unet
             s2 = sd_samplers.create_sampler(ref_sampler, shared.sd_model, scheduler=ref_scheduler or p.scheduler) if ref_sampler is not None else self
-            if s2 is not self and not need_ckpt:
+            if s2 is not self and not change_model:
                 sampling_prepare(unet2, x=x_mid)
             if not hasattr(s2, "_sampling_func_for"):
                 from modules_forge import sampling_link

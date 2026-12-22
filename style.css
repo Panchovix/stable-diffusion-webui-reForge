@@ -235,6 +235,18 @@ div.gradio-container, .block.gradio-textbox, div.gradio-group, div.gradio-dropdo
     padding: 0;
 }
 
+#txt2img_upscale[data-variants] {
+    min-width: max-content !important;
+    max-width: none;
+    padding-inline: 0.65em;
+}
+
+#txt2img_upscale[data-variants]::after {
+    content: "×" attr(data-variants);
+    margin-inline-start: 0.25em;
+    font: 600 0.8rem/1 system-ui, sans-serif;
+}
+
 .gradio-button.secondary-down{
     background: var(--button-secondary-background-fill);
     color: var(--button-secondary-text-color);

@@ -1346,7 +1346,7 @@ def split_expert_sigmas(sigmas, boundary, split_mode='sigma'):
     return sigmas_high, sigmas_low, split_step
 
 
-def _propagate_script_patches(high_unet, low_unet, *, propagate_model_sampling=False):
+def _propagate_script_patches(high_unet, low_unet, *, propagate_model_sampling=False, same_checkpoint=False):
     import torch
     import comfy.utils
     from modules_forge import torch_compile
@@ -1381,13 +1381,28 @@ def _propagate_script_patches(high_unet, low_unet, *, propagate_model_sampling=F
                 elif tk == 'patches' and isinstance(tv, dict):
                     low_patches = low_to.setdefault('patches', {})
                     for pk, pv in tv.items():
-                        low_patches[pk] = list(low_patches.get(pk, [])) + comfy.utils.deepcopy_list_dict(pv)
+                        installed = list(low_patches.get(pk, []))
+                        new_patches = (
+                            [patch for patch in pv if all(patch is not p for p in installed)]
+                            if same_checkpoint else pv
+                        )
+                        low_patches[pk] = installed + comfy.utils.deepcopy_list_dict(new_patches)
                 elif tk == 'patches_replace' and isinstance(tv, dict):
                     low_pr = low_to.setdefault('patches_replace', {})
                     for pk, pv in tv.items():
                         low_pr.setdefault(pk, {}).update(comfy.utils.deepcopy_list_dict(pv))
                 else:
                     low_to[tk] = comfy.utils.deepcopy_list_dict(tv)
+        elif same_checkpoint and k == 'registered_hooks':
+            continue
+        elif same_checkpoint and k == 'conditioning_modifiers':
+            from modules_forge import lora_hooks
+
+            dst_list = list(low_unet.model_options.get(k, []))
+            for fn in v:
+                if fn is not lora_hooks._a1111_conditioning_modifier and fn not in dst_list:
+                    dst_list.append(fn)
+            low_unet.model_options[k] = dst_list
         elif k in ('sampler_pre_cfg_function', 'sampler_post_cfg_function') and isinstance(v, list):
             dst_list = list(low_unet.model_options.get(k, []))
             for fn in v:
@@ -1403,12 +1418,16 @@ def _propagate_script_patches(high_unet, low_unet, *, propagate_model_sampling=F
         if not isinstance(c_entries, dict):
             continue
         for c_key, c_list in c_entries.items():
+            if same_checkpoint and c_key in skip_wrappers:
+                continue
             dst_list = low_unet.callbacks.setdefault(c_type, {}).setdefault(c_key, [])
             for cb in c_list:
                 if cb not in dst_list:
                     dst_list.append(cb)
 
     for ak, av in (getattr(high_unet, 'attachments', None) or {}).items():
+        if same_checkpoint and (ak in skip_wrappers or ak in low_unet.attachments):
+            continue
         low_unet.attachments[ak] = av.on_model_patcher_clone() if hasattr(av, 'on_model_patcher_clone') else av
 
     high_model = getattr(high_unet, 'model', None)
@@ -1513,6 +1532,25 @@ def sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=1.
     return sampling_link.pass_sigmas(unet, scheduler, steps, denoise, sampler, p=p, latent=latent, family=family, hires=hires)
 
 
+def _has_refiner_loras(p, family):
+    return bool(getattr(p, '_refiner_lora_rules', ())) and family.kind == 'image' and getattr(family, 'stages', None) is None
+
+
+def _refiner_lora_unet(p, family, unet):
+    from modules_forge import refiner_stage
+
+    script_unet = p.sd_model.forge_objects.unet
+    refiner_stage.activate(p)
+    # The active object includes the refiner's hooks on top of the newly loaded weights.
+    refiner = p.sd_model.forge_objects.unet.clone()
+    _propagate_script_patches(script_unet, refiner, same_checkpoint=True)
+    model_sampling = unet.get_model_object('model_sampling')
+    if refiner.get_model_object('model_sampling') is not model_sampling:
+        refiner.add_object_patch('model_sampling', model_sampling)
+    tiling = bool(unet.model_options.get('transformer_options', {}).get('seamless_tiling'))
+    return apply_unet_tiling(recipes(p, family, refiner, silent=True), tiling)
+
+
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None, dual=None):
     from modules import sd_samplers_common
     from modules_forge import forge_memory, prompt_route, sampling_host, sampling_link
@@ -1528,13 +1566,50 @@ def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, d
         prompt_route.set_ranges(x, sigmas)
     if dual is None:
         ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
-        if (ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p) and len(sigmas) > 2:
+        ref_loras = _has_refiner_loras(p, family)
+        if (ref_loras or ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p) and len(sigmas) > 2:
             steps_n = len(sigmas) - 1
             switch_at = getattr(p, "refiner_switch_at", None)
             switch = next((i for i in range(steps_n) if switch_at is None or i / steps_n >= switch_at), steps_n)
             if switch < steps_n:
-                stages = []
                 cfg2 = ref_cfg if ref_cfg is not None else cfg
+                if ref_loras:
+                    import torch
+                    from modules_forge import refiner_stage
+
+                    def stages_with_loras():
+                        if switch > 0:
+                            unet1 = composable(p, family, unet, scheduled[0], cfg) if len(scheduled[0]) > 1 else unet
+                            pos1, neg1 = conditioned(p, family, *(prompt_route.flat(x) for x in scheduled))
+                            unet1, pos1, neg1 = controlled(p, unet1, pos1, neg1, rows, hires)
+                            yield sampling_host.Stage(unet1, pos1, neg1, cfg, sampler, sigmas[:switch + 1], None, guider(p, family, pos1, neg1, cfg))
+
+                        unet2 = _refiner_lora_unet(p, family, unet)
+                        sampler2 = sampler_name(ref_sampler) if ref_sampler is not None else sampler
+                        sigmas2 = sigmas[switch:]
+                        full_sigmas = sigmas
+                        if ref_scheduler is not None:
+                            sigmas_alt = sampling_link.pass_sigmas(unet2, scheduler_name(ref_scheduler), steps, denoise, sampler2, p=p, latent=latent, family=family, hires=hires)
+                            sigmas2 = sd_samplers_common.align_refiner_sigmas(sigmas_alt[switch:], sigmas[switch])
+                            full_sigmas = torch.cat((sigmas[:switch], sigmas2))
+
+                        row = rows[0] if rows is not None else 0
+                        prompts = (getattr(p, 'hr_prompts', None) or p.prompts) if hires else p.prompts
+                        negatives = (getattr(p, 'hr_negative_prompts', None) or p.negative_prompts) if hires else p.negative_prompts
+                        ref_scheduled = conds(p, p.sd_model.forge_objects.clip, prompts[row], negatives[row], steps, seed=seed0)
+                        for part in ref_scheduled[0] + ref_scheduled[1]:
+                            prompt_route.set_ranges(part, full_sigmas)
+                        if len(ref_scheduled[0]) > 1:
+                            unet2 = composable(p, family, unet2, ref_scheduled[0], cfg2)
+                        pos2, neg2 = conditioned(p, family, *(prompt_route.flat(x) for x in ref_scheduled))
+                        unet2, pos2, neg2 = controlled(p, unet2, pos2, neg2, rows, hires)
+                        sd_samplers_common.record_refiner_params(p, switch_at=switch_at, cfg=ref_cfg, sampler=ref_sampler, scheduler=ref_scheduler)
+                        yield sampling_host.Stage(unet2, pos2, neg2, cfg2, sampler2, sigmas2, None, guider(p, family, pos2, neg2, cfg2))
+
+                    with refiner_stage.sampling_pass(p):
+                        return sampling_host.sample_stages(stages_with_loras(), latent, seed=seed0, seeds=row_seeds, subseeds=row_subseeds, subseed_strength=sub_strength, noise=noise, denoise_mask=mask, preview=live_preview(p, family, unet), p=p)
+
+                stages = []
                 if len(scheduled[0]) > 1:
                     unet1 = composable(p, family, unet, scheduled[0], cfg)
                     unet2 = composable(p, family, unet, scheduled[0], cfg2) if cfg2 != cfg else unet1
@@ -1739,7 +1814,7 @@ def _can_parallel_batch(p, family, unet, groups, scheduled, latent, mask, dual, 
     if multigpu.cfg_split_max_gpus(p) > 1 and getattr(getattr(unet, 'load_device', None), 'type', None) != 'cpu':
         return False
     ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
-    if (ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p):
+    if (_has_refiner_loras(p, family) or ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p):
         return False
     return all(len(s[0]) == 1 and len(s[1]) == 1 for s in scheduled)
 
@@ -1775,6 +1850,7 @@ def sample_parallel_batch(p, family, unet, groups, scheduled, latent, steps, cfg
 
 def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, scheduler, denoise=1.0, mask=None, hires=False, temporal=None, dual=None):
     import torch
+    from modules import shared
 
     if len(groups) == 1:
         return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires, temporal=temporal, dual=dual)
@@ -1783,9 +1859,12 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
         if parallel_out is not None:
             return parallel_out
     out = []
+    gallery_hires = hires and getattr(p, 'firstpass_image', None) is not None
     for group, part in zip(groups, scheduled):
         sub, noise = sub_batch(p, unet, latent, group, temporal)
         out.append(sample(p, family, unet, part, sub, steps, cfg, sampler, scheduler, denoise, noise, mask, group, hires, dual=dual))
+        if gallery_hires and shared.state.interrupted:
+            break
     return torch.cat(out)
 
 
@@ -1810,6 +1889,10 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
         if getattr(p, 'hr_checkpoint_info', None) is not None:
             notice(p, f'{label(family)} runs the hires pass on the loaded model: the hires checkpoint does not apply')
         latent = upscale(p, family, objects.vae if vae is None else vae, latent, firstpass_image=firstpass_image)
+        if firstpass_image is not None:
+            batch_size = len(getattr(p, 'seeds', None) or [0])
+            if batch_size > 1:
+                latent = latent.expand(batch_size, *latent.shape[1:]).contiguous()
         width, height = (side * family.latent['spatial'] for side in (latent.shape[-1], latent.shape[-2]))
         if base_ms is None:
             orig_unet = getattr(getattr(getattr(p, 'sd_model', None), 'forge_objects_original', None), 'unet', None) or objects.unet
@@ -1980,12 +2063,12 @@ def generate(p):
         unet = apply_unet_tiling(recipes(p, family, high_script_unet), tiling)
         dual = prepare_low_expert(p, family, variant, tiling=tiling, script_unet=high_script_unet)
         firstpass_rgb = firstpass_image.convert('RGB')
+        init_samples = None
         if getattr(p, 'latent_scale_mode', None) is not None:
             arr = numpy.moveaxis(numpy.array(firstpass_rgb, dtype=numpy.float32) / 255.0, 2, 0)
             init_samples = encode(vae, torch.from_numpy(arr).unsqueeze(0))
-            samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, skip_nextjob=True, vae=vae, base_ms=pristine_ms)
-        else:
-            samples = hires(p, family, unet, objects, None, variant, dual=dual, firstpass_image=firstpass_rgb, skip_nextjob=True, vae=vae, base_ms=pristine_ms)
+        samples = hires(p, family, unet, objects, init_samples, variant, dual=dual, firstpass_image=firstpass_rgb,
+                        skip_nextjob=True, vae=vae, base_ms=pristine_ms)
         hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
         hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
         groups = batches(hr_prompts, hr_neg)

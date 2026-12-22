@@ -555,7 +555,7 @@ def sample_stages(stages, latent, *, seed, noise=None, denoise_mask=None, callba
 def sample_processing(p, mode):
     import torch
     import comfy.samplers
-    from modules import extra_networks, prompt_parser, sd_models, sd_samplers, sd_samplers_kdiffusion, sd_schedulers, shared
+    from modules import prompt_parser, sd_models, sd_samplers, sd_samplers_kdiffusion, sd_schedulers, shared
     from modules.processing import DecodedSamples
     from modules_forge import lora_hooks, sampling_link
 
@@ -611,7 +611,8 @@ def sample_processing(p, mode):
     from modules import sd_samplers_common
     ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
     need_ckpt = p.refiner_checkpoint_info is not None and p.refiner_checkpoint_info != p.sd_model.sd_checkpoint_info
-    need_stage2 = (need_ckpt or ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p)
+    need_loras = bool(getattr(p, "_refiner_lora_rules", ()))
+    need_stage2 = (need_ckpt or need_loras or ref_cfg is not None or ref_sampler is not None or ref_scheduler is not None) and sd_samplers_common.refiner_allowed_for_pass(p)
 
     steps = len(sigmas) - 1
     switch = steps
@@ -631,8 +632,9 @@ def sample_processing(p, mode):
                 from modules_forge import args_parser, torch_compile
                 torch_compile.reconcile(p.sd_model, args_parser.args)
                 torch_compile.new_batch(p.sd_model)
-                if not p.disable_extra_networks:
-                    extra_networks.activate(p, p.extra_network_data)
+            if need_ckpt or need_loras:
+                from modules_forge import refiner_stage
+                refiner_stage.activate(p)
                 if mode == "nativo-ab":
                     p.setup_conds()
                 p.sd_model.forge_objects = p.sd_model.forge_objects_after_applying_lora.shallow_copy()
