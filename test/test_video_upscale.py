@@ -3,7 +3,6 @@ import enum
 import importlib
 import importlib.metadata
 import importlib.util
-import inspect
 import io
 import os
 import subprocess
@@ -423,9 +422,31 @@ def run_checks():
     checks["video: txt2img, a still image with 1 frame and image families are not stopped"] = all(x is None for x in (
         stopped(video_family, frames=121, enable_hr=False), stopped(video_family, frames=1, enable_hr=True, init_latent=torch.zeros([1])),
         stopped(video_family, frames=None, enable_hr=True), stopped(image_family, frames=121, enable_hr=True, image_mask="mask")))
-    source = inspect.getsource(native_pipeline.generate)
-    checks["video: generate() checks right after the hires fix checks, before encoding the prompt"] = (
-        source.index("pending(f'hires fix of a finished image") < source.index("feature_gate.check_video(p, family)") < source.index("enhance(p, family)"))
+    # Exercise the entry point itself so refactoring the pass implementation
+    # cannot invalidate the ordering check.
+    request = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=video_family),
+                                    sampler_name="Euler", scheduler="Simple", batch_size=1, seed=1,
+                                    frames=121, enable_hr=True, hr_sampler_name=None, hr_scheduler=None)
+    with mock.patch.object(native_pipeline, "enhance") as enhance, mock.patch.object(
+            feature_gate, "check_video", wraps=feature_gate.check_video) as gate:
+        request.firstpass_image = object()
+        try:
+            native_pipeline.generate(request)
+        except NotImplementedError as error:
+            assert "hires fix of a finished image" in str(error)
+        else:
+            raise AssertionError("Expected the Hires check to run first")
+        gate.assert_not_called()
+        request.firstpass_image = None
+        try:
+            native_pipeline.generate(request)
+        except ValueError as error:
+            assert str(error) == hires
+        else:
+            raise AssertionError("Expected the video check to reject Hires")
+        gate.assert_called_once_with(request, video_family)
+        enhance.assert_not_called()
+    checks["video: Hires validation precedes video validation and prompt encoding"] = True
     return checks
 
 
