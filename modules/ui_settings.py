@@ -212,6 +212,15 @@ class UiSettings:
             return self._apply_settings(pending)
 
     def _apply_settings(self, pending):
+        from modules_forge import flow_match
+
+        updates = dict(pending)
+        curves = flow_match.CURVES.values()
+        if any(key in updates for key in curves):
+            try:
+                flow_match.validate({key: updates.get(key, getattr(opts, key)) for key in curves})
+            except ValueError as exc:
+                raise gr.Error(str(exc)) from exc
         changed = []
         reload_pending = [(k, v) for k, v in pending if k in _COALESCED_RELOAD_KEYS]
         if len(reload_pending) <= 1:

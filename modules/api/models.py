@@ -3,7 +3,7 @@ import enum
 import inspect
 from pathlib import Path
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictStr, create_model
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, create_model
 from typing import Annotated, Any, Optional, Literal, Union
 from inflection import underscore
 from modules.paths_internal import normalized_filepath
@@ -107,7 +107,16 @@ class PydanticModelGenerator:
         DynamicModel = create_model(self._model_name, __config__=ConfigDict(populate_by_name=True, frozen=False), **fields)
         return DynamicModel
 
+def flow_match_fields(prefix=""):
+    from modules_forge.flow_match import FLAGS
+
+    return [{"key": prefix + flag, "type": Optional[StrictBool], "default": None,
+             "description": "FlowMatch only. Choose at most one sigma curve. Dynamic uses Neo's neutral shift."}
+            for flag in FLAGS]
+
+
 FAMILY_FIELDS = [
+    *flow_match_fields(),
     {"key": "prompt", "type": Optional[str | list[str]], "default": "", "description": "the prompt, or a list with one prompt per image, batch_size times n_iter prompts long"},
     {"key": "variant", "type": Optional[str], "default": None, "description": "variant of the model family, one of the variants its descriptor names"},
     {"key": "recipes", "type": Optional[dict[str, Any]], "default": None, "description": "family recipes by name: null or false turns one off, true keeps its defaults, an object sets its arguments"},
@@ -157,6 +166,7 @@ StableDiffusionTxt2ImgProcessingAPI = PydanticModelGenerator(
         {"key": "alwayson_scripts", "type": dict, "default": {}},
         {"key": "force_task_id", "type": Optional[str], "default": None},
         {"key": "infotext", "type": Optional[str], "default": None},
+        *flow_match_fields("hr_"),
         {"key": "hr_shift", "type": Optional[float], "default": None, "description": "shift of a flow model or mu of a flux model for the hires pass; without it the first pass value applies"},
         {"key": "hr_mu_by_resolution", "type": Optional[bool], "default": None, "description": "enable or disable mu from the hires image size; without it the first pass setting applies"},
         {"key": "hr_ztsnr", "type": Optional[bool], "default": None, "description": "enable or disable zero terminal SNR on a discrete v-prediction model for the hires pass; without it the first pass setting applies"},

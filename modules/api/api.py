@@ -172,6 +172,15 @@ def decode_base64_to_image(encoding):
         raise HTTPException(status_code=500, detail="Invalid encoded image") from e
 
 
+def _flow_match_options(values):
+    from modules_forge import flow_match
+
+    try:
+        return flow_match.exclusive(values)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _validate_stage_options(values):
     if "video_container" in values and values["video_container"] not in media.VIDEO_CONTAINERS:
         raise HTTPException(status_code=422, detail="video_container must be mp4 or mkv")
@@ -193,8 +202,18 @@ def _validate_stage_options(values):
             raise HTTPException(status_code=422, detail=f"Invalid Refiner LoRA rules. {exc}") from exc
 
 
-def _validate_refiner_request(req):
-    _validate_stage_options(getattr(req, "override_settings", None) or {})
+def _validate_sampling_request(req):
+    from modules_forge.flow_match import FLAGS, validate_schedules
+
+    if getattr(req, "override_settings", None):
+        req.override_settings = _flow_match_options(req.override_settings)
+        _validate_stage_options(req.override_settings)
+    for prefix in ("", "hr_"):
+        _flow_match_options({key: getattr(req, prefix + key) for key in FLAGS if getattr(req, prefix + key, None) is not None})
+    try:
+        validate_schedules(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     rules = getattr(req, "refiner_lora_replacement", None)
     if rules is not None:
         _validate_stage_options({"refiner_lora_replacement": rules})
@@ -648,6 +667,9 @@ class Api:
         if 'camera_pose' not in set_fields and params.get('Camera pose') in family_hints.CAMERA_POSES:
             request.camera_pose = params['Camera pose']
 
+        from modules_forge.flow_match import read_infotext
+        read_infotext(request, params, set_fields)
+
         if 'recipes' not in set_fields:
             from modules_forge import native_pipeline
             request.recipes = native_pipeline.pasted_recipes(params) or request.recipes
@@ -682,7 +704,7 @@ class Api:
 
         infotext_script_args = {}
         self.apply_infotext(txt2imgreq, "txt2img", script_runner=script_runner, mentioned_script_args=infotext_script_args)
-        _validate_refiner_request(txt2imgreq)
+        _validate_sampling_request(txt2imgreq)
 
         selectable_scripts, selectable_script_idx = self.get_selectable_script(txt2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(txt2imgreq.sampler_name or txt2imgreq.sampler_index, txt2imgreq.scheduler)
@@ -756,7 +778,7 @@ class Api:
 
         infotext_script_args = {}
         self.apply_infotext(img2imgreq, "img2img", script_runner=script_runner, mentioned_script_args=infotext_script_args)
-        _validate_refiner_request(img2imgreq)
+        _validate_sampling_request(img2imgreq)
 
         selectable_scripts, selectable_script_idx = self.get_selectable_script(img2imgreq.script_name, script_runner)
         sampler, scheduler = sd_samplers.get_sampler_and_scheduler(img2imgreq.sampler_name or img2imgreq.sampler_index, img2imgreq.scheduler)
@@ -1393,6 +1415,7 @@ class Api:
 
     @staticmethod
     def _set_config(req):
+        req = _flow_match_options(req)
         _validate_stage_options(req)
         for k, v in req.items():
             if k not in shared.opts.data_labels:

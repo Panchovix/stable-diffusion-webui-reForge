@@ -170,6 +170,9 @@ def pass_sigmas(unet, scheduler, steps, denoise, sampler, *, p=None, latent=None
         elif p is not None:
             kwargs['size'] = sd_schedulers.pass_size(p, hires)
     elif scheduler == 'flow_match':
+        from modules_forge.flow_match import validate_sampler
+        if not getattr(p, "sampler_noise_scheduler_override", None):
+            validate_sampler({"dpm_fast": "DPM fast", "dpm_adaptive": "DPM adaptive"}.get(sampler), steps)
         kwargs.update(p=p, hires=hires)
     return native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler, **kwargs)
 

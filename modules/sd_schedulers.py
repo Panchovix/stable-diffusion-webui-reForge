@@ -454,6 +454,10 @@ def flow_match_scheduler(n, model_sampling, *, p=None, hires=False, device="cpu"
     scheduler = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=shift, **flags)
     scheduler.set_timesteps(n, device="cpu", mu=0.0)
     sigmas = scheduler.sigmas
+    # Diffusers computes the unit endpoint in float32. Decimal shifts (e.g.
+    # 0.54) can land just outside [0, 1]. Keep strict validation of the grid.
+    if sigmas.shape == (n + 1,) and math.isclose(float(sigmas[0]), 1.0, abs_tol=1e-4):
+        sigmas[0] = 1.0
     if (
         sigmas.shape != (n + 1,)
         or not torch.isfinite(sigmas).all()

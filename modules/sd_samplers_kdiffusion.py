@@ -169,6 +169,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             sigmas = p.sampler_noise_scheduler_override(steps)
         elif scheduler is not None and scheduler.name in ('flux2', 'flow_match'):
             if scheduler.name == 'flow_match':
+                from modules_forge.flow_match import validate_sampler
+                validate_sampler(getattr(self.config, "name", None), steps)
                 unet = self.model_wrap.inner_model.forge_objects.unet
                 sigmas = scheduler.function(steps, unet.get_model_object('model_sampling'), p=p)
             else:

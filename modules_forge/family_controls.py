@@ -1356,12 +1356,19 @@ def mu_and_hr_visible(variant, include_row=True, kinds=None):
     return gr.update(visible=has_mu), gr.update(visible=has_mu), gr.update(visible=has_shift or has_mu or has_classic)
 
 
-def references_visible(variant):
+def _reference_update(family, variant):
     from modules_forge import family_ui
+
+    labels = {"Anima": "Reference images (Anima Edit LoRA)", "Flux2": "Reference images (Klein)"}
+    return gr.update(visible=family is not None and family_ui.takes_references(family, variant),
+                     label=labels.get(getattr(family, 'cls', None), "Reference images"))
+
+
+def references_visible(variant):
     _, active_info, family, _ = _resolve_active_checkpoint()
     if family is not None and variant not in (family.variants or {}):
         variant = detect_variant(family, getattr(active_info, 'filename', None))
-    return gr.update(visible=family is not None and family_ui.takes_references(family, variant))
+    return _reference_update(family, variant)
 
 
 def model_parts(settings):
@@ -1633,7 +1640,7 @@ def refresh(previous, *values, skip_unchanged=False):
             acc_kw['open'] = (acc_mode == 'Open')
         put(c.accordion, gr.update(**acc_kw))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
-        put(c.references, gr.update(visible=v.family is not None and family_ui.takes_references(v.family, v.variant)) if fresh else gr.update())
+        put(c.references, _reference_update(v.family, v.variant) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
         put(c.variant, gr.update(visible=bool(v.variants), choices=['None', *v.variants], **({'value': v.variant} if fresh else {})))
         put(c.defaults, gr.update(visible=v.family is not None or classic is not None))
@@ -1701,15 +1708,20 @@ def refresh(previous, *values, skip_unchanged=False):
         keep = v.family is None and tab.kinds is None
         put(tab.sampler, pick(current.get(tab.sampler), v.choices[0], v.preferred[0], keep=keep))
         schedules = v.choices[1]
+        if v.family is None and active_info is not None and tab.kinds is None and not classic_flow:
+            schedules = [name for name in schedules if name != 'FlowMatch']
         if tab.kinds == TAB_KINDS['audio'] and v.family is None:
             # The Audio tab has no dimensions even before a checkpoint is selected.
             schedules = [name for name in schedules if name != 'Flux2']
-        schedules = sd_schedulers.visible_scheduler_labels(schedules, current.get(tab.scheduler))
-        put(tab.scheduler, pick(current.get(tab.scheduler), schedules, v.preferred[1], keep=keep))
+        schedule_choices = sd_schedulers.visible_scheduler_labels(schedules, current.get(tab.scheduler))
+        # Keep extension schedulers when switching to classic checkpoints, but
+        # never reinsert an incompatible FlowMatch choice from the previous model.
+        put(tab.scheduler, pick(current.get(tab.scheduler), schedule_choices, v.preferred[1],
+                                keep=keep and current.get(tab.scheduler) != 'FlowMatch'))
         put(tab.hr_sampler, pick(current.get(tab.hr_sampler), v.choices[0], None, ['Use same sampler'], keep) if tab.hr_sampler is not None else None)
         if tab.hr_scheduler is not None:
-            hr_schedules = sd_schedulers.visible_scheduler_labels(v.choices[1], current.get(tab.hr_scheduler))
-            put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), hr_schedules, None, ['Use same scheduler'], keep))
+            hr_schedules = sd_schedulers.visible_scheduler_labels(schedules, current.get(tab.hr_scheduler))
+            put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), hr_schedules, None, ['Use same scheduler'], keep and current.get(tab.hr_scheduler) != 'FlowMatch'))
 
     if skip_unchanged:
         has_known_state = is_initial or session_snap is not None

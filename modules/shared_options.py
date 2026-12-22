@@ -242,6 +242,8 @@ options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),
     "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", ui_components.DropdownMulti, lambda: {"choices": shared_items.module_choices(shared_items.sd_text_encoder_items()), "allow_custom_value": False, "max_choices": 4}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model(s): Automatic = match checkpoint; None = built-in only; select 1 or up to 4 loose TE files to combine them"),
+    "klein_do_reference": OptionInfo(True, "Use the img2img input as a reference for FLUX.2 Klein").info("Keep the usual denoising strength and also condition on the first input image."),
+    "anima_do_reference": OptionInfo(False, "Use the img2img input as a reference for Anima (experimental)").info("Use a compatible Anima Edit LoRA. References are resized to each pass."),
     "reference_max_side": OptionInfo(0, "Qwen Image 2.1 maximum reference side (px)", gr.Slider, {"minimum": 0, "maximum": 4096, "step": 32}).info("0 keeps the recipe size. Caps the longest side after applying the target area, using the same size for vision and VAE. Output dimensions stay unchanged."),
     "sd_text_encoder_show_checkpoints": OptionInfo(False, "Show checkpoints in the Text Encoder list").info("Include full checkpoints and unclassified files from checkpoint directories. Saved selections remain available when disabled."),
     "family_auto_apply_defaults": OptionInfo(False, "Auto-apply family defaults when switching native model").info("when enabled, switching to a different native checkpoint updates steps, CFG, shift, and empty negative prompt automatically"),
@@ -618,6 +620,7 @@ options_templates.update(options_section(('sampler-params', "Sampler parameters"
 }))
 
 SCHEDULER_PARAM_GROUPS = {
+    "FlowMatch": ("use_beta_sigmas", "use_karras_sigmas", "use_exponential_sigmas", "use_dynamic_shifting"),
     "Karras": ("karras_rho", "reforge_karras_rho"),
     "Exponential": ("exponential_shrink_factor", "reforge_exponential_shrink_factor"),
     "Polyexponential": ("polyexponential_rho", "reforge_polyexponential_rho"),
@@ -682,6 +685,11 @@ def _selector_option(default, label, groups):
 
 options_templates.update(options_section(('scheduler-params', "Scheduler parameters", "sd"), {
     "scheduler_params_selector": _selector_option("Karras", "Scheduler", SCHEDULER_PARAM_GROUPS),
+
+    "use_beta_sigmas": OptionInfo(False, "FlowMatch · Beta sigmas").info("Choose one curve or leave all three off for Base. These defaults only affect FlowMatch."),
+    "use_karras_sigmas": OptionInfo(False, "FlowMatch · Karras sigmas"),
+    "use_exponential_sigmas": OptionInfo(False, "FlowMatch · Exponential sigmas"),
+    "use_dynamic_shifting": OptionInfo(False, "FlowMatch · neutral shift (Neo dynamic mode)").info("Use mu = 0 for this schedule. The model's Shift and Mu settings are unchanged."),
 
     "karras_rho": OptionInfo(7.0, "Karras scheduler - rho", gr.Slider, {"minimum": 1.0, "maximum": 20.0, "step": 0.1}, infotext='Karras scheduler rho').info('Default = 7.0; controls the shape of the noise schedule'),
     "exponential_shrink_factor": OptionInfo(0.0, "Exponential scheduler - shrink factor", gr.Slider, {"minimum": -1.0, "maximum": 1.0, "step": 0.01}, infotext='Exponential scheduler shrink factor').info('Default = 0.0; controls the rate of decay in the noise schedule'),

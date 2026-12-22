@@ -208,6 +208,12 @@ def run_checks(data):
             "token_merging_downsample": [0, 5, 2.75, False, "4"],
             "token_merging_no_rand": [None, 1],
             "txt2img_upscale_single_batch": [None, "true"],
+            "klein_do_reference": [0, None],
+            "anima_do_reference": [[], "yes"],
+            "use_dynamic_shifting": [0, "false"],
+            "use_beta_sigmas": [1, "true"],
+            "use_karras_sigmas": [0, None],
+            "use_exponential_sigmas": ["yes", {}],
             "video_container": [None, "webm", "MP4", "", False, 0, [], {}],
             "video_profile": [None, "ultrafast", "main10", []],
             "sdxl_zero_neg": [None, 1],
@@ -218,6 +224,8 @@ def run_checks(data):
             for value in values:
                 result = client.post("/sdapi/v1/options", json={"samples_format": "webp", option: value})
                 assert result.status_code == 422 and option in result.json()["detail"], (option, value, result.text)
+        result = client.post("/sdapi/v1/options", json={"use_beta_sigmas": True, "use_karras_sigmas": True})
+        assert result.status_code == 422 and "FlowMatch" in result.json()["detail"]
         for bad_rule in (None, [1], "-", "A=", "name+inf", "A=B\ninvalid"):
             result = client.post("/sdapi/v1/options", json={"samples_format": "webp", "refiner_lora_replacement": bad_rule})
             assert result.status_code == 422 and "Refiner LoRA" in result.json()["detail"]

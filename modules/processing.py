@@ -227,6 +227,10 @@ class StableDiffusionProcessing:
     variant: str = None
     recipes: dict = None
     shift: float = None
+    use_beta_sigmas: bool = None
+    use_karras_sigmas: bool = None
+    use_exponential_sigmas: bool = None
+    use_dynamic_shifting: bool = None
     easycache_mode: str = None
     easycache_reuse_threshold: float = None
     easycache_start_percent: float = None
@@ -460,6 +464,7 @@ class StableDiffusionProcessing:
 
     def close(self):
         self.sampler = None
+        self._klein_init_reference = None
         self.c = None
         self.uc = None
         if not opts.persistent_cond_cache:
@@ -1605,6 +1610,10 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
     hr_negative_prompt: str = ''
     hr_cfg: float = 1.0
     hr_shift: float = None
+    hr_use_beta_sigmas: bool = None
+    hr_use_karras_sigmas: bool = None
+    hr_use_exponential_sigmas: bool = None
+    hr_use_dynamic_shifting: bool = None
     hr_mu_by_resolution: bool = None
     hr_ztsnr: bool = None
     force_task_id: str = None

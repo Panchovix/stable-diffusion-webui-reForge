@@ -1851,6 +1851,10 @@ div.block.input-accordion{
 
 }
 
+.flow-match-controls:not(.flow-match-active) {
+    display: none !important;
+}
+
 .input-accordion-extra{
     flex: 0 0 auto !important;
     margin: 0 0.5em 0 auto;
