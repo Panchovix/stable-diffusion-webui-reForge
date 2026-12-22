@@ -642,8 +642,8 @@ def run_checks():
         all(native_pipeline.sampler_name(x) in comfy.samplers.SAMPLER_NAMES or native_pipeline.sampler_name(x) in sampling_host.NATIVE_EXTRA_SAMPLERS for x in offered)
         and not {"DDIM", "PLMS", "UniPC", "Restart", "Euler Dy"} & set(offered) and {"Euler", "Euler a", "ER SDE", "DPM++ 2M", "Heun", "RES Multistep", "LCM"} <= set(offered)
         and native_pipeline.sampler_name("LCM") == "lcm")
-    checks["native schedulers include resolution-aware Flux2, Automatic remains normal"] = (
-        offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta", "Linear Quadratic", "Flux2"]
+    checks["native schedulers include Flux2 and FlowMatch, Automatic remains normal"] = (
+        offered_schedulers == ["Automatic", "Karras", "Exponential", "SGM Uniform", "KL Optimal", "Simple", "Normal", "DDIM", "Beta", "Linear Quadratic", "Flux2", "FlowMatch"]
         and set(comfy.samplers.SCHEDULER_NAMES) <= {native_pipeline.scheduler_name(x) for x in offered_schedulers}
     )
     known = []

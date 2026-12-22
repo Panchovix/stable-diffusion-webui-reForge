@@ -1,5 +1,5 @@
 import torch
-from modules import sd_samplers_kdiffusion, sd_samplers_common
+from modules import sd_samplers_kdiffusion, sd_samplers_common, sd_schedulers
 
 from modules_forge import samplers_extra as k_diffusion_sampling
 from modules_forge.schedulers_extra import calculate_sigmas
@@ -166,11 +166,33 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
         hires = getattr(p, "is_hr_pass", False)
         hr_schedule = getattr(p, "hr_scheduler", None) if hires else None
         schedule = hr_schedule or self.scheduler_name or getattr(p, "scheduler", None) or "Normal"
+        if hires and hr_schedule == "Use same scheduler":
+            base = sd_schedulers.schedulers_map.get(self.scheduler_name or p.scheduler)
+            if base is not None and base.name == "flow_match":
+                schedule = base.name
         discard_penultimate = self.config is not None and self.config.options.get("discard_next_to_last_sigma", False)
         calc_steps = steps + int(discard_penultimate)
-        if schedule.lower() == "flux2":
-            from modules import sd_schedulers
+        entry = sd_schedulers.schedulers_map.get(schedule)
+        if entry is not None and entry.name == "flow_match":
+            if shared.opts.always_discard_next_to_last_sigma and not discard_penultimate:
+                discard_penultimate = True
+                calc_steps += 1
+                p.extra_generation_params["Discard penultimate sigma"] = True
+            override = getattr(p, "sampler_noise_scheduler_override", None)
+            if override is not None:
+                sigmas = override(calc_steps)
+            else:
+                unet = self.model.forge_objects.unet
+                sigmas = entry.function(calc_steps, unet.get_model_object("model_sampling"), p=p)
+                if not hires:
+                    p.extra_generation_params["Schedule type"] = entry.label
+                elif entry.label != p.extra_generation_params.get("Schedule type"):
+                    p.extra_generation_params["Hires schedule type"] = entry.label
+            if discard_penultimate:
+                sigmas = torch.cat([sigmas[:-2], sigmas[-1:]])
+            return sigmas.to(self.unet.load_device)
 
+        if schedule.lower() == "flux2":
             sigmas = sd_schedulers.flux2_scheduler(calc_steps, *sd_schedulers.pass_size(p))
             if discard_penultimate:
                 sigmas = torch.cat([sigmas[:-2], sigmas[-1:]])
@@ -212,7 +234,6 @@ class AlterSampler(sd_samplers_kdiffusion.KDiffusionSampler):
         if scheduler_key_lower in forge_schedulers_lower:
             matched_scheduler = forge_schedulers_lower[scheduler_key_lower]
         else:
-            from modules import sd_schedulers
             from modules_forge import schedulers_extra
             entry = sd_schedulers.schedulers_map.get(schedule)
             if entry is None:

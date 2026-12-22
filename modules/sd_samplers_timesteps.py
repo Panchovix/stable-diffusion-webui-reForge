@@ -87,6 +87,15 @@ class CompVisSampler(sd_samplers_common.Sampler):
         self.model_wrap = self.model_wrap_cfg.inner_model
 
     def get_timesteps(self, p, steps):
+        from modules import sd_schedulers
+
+        base_schedule = getattr(p, "scheduler", None)
+        schedule = (getattr(p, "hr_scheduler", None) if getattr(p, "is_hr_pass", False) else None) or base_schedule
+        if schedule == "Use same scheduler":
+            schedule = base_schedule
+        if sd_schedulers.schedulers_map.get(schedule) is sd_schedulers.schedulers_map["flow_match"]:
+            raise ValueError("FlowMatch requires a sampler that uses sigma schedules")
+
         discard_next_to_last_sigma = self.config is not None and self.config.options.get('discard_next_to_last_sigma', False)
         if opts.always_discard_next_to_last_sigma and not discard_next_to_last_sigma:
             discard_next_to_last_sigma = True

@@ -304,6 +304,19 @@ def apply_refiner(cfg_denoiser, x, sigma=None):
     from modules_forge import sampling_link
     processing.apply_token_merging(sd_model, p.get_token_merging_ratio(for_hr=getattr(p, "is_hr_pass", False)))
     sampling_link.patch_unet(p, is_refiner=True)
+    if getattr(p, "sampler_noise_scheduler_override", None) is None:
+        from modules import sd_schedulers
+
+        _, _, ref_scheduler = get_refiner_overrides(p)
+        hires = getattr(p, "is_hr_pass", False)
+        base_schedule = getattr(p, "scheduler", None)
+        schedule = (getattr(p, "hr_scheduler", None) if hires else None) or base_schedule
+        if schedule == "Use same scheduler":
+            schedule = base_schedule
+        entry = sd_schedulers.schedulers_map.get(ref_scheduler or schedule)
+        if entry is not None and entry.name == "flow_match":
+            unet = sd_model.forge_objects.unet
+            sd_schedulers.require_flow_match_compatible(unet.get_model_object("model_sampling"))
     prev_hook_state = getattr(cfg_denoiser, "_refiner_hook_state", None)
     if prev_hook_state is not None:
         cfg_denoiser._refiner_hook_state = None

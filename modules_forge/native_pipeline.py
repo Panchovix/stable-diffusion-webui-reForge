@@ -64,14 +64,30 @@ def samplers():
     return [x.name for x in sd_samplers.all_samplers if x.name not in timesteps and sampler_name(x.name) in sampling_host.native_sampler_names()]
 
 
+def flow_match_available(family):
+    from modules.sd_schedulers import flow_match_compatible
+    from modules_forge import family_controls
+
+    compatible = getattr(family, 'flow_match', None)
+    if compatible is not None:
+        return compatible
+    model_type = getattr(family, 'model_type', None)
+    if model_type is not None:
+        return model_type in ('FLOW', 'FLUX')
+    inferred = family_controls._infer_native_class_sampling(getattr(family, 'cls', None))
+    return inferred is None or flow_match_compatible(inferred)
+
+
 def schedulers(family=None):
     import comfy.samplers
     from modules import sd_schedulers
 
     # Flux2 depends on the pixel grid, which an audio-only request lacks.
     spatial = getattr(family, 'kind', None) != 'audio'
+    flow_match = flow_match_available(family)
     return [x.label for x in sd_schedulers.schedulers
-            if scheduler_name(x.name) in comfy.samplers.SCHEDULER_HANDLERS or (x.name == 'flux2' and spatial)]
+            if scheduler_name(x.name) in comfy.samplers.SCHEDULER_HANDLERS
+            or (x.name == 'flow_match' and flow_match) or (x.name == 'flux2' and spatial)]
 
 
 def check(family, sampler, scheduler):
@@ -83,6 +99,8 @@ def check(family, sampler, scheduler):
     if known is None or known.label not in schedulers(family):
         if known is not None and known.name == 'flux2':
             raise ValueError(f'Schedule type Flux2 is not available for {label(family)}: it needs spatial dimensions')
+        if known is not None and known.name == 'flow_match':
+            raise ValueError(f'Schedule type FlowMatch is not available for {label(family)}: it requires a standard discrete Flow or Flux predictor')
         raise ValueError(f'Schedule type {scheduler} is not available for {label(family)}: native sampling takes the ComfyUI schedulers')
 
 

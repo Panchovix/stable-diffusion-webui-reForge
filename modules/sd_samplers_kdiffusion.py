@@ -153,6 +153,10 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         steps += 1 if discard_next_to_last_sigma else 0
 
         scheduler_name = (p.hr_scheduler if p.is_hr_pass else p.scheduler) or 'Automatic'
+        if p.is_hr_pass and p.hr_scheduler in (None, '', 'Use same scheduler'):
+            base_scheduler = sd_schedulers.schedulers_map.get(p.scheduler)
+            if base_scheduler is not None and base_scheduler.name == 'flow_match':
+                scheduler_name = base_scheduler.name
         if scheduler_name == 'Automatic':
             scheduler_name = self.config.options.get('scheduler', None)
 
@@ -163,8 +167,12 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
         if p.sampler_noise_scheduler_override:
             sigmas = p.sampler_noise_scheduler_override(steps)
-        elif scheduler is not None and scheduler.name == 'flux2':
-            sigmas = scheduler.function(steps, *sd_schedulers.pass_size(p))
+        elif scheduler is not None and scheduler.name in ('flux2', 'flow_match'):
+            if scheduler.name == 'flow_match':
+                unet = self.model_wrap.inner_model.forge_objects.unet
+                sigmas = scheduler.function(steps, unet.get_model_object('model_sampling'), p=p)
+            else:
+                sigmas = scheduler.function(steps, *sd_schedulers.pass_size(p))
             if not p.is_hr_pass:
                 p.extra_generation_params['Schedule type'] = scheduler.label
             elif scheduler.label != p.extra_generation_params.get('Schedule type'):
@@ -285,17 +293,26 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
             if ref_scheduler is None:
                 return sigmas_run[switch:]
             orig_sched = p.hr_scheduler if getattr(p, "is_hr_pass", False) else p.scheduler
+            saved_scheduler = getattr(s2, "scheduler_name", None)
+            override_alter = hasattr(s2, "scheduler_name") and any(
+                sd_schedulers.schedulers_map.get(name) is sd_schedulers.schedulers_map["flow_match"]
+                for name in (saved_scheduler, ref_scheduler)
+            )
             had_sched_lbl = "Schedule type" in p.extra_generation_params
             orig_sched_lbl = p.extra_generation_params.get("Schedule type")
             had_hr_lbl = "Hires schedule type" in p.extra_generation_params
             orig_hr_lbl = p.extra_generation_params.get("Hires schedule type")
             try:
+                if override_alter:
+                    s2.scheduler_name = ref_scheduler
                 if getattr(p, "is_hr_pass", False):
                     p.hr_scheduler = ref_scheduler
                 else:
                     p.scheduler = ref_scheduler
                 alt_all = s2.get_sigmas(p, full_steps).to(x_in.device)
             finally:
+                if override_alter:
+                    s2.scheduler_name = saved_scheduler
                 if getattr(p, "is_hr_pass", False):
                     p.hr_scheduler = orig_sched
                 else:
@@ -357,6 +374,9 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                 sampling_prepare(unet2, x=x_mid)
             if not hasattr(s2, "_sampling_func_for"):
                 from modules_forge import sampling_link
+
+                if sd_schedulers.schedulers_map.get(ref_scheduler) is sd_schedulers.schedulers_map["flow_match"]:
+                    raise ValueError("FlowMatch requires a sampler that uses sigma schedules")
 
                 sigma_sw = float(sigmas_run[switch])
                 x_ddpm = x_mid / ((sigma_sw * sigma_sw + 1.0) ** 0.5)

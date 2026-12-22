@@ -641,6 +641,13 @@ def sample_processing(p, mode):
                 sampling_link.patch_unet(p, is_refiner=True, hooks=False)
 
             unet2 = p.sd_model.forge_objects.unet
+            entry = sd_schedulers.schedulers_map.get(ref_scheduler or p.scheduler)
+            if (
+                entry is not None
+                and entry.name == "flow_match"
+                and getattr(p, "sampler_noise_scheduler_override", None) is None
+            ):
+                sd_schedulers.require_flow_match_compatible(unet2.get_model_object("model_sampling"))
             cfg2 = ref_cfg if ref_cfg is not None else p.cfg_scale
             if mode == "nativo":
                 sampler2_name = (

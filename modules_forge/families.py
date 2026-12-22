@@ -87,6 +87,7 @@ class Family:
     compile_emulate_precision_casts: bool = False
     smoke_verified: bool = False
     verified: bool = False
+    flow_match: bool = None
 
 
 KINDS = {1: 'audio', 2: 'image', 3: 'video'}
@@ -181,4 +182,8 @@ def describe(model_config, model=None, clip=None, vae=None):
     if fields.get('frames_rule') is None and fields['kind'] in ('video', 'av') and fmt.temporal_downscale_ratio > 1:
         fields['frames_rule'] = {'step': fmt.temporal_downscale_ratio, 'offset': 1, 'fps': None}
     fields['caps'] = capabilities(fields, model)
+    if model is not None:
+        from modules.sd_schedulers import flow_match_compatible
+
+        fields['flow_match'] = flow_match_compatible(model.model_sampling)
     return Family(**fields)

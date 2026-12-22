@@ -169,22 +169,37 @@ def pass_sigmas(unet, scheduler, steps, denoise, sampler, *, p=None, latent=None
             kwargs['size'] = (latent.shape[-1] * spatial, latent.shape[-2] * spatial)
         elif p is not None:
             kwargs['size'] = sd_schedulers.pass_size(p, hires)
+    elif scheduler == 'flow_match':
+        kwargs.update(p=p, hires=hires)
     return native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler, **kwargs)
 
 
-def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None, *, size=None):
+def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None, *, size=None, p=None, hires=False):
     import comfy.samplers
 
-    if scheduler != "flux2":
+    if scheduler not in ("flux2", "flow_match"):
         model_sampling = copy.deepcopy(model_sampling).to("cpu")
     discard_penultimate = sampler in comfy.samplers.KSampler.DISCARD_PENULTIMATE_SIGMA_SAMPLERS
+    override = None
+    if scheduler == "flow_match":
+        from modules import shared
+
+        override = getattr(p, "sampler_noise_scheduler_override", None)
+        if p is not None and getattr(shared.opts, "always_discard_next_to_last_sigma", False) and not discard_penultimate:
+            discard_penultimate = True
+            p.extra_generation_params["Discard penultimate sigma"] = True
 
     def calculate(n):
         if discard_penultimate:
             n += 1
-        if scheduler == "flux2":
+        if override is not None:
+            sigmas = override(n)
+        elif scheduler == "flux2":
             from modules.sd_schedulers import flux2_scheduler
             sigmas = flux2_scheduler(n, *(size or ()))
+        elif scheduler == "flow_match":
+            from modules.sd_schedulers import flow_match_scheduler
+            sigmas = flow_match_scheduler(n, model_sampling, p=p, hires=hires)
         else:
             sigmas = comfy.samplers.calculate_sigmas(model_sampling, scheduler, n)
         if discard_penultimate:
