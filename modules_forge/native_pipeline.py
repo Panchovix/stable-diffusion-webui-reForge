@@ -91,6 +91,7 @@ def resolution_mu(spec, width, height):
 
 
 _UNSET = object()
+_KLEIN_REFERENCE_MAX_SIDE = 4096
 
 
 def shift(p, family, unet, variant=None, silent=False, silent_notices=False):
@@ -144,7 +145,11 @@ def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=
     if zero and negative.strip():
         notice(p, f'{label(family)} takes the zeroed prompt as its negative: the negative prompt is ignored')
         no_effect(p, 'Negative prompt')
-    encoder = references(p, family) or audio_encoder(p, family, variant, seed=seed, on_seconds=on_seconds)
+    edit_family = getattr(family, 'cls', None) in ('Flux2', 'Anima')
+    edit_latents = getattr(p, '_edit_reference_latents', None)
+    if edit_family and edit_latents is None:
+        edit_latents = edit_references(p, family, clip, init=getattr(p, 'init_latent', None))
+    encoder = (None if edit_family else references(p, family)) or audio_encoder(p, family, variant, seed=seed, on_seconds=on_seconds)
     vid_encoder = video(p, family)
     pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None), base_encoder=encoder)
     try:
@@ -153,6 +158,13 @@ def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=
             scheduled = [positive, [zeroed(positive, steps) if zero else prompt_route.encode_schedule(clip, route, negative, steps, old, neg_dual or encoder)]]
     finally:
         dynamic_vram.after_stage()
+    if edit_latents:
+        from node_helpers import conditioning_set_values
+
+        # Both CFG branches and every prompt schedule use the same ordered reference latents.
+        for part in scheduled[0] + scheduled[1]:
+            part[:] = [(end, conditioning_set_values(entries, {'reference_latents': edit_latents}, append=True))
+                       for end, entries in part]
     if any(len(x) > 1 for x in scheduled[0] + scheduled[1]):
         p.extra_generation_params['Prompt editing'] = 'sigma'
     return scheduled
@@ -348,7 +360,19 @@ def init_latent(p, pixels, mask=None):
     tiling = bool(getattr(p, 'tiling', False)) and supports_tiling(p.sd_model.family, p.sd_model.forge_objects.unet)
     vae = apply_vae_tiling(p.sd_model.forge_objects.vae, tiling)
     latent = encode(vae, pixels)
-    if getattr(p.sd_model.family, 'cls', None) == 'FluxInpaint' and mask is not None:
+    p._klein_init_reference = None
+    family = p.sd_model.family
+    if getattr(family, 'cls', None) == 'Flux2' and 'reference_latent' in family.recipes:
+        from modules import shared
+
+        args = chosen(p, family).get('reference_latent')
+        if args is not None and getattr(shared.opts, 'klein_do_reference', True) and edit_reference_family(family, p.sd_model.forge_objects.clip):
+            reference = klein_reference_pixels(pixels[:1], **args)
+            if reference.shape[-2:] != pixels.shape[-2:]:
+                p._klein_init_reference = encode(vae, reference)
+            elif p.resize_mode == 3:
+                p._klein_init_reference = latent[:1].clone()
+    if getattr(family, 'cls', None) == 'FluxInpaint' and mask is not None:
         mask_t = noise_mask(mask)
         mask_px = torch.nn.functional.interpolate(mask_t, size=(pixels.shape[2], pixels.shape[3]), mode='bilinear')
         x = (pixels.shape[2] // 8) * 8
@@ -768,6 +792,86 @@ def picture(x):
     return torch.cat([torch.from_numpy(numpy.array(i).astype(numpy.float32) / 255.0)[None,] for i in frames if i.size == frames[0].size])
 
 
+def edit_reference_family(family, clip):
+    cls = getattr(family, 'cls', None)
+    if cls == 'Anima':
+        return True
+    if cls == 'Flux2':
+        from comfy.text_encoders.flux import KleinTokenizer
+
+        return isinstance(getattr(clip, 'tokenizer', None), KleinTokenizer)
+    return False
+
+
+def klein_reference_pixels(pixels, resolution=0, **extra):
+    import math
+    import torch.nn.functional as F
+
+    if extra:
+        raise ValueError(f"recipe reference_latent: unknown arguments {', '.join(extra)}")
+    if isinstance(resolution, bool) or not isinstance(resolution, int) or not 0 <= resolution <= _KLEIN_REFERENCE_MAX_SIDE:
+        raise ValueError(f'recipe reference_latent: resolution must be an integer from 0 to {_KLEIN_REFERENCE_MAX_SIDE}')
+    height, width = pixels.shape[-2:]
+    area_scale = resolution / math.sqrt(height * width) if resolution else 1.0
+    scale = min(area_scale, _KLEIN_REFERENCE_MAX_SIDE / max(height, width))
+    size = tuple(max(16, round(side * scale / 16) * 16) for side in (height, width))
+    return pixels if size == (height, width) else F.interpolate(pixels, size=size, mode='area')
+
+
+def edit_references(p, family, clip, vae=None, size=None, init=None, hires=False):
+    import torch.nn.functional as F
+    from modules import shared
+
+    if 'reference_latent' not in (getattr(family, 'recipes', None) or ()):
+        return []
+    args = chosen(p, family).get('reference_latent')
+    images = getattr(p, 'reference_images', None) or []
+    if args is None:
+        return []
+    if not edit_reference_family(family, clip):
+        if images:
+            notice(p, f'{label(family)} takes reference images with a Klein text encoder: {len(images)} ignored')
+        return []
+
+    klein = family.cls == 'Flux2'
+    automatic = not hires and init is not None and getattr(shared.opts, 'klein_do_reference' if klein else 'anima_do_reference', klein)
+    if not klein and args and (automatic or images):
+        raise ValueError('recipe reference_latent: Anima uses the sampling size and takes no arguments')
+    latents = []
+    if automatic:
+        klein_init = getattr(p, '_klein_init_reference', None)
+        latents.append(klein_init if klein and klein_init is not None else init[:1])
+    if images:
+        if vae is None:
+            vae = p.sd_model.forge_objects.vae
+        if not klein and size is None:
+            ratio = family.latent['spatial']
+            size = (init.shape[-1] * ratio, init.shape[-2] * ratio) if init is not None else fit(p, family)[:2]
+        for index, image in enumerate(images):
+            pixels = read_input(f'reference_images[{index}]', picture, image)[:1].movedim(-1, 1)
+            if klein:
+                pixels = klein_reference_pixels(pixels, **args)
+            elif pixels.shape[-2:] != (size[1], size[0]):
+                pixels = F.interpolate(pixels, size=(size[1], size[0]), mode='area')
+            latents.append(encode(vae, pixels))
+
+    if latents:
+        p.extra_generation_params['Hires reference images' if hires else 'Reference images'] = len(latents)
+        if automatic:
+            p.extra_generation_params['Init image reference'] = True
+        if klein and args.get('resolution'):
+            p.extra_generation_params['Klein reference resolution'] = args['resolution']
+    return latents
+
+
+def patch_edit_model(p, family, unet):
+    if getattr(family, 'cls', None) == 'Anima' and getattr(p, '_edit_reference_latents', None):
+        from modules_forge import anima_edit
+
+        return anima_edit.patch(unet)
+    return unet
+
+
 def references(p, family):
     import inspect
     from modules_forge import family_hints, prompt_route
@@ -1079,6 +1183,10 @@ def pasted_recipes(params):
             found[name] = json.loads(params.get(f'{key} arguments') or '{}')
         except ValueError:
             found[name] = {}
+    if params.get('Family') == 'Flux2':
+        resolution = str(params.get('Klein reference resolution', ''))
+        if resolution.isascii() and resolution.isdecimal() and len(resolution) <= 4 and 0 < int(resolution) <= _KLEIN_REFERENCE_MAX_SIDE:
+            found['reference_latent'] = {'resolution': int(resolution)}
     return found
 
 
@@ -1549,7 +1657,7 @@ def _refiner_lora_unet(p, family, unet):
     if refiner.get_model_object('model_sampling') is not model_sampling:
         refiner.add_object_patch('model_sampling', model_sampling)
     tiling = bool(unet.model_options.get('transformer_options', {}).get('seamless_tiling'))
-    return apply_unet_tiling(recipes(p, family, refiner, silent=True), tiling)
+    return patch_edit_model(p, family, apply_unet_tiling(recipes(p, family, refiner, silent=True), tiling))
 
 
 def sample(p, family, unet, scheduled, latent, steps, cfg, sampler, scheduler, denoise=1.0, noise=None, mask=None, rows=None, hires=False, temporal=None, dual=None):
@@ -1853,6 +1961,7 @@ def passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler, sche
     import torch
     from modules import shared
 
+    unet = patch_edit_model(p, family, unet)
     if len(groups) == 1:
         return sample(p, family, unet, scheduled[0], latent, steps, cfg, sampler, scheduler, denoise, mask=mask, hires=hires, temporal=temporal, dual=dual)
     if _can_parallel_batch(p, family, unet, groups, scheduled, latent, mask, dual, hires):
@@ -1885,6 +1994,7 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
     from modules_forge import family_controls
     from modules_forge.comfy_recipes import model_advanced
 
+    base_edit_refs = getattr(p, '_edit_reference_latents', None)
     p.is_hr_pass = True
     try:
         if getattr(p, 'hr_checkpoint_info', None) is not None:
@@ -1954,11 +2064,14 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
         hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
         hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts
         groups = batches(hr_prompts, hr_neg)
+        if getattr(family, 'cls', None) in ('Flux2', 'Anima'):
+            p._edit_reference_latents = edit_references(p, family, objects.clip, vae, size=(width, height), hires=True)
         scheduled = [conds(p, objects.clip, hr_prompts[g[0]], hr_neg[g[0]], steps, variant) for g in groups]
         return passes(p, family, unet, latent, groups, scheduled, steps, cfg, sampler_name(p.hr_sampler_name or p.sampler_name),
                       scheduler_name(p.hr_scheduler or p.scheduler), p.denoising_strength, hires=True, dual=dual)
     finally:
         p.is_hr_pass = False
+        p._edit_reference_latents = base_edit_refs
 
 
 def cold_start(unet):
@@ -1992,6 +2105,13 @@ def post_decode(p, family, pixels):
 
 
 def generate(p):
+    try:
+        return _generate(p)
+    finally:
+        p._edit_reference_latents = None
+
+
+def _generate(p):
     import torch
     from modules import shared
     from modules.processing import DecodedSamples
@@ -2000,6 +2120,9 @@ def generate(p):
     family = p.sd_model.family
     p.native_seconds = None
     p._reference_pixels = None
+    if getattr(family, 'cls', None) in ('Flux2', 'Anima'):
+        for key in ('Reference images', 'Init image reference', 'Hires reference images', 'Klein reference resolution'):
+            p.extra_generation_params.pop(key, None)
     if getattr(p, 'init_latent', None) is None:
         p.native_inpaint_cond = None
     stop_audio(family, txt2img=getattr(p, 'init_latent', None) is None)
@@ -2080,6 +2203,8 @@ def generate(p):
         groups = batches(p.prompts, p.negative_prompts)
         p_seeds = getattr(p, 'seeds', None)
         scheduled, group_seconds = [], []
+        if getattr(family, 'cls', None) in ('Flux2', 'Anima'):
+            p._edit_reference_latents = edit_references(p, family, objects.clip, vae, init=getattr(p, 'init_latent', None))
         for g in groups:
             g_sec = [None]
             g_seed = int(p_seeds[g[0]]) if p_seeds and g[0] < len(p_seeds) else (int(p_seeds[0]) if p_seeds else int(getattr(p, 'seed', 0) or 0))

@@ -301,7 +301,7 @@ def run_checks():
     unet, result, calls, lines = with_recipes({"slg": {"capas_single": "22"}})
     checks["recipes: unknown arguments give a legible error before the recipe runs"] = isinstance(result, ValueError) and "recipe slg" in str(result) and "capas_single" in str(result) and calls == []
     toy = ToyUnet([])
-    checks["recipes: a family without a default recipe keeps its unet"] = native_pipeline.recipes(types.SimpleNamespace(recipes=None), family["Anima"], toy) is toy and toy.calls == []
+    checks["recipes: a family without an active unet recipe keeps its unet"] = native_pipeline.recipes(types.SimpleNamespace(recipes=None), family["Anima"], toy) is toy and toy.calls == []
 
     import base64
     import dataclasses
@@ -338,7 +338,7 @@ def run_checks():
 
     def edit_conds(fam, requested, images=(refs[0], png(refs[1])), prompt="a cat"):
         clip, vae = RefClip(), RefVAE()
-        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=fam, forge_objects=types.SimpleNamespace(vae=vae)), recipes=requested, reference_images=list(images), extra_generation_params={})
+        p = types.SimpleNamespace(sd_model=types.SimpleNamespace(family=fam, forge_objects=types.SimpleNamespace(vae=vae)), recipes=requested, reference_images=list(images), width=32, height=32, extra_generation_params={})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             scheduled = native_pipeline.conds(p, clip, prompt, "low", 4)
@@ -360,8 +360,8 @@ def run_checks():
     checks["edit: without reference images, or with edit off, the conds are the plain encode, with a notice when images are left out"] = (
         "reference_latents" not in positive[0][1] and vae.seen == [] and lines == [] and "reference_latents" not in plain[0][0][1] and plain[3].seen == []
         and plain[4] == ["Notice: MOSS-Image has no recipe that takes reference images: 2 ignored"])
-    lines = edit_conds(family["Anima"], None)[4]
-    checks["edit: a family without a reference recipe leaves the images out with a notice"] = "Notice: Anima has no recipe that takes reference images: 2 ignored" in lines
+    lines = edit_conds(dataclasses.replace(families.describe(by_name["Flux"]), text_route="literal"), None)[4]
+    checks["edit: a family without a reference recipe leaves the images out with a notice"] = "Notice: Flux.1 has no recipe that takes reference images: 2 ignored" in lines
     latents = [{"samples": torch.full([1, 4, 2, 2], float(k))} for k in range(2)]
     chained = edit_model.reference_latent(edit_model.reference_latent([[torch.zeros([1, 2, 4]), {}]], latents[0]), latents[1])
     reference = dataclasses.replace(family["Anima"], recipes=("reference_latent",))
@@ -380,7 +380,7 @@ def run_checks():
     empty = types.SimpleNamespace()
     family_ui.set_reference_images(empty, None, None, None)
     checks["UI: reference slots shown for a family with a reference recipe, the filled slots reach p in order"] = (
-        family_ui.takes_references(moss) and not family_ui.takes_references(family["Anima"]) and slotted.reference_images == [refs[0]] and empty.reference_images is None and family_ui.REFERENCE_SLOTS == 3)
+        family_ui.takes_references(moss) and family_ui.takes_references(family["Anima"]) and slotted.reference_images == [refs[0]] and empty.reference_images is None and family_ui.REFERENCE_SLOTS == 3)
 
     from modules_forge import family_hints
     from modules_forge.comfy_recipes import flux, qwen
@@ -2815,11 +2815,11 @@ def run_checks():
         slots_lines = ref_generate(frames=22, variant="ref2va", reference_images=slotted.reference_images)[3]
     finally:
         minimax_h3.minimax_h3_reference_to_video = original_ref2va
-    checks["UI: reference slots for a family whose video recipe takes references, H3 ref2va by variant or DiT name and not fl2va, the filled slots reach ref2va in order, MOSS edit and Anima as before"] = (
+    checks["UI: reference slots for a family whose video recipe takes references, H3 ref2va by variant or DiT name and not fl2va, the filled slots reach ref2va in order, MOSS edit and Anima accept references"] = (
         family_ui.takes_references(h3, "ref2va") and not family_ui.takes_references(h3, "fl2va") and not family_ui.takes_references(h3, "None") and not family_ui.takes_references(h3)
         and family_ui.takes_references(h3, family_controls.detect_variant(h3, "/x/minimax_h3_ref2va_pruned_bf16.safetensors"))
         and not family_ui.takes_references(h3, family_controls.detect_variant(h3, "/x/minimax_h3_fl2va_pruned_bf16.safetensors"))
-        and family_ui.takes_references(moss) and family_ui.takes_references(moss, "turbo") and not family_ui.takes_references(family["Anima"]) and not family_ui.takes_references(family["Anima"], "turbo")
+        and family_ui.takes_references(moss) and family_ui.takes_references(moss, "turbo") and family_ui.takes_references(family["Anima"]) and family_ui.takes_references(family["Anima"], "turbo")
         and len(received) == 1 and list(received[0]) == ["ref_image_0", "ref_image_1"] and torch.equal(received[0]["ref_image_0"], as_loaded[1]) and torch.equal(received[0]["ref_image_1"], as_loaded[0])
         and slots_lines == [])
     p, image, seen, lines = ref_generate(frames=22, variant="ref2va", reference_images=[first_png])
