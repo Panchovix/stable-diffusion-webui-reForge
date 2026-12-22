@@ -289,6 +289,11 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         if switch >= steps_n:
             return None
 
+        from modules import sd_samplers_timesteps
+
+        if sd_samplers.find_sampler_config(ref_sampler) in sd_samplers_timesteps.samplers_data_timesteps:
+            sd_samplers_timesteps.validate_timestep_scheduler(p, scheduler=ref_scheduler)
+
         def resolve_stage2_sigmas(s2):
             if ref_scheduler is None:
                 return sigmas_run[switch:]
@@ -370,19 +375,22 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
 
             unet2 = shared.sd_model.forge_objects.unet
             s2 = sd_samplers.create_sampler(ref_sampler, shared.sd_model, scheduler=ref_scheduler or p.scheduler) if ref_sampler is not None else self
+            uses_timesteps = not hasattr(s2, "_sampling_func_for")
+            if uses_timesteps:
+                sd_samplers_timesteps.validate_timestep_scheduler(p, scheduler=ref_scheduler)
             if s2 is not self and not change_model:
                 sampling_prepare(unet2, x=x_mid)
-            if not hasattr(s2, "_sampling_func_for"):
+            if uses_timesteps:
                 from modules_forge import sampling_link
-
-                if sd_schedulers.schedulers_map.get(ref_scheduler) is sd_schedulers.schedulers_map["flow_match"]:
-                    raise ValueError("FlowMatch requires a sampler that uses sigma schedules")
 
                 sigma_sw = float(sigmas_run[switch])
                 x_ddpm = x_mid / ((sigma_sw * sigma_sw + 1.0) ** 0.5)
                 moved = sampling_link.move_alphas_cumprod(s2.model_wrap.inner_model, x_ddpm.device)
                 try:
-                    timesteps_all = s2.get_timesteps(p, steps_n).to(x_ddpm.device)
+                    scheduler_override = {}
+                    if ref_scheduler is not None and type(s2) is sd_samplers_timesteps.CompVisSampler:
+                        scheduler_override["scheduler"] = ref_scheduler
+                    timesteps_all = s2.get_timesteps(p, steps_n, **scheduler_override).to(x_ddpm.device)
                     remaining = max(1, steps_n - switch)
                     timesteps_2 = timesteps_all[:remaining]
                     extra_params_kwargs = s2.initialize(p)
@@ -480,29 +488,29 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         if target_dev is not None and noise.device != target_dev:
             noise = noise.to(target_dev)
         sampling_prepare(unet, x=x)
-        lazy_table(self.model_wrap)
+        try:
+            lazy_table(self.model_wrap)
 
-        with self._sampling_func_for(unet):
-            self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
-            self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
+            with self._sampling_func_for(unet):
+                self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
+                self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
 
-            steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
+                steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
 
-            sigmas = self.get_sigmas(p, steps).to(x.device)
-            img2img_offset = steps - t_enc - 1
-            sigma_sched = sigmas[img2img_offset:]
+                sigmas = self.get_sigmas(p, steps).to(x.device)
+                img2img_offset = steps - t_enc - 1
+                sigma_sched = sigmas[img2img_offset:]
 
-            x = x.to(noise)
-            xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
+                x = x.to(noise)
+                xi = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigma_sched[0], noise, x)
 
-            if opts.img2img_extra_noise > 0:
-                p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
-                extra_noise_params = ExtraNoiseParams(noise, x, xi)
-                extra_noise_callback(extra_noise_params)
-                noise = extra_noise_params.noise
-                xi += noise * opts.img2img_extra_noise
+                if opts.img2img_extra_noise > 0:
+                    p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
+                    extra_noise_params = ExtraNoiseParams(noise, x, xi)
+                    extra_noise_callback(extra_noise_params)
+                    noise = extra_noise_params.noise
+                    xi += noise * opts.img2img_extra_noise
 
-            try:
                 samples = self._run_with_refiner_split(
                     p, unet, xi, sigmas, sigma_sched, steps, img2img_offset,
                     conditioning, unconditional_conditioning, image_conditioning, x, is_img2img=True,
@@ -521,8 +529,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                         'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                     }
                     samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, sigma_sched, extra_params_kwargs, seed=p.seeds[0]))
-            finally:
-                sampling_cleanup(shared.sd_model.forge_objects.unet)
+        finally:
+            sampling_cleanup(shared.sd_model.forge_objects.unet)
 
         self.add_infotext(p)
 
@@ -537,23 +545,23 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
         if target_dev is not None and x.device != target_dev:
             x = x.to(target_dev)
         sampling_prepare(unet, x=x)
-        lazy_table(self.model_wrap)
+        try:
+            lazy_table(self.model_wrap)
 
-        with self._sampling_func_for(unet):
-            self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
-            self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
+            with self._sampling_func_for(unet):
+                self.model_wrap.log_sigmas = self.model_wrap.log_sigmas.to(x.device)
+                self.model_wrap.sigmas = self.model_wrap.sigmas.to(x.device)
 
-            steps = steps or p.steps
+                steps = steps or p.steps
 
-            sigmas = self.get_sigmas(p, steps).to(x.device)
+                sigmas = self.get_sigmas(p, steps).to(x.device)
 
-            if opts.sgm_noise_multiplier:
-                p.extra_generation_params["SGM noise multiplier"] = True
-                x = x * torch.sqrt(1.0 + sigmas[0] ** 2.0)
-            else:
-                x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
+                if opts.sgm_noise_multiplier:
+                    p.extra_generation_params["SGM noise multiplier"] = True
+                    x = x * torch.sqrt(1.0 + sigmas[0] ** 2.0)
+                else:
+                    x = self.model_wrap.inner_model.forge_objects.unet.get_model_object('model_sampling').noise_scaling(sigmas[0], x, torch.zeros_like(x))
 
-            try:
                 samples = self._run_with_refiner_split(
                     p, unet, x, sigmas, sigmas, steps, 0,
                     conditioning, unconditional_conditioning, image_conditioning, None, is_img2img=False,
@@ -571,8 +579,8 @@ class KDiffusionSampler(sd_samplers_common.Sampler):
                         'row_seeds': [int(s) for s in p.seeds] if getattr(p, 'seeds', None) else None,
                     }
                     samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, sigmas, extra_params_kwargs, seed=p.seeds[0]))
-            finally:
-                sampling_cleanup(shared.sd_model.forge_objects.unet)
+        finally:
+            sampling_cleanup(shared.sd_model.forge_objects.unet)
 
         self.add_infotext(p)
 

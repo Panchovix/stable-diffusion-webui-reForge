@@ -75,6 +75,17 @@ class CFGDenoiserTimesteps(CFGDenoiser):
         return self.model_wrap
 
 
+def validate_timestep_scheduler(p, *, scheduler=None):
+    from modules import sd_schedulers
+
+    if scheduler is None:
+        base = getattr(p, "scheduler", None)
+        hires = getattr(p, "hr_scheduler", None) if getattr(p, "is_hr_pass", False) else None
+        scheduler = base if hires in (None, "", "Use same scheduler") else hires
+    if sd_schedulers.schedulers_map.get(scheduler) is sd_schedulers.schedulers_map["flow_match"]:
+        raise ValueError("FlowMatch requires a sampler that uses sigma schedules")
+
+
 class CompVisSampler(sd_samplers_common.Sampler):
     def __init__(self, funcname, sd_model):
         super().__init__(funcname)
@@ -86,15 +97,8 @@ class CompVisSampler(sd_samplers_common.Sampler):
         self.model_wrap_cfg = CFGDenoiserTimesteps(self)
         self.model_wrap = self.model_wrap_cfg.inner_model
 
-    def get_timesteps(self, p, steps):
-        from modules import sd_schedulers
-
-        base_schedule = getattr(p, "scheduler", None)
-        schedule = (getattr(p, "hr_scheduler", None) if getattr(p, "is_hr_pass", False) else None) or base_schedule
-        if schedule == "Use same scheduler":
-            schedule = base_schedule
-        if sd_schedulers.schedulers_map.get(schedule) is sd_schedulers.schedulers_map["flow_match"]:
-            raise ValueError("FlowMatch requires a sampler that uses sigma schedules")
+    def get_timesteps(self, p, steps, *, scheduler=None):
+        validate_timestep_scheduler(p, scheduler=scheduler)
 
         discard_next_to_last_sigma = self.config is not None and self.config.options.get('discard_next_to_last_sigma', False)
         if opts.always_discard_next_to_last_sigma and not discard_next_to_last_sigma:
@@ -108,6 +112,7 @@ class CompVisSampler(sd_samplers_common.Sampler):
         return timesteps
 
     def sample_img2img(self, p, x, noise, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
+        validate_timestep_scheduler(p)
         unet = self.model_wrap.inner_model.forge_objects.unet
         orig_x_device = x.device
         target_dev = getattr(unet, 'load_device', None)
@@ -117,49 +122,53 @@ class CompVisSampler(sd_samplers_common.Sampler):
             noise = noise.to(target_dev)
         sampling_prepare(unet, x=x)
 
-        moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
-
-        steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
-
-        timesteps = self.get_timesteps(p, steps).to(x.device)
-        timesteps_sched = timesteps[:t_enc]
-
-        alphas_cumprod = shared.sd_model.alphas_cumprod
-        sqrt_alpha_cumprod = torch.sqrt(alphas_cumprod[timesteps[t_enc]])
-        sqrt_one_minus_alpha_cumprod = torch.sqrt(1 - alphas_cumprod[timesteps[t_enc]])
-
-        xi = x.to(noise) * sqrt_alpha_cumprod + noise * sqrt_one_minus_alpha_cumprod
-
-        if opts.img2img_extra_noise > 0:
-            p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
-            extra_noise_params = ExtraNoiseParams(noise, x, xi)
-            extra_noise_callback(extra_noise_params)
-            noise = extra_noise_params.noise
-            xi += noise * opts.img2img_extra_noise * sqrt_alpha_cumprod
-
-        extra_params_kwargs = self.initialize(p)
-        parameters = inspect.signature(self.func).parameters
-
-        if 'timesteps' in parameters:
-            extra_params_kwargs['timesteps'] = timesteps_sched
-        if 'is_img2img' in parameters:
-            extra_params_kwargs['is_img2img'] = True
-
-        self.model_wrap_cfg.init_latent = x
-        self.last_latent = x
-        self.sampler_extra_args = {
-            'cond': conditioning,
-            'image_cond': image_conditioning,
-            'uncond': unconditional_conditioning,
-            'cond_scale': p.cfg_scale,
-            's_min_uncond': self.s_min_uncond
-        }
-
+        moved = None
         try:
+            moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
+
+            steps, t_enc = sd_samplers_common.setup_img2img_steps(p, steps)
+
+            timesteps = self.get_timesteps(p, steps).to(x.device)
+            timesteps_sched = timesteps[:t_enc]
+
+            alphas_cumprod = shared.sd_model.alphas_cumprod
+            sqrt_alpha_cumprod = torch.sqrt(alphas_cumprod[timesteps[t_enc]])
+            sqrt_one_minus_alpha_cumprod = torch.sqrt(1 - alphas_cumprod[timesteps[t_enc]])
+
+            xi = x.to(noise) * sqrt_alpha_cumprod + noise * sqrt_one_minus_alpha_cumprod
+
+            if opts.img2img_extra_noise > 0:
+                p.extra_generation_params["Extra noise"] = opts.img2img_extra_noise
+                extra_noise_params = ExtraNoiseParams(noise, x, xi)
+                extra_noise_callback(extra_noise_params)
+                noise = extra_noise_params.noise
+                xi += noise * opts.img2img_extra_noise * sqrt_alpha_cumprod
+
+            extra_params_kwargs = self.initialize(p)
+            parameters = inspect.signature(self.func).parameters
+
+            if 'timesteps' in parameters:
+                extra_params_kwargs['timesteps'] = timesteps_sched
+            if 'is_img2img' in parameters:
+                extra_params_kwargs['is_img2img'] = True
+
+            self.model_wrap_cfg.init_latent = x
+            self.last_latent = x
+            self.sampler_extra_args = {
+                'cond': conditioning,
+                'image_cond': image_conditioning,
+                'uncond': unconditional_conditioning,
+                'cond_scale': p.cfg_scale,
+                's_min_uncond': self.s_min_uncond
+            }
+
             samples = self.launch_sampling(t_enc + 1, lambda: sampling_host.sample_a1111(self, unet, xi, timesteps_sched, extra_params_kwargs, seed=p.seeds[0]))
         finally:
-            sampling_cleanup(shared.sd_model.forge_objects.unet)
-            sampling_link.restore_alphas_cumprod(moved)
+            try:
+                sampling_cleanup(shared.sd_model.forge_objects.unet)
+            finally:
+                if moved is not None:
+                    sampling_link.restore_alphas_cumprod(moved)
 
         self.add_infotext(p)
 
@@ -168,6 +177,7 @@ class CompVisSampler(sd_samplers_common.Sampler):
         return samples
 
     def sample(self, p, x, conditioning, unconditional_conditioning, steps=None, image_conditioning=None):
+        validate_timestep_scheduler(p)
         unet = self.model_wrap.inner_model.forge_objects.unet
         orig_x_device = x.device
         target_dev = getattr(unet, 'load_device', None)
@@ -175,30 +185,34 @@ class CompVisSampler(sd_samplers_common.Sampler):
             x = x.to(target_dev)
         sampling_prepare(unet, x=x)
 
-        moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
-
-        steps = steps or p.steps
-        timesteps = self.get_timesteps(p, steps).to(x.device)
-
-        extra_params_kwargs = self.initialize(p)
-        parameters = inspect.signature(self.func).parameters
-
-        if 'timesteps' in parameters:
-            extra_params_kwargs['timesteps'] = timesteps
-
-        self.last_latent = x
-        self.sampler_extra_args = {
-            'cond': conditioning,
-            'image_cond': image_conditioning,
-            'uncond': unconditional_conditioning,
-            'cond_scale': p.cfg_scale,
-            's_min_uncond': self.s_min_uncond
-        }
+        moved = None
         try:
+            moved = sampling_link.move_alphas_cumprod(self.model_wrap.inner_model, x.device)
+
+            steps = steps or p.steps
+            timesteps = self.get_timesteps(p, steps).to(x.device)
+
+            extra_params_kwargs = self.initialize(p)
+            parameters = inspect.signature(self.func).parameters
+
+            if 'timesteps' in parameters:
+                extra_params_kwargs['timesteps'] = timesteps
+
+            self.last_latent = x
+            self.sampler_extra_args = {
+                'cond': conditioning,
+                'image_cond': image_conditioning,
+                'uncond': unconditional_conditioning,
+                'cond_scale': p.cfg_scale,
+                's_min_uncond': self.s_min_uncond
+            }
             samples = self.launch_sampling(steps, lambda: sampling_host.sample_a1111(self, unet, x, timesteps, extra_params_kwargs, seed=p.seeds[0]))
         finally:
-            sampling_cleanup(shared.sd_model.forge_objects.unet)
-            sampling_link.restore_alphas_cumprod(moved)
+            try:
+                sampling_cleanup(shared.sd_model.forge_objects.unet)
+            finally:
+                if moved is not None:
+                    sampling_link.restore_alphas_cumprod(moved)
 
         self.add_infotext(p)
 

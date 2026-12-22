@@ -605,8 +605,12 @@ def sample_processing(p, mode):
         a1111.scheduler_name = p.scheduler
         noise = p.rng.next()
         sd_samplers_kdiffusion.sampling_prepare(unet, x=noise)
-        sigmas = a1111.get_sigmas(p, p.steps)
-        sampler = comfy.samplers.KSAMPLER(a1111.func, extra_options=a1111.initialize(p))
+        try:
+            sigmas = a1111.get_sigmas(p, p.steps)
+            sampler = comfy.samplers.KSAMPLER(a1111.func, extra_options=a1111.initialize(p))
+        except BaseException:
+            sd_samplers_kdiffusion.sampling_cleanup(unet)
+            raise
 
     from modules import sd_samplers_common
     ref_cfg, ref_sampler, ref_scheduler = sd_samplers_common.get_refiner_overrides(p)
