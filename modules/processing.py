@@ -980,6 +980,12 @@ def _effective_processing_opt(p, key: str):
     return getattr(opts, key, None)
 
 
+def save_before_highres_fix(p, image, index, seed, prompt):
+    """Keep first-pass images in the original samples directory, even with a separate Hires output."""
+    info = create_infotext(p, p.all_prompts, p.all_seeds, p.all_subseeds, [], iteration=p.iteration, position_in_batch=index)
+    images.save_image(image, p.outpath_samples, "", seed, prompt, opts.samples_format, info=info, p=p, suffix="-before-highres-fix")
+
+
 def _sample_output_dir(p):
     if getattr(p, "enable_hr", False):
         hires = _effective_processing_opt(p, "outdir_hires_samples")
@@ -1840,8 +1846,7 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             if not isinstance(image, Image.Image):
                 image = sd_samplers.sample_to_image(image, index, approximation=0)
 
-            info = create_infotext(self, self.all_prompts, self.all_seeds, self.all_subseeds, [], iteration=self.iteration, position_in_batch=index)
-            images.save_image(image, self.outpath_samples, "", seeds[index], prompts[index], opts.samples_format, info=info, p=self, suffix="-before-highres-fix")
+            save_before_highres_fix(self, image, index, seeds[index], prompts[index])
 
         img2img_sampler_name = self.hr_sampler_name or self.sampler_name
 

@@ -377,8 +377,8 @@ def upscale(p, family, vae, latent, firstpass_image=None):
     import torch
     import comfy.utils
     from PIL import Image
-    from modules import images as image_utils
-    from modules.processing import opt_f
+    from modules import images as image_utils, shared
+    from modules.processing import opt_f, save_before_highres_fix
 
     multiple, ratio = family.size_multiple or 1, family.latent['spatial']
     width, height = (-(-side // multiple) * multiple for side in (p.hr_upscale_to_x, p.hr_upscale_to_y))
@@ -386,11 +386,16 @@ def upscale(p, family, vae, latent, firstpass_image=None):
         notice(p, f'{label(family)} uses sides that are multiples of {multiple}: the hires pass at {p.hr_upscale_to_x}x{p.hr_upscale_to_y} runs as {width}x{height}')
         p.hr_upscale_to_x, p.hr_upscale_to_y = width, height
     mode = p.latent_scale_mode
-    if mode is None:
+    # A gallery upscale can pass an already encoded first image, even in latent mode.
+    save_first = (
+        shared.opts.save_images_before_highres_fix and family.kind == 'image'
+        and firstpass_image is None and getattr(p, 'firstpass_image', None) is None
+        and p.save_samples()
+    )
+    if mode is None or save_first:
         if firstpass_image is not None:
             src_images = [firstpass_image.convert('RGB')]
         else:
-            from modules import shared
             exact_parity = bool(getattr(shared.opts, 'batch_seed_exact_parity', True))
             decoded = (
                 torch.cat([decode(vae, latent[i:i + 1]) for i in range(latent.shape[0])], dim=0)
@@ -399,6 +404,11 @@ def upscale(p, family, vae, latent, firstpass_image=None):
             )
             pixels = images(p, decoded).movedim(1, -1).cpu().numpy()
             src_images = [Image.fromarray(numpy.clip(255. * x, 0, 255).astype(numpy.uint8)) for x in pixels]
+            del decoded, pixels
+        if save_first:
+            for i, image in enumerate(src_images):
+                save_before_highres_fix(p, image, i, p.seeds[i], p.prompts[i])
+    if mode is None:
         resized = [image_utils.resize_image(0, x, width, height, upscaler_name=p.hr_upscaler) for x in src_images]
         latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x.convert('RGB')).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
     elif mode['antialias']:

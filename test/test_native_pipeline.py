@@ -937,6 +937,36 @@ def run_checks():
         and video_refused
     )
 
+    from unittest import mock
+    from modules import processing
+
+    with mock.patch.dict(webui_shared.opts.data, {"save_images_before_highres_fix": True, "batch_seed_exact_parity": True}), \
+            mock.patch.object(processing, "create_infotext", return_value="first pass") as info, \
+            mock.patch.object(processing.images, "save_image") as save:
+        for upscaler in ("Latent", "None"):
+            save.reset_mock()
+            info.reset_mock()
+            p = hires_p("Anima", 96, 96, upscaler, batch_size=2, save_samples=lambda: True, iteration=1, outpath_samples="base",
+                        prompts=["cat", "dog"], seeds=[81, 82], all_prompts=["a", "b", "cat", "dog"], all_seeds=[79, 80, 81, 82], all_subseeds=[1, 2, 3, 4])
+            vae = LatentVAE()
+            scaled = native_pipeline.upscale(p, family["Anima"], vae, lat5)
+            checks[f"native hires {upscaler}: save each first pass once with its own seed and prompt, reuse the pixel decode"] = (
+                [c[0] for c in vae.calls].count("decode") == 2
+                and [c.args[1:5] for c in save.call_args_list] == [("base", "", 81, "cat"), ("base", "", 82, "dog")]
+                and all(c.args[0].size == (8, 8) and c.kwargs["suffix"] == "-before-highres-fix" and c.kwargs["info"] == "first pass" for c in save.call_args_list)
+                and [c.kwargs for c in info.call_args_list] == [dict(iteration=1, position_in_batch=i) for i in range(2)]
+            )
+            save.reset_mock()
+            p.save_samples = lambda: False
+            vae = LatentVAE()
+            unchanged = native_pipeline.upscale(p, family["Anima"], vae, lat5)
+            checks[f"native hires {upscaler}: disabling samples skips the save and any extra decode without affecting the upscale"] = (
+                not save.called and torch.equal(unchanged, scaled) and (upscaler != "Latent" or not vae.calls)
+            )
+        for upscaler in ("Latent", "None"):
+            toy_generate(hires_p("Anima", 48, 48, upscaler, firstpass_image=firstpass, save_samples=lambda: True))
+        checks["native hires from the gallery never duplicates an existing first pass"] = not save.called
+
     original_passes = native_pipeline.passes
 
     def flagged_passes(p, *args, fail=False, **kwargs):
