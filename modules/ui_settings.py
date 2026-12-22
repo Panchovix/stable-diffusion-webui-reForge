@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from contextlib import nullcontext
 import html
 import json
 from typing import Optional
@@ -601,7 +602,9 @@ class UiSettings:
             self.component_snapshots = {}
         from modules_forge import user_presets
 
-        with gr.Row(elem_id="quicksettings", variant="compact") as quicksettings_row:
+        mode = opts.quicksettings_accordion
+        panel = gr.Accordion("Quicksettings", open=mode == "Opened", elem_id="quicksettings_panel") if mode in ("Opened", "Closed") else nullcontext()
+        with panel, gr.Row(elem_id="quicksettings", variant="compact") as quicksettings_row:
             user_presets.create_quick_bar(with_editor=False)
             for _i, k, _item in sorted(self.quicksettings_list, key=lambda x: self.quicksettings_names.get(x[1], x[0])):
                 component = create_setting_component(k, is_quicksettings=True)

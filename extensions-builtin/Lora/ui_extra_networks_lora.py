@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 
 import network
 import networks
@@ -8,9 +9,47 @@ from modules.ui_extra_networks import quote_js
 from ui_edit_user_metadata import LoraUserMetadataEditor, normalize_sd_version
 
 
+def _filter_model():
+    if not getattr(shared.opts, "lora_preset_filter", False):
+        return shared.sd_model
+    from modules import sd_models
+
+    loaded = sd_models.model_data.sd_model
+    selected = shared.opts.sd_model_checkpoint
+    if not selected:
+        return loaded
+    info = sd_models.checkpoint_aliases.get(selected)
+    if not info:
+        return None
+    if getattr(getattr(loaded, "sd_checkpoint_info", None), "filename", None) == info.filename:
+        return loaded
+    family = getattr(info, "family", None) or getattr(info, "catalog_family", None)
+    if not family:
+        return None
+    if family.sampling_mode == "native":
+        return SimpleNamespace(family=family)
+    cls = family.cls
+    if cls.startswith("SD15"):
+        return SimpleNamespace(is_sd1=True)
+    if cls == "SD20":
+        return SimpleNamespace(is_sd2=True)
+    if cls.startswith("SDXL") or cls in ("SSD1B", "Segmind_Vega", "KOALA_700M", "KOALA_1B"):
+        return SimpleNamespace(is_sdxl=True)
+    return None
+
+
 class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
     def __init__(self):
         super().__init__('Lora')
+
+    @property
+    def cards_revision(self):
+        if not getattr(shared.opts, "lora_preset_filter", False):
+            return None
+        model = _filter_model()
+        return (shared.opts.sd_model_checkpoint, getattr(getattr(model, "family", None), "name", None),
+                getattr(model, "is_sd1", False), getattr(model, "is_sd2", False), getattr(model, "is_sdxl", False),
+                shared.opts.lora_show_all, tuple(shared.opts.lora_hide_unknown_for_versions or ()))
 
     def refresh(self):
         model_dirs.invalidate_probe_cache()
@@ -70,11 +109,12 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         else:
             sd_version = lora_on_disk.sd_version
 
-        loaded_family = getattr(shared.sd_model, "family", None)
+        model = _filter_model() if enable_filter and not shared.opts.lora_show_all else None
+        loaded_family = getattr(model, "family", None)
         lora_family = getattr(lora_on_disk, "family", None)
         hidden = getattr(shared.opts, "lora_hide_unknown_for_versions", None) or ()
 
-        if shared.opts.lora_show_all or not enable_filter or not shared.sd_model:
+        if model is None:
             pass
         elif loaded_family is not None and getattr(loaded_family, "sampling_mode", None) == "native":
             loaded_name = getattr(loaded_family, "name", None)
@@ -94,16 +134,16 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
         elif lora_family and lora_family.casefold() not in ("sd1", "sd2", "sdxl", "sd15", "sd20", "sdxlrefiner"):
             return None
         elif sd_version == network.SdVersion.Unknown:
-            is_sdxl = getattr(shared.sd_model, "is_sdxl", False)
-            is_sd2 = getattr(shared.sd_model, "is_sd2", False)
+            is_sdxl = getattr(model, "is_sdxl", False)
+            is_sd2 = getattr(model, "is_sd2", False)
             model_version = network.SdVersion.SDXL if is_sdxl else network.SdVersion.SD2 if is_sd2 else network.SdVersion.SD1
             if model_version.name.casefold() in {str(h).casefold() for h in hidden if h}:
                 return None
-        elif getattr(shared.sd_model, "is_sdxl", False) and sd_version != network.SdVersion.SDXL:
+        elif getattr(model, "is_sdxl", False) and sd_version != network.SdVersion.SDXL:
             return None
-        elif getattr(shared.sd_model, "is_sd2", False) and sd_version != network.SdVersion.SD2:
+        elif getattr(model, "is_sd2", False) and sd_version != network.SdVersion.SD2:
             return None
-        elif getattr(shared.sd_model, "is_sd1", False) and sd_version != network.SdVersion.SD1:
+        elif getattr(model, "is_sd1", False) and sd_version != network.SdVersion.SD1:
             return None
 
         return item

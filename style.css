@@ -2569,6 +2569,30 @@ body.resizing .resize-handle {
     border-radius: 6px !important;
 }
 
+/* Keep the existing prompt IDs and the native resize handle in both layouts. */
+.gradio-container .prompts-scrollable .prompt textarea {
+    overflow-y: auto !important;
+    resize: vertical !important;
+    min-height: 4.5em;
+    max-height: 65vh !important;
+}
+
+#quicksettings_panel, .prompt-panel {
+    overflow: visible !important;
+}
+
+#quicksettings_panel .quicksettings-summary {
+    font-weight: normal;
+    font-size: 0.88em;
+    opacity: 0.8;
+    margin-inline-start: auto;
+    margin-inline-end: 0.7em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 65vw;
+}
+
 #reforge_presets_editor {
     border: 1px solid var(--block-border-color, rgba(255, 255, 255, 0.14)) !important;
     border-radius: 8px !important;

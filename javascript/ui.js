@@ -802,7 +802,7 @@ var _gradioTextareaObserved = typeof WeakSet === "function" ? new WeakSet() : nu
 var _gradioTextareaPendingRaf = typeof WeakSet === "function" ? new WeakSet() : null;
 
 function isAutoResizeGradioTextarea(ta) {
-    if (!ta || ta.tagName !== "TEXTAREA") return false;
+    if (!ta || ta.tagName !== "TEXTAREA" || ta.closest?.(".prompts-scrollable")) return false;
     const rowsAttr = typeof ta.getAttribute === "function" ? ta.getAttribute("rows") : null;
     const rows = parseInt(rowsAttr, 10) || ta.rows || 0;
     if (rows <= 1) return false;

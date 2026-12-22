@@ -1163,7 +1163,7 @@ def _inline_choice_lists():
         *(getattr(shared, "latent_upscale_modes", None) or ()),
         *[x.name for x in (getattr(shared, "sd_upscalers", None) or ())],
     ]
-    return ckpts, tes, vaes, samplers, schedulers, list(dict.fromkeys(upscalers))
+    return ckpts, shared_items.module_choices(tes), shared_items.module_choices(vaes), samplers, schedulers, list(dict.fromkeys(upscalers))
 
 
 def _inline_te_str(preset):
@@ -1193,7 +1193,8 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
     if with_choices:
         ckpts, tes, vaes, samplers, schedulers, upscalers = _inline_choice_lists()
         def _drop_upd(val, base):
-            choices = list(base) if not val or val in base else [*base, val]
+            values = [choice[1] if isinstance(choice, tuple) else choice for choice in base]
+            choices = list(base) if not val or val in values else [*base, (val, val) if base and isinstance(base[0], tuple) else val]
             return gr.update(value=val, choices=choices)
         ckpt_u = _drop_upd(p.get("checkpoint", ""), ckpts)
         te_u = _drop_upd(_inline_te_str(p), tes)

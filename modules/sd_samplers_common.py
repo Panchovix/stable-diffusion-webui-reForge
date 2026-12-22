@@ -144,8 +144,10 @@ def images_tensor_to_samples(image, approximation=None, model=None):
 def store_latent(decoded):
     state.current_latent = decoded
 
-    if opts.live_previews_enable and opts.show_progress_every_n_steps > 0 and shared.state.sampling_step % opts.show_progress_every_n_steps == 0:
-        if not shared.parallel_processing_allowed:
+    if opts.live_previews_enable and not shared.parallel_processing_allowed:
+        from modules.shared_state import live_preview_interval
+        interval = live_preview_interval(shared.state.sampling_steps)
+        if interval > 0 and shared.state.sampling_step % interval == 0:
             shared.state.assign_current_image(sample_to_image(decoded))
 
 

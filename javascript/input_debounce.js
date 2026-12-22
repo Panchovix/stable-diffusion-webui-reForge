@@ -63,7 +63,9 @@
 
     function install() {
         document.addEventListener('input', function(e) {
-            if (!e.isTrusted) return;
+            // Keep a history replay and subsequent typing in one update. Sending
+            // the replay immediately lets a stale Gradio render overwrite the new text.
+            if (!e.isTrusted && !e.reforgePromptHistory) return;
             if (e.isComposing) {
                 if (timerId !== null && dirtyEl === e.target) {
                     clearTimeout(timerId);

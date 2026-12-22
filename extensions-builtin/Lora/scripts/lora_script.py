@@ -73,6 +73,7 @@ shared.options_templates.update(shared.options_section(('extra_networks', "Extra
     "lora_preferred_name": shared.OptionInfo("Alias from file", "When adding to prompt, refer to Lora by", gr.Radio, {"choices": ["Alias from file", "Filename"]}),
     "lora_add_hashes_to_infotext": shared.OptionInfo(True, "Add Lora hashes to infotext"),
     "lora_bundled_ti_to_infotext": shared.OptionInfo(True, "Add Lora name as TI hashes for bundled Textual Inversion").info('"Add Textual Inversion hashes to infotext" needs to be enabled'),
+    "lora_preset_filter": shared.OptionInfo(False, "Filter LoRAs by the selected checkpoint").info("Use the selected model family even before generation. Preset names are independent of model families. Always show all networks takes precedence."),
     "lora_show_all": shared.OptionInfo(False, "Always show all networks on the Lora page").info("otherwise, those detected as for incompatible version of Stable Diffusion will be hidden"),
     "lora_hide_unknown_for_versions": shared.OptionInfo([], "Hide networks of unknown versions for model versions", gr.CheckboxGroup, lambda: {"choices": _hide_unknown_version_choices()}),
     "lora_in_memory_limit": shared.OptionInfo(5, "Number of Lora networks to keep cached in memory", gr.Number, {"precision": 0}),

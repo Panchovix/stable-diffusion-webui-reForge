@@ -220,7 +220,7 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
             with gr.Group(elem_id=f"{tabname}_gallery_container"):
                 res.gallery = gr.Gallery(label='Output', show_label=False, elem_id=f"{tabname}_gallery", columns=4, preview=True, height=shared.opts.gallery_height or None, interactive=False, type="pil", buttons=["download", "fullscreen"])
             if tabname != "extras":
-                res.video = gr.Video(label='Video', interactive=False, visible=False, elem_id=f"{tabname}_video", buttons=["download"])
+                res.video = gr.Video(label='Video', interactive=False, visible=False, loop=shared.opts.video_player_loop, elem_id=f"{tabname}_video", buttons=["download"])
                 res.audio = gr.Audio(label='Audio', interactive=False, visible=False, elem_id=f"{tabname}_audio", buttons=["download"])
 
             with gr.Row(elem_id=f"image_buttons_{tabname}", elem_classes="image-buttons"):

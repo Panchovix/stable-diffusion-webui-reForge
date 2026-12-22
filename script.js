@@ -352,6 +352,11 @@ document.addEventListener('keydown', function(e) {
     const skipButton = tabContent.querySelector('button[id$=_skip]');
 
     if (isCtrlKey && isEnter && generateButton) {
+        const interruptOnly = typeof opts !== "undefined" && opts.ctrl_enter_interrupt;
+        if (interruptOnly && e.repeat) {
+            e.preventDefault();
+            return;
+        }
         if (ctrlEnterObserver) {
             ctrlEnterObserver.disconnect();
             ctrlEnterObserver = null;
@@ -359,6 +364,11 @@ document.addEventListener('keydown', function(e) {
         const interruptVisible = isSubmitBoxButtonVisible(interruptButton);
         const interruptingVisible = isSubmitBoxButtonVisible(interruptingButton);
         if (interruptVisible || interruptingVisible) {
+            if (interruptOnly) {
+                if (interruptVisible) interruptButton.click();
+                e.preventDefault();
+                return;
+            }
             const observedButtons = [interruptButton, interruptingButton, skipButton].filter(Boolean);
             const allHidden = () => observedButtons.every(btn => !isSubmitBoxButtonVisible(btn));
             const observer = new MutationObserver((mutationList) => {

@@ -246,7 +246,7 @@ def _model_choices():
     ckpts = [""] + sd_models.checkpoint_tiles(use_short=shared.opts.sd_checkpoint_dropdown_use_short)
     tes = [""] + shared_items.sd_text_encoder_items()
     vaes = [""] + shared_items.sd_vae_items()
-    return ckpts, tes, vaes
+    return ckpts, shared_items.module_choices(tes), shared_items.module_choices(vaes)
 
 
 def _load_editor_form(preset):
@@ -254,8 +254,8 @@ def _load_editor_form(preset):
     values = _dict_to_form(preset)
     for index, choices in enumerate(_model_choices()):
         value = values[index]
-        if value and value not in choices:
-            choices.append(value)
+        if value and not any(value == (c[1] if isinstance(c, tuple) else c) for c in choices):
+            choices.append((value, value) if choices and isinstance(choices[0], tuple) else value)
         values[index] = gr.update(choices=choices, value=value)
     return values
 

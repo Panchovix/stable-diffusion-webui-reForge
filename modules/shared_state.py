@@ -11,6 +11,16 @@ from typing import Optional
 log = logging.getLogger(__name__)
 
 
+def live_preview_interval(steps):
+    """Translate the percentage to an interval for the actual sampler pass."""
+    if not getattr(shared.opts, "use_live_previews_percent", False):
+        return shared.opts.show_progress_every_n_steps
+    fraction = shared.opts.show_progress_every_n_percent
+    if fraction >= 1:
+        return -1
+    return max(1, round((steps or 0) * fraction))
+
+
 class State:
     skipped = False
     interrupted = False
@@ -87,7 +97,7 @@ class State:
         log.info("Received stop generating request")
 
     def nextjob(self):
-        if shared.opts.live_previews_enable and shared.opts.show_progress_every_n_steps == -1:
+        if shared.opts.live_previews_enable and live_preview_interval(self.sampling_steps) == -1:
             self.do_set_current_image()
 
         self.job_no += 1
@@ -142,7 +152,10 @@ class State:
         if not shared.parallel_processing_allowed:
             return
 
-        if self.sampling_step - self.current_image_sampling_step >= shared.opts.show_progress_every_n_steps and shared.opts.live_previews_enable and shared.opts.show_progress_every_n_steps != -1:
+        interval = live_preview_interval(self.sampling_steps)
+        if self.sampling_step < self.current_image_sampling_step:
+            self.current_image_sampling_step = 0
+        if shared.opts.live_previews_enable and interval != -1 and self.sampling_step - self.current_image_sampling_step >= interval:
             self.do_set_current_image()
 
     @torch.inference_mode()

@@ -18,6 +18,7 @@ OUTPUT_AND_TEMP_DIR_OPTIONS = (
     "temp_dir",
     "outdir_samples",
     "outdir_txt2img_samples",
+    "outdir_hires_samples",
     "outdir_img2img_samples",
     "outdir_video_samples",
     "outdir_audio_samples",

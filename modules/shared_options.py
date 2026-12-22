@@ -6,7 +6,7 @@ from modules.paths_internal import models_path, script_path, data_path, sd_confi
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
 from modules_forge import samplers_extra as k_diffusion_sampling
-from modules_forge import family_controls, multigpu, user_presets
+from modules_forge import family_controls, media, multigpu, user_presets
 
 
 def _attention_kernel_status_html():
@@ -39,6 +39,8 @@ restricted_opts = {
     "directories_filename_pattern",
     "outdir_samples",
     "outdir_txt2img_samples",
+    "outdir_hires_samples",
+    "control_net_detectedmap_dir",
     "outdir_img2img_samples",
     "outdir_video_samples",
     "outdir_audio_samples",
@@ -117,6 +119,8 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
 
 options_templates.update(options_section(('saving-media', "Saving video / audio", "saving"), {
     "video_codec": OptionInfo("h264", "Video codec", gr.Radio, {"choices": ["h264", "h265"]}).info("codec for saved MP4 videos; h265 falls back to h264 if HEVC encoding is unavailable"),
+    "video_preset": OptionInfo("Automatic", "Video encoding preset", gr.Dropdown, {"choices": list(media.VIDEO_PRESETS)}).info("Adjust MP4 encoding speed and compression for libx264 and libx265. Automatic keeps the encoder default."),
+    "video_player_loop": OptionInfo(False, "Loop generated videos in the output player").info("Playback only. Does not change the saved video."),
     "video_crf": OptionInfo(18, "Video CRF quality", gr.Slider, {"minimum": 0, "maximum": 51, "step": 1}).info("Constant Rate Factor for MP4 encoding (lower = higher quality and larger file, default 18)"),
     "audio_format": OptionInfo("flac", "Audio output format", gr.Radio, {"choices": ["flac", "wav", "mp3"]}).info("format for saved audio files; mp3 falls back to flac if the MP3 encoder is unavailable"),
     "media_save_preview_png": OptionInfo(True, "Save companion preview PNG alongside video/audio").info("when disabled, video and audio generations save only the media file without writing a companion PNG"),
@@ -124,6 +128,7 @@ options_templates.update(options_section(('saving-media', "Saving video / audio"
 
 options_templates.update(options_section(('saving-paths', "Paths for saving", "saving"), {
     "outdir_samples": OptionInfo("", "Output directory for images; if empty, defaults to directories below", component_args=hide_dirs),
+    "outdir_hires_samples": OptionInfo("", "Output directory for Hires. fix results", component_args=hide_dirs).info("Optional. Only the final high-resolution images go here. Leave empty to use the usual samples directory."),
     "outdir_txt2img_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'txt2img-images')), 'Output directory for txt2img / txt2media images', component_args=hide_dirs),
     "outdir_img2img_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'img2img-images')), 'Output directory for img2img images', component_args=hide_dirs),
     "outdir_video_samples": OptionInfo(util.truncate_path(os.path.join(default_output_dir, 'video')), 'Output directory for Video tab media', component_args=hide_dirs),
@@ -231,7 +236,7 @@ options_templates.update(options_section(('sd', "Diffusion models", "sd"), {
     "dit_checkpoints": OptionInfo(True, "List diffusion models as checkpoints", onchange=shared_items.refresh_dit_checkpoints),
     "sd_checkpoints_limit": OptionInfo(1, "Maximum number of checkpoints loaded at the same time", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}),
     "reload_checkpoint_only_when_changed": OptionInfo(False, "Only reload checkpoint on generate when changed").info("skips reloading checkpoint weights before each generation unless the selected checkpoint or its load settings changed"),
-    "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", ui_components.DropdownMulti, lambda: {"choices": shared_items.sd_text_encoder_items(), "allow_custom_value": False, "max_choices": 4}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model(s): Automatic = match checkpoint; None = built-in only; select 1 or up to 4 loose TE files to combine them"),
+    "sd_text_encoder": OptionInfo("Automatic", "Text Encoder", ui_components.DropdownMulti, lambda: {"choices": shared_items.module_choices(shared_items.sd_text_encoder_items()), "allow_custom_value": False, "max_choices": 4}, refresh=shared_items.refresh_text_encoder_list).info("choose Text Encoder model(s): Automatic = match checkpoint; None = built-in only; select 1 or up to 4 loose TE files to combine them"),
     "sd_text_encoder_show_checkpoints": OptionInfo(False, "Show checkpoints in the Text Encoder list").info("Include full checkpoints and unclassified files from checkpoint directories. Saved selections remain available when disabled."),
     "family_auto_apply_defaults": OptionInfo(False, "Auto-apply family defaults when switching native model").info("when enabled, switching to a different native checkpoint updates steps, CFG, shift, and empty negative prompt automatically"),
     "enable_quantization": OptionInfo(False, "Enable quantization in K samplers for sharper and cleaner results. This may change existing seeds").needs_reload_ui(),
@@ -252,7 +257,7 @@ image into latent space representation and back. Latent space representation is 
 For img2img, VAE is used to process user's input image before the sampling, and to create an image after sampling.
 """),
     "sd_vae_checkpoint_cache": OptionInfo(0, "VAE Checkpoints to cache in RAM", gr.Slider, {"minimum": 0, "maximum": 10, "step": 1}),
-    "sd_vae": OptionInfo("Automatic", "SD VAE", gr.Dropdown, lambda: {"choices": shared_items.sd_vae_items(), "allow_custom_value": True}, refresh=shared_items.refresh_vae_list, infotext='VAE').info("choose VAE model: Automatic = use one with same filename as checkpoint; None = use VAE from checkpoint"),
+    "sd_vae": OptionInfo("Automatic", "SD VAE", gr.Dropdown, lambda: {"choices": shared_items.module_choices(shared_items.sd_vae_items()), "allow_custom_value": True}, refresh=shared_items.refresh_vae_list, infotext='VAE').info("choose VAE model: Automatic = use one with same filename as checkpoint; None = use VAE from checkpoint"),
     "sd_audio_vae": OptionInfo("Automatic", "Audio VAE", gr.Dropdown, lambda: {"choices": family_controls.role_items('audio_vae'), "allow_custom_value": True}, infotext='Audio VAE').info("for models that make audio; Automatic = the audio VAE the model family names"),
     "sd_latent_upscaler": OptionInfo("Automatic", "Latent upscaler", gr.Dropdown, lambda: {"choices": family_controls.role_items('latent_upscaler'), "allow_custom_value": True}, infotext='Latent upscaler').info("for models with a latent upscaler stage; Automatic = the latent upscaler the model family names"),
     "sd_clip_vision": OptionInfo("Automatic", "CLIP vision", gr.Dropdown, lambda: {"choices": family_controls.role_items('clip_vision'), "allow_custom_value": True}, infotext='CLIP vision').info("for models that can take a CLIP vision output, from models/clip_vision; Automatic = the one the model family names, none when it names none"),
@@ -322,6 +327,7 @@ options_templates.update(options_section(('img2img', "img2img", "sd"), {
     "img2img_batch_show_results_limit": OptionInfo(32, "Show the first N batch img2img results in UI", gr.Slider, {"minimum": -1, "maximum": 1000, "step": 1}).info('0: disable, -1: show all images. Too many images can cause lag'),
     "img2img_batch_process_order": OptionInfo("Natural (A to Z)", "Batch img2img process order", gr.Dropdown, {"choices": IMG2IMG_BATCH_ORDER_CHOICES}),
     "overlay_inpaint": OptionInfo(True, "Overlay original for inpaint").info("when inpainting, overlay the original image over the areas that weren't inpainted."),
+    "img2img_inpaint_precise_mask": OptionInfo(False, "High precision inpaint mask blur and compositing", infotext="High precision mask").info("Keep the mask in FP32 when blurring and blending. Uses more system RAM."),
     "img2img_autosize": OptionInfo(False, "Set img2img width and height on image upload").info("Use the new image size rounded to the model's resolution step. Applies to Resize to, including Sketch and Inpaint. Drawing a mask does not resize the output.").needs_reload_ui(),
     "img2img_scale_round_to_16": OptionInfo(False, "Round img2img Resize by scale dimensions to multiples of 16"),
 }))
@@ -451,9 +457,12 @@ options_templates.update(options_section(('ui_gallery', "Gallery", "ui"), {
 }))
 
 options_templates.update(options_section(('ui_alternatives', "UI alternatives", "ui"), {
+    "prompt_box_style": OptionInfo("Default", "Prompt layout", gr.Radio, {"choices": ["Default", "Scrollable", "Accordion"]}).info("Use auto-growing prompts, resizable text areas with scrollbars, or one collapsible prompt panel. Works with Compact prompt layout.").needs_reload_ui(),
+    "quicksettings_accordion": OptionInfo("Off", "Quicksettings accordion", gr.Radio, {"choices": ["Off", "Opened", "Closed"]}).info("Optionally collapse the top bar. This browser remembers changes to its initial state.").needs_reload_ui(),
     "compact_prompt_box": OptionInfo(False, "Compact prompt layout").info("puts prompt and negative prompt inside the Generate tab, leaving more vertical space for the image on the right").needs_reload_ui(),
     "samplers_in_dropdown": OptionInfo(True, "Use dropdown for sampler selection instead of radio group").needs_reload_ui(),
     "dimensions_and_batch_together": OptionInfo(True, "Show Width/Height and Batch sliders in same row").needs_reload_ui(),
+    "sd_modules_dropdown_use_short": OptionInfo(False, "Show short names in VAE and Text Encoder menus").info("Keep paths when names would collide. Full names remain in settings and presets.").needs_reload_ui(),
     "sd_checkpoint_dropdown_use_short": OptionInfo(False, "Checkpoint dropdown: use filenames without paths").info("models in subdirectories like photo/sd15.ckpt will be listed as just sd15.ckpt"),
     "hires_fix_show_sampler": OptionInfo(False, "Hires fix: show hires checkpoint and sampler selection").needs_reload_ui(),
     "hires_fix_show_prompts": OptionInfo(False, "Hires fix: show hires prompt and negative prompt").needs_reload_ui(),
@@ -511,6 +520,10 @@ options_templates.update(options_section(('ui', "User interface", "ui"), {
     "send_image_info_not_ui": OptionInfo(False, "Use the selected image's parameters for Send to").info("Read the gallery result instead of the current form in txt2media and img2img. Grids and results without parameters leave the destination fields unchanged.").needs_reload_ui(),
     "allow_i2i_send_info": OptionInfo(False, "Send parameters from img2img").info("Include generation fields when sending an img2img result to Inpaint or img2img, and show Send to txt2media.").needs_reload_ui(),
     "send_size": OptionInfo(True, "Send size when sending prompt or image to another interface"),
+    "ctrl_enter_interrupt": OptionInfo(False, "Ctrl+Enter only interrupts while generating").info("Do not start a replacement job. When idle, Ctrl+Enter still generates."),
+    "no_spellcheck": OptionInfo(False, "Disable spellcheck and autocorrect in prompts"),
+    "undo_redo": OptionInfo(False, "Enable prompt undo and redo history").info("Ctrl+Z to undo. Ctrl+Y or Ctrl+Shift+Z to redo. History stays in memory for each prompt until this page is closed."),
+    "res_step": OptionInfo("Auto", "Resolution step", gr.Radio, {"choices": ["Auto", "8", "16", "32", "64", "128", "256"]}).info("Preferred width and height slider increment. Auto follows the model. Larger required multiples always take precedence.").needs_reload_ui(),
     "queue_generate_on_shift_enter": OptionInfo(False, "Allow Shift+Enter in prompt box to queue additional generations while generating").info("When disabled (default), Shift+Enter inside a prompt box is ignored while a generation is already running (matching A1111 / Gradio 3 without triggering a false generating lock). Enable to queue multiple generations with repeated Shift+Enter. Takes effect immediately after Apply settings without reloading the UI."),
     "enable_reloading_ui_scripts": OptionInfo(False, "Reload UI scripts when using Reload UI option").info("useful for developing: if you make changes to UI scripts code, it is applied when the UI is reloded."),
 }))
@@ -532,6 +545,7 @@ It is displayed in UI below the image. To use infotext, paste it into the prompt
     "add_vae_hash_to_info": OptionInfo(True, "Add VAE hash to infotext"),
     "add_user_name_to_info": OptionInfo(False, "Add user name to infotext when authenticated"),
     "add_version_to_infotext": OptionInfo(True, "Add program version to infotext"),
+    "disable_modules_auto_swap": OptionInfo(False, "Ignore VAE and Text Encoder from pasted infotext").info("Keep your current modules when reading generation parameters. Explicit presets and API overrides still work."),
     "disable_weights_auto_swap": OptionInfo(True, "Disregard checkpoint information from pasted infotext").info("when reading generation parameters from text into UI"),
     "infotext_skip_pasting": OptionInfo([], "Disregard fields from pasted infotext", ui_components.DropdownMulti, lambda: {"choices": shared_items.get_infotext_names()}),
     "infotext_styles": OptionInfo("Apply if any", "Infer styles from prompts of pasted infotext", gr.Radio, {"choices": ["Ignore", "Apply", "Discard", "Apply if any"]}).info("when reading generation parameters from text into UI)").html("""<ul style='margin-left: 1.5em'>
@@ -548,6 +562,8 @@ options_templates.update(options_section(('ui_live_previews', "Live previews", "
     "live_previews_enable": OptionInfo(True, "Show live previews of the created image"),
     "live_previews_image_format": OptionInfo("png", "Live preview file format", gr.Radio, {"choices": ["jpeg", "png", "webp"]}),
     "show_progress_grid": OptionInfo(True, "Show previews of all images generated in a batch as a grid"),
+    "use_live_previews_percent": OptionInfo(False, "Set live preview interval by percentage").info("Calculate the interval separately for each sampling pass instead of using the step interval."),
+    "show_progress_every_n_percent": OptionInfo(0.1, "Live preview fraction of sampling steps", gr.Slider, {"minimum": 0.01, "maximum": 1.0, "step": 0.01}).info("0.1 = 10% of each pass, at least one step. 1 = end of batch only."),
     "show_progress_every_n_steps": OptionInfo(10, "Live preview display period", gr.Slider, {"minimum": -1, "maximum": 32, "step": 1}).info("in sampling steps - show new live preview image every N sampling steps; -1 = only show after completion of batch"),
     "show_progress_type": OptionInfo("Approx NN", "Live preview method", gr.Radio, {"choices": ["Approx NN", "Approx cheap", "TAESD"]}).info("Approx NN: fast preview; TAESD = high-quality preview; Approx cheap = fastest but low-quality preview"),
     "live_preview_refresh_period": OptionInfo(1000, "Progressbar and preview update period").info("in milliseconds"),

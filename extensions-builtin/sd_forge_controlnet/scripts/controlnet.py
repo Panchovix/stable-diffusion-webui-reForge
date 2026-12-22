@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Dict, Optional, Tuple, List, Union
 
 import cv2
@@ -40,6 +41,25 @@ from modules_forge import model_index, native_pipeline
 from modules_forge.supported_controlnet import ControlModelPatcher, ControlNetPatcher, ModelPatchPatcher
 from modules_forge.comfy_recipes import model_patch
 from comfy.cldm.control_types import UNION_CONTROLNET_TYPES
+
+def _save_detected_maps(p, module, maps):
+    """Save only preprocessor outputs, never the input masks or pass-through images."""
+    if not maps or not module or module.casefold() == "none" or not p.save_samples():
+        return
+    folder = model_dirs.normalize_config_path(shared.opts.data.get("control_net_detectedmap_dir") or "detected_maps")
+    if not folder or model_dirs.is_foreign_or_uri_path(folder):
+        raise ValueError("Set a local or mounted directory for ControlNet detection maps.")
+    if not os.path.isabs(folder):
+        if folder == os.pardir or folder.startswith(os.pardir + os.sep):
+            raise ValueError("Relative detection map directories must stay under the samples folder.")
+        base = model_dirs.validate_output_dir(p.outpath_samples, label="samples output").normalized
+        folder = os.path.join(base, folder)
+    module_dir = re.sub(r"[^\w.-]+", "_", module).strip("_.") or "controlnet"
+    target = model_dirs.validate_output_dir(os.path.join(folder, module_dir), label="ControlNet maps", create=True).normalized
+    for img, hires in maps:
+        images.save_image(Image.fromarray(img), target, "hires" if hires else "base", extension="png",
+                          short_filename=True, no_prompt=True, save_to_dirs=False)
+
 
 # Gradio 3.32 bug fix
 import tempfile
@@ -506,14 +526,19 @@ class ControlNetForForgeOfficial(scripts.Script):
 
         alignment_indices = [i % len(preprocessor_outputs) for i in range(p.batch_size * p.n_iter)]
         staged_extra_result_images = []
-        def attach_extra_result_image(img: np.ndarray, is_high_res: bool = False):
-            if shared.opts.data.get("control_net_no_detectmap", False):
+        detection_maps = []
+
+        def attach_extra_result_image(img: np.ndarray, is_high_res: bool = False, *, detector=False):
+            enabled = hr_option.high_res_enabled if is_high_res else hr_option.low_res_enabled
+            if not (enabled and unit.save_detected_map):
                 return
-            if (
-                (is_high_res and hr_option.high_res_enabled) or
-                (not is_high_res and hr_option.low_res_enabled)
-            ) and unit.save_detected_map:
+            if not shared.opts.data.get("control_net_no_detectmap", False):
                 staged_extra_result_images.append(img)
+            if detector and shared.opts.data.get("control_net_detectmap_autosaving", False):
+                # A 1x Hires pass can produce the exact same map as the base pass.
+                if is_high_res and detection_maps and not detection_maps[-1][1] and np.array_equal(img, detection_maps[-1][0]):
+                    return
+                detection_maps.append((img, is_high_res))
 
         if preprocessor_output_is_image:
             params.control_cond = []
@@ -521,7 +546,7 @@ class ControlNetForForgeOfficial(scripts.Script):
 
             for preprocessor_output in preprocessor_outputs:
                 control_cond = crop_and_resize_image(preprocessor_output, resize_mode, h, w)
-                attach_extra_result_image(external_code.visualize_inpaint_mask(control_cond))
+                attach_extra_result_image(external_code.visualize_inpaint_mask(control_cond), detector=True)
                 params.control_cond.append(numpy_to_pytorch(control_cond).movedim(-1, 1))
 
             params.control_cond = torch.cat(params.control_cond, dim=0)[alignment_indices].contiguous()
@@ -529,7 +554,7 @@ class ControlNetForForgeOfficial(scripts.Script):
             if has_high_res_fix:
                 for preprocessor_output in preprocessor_outputs:
                     control_cond_for_hr_fix = crop_and_resize_image(preprocessor_output, resize_mode, hr_y, hr_x)
-                    attach_extra_result_image(external_code.visualize_inpaint_mask(control_cond_for_hr_fix), is_high_res=True)
+                    attach_extra_result_image(external_code.visualize_inpaint_mask(control_cond_for_hr_fix), is_high_res=True, detector=True)
                     params.control_cond_for_hr_fix.append(numpy_to_pytorch(control_cond_for_hr_fix).movedim(-1, 1))
                 params.control_cond_for_hr_fix = torch.cat(params.control_cond_for_hr_fix, dim=0)[alignment_indices].contiguous()
             else:
@@ -579,6 +604,12 @@ class ControlNetForForgeOfficial(scripts.Script):
         params.preprocessor.process_after_running_preprocessors(process=p, params=params, **kwargs)
         params.model.process_after_running_preprocessors(process=p, params=params, **kwargs)
         p.extra_result_images.extend(staged_extra_result_images)
+        if detection_maps:
+            try:
+                _save_detected_maps(p, unit.module, detection_maps)
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not save ControlNet detection maps: %s", exc)
+                gr.Warning("Could not save ControlNet detection maps. Check the configured output directory.")
 
         logger.info(f"Current ControlNet {type(params.model).__name__}: {model_filename}")
         return
@@ -945,6 +976,10 @@ def on_ui_settings():
         {"minimum": 1, "maximum": 10, "step": 1}, section=section))
     shared.opts.add_option("control_net_model_cache_size", shared.OptionInfo(
         5, "Model cache size (requires restart)", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}, section=section))
+    shared.opts.add_option("control_net_detectmap_autosaving", shared.OptionInfo(
+        False, "Save ControlNet detection maps to disk", section=section).info("Save maps separately for units with Save detected map enabled, even when hidden in the gallery. Requires image saving."))
+    shared.opts.add_option("control_net_detectedmap_dir", shared.OptionInfo(
+        "detected_maps", "Detection map output directory", component_args=shared.hide_dirs, section=section).info("Absolute path or a folder relative to the samples output directory."))
     shared.opts.add_option("control_net_no_detectmap", shared.OptionInfo(
         False, "Do not append detectmap to output", gr.Checkbox, {"interactive": True}, section=section))
     shared.opts.add_option("control_net_sync_field_args", shared.OptionInfo(

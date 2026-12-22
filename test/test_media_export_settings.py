@@ -74,6 +74,14 @@ def run_checks(data):
             c.streams.audio[0].codec_context.name,
             c.metadata.get("comment"),
         )
+    with mock.patch.dict(shared.opts.data, video_codec="h264", video_crf=5, video_preset="ultrafast"):
+        fast = media.encode(av_res)
+    with av.open(io.BytesIO(fast), mode="r") as c:
+        checks["video encoding preset affects the bitstream and preserves the frames, audio and infotext"] = (
+            fast != h264_high and c.streams.video[0].codec_context.name == "h264"
+            and c.streams.video[0].frames == 6 and c.streams.audio[0].codec_context.name == "aac"
+            and c.metadata.get("comment") == text
+        )
     checks["video encoding: h264 uses video_crf and preserves video+audio+metadata"] = (
         h264_meta == ("h264", 6, "aac", text) and len(h264_high) > len(h264_low)
     )

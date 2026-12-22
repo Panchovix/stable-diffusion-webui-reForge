@@ -76,6 +76,27 @@ def uncrop(image, dest_size, paste_loc):
     return image
 
 
+def _blur_inpaint_mask(mask, blur_x, blur_y, precise):
+    """Keep both blur passes in float when requested, but expose a PIL L mask to scripts."""
+    if not precise and blur_x <= 0 and blur_y <= 0:
+        return mask, None
+    data = np.asarray(mask, dtype=np.float32) / 255.0 if precise else np.asarray(mask)
+    for radius, horizontal in ((blur_x, True), (blur_y, False)):
+        if radius > 0:
+            size = 2 * int(2.5 * radius + 0.5) + 1
+            data = cv2.GaussianBlur(data, (size, 1) if horizontal else (1, size), radius)
+    if precise:
+        return Image.fromarray(np.rint(data * 255).clip(0, 255).astype(np.uint8)), data
+    return Image.fromarray(data), None
+
+
+def _resize_inpaint_alpha(alpha, mode, size):
+    if size == (alpha.shape[1], alpha.shape[0]):
+        return alpha
+    resized = images.resize_image(mode, Image.fromarray(alpha), *size)
+    return np.clip(np.asarray(resized, dtype=np.float32), 0, 1)
+
+
 def apply_overlay(image, paste_loc, overlay):
     if overlay is None:
         return image, image.copy()
@@ -84,6 +105,19 @@ def apply_overlay(image, paste_loc, overlay):
         image = uncrop(image, (overlay.width, overlay.height), paste_loc)
 
     original_denoised_image = image.copy()
+
+    # A replacement overlay supplied by e.g. Soft Inpainting remains authoritative.
+    precise = getattr(overlay, "_reforge_precise_overlay", None)
+    if precise is not None:
+        source, alpha = precise
+        base = np.asarray(source, dtype=np.float32)
+        result = np.asarray(image.convert("RGB"), dtype=np.float32)
+        if "A" in image.getbands():
+            alpha = alpha * (np.asarray(image.getchannel("A"), dtype=np.float32) / 255.0)
+        result -= base
+        result *= alpha[:, :, None]
+        result += base
+        return Image.fromarray(np.rint(result).clip(0, 255).astype(np.uint8)), original_denoised_image
 
     image = image.convert('RGBA')
     image.alpha_composite(overlay)
@@ -946,6 +980,14 @@ def _effective_processing_opt(p, key: str):
     return getattr(opts, key, None)
 
 
+def _sample_output_dir(p):
+    if getattr(p, "enable_hr", False):
+        hires = _effective_processing_opt(p, "outdir_hires_samples")
+        if hires and hires.strip():
+            return hires
+    return getattr(p, "outpath_samples", None)
+
+
 def _validate_processing_output_dirs(p) -> None:
     """Validate enabled output directories before model loading or sampling."""
     overrides = getattr(p, "override_settings", None)
@@ -959,9 +1001,12 @@ def _validate_processing_output_dirs(p) -> None:
         save_samples_fn = getattr(p, "save_samples", None)
         save_samples_enabled = bool(save_samples_fn()) if callable(save_samples_fn) else False
 
-    outpath_samples = getattr(p, "outpath_samples", None)
+    outpath_samples = _sample_output_dir(p)
     if save_samples_enabled and outpath_samples:
         model_dirs.validate_output_dir(outpath_samples, label="samples output", create=False)
+        original = getattr(p, "outpath_samples", None)
+        if original and original != outpath_samples and _effective_processing_opt(p, "save_images_before_highres_fix"):
+            model_dirs.validate_output_dir(original, label="first pass output", create=False)
 
     grid_save = bool(_effective_processing_opt(p, "grid_save"))
     grid_only_if_multiple = bool(_effective_processing_opt(p, "grid_only_if_multiple"))
@@ -1372,6 +1417,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     return create_infotext(p, clean_prompts, p.seeds, p.subseeds, use_main_prompt=False, index=index, all_negative_prompts=clean_negative_prompts)
 
             save_samples = p.save_samples()
+            sample_dir = _sample_output_dir(p)
 
             for i, x_sample in enumerate(x_samples_ddim):
                 p.batch_index = i
@@ -1381,7 +1427,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
                 if p.restore_faces:
                     if save_samples and opts.save_images_before_face_restoration:
-                        images.save_image(Image.fromarray(x_sample), p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-face-restoration")
+                        images.save_image(Image.fromarray(x_sample), sample_dir, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-face-restoration")
 
                     devices.torch_gc()
 
@@ -1412,7 +1458,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 if p.color_corrections is not None and i < len(p.color_corrections):
                     if save_samples and opts.save_images_before_color_correction:
                         image_without_cc, _ = apply_overlay(image, p.paste_to, overlay_image)
-                        images.save_image(image_without_cc, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-color-correction")
+                        images.save_image(image_without_cc, sample_dir, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-color-correction")
                     image = apply_color_correction(p.color_corrections[i], image)
 
                 # If the intention is to show the output from the model
@@ -1433,7 +1479,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 has_media = i < len(frames) or i < len(sounds)
                 save_preview_png = save_samples and (not has_media or getattr(opts, 'media_save_preview_png', True))
                 if save_preview_png:
-                    images.save_image(image, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p)
+                    images.save_image(image, sample_dir, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p)
 
                 text = infotext(i)
                 infotexts.append(text)
@@ -1450,14 +1496,14 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                     if opts.return_mask or opts.save_mask:
                         image_mask = mask_for_overlay.convert('RGB')
                         if save_samples and opts.save_mask:
-                            images.save_image(image_mask, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask")
+                            images.save_image(image_mask, sample_dir, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask")
                         if opts.return_mask:
                             output_images.append(image_mask)
 
                     if opts.return_mask_composite or opts.save_mask_composite:
                         image_mask_composite = Image.composite(original_denoised_image.convert('RGBA').convert('RGBa'), Image.new('RGBa', image.size), images.resize_image(2, mask_for_overlay, image.width, image.height).convert('L')).convert('RGBA')
                         if save_samples and opts.save_mask_composite:
-                            images.save_image(image_mask_composite, p.outpath_samples, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask-composite")
+                            images.save_image(image_mask_composite, sample_dir, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-mask-composite")
                         if opts.return_mask_composite:
                             output_images.append(image_mask_composite)
 
@@ -2089,17 +2135,10 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
                 image_mask = ImageOps.invert(image_mask)
                 self.extra_generation_params["Mask mode"] = "Inpaint not masked"
 
-            if self.mask_blur_x > 0:
-                np_mask = np.array(image_mask)
-                kernel_size = 2 * int(2.5 * self.mask_blur_x + 0.5) + 1
-                np_mask = cv2.GaussianBlur(np_mask, (kernel_size, 1), self.mask_blur_x)
-                image_mask = Image.fromarray(np_mask)
-
-            if self.mask_blur_y > 0:
-                np_mask = np.array(image_mask)
-                kernel_size = 2 * int(2.5 * self.mask_blur_y + 0.5) + 1
-                np_mask = cv2.GaussianBlur(np_mask, (1, kernel_size), self.mask_blur_y)
-                image_mask = Image.fromarray(np_mask)
+            precise = getattr(opts, "img2img_inpaint_precise_mask", False)
+            image_mask, overlay_alpha = _blur_inpaint_mask(image_mask, self.mask_blur_x, self.mask_blur_y, precise)
+            if precise:
+                self.extra_generation_params["High precision mask"] = True
 
             if self.mask_blur_x > 0 or self.mask_blur_y > 0:
                 self.extra_generation_params["Mask blur"] = self.mask_blur
@@ -2126,9 +2165,15 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
                     logging.info(massage)
             else:
                 image_mask = images.resize_image(self.resize_mode, image_mask, self.width, self.height)
-                np_mask = np.array(image_mask)
-                np_mask = np.clip((np_mask.astype(np.float32)) * 2, 0, 255).astype(np.uint8)
-                self.mask_for_overlay = Image.fromarray(np_mask)
+                if overlay_alpha is not None:
+                    overlay_alpha = _resize_inpaint_alpha(overlay_alpha, self.resize_mode, (self.width, self.height))
+                    # Match reForge's existing whole-picture mask strength.
+                    overlay_alpha = np.minimum(overlay_alpha * 2, 1.0)
+                    self.mask_for_overlay = Image.fromarray(np.rint(overlay_alpha * 255).astype(np.uint8))
+                else:
+                    np_mask = np.array(image_mask)
+                    np_mask = np.clip((np_mask.astype(np.float32)) * 2, 0, 255).astype(np.uint8)
+                    self.mask_for_overlay = Image.fromarray(np_mask)
 
             self.overlay_images = []
 
@@ -2159,7 +2204,11 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
                 image_masked = Image.new('RGBa', (image.width, image.height))
                 image_masked.paste(image.convert("RGBA").convert("RGBa"), mask=ImageOps.invert(self.mask_for_overlay.convert('L')))
 
-                self.overlay_images.append(image_masked.convert('RGBA'))
+                overlay = image_masked.convert('RGBA')
+                if overlay_alpha is not None:
+                    alpha = _resize_inpaint_alpha(overlay_alpha, self.resize_mode, image.size)
+                    overlay._reforge_precise_overlay = (image.convert("RGB"), alpha)
+                self.overlay_images.append(overlay)
 
             # crop_region is not None if we are doing inpaint full res
             if crop_region is not None:

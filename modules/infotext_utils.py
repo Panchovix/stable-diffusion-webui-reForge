@@ -613,6 +613,8 @@ def get_override_settings(params, *, skip_fields=None):
 
         if setting_name == "sd_model_checkpoint" and shared.opts.disable_weights_auto_swap:
             continue
+        if setting_name in ("sd_text_encoder", "sd_vae") and getattr(shared.opts, "disable_modules_auto_swap", False):
+            continue
 
         v = shared.opts.cast_value(setting_name, v)
         current_value = getattr(shared.opts, setting_name, None)

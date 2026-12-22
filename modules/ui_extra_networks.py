@@ -919,9 +919,10 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
 
     for page, tab in zip(ui.stored_extra_pages, related_tabs):
         triggers = [tab.select]
-        if page.extra_networks_tabname == "textual_inversion":
+        if page.extra_networks_tabname in ("textual_inversion", "lora"):
+            suffix = "embeddings" if page.extra_networks_tabname == "textual_inversion" else "lora"
             with tab:
-                sync = gr.Button(visible="hidden", elem_id=f"{tabname}_sync_embeddings")
+                sync = gr.Button(visible="hidden", elem_id=f"{tabname}_sync_{suffix}")
             triggers.append(sync.click)
         gr.on(triggers=triggers, fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], queue=False, show_progress=False).then(
             fn=None, _js=f"function(){{applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles();}}", inputs=[], outputs=[], queue=False, show_progress=False)

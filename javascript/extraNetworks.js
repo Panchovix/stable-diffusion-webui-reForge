@@ -662,3 +662,18 @@ function scheduleAfterScriptsCallbacks() {
 onUiLoaded(scheduleAfterScriptsCallbacks);
 
 uiAfterScriptsCallbacks.push(setupExtraNetworks);
+
+// A deferred checkpoint change can happen while the LoRA browser is already open.
+(function() {
+    let previous;
+    onOptionsChanged(() => {
+        const current = opts.lora_preset_filter ? JSON.stringify([opts.sd_model_checkpoint, opts.lora_show_all, opts.lora_hide_unknown_for_versions]) : null;
+        const changed = previous !== undefined && previous !== current;
+        previous = current;
+        if (!changed) return;
+        for (const tab of generationTabs) {
+            const cards = gradioApp().getElementById(tab + "_lora_cards");
+            if (cards?.getClientRects().length) gradioApp().getElementById(tab + "_sync_lora")?.click();
+        }
+    });
+})();

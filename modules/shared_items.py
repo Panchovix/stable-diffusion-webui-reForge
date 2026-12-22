@@ -24,6 +24,26 @@ def postprocessing_scripts(filter_out_extra_only=False, filter_out_main_ui_only=
     ))
 
 
+def module_choices(items):
+    """Shorten display labels only. Ambiguous basenames keep their paths."""
+    from collections import Counter
+    from modules import shared
+
+    if not getattr(shared.opts, "sd_modules_dropdown_use_short", False):
+        return items
+
+    def shorten(value):
+        prefix = "TE: " if value.startswith("TE: ") else ""
+        name = value[len(prefix):]
+        if " + " in name:
+            return value
+        return prefix + name.replace("\\", "/").rsplit("/", 1)[-1]
+
+    labels = [shorten(v) for v in items]
+    counts = Counter(label.casefold() for label in labels)
+    return [(label if counts[label.casefold()] == 1 else value, value) for label, value in zip(labels, items)]
+
+
 def sd_vae_items():
     import modules.sd_vae
     from modules_forge import family_ui

@@ -438,8 +438,8 @@ def create_tab(tabname):
                         with FormRow():
                             if tabname == 'video':
                                 with gr.Column(elem_id=f"{tabname}_column_size", scale=4):
-                                    width = gr.Slider(minimum=64, maximum=2048, step=8, label="Width", value=512, elem_id=f"{tabname}_width")
-                                    height = gr.Slider(minimum=64, maximum=2048, step=8, label="Height", value=512, elem_id=f"{tabname}_height")
+                                    width = gr.Slider(minimum=64, maximum=2048, step=family_controls.resolution_step(), label="Width", value=512, elem_id=f"{tabname}_width")
+                                    height = gr.Slider(minimum=64, maximum=2048, step=family_controls.resolution_step(), label="Height", value=512, elem_id=f"{tabname}_height")
 
                                 with gr.Column(elem_id=f"{tabname}_dimensions_row", scale=1, elem_classes="dimensions-tools"):
                                     res_switch_btn = ToolButton(value=ui.switch_values_symbol, elem_id=f"{tabname}_res_switch_btn", tooltip="Switch width/height")

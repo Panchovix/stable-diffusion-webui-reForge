@@ -228,6 +228,18 @@ dispatchEvent("keydown", { key: "Enter", keyCode: 13, ctrlKey: true });
 assert.strictEqual(interruptClicks, 0);
 assert.strictEqual(genClicks, 1);
 
+// An opt-in interrupt must never arm the delayed Generate observer.
+ctx.opts = {ctrl_enter_interrupt: true};
+const observerCount = observers.length;
+interruptBtn.style.display = "block";
+dispatchEvent("keydown", {key: "Enter", ctrlKey: true});
+assert.strictEqual(interruptClicks, 1);
+assert.strictEqual(observers.length, observerCount);
+dispatchEvent("keydown", {key: "Enter", metaKey: true});
+assert.strictEqual(observers.length, observerCount);
+assert.strictEqual(genClicks, 1);
+delete ctx.opts;
+
 // Scenario D: Shift+Enter guard with default opts (undefined / false)
 const txtPrompt = makePromptTarget("txt2img_prompt");
 const vidPrompt = makePromptTarget("video_prompt");

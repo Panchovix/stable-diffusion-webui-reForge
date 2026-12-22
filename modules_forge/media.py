@@ -35,6 +35,9 @@ class MediaResult:
     path: str = None
 
 
+VIDEO_PRESETS = ("Automatic", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+
+
 def video_codec():
     from modules import shared
 
@@ -126,7 +129,13 @@ def _write_mp4(result, file, infotext, codec_name, crf):
                 video.codec_tag = 'hvc1'
             except Exception:
                 pass
-        video.options = {'crf': str(crf)}
+        from modules import shared
+
+        options = {'crf': str(crf)}
+        preset = getattr(shared.opts, "video_preset", "Automatic")
+        if preset in VIDEO_PRESETS[1:] and video.codec_context.name in ("libx264", "libx265"):
+            options["preset"] = preset
+        video.options = options
         color(video.codec_context)
         audio = None
         if result.audio is not None:

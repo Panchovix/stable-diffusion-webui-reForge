@@ -122,16 +122,14 @@ def check_controlnet_settings_and_detectmap(checks):
     spec.loader.exec_module(cn_mod)
 
     dead_cn_opts = {
-        "control_net_detectedmap_dir",
         "control_net_ipadapter_cache_size",
-        "control_net_detectmap_autosaving",
         "control_net_allow_script_control",
         "controlnet_show_batch_images_in_ui",
         "controlnet_increment_seed_during_batch",
     }
-    kept_cn_opts = {"control_net_modules_path", "control_net_no_detectmap"}
+    kept_cn_opts = {"control_net_modules_path", "control_net_no_detectmap", "control_net_detectedmap_dir", "control_net_detectmap_autosaving"}
 
-    checks["ControlNet: dead settings removed while control_net_modules_path and control_net_no_detectmap kept"] = (
+    checks["ControlNet: module paths, gallery and disk controls are registered, unused settings stay removed"] = (
         dead_cn_opts.isdisjoint(shared.opts.data_labels)
         and kept_cn_opts <= set(shared.opts.data_labels)
     )
@@ -187,7 +185,7 @@ def check_controlnet_settings_and_detectmap(checks):
         forge_objects=types.SimpleNamespace(unet=types.SimpleNamespace(model=types.SimpleNamespace())),
     )
 
-    def run_unit_with_flag(no_detectmap):
+    def run_unit_with_flag(no_detectmap, outdir=None, *, unit_save=True, save=True):
         p = types.SimpleNamespace(
             height=16,
             width=16,
@@ -200,15 +198,36 @@ def check_controlnet_settings_and_detectmap(checks):
             seed_resize_from_w=0,
             extra_result_images=[],
             sd_model=dummy_sd_model,
+            outpath_samples=outdir,
+            save_samples=lambda: save,
         )
         unit = external_code.to_processing_unit(
-            external_code.ControlNetUnit(enabled=True, module="dummy_pre", model="None", image=img_in, save_detected_map=True)
+            external_code.ControlNetUnit(enabled=True, module="dummy_pre", model="None", image=img_in, save_detected_map=unit_save)
         )
         params = cn_mod.ControlNetCachedParameters()
         with mock.patch.object(global_state, "get_preprocessor", return_value=dummy_pre), \
              mock.patch.dict(shared.opts.data, {"control_net_no_detectmap": no_detectmap}):
             script_inst.process_unit_after_click_generate(p, unit, params)
         return p.extra_result_images
+
+    from pathlib import Path
+    from PIL import Image
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory, mock.patch.dict(shared.opts.data, {
+            "control_net_detectmap_autosaving": True, "control_net_detectedmap_dir": "maps"}):
+        root = Path(directory)
+        hidden = run_unit_with_flag(True, directory)
+        files = list((root / "maps" / "dummy_pre").glob("*.png"))
+        assert len(files) == 1, files
+        with Image.open(files[0]) as saved:
+            assert saved.size == (16, 16)
+            assert np.array(saved).mean() == 100
+        run_unit_with_flag(False, directory, unit_save=False)
+        run_unit_with_flag(True, directory, save=False)
+        checks["ControlNet saves PNGs separately from gallery visibility and respects unit and job opt-outs"] = (
+            not hidden and len(list(root.rglob("*.png"))) == 1
+        )
 
     res_with_map = run_unit_with_flag(False)
     res_no_map = run_unit_with_flag(True)
@@ -413,6 +432,28 @@ def check_lora_native_family_filtering(checks):
         and res_classic_sdxl["nat_b"] is None
         and res_classic_sdxl["unknown_lora"] is not None
     )
+
+
+    # With deferred loading, card filtering must follow the selector, not a stale
+    # model in memory or the user-defined name of a preset.
+    selection = types.SimpleNamespace(filename="pending", catalog_family=types.SimpleNamespace(sampling_mode="a1111", cls="SDXL"))
+    with mock.patch.dict(networks.available_networks, fake_loras, clear=True), \
+            mock.patch.object(sd_models.model_data, "sd_model", native_model_a), \
+            mock.patch.dict(sd_models.checkpoint_aliases, {"choice": selection}), \
+            mock.patch.dict(shared.opts.data, lora_show_all=False, lora_hide_unknown_for_versions=[],
+                            lora_preset_filter=True, sd_model_checkpoint="choice", reForge_preset="MOSS"):
+        rev = page.cards_revision
+        assert page.create_item("sdxl_lora") is not None
+        assert page.create_item("nat_a") is None
+        assert page.create_item("unknown_lora") is not None
+        selection.family = fam_b
+        assert page.cards_revision != rev and page.create_item("nat_b") is not None
+        assert page.create_item("sdxl_lora") is None
+        shared.opts.data["lora_show_all"] = True
+        assert page.create_item("sdxl_lora") is not None
+        shared.opts.data.update(lora_show_all=False, sd_model_checkpoint="unknown")
+        assert page.create_item("sdxl_lora") is not None
+        checks["LoRA cards follow the selected family before generation and keep unknown models visible"] = True
 
 
 def check_extra_options_video_audio(checks):

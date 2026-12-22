@@ -608,6 +608,7 @@ def preview_image(x0, latent_format):
 
 def live_preview(p, family, unet):
     from modules import errors, images as images_utils, shared
+    from modules.shared_state import live_preview_interval
 
     latent_format = unet.get_model_object('latent_format')
     if latent_format.latent_rgb_factors is None:
@@ -619,7 +620,8 @@ def live_preview(p, family, unet):
         state, opts = shared.state, shared.opts
         if state.sampling_step < state.current_image_sampling_step:
             state.current_image_sampling_step = 0
-        if not shared.parallel_processing_allowed or not opts.live_previews_enable or opts.show_progress_every_n_steps == -1 or state.sampling_step - state.current_image_sampling_step < opts.show_progress_every_n_steps:
+        interval = live_preview_interval(state.sampling_steps)
+        if not shared.parallel_processing_allowed or not opts.live_previews_enable or interval == -1 or state.sampling_step - state.current_image_sampling_step < interval:
             return
         try:
             imgs = preview_images(x0, latent_format)

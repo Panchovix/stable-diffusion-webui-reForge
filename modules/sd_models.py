@@ -401,8 +401,12 @@ def list_models(*, _retry_for=None):
         diff_roots = [*diff_dirs, *(os.path.join(paths.models_path, d) for d in model_index.FOLDERS["diffusion_model"])]
         stalled.update(h.origin for h in catalog_scan.has_unhealthy_origins("model_index", [*origins, *diff_roots]) if h.code == "timeout")
         # a checkpoint of a class the hints reject (3D, segmentation, detection...) stays out of the list
-        rejected = {path for path, entry in entries.items() if entry.get('cls') and model_index.family(entry).rejected}
-        scanned_ckpts = [item for item in scanned_ckpts if item[0] not in rejected]
+        detected = {path: model_index.family(entry) for path, entry in entries.items() if entry.get('cls')}
+        scanned_ckpts = [item for item in scanned_ckpts if not getattr(detected.get(item[0]), "rejected", False)]
+        # Keep the header classification with the snapshot for deferred UI filtering.
+        # Do not tag classic checkpoints as native or rescan files for each LoRA.
+        for real_file, _, ckpt_info in scanned_ckpts:
+            ckpt_info.catalog_family = detected.get(real_file)
         dit_entries = model_index.diffusion_models(entries)
 
     downloaded_models = []

@@ -558,7 +558,7 @@ async function runUiJsTextareaAutoResizeChecks(uiJsPath) {
             },
             getAttribute(name) { return name === "rows" ? String(this.rows) : null; },
             getBoundingClientRect() { return { width: this._width, height: parseFloat(this.style.height) || 0 }; },
-            closest(sel) { return isPrompt && sel.includes(".prompt") ? {} : null; },
+            closest(sel) { return isPrompt && sel.split(",").some(part => part.trim() === ".prompt") ? {} : null; },
             dispatchEvent() { dispatchedInput += 1; },
             get dispatchedInputCount() { return dispatchedInput; },
         };

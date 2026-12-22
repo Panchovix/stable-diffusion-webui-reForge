@@ -282,7 +282,7 @@ def resize_image(resize_mode, im, width, height, upscaler_name=None, force_RGBA=
     upscaler_name = upscaler_name or opts.upscaler_for_img2img
 
     def resize(im, w, h):
-        if upscaler_name is None or upscaler_name == "None" or im.mode == 'L' or force_RGBA:
+        if upscaler_name is None or upscaler_name == "None" or im.mode in ('L', 'F') or force_RGBA:
             return im.resize((w, h), resample=LANCZOS)
 
         scale = max(w / im.width, h / im.height)
@@ -313,7 +313,7 @@ def resize_image(resize_mode, im, width, height, upscaler_name=None, force_RGBA=
         src_h = height if ratio <= src_ratio else im.height * width // im.width
 
         resized = resize(im, src_w, src_h)
-        res = Image.new("RGB" if not force_RGBA else "RGBA", (width, height))
+        res = Image.new("F" if im.mode == "F" else ("RGBA" if force_RGBA else "RGB"), (width, height))
         res.paste(resized, box=(width // 2 - src_w // 2, height // 2 - src_h // 2))
 
     else:
@@ -324,7 +324,7 @@ def resize_image(resize_mode, im, width, height, upscaler_name=None, force_RGBA=
         src_h = height if ratio >= src_ratio else im.height * width // im.width
 
         resized = resize(im, src_w, src_h)
-        res = Image.new("RGB" if not force_RGBA else "RGBA", (width, height))
+        res = Image.new("F" if im.mode == "F" else ("RGBA" if force_RGBA else "RGB"), (width, height))
         res.paste(resized, box=(width // 2 - src_w // 2, height // 2 - src_h // 2))
 
         if ratio < src_ratio:
