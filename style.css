@@ -236,8 +236,9 @@ div.gradio-container, .block.gradio-textbox, div.gradio-group, div.gradio-dropdo
 }
 
 #txt2img_upscale[data-variants] {
+    flex: 0 0 auto !important;
     min-width: max-content !important;
-    max-width: none;
+    max-width: max-content;
     padding-inline: 0.65em;
 }
 

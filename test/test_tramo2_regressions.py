@@ -445,11 +445,12 @@ def run_checks():
     ref_script = refiner_mod.ScriptRefiner()
     ref_script.tabname = "txt2img"
     with gr.Blocks():
-        _, _, _, r_samp, r_sched, r_cfg = ref_script.ui(is_img2img=False)
+        _, _, _, r_samp, r_sched, r_cfg, r_loras = ref_script.ui(is_img2img=False)
     checks["Extra (b) ScriptRefiner uses unique refiner_* elem_ids"] = (
         r_samp.elem_id == "txt2img_refiner_sampler"
         and r_sched.elem_id == "txt2img_refiner_scheduler"
         and r_cfg.elem_id == "txt2img_refiner_cfg_scale"
+        and r_loras.elem_id == "txt2img_refiner_loras"
     )
 
     failed = [k for k, v in checks.items() if not v]

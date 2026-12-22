@@ -862,7 +862,7 @@ def reconcile_checks():
     import inspect
     import torch
     from modules import processing, sd_samplers_common, shared
-    from modules_forge import args_parser, sampling_host, torch_compile
+    from modules_forge import args_parser, refiner_stage, sampling_host, torch_compile
     from modules_forge.unet_patcher import UnetPatcher
 
     cpu = torch.device("cpu")
@@ -983,8 +983,10 @@ def reconcile_checks():
             all(batch_loop.index(a) < batch_loop.index(b) for a, b in zip(order, order[1:])),
         "processing: the hires checkpoint and both refiner paths reconcile the model they load before its LoRA": (
             before_lora(hires, "reload_model_weights(info=self.hr_checkpoint_info)", "return self.sample_hr_pass(")
-            and before_lora(inspect.getsource(sd_samplers_common.apply_refiner), "reload_model_weights(info=refiner_checkpoint_info)", "extra_networks.activate(")
-            and before_lora(inspect.getsource(sampling_host.sample_processing), "reload_model_weights(info=p.refiner_checkpoint_info)", "extra_networks.activate(")),
+            and before_lora(inspect.getsource(sd_samplers_common.apply_refiner), "reload_model_weights(info=refiner_checkpoint_info)", "refiner_stage.activate(")
+            and before_lora(inspect.getsource(sampling_host.sample_processing), "reload_model_weights(info=p.refiner_checkpoint_info)", "refiner_stage.activate(")
+            and "extra_networks.activate(p, p.extra_network_data)" in inspect.getsource(refiner_stage.activate)
+            and "extra_networks.activate(p, data)" in inspect.getsource(refiner_stage.activate)),
     }
 
 
