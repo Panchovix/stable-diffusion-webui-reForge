@@ -32,6 +32,8 @@ dir_repos = "repositories"
 
 # Whether to default to printing command output
 default_command_live = (os.environ.get('WEBUI_LAUNCH_LIVE_OUTPUT') == "1")
+# Stream pip and extension installer progress by default so fresh installs do not look frozen (set WEBUI_LAUNCH_LIVE_OUTPUT=0 to silence)
+default_pip_live = (os.environ.get('WEBUI_LAUNCH_LIVE_OUTPUT', "1") != "0")
 
 os.environ.setdefault('GRADIO_ANALYTICS_ENABLED', 'False')
 os.environ.setdefault('GRADIO_TEMP_DIR', default_gradio_temp_dir)
@@ -136,12 +138,12 @@ def repo_dir(name):
     return os.path.join(script_path, dir_repos, name)
 
 
-def run_pip(command, desc=None, live=default_command_live):
+def run_pip(command, desc=None, live=default_pip_live, custom_env=None):
     if args.skip_install:
         return
 
     index_url_line = f' --index-url {index_url}' if index_url != '' else ''
-    return run(f'"{python}" -m pip {command} --prefer-binary{index_url_line}', desc=f"Installing {desc}", errdesc=f"Couldn't install {desc}", live=live)
+    return run(f'"{python}" -m pip {command} --prefer-binary{index_url_line}', desc=f"Installing {desc}", errdesc=f"Couldn't install {desc}", custom_env=custom_env, live=live)
 
 
 def run_python_check(code: str) -> tuple[bool, str]:
@@ -276,7 +278,7 @@ def run_extension_installer(extension_dir):
             # pip splits PIP_CONSTRAINT on whitespace, so pass the path as a file URI
             env['PIP_CONSTRAINT'] = f"{env.get('PIP_CONSTRAINT', '')} {Path(requirements_file).resolve().as_uri()}".strip()
 
-        stdout = run(f'"{python}" "{path_installer}"', errdesc=f"Error running install.py for extension {extension_dir}", custom_env=env).strip()
+        stdout = run(f'"{python}" "{path_installer}"', errdesc=f"Error running install.py for extension {extension_dir}", custom_env=env, live=default_pip_live).strip()
         if stdout:
             print(stdout)
     except Exception as e:
@@ -423,7 +425,14 @@ def prepare_environment():
         torch_index_url = os.environ.get('TORCH_INDEX_URL', "https://download.pytorch.org/whl/xpu")
         torch_command = os.environ.get('TORCH_COMMAND', f"pip install torch==2.15.0 torchvision==0.29.1 --index-url {torch_index_url}")
     requirements_file = os.environ.get('REQS_FILE', "requirements_versions.txt")
+    if not os.path.isfile(requirements_file):
+        requirements_file = os.path.join(script_path, requirements_file)
     requirements_file_for_npu = os.environ.get('REQS_FILE_FOR_NPU', "requirements_npu.txt")
+    constraint_env = None
+    if os.path.isfile(requirements_file):
+        constraint_env = os.environ.copy()
+        # pip splits PIP_CONSTRAINT on whitespace, so pass the path as a file URI
+        constraint_env['PIP_CONSTRAINT'] = f"{constraint_env.get('PIP_CONSTRAINT', '')} {Path(requirements_file).resolve().as_uri()}".strip()
 
     xformers_package = os.environ.get('XFORMERS_PACKAGE', '--index-url https://download.pytorch.org/whl/cu134 xformers==0.0.36 mslk==1.4.0')
     clip_package = os.environ.get('CLIP_PACKAGE', "https://github.com/openai/CLIP/archive/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6.zip")
@@ -453,7 +462,9 @@ def prepare_environment():
         if needs_legacy_torch():
             print("GPU older than Turing detected: installing torch 2.14.1 (cu126), the last build that supports it")
             torch_command = "pip install torch==2.14.1 torchvision==0.29.1 --extra-index-url https://download.pytorch.org/whl/cu126"
-        run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", live=True)
+        torch_env = constraint_env if 'TORCH_COMMAND' not in os.environ else None
+        run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", custom_env=torch_env, live=default_pip_live)
+        importlib.invalidate_caches()
         startup_timer.record("install torch")
 
     _heal_python313_numpy()
@@ -475,24 +486,27 @@ def prepare_environment():
 
     # Ensure build dependencies are installed before any package that might need them
     def ensure_build_dependencies():
-        if not is_installed("wheel"):
-            run_pip("install wheel", "wheel")
+        need_wheel = not is_installed("wheel")
         # <81 because pytorch_lightning 1.9.4 and modules/images.py still import pkg_resources
         try:
             setuptools_version = tuple(int(part) for part in importlib.metadata.version("setuptools").split(".")[:3])
             setuptools_ok = setuptools_version < (81,)
         except Exception:
             setuptools_ok = False
-        if not setuptools_ok:
-            run_pip('install "setuptools<81"', "setuptools")
+        if need_wheel and not setuptools_ok:
+            run_pip('install wheel "setuptools<81"', "wheel and setuptools", custom_env=constraint_env)
+        elif need_wheel:
+            run_pip("install wheel", "wheel", custom_env=constraint_env)
+        elif not setuptools_ok:
+            run_pip('install "setuptools<81"', "setuptools", custom_env=constraint_env)
     # Install build dependencies early
     ensure_build_dependencies()
 
     if not is_installed("clip"):
-        run_pip(f"install --no-build-isolation {clip_package}", "clip")
+        run_pip(f"install --no-build-isolation {clip_package}", "clip", custom_env=constraint_env)
         startup_timer.record("install clip")
 
-    if not is_installed("open_clip"):
+    if 'OPENCLIP_PACKAGE' in os.environ and not is_installed("open_clip"):
         run_pip(f"install {openclip_package}", "open_clip")
         startup_timer.record("install open_clip")
 
@@ -533,7 +547,12 @@ def prepare_environment():
 
     if not requirements_met(requirements_file):
         run_pip(f"install -r \"{requirements_file}\"", "requirements")
+        importlib.invalidate_caches()
         startup_timer.record("install requirements")
+
+    if not is_installed("open_clip"):
+        run_pip(f"install {openclip_package}", "open_clip", custom_env=constraint_env)
+        startup_timer.record("install open_clip")
 
     if not os.path.isfile(requirements_file_for_npu):
         requirements_file_for_npu = os.path.join(script_path, requirements_file_for_npu)

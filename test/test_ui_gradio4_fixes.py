@@ -312,8 +312,8 @@ function runGenerationParamsChecks(genParamsPath) {
         onAfterUiUpdate: (fn) => { afterUiUpdateCb = fn; },
         onElementMounted: (sel, fn) => { mountedCallbacks[sel] = fn; },
         MutationObserver: class {
-            constructor(cb) { modalObserverCb = cb; }
-            observe() {}
+            constructor(cb) { this.cb = cb; if (!modalObserverCb) modalObserverCb = cb; }
+            observe(target) { if (target === modalEl) modalObserverCb = this.cb; }
             disconnect() {}
         },
         requestAnimationFrame: (fn) => {

@@ -12,9 +12,21 @@ repo_root = Path(__file__).parent
 main_req_file = repo_root / "requirements.txt"
 
 
-def comparable_version(version: str) -> Tuple:
-    # return tuple(version.split("."))
-    return tuple(map(int, version.split(".")))
+def comparable_version(version: str):
+    try:
+        from packaging.version import Version
+        return Version(version)
+    except Exception:
+        parts = []
+        for part in version.split("."):
+            digits = ""
+            for ch in part:
+                if ch.isdigit():
+                    digits += ch
+                else:
+                    break
+            parts.append(int(digits) if digits else 0)
+        return tuple(parts)
 
 
 def get_installed_version(package: str) -> Optional[str]:
@@ -31,58 +43,103 @@ def extract_base_package(package_string: str) -> str:
     return base_package
 
 
-def install_requirements(req_file):
-    with open(req_file) as file:
-        for package in file:
-            try:
-                package = package.strip()
-                if "==" in package:
-                    package_name, package_version = package.split("==")
-                    installed_version = get_installed_version(package_name)
-                    if installed_version != package_version:
-                        launch.run_pip(
-                            f"install -U {package}",
-                            f"forge_legacy_preprocessor requirement: changing {package_name} version from {installed_version} to {package_version}",
-                        )
-                elif ">=" in package:
-                    package_name, package_version = package.split(">=")
-                    installed_version = get_installed_version(package_name)
-                    if not installed_version or comparable_version(
-                        installed_version
-                    ) < comparable_version(package_version):
-                        launch.run_pip(
-                            f"install -U {package}",
-                            f"forge_legacy_preprocessor requirement: changing {package_name} version from {installed_version} to {package_version}",
-                        )
-                elif not launch.is_installed(extract_base_package(package)):
-                    launch.run_pip(
-                        f"install {package}",
-                        f"forge_legacy_preprocessor requirement: {package}",
-                    )
-            except Exception as e:
-                print(e)
-                print(
-                    f"Warning: Failed to install {package}, some preprocessors may not work."
-                )
+def collect_pending_requirements(req_file):
+    pending = []
+    with open(req_file, encoding="utf-8") as file:
+        for raw_line in file:
+            package = raw_line.partition("#")[0].strip()
+            if not package:
+                continue
+            if "==" in package:
+                package_name, package_version = package.split("==", 1)
+                installed_version = get_installed_version(package_name.strip())
+                if installed_version != package_version.strip():
+                    pending.append((
+                        package,
+                        package_name.strip(),
+                        f"forge_legacy_preprocessor requirement: changing {package_name.strip()} version from {installed_version} to {package_version.strip()}",
+                        True,
+                    ))
+            elif ">=" in package:
+                package_name, package_version = package.split(">=", 1)
+                installed_version = get_installed_version(package_name.strip())
+                if not installed_version or comparable_version(
+                    installed_version
+                ) < comparable_version(package_version.strip()):
+                    pending.append((
+                        package,
+                        package_name.strip(),
+                        f"forge_legacy_preprocessor requirement: changing {package_name.strip()} version from {installed_version} to {package_version.strip()}",
+                        True,
+                    ))
+            elif not launch.is_installed(extract_base_package(package)):
+                pending.append((
+                    package,
+                    package,
+                    f"forge_legacy_preprocessor requirement: {package}",
+                    False,
+                ))
+    return pending
+
+
+def _wheel_needed(pkg_name: str, version: Optional[str] = None) -> bool:
+    current_version = get_installed_version(pkg_name)
+    if current_version is None:
+        return True
+    if version is None:
+        return False
+    return comparable_version(current_version) < comparable_version(version)
 
 
 def try_install_from_wheel(pkg_name: str, wheel_url: str, version: Optional[str] = None):
-    current_version = get_installed_version(pkg_name)
-    if current_version is not None:
-        # No version requirement.
-        if version is None:
-            return
-        # Version requirement already satisfied.
-        if comparable_version(current_version) >= comparable_version(version):
-            return
+    if not _wheel_needed(pkg_name, version):
+        return
     try:
         launch.run_pip(
-            f"install -U {wheel_url}",
+            f'install -U "{wheel_url}"',
             f"forge_legacy_preprocessor requirement: {pkg_name}",
         )
     except Exception as e:
         print(e)
         print(f"Warning: Failed to install {pkg_name}. Some processors will not work.")
+
+
+def install_requirements(req_file, wheel_specs=()):
+    pending = collect_pending_requirements(req_file)
+    for pkg_name, wheel_url, version in wheel_specs:
+        if _wheel_needed(pkg_name, version):
+            pending.append((
+                wheel_url,
+                pkg_name,
+                f"forge_legacy_preprocessor requirement: {pkg_name}",
+                True,
+            ))
+
+    if not pending:
+        return
+
+    if len(pending) > 1:
+        quoted = " ".join(f'"{spec}"' for spec, _, _, _ in pending)
+        labels = ", ".join(label for _, label, _, _ in pending)
+        try:
+            launch.run_pip(
+                f"install -U {quoted}",
+                f"forge_legacy_preprocessor requirements: {labels}",
+            )
+            return
+        except Exception as e:
+            print(e)
+            print("Batched forge_legacy_preprocessor install failed, retrying packages individually...")
+
+    for spec, label, desc, upgrade in pending:
+        try:
+            flag = "-U " if upgrade else ""
+            launch.run_pip(f'install {flag}"{spec}"', desc)
+        except Exception as e:
+            print(e)
+            print(
+                f"Warning: Failed to install {label}, some preprocessors may not work."
+            )
 
 
 def try_install_insight_face():
@@ -134,29 +191,33 @@ def try_remove_legacy_submodule():
             )
 
 
-install_requirements(main_req_file)
+_WHEEL_SPECS = (
+    (
+        "handrefinerportable",
+        os.environ.get(
+            "HANDREFINER_WHEEL",
+            "https://github.com/huchenlei/HandRefinerPortable/releases/download/v1.0.1/handrefinerportable-2024.2.12.0-py2.py3-none-any.whl",
+        ),
+        "2024.2.12.0",
+    ),
+    (
+        "depth_anything",
+        os.environ.get(
+            "DEPTH_ANYTHING_WHEEL",
+            "https://github.com/huchenlei/Depth-Anything/releases/download/v1.0.0/depth_anything-2024.1.22.0-py2.py3-none-any.whl",
+        ),
+        None,
+    ),
+    (
+        "depth_anything_v2",
+        os.environ.get(
+            "DEPTH_ANYTHING_V2_WHEEL",
+            "https://github.com/MackinationsAi/UDAV2-ControlNet/releases/download/v1.0.0/depth_anything_v2-2024.7.1.0-py2.py3-none-any.whl",
+        ),
+        "2024.7.1.0",
+    ),
+)
+
+install_requirements(main_req_file, _WHEEL_SPECS)
 try_install_insight_face()
-try_install_from_wheel(
-    "handrefinerportable",
-    wheel_url=os.environ.get(
-        "HANDREFINER_WHEEL",
-        "https://github.com/huchenlei/HandRefinerPortable/releases/download/v1.0.1/handrefinerportable-2024.2.12.0-py2.py3-none-any.whl",
-    ),
-    version="2024.2.12.0",
-)
-try_install_from_wheel(
-    "depth_anything",
-    wheel_url=os.environ.get(
-        "DEPTH_ANYTHING_WHEEL",
-        "https://github.com/huchenlei/Depth-Anything/releases/download/v1.0.0/depth_anything-2024.1.22.0-py2.py3-none-any.whl",
-    ),
-)
-try_install_from_wheel(
-    "depth_anything_v2",
-    wheel_url=os.environ.get(
-        "DEPTH_ANYTHING_V2_WHEEL",
-        "https://github.com/MackinationsAi/UDAV2-ControlNet/releases/download/v1.0.0/depth_anything_v2-2024.7.1.0-py2.py3-none-any.whl",
-    ),
-    version="2024.7.1.0",
-)
 try_remove_legacy_submodule()

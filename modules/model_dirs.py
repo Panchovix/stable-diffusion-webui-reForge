@@ -404,7 +404,8 @@ def _find_expected_mount_root(
 ) -> tuple[str | None, str]:
     """Return `(mount_root, source)` if `norm_path` sits under a declared or conventional mount root."""
     if _is_nt_path_module():
-        drive, _ = ntpath.splitdrive(norm_path)
+        nt_target = _OS.path.abspath(norm_path) if getattr(_OS, "name", "") == "nt" else norm_path
+        drive, _ = ntpath.splitdrive(nt_target)
         if drive:
             return drive + "\\", "windows_drive"
         return None, ""
@@ -742,8 +743,22 @@ def _probe_path_sync(
         return PathStatus(raw, norm, "ok", True, "Available", resolved=resolved, ancestor=norm, mount_root=mount_root, role=role)
 
     # Target does not exist: walk up to nearest existing ancestor to classify accurately
-    abs_norm = _OS.path.abspath(norm) if not _is_nt_path_module() else norm
-    cur = _OS.path.dirname(abs_norm) if not _is_nt_path_module() else ntpath.dirname(norm)
+    if not _is_nt_path_module():
+        abs_norm = _OS.path.abspath(norm)
+        dirname_fn = _OS.path.dirname
+        is_rel_without_drive = False
+    elif getattr(_OS, "name", "") == "nt":
+        abs_norm = _OS.path.abspath(norm)
+        dirname_fn = ntpath.dirname
+        is_rel_without_drive = not ntpath.isabs(abs_norm) and not ntpath.splitdrive(abs_norm)[0]
+    else:
+        abs_norm = norm
+        dirname_fn = ntpath.dirname
+        is_rel_without_drive = not ntpath.isabs(abs_norm) and not ntpath.splitdrive(abs_norm)[0]
+
+    cur = dirname_fn(abs_norm)
+    if not cur and is_rel_without_drive:
+        cur = "."
     seen_ancestors: set[str] = set()
     ancestor: str | None = None
     ancestor_st: os.stat_result | None = None
@@ -752,7 +767,9 @@ def _probe_path_sync(
         try:
             a_lst = _OS.lstat(cur)
         except FileNotFoundError:
-            nxt = _OS.path.dirname(cur) if not _is_nt_path_module() else ntpath.dirname(cur)
+            nxt = dirname_fn(cur)
+            if not nxt and cur != "." and is_rel_without_drive:
+                nxt = "."
             if nxt == cur:
                 break
             cur = nxt
