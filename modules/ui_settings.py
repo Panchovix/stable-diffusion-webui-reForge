@@ -55,6 +55,11 @@ def _setting_snapshot(key):
     info = opts.data_labels[key]
     value = _setting_ui_value(key)
     raw_args = info.component_args() if callable(info.component_args) else info.component_args
+    if key == "video_profile":
+        from modules_forge import media
+
+        raw_args = {**raw_args, "visible": True if media.video_codec() == "h264" else "hidden",
+                    "interactive": media.video_crf() > 0}
     clean_args = {k: v for k, v in (raw_args or {}).items() if k not in {'precision'}}
     return value, raw_args, clean_args, (_clone_snapshot_data(value), _clone_snapshot_data(clean_args))
 
@@ -776,6 +781,20 @@ class UiSettings:
                         outputs=[component, self.text_settings],
                         show_progress=prog_mode,
                     )
+
+        video_codec = self.component_dict.get("video_codec")
+        video_crf = self.component_dict.get("video_crf")
+        video_profile = self.component_dict.get("video_profile")
+        if in_demo(video_codec) and in_demo(video_crf) and in_demo(video_profile):
+            gr.on(
+                triggers=[video_codec.change, video_crf.change],
+                fn=None,
+                inputs=[video_codec, video_crf],
+                outputs=[video_profile],
+                js='(codec, crf) => ({__type__: "update", visible: codec === "h264" ? true : "hidden", interactive: crf > 0})',
+                queue=False,
+                show_progress="hidden",
+            )
 
         ckpt_comp = self.component_dict.get('sd_model_checkpoint')
         if in_demo(ckpt_comp):

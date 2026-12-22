@@ -1367,6 +1367,12 @@ class Api:
             if k not in shared.opts.data_labels:
                 raise HTTPException(status_code=422, detail=f"Unknown option: {k}")
             info = shared.opts.data_labels[k]
+            if k in ("strip_whitespaces", "sdxl_zero_neg", "video_player_auto") and not isinstance(v, bool):
+                raise HTTPException(status_code=422, detail=f"{k} must be a boolean")
+            if k == "alpha_threshold" and (type(v) not in (int, float) or not 0 <= v <= 255 or int(v) != v):
+                raise HTTPException(status_code=422, detail="alpha_threshold must be an integer between 0 and 255")
+            if k == "video_profile" and v not in media.VIDEO_PROFILES:
+                raise HTTPException(status_code=422, detail="video_profile must be Automatic, baseline, main or high")
             if k == "reference_max_side":
                 from modules_forge.qwen21 import reference_side_limit
                 try:

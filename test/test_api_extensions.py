@@ -201,6 +201,20 @@ def run_checks(data):
         and state_after_unknown == ("ckpt_a", "Automatic")
     )
 
+    with mock.patch.object(shared.opts, "set", wraps=shared.opts.set) as set_spy:
+        bad_values = {
+            "alpha_threshold": [None, True, -1, 256, 1.25, "16"],
+            "video_profile": [None, "ultrafast", "main10", []],
+            "sdxl_zero_neg": [None, 1],
+            "strip_whitespaces": [None, "false"],
+            "video_player_auto": [None, 0],
+        }
+        for option, values in bad_values.items():
+            for value in values:
+                result = client.post("/sdapi/v1/options", json={"samples_format": "webp", option: value})
+                assert result.status_code == 422 and option in result.json()["detail"], (option, value, result.text)
+        checks["invalid export and prompt preferences are rejected before applying other changes"] = not set_spy.called
+
     # Frozen setting -> 403 BEFORE checkpoint load on both --freeze-specific-settings and --freeze-settings-in-sections
     checkpoint_load_calls = 0
 

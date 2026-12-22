@@ -84,13 +84,21 @@ def check_batch(root):
         saved = []
         for p.iteration in range(p.n_iter):
             for p.batch_index in range(p.batch_size):
-                image = Image.new("RGB", (16, 16), "blue")
+                if shared.opts.alpha_threshold:
+                    image = Image.new("RGBA", (16, 16), (0, 0, 255, 15))
+                else:
+                    image = Image.new("RGB", (16, 16), "blue")
                 filename, _ = images.save_image(image, p.outpath_samples, "", 314, p.prompt, p=p, info="batch")
                 assert filename == image.already_saved_as
+                if shared.opts.alpha_threshold:
+                    assert image.getpixel((0, 0)) == (0, 0, 255, 15)
+                    with Image.open(filename) as exported:
+                        assert exported.getpixel((0, 0)) == (0, 0, 0, 0)
+                        assert exported.info["parameters"] == "batch"
                 saved.append(image)
         return SimpleNamespace(images=saved, infotexts=["batch"] * len(saved))
 
-    def run(output, *, explicit=False, original_names=False, script=False, generations=1, batch_size=1, pattern="default-[seed]", numbered=False):
+    def run(output, *, explicit=False, original_names=False, script=False, generations=1, batch_size=1, pattern="default-[seed]", numbered=False, alpha_threshold=0):
         p = SimpleNamespace(
             prompt="p", negative_prompt="", seed=314, subseed=0, cfg_scale=7.0, sampler_name="Euler", steps=2,
             override_settings={}, override_settings_restore_afterwards=True, n_iter=generations, batch_size=batch_size,
@@ -100,6 +108,7 @@ def check_batch(root):
             "img2img_batch_use_original_name": original_names, "save_images_replace_action": "Replace",
             "save_images_add_number": numbered, "samples_filename_pattern": pattern, "export_for_4chan": False,
             "save_txt": False, "save_to_dirs": False, "grid_save": False, "save_init_img": False,
+            "alpha_threshold": alpha_threshold, "stealth_pnginfo_opt": "None" if alpha_threshold else "Alpha",
         }), patch.object(processing, "process_images_inner", side_effect=process_output), patch.object(
             processing.sd_samplers, "fix_p_invalid_sampler_and_scheduler"
         ), patch.object(sd_models, "reload_model_weights_if_changed"), patch.object(
@@ -111,6 +120,8 @@ def check_batch(root):
 
     default_names = run(root / "default")
     assert default_names == {"default-314.png", "default-314-1.png", "default-314-2.png", "default-314-3.png"}
+
+    assert run(root / "alpha", alpha_threshold=16) == default_names
 
     explicit_names = run(root / "explicit", explicit=True, numbered=True)
     assert explicit_names == {f"{i:05}-photo[seed].png" for i in range(4)}

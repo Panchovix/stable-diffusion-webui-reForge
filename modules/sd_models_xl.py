@@ -29,7 +29,7 @@ def get_learned_conditioning(self, batch: prompt_parser.SdConditioning | list[st
         "aesthetic_score": torch.tensor([aesthetic_score], **devices_args).repeat(len(batch), 1),
     }
 
-    force_zero_negative_prompt = is_negative_prompt and all(x == '' for x in batch)
+    force_zero_negative_prompt = is_negative_prompt and shared.opts.sdxl_zero_neg and all(x == '' for x in batch)
     c = self.conditioner(sdxl_conds, force_zero_embeddings=['txt'] if force_zero_negative_prompt else [])
 
     return c

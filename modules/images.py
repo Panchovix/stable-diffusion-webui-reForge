@@ -592,6 +592,17 @@ def get_next_sequence_number(path, basename):
     return result + 1
 
 
+def _apply_alpha_threshold(image, extension):
+    threshold = opts.alpha_threshold
+    if threshold <= 0 or image.mode != "RGBA" or extension.lower() in (".jpg", ".jpeg", ".jpe", ".jfif"):
+        return image
+
+    mask = image.getchannel("A").point(lambda alpha: 255 if alpha < threshold else 0)
+    filtered = image.copy()
+    filtered.paste((0, 0, 0, 0), mask=mask)
+    return filtered
+
+
 def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_pnginfo=None, pnginfo_section_name='parameters'):
     """
     Saves image to filename, including geninfo as text information for generation info.
@@ -602,6 +613,11 @@ def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_p
     if extension is None:
         extension = os.path.splitext(filename)[1]
 
+    filtered = _apply_alpha_threshold(image, extension)
+    _save_image_with_geninfo(filtered, geninfo, filename, extension, existing_pnginfo, pnginfo_section_name, keep_webp_alpha=filtered is not image)
+
+
+def _save_image_with_geninfo(image, geninfo, filename, extension, existing_pnginfo, pnginfo_section_name, *, keep_webp_alpha=False, stealth_mode=None):
     image_format = Image.registered_extensions()[extension]
 
     if extension.lower() == '.png':
@@ -623,19 +639,16 @@ def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_p
         save_options = {"quality": opts.jpeg_quality}
 
         if img_to_save.mode == 'RGBA':
-            convertToRGB = True
-            if extension.lower() == ".webp":
-                stealth_pnginfo_opt = shared.opts.data.get('stealth_pnginfo_opt', 'Alpha')
-                if stealth_pnginfo_opt == 'Alpha':
-                    convertToRGB = False # Keep RGBA for stealth info in alpha
-                    if opts.webp_lossless:
-                        save_options["lossless"] = True
-                    else:
-                        # For lossy WebP, try to make alpha lossless for LSB steganography
-                        save_options["lossless"] = False
-                        save_options["alpha_quality"] = 100 # Crucial for attempting LSB on lossy WebP alpha
-
-            if convertToRGB:
+            keep_alpha = extension.lower() == ".webp" and (
+                keep_webp_alpha or shared.opts.data.get('stealth_pnginfo_opt', 'Alpha') == 'Alpha'
+            )
+            if keep_alpha:
+                if keep_webp_alpha and stealth_mode == "RGB":
+                    # WebP must keep RGB bits even in fully transparent pixels.
+                    save_options.update(lossless=True, exact=True)
+                elif not opts.webp_lossless:
+                    save_options["alpha_quality"] = 100
+            else:
                 img_to_save = img_to_save.convert("RGB")
         elif img_to_save.mode == 'I;16':
             img_to_save = img_to_save.point(lambda p: p * 0.0038910505836576).convert("RGB" if extension.lower() == ".webp" else "L")
@@ -760,13 +773,18 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
     if info is not None:
         pnginfo[pnginfo_section_name] = info
 
+    original_image = image
+    image = _apply_alpha_threshold(image, os.path.splitext(fullfn)[1])
+    alpha_filtered = image is not original_image
     params = script_callbacks.ImageSaveParams(image, p, fullfn, pnginfo)
-    if opts.enable_pnginfo:
-        stealth_infotext.add_stealth_pnginfo(params)
+    stealth_mode = stealth_infotext.add_stealth_pnginfo(params) if opts.enable_pnginfo else None
 
+    prepared_image = params.image
     script_callbacks.before_image_saved_callback(params)
 
     image = params.image
+    if image is not prepared_image:
+        stealth_mode = None
     info = params.pnginfo.get(pnginfo_section_name, None)
     save_txt = opts.save_txt and info is not None
 
@@ -776,7 +794,10 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
         temp_file_path = os.path.join(directory, f".{uuid4().hex}.tmp")
 
         try:
-            save_image_with_geninfo(image_to_save, info, temp_file_path, extension, existing_pnginfo=params.pnginfo, pnginfo_section_name=pnginfo_section_name)
+            _save_image_with_geninfo(
+                image_to_save, info, temp_file_path, extension, params.pnginfo, pnginfo_section_name,
+                keep_webp_alpha=alpha_filtered, stealth_mode=stealth_mode,
+            )
             n = 0
             while True:
                 number_suffix = f"-{n}" if n else ""
@@ -824,6 +845,8 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
     fullfn_without_extension = os.path.splitext(fullfn)[0]
 
     image.already_saved_as = fullfn
+    if alpha_filtered:
+        original_image.already_saved_as = fullfn
 
     oversize = image.width > opts.target_side_length or image.height > opts.target_side_length
     if opts.export_for_4chan and (oversize or os.stat(fullfn).st_size > opts.img_downscale_threshold * 1024 * 1024):

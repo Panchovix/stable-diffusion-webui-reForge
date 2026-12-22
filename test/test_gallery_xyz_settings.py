@@ -16,8 +16,11 @@ def check_gallery_seeds():
     from modules import processing, scripts, shared, txt2img
     from modules.processing_scripts.seed import ScriptSeed
 
-    def infotext(seed, subseed):
-        return f"a cat\nSteps: 20, Size: 64x64, Seed: {seed}, Variation seed: {subseed}"
+    def infotext(seed, subseed, prompt="a cat", negative="old negative"):
+        return f"{prompt}\nNegative prompt: {negative}\nSteps: 20, Size: 64x64, Seed: {seed}, Variation seed: {subseed}"
+
+    def upscale_infotext(seed, subseed):
+        return infotext(seed, subseed, "processed cat", "processed negative")
 
     seed_script = ScriptSeed()
     seed_script.filename = __file__
@@ -31,6 +34,8 @@ def check_gallery_seeds():
         "index_of_first_image": 1,
         "infotexts": ["grid", infotext(11, 21), infotext(12, 22)],
         "all_seeds": [11, 12], "all_subseeds": [21, 22], "seed": 11, "subseed": 21,
+        "all_prompts": [" a cat ", "a cat"], "all_negative_prompts": ["old negative", " old negative "],
+        "prompt": " a cat ", "negative_prompt": "old negative",
     })
     req = SimpleNamespace(username="test")
 
@@ -42,8 +47,11 @@ def check_gallery_seeds():
         assert (p.seed, p.subseed) == expected.pop(0)
         assert p.subseed_strength == 0.5
         processing.fix_seed(p)
-        text = infotext(p.seed, p.subseed)
-        return processing.Processed(p, [result_image], p.seed, text, subseed=p.subseed)
+        text = upscale_infotext(p.seed, p.subseed)
+        return processing.Processed(
+            p, [result_image], p.seed, text, subseed=p.subseed,
+            all_prompts=[" processed cat "], all_negative_prompts=["processed negative"],
+        )
 
     def upscale(index, seed=91, subseed=92, images=gallery, generation_info=info):
         return txt2img.txt2img_upscale_function(
@@ -63,7 +71,10 @@ def check_gallery_seeds():
         data = json.loads(text)
         assert items[2] is result_image and len(items) == 4
         assert data["all_seeds"] == [11, 12] and data["all_subseeds"] == [21, 22]
-        assert data["infotexts"][2] == infotext(12, 22) and "Seed: 12" in html
+        assert data["infotexts"][2] == upscale_infotext(12, 22) and "Seed: 12" in html
+        assert data["all_prompts"] == [" a cat ", " processed cat "]
+        assert data["all_negative_prompts"] == ["old negative", "processed negative"]
+        assert (data["prompt"], data["negative_prompt"]) == (" a cat ", "old negative")
 
         with mock.patch.dict(shared.opts.data, {
             "txt2img_upscale_same_seed": False, "hires_button_gallery_inset": True,
@@ -73,11 +84,24 @@ def check_gallery_seeds():
         data = json.loads(text)
         assert items[2] is result_image and len(items) == 5
         assert data["all_seeds"] == [11, 91, 12] and data["all_subseeds"] == [21, 92, 22]
-        assert data["infotexts"][1:] == [infotext(11, 21), infotext(91, 92), infotext(12, 22)]
+        assert data["infotexts"][1:] == [infotext(11, 21), upscale_infotext(91, 92), infotext(12, 22)]
+        assert data["all_prompts"] == [" a cat ", " processed cat ", "a cat"]
+        assert data["all_negative_prompts"] == ["old negative", "processed negative", " old negative "]
+        assert (data["prompt"], data["negative_prompt"]) == (" a cat ", "old negative")
 
         expected.append(("91", "92"))
         _, text, _, _ = upscale(2, images=items, generation_info=text)
-        assert json.loads(text)["infotexts"][2] == infotext(91, 92)
+        assert json.loads(text)["infotexts"][2] == upscale_infotext(91, 92)
+
+        stale = json.loads(text)
+        del stale["all_prompts"]
+        stale["all_negative_prompts"] = ["stale negative"]
+        expected.append(("11", "21"))
+        _, text, _, _ = upscale(1, images=items, generation_info=json.dumps(stale))
+        data = json.loads(text)
+        assert data["all_prompts"] == [" processed cat ", "processed cat", "a cat"]
+        assert data["all_negative_prompts"] == ["processed negative", "processed negative", "old negative"]
+        assert (data["prompt"], data["negative_prompt"]) == (" processed cat ", "processed negative")
 
         with mock.patch.dict(shared.opts.data, {"txt2img_upscale_same_seed": False}), \
              mock.patch.object(processing.random, "randrange", side_effect=[71, 72]) as rand:
@@ -87,7 +111,8 @@ def check_gallery_seeds():
         data = json.loads(text)
         assert data["seed"] == 71 and data["subseed"] == 72
         assert data["all_seeds"] == [71, 12] and data["all_subseeds"] == [72, 22]
-        assert data["infotexts"][1] == infotext(71, 72)
+        assert data["infotexts"][1] == upscale_infotext(71, 72)
+        assert (data["prompt"], data["negative_prompt"]) == (" processed cat ", "processed negative")
 
         with mock.patch.dict(shared.opts.data, {
             "txt2img_upscale_same_seed": False, "hires_button_gallery_inset": True,
@@ -96,15 +121,38 @@ def check_gallery_seeds():
             items, text, _, _ = upscale(0, images=gallery[:1], generation_info="{}")
         data = json.loads(text)
         assert len(items) == 2 and items[1] is result_image
-        assert data["infotexts"] == [None, infotext(91, 92)]
+        assert data["infotexts"] == [None, upscale_infotext(91, 92)]
         assert data["all_seeds"] == [-1, 91] and data["all_subseeds"] == [-1, 92]
+        assert data["all_prompts"] == ["", " processed cat "]
+        assert data["all_negative_prompts"] == ["", "processed negative"]
 
         for idx, source_items in ((0, gallery), (0, gallery[:1]), (3, gallery)):
             returned, text, html, _ = upscale(idx, images=source_items)
             assert returned is source_items and text == info and "Unable to upscale" in html
 
+    scripted_images = [Image.new("RGB", (80, 80)) for _ in range(3)]
+    scripted_text = infotext(31, 41, "script prompt", "script negative")
+    scripted = SimpleNamespace(
+        images=scripted_images, index_of_first_image=1,
+        infotexts=[None, scripted_text], info=scripted_text, comments="",
+        all_prompts=(" script sample 1 ", "script sample 2"),
+        all_negative_prompts=["incomplete"],
+        all_seeds=(31, 32),
+    )
+    with mock.patch.object(scripts, "scripts_txt2img", runner), \
+         mock.patch.object(runner, "run", return_value=scripted), \
+         mock.patch.dict(shared.opts.data, {"hires_button_gallery_inset": True}):
+        items, text, _, _ = upscale(1)
+    data = json.loads(text)
+    assert items[2:5] == scripted_images and len(items) == 7
+    assert data["index_of_first_image"] == 1
+    assert data["infotexts"] == ["grid", infotext(11, 21), None, scripted_text, None, infotext(12, 22)]
+    assert data["all_prompts"] == [" a cat ", "", " script sample 1 ", "script sample 2", "a cat"]
+    assert data["all_negative_prompts"] == ["old negative", "", "script negative", "", " old negative "]
+    assert data["all_seeds"] == [11, -1, 31, 32, 12] and data["all_subseeds"] == [21, -1, 41, -1, 22]
+
     assert not expected
-    print("OK gallery: source seed, form seed, random seed, insert, replacement, grid and control safeguards")
+    print("OK gallery: prompt and seed metadata, legacy arrays, scripted outputs, grid and control safeguards")
 
 
 def check_xyz_order():

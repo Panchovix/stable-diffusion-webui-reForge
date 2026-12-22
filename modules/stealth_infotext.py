@@ -12,7 +12,7 @@ def add_stealth_pnginfo(params: ImageSaveParams):
         return
     if 'parameters' not in params.pnginfo:
         return
-    add_data(params, str(stealth_pnginfo_opt), True)
+    return add_data(params, str(stealth_pnginfo_opt), True)
 
 def prepare_data(params, mode='Alpha', compressed=True):
     signature = f"stealth_{'png' if mode == 'Alpha' else 'rgb'}{'info' if not compressed else 'comp'}"
@@ -58,6 +58,8 @@ def add_data(params, mode='Alpha', compressed=True):
             pixels[x, y] = (r, g, b, a) if mode == 'Alpha' else (r, g, b, *values[3:])
         if end_write:
             break
+    # A final RGB pixel can hold just one or two bits.
+    return mode if index >= len(binary_data) else None
 
 def read_info_from_image_stealth(image):
     width, height = image.size

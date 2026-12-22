@@ -37,6 +37,7 @@ class MediaResult:
 
 
 VIDEO_PRESETS = ("Automatic", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
+VIDEO_PROFILES = ("Automatic", "baseline", "main", "high")
 
 
 def video_codec():
@@ -134,8 +135,17 @@ def _write_mp4(result, file, infotext, codec_name, crf):
 
         options = {'crf': str(crf)}
         preset = getattr(shared.opts, "video_preset", "Automatic")
-        if preset in VIDEO_PRESETS[1:] and video.codec_context.name in ("libx264", "libx265"):
+        encoder = video.codec_context.name
+        if preset in VIDEO_PRESETS[1:] and encoder in ("libx264", "libx265"):
             options["preset"] = preset
+        profile = getattr(shared.opts, "video_profile", "Automatic")
+        if encoder == "libx264" and crf > 0 and video_codec() == "h264" and profile in VIDEO_PROFILES[1:]:
+            options["profile"] = profile
+            # x264 profiles constrain tools. ultrafast disables the tools that signal Main and High.
+            if preset == "ultrafast" and profile == "main":
+                options["coder"] = "cabac"
+            elif preset == "ultrafast" and profile == "high":
+                options["8x8dct"] = "1"
         video.options = options
         color(video.codec_context)
         audio = None

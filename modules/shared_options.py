@@ -97,6 +97,7 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
     "save_mask": OptionInfo(False, "For inpainting, save a copy of the greyscale mask"),
     "save_mask_composite": OptionInfo(False, "For inpainting, save a masked composite"),
     "jpeg_quality": OptionInfo(80, "Quality for saved jpeg and avif images", gr.Slider, {"minimum": 1, "maximum": 100, "step": 1}),
+    "alpha_threshold": OptionInfo(0, "Alpha threshold for RGBA exports", gr.Slider, {"minimum": 0, "maximum": 255, "step": 1}).info("Clear pixels with alpha below this value before embedding Stealth metadata. 0 preserves the existing export behavior. Filtered WebP with Stealth may require lossless encoding."),
     "webp_lossless": OptionInfo(False, "Use lossless compression for webp images"),
     "export_for_4chan": OptionInfo(True, "Save copy of large images as JPG").info("if the file size is above the limit, or either width or height are above the limit"),
     "img_downscale_threshold": OptionInfo(4.0, "File size limit for the above option, MB", gr.Number),
@@ -119,8 +120,10 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
 
 options_templates.update(options_section(('saving-media', "Saving video / audio", "saving"), {
     "video_codec": OptionInfo("h264", "Video codec", gr.Radio, {"choices": ["h264", "h265"]}).info("codec for saved MP4 videos; h265 falls back to h264 if HEVC encoding is unavailable"),
+    "video_profile": OptionInfo("Automatic", "H.264 compatibility profile", gr.Dropdown, {"choices": list(media.VIDEO_PROFILES)}).info("Automatic lets the encoder choose. H.265 and lossless H.264 (CRF 0) ignore this preference."),
     "video_preset": OptionInfo("Automatic", "Video encoding preset", gr.Dropdown, {"choices": list(media.VIDEO_PRESETS)}).info("Adjust MP4 encoding speed and compression for libx264 and libx265. Automatic keeps the encoder default."),
     "video_save_frames": OptionInfo(False, "Save individual video frames as PNG files").info("Save numbered frames in a separate folder beside each saved video. This can use considerably more disk space than the video itself."),
+    "video_player_auto": OptionInfo(False, "Autoplay generated videos").info("Start playback when a video is ready, if allowed by the browser. Does not change the audio in the saved file.").needs_reload_ui(),
     "video_player_loop": OptionInfo(False, "Loop generated videos in the output player").info("Playback only. Does not change the saved video."),
     "video_crf": OptionInfo(18, "Video CRF quality", gr.Slider, {"minimum": 0, "maximum": 51, "step": 1}).info("Constant Rate Factor for MP4 encoding (lower = higher quality and larger file, default 18)"),
     "audio_format": OptionInfo("flac", "Audio output format", gr.Radio, {"choices": ["flac", "wav", "mp3"]}).info("format for saved audio files; mp3 falls back to flac if the MP3 encoder is unavailable"),
@@ -292,6 +295,7 @@ options_templates.update(options_section(('model-paths', "Extra model directorie
 }))
 
 options_templates.update(options_section(('classic-sd', "Classic SD1 / SD2 / SDXL", "sd"), {
+    "sdxl_zero_neg": OptionInfo(True, "Zero text conditioning for empty SDXL negative prompts", infotext="SDXL zero negative").info("Turn off to use the encoded empty text instead. Applies to SDXL and its Refiner. Nonempty negative prompts keep their conditioning."),
     "sdxl_clip_l_skip": OptionInfo(False, "Clip skip SDXL", gr.Checkbox).info("Enable Clip skip for the secondary clip model in sdxl. Has no effect on SD 1.5 or SD 2.0/2.1."),
     "dynamic_clip_skip_enabled": OptionInfo(False, "Dynamic clip skip ramp", gr.Checkbox).info("Start sampling with a higher clip skip and decrease by 1 each step until reaching 2."),
     "dynamic_clip_skip_start": OptionInfo(4, "Dynamic clip skip: starting clip skip", gr.Slider, {"minimum": 2, "maximum": 12, "step": 1}).info("Only used when dynamic clip skip ramp is enabled; will clamp to model minimum and 2+."),
@@ -541,6 +545,7 @@ options_templates.update(options_section(('infotext', "Infotext", "ui"), {
 Infotext is what this software calls the text that contains generation parameters and can be used to generate the same picture again.
 It is displayed in UI below the image. To use infotext, paste it into the prompt and click the ↙️ paste button.
 """),
+    "strip_whitespaces": OptionInfo(True, "Trim spaces on each prompt line when reading generation parameters").info("Turn off to preserve indentation and blank lines in prompt metadata when saving and pasting."),
     "paste_safe_guard": OptionInfo(False, "Confirm before replacing a negative prompt").info("Ask before using the ↙️ button if the negative prompt contains text. Does not affect Send to or PNG Info."),
     "enable_pnginfo": OptionInfo(True, "Write infotext to metadata of the generated image"),
     "stealth_pnginfo_opt": OptionInfo("None", "Stealth infotext mode", gr.Radio, {"choices": ["Alpha", "RGB", "None"]}).info("Ignored if infotext is disabled"),

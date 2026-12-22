@@ -509,6 +509,7 @@ class StableDiffusionProcessing:
             extra_network_data,
             opts.sdxl_crop_left,
             opts.sdxl_crop_top,
+            opts.sdxl_zero_neg if getattr(shared.sd_model, "is_sdxl", False) else None,
             self.width,
             self.height,
             opts.sd_unet_dtype,
@@ -943,6 +944,7 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
         "Conditional mask weight": getattr(p, "inpainting_mask_weight", shared.opts.inpainting_mask_weight) if p.is_using_inpainting_conditioning else None,
         "Clip skip": None if clip_skip <= 1 else clip_skip,
         "ENSD": opts.eta_noise_seed_delta if uses_ensd else None,
+        "SDXL zero negative": "False" if not opts.sdxl_zero_neg and getattr(p.sd_model, "is_sdxl", False) and not negative_prompt else None,
         "Token merging ratio": None if token_merging_ratio == 0 else token_merging_ratio,
         "Token merging ratio hr": None if not enable_hr or token_merging_ratio_hr == 0 else token_merging_ratio_hr,
         "Init image hash": getattr(p, 'init_img_hash', None),
@@ -967,7 +969,8 @@ def create_infotext(p, all_prompts, all_seeds, all_subseeds, comments=None, iter
 
     negative_prompt_text = f"\nNegative prompt: {negative_prompt}" if negative_prompt else ""
 
-    return f"{prompt_text}{negative_prompt_text}\n{generation_params_text}".strip()
+    text = f"{prompt_text}{negative_prompt_text}\n{generation_params_text}"
+    return text.strip() if opts.strip_whitespaces else text
 
 
 role_options = ('sd_text_encoder', 'sd_vae', 'sd_audio_vae', 'sd_latent_upscaler', 'sd_clip_vision', 'sd_audio_encoder')

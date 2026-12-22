@@ -20,6 +20,25 @@ def run_checks():
     for key in ("sd_modules_dropdown_use_short", "ctrl_enter_interrupt", "undo_redo", "no_spellcheck",
                 "disable_modules_auto_swap", "video_player_loop", "img2img_inpaint_precise_mask", "use_live_previews_percent"):
         assert getattr(shared.opts, key) is False, key
+    assert shared.opts.strip_whitespaces is True and shared.opts.sdxl_zero_neg is True
+    assert shared.opts.video_profile == "Automatic" and shared.opts.video_player_auto is False and shared.opts.alpha_threshold == 0
+    metadata = "Steps: 18, Sampler: Euler, CFG scale: 4, Seed: 123, Size: 640x384"
+    text = "  first  \r\n\tsecond  \r\n\r\n  third  \r\n Negative prompt:   bad  \r\n  noisy  \r\n" + metadata + "\r\n\n"
+    parsed = infotext_utils.parse_generation_parameters(text, [], extract_styles=False)
+    assert parsed["Prompt"] == "first\nsecond\n\nthird" and parsed["Negative prompt"] == "bad\nnoisy"
+    with patch.dict(shared.opts.data, strip_whitespaces=False):
+        parsed = infotext_utils.parse_generation_parameters(text, [], extract_styles=False)
+        assert parsed["Prompt"] == "  first  \n\tsecond  \n\n  third  "
+        assert parsed["Negative prompt"] == "  bad  \n  noisy  " and parsed["Seed"] == "123"
+        for separator, expected in [("", "bad"), (" ", "bad"), ("  ", " bad"), ("\t", "\tbad")]:
+            raw = f"\n  cat\nNegative prompt:{separator}bad\n{metadata}"
+            parsed = infotext_utils.parse_generation_parameters(raw, [], extract_styles=False)
+            assert (parsed["Prompt"], parsed["Negative prompt"]) == ("\n  cat", expected)
+        plain = "  {{example}}\n    indented\n\n"
+        assert infotext_utils.parse_generation_parameters(plain, [], extract_styles=False)["Prompt"] == plain
+        assert infotext_utils.parse_generation_parameters(metadata, [], extract_styles=False)["Prompt"] == ""
+    print("PASS literal and trimmed prompts, negative delimiters, empty lines, CRLF and parameter parsing")
+
     assert shared.opts.quicksettings_accordion == "Off" and shared.opts.prompt_box_style == "Default"
     assert shared.opts.video_preset == "Automatic"
     assert shared.opts.reference_max_side == 0

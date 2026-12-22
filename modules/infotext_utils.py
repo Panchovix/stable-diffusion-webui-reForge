@@ -372,6 +372,30 @@ def restore_old_hires_fix_params(res):
     res['Hires resize-2'] = height
 
 
+def _split_infotext(text, trim):
+    """Separate the metadata line without trimming the prompt it belongs to."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if trim:
+        text = text.strip()
+    body, _, params = text.rstrip().rpartition("\n")
+    if len(re_param.findall(params)) < 3:
+        body, params = text, ""
+
+    positive, negative = [], []
+    lines = positive
+    for line in body.split("\n"):
+        if line.lstrip().startswith("Negative prompt:"):
+            lines = negative
+            # One space belongs to the marker written by create_infotext.
+            line = line.lstrip().removeprefix("Negative prompt:").removeprefix(" ")
+        if trim:
+            line = line.strip()
+            if not line and not lines:
+                continue
+        lines.append(line)
+    return "\n".join(positive), "\n".join(negative), params
+
+
 def parse_generation_parameters(x: str, skip_fields: list[str] | None = None, *, extract_styles=True):
     """parses generation parameters string, the one you see in text field under the picture in UI:
 ```
@@ -387,25 +411,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
 
     res = {}
 
-    prompt = ""
-    negative_prompt = ""
-
-    done_with_prompt = False
-
-    *lines, lastline = x.strip().split("\n")
-    if len(re_param.findall(lastline)) < 3:
-        lines.append(lastline)
-        lastline = ''
-
-    for line in lines:
-        line = line.strip()
-        if line.startswith("Negative prompt:"):
-            done_with_prompt = True
-            line = line[16:].strip()
-        if done_with_prompt:
-            negative_prompt += ("" if negative_prompt == "" else "\n") + line
-        else:
-            prompt += ("" if prompt == "" else "\n") + line
+    prompt, negative_prompt, lastline = _split_infotext(x, shared.opts.strip_whitespaces)
 
     for k, v in re_param.findall(lastline):
         try:

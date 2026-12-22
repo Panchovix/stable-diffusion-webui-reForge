@@ -83,12 +83,23 @@ def _preserve_gallery_item(item):
     return (kept, caption) if isinstance(item, tuple) and len(item) == 2 and caption is not None else kept
 
 
-def _gallery_seed_value(infotext, label):
-    value = parse_generation_parameters(infotext or "", [], extract_styles=False).get(label, -1)
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return -1
+def _gallery_sample_values(infotexts, values, label, default, first_sample=0):
+    sample_count = len(infotexts) - first_sample
+    if len(values) != sample_count:
+        values = [None] * sample_count
+    values = [None] * first_sample + list(values)
+    for i, infotext in enumerate(infotexts):
+        if values[i] is not None:
+            continue
+        if not infotext:
+            values[i] = default
+            continue
+        value = parse_generation_parameters(infotext, [], extract_styles=False).get(label, default)
+        try:
+            values[i] = type(default)(value)
+        except (TypeError, ValueError):
+            values[i] = default
+    return values
 
 
 def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery_index, generation_info, *args):
@@ -155,27 +166,23 @@ def txt2img_upscale_function(id_task: str, request: gr.Request, gallery, gallery
     new_infotexts = list(infotexts)
     new_infotexts.extend([None] * (gallery_index + 1 - len(new_infotexts)))
     source_infotexts = new_infotexts[first_image_index:len(gallery)]
-    output_infotexts = [
-        processed.infotexts[i] if i < len(processed.infotexts) else None
-        for i in range(len(processed.images))
-    ]
+    output_infotexts = list(getattr(processed, "infotexts", None) or [])[:len(processed.images)]
+    output_infotexts.extend([None] * (len(processed.images) - len(output_infotexts)))
     new_infotexts[position] = output_infotexts
     geninfo["infotexts"] = new_infotexts
 
     sample_position = slice(position.start - first_image_index, position.stop - first_image_index)
-    for key, field, label in (("all_seeds", "seed", "Seed"), ("all_subseeds", "subseed", "Variation seed")):
-        values = geninfo.get(key) or []
-        if len(values) != len(source_infotexts):
-            values = [
-                _gallery_seed_value(info, label)
-                for info in source_infotexts
-            ]
-        output_values = getattr(processed, key, None) or []
-        if len(output_values) != len(output_infotexts):
-            output_values = [
-                _gallery_seed_value(info, label)
-                for info in output_infotexts
-            ]
+    output_first_sample = min(max(0, getattr(processed, "index_of_first_image", 0) or 0), len(output_infotexts))
+    for key, field, label, default in (
+        ("all_prompts", "prompt", "Prompt", ""),
+        ("all_negative_prompts", "negative_prompt", "Negative prompt", ""),
+        ("all_seeds", "seed", "Seed", -1),
+        ("all_subseeds", "subseed", "Variation seed", -1),
+    ):
+        values = _gallery_sample_values(source_infotexts, geninfo.get(key) or [], label, default)
+        output_values = _gallery_sample_values(
+            output_infotexts, getattr(processed, key, None) or [], label, default, output_first_sample,
+        )
         values[sample_position] = output_values
         geninfo[key] = values
         geninfo[field] = values[0]

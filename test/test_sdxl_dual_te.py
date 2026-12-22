@@ -300,6 +300,54 @@ def sdxl_dual_te_checks(tmpdir):
     finally:
         sd_text_encoder.current_text_encoder_option = saved_te_opt2
 
+    # A real Conditioner with fixed nonzero text embeddings makes text and geometry easy to distinguish.
+    from modules import prompt_parser, sd_models_xl
+
+    class FixedText(torch.nn.Module):
+        input_key = "txt"
+
+        def forward(self, batch):
+            return torch.ones(len(batch), 3, 4), torch.ones(len(batch), 2)
+
+    model = make_sd_model(1.0, False)
+    model.conditioner = sd_models_xl.Conditioner([FixedText(), sd_models_xl.SizeEmbedder("original_size_as_tuple", 8)])
+    blank = prompt_parser.SdConditioning([""], is_negative_prompt=True, width=640, height=384)
+    cache = [None, None]
+    with mock.patch.object(sd_models.model_data, "sd_model", model), mock.patch.object(sd_models_xl, "move_clip_to_gpu"), \
+            mock.patch.dict(shared.opts.data, {"sdxl_zero_neg": True}):
+        p = processing.StableDiffusionProcessingTxt2Img(sd_model=model, prompt="cat", negative_prompt="", steps=2, width=640, height=384, seed=42)
+        def condition(prompts=blank):
+            return p.get_conds_with_caching(
+                lambda m, texts, *args: sd_models_xl.get_learned_conditioning(m, texts), prompts, 2, [cache], p.extra_network_data
+            )
+        zero = condition()
+        assert condition() is zero
+        shared.opts.data["sdxl_zero_neg"] = False
+        encoded = condition()
+        p.setup_prompts()
+        info = processing.create_infotext(p, p.all_prompts, [42], [0])
+        shared.opts.data["sdxl_zero_neg"] = True
+        again = condition()
+        settings = infotext_utils.parse_generation_parameters(info, [], extract_styles=False)
+        checks["empty negative toggle invalidates cached SDXL conditioning and preserves geometry"] = (
+            not zero["crossattn"].any() and not zero["vector"][:, :2].any()
+            and encoded["crossattn"].all() and encoded["vector"][:, :2].all()
+            and torch.equal(encoded["vector"][:, 2:], zero["vector"][:, 2:])
+            and torch.equal(again["crossattn"], zero["crossattn"])
+            and ("SDXL zero negative", "sdxl_zero_neg", False) in infotext_utils.get_override_settings(settings)
+        )
+        for texts, negative in [([""], False), ([" "], True), (["", "noise"], True)]:
+            batch = prompt_parser.SdConditioning(texts, is_negative_prompt=negative, width=640, height=384)
+            direct = sd_models_xl.get_learned_conditioning(model, batch)
+            assert direct["crossattn"].all() and direct["vector"][:, :2].all()
+        with mock.patch.dict(shared.opts.data, {"strip_whitespaces": False}):
+            p.all_negative_prompts = ["  negative  "]
+            raw = processing.create_infotext(p, ["  red\n\tblue  "], [42], [0])
+            roundtrip = infotext_utils.parse_generation_parameters(raw, [], extract_styles=False)
+            checks["literal prompt export and import preserve outer and internal spaces"] = (
+                roundtrip["Prompt"] == "  red\n\tblue  " and roundtrip["Negative prompt"] == "  negative  "
+            )
+
     # Non-CLIP TE (e.g. T5-base for StableAudio) is returned by get_text_encoder_option, works in maybe_override_text_encoder,
     # rejected in SDXL '+' pairs, and filtered by apply_text_encoder only when an A1111 model is active
     t5_path = os.path.join(te_dir, "t5-base.safetensors")
