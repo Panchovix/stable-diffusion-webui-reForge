@@ -1,7 +1,7 @@
-commit=3345662d7ab15b79fad722a618152b8d3d4dc7a7
-describe=v0.49.0-34-g3345662d
-date=2026-12-18
-comfy_kitchen=0.2.44
+commit=dd235f0d0f3b43079258702d99e97f6ceba9f1d9
+describe=v0.49.0-49-gdd235f0d
+date=2026-12-22
+comfy_kitchen=0.2.45
 comfy_aimdo=0.6.2
 transformers=5.27.1
 huggingface_hub=2.7.0
