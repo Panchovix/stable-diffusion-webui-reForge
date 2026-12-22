@@ -2577,6 +2577,27 @@ body.resizing .resize-handle {
     max-height: 65vh !important;
 }
 
+/* Align the closed prompt header with its tools and the Generate button. */
+@media (min-width: 960px) {
+    [id$="_toprow"]:has(.prompt-panel > .label-wrap:not(.open)) {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr) max-content minmax(10rem, 18rem) 14rem;
+        align-items: center;
+    }
+    [id$="_toprow"]:has(.prompt-panel > .label-wrap:not(.open)) [id$="_actions_column"] {
+        display: contents !important;
+    }
+    [id$="_toprow"]:has(.prompt-panel > .label-wrap:not(.open)) :is([id$="_prompt_container"], .generate-box, [id$="_tools"], [id$="_styles_row"]) {
+        min-width: 0 !important;
+    }
+    [id$="_toprow"]:has(.prompt-panel > .label-wrap:not(.open)) .generate-box {
+        order: 3;
+    }
+    [id$="_toprow"]:has(.prompt-panel > .label-wrap:not(.open)) .generate-box button {
+        min-height: 2.625rem !important;
+    }
+}
+
 #quicksettings_panel, .prompt-panel {
     overflow: visible !important;
 }
