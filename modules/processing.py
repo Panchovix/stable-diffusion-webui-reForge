@@ -195,6 +195,7 @@ class StableDiffusionProcessing:
     easycache_reuse_threshold: float = None
     easycache_start_percent: float = None
     easycache_end_percent: float = None
+    easycache_max_skip: int = None
     easycache_verbose: bool = None
     low_noise_expert: str = None
     expert_boundary: float = None

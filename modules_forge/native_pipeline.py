@@ -706,11 +706,15 @@ def active(p, family, applies_to):
 def recipes(p, family, unet, silent=False):
     from modules_forge import easycache_option, family_hints
 
+    cache_names = easycache_option.CACHE_RECIPES
     selected = chosen(p, family)
-    if selected.get('easycache') is not None and selected.get('lazycache') is not None:
+    active_caches = [name for name in cache_names if selected.get(name) is not None]
+    if len(active_caches) > 1:
+        first_cache, skipped_caches = active_caches[0], active_caches[1:]
         if not silent:
-            notice(p, 'easycache and lazycache cannot run together: using easycache and skipping lazycache')
-        selected['lazycache'] = None
+            notice(p, f"{first_cache} and {', '.join(skipped_caches)} cannot run together: using {first_cache} and skipping {', '.join(skipped_caches)}")
+        for skipped_cache in skipped_caches:
+            selected[skipped_cache] = None
     for name, args in selected.items():
         if args is None:
             continue
@@ -724,8 +728,8 @@ def recipes(p, family, unet, silent=False):
             if not silent and 'infotext' in spec:
                 p.extra_generation_params.update(recipe_infotext(spec, name, function, args))
     raw_recipes = getattr(p, 'recipes', None) or {}
-    cache_active = any(selected.get(name) is not None for name in ('easycache', 'lazycache'))
-    cache_disabled = any(name in raw_recipes for name in ('easycache', 'lazycache')) and getattr(p, 'easycache_mode', None) is None
+    cache_active = any(selected.get(name) is not None for name in cache_names)
+    cache_disabled = any(name in raw_recipes for name in cache_names) and getattr(p, 'easycache_mode', None) is None
     if not cache_active and not cache_disabled:
         unet = easycache_option.apply_option(p, unet)
     return unet
@@ -1330,8 +1334,8 @@ def _propagate_script_patches(high_unet, low_unet, *, propagate_model_sampling=F
 
     if high_unet is None or low_unet is None or high_unet is low_unet:
         return
-    skip_wrappers = {torch_compile.COMPILE_KEY, 'easycache', 'lazycache'}
-    skip_transformer = {'optimized_attention_override', 'easycache', 'lazycache', 'seamless_tiling'}
+    skip_wrappers = {torch_compile.COMPILE_KEY, 'easycache', 'lazycache', 'forecast_cache'}
+    skip_transformer = {'optimized_attention_override', 'easycache', 'lazycache', 'forecast_cache', 'seamless_tiling'}
 
     def _copy_wrappers(src_map, dst_map):
         for w_type, w_entries in (src_map or {}).items():

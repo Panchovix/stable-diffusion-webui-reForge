@@ -115,21 +115,34 @@ def run_checks():
         "easycache.easycache_node",
         "easycache.LazyCacheHolder",
         "easycache.lazycache_node",
+        "easycache.forecast_forward_wrapper",
+        "easycache.forecast_predict_noise_wrapper",
+        "easycache.forecast_sampler_wrapper",
+        "easycache.forecast_sample_wrapper",
+        "easycache.ForecastCacheHolder",
+        "easycache.forecast_cache_node",
     ]
     local_ok = all(
         level == "ok"
         for level, _ in recipes_check.verify_local(contract_recipes, os.path.join(ROOT, "modules_forge", "comfy_recipes"))
     )
-    checks["contract registers 9 easycache copies (local_delta=null) + 2 local funcs without runtime comfy_api or changing families"] = (
+    checks["contract registers 15 easycache/forecast_cache copies (local_delta=null) + 3 local funcs without runtime comfy_api or changing families"] = (
         first_line == "from __future__ import annotations"
         and "comfy_api" not in sys.modules
         and all(k in contract_recipes and contract_recipes[k].get("local_delta") is None for k in expected_copies)
         and contract_recipes.get("easycache.easycache", {}).get("kind") == "local"
         and contract_recipes.get("easycache.lazycache", {}).get("kind") == "local"
+        and contract_recipes.get("easycache.forecast_cache", {}).get("kind") == "local"
         and local_ok
         and family_hints.RECIPES["easycache"]["universal"] is True
         and family_hints.RECIPES["lazycache"]["universal"] is True
-        and all("easycache" not in h.get("recipes", ()) and "lazycache" not in h.get("recipes", ()) for h in family_hints.HINTS.values())
+        and family_hints.RECIPES["forecast_cache"]["universal"] is True
+        and all(
+            "easycache" not in h.get("recipes", ())
+            and "lazycache" not in h.get("recipes", ())
+            and "forecast_cache" not in h.get("recipes", ())
+            for h in family_hints.HINTS.values()
+        )
     )
 
     clone_dir = COMFYUI_CLONE_DIR
@@ -222,20 +235,25 @@ def run_checks():
         "easycache_verbose": False,
     }
     lc_opts = dict(ec_opts, easycache_mode="LazyCache")
+    fc_opts = dict(ec_opts, easycache_mode="ForecastCache", easycache_max_skip=2)
 
     out_ec_4d, calls_ec_4d, unet_ec_4d, p_ec_4d = run_native(lat4, opts_override=ec_opts)
     out_lc_4d, calls_lc_4d, unet_lc_4d, p_lc_4d = run_native(lat4, opts_override=lc_opts)
+    out_fc_4d, calls_fc_4d, unet_fc_4d, p_fc_4d = run_native(lat4, opts_override=fc_opts)
     holder_ec = unet_ec_4d.model_options["transformer_options"]["easycache"]
     holder_lc = unet_lc_4d.model_options["transformer_options"]["easycache"]
+    holder_fc = unet_fc_4d.model_options["transformer_options"]["forecast_cache"]
 
     lat5 = lambda: torch.zeros(1, 4, 3, 16, 16)
     _, calls_5d_off, _, _ = run_native(lat5, opts_override={"easycache_mode": "Off"})
     _, calls_5d_ec, _, _ = run_native(lat5, opts_override=ec_opts)
+    _, calls_5d_fc, _, _ = run_native(lat5, opts_override=fc_opts)
 
     import comfy.nested_tensor
     lat_av = lambda: comfy.nested_tensor.NestedTensor([torch.zeros(1, 4, 16, 16), torch.zeros(1, 4, 8)])
     _, calls_av_off, _, _ = run_native(lat_av, opts_override={"easycache_mode": "Off"})
     _, calls_av_ec, _, _ = run_native(lat_av, opts_override=ec_opts)
+    _, calls_av_fc, _, _ = run_native(lat_av, opts_override=fc_opts)
 
     _, calls_p_ec, _, p_req_ec = run_native(
         lat4,
@@ -252,24 +270,38 @@ def run_checks():
         opts_override={"easycache_mode": "Off"},
         p_recipes={"lazycache": True},
     )
+    _, calls_rec_fc, _, p_rec_fc = run_native(
+        lat4,
+        opts_override={"easycache_mode": "Off"},
+        p_recipes={"forecast_cache": {"reuse_threshold": 2.9, "start_percent": 0.0, "end_percent": 1.0, "max_skip": 2}},
+    )
 
-    checks["native EasyCache and LazyCache skip steps on 4D, 5D, and AV latents, reset state, and work via opts, p, and p.recipes"] = (
+    checks["native EasyCache, LazyCache, and ForecastCache skip steps on 4D, 5D, and AV latents, reset state, and work via opts, p, and p.recipes"] = (
         calls_ec_4d < calls_off
         and calls_lc_4d < calls_off
+        and calls_fc_4d < calls_off
         and calls_5d_ec < calls_5d_off
+        and calls_5d_fc < calls_5d_off
         and calls_av_ec < calls_av_off
+        and calls_av_fc < calls_av_off
         and calls_p_ec == calls_ec_4d
         and calls_rec_ec == calls_ec_4d
         and calls_rec_lc <= calls_off
+        and calls_rec_fc == calls_fc_4d
         and holder_ec.x_prev_subsampled is None
         and holder_ec.uuid_cache_diffs == {}
         and holder_lc.x_prev_subsampled is None
         and holder_lc.cache_diff is None
+        and holder_fc.history == {}
+        and holder_fc.fit == {}
         and p_ec_4d.extra_generation_params.get("EasyCache mode") == "EasyCache"
         and p_lc_4d.extra_generation_params.get("EasyCache mode") == "LazyCache"
+        and p_fc_4d.extra_generation_params.get("EasyCache mode") == "ForecastCache"
+        and p_fc_4d.extra_generation_params.get("ForecastCache max skip") == 2
         and p_req_ec.extra_generation_params.get("EasyCache mode") == "EasyCache"
         and p_rec_ec.extra_generation_params.get("Cache recipe") == "easycache"
         and p_rec_lc.extra_generation_params.get("Cache recipe") == "lazycache"
+        and p_rec_fc.extra_generation_params.get("Cache recipe") == "forecast_cache"
     )
 
     # 4. A1111 route (Off, EasyCache, LazyCache via sampling_link.patch_unet + sampling_host.sample_a1111 + CFGDenoiser.forward)
@@ -407,6 +439,13 @@ def run_checks():
         "easycache_start_percent": 0.0,
         "easycache_end_percent": 1.0,
     })
+    a_fc = run_a1111({
+        "easycache_mode": "ForecastCache",
+        "easycache_reuse_threshold": 2.9,
+        "easycache_start_percent": 0.0,
+        "easycache_end_percent": 1.0,
+        "easycache_max_skip": 2,
+    })
 
     # Verify Off really invokes apply_to_unet -> identity, leaves wrappers empty, skips PREDICT_NOISE executor, and preserves full evals
     _, probe_unet, _ = make_toy_base_model()
@@ -415,11 +454,12 @@ def run_checks():
     predict_exec_off = [c for c in a_off["exec_calls"] if c[1] == "_predict_noise"]
     predict_exec_lc = [c for c in a_lc["exec_calls"] if c[1] == "_predict_noise"]
 
-    checks["A1111 Off matches baseline bit-for-bit, leaves unet/model_patcher/wrappers untouched with no PREDICT_NOISE executor, and EasyCache/LazyCache skip steps cleanly"] = (
+    checks["A1111 Off matches baseline bit-for-bit, leaves unet/model_patcher/wrappers untouched with no PREDICT_NOISE executor, and EasyCache/LazyCache/ForecastCache skip steps cleanly"] = (
         off_applied is probe_unet
         and a_off["active_unet"] is a_off["base_unet"]
         and a_off["model_patcher"] is a_off["base_unet"]
         and "easycache" not in a_off["base_unet"].model_options.get("transformer_options", {})
+        and "forecast_cache" not in a_off["base_unet"].model_options.get("transformer_options", {})
         and a_off["base_unet"].wrappers == {}
         and predict_exec_off == []
         and a_off["calls"] == len(sigmas_8) - 1
@@ -432,12 +472,16 @@ def run_checks():
         and a_ec["model_patcher"] is not a_ec["base_unet"]
         and a_ec["calls"] < a_off["calls"]
         and a_lc["calls"] < a_off["calls"]
+        and a_fc["calls"] < a_off["calls"]
         and len(predict_exec_lc) > 0
         and all(c[0] == "class" and c[2] is a_lc["denoiser"] for c in predict_exec_lc)
         and a_ec["same_holder"] and a_ec["restored"]
         and a_lc["same_holder"] and a_lc["restored"]
+        and a_fc["restored"]
         and a_ec["info"].get("EasyCache mode") == "EasyCache"
         and a_lc["info"].get("EasyCache mode") == "LazyCache"
+        and a_fc["info"].get("EasyCache mode") == "ForecastCache"
+        and a_fc["info"].get("ForecastCache max skip") == 2
     )
 
     # 4b. skip_uncond with LazyCache in CFGDenoiser (must pass uncond=None, cond_scale=1.0, and class_obj is denoiser)
@@ -587,6 +631,7 @@ def run_checks():
         "easycache_reuse_threshold",
         "easycache_start_percent",
         "easycache_end_percent",
+        "easycache_max_skip",
         "easycache_verbose",
     )
     fields_ok = all(
@@ -602,6 +647,8 @@ def run_checks():
         {"easycache_reuse_threshold": 3.5},
         {"easycache_start_percent": 1.5},
         {"easycache_end_percent": -0.2},
+        {"easycache_max_skip": 0},
+        {"easycache_max_skip": 101},
     ):
         try:
             api_models.StableDiffusionTxt2ImgProcessingAPI(**bad)
@@ -614,6 +661,8 @@ def run_checks():
         {"easycache_mode": "EasyCache", "easycache_reuse_threshold": 3.5},
         {"easycache_mode": "EasyCache", "easycache_start_percent": -0.1},
         {"easycache_mode": "EasyCache", "easycache_end_percent": 1.2},
+        {"easycache_mode": "ForecastCache", "easycache_max_skip": 0},
+        {"easycache_mode": "ForecastCache", "easycache_max_skip": True},
     ):
         try:
             with mock.patch.dict(shared.opts.data, {"easycache_mode": "Off"}):
@@ -629,8 +678,8 @@ def run_checks():
             infotext=(
                 "a cat\n"
                 "Steps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512, "
-                "EasyCache mode: EasyCache, EasyCache reuse threshold: 0.35, "
-                "EasyCache start percent: 0.2, EasyCache end percent: 0.9, EasyCache verbose: True"
+                "EasyCache mode: ForecastCache, EasyCache reuse threshold: 0.35, "
+                "EasyCache start percent: 0.2, EasyCache end percent: 0.9, ForecastCache max skip: 3, EasyCache verbose: True"
             )
         )
         with mock.patch.dict(shared.opts.data, {
@@ -638,6 +687,7 @@ def run_checks():
             "easycache_reuse_threshold": 0.2,
             "easycache_start_percent": 0.15,
             "easycache_end_percent": 0.95,
+            "easycache_max_skip": 2,
             "easycache_verbose": False,
         }):
             dummy_api.apply_infotext(req_opts, "txt2img")
@@ -646,7 +696,7 @@ def run_checks():
             infotext=(
                 "a cat\n"
                 "Steps: 20, Sampler: Euler, CFG scale: 7, Seed: 1, Size: 512x512, "
-                "Cache recipe: easycache, Cache recipe arguments: {\"reuse_threshold\": 0.25}"
+                "Cache recipe: forecast_cache, Cache recipe arguments: \"{\\\"reuse_threshold\\\": 0.25, \\\"max_skip\\\": 4}\""
             )
         )
         dummy_api.apply_infotext(req_rec, "txt2img")
@@ -654,16 +704,17 @@ def run_checks():
         infotext_utils.paste_fields.clear()
         infotext_utils.paste_fields.update(saved_paste_fields)
 
-    checks["API models validate EasyCache bounds and Api.apply_infotext restores override_settings and Cache recipe"] = (
+    checks["API models validate EasyCache/ForecastCache bounds and Api.apply_infotext restores override_settings and Cache recipe"] = (
         fields_ok
-        and pydantic_errors == 5
-        and resolve_errors == 4
-        and req_opts.override_settings.get("easycache_mode") == "EasyCache"
+        and pydantic_errors == 7
+        and resolve_errors == 6
+        and req_opts.override_settings.get("easycache_mode") == "ForecastCache"
         and req_opts.override_settings.get("easycache_reuse_threshold") == 0.35
         and req_opts.override_settings.get("easycache_start_percent") == 0.2
         and req_opts.override_settings.get("easycache_end_percent") == 0.9
+        and req_opts.override_settings.get("easycache_max_skip") == 3
         and req_opts.override_settings.get("easycache_verbose") is True
-        and req_rec.recipes == {"easycache": {"reuse_threshold": 0.25}}
+        and req_rec.recipes == {"forecast_cache": {"reuse_threshold": 0.25, "max_skip": 4}}
     )
 
     failed = []

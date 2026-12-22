@@ -336,7 +336,16 @@ class CFGDenoiser(torch.nn.Module):
                 if skip_uncond:
                     return sampling_function(model, x_, sigma_, None, cond_patched, 1.0, model_options_, seed_)
                 return sampling_function(model, x_, sigma_, uncond_patched, cond_patched, cond_scale, model_options_, seed_)
-            denoised = comfy.patcher_extension.WrapperExecutor.new_class_executor(_predict_noise, self, predict_wrappers).execute(x, sigma, model_options, seed)
+            had_self_mo = hasattr(self, "model_options")
+            prev_self_mo = getattr(self, "model_options", None)
+            self.model_options = model_options
+            try:
+                denoised = comfy.patcher_extension.WrapperExecutor.new_class_executor(_predict_noise, self, predict_wrappers).execute(x, sigma, model_options, seed)
+            finally:
+                if had_self_mo:
+                    self.model_options = prev_self_mo
+                else:
+                    delattr(self, "model_options")
         elif skip_uncond:
             # Only use the conditional input when skipping unconditional
             denoised = sampling_function(model, x, sigma, None, cond_patched, 1.0, model_options, seed)

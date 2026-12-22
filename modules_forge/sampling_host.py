@@ -754,16 +754,22 @@ def a1111_sampler_class():
                 if unet_opts is not None and mgpu_key in extra_args["model_options"]:
                     forwarded_mgpu[mgpu_key] = (mgpu_key in unet_opts, unet_opts.get(mgpu_key))
                     unet_opts[mgpu_key] = extra_args["model_options"][mgpu_key]
-            extra_ec = extra_args["model_options"].get("transformer_options", {}).get("easycache")
+            extra_to = extra_args["model_options"].get("transformer_options", {})
+            forwarded_caches = {}
+            cache_vals = {
+                ck: extra_to.get(ck)
+                for ck in ("easycache", "forecast_cache")
+                if extra_to.get(ck) is not None
+            }
             unet_to = (
                 unet_opts.setdefault("transformer_options", {})
-                if unet_opts is not None and extra_ec is not None
+                if unet_opts is not None and cache_vals
                 else (unet_opts.get("transformer_options") if unet_opts is not None else None)
             )
-            has_prev_ec = unet_to is not None and "easycache" in unet_to
-            prev_ec = unet_to.get("easycache") if unet_to is not None else None
-            if unet_to is not None and extra_ec is not None:
-                unet_to["easycache"] = extra_ec
+            if unet_to is not None and cache_vals:
+                for ck, cv in cache_vals.items():
+                    forwarded_caches[ck] = (ck in unet_to, unet_to.get(ck))
+                    unet_to[ck] = cv
             try:
                 self.result = s.func(model_wrap_cfg, noise, extra_args=s.sampler_extra_args, disable=disable_pbar, callback=s.callback_state, **self.kwargs)
             except RecursionError:
@@ -776,11 +782,12 @@ def a1111_sampler_class():
             except InterruptedException:
                 self.result = s.last_latent
             finally:
-                if unet_to is not None and extra_ec is not None:
-                    if has_prev_ec:
-                        unet_to["easycache"] = prev_ec
-                    else:
-                        unet_to.pop("easycache", None)
+                if unet_to is not None and forwarded_caches:
+                    for ck, (had_prev, prev_val) in forwarded_caches.items():
+                        if had_prev:
+                            unet_to[ck] = prev_val
+                        else:
+                            unet_to.pop(ck, None)
                 if unet_opts is not None:
                     for mgpu_key, (had_prev, prev_val) in forwarded_mgpu.items():
                         if had_prev:

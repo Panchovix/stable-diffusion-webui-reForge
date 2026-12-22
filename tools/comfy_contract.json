@@ -95,8 +95,8 @@
   "comfy.utils.set_attr": "792fc1b93b42de0c6b0e204aa1078a620d06f0f5198a8438b335f92e5617ee18"
  },
  "comfy": {
-  "commit": "3345662d7ab15b79fad722a618152b8d3d4dc7a7",
-  "describe": "v0.49.0-34-g3345662d"
+  "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+  "describe": "v0.49.0-49-gdd235f0d"
  },
  "flags": [
   "--async-offload",
@@ -355,6 +355,13 @@
    "source": "comfy_extras/nodes_easycache.py",
    "symbol": "EasyCacheHolder"
   },
+  "easycache.ForecastCacheHolder": {
+   "body_hash": "4f6bb973522370ef17935405df8e8266869c0452872f1f21f55878274062bad8",
+   "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "ForecastCacheHolder"
+  },
   "easycache.LazyCacheHolder": {
    "body_hash": "77a58ce352f2a79afb058d7b01e58898ed6758cc9ba5b0ea56743f8f58916dee",
    "commit": "026ed501e0acf92f3066cfe5075ca3b85629e31e",
@@ -403,6 +410,48 @@
    "local_delta": null,
    "source": "comfy_extras/nodes_easycache.py",
    "symbol": "easycache_sample_wrapper"
+  },
+  "easycache.forecast_cache": {
+   "body_hash": "84f34c343ba66c8f964c92fc0526bdd2b9ec80187334015a6134716c95c24a74",
+   "calls": [
+    "easycache.forecast_cache_node"
+   ],
+   "kind": "local"
+  },
+  "easycache.forecast_cache_node": {
+   "body_hash": "2354a3777e7c4f8bee802ee5a815a386c440a70764330390aa2dad068fbaa6f5",
+   "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "ForecastCacheNode.execute"
+  },
+  "easycache.forecast_forward_wrapper": {
+   "body_hash": "5520f1f21468c01ab5f3be5eee3fd3dcbf8f886fe2f36b9e09ed43f996012e46",
+   "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "forecast_forward_wrapper"
+  },
+  "easycache.forecast_predict_noise_wrapper": {
+   "body_hash": "962a2a258f33a0d9d3c770ee9a95073beb69451f2e4f284a72ff75cee80cfb27",
+   "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "forecast_predict_noise_wrapper"
+  },
+  "easycache.forecast_sample_wrapper": {
+   "body_hash": "b8485129f143a9d8fa48c6458c50d0f4230be7c6546448a8f1ab0ac86e5411ff",
+   "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "forecast_sample_wrapper"
+  },
+  "easycache.forecast_sampler_wrapper": {
+   "body_hash": "c98afbbcf6921d64c6d6c6eb97570ae805592adbcee227093e64d2c3a958343f",
+   "commit": "dd235f0d0f3b43079258702d99e97f6ceba9f1d9",
+   "local_delta": null,
+   "source": "comfy_extras/nodes_easycache.py",
+   "symbol": "forecast_sampler_wrapper"
   },
   "easycache.lazycache": {
    "body_hash": "c107d21f6c64cb0010f0dfff581eeda3c51ff2d30871ca28caef7cbb9f488058",
