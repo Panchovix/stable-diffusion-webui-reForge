@@ -117,9 +117,9 @@ def run_checks():
                 )
             return self.predictions[0]
 
-    def predict(refs, *, negative_refs=None, patcher=edited, batch=1, split=False):
+    def predict(refs, *, negative_refs=None, patcher=edited, batch=1, split=False, available=10**12):
         nonlocal free_memory
-        free_memory = 0 if split else 10**12
+        free_memory = 0 if split else available
         target = data[:batch]
         inputs = []
         for context, branch_refs in zip(contexts, [refs, refs if negative_refs is None else negative_refs]):
@@ -178,6 +178,15 @@ def run_checks():
     split = predict([ref_a, ref_b], batch=2, split=True)
     assert calls == [(2, 16, 3, 8, 10), (2, 16, 3, 8, 10)]
     torch.testing.assert_close(merged, split, atol=1e-5, rtol=1e-5)
+    # A budget that fits the target alone should still force a split when
+    # the reference tokens triple the input area.
+    calls.clear()
+    free = 2.5 * base.memory_required([4, 16, 1, 7, 9])
+    limited = predict([ref_a, ref_b], batch=2, available=free)
+    assert calls == [(2, 16, 3, 8, 10), (2, 16, 3, 8, 10)]
+    torch.testing.assert_close(merged, limited, atol=1e-5, rtol=1e-5)
+    assert torch.equal(baseline, predict(None, patcher=unet))
+    assert base.memory_usage_factor_conds == ()
     assert not torch.equal(merged, predict([ref_a, ref_b.flip(0)], batch=2))
 
     for malformed in (ref_a, [ref_a.squeeze(2)], [ref_a[..., :-1]], [torch.cat([ref_a] * 3)], [ref_a.long()], [ref_a[:, :, :0]]):

@@ -100,6 +100,11 @@ def _diffusion_forward(executor, x, *args, anima_edit_reference_latents=None, **
 def patch(unet):
     """Return a patcher clone that reads raw VAE latents from conditioning metadata."""
     patched = unet.clone()
+    # PREPARE_SAMPLING sizes the initial load. The per-step CFG batcher makes
+    # a separate estimate from CONDList.size() for each candidate branch.
+    fields = patched.get_model_object("memory_usage_factor_conds")
+    if _COND_KEY not in fields:
+        patched.add_object_patch("memory_usage_factor_conds", (*fields, _COND_KEY))
     if not patched.get_wrappers(WrappersMP.PREPARE_SAMPLING, _KEY):
         patched.add_wrapper_with_key(WrappersMP.PREPARE_SAMPLING, _KEY, _prepare_sampling)
         patched.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, _KEY, _diffusion_forward)

@@ -367,7 +367,7 @@ HINTS = {
         'compile_verified': True,
         'verified': False,
     },
-    # Flux.2 Klein, no other hints (text encoder and VAE from Settings). Compile window e5-f5-flux2-emulate, mode default with
+    # Flux.2 Klein references (text encoder and VAE from Settings). Compile window e5-f5-flux2-emulate, mode default with
     # emulate_precision_casts: GGUF 41 dB, GGUF with LoRA 40 dB and bf16 above 41 dB against eager, the only family it helps
     'Flux2': {
         'defaults': {'recipes': {'reference_latent': {}}},
