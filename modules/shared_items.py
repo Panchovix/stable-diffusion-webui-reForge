@@ -152,6 +152,11 @@ def list_samplers():
     return modules.sd_samplers.all_samplers
 
 
+def scheduler_labels():
+    from modules import sd_schedulers
+    return [s.label for s in sd_schedulers.schedulers if s.name != "automatic"]
+
+
 def get_infotext_names():
     from modules import infotext_utils, shared
     res = {}

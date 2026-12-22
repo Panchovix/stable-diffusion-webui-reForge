@@ -16,7 +16,7 @@ from modules.call_queue import wrap_gradio_gpu_call, wrap_queued_call, wrap_grad
 
 from modules import gradio_extensions, sd_schedulers  # noqa: F401
 from modules import errors, sd_models, script_callbacks, ui_extensions, deepbooru, extra_networks, ui_common, ui_postprocessing, ui_3d, progress, ui_loadsave, shared_items, ui_settings, timer, sysinfo, ui_checkpoint_merger, scripts, sd_samplers, processing, ui_extra_networks, ui_toprow
-from modules.ui_components import FormRow, FormGroup, ToolButton, FormHTML, InputAccordion, ResizeHandleRow
+from modules.ui_components import FormRow, FormGroup, ToolButton, FormHTML, InputAccordion, ResizeHandleRow, scheduler_dropdown
 from modules.paths import script_path, data_path
 from modules.ui_common import create_refresh_button
 from modules import ui_gradio_extensions
@@ -102,6 +102,22 @@ def calc_resolution_hires(enable, width, height, hr_scale, hr_resize_x, hr_resiz
     p.calculate_target_resolution()
 
     return f"from <span class='resolution'>{p.width}x{p.height}</span> to <span class='resolution'>{p.hr_resize_x or p.hr_upscale_to_x}x{p.hr_resize_y or p.hr_upscale_to_y}</span>"
+
+
+def img2img_upload_size(w, h, width, height):
+    if not w or not h:
+        return gr.skip(), gr.skip()
+
+    # The selected checkpoint may not be loaded yet. Use its declared size multiple.
+    info = sd_models.checkpoint_aliases.get(opts.sd_model_checkpoint)
+    family = getattr(info, "family", None)
+    step = getattr(family, "size_multiple", None) or family_controls.SIZE_STEP
+
+    def dimension(value, component):
+        rounded = max(64, (int(value) + step // 2) // step * step)
+        return parameters_copypaste._dimension_output(rounded, component)
+
+    return dimension(w, width), dimension(h, height)
 
 
 def resize_from_to_html(width, height, scale_by):
@@ -527,7 +543,7 @@ def create_ui():
                                     create_refresh_button(hr_checkpoint_name, modules.shared_items.refresh_checkpoints, lambda: {"choices": ["Use same checkpoint"] + modules.sd_models.checkpoint_tiles(use_short=True)}, "hr_checkpoint_refresh")
 
                                     hr_sampler_name = gr.Dropdown(label='Hires sampling method', elem_id="hr_sampler", choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler", allow_custom_value=False)
-                                    hr_scheduler = gr.Dropdown(label='Hires schedule type', elem_id="hr_scheduler", choices=["Use same scheduler"] + [x.label for x in sd_schedulers.schedulers], value="Use same scheduler", allow_custom_value=False)
+                                    hr_scheduler = scheduler_dropdown("hr_scheduler", use_same=True, label="Hires schedule type")
 
                                 with FormRow(elem_id="txt2img_hires_fix_row4", variant="compact", visible=opts.hires_fix_show_prompts) as hr_prompts_container:
                                     with gr.Column(scale=80):
@@ -1043,8 +1059,22 @@ def create_ui():
 
             res_switch_btn.click(fn=None, _js="function(){switchWidthHeight('img2img')}", inputs=None, outputs=None, show_progress=False)
 
+            if opts.img2img_autosize:
+                def on_upload(image, scale_tab):
+                    if image is None or scale_tab:
+                        return gr.skip(), gr.skip()
+                    return img2img_upload_size(image.width, image.height, width, height)
+
+                for source in (init_img, init_img_inpaint):
+                    source.upload(fn=on_upload, inputs=[source, selected_scale_tab], outputs=[width, height], show_progress=False)
+
+            def detect_image_size(w, h, _):
+                if opts.img2img_autosize:
+                    return img2img_upload_size(int(w), int(h), width, height)
+                return int(w) or gr.update(), int(h) or gr.update()
+
             detect_image_size_btn.click(
-                fn=lambda w, h, _: (int(w) or gr.update(), int(h) or gr.update()),
+                fn=detect_image_size,
                 _js="currentImg2imgSourceResolution",
                 inputs=[dummy_component, dummy_component, dummy_component],
                 outputs=[width, height],

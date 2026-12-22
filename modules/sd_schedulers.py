@@ -420,3 +420,14 @@ schedulers = [
 ]
 
 schedulers_map = {**{x.name: x for x in schedulers}, **{x.label: x for x in schedulers}}
+
+
+def visible_scheduler_labels(labels=None, selected=None):
+    """Filter presentation only, preserving an active choice within the family's supported set."""
+    hidden = getattr(shared.opts, "hide_schedulers", None) or ()
+    if labels is None:
+        labels = [s.label for s in schedulers]
+    if not hidden:
+        return list(labels)
+    hidden = {schedulers_map[name].label if name in schedulers_map else name for name in hidden if isinstance(name, str)}
+    return [label for label in labels if label not in hidden or label in ("Automatic", "Use same scheduler", selected)]

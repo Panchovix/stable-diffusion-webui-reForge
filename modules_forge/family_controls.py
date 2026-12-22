@@ -605,6 +605,30 @@ def sampler_choices(family, native_only=False):
     return [x for x in visible if samplers is None or x in samplers], [x for x in labels if schedulers is None or x in schedulers]
 
 
+def scheduler_update(component, value):
+    """Keep only the explicitly restored hidden value in the compatible UI choices."""
+    from modules import sd_schedulers
+
+    if not getattr(component, "hidden_schedulers", None) or not isinstance(value, str):
+        return gr.update(value=value)
+    entry = sd_schedulers.schedulers_map.get(value)
+    if entry is not None:
+        value = entry.label
+    tab = next((t for t in tabs.values() if component in (t.scheduler, t.hr_scheduler)), None)
+    labels = None
+    if tab is not None:
+        _, _, family, _ = _resolve_active_checkpoint()
+        if tab.kinds is not None and (family is None or family.kind not in tab.kinds):
+            family = None
+        labels = sampler_choices(family, native_only=tab.kinds is not None)[1]
+        if tab.kinds == TAB_KINDS['audio'] and family is None:
+            labels = [name for name in labels if name != 'Flux2']
+    choices = sd_schedulers.visible_scheduler_labels(labels, selected=value)
+    if tab is None or component is tab.hr_scheduler:
+        choices.insert(0, 'Use same scheduler')
+    return gr.update(choices=choices, value=value) if value in choices else gr.skip()
+
+
 def preferred_sampler(family, choices, native_only=False):
     from modules import sd_schedulers
     from modules_forge import native_pipeline
@@ -1513,7 +1537,7 @@ def _collect_dirty_ids(session_snap, mode_changed=False):
 
 
 def refresh(previous, *values, skip_unchanged=False):
-    from modules import sd_models
+    from modules import sd_models, sd_schedulers
     from modules_forge import family_ui
 
     model, active_info, family, sampling = _resolve_active_checkpoint()
@@ -1671,9 +1695,12 @@ def refresh(previous, *values, skip_unchanged=False):
         if tab.kinds == TAB_KINDS['audio'] and v.family is None:
             # The Audio tab has no dimensions even before a checkpoint is selected.
             schedules = [name for name in schedules if name != 'Flux2']
+        schedules = sd_schedulers.visible_scheduler_labels(schedules, current.get(tab.scheduler))
         put(tab.scheduler, pick(current.get(tab.scheduler), schedules, v.preferred[1], keep=keep))
         put(tab.hr_sampler, pick(current.get(tab.hr_sampler), v.choices[0], None, ['Use same sampler'], keep) if tab.hr_sampler is not None else None)
-        put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), v.choices[1], None, ['Use same scheduler'], keep) if tab.hr_scheduler is not None else None)
+        if tab.hr_scheduler is not None:
+            hr_schedules = sd_schedulers.visible_scheduler_labels(v.choices[1], current.get(tab.hr_scheduler))
+            put(tab.hr_scheduler, pick(current.get(tab.hr_scheduler), hr_schedules, None, ['Use same scheduler'], keep))
 
     if skip_unchanged:
         has_known_state = is_initial or session_snap is not None

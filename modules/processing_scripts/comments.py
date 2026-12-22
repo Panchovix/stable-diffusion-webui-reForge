@@ -3,6 +3,8 @@ import re
 
 
 def strip_comments(text):
+    if not getattr(shared.opts, "enable_prompt_comments", True):
+        return text
     text = re.sub(r'(^/\*.*?\*/(\n|$))', '\n', text, flags=re.MULTILINE|re.DOTALL)  # multiline comments (/* */)
     text = re.sub(r'(#.*(\n|$))', '\n', text)  # single line comment (#)
     text = re.sub(r'(//.*(\n|$))', '\n', text)  # single line comment (//)
@@ -71,5 +73,6 @@ script_callbacks.on_before_token_counter(before_token_counter)
 
 
 shared.options_templates.update(shared.options_section(('sd', "Diffusion models", "sd"), {
-    "enable_prompt_comments_def": shared.OptionInfo(False, "Save comments").info("Toggles saving of comments in finished image files. Use # anywhere in the prompt to hide the text between # and the end of the line from the generation. For multiline comments, use /* to open and */ to close."),
+    "enable_prompt_comments": shared.OptionInfo(True, "Interpret prompt comments").info("Treat #, // and /* */ as comments. Turn off for literal text such as hex colors, URLs and JSON, including negative and Hires prompts."),
+    "enable_prompt_comments_def": shared.OptionInfo(False, "Save comments").info("Keep the original comments in generation metadata when comment processing is enabled. This does not send comments to the model."),
 }))

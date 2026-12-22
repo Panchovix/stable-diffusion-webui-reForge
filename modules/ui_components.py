@@ -14,6 +14,26 @@ class FormComponent:
 gr.Dropdown.get_expected_parent = FormComponent.get_expected_parent
 
 
+def scheduler_dropdown(elem_id, *, use_same=False, label="Schedule type"):
+    from modules import sd_schedulers
+
+    labels = sd_schedulers.visible_scheduler_labels()
+    choices = ["Use same scheduler", *labels] if use_same else labels
+    dropdown = gr.Dropdown(label=label, elem_id=elem_id, choices=choices, value=choices[0], allow_custom_value=False)
+    # Gradio clears a value that isn't in the list. Saved defaults, presets and
+    # infotext can restore a valid hidden scheduler without exposing all of them.
+    dropdown.hidden_schedulers = {s.label for s in sd_schedulers.schedulers if s.label not in labels}
+    if dropdown.hidden_schedulers:
+        from modules_forge import family_controls
+
+        def select(value):
+            # Remove a restored hidden choice once the user switches away from it.
+            return family_controls.scheduler_update(dropdown, value)
+
+        dropdown.input(fn=select, inputs=[dropdown], outputs=[dropdown], show_progress=False)
+    return dropdown
+
+
 class ToolButton(gr.Button, FormComponent):
     """Small button with single emoji as text, fits inside gradio forms"""
 

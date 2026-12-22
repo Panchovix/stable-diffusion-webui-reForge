@@ -1,9 +1,9 @@
 import gradio as gr
 
-from modules import scripts, sd_models, sd_samplers, sd_schedulers
+from modules import scripts, sd_models, sd_samplers
 from modules.infotext_utils import PasteField
 from modules.ui_common import create_refresh_button
-from modules.ui_components import InputAccordion
+from modules.ui_components import InputAccordion, scheduler_dropdown
 
 
 class ScriptRefiner(scripts.ScriptBuiltinUI):
@@ -29,7 +29,7 @@ class ScriptRefiner(scripts.ScriptBuiltinUI):
 
             with gr.Row():
                 refiner_sampler = gr.Dropdown(label='Sampler', elem_id=self.elem_id("refiner_sampler"), choices=["Use same sampler"] + sd_samplers.visible_sampler_names(), value="Use same sampler", allow_custom_value=False)
-                refiner_scheduler = gr.Dropdown(label='Schedule type', elem_id=self.elem_id("refiner_scheduler"), choices=["Use same scheduler"] + [x.label for x in sd_schedulers.schedulers], value="Use same scheduler", allow_custom_value=False)
+                refiner_scheduler = scheduler_dropdown(self.elem_id("refiner_scheduler"), use_same=True)
                 refiner_cfg_scale = gr.Slider(minimum=0.0, maximum=30.0, step=0.5, value=0.0, label="CFG Scale", elem_id=self.elem_id("refiner_cfg_scale"), tooltip="CFG scale after switching to refiner; 0 keeps the base CFG scale")
 
         def lookup_checkpoint(title):

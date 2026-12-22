@@ -98,6 +98,9 @@ class UiLoadsave:
         if type(x) == gr.Dropdown:
             def check_dropdown(val):
                 choices = radio_choices(x)
+                if isinstance(val, str) and val not in choices and val in getattr(x, "hidden_schedulers", ()):
+                    x.choices.append((val, val))
+                    return True
                 if getattr(x, 'multiselect', False):
                     return isinstance(val, list) and all(value in choices for value in val)
                 else:

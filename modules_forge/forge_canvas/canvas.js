@@ -976,7 +976,7 @@ class ForgeCanvas {
         if (file && !this.no_upload) {
             const reader = new FileReader();
             reader.onload = (e) => {
-                this.loadImage(e.target.result);
+                this.loadImage(e.target.result, true);
             };
             reader.readAsDataURL(file);
         }
@@ -994,7 +994,7 @@ class ForgeCanvas {
         }
     }
 
-    loadImage(base64) {
+    loadImage(base64, fromUpload = false) {
         if (!this.gradio_config || !this.gradio_config.version || parseInt(this.gradio_config.version, 10) < 4) {
             return;
         }
@@ -1016,6 +1016,13 @@ class ForgeCanvas {
             this.updateUndoRedoButtons();
             document.getElementById(`imageInput_${this.uuid}`).value = null;
             document.getElementById(`uploadHint_${this.uuid}`).style.display = "none";
+
+            // Only a direct file, drop or paste can resize img2img. Replaying a
+            // Gradio background (Send to, PNG Info) must keep its own dimensions.
+            if (fromUpload && typeof opts !== "undefined" && opts.img2img_autosize && canvas.closest("#mode_img2img") && canvas.getClientRects().length) {
+                const detect = document.getElementById("img2img_detect_image_size_btn");
+                if (detect?.getClientRects().length) detect.click();
+            }
         };
 
         if (base64) {

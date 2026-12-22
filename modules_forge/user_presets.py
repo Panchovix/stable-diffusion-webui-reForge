@@ -1155,7 +1155,7 @@ def _inline_choice_lists():
     except Exception:
         samplers = [""]
     try:
-        schedulers = ["", *[x.label for x in sd_schedulers.schedulers]]
+        schedulers = ["", *sd_schedulers.visible_scheduler_labels()]
     except Exception:
         schedulers = [""]
     upscalers = [
@@ -1796,9 +1796,11 @@ def bind_demo(demo, settings, load_hooks=None):
             return [*updates, _format_status(res["warnings"][0] if res["warnings"] else "Preset not found", is_error=True)]
 
         updates = []
-        for tabname, field, _ in tab_targets:
+        for tabname, field, component in tab_targets:
             tab_map = res["tab_updates"].get(tabname, {})
-            if field in tab_map:
+            if field in tab_map and field in ("scheduler", "hr_scheduler"):
+                updates.append(family_controls.scheduler_update(component, tab_map[field]))
+            elif field in tab_map:
                 updates.append(gr.update(value=tab_map[field]))
             else:
                 updates.append(gr.update())

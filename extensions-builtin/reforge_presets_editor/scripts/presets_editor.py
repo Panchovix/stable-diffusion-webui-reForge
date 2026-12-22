@@ -290,10 +290,10 @@ class PresetsEditorUI:
     def build(self):
         ckpts, tes, vaes = _model_choices()
         sampler_choices = [""] + [x.name for x in sd_samplers.visible_samplers()]
-        scheduler_choices = [""] + [x.label for x in sd_schedulers.schedulers]
+        scheduler_choices = [""] + sd_schedulers.visible_scheduler_labels()
         upscaler_choices = ["", *shared.latent_upscale_modes, *[x.name for x in shared.sd_upscalers]]
         hr_sampler_choices = ["", "Use same sampler", *sd_samplers.visible_sampler_names()]
-        hr_scheduler_choices = ["", "Use same scheduler", *[x.label for x in sd_schedulers.schedulers]]
+        hr_scheduler_choices = ["", "Use same scheduler", *sd_schedulers.visible_scheduler_labels()]
         preset_choices = user_presets.list_preset_choices()
 
         with gr.Blocks(analytics_enabled=False) as interface:

@@ -21,7 +21,7 @@ type_of_gr_update = type(gr.skip())
 
 
 class ParamBinding:
-    def __init__(self, paste_button, tabname, source_text_component=None, source_image_component=None, source_tabname=None, override_settings_component=None, paste_field_names=None):
+    def __init__(self, paste_button, tabname, source_text_component=None, source_image_component=None, source_tabname=None, override_settings_component=None, paste_field_names=None, generation_info=None):
         self.paste_button = paste_button
         self.tabname = tabname
         self.source_text_component = source_text_component
@@ -29,6 +29,7 @@ class ParamBinding:
         self.source_tabname = source_tabname
         self.override_settings_component = override_settings_component
         self.paste_field_names = paste_field_names or []
+        self.generation_info = generation_info
 
 
 class PasteField(tuple):
@@ -151,6 +152,51 @@ def register_paste_params_button(binding: ParamBinding):
     registered_param_bindings.append(binding)
 
 
+def _paste_value(output, value):
+    if value is None:
+        return gr.skip()
+    if isinstance(value, type_of_gr_update):
+        return value
+    if getattr(output, "hidden_schedulers", None) and isinstance(value, str):
+        from modules_forge import family_controls
+        return family_controls.scheduler_update(output, value)
+    try:
+        valtype = type(output.value)
+        if valtype == bool and value == "False":
+            value = False
+        elif valtype == int:
+            value = float(value)
+        else:
+            value = valtype(value)
+        return gr.update(value=value)
+    except (ValueError, TypeError, OverflowError):
+        return gr.skip()
+
+
+def _gallery_transfer(image_fn, image_outputs, fields):
+    """Transfer one image and its matching fields together. Never use a draft as fallback."""
+    def transfer(gallery, infotext):
+        if not gallery:
+            return [gr.skip()] * (len(image_outputs) + len(fields))
+        results = []
+        if image_fn is not None:
+            image = image_fn(gallery)
+            results.extend(image if len(image_outputs) > 1 else [image])
+        params = {}
+        if infotext and len(re_param.findall(infotext.strip().rsplit("\n", 1)[-1])) >= 3:
+            # The gallery has the expanded prompt. Do not strip a style when
+            # the transfer does not also copy the Styles control.
+            params = parse_generation_parameters(infotext, extract_styles=False)
+        if not params or params.get("Script") == "X/Y/Z plot":
+            gr.Warning("No individual image parameters for this selection. Generation fields were kept.")
+            # Keep the selected image but not a grid's dimensions.
+            return results[:1] + [gr.skip()] * (max(0, len(image_outputs) - 1) + len(fields))
+        script_callbacks.infotext_pasted_callback(infotext, params)
+        return results + [_paste_value(output, params.get(name)) for name, output in fields]
+
+    return transfer
+
+
 def connect_paste_params_buttons():
     root = gr.context.Context.root_block
     root_blocks = root.blocks if root is not None else None
@@ -177,6 +223,15 @@ def connect_paste_params_buttons():
         src_txt = binding.source_text_component if rendered(binding.source_text_component) else None
 
         last_event = None
+        paired = []
+        if binding.source_tabname is not None and fields is not None:
+            names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
+            dst_map = {name: field for field, name in fields if name in names}
+            source_fields = paste_fields.get(binding.source_tabname, {}).get("fields") or []
+            paired = [(name, field, dst_map[name]) for field, name in source_fields if name in names and name in dst_map and rendered(field)]
+
+        func = None
+        image_outputs = []
         if src_img and destination_image_component:
             need_send_dimensions = bool(destination_width_component and destination_height_component and binding.tabname != 'inpaint')
             if need_send_dimensions:
@@ -205,29 +260,38 @@ def connect_paste_params_buttons():
                 func = send_image_func
             else:
                 func = image_from_url_text if isinstance(src_img, gr.Gallery) else (lambda x: x)
-            jsfunc = "extract_image_from_gallery" if isinstance(src_img, gr.Gallery) else None
+            image_outputs = [destination_image_component]
+            if need_send_dimensions:
+                image_outputs.extend([destination_width_component, destination_height_component])
 
+        info = getattr(binding, "generation_info", None)
+        if paired and rendered(info) and isinstance(src_img, gr.Gallery):
+            targets = [(name, dst) for name, _, dst in paired]
             last_event = binding.paste_button.click(
-                fn=func,
-                _js=jsfunc,
-                inputs=[src_img],
-                outputs=[destination_image_component, destination_width_component, destination_height_component] if need_send_dimensions else [destination_image_component],
+                fn=_gallery_transfer(func, image_outputs, targets),
+                _js="extract_image_and_infotext",
+                inputs=[src_img, info],
+                outputs=image_outputs + [dst for _, dst in targets],
                 show_progress=False,
             )
+        else:
+            if func is not None:
+                last_event = binding.paste_button.click(
+                    fn=func,
+                    _js="extract_image_from_gallery" if isinstance(src_img, gr.Gallery) else None,
+                    inputs=[src_img],
+                    outputs=image_outputs,
+                    show_progress=False,
+                )
 
-        if src_txt is not None and fields is not None:
-            last_event = connect_paste(binding.paste_button, fields, src_txt, override_settings_component, binding.tabname)
+            if src_txt is not None and fields is not None:
+                last_event = connect_paste(binding.paste_button, fields, src_txt, override_settings_component, binding.tabname)
 
-        if binding.source_tabname is not None and fields is not None:
-            paste_field_names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
-            src_list = [(field, name) for field, name in paste_fields[binding.source_tabname]["fields"] if name in paste_field_names and rendered(field)]
-            dst_map = {name: field for field, name in fields if name in paste_field_names and rendered(field)}
-            paired = [(field, dst_map[name]) for field, name in src_list if name in dst_map]
             if paired:
                 last_event = binding.paste_button.click(
                     fn=lambda *x: x,
-                    inputs=[src_f for src_f, _ in paired],
-                    outputs=[dst_f for _, dst_f in paired],
+                    inputs=[src for _, src, _ in paired],
+                    outputs=[dst for _, _, dst in paired],
                     show_progress=False,
                 )
 
@@ -308,7 +372,7 @@ def restore_old_hires_fix_params(res):
     res['Hires resize-2'] = height
 
 
-def parse_generation_parameters(x: str, skip_fields: list[str] | None = None):
+def parse_generation_parameters(x: str, skip_fields: list[str] | None = None, *, extract_styles=True):
     """parses generation parameters string, the one you see in text field under the picture in UI:
 ```
 girl with an artist's beret, determined, blue eyes, desert scene, computer monitors, heavy makeup, by Alphonse Mucha and Charlie Bowater, ((eyeshadow)), (coquettish), detailed, intricate
@@ -358,7 +422,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
             print(f"Error parsing \"{k}: {v}\"")
 
     # Extract styles from prompt
-    if shared.opts.infotext_styles != "Ignore":
+    if extract_styles and shared.opts.infotext_styles != "Ignore":
         found_styles, prompt_no_styles, negative_prompt_no_styles = shared.prompt_styles.extract_styles_from_prompt(prompt, negative_prompt)
 
         same_hr_styles = True
@@ -585,24 +649,7 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
             else:
                 v = params.get(key, None)
 
-            if v is None:
-                res.append(gr.skip())
-            elif isinstance(v, type_of_gr_update):
-                res.append(v)
-            else:
-                try:
-                    valtype = type(output.value)
-
-                    if valtype == bool and v == "False":
-                        val = False
-                    elif valtype == int:
-                        val = float(v)
-                    else:
-                        val = valtype(v)
-
-                    res.append(gr.update(value=val))
-                except Exception:
-                    res.append(gr.skip())
+            res.append(_paste_value(output, v))
 
         return res
 

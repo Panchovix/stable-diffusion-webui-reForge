@@ -1,8 +1,8 @@
 import gradio as gr
 
-from modules import scripts, sd_samplers, sd_schedulers, shared
+from modules import scripts, sd_samplers, shared
 from modules.infotext_utils import PasteField
-from modules.ui_components import FormRow, FormGroup
+from modules.ui_components import FormRow, FormGroup, scheduler_dropdown
 
 
 class ScriptSampler(scripts.ScriptBuiltinUI):
@@ -19,18 +19,17 @@ class ScriptSampler(scripts.ScriptBuiltinUI):
 
     def ui(self, is_img2img):
         sampler_names = [x.name for x in sd_samplers.visible_samplers()]
-        scheduler_names = [x.label for x in sd_schedulers.schedulers]
 
         if shared.opts.samplers_in_dropdown:
             with FormRow(elem_id=f"sampler_selection_{self.tabname}"):
                 self.sampler_name = gr.Dropdown(label='Sampling method', elem_id=f"{self.tabname}_sampling", choices=sampler_names, value=sampler_names[0], allow_custom_value=False)
-                self.scheduler = gr.Dropdown(label='Schedule type', elem_id=f"{self.tabname}_scheduler", choices=scheduler_names, value=scheduler_names[0], allow_custom_value=False)
+                self.scheduler = scheduler_dropdown(f"{self.tabname}_scheduler")
                 self.steps = gr.Slider(minimum=1, maximum=150, step=1, elem_id=f"{self.tabname}_steps", label="Sampling steps", value=20)
         else:
             with FormGroup(elem_id=f"sampler_selection_{self.tabname}"):
                 self.steps = gr.Slider(minimum=1, maximum=150, step=1, elem_id=f"{self.tabname}_steps", label="Sampling steps", value=20)
                 self.sampler_name = gr.Radio(label='Sampling method', elem_id=f"{self.tabname}_sampling", choices=sampler_names, value=sampler_names[0])
-                self.scheduler = gr.Dropdown(label='Schedule type', elem_id=f"{self.tabname}_scheduler", choices=scheduler_names, value=scheduler_names[0], allow_custom_value=False)
+                self.scheduler = scheduler_dropdown(f"{self.tabname}_scheduler")
 
         self.infotext_fields = [
             PasteField(self.steps, "Steps", api="steps"),

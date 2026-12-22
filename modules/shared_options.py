@@ -322,6 +322,7 @@ options_templates.update(options_section(('img2img', "img2img", "sd"), {
     "img2img_batch_show_results_limit": OptionInfo(32, "Show the first N batch img2img results in UI", gr.Slider, {"minimum": -1, "maximum": 1000, "step": 1}).info('0: disable, -1: show all images. Too many images can cause lag'),
     "img2img_batch_process_order": OptionInfo("Natural (A to Z)", "Batch img2img process order", gr.Dropdown, {"choices": IMG2IMG_BATCH_ORDER_CHOICES}),
     "overlay_inpaint": OptionInfo(True, "Overlay original for inpaint").info("when inpainting, overlay the original image over the areas that weren't inpainted."),
+    "img2img_autosize": OptionInfo(False, "Set img2img width and height on image upload").info("Use the new image size rounded to the model's resolution step. Applies to Resize to, including Sketch and Inpaint. Drawing a mask does not resize the output.").needs_reload_ui(),
     "img2img_scale_round_to_16": OptionInfo(False, "Round img2img Resize by scale dimensions to multiples of 16"),
 }))
 
@@ -506,6 +507,9 @@ options_templates.update(options_section(('ui', "User interface", "ui"), {
     "gradio_themes_cache": OptionInfo(True, "Cache gradio themes locally").info("disable to update the selected Gradio theme"),
     "show_progress_in_title": OptionInfo(True, "Show generation progress in window title."),
     "send_seed": OptionInfo(True, "Send seed when sending prompt or image to other interface"),
+    "send_cfg": OptionInfo(False, "Send CFG scale between image tabs").needs_reload_ui(),
+    "send_image_info_not_ui": OptionInfo(False, "Use the selected image's parameters for Send to").info("Read the gallery result instead of the current form in txt2media and img2img. Grids and results without parameters leave the destination fields unchanged.").needs_reload_ui(),
+    "allow_i2i_send_info": OptionInfo(False, "Send parameters from img2img").info("Include generation fields when sending an img2img result to Inpaint or img2img, and show Send to txt2media.").needs_reload_ui(),
     "send_size": OptionInfo(True, "Send size when sending prompt or image to another interface"),
     "queue_generate_on_shift_enter": OptionInfo(False, "Allow Shift+Enter in prompt box to queue additional generations while generating").info("When disabled (default), Shift+Enter inside a prompt box is ignored while a generation is already running (matching A1111 / Gradio 3 without triggering a false generating lock). Enable to queue multiple generations with repeated Shift+Enter. Takes effect immediately after Apply settings without reloading the UI."),
     "enable_reloading_ui_scripts": OptionInfo(False, "Reload UI scripts when using Reload UI option").info("useful for developing: if you make changes to UI scripts code, it is applied when the UI is reloded."),
@@ -517,6 +521,7 @@ options_templates.update(options_section(('infotext', "Infotext", "ui"), {
 Infotext is what this software calls the text that contains generation parameters and can be used to generate the same picture again.
 It is displayed in UI below the image. To use infotext, paste it into the prompt and click the ↙️ paste button.
 """),
+    "paste_safe_guard": OptionInfo(False, "Confirm before replacing a negative prompt").info("Ask before using the ↙️ button if the negative prompt contains text. Does not affect Send to or PNG Info."),
     "enable_pnginfo": OptionInfo(True, "Write infotext to metadata of the generated image"),
     "stealth_pnginfo_opt": OptionInfo("None", "Stealth infotext mode", gr.Radio, {"choices": ["Alpha", "RGB", "None"]}).info("Ignored if infotext is disabled"),
     "save_txt": OptionInfo(False, "Create a text file with infotext next to every generated image"),
@@ -552,6 +557,7 @@ options_templates.update(options_section(('ui_live_previews', "Live previews", "
 }))
 
 options_templates.update(options_section(('sampler-params', "Sampler parameters", "sd"), {
+    "hide_schedulers": OptionInfo([], "Hide schedulers in the user interface", gr.CheckboxGroup, lambda: {"choices": shared_items.scheduler_labels()}).info("Hide choices in generation menus. Saved selections and API access remain available.").needs_reload_ui(),
     "hide_samplers": OptionInfo([], "Hide samplers in user interface", gr.CheckboxGroup, lambda: {"choices": [x.name for x in shared_items.list_samplers()]}).needs_reload_ui(),
     "eta_ddim": OptionInfo(0.0, "Eta for DDIM", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.01}, infotext='Eta DDIM').info("noise multiplier; higher = more unpredictable results"),
     "eta_ancestral": OptionInfo(1.0, "Eta for k-diffusion samplers", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.01}, infotext='Eta').info("noise multiplier; applies to ancestral samplers (Euler a, DPM++ 2S a) and SDE samplers"),

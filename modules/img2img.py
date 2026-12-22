@@ -1,3 +1,4 @@
+import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -291,6 +292,13 @@ def img2img_function(id_task: str, request: gr.Request, mode: int, prompt: str, 
     shared.total_tqdm.clear()
 
     generation_info_js = processed.js()
+    if opts.allow_i2i_send_info and opts.send_image_info_not_ui and len(processed.images) != len(processed.infotexts):
+        # Returned masks can be interleaved between samples. Never take the
+        # following sample's parameters for a mask. Leave API and save indices alone.
+        info = json.loads(generation_info_js)
+        by_text = {text: i for i, text in enumerate(processed.infotexts) if text}
+        info["gallery_infotext_indices"] = [by_text.get(getattr(image, "info", {}).get("parameters")) for image in processed.images]
+        generation_info_js = json.dumps(info)
     if opts.samples_log_stdout:
         print(generation_info_js)
 

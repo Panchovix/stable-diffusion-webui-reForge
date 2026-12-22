@@ -236,6 +236,8 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
 
                 if send_to is True:
                     send_targets = ('img2img', 'inpaint', 'extras', '3d')
+                    if tabname == "img2img" and shared.opts.allow_i2i_send_info:
+                        send_targets = ('txt2img', *send_targets)
                 elif send_to:
                     send_targets = tuple(send_to)
                 else:
@@ -331,9 +333,13 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
             elif tabname == "video":
                 paste_field_names = list(modules.scripts.scripts_video.paste_field_names)
 
-            source_tabname = tabname if tabname in ("txt2img", "video") else None
+            image_source = tabname == "txt2img" or (tabname == "img2img" and shared.opts.allow_i2i_send_info)
+            source_tabname = tabname if image_source or tabname == "video" else None
+            gallery_info = res.generation_info if image_source and shared.opts.send_image_info_not_ui else None
             for paste_tabname, paste_button in buttons.items():
                 target_field_names = list(paste_field_names)
+                if image_source and shared.opts.send_cfg:
+                    target_field_names.append("CFG scale")
                 if tabname == "video":
                     extra_names = ["CFG scale", "Sampler", "Schedule type", "Variant", "Shift"]
                     if paste_tabname == "txt2img":
@@ -343,8 +349,9 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                     paste_button=paste_button,
                     tabname=paste_tabname,
                     source_tabname=source_tabname,
-                    source_image_component=None if paste_tabname == "txt2img" else res.gallery,
+                    source_image_component=res.gallery if paste_tabname != "txt2img" or gallery_info is not None else None,
                     paste_field_names=target_field_names,
+                    generation_info=gallery_info,
                 ))
 
     return res
