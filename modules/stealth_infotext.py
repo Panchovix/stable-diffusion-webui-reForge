@@ -5,7 +5,7 @@ from modules import shared
 
 
 def add_stealth_pnginfo(params: ImageSaveParams):
-    stealth_pnginfo_opt = shared.opts.data.get('stealth_pnginfo_opt', 'Alpha')
+    stealth_pnginfo_opt = shared.opts.stealth_pnginfo_opt
     if not stealth_pnginfo_opt or stealth_pnginfo_opt == 'None':
         return
     if not params.filename.endswith(('.png', '.webp')) or params.pnginfo is None:

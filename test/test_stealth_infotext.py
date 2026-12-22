@@ -29,7 +29,7 @@ def run_checks(folder):
     from modules import shared, stealth_infotext
 
     read = stealth_infotext.read_info_from_image_stealth
-    shared.opts.data.pop("stealth_pnginfo_opt", None)
+    shared.opts.data["stealth_pnginfo_opt"] = "Alpha"
 
     rgb = Image.new("RGB", (64, 64))
     rgb.putdata([(x * 4, y * 4, (x * y) % 256) for y in range(64) for x in range(64)])
@@ -75,6 +75,25 @@ def check_alpha_exports(folder):
         "enable_pnginfo": True, "stealth_pnginfo_opt": "None", "webp_lossless": True,
         "save_txt": False, "export_for_4chan": False,
     }
+    # A new config omits unchanged options. Stealth must then use the same
+    # default as Settings, without altering pixels or removing ordinary metadata.
+    for setting in (None, "None"):
+        with patch.dict(shared.opts.data, defaults):
+            if setting is None:
+                shared.opts.data.pop("stealth_pnginfo_opt", None)
+            assert shared.opts.stealth_pnginfo_opt == "None"
+            for mode in ("RGB", "RGBA"):
+                for ext in ("png", "webp"):
+                    im = Image.new(mode, (64, 64), (26, 55, 89, 160) if mode == "RGBA" else (26, 55, 89))
+                    raw = im.tobytes()
+                    path, _ = images.save_image(im, folder, "", extension=ext, info=INFO,
+                                                forced_filename=f"plain-{setting is None}-{mode}-{ext}", save_to_dirs=False)
+                    with Image.open(path) as saved:
+                        assert saved.mode == mode and saved.tobytes() == raw, (setting, mode, ext)
+                        assert not stealth_infotext.read_info_from_image_stealth(saved)
+                        assert images.read_info_from_image(saved)[0] == INFO
+                    assert im.tobytes() == raw
+
     with patch.dict(shared.opts.data, defaults):
         for threshold in (0, 1, 16, 255):
             expected = [(0, 0, 0, 0) if a < threshold else pixel for a, pixel in zip(alphas, pixels)]
@@ -128,6 +147,16 @@ def check_alpha_exports(folder):
                 assert result.getpixel((0, 0))[3] == 0, (ext, mode)
                 assert images.read_info_from_image(result)[0] == INFO, (ext, mode)
                 assert stealth_infotext.read_info_from_image_stealth(result) == INFO, (ext, mode)
+
+    # An explicit RGB payload needs lossless WebP even if the alpha filter is off.
+    for mode in ("RGB", "RGBA"):
+        im = Image.new(mode, (64, 64), (12, 34, 56, 133) if mode == "RGBA" else (12, 34, 56))
+        with patch.dict(shared.opts.data, {**defaults, "stealth_pnginfo_opt": "RGB", "webp_lossless": False}):
+            path, _ = images.save_image(im, folder, "", extension="webp", info=INFO,
+                                        forced_filename=f"unfiltered-{mode}", save_to_dirs=False)
+        with Image.open(path) as result:
+            assert result.mode == mode
+            assert stealth_infotext.read_info_from_image_stealth(result) == INFO
 
     # RGB carries three bits per pixel. The final pixel may have only one or
     # two remaining payload bits and must still select lossless WebP.

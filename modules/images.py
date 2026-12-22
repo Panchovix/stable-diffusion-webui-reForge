@@ -614,10 +614,10 @@ def save_image_with_geninfo(image, geninfo, filename, extension=None, existing_p
         extension = os.path.splitext(filename)[1]
 
     filtered = _apply_alpha_threshold(image, extension)
-    _save_image_with_geninfo(filtered, geninfo, filename, extension, existing_pnginfo, pnginfo_section_name, keep_webp_alpha=filtered is not image)
+    _save_image_with_geninfo(filtered, geninfo, filename, extension, existing_pnginfo, pnginfo_section_name)
 
 
-def _save_image_with_geninfo(image, geninfo, filename, extension, existing_pnginfo, pnginfo_section_name, *, keep_webp_alpha=False, stealth_mode=None):
+def _save_image_with_geninfo(image, geninfo, filename, extension, existing_pnginfo, pnginfo_section_name, *, stealth_mode=None):
     image_format = Image.registered_extensions()[extension]
 
     if extension.lower() == '.png':
@@ -638,24 +638,19 @@ def _save_image_with_geninfo(image, geninfo, filename, extension, existing_pngin
         img_to_save = image
         save_options = {"quality": opts.jpeg_quality}
 
-        if img_to_save.mode == 'RGBA':
-            keep_alpha = extension.lower() == ".webp" and (
-                keep_webp_alpha or shared.opts.data.get('stealth_pnginfo_opt', 'Alpha') == 'Alpha'
-            )
-            if keep_alpha:
-                if keep_webp_alpha and stealth_mode == "RGB":
-                    # WebP must keep RGB bits even in fully transparent pixels.
-                    save_options.update(lossless=True, exact=True)
-                elif not opts.webp_lossless:
-                    save_options["alpha_quality"] = 100
-            else:
-                img_to_save = img_to_save.convert("RGB")
+        if img_to_save.mode == 'RGBA' and extension.lower() != ".webp":
+            img_to_save = img_to_save.convert("RGB")
         elif img_to_save.mode == 'I;16':
             img_to_save = img_to_save.point(lambda p: p * 0.0038910505836576).convert("RGB" if extension.lower() == ".webp" else "L")
 
-        # Ensure lossless is explicitly set for webp if not already by stealth logic
-        if extension.lower() == ".webp" and "lossless" not in save_options:
-            save_options["lossless"] = opts.webp_lossless
+        if extension.lower() == ".webp":
+            # Real alpha belongs to the image, independent of the Stealth setting.
+            # An RGB payload also needs the low bits of fully transparent pixels.
+            save_options["lossless"] = opts.webp_lossless or stealth_mode == "RGB"
+            if stealth_mode == "RGB":
+                save_options["exact"] = True
+            elif img_to_save.mode == "RGBA" and not opts.webp_lossless:
+                save_options["alpha_quality"] = 100
 
         img_to_save.save(filename, format=image_format, **save_options)
 
@@ -796,7 +791,7 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
         try:
             _save_image_with_geninfo(
                 image_to_save, info, temp_file_path, extension, params.pnginfo, pnginfo_section_name,
-                keep_webp_alpha=alpha_filtered, stealth_mode=stealth_mode,
+                stealth_mode=stealth_mode,
             )
             n = 0
             while True:

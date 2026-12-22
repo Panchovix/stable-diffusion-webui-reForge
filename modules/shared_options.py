@@ -97,7 +97,7 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
     "save_mask": OptionInfo(False, "For inpainting, save a copy of the greyscale mask"),
     "save_mask_composite": OptionInfo(False, "For inpainting, save a masked composite"),
     "jpeg_quality": OptionInfo(80, "Quality for saved jpeg and avif images", gr.Slider, {"minimum": 1, "maximum": 100, "step": 1}),
-    "alpha_threshold": OptionInfo(0, "Alpha threshold for RGBA exports", gr.Slider, {"minimum": 0, "maximum": 255, "step": 1}).info("Clear pixels with alpha below this value before embedding Stealth metadata. 0 preserves the existing export behavior. Filtered WebP with Stealth may require lossless encoding."),
+    "alpha_threshold": OptionInfo(0, "Alpha threshold for RGBA exports", gr.Slider, {"minimum": 0, "maximum": 255, "step": 1}).info("Clear pixels with alpha below this value before embedding Stealth metadata. 0 preserves the existing export behavior."),
     "webp_lossless": OptionInfo(False, "Use lossless compression for webp images"),
     "export_for_4chan": OptionInfo(True, "Save copy of large images as JPG").info("if the file size is above the limit, or either width or height are above the limit"),
     "img_downscale_threshold": OptionInfo(4.0, "File size limit for the above option, MB", gr.Number),
@@ -548,7 +548,7 @@ It is displayed in UI below the image. To use infotext, paste it into the prompt
     "strip_whitespaces": OptionInfo(True, "Trim spaces on each prompt line when reading generation parameters").info("Turn off to preserve indentation and blank lines in prompt metadata when saving and pasting."),
     "paste_safe_guard": OptionInfo(False, "Confirm before replacing a negative prompt").info("Ask before using the ↙️ button if the negative prompt contains text. Does not affect Send to or PNG Info."),
     "enable_pnginfo": OptionInfo(True, "Write infotext to metadata of the generated image"),
-    "stealth_pnginfo_opt": OptionInfo("None", "Stealth infotext mode", gr.Radio, {"choices": ["Alpha", "RGB", "None"]}).info("Ignored if infotext is disabled"),
+    "stealth_pnginfo_opt": OptionInfo("None", "Stealth infotext mode", gr.Radio, {"choices": ["Alpha", "RGB", "None"]}).info("Ignored if infotext is disabled. Real transparency uses RGB bits instead of alpha. Embedding in RGB forces lossless WebP."),
     "save_txt": OptionInfo(False, "Create a text file with infotext next to every generated image"),
 
     "add_model_name_to_info": OptionInfo(True, "Add model name to infotext"),
