@@ -4,6 +4,7 @@ import gradio as gr
 from modules import sd_models, sd_vae, shared_items, errors, extras, call_queue
 from modules.ui_components import FormRow
 from modules.ui_common import create_refresh_button
+from modules_forge import anima_remap
 
 
 def update_interp_description(value):
@@ -64,6 +65,27 @@ class UiCheckpointMerger:
                     with FormRow():
                         self.discard_weights = gr.Textbox(value="", label="Discard weights with matching name", elem_id="modelmerger_discard_weights")
 
+                    with gr.Accordion("Anima cross-generation remap (28 / 40 / 52 blocks)", open=False, elem_id="modelmerger_anima_remap"):
+                        with FormRow():
+                            self.anima_auto_remap = gr.Checkbox(value=True, label="Auto-remap Anima blocks", elem_id="modelmerger_anima_auto_remap")
+                            self.anima_manifest = gr.Dropdown(
+                                choices=anima_remap.list_manifest_choices(),
+                                value=anima_remap.AUTO_MANIFEST_LABEL,
+                                label="Anima remap manifest",
+                                elem_id="modelmerger_anima_manifest",
+                            )
+                        with FormRow():
+                            self.anima_extend_ratio = gr.Slider(
+                                minimum=0.0, maximum=1.0, step=0.05, value=0.0,
+                                label="Extend to newly-inserted layers (experimental)",
+                                elem_id="modelmerger_anima_extend_ratio",
+                            )
+                            self.anima_blend_ratio = gr.Slider(
+                                minimum=0.0, maximum=1.0, step=0.05, value=1.0,
+                                label="Extension front/back blend ratio",
+                                elem_id="modelmerger_anima_blend_ratio",
+                            )
+
                     with gr.Accordion("Metadata", open=False) as metadata_editor:
                         with FormRow():
                             self.save_metadata = gr.Checkbox(value=True, label="Save metadata", elem_id="modelmerger_save_metadata")
@@ -109,6 +131,10 @@ class UiCheckpointMerger:
                 self.add_merge_recipe,
                 self.copy_metadata_fields,
                 self.metadata_json,
+                self.anima_auto_remap,
+                self.anima_manifest,
+                self.anima_extend_ratio,
+                self.anima_blend_ratio,
             ],
             outputs=[
                 self.primary_model_name,

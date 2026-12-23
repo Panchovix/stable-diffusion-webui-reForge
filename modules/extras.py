@@ -85,7 +85,12 @@ def read_metadata(primary_model_name, secondary_model_name, tertiary_model_name)
     return json.dumps(metadata, indent=4, ensure_ascii=False)
 
 
-def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_model_name, interp_method, multiplier, save_as_half, custom_name, checkpoint_format, config_source, bake_in_vae, discard_weights, save_metadata, add_merge_recipe, copy_metadata_fields, metadata_json):
+def run_modelmerger(
+    id_task, primary_model_name, secondary_model_name, tertiary_model_name, interp_method, multiplier,
+    save_as_half, custom_name, checkpoint_format, config_source, bake_in_vae, discard_weights,
+    save_metadata, add_merge_recipe, copy_metadata_fields, metadata_json,
+    anima_auto_remap=True, anima_manifest=None, anima_extend_ratio=0.0, anima_blend_ratio=1.0,
+):
     shared.state.begin(job="model-merge")
 
     def fail(message):
@@ -144,8 +149,11 @@ def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_
 
     tertiary_model_info = sd_models.checkpoints_list[tertiary_model_name] if theta_func1 else None
 
+    from modules_forge import anima_remap
+
     result_is_inpainting_model = False
     result_is_instruct_pix2pix_model = False
+    anima_merge_info = None
 
     if theta_func2:
         shared.state.textinfo = "Loading B"
@@ -154,11 +162,14 @@ def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_
     else:
         theta_1 = None
 
+    theta_2 = None
     if theta_func1:
         shared.state.textinfo = "Loading C"
         print(f"Loading {tertiary_model_info.filename}...")
         theta_2 = sd_models.read_state_dict(tertiary_model_info.filename, map_location='cpu')
 
+    theta_1_is_anima = theta_1 is not None and anima_remap.is_anima_state_dict(theta_1)
+    if theta_func1 and not theta_1_is_anima:
         shared.state.textinfo = 'Merging B and C'
         shared.state.sampling_steps = len(theta_1.keys())
         for key in tqdm.tqdm(theta_1.keys()):
@@ -174,6 +185,7 @@ def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_
 
             shared.state.sampling_step += 1
         del theta_2
+        theta_2 = None
 
         shared.state.nextjob()
 
@@ -181,42 +193,75 @@ def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_
     print(f"Loading {primary_model_info.filename}...")
     theta_0 = sd_models.read_state_dict(primary_model_info.filename, map_location='cpu')
 
-    print("Merging...")
-    shared.state.textinfo = 'Merging A and B'
-    shared.state.sampling_steps = len(theta_0.keys())
-    for key in tqdm.tqdm(theta_0.keys()):
-        if theta_1 and 'model' in key and key in theta_1:
+    theta_0_is_anima = anima_remap.is_anima_state_dict(theta_0)
+    if theta_1 is not None and (theta_0_is_anima or theta_1_is_anima):
+        if theta_0_is_anima != theta_1_is_anima:
+            del theta_1, theta_2
+            return fail("Failed: Cannot merge an Anima checkpoint with a non-Anima checkpoint.")
+        if theta_2 is not None and not anima_remap.is_anima_state_dict(theta_2):
+            del theta_1, theta_2
+            return fail("Failed: Tertiary model C must also be an Anima checkpoint when merging Anima models.")
+        print("Merging Anima checkpoints...")
+        shared.state.textinfo = 'Merging Anima checkpoints'
+        shared.state.sampling_steps = max(len(theta_0.keys()), len(theta_1.keys()))
+        try:
+            theta_0, anima_merge_info = anima_remap.merge_anima_state_dicts(
+                theta_0,
+                theta_1,
+                theta_2,
+                interp_method=interp_method,
+                multiplier=multiplier,
+                save_as_half=save_as_half,
+                skip_keys=checkpoint_dict_skip_on_merge,
+                auto_remap=bool(anima_auto_remap),
+                manifest=anima_manifest or anima_remap.AUTO_MANIFEST_LABEL,
+                extend_ratio=float(anima_extend_ratio or 0.0),
+                blend_ratio=float(1.0 if anima_blend_ratio is None else anima_blend_ratio),
+                progress_cb=lambda: setattr(shared.state, "sampling_step", shared.state.sampling_step + 1),
+            )
+        except (anima_remap.AnimaBlockMismatchError, ValueError) as exc:
+            del theta_1, theta_2
+            return fail(f"Failed: {exc}")
+        del theta_1, theta_2
+    else:
+        if theta_2 is not None:
+            del theta_2
+        print("Merging...")
+        shared.state.textinfo = 'Merging A and B'
+        shared.state.sampling_steps = len(theta_0.keys())
+        for key in tqdm.tqdm(theta_0.keys()):
+            if theta_1 and 'model' in key and key in theta_1:
 
-            if key in checkpoint_dict_skip_on_merge:
-                continue
+                if key in checkpoint_dict_skip_on_merge:
+                    continue
 
-            a = theta_0[key]
-            b = theta_1[key]
+                a = theta_0[key]
+                b = theta_1[key]
 
-            # this enables merging an inpainting model (A) with another one (B);
-            # where normal model would have 4 channels, for latenst space, inpainting model would
-            # have another 4 channels for unmasked picture's latent space, plus one channel for mask, for a total of 9
-            if a.shape != b.shape and a.shape[0:1] + a.shape[2:] == b.shape[0:1] + b.shape[2:]:
-                if a.shape[1] == 4 and b.shape[1] == 9:
-                    raise RuntimeError("When merging inpainting model with a normal one, A must be the inpainting model.")
-                if a.shape[1] == 4 and b.shape[1] == 8:
-                    raise RuntimeError("When merging instruct-pix2pix model with a normal one, A must be the instruct-pix2pix model.")
+                # this enables merging an inpainting model (A) with another one (B);
+                # where normal model would have 4 channels, for latenst space, inpainting model would
+                # have another 4 channels for unmasked picture's latent space, plus one channel for mask, for a total of 9
+                if a.shape != b.shape and a.shape[0:1] + a.shape[2:] == b.shape[0:1] + b.shape[2:]:
+                    if a.shape[1] == 4 and b.shape[1] == 9:
+                        raise RuntimeError("When merging inpainting model with a normal one, A must be the inpainting model.")
+                    if a.shape[1] == 4 and b.shape[1] == 8:
+                        raise RuntimeError("When merging instruct-pix2pix model with a normal one, A must be the instruct-pix2pix model.")
 
-                if a.shape[1] == 8 and b.shape[1] == 4:#If we have an Instruct-Pix2Pix model...
-                    theta_0[key][:, 0:4, :, :] = theta_func2(a[:, 0:4, :, :], b, multiplier)#Merge only the vectors the models have in common.  Otherwise we get an error due to dimension mismatch.
-                    result_is_instruct_pix2pix_model = True
+                    if a.shape[1] == 8 and b.shape[1] == 4:#If we have an Instruct-Pix2Pix model...
+                        theta_0[key][:, 0:4, :, :] = theta_func2(a[:, 0:4, :, :], b, multiplier)#Merge only the vectors the models have in common.  Otherwise we get an error due to dimension mismatch.
+                        result_is_instruct_pix2pix_model = True
+                    else:
+                        assert a.shape[1] == 9 and b.shape[1] == 4, f"Bad dimensions for merged layer {key}: A={a.shape}, B={b.shape}"
+                        theta_0[key][:, 0:4, :, :] = theta_func2(a[:, 0:4, :, :], b, multiplier)
+                        result_is_inpainting_model = True
                 else:
-                    assert a.shape[1] == 9 and b.shape[1] == 4, f"Bad dimensions for merged layer {key}: A={a.shape}, B={b.shape}"
-                    theta_0[key][:, 0:4, :, :] = theta_func2(a[:, 0:4, :, :], b, multiplier)
-                    result_is_inpainting_model = True
-            else:
-                theta_0[key] = theta_func2(a, b, multiplier)
+                    theta_0[key] = theta_func2(a, b, multiplier)
 
-            theta_0[key] = to_half(theta_0[key], save_as_half)
+                theta_0[key] = to_half(theta_0[key], save_as_half)
 
-        shared.state.sampling_step += 1
+            shared.state.sampling_step += 1
 
-    del theta_1
+        del theta_1
 
     bake_in_vae_filename = sd_vae.vae_dict.get(bake_in_vae, None)
     if bake_in_vae_filename is not None:
@@ -286,7 +331,8 @@ def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_
             "bake_in_vae": bake_in_vae,
             "discard_weights": discard_weights,
             "is_inpainting": result_is_inpainting_model,
-            "is_instruct_pix2pix": result_is_instruct_pix2pix_model
+            "is_instruct_pix2pix": result_is_instruct_pix2pix_model,
+            **({"anima_remap": anima_merge_info} if anima_merge_info else {}),
         }
 
         sd_merge_models = {}
@@ -327,4 +373,12 @@ def run_modelmerger(id_task, primary_model_name, secondary_model_name, tertiary_
     shared.state.textinfo = "Checkpoint saved"
     shared.state.end()
 
-    return [*[gr.update(choices=sd_models.checkpoint_tiles()) for _ in range(4)], "Checkpoint saved to " + output_modelname]
+    remap_summary = ""
+    if anima_merge_info and anima_merge_info.get("manifest"):
+        remap_summary = (
+            f" (Anima remap -> {anima_merge_info['output_blocks']} blocks via {anima_merge_info['manifest']}, "
+            f"{anima_merge_info['remapped_keys']} shared"
+            + (f", {anima_merge_info['extended_keys']} extended" if anima_merge_info.get("extended_keys") else "")
+            + ")"
+        )
+    return [*[gr.update(choices=sd_models.checkpoint_tiles()) for _ in range(4)], "Checkpoint saved to " + output_modelname + remap_summary]

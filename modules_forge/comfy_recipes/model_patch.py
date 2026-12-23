@@ -218,8 +218,52 @@ def load_model_patch(model_patch_path):
     return model_patcher
 
 
+class _RemappedAnimaLLLiteAttentionPatch:
+    def __init__(self, patch, targets, routing):
+        self.patch = patch
+        self.targets = targets
+        self.routing = routing
+
+    def __call__(self, q, k, v, pe=None, attn_mask=None, extra_options=None):
+        cond_emb = extra_options["model_patch_data"].get(self.patch)
+        if cond_emb is None:
+            return {"q": q, "k": k, "v": v, "pe": pe, "attn_mask": attn_mask}
+        mapped = self.routing.get(extra_options["block_index"])
+        if mapped is None:
+            return {"q": q, "k": k, "v": v, "pe": pe, "attn_mask": attn_mask}
+        src_block, scale = mapped
+        eff_strength = self.patch.strength * scale
+        values = {"q": q, "k": k, "v": v}
+        for value_name, target in self.targets.items():
+            values[value_name] = self.patch.model_patch.model.apply(
+                values[value_name], cond_emb, src_block, target, eff_strength
+            )
+        return {"q": values["q"], "k": values["k"], "v": values["v"], "pe": pe, "attn_mask": attn_mask}
+
+
+class _RemappedAnimaLLLiteMLPPatch:
+    def __init__(self, patch, routing):
+        self.patch = patch
+        self.routing = routing
+
+    def __call__(self, args):
+        cond_emb = args["transformer_options"]["model_patch_data"].get(self.patch)
+        if cond_emb is None:
+            return args
+        mapped = self.routing.get(args["transformer_options"]["block_index"])
+        if mapped is None:
+            return args
+        src_block, scale = mapped
+        args["x"] = self.patch.model_patch.model.apply(
+            args["x"], cond_emb, src_block, "mlp_layer1", self.patch.strength * scale
+        )
+        return args
+
+
 # AnimaLLLiteApply.apply_patch
 def anima_lllite_apply(model, model_patch, image, strength, start_percent, end_percent, mask=None):
+    from modules_forge import anima_remap
+
     image = image[..., :3]
 
     if model_patch.model.cond_in_channels == 4 and mask is None:
@@ -227,21 +271,36 @@ def anima_lllite_apply(model, model_patch, image, strength, start_percent, end_p
     elif model_patch.model.cond_in_channels != 4:
         mask = None
 
+    routing, _ = anima_remap.build_lllite_routing(model, model_patch)
+
     model_sampling = model.get_model_object("model_sampling")
     sigma_start = float(model_sampling.percent_to_sigma(start_percent))
     sigma_end = float(model_sampling.percent_to_sigma(end_percent))
     patch = comfy.ldm.anima.lllite.AnimaLLLitePatch(model_patch, image, mask, strength, sigma_start, sigma_end)
     model_patched = model.clone()
     model_patched.set_model_post_input_patch(patch)
-    model_patched.set_model_attn1_patch(comfy.ldm.anima.lllite.AnimaLLLiteAttentionPatch(
-        patch,
-        {"q": "self_attn_q_proj", "k": "self_attn_k_proj", "v": "self_attn_v_proj"},
-    ))
-    model_patched.set_model_attn2_patch(comfy.ldm.anima.lllite.AnimaLLLiteAttentionPatch(
-        patch,
-        {"q": "cross_attn_q_proj"},
-    ))
-    model_patched.set_model_patch(comfy.ldm.anima.lllite.AnimaLLLiteMLPPatch(patch), "mlp_patch")
+    if routing is None:
+        model_patched.set_model_attn1_patch(comfy.ldm.anima.lllite.AnimaLLLiteAttentionPatch(
+            patch,
+            {"q": "self_attn_q_proj", "k": "self_attn_k_proj", "v": "self_attn_v_proj"},
+        ))
+        model_patched.set_model_attn2_patch(comfy.ldm.anima.lllite.AnimaLLLiteAttentionPatch(
+            patch,
+            {"q": "cross_attn_q_proj"},
+        ))
+        model_patched.set_model_patch(comfy.ldm.anima.lllite.AnimaLLLiteMLPPatch(patch), "mlp_patch")
+    else:
+        model_patched.set_model_attn1_patch(_RemappedAnimaLLLiteAttentionPatch(
+            patch,
+            {"q": "self_attn_q_proj", "k": "self_attn_k_proj", "v": "self_attn_v_proj"},
+            routing,
+        ))
+        model_patched.set_model_attn2_patch(_RemappedAnimaLLLiteAttentionPatch(
+            patch,
+            {"q": "cross_attn_q_proj"},
+            routing,
+        ))
+        model_patched.set_model_patch(_RemappedAnimaLLLiteMLPPatch(patch, routing), "mlp_patch")
     return model_patched
 
 

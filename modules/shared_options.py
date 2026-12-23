@@ -6,7 +6,7 @@ from modules.paths_internal import models_path, script_path, data_path, sd_confi
 from modules.shared_cmd_options import cmd_opts
 from modules.options import options_section, OptionInfo, OptionHTML, categories
 from modules_forge import samplers_extra as k_diffusion_sampling
-from modules_forge import family_controls, media, multigpu, user_presets
+from modules_forge import anima_remap, family_controls, media, multigpu, user_presets
 
 
 def _attention_kernel_status_html():
@@ -298,6 +298,19 @@ options_templates.update(options_section(('model-paths', "Extra model directorie
     "extra_geometry_estimation_dirs": OptionInfo("", "Additional geometry estimation directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/geometry_estimation and --geometry-estimation-dir"),
     "extra_detection_dirs": OptionInfo("", "Additional detection directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/detection and --detection-dir"),
     "extra_background_removal_dirs": OptionInfo("", "Additional background removal directories", component_args={"lines": 2, "placeholder": "One directory path per line", **hide_dirs}, onchange=shared_items.refresh_extra_role_dirs).info("one folder per line, scanned in addition to models/background_removal and --background-removal-dir"),
+}))
+
+options_templates.update(options_section(('anima_remap', "Anima Remap", "sd"), {
+    "anima_lora_auto_remap": OptionInfo(True, "Auto-remap Anima LoRAs across 28/40/52-block models").info("automatically aligns block indices when applying an earlier-generation Anima LoRA onto a larger Anima model (28->40, 40->52, 28->52)"),
+    "anima_lllite_auto_remap": OptionInfo(True, "Auto-remap Anima ControlNet-LLLite across 28/40/52-block models").info("routes Anima LLLite blocks to the matching physical blocks of the loaded Anima model without duplicating weights"),
+    "anima_remap_manifest": OptionInfo(anima_remap.AUTO_MANIFEST_LABEL, "Anima remap manifest", gr.Dropdown, lambda: {"choices": anima_remap.list_manifest_choices()}).info("Auto selects the matching expand manifest per LoRA or ControlNet-LLLite; pick a specific JSON file to force it"),
+    "anima_lora_mismatch_policy": OptionInfo(anima_remap.MISMATCH_ERROR, "When an Anima LoRA has more blocks than the model", gr.Radio, {"choices": list(anima_remap.MISMATCH_POLICIES)}).info("Error stops generation instead of silently dropping unmatched higher blocks"),
+    "anima_lora_extend_to_new_layers": OptionInfo(False, "Extend remapped Anima LoRAs onto newly-inserted layers (experimental)").info("projects base block LoRA weights onto newly-inserted Anima blocks using neighbor blending"),
+    "anima_lora_extend_strength": OptionInfo(0.5, "Anima LoRA extension strength", gr.Slider, {"minimum": 0.0, "maximum": 2.0, "step": 0.05}).info("multiplier applied to extended LoRA tensors on newly-inserted layers"),
+    "anima_lora_extend_blend_ratio": OptionInfo(1.0, "Anima LoRA extension front/back blend ratio", gr.Slider, {"minimum": 0.0, "maximum": 1.0, "step": 0.05}).info("1.0 copies only the preceding base block; lower values blend in the following base block"),
+    "anima_lora_save_remapped": OptionInfo(False, "Save remapped Anima LoRA copies to disk cache").info("writes a hashed _animaremap copy alongside the source LoRA for reuse across runs"),
+    "anima_lllite_extend_to_new_layers": OptionInfo(False, "Extend remapped Anima ControlNet-LLLite onto newly-inserted layers (experimental)").info("routes each newly-inserted block to its preceding base LLLite module scaled by extension strength"),
+    "anima_lllite_extend_strength": OptionInfo(0.5, "Anima ControlNet-LLLite extension strength", gr.Slider, {"minimum": 0.0, "maximum": 2.0, "step": 0.05}).info("strength multiplier for LLLite control on newly-inserted blocks"),
 }))
 
 options_templates.update(options_section(('classic-sd', "Classic SD1 / SD2 / SDXL", "sd"), {

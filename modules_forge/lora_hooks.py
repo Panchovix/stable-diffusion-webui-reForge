@@ -340,13 +340,25 @@ def on_cfg_denoiser(params):
                 logger.debug("LoRA %s: step %d of %d, weight %s", spec.name, step, params.total_sampling_steps, weight)
 
 
-def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None, curve=None, total_steps=None) -> comfy.hooks.HookGroup:
+def build_lora_hook_group(filename: str, strength_model=1.0, strength_clip=1.0, keyframes=None, curve=None, total_steps=None, model=None) -> comfy.hooks.HookGroup:
     try:
         import oft_adapters
         oft_adapters.install_oft_adapters()
     except Exception:
         pass
     lora_sd = load_lora_state_dict(filename)
+    if float(strength_model) != 0.0:
+        target_model = model
+        if target_model is None:
+            try:
+                from modules import sd_models
+                active_sd = sd_models.model_data.get_sd_model()
+                target_model = getattr(getattr(active_sd, "forge_objects", None), "unet", None)
+            except Exception:
+                target_model = None
+        if target_model is not None:
+            from modules_forge import anima_remap
+            lora_sd, _ = anima_remap.remap_lora_state_dict(lora_sd, target_model, filename=filename)
     hg = comfy.hooks.create_hook_lora(
         lora_sd,
         strength_model=float(strength_model),

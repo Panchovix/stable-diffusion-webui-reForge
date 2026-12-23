@@ -14,7 +14,7 @@ from typing import Union
 
 from modules import catalog_scan, devices, model_dirs, shared, sd_models, errors, scripts
 import comfy.sd
-from modules_forge import lora_hooks, unet_patcher
+from modules_forge import anima_remap, lora_hooks, unet_patcher
 
 _CATALOG_LOCK = threading.RLock()
 
@@ -58,6 +58,8 @@ def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filen
         return model, clip
     in_model = model if strength_model != 0 else None
     in_clip = clip if strength_clip != 0 else None
+    if in_model is not None:
+        lora, _ = anima_remap.remap_lora_state_dict(lora, in_model, filename=filename)
     # comfy takes no file name: the new patch tuples get it as their 6th element, which comfy does not read
     oft_adapters.install_oft_adapters()
     patchers = (in_model, getattr(in_clip, 'patcher', None))
@@ -160,7 +162,8 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
     if failed_to_load_networks:
         print(f"Networks not found or unavailable: {', '.join(failed_to_load_networks)}")
 
-    compiled_lora_targets_hash = str(compiled_lora_targets)
+    remap_tag = anima_remap.lora_remap_cache_key(getattr(getattr(current_sd, "forge_objects_original", None), "unet", None))
+    compiled_lora_targets_hash = str(compiled_lora_targets) if not remap_tag else f"{compiled_lora_targets}|{remap_tag}"
 
     if current_sd.current_lora_hash == compiled_lora_targets_hash:
         return
@@ -184,7 +187,7 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         if getattr(current_sd, 'family', None) is not None:
             print(f"LoRA {os.path.basename(filename)}: {current_sd.lora_matched_keys[filename]} keys match the model")
 
-    current_sd.current_lora_hash = str(applied_targets)
+    current_sd.current_lora_hash = str(applied_targets) if not remap_tag else f"{applied_targets}|{remap_tag}"
     current_sd.forge_objects_after_applying_lora = current_sd.forge_objects.shallow_copy()
     return
 
