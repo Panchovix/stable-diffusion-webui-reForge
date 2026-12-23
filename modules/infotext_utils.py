@@ -665,6 +665,14 @@ def connect_paste(button, paste_fields, input_comp, override_settings_component,
         already_handled_fields = {key: 1 for _, key in paste_fields}
 
         def paste_settings(params):
+            # txt2img has no automatic input. Restore the format used for the
+            # explicit MOSS references without enabling img2img on a later paste.
+            if tabname == "txt2img" and params.get("Family") == "MOSSImage":
+                from modules_forge.family_controls import MOSS_REFERENCE_METHODS
+
+                method = params.get("MOSS edit format")
+                if method in MOSS_REFERENCE_METHODS[1:]:
+                    params = {**params, "MOSS reference method": method}
             vals = get_override_settings(params, skip_fields=already_handled_fields)
 
             vals_pairs = [f"{infotext_text}: {value}" for infotext_text, setting_name, value in vals]

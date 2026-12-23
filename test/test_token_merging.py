@@ -66,6 +66,8 @@ def attention_checks():
     assert [result[2]().shape[1] for result in (a, c, b)] == [80, 120, 99]
 
     cases = (
+        (0.05, 2, 1, (8, 10), (8, 10), None, 76, True),
+        (0.15, 2, 1, (8, 10), (8, 10), None, 68, True),
         (0.3, 2, 1, (9, 11), (5, 6), None, 30, False),
         (0.3, 2, 2, (9, 11), (5, 6), None, 21, True),
         (0.3, 2, 3, (9, 13), (3, 4), None, 12, False),
@@ -122,6 +124,18 @@ def fixed_merge_checks():
 
 def generation_checks():
     from modules import processing, shared
+
+    for key in ("token_merging_ratio", "token_merging_ratio_img2img", "token_merging_ratio_hr"):
+        option = shared.opts.data_labels[key]
+        assert option.default == 0.0
+        assert option.component_args["step"] == 0.05
+        assert (option.component_args["minimum"], option.component_args["maximum"]) == (0, 0.9)
+
+    with mock.patch.dict(shared.opts.data, token_merging_ratio=0.05, token_merging_ratio_img2img=0.15, token_merging_ratio_hr=0.25):
+        settings = SimpleNamespace(token_merging_ratio=0, token_merging_ratio_hr=0, override_settings={})
+        get_ratio = processing.StableDiffusionProcessing.get_token_merging_ratio
+        assert get_ratio(settings) == 0.05 and get_ratio(settings, for_hr=True) == 0.25
+        assert processing.StableDiffusionProcessingImg2Img.get_token_merging_ratio(settings) == 0.15
 
     sd_model = model()
     baseline = sd_model.forge_objects_after_applying_lora.unet

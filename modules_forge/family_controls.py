@@ -39,6 +39,7 @@ MUSIC_ARGS = ('bpm', 'timesignature', 'language', 'keyscale', 'generate_audio_co
 AUDIO_RECIPES = ('sa_conditioning', 'ace_encode', 'ace_tonemap', 'ace_flash_encode', 'minimax_music_encode', 'yue2_encode')
 # seconds of the default video length, rounded up to the frames rule
 VIDEO_SECONDS = 5
+MOSS_REFERENCE_METHODS = ("Disable", "ai-toolkit", "ai-toolkit (kv_cache off)", "Moss-Image-Edit")
 FAMILY_ACCORDION_STATES = ('Open', 'Collapsed', 'Hidden')
 tabs = {}
 parts = {}

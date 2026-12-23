@@ -293,6 +293,18 @@ for key, metadata in opts.data_labels.items():
 
 OptionsModel = create_model("Options", **fields)
 
+
+def options_response_model():
+    # The integrated extension registers its setting after this module is imported.
+    # Only opt this public field into the API, not arbitrary extension settings.
+    key = "control_net_model_cache_size"
+    if key in OptionsModel.model_fields or key not in opts.data_labels:
+        return OptionsModel
+    info = opts.data_labels[key]
+    return create_model("OptionsWithControlNet", __base__=OptionsModel,
+                        control_net_model_cache_size=(int, Field(default=info.default, ge=0, le=10, description=info.label)))
+
+
 def _flag_field_type(flag):
     enum_type = flag.type if isinstance(flag.type, type) and issubclass(flag.type, enum.Enum) else getattr(flag, "_enum", None)
     if not (isinstance(enum_type, type) and issubclass(enum_type, enum.Enum)):

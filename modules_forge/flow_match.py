@@ -3,12 +3,11 @@
 CURVES = {"Beta": "use_beta_sigmas", "Karras": "use_karras_sigmas", "Exponential": "use_exponential_sigmas"}
 DYNAMIC = "use_dynamic_shifting"
 FLAGS = (*CURVES.values(), DYNAMIC)
-REFERENCES = ("klein_do_reference", "anima_do_reference")
 MODES = ("Static", "Neutral (mu = 0)")
 
 
 def validate(values):
-    for key in (*FLAGS, *REFERENCES):
+    for key in FLAGS:
         if key in values and not isinstance(values[key], bool):
             raise ValueError(f"{key} must be a boolean")
     if sum(values.get(key, False) for key in CURVES.values()) > 1:

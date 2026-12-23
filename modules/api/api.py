@@ -182,6 +182,13 @@ def _flow_match_options(values):
 
 
 def _validate_stage_options(values):
+    if "moss_do_reference" in values and values["moss_do_reference"] not in family_controls.MOSS_REFERENCE_METHODS:
+        choices = ", ".join(family_controls.MOSS_REFERENCE_METHODS)
+        raise HTTPException(status_code=422, detail=f"moss_do_reference must be one of {choices}")
+    if "control_net_model_cache_size" in values:
+        size = values["control_net_model_cache_size"]
+        if type(size) not in (int, float) or not 0 <= size <= 10 or int(size) != size:
+            raise HTTPException(status_code=422, detail="control_net_model_cache_size must be an integer between 0 and 10")
     if "video_container" in values and values["video_container"] not in media.VIDEO_CONTAINERS:
         raise HTTPException(status_code=422, detail="video_container must be mp4 or mkv")
     for key, maximum in (("token_merging_stride", 8), ("token_merging_downsample", 4)):
@@ -189,7 +196,8 @@ def _validate_stage_options(values):
             value = values[key]
             if type(value) not in (int, float) or not 1 <= value <= maximum or int(value) != value:
                 raise HTTPException(status_code=422, detail=f"{key} must be an integer between 1 and {maximum}")
-    for key in ("token_merging_no_rand", "txt2img_upscale_single_batch"):
+    for key in ("token_merging_no_rand", "txt2img_upscale_single_batch", "klein_do_reference", "anima_do_reference",
+                "qwen21_do_reference", "krea2_do_reference"):
         if key in values and not isinstance(values[key], bool):
             raise HTTPException(status_code=422, detail=f"{key} must be a boolean")
     if "refiner_lora_replacement" in values:
@@ -202,12 +210,54 @@ def _validate_stage_options(values):
             raise HTTPException(status_code=422, detail=f"Invalid Refiner LoRA rules. {exc}") from exc
 
 
+def _validate_input_references(req):
+    """Check slot limits before decoding images or loading the requested checkpoint."""
+    count = len(getattr(req, "reference_images", None) or ())
+    recipes = getattr(req, "recipes", None) or {}
+    if count < 3 and "edit" not in recipes and "qwen21_edit" not in recipes:
+        return
+
+    settings = getattr(req, "override_settings", None) or {}
+    _, family, _ = family_controls.effective(settings)
+    cls = getattr(family, "cls", None)
+    limits = {
+        "QwenImage21": ("qwen21_edit", "qwen21_do_reference", 16),
+        "Krea2": ("qwen_edit_plus", "krea2_do_reference", 3),
+    }
+    if cls in limits:
+        recipe, option, maximum = limits[cls]
+        config = recipes.get(recipe, True)
+        if config is False or config is None:
+            return
+        if getattr(req, "init_images", None) and settings.get(option, getattr(shared.opts, option, False)):
+            count += 1
+        if count > maximum:
+            raise HTTPException(status_code=422, detail=f"{cls} accepts at most {maximum} reference images including the img2img input")
+        if recipe == "qwen21_edit" and "qwen21_edit" in recipes and config is not True:
+            resolution = config.get("resolution", 1024) if isinstance(config, dict) else config
+            if type(resolution) is not int or not 0 <= resolution <= 4096 or resolution % 32:
+                raise HTTPException(status_code=422, detail="qwen21_edit resolution must be 0 or a multiple of 32 up to 4096")
+    elif cls == "MOSSImage" and "edit" in recipes:
+        config = recipes["edit"]
+        if config is None or isinstance(config, bool):
+            return
+        args = config if isinstance(config, dict) else {"edit_format": config}
+        if "edit_format" in args and args["edit_format"] not in family_controls.MOSS_REFERENCE_METHODS[1:]:
+            raise HTTPException(status_code=422, detail="Invalid MOSS edit_format")
+        strength = args.get("image_strength", 1.0)
+        if type(strength) not in (int, float) or not 0 <= strength < float("inf"):
+            raise HTTPException(status_code=422, detail="MOSS image_strength must be a finite non-negative number")
+
+
 def _validate_sampling_request(req):
     from modules_forge.flow_match import FLAGS, validate_schedules
 
     if getattr(req, "override_settings", None):
         req.override_settings = _flow_match_options(req.override_settings)
         _validate_stage_options(req.override_settings)
+        if "control_net_model_cache_size" in req.override_settings:
+            raise HTTPException(status_code=422, detail="control_net_model_cache_size is a startup setting. Set it in /sdapi/v1/options and restart the server.")
+    _validate_input_references(req)
     for prefix in ("", "hr_"):
         _flow_match_options({key: getattr(req, prefix + key) for key in FLAGS if getattr(req, prefix + key, None) is not None})
     try:
@@ -437,7 +487,8 @@ class Api:
         self.add_api_route("/sdapi/v1/interrogate", self.interrogateapi, methods=["POST"])
         self.add_api_route("/sdapi/v1/interrupt", self.interruptapi, methods=["POST"])
         self.add_api_route("/sdapi/v1/skip", self.skip, methods=["POST"])
-        self.add_api_route("/sdapi/v1/options", self.get_config, methods=["GET"], response_model=models.OptionsModel)
+        self.options_model = models.options_response_model()
+        self.add_api_route("/sdapi/v1/options", self.get_config, methods=["GET"], response_model=self.options_model)
         self.add_api_route("/sdapi/v1/options", self.set_config, methods=["POST"])
         self.add_api_route("/sdapi/v1/cmd-flags", self.get_cmd_flags, methods=["GET"], response_model=models.FlagsModel)
         self.add_api_route("/sdapi/v1/samplers", self.get_samplers, methods=["GET"], response_model=list[models.SamplerItem])
@@ -1405,8 +1456,8 @@ class Api:
 
         # as pydantic 1 answered: the values of opts.data go through the model, the other options keep their default as
         # it is, where pydantic 2 would write the int default of a float option as a float
-        values = models.OptionsModel.model_validate(options)
-        return JSONResponse(jsonable_encoder({k: getattr(values, k) if k in values.model_fields_set else field.default for k, field in models.OptionsModel.model_fields.items()}))
+        values = self.options_model.model_validate(options)
+        return JSONResponse(jsonable_encoder({k: getattr(values, k) if k in values.model_fields_set else field.default for k, field in self.options_model.model_fields.items()}))
 
     def set_config(self, req: dict[str, Any]):
         from modules.call_queue import manual_model_selection
@@ -1417,6 +1468,8 @@ class Api:
     def _set_config(req):
         req = _flow_match_options(req)
         _validate_stage_options(req)
+        if "control_net_model_cache_size" in req:
+            req = {**req, "control_net_model_cache_size": int(req["control_net_model_cache_size"])}
         for k, v in req.items():
             if k not in shared.opts.data_labels:
                 raise HTTPException(status_code=422, detail=f"Unknown option: {k}")

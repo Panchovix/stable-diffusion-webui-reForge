@@ -210,6 +210,10 @@ def run_checks(data):
             "txt2img_upscale_single_batch": [None, "true"],
             "klein_do_reference": [0, None],
             "anima_do_reference": [[], "yes"],
+            "qwen21_do_reference": [None, 1, "true"],
+            "krea2_do_reference": [None, 0, "false"],
+            "moss_do_reference": [None, True, 0, [], {}, "", "unknown"],
+            "control_net_model_cache_size": [None, True, -1, 11, 0.5, "0", []],
             "use_dynamic_shifting": [0, "false"],
             "use_beta_sigmas": [1, "true"],
             "use_karras_sigmas": [0, None],
@@ -230,6 +234,41 @@ def run_checks(data):
             result = client.post("/sdapi/v1/options", json={"samples_format": "webp", "refiner_lora_replacement": bad_rule})
             assert result.status_code == 422 and "Refiner LoRA" in result.json()["detail"]
         checks["invalid export and prompt preferences are rejected before applying other changes"] = not set_spy.called
+
+    # The integrated extension registers after the base API schema in a full WebUI.
+    key = "control_net_model_cache_size"
+    with mock.patch.dict(shared.opts.data_labels, {key: shared.OptionInfo(5, "Model cache size")}), \
+            mock.patch.dict(shared.opts.data, {key: 0}):
+        api_inst.options_model = models.options_response_model()
+        assert key in api_inst.options_model.model_fields
+        assert api_inst.options_model.model_validate(shared.opts.data).control_net_model_cache_size == 0
+        assert client.post("/sdapi/v1/options", json={key: 2.0}).status_code == 200
+        assert shared.opts.data[key] == 2 and type(shared.opts.data[key]) is int
+    checks["ControlNet accepts cache size zero and exposes the setting after late registration"] = True
+
+    # Implicit img2img references share the same slots as explicit inputs.
+    from fastapi import HTTPException
+    for cls, option, recipe, maximum in (("QwenImage21", "qwen21_do_reference", "qwen21_edit", 16),
+                                         ("Krea2", "krea2_do_reference", "qwen_edit_plus", 3)):
+        descriptor = types.SimpleNamespace(cls=cls)
+        with mock.patch.object(family_controls, "effective", return_value=(None, descriptor, None)):
+            req = types.SimpleNamespace(override_settings={option: True}, init_images=["input"], recipes={},
+                                        reference_images=["reference"] * maximum)
+            try:
+                api._validate_input_references(req)
+            except HTTPException as error:
+                assert error.status_code == 422 and str(maximum) in error.detail
+            else:
+                raise AssertionError(f"{cls} accepted too many reference images")
+            req.recipes[recipe] = False
+            api._validate_input_references(req)
+            req.recipes.clear()
+            req.override_settings[option] = False
+            api._validate_input_references(req)
+            req.reference_images.pop()
+            req.override_settings[option] = True
+            api._validate_input_references(req)
+    checks["reference limits account for the first input, overrides and recipe opt-out"] = True
 
     # Frozen setting -> 403 BEFORE checkpoint load on both --freeze-specific-settings and --freeze-settings-in-sections
     checkpoint_load_calls = 0
