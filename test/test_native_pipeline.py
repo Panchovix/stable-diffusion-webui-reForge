@@ -846,12 +846,34 @@ def run_checks():
     init = native_pipeline.encode(vae, pixels)
     p = toy_p(["cat", "cat"], init_latent=init, denoising_strength=0.6)
     out, seen, _ = toy_generate(p)
-    pin = comfy.samplers.KSampler(cpu_unet("Anima"), steps=4, device="cpu", sampler="euler", scheduler="simple", denoise=0.6).sigmas
+    full_pin = comfy.samplers.KSampler(cpu_unet("Anima"), steps=4, device="cpu", sampler="euler", scheduler="simple", denoise=1.0).sigmas
+    sliced_pin = full_pin[4 - int(0.6 * 4) - 1:]
     direct_unet = cpu_unet("Anima")
     scheduled = [prompt_route.encode_prompt(ToyEncoder(), "weighted", "cat", 4), [prompt_route.encode_schedule(ToyEncoder(), "weighted", "neg", 4)]]
-    direct = sampling_host.sample_native(direct_unet, *(prompt_route.flat(x) for x in scheduled), init, seed=12345, sampler="euler", steps=4, sigmas=pin, cfg=4.0)
-    checks["toy generate img2img: steps and denoise as the pin's KSampler with the same steps and denoise, sampled from the encoded latent with the batch noise"] = (
-        seen == [round(float(s), 6) for s in pin[:-1] for _ in range(2)] and len(seen) == 8 and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct))[0]))
+    direct_sliced = sampling_host.sample_native(direct_unet, *(prompt_route.flat(x) for x in scheduled), init, seed=12345, sampler="euler", steps=4, sigmas=sliced_pin, cfg=4.0)
+    checks["toy generate img2img: default img2img_fix_steps=False slices the requested step schedule like A1111"] = (
+        seen == [round(float(s), 6) for s in sliced_pin[:-1] for _ in range(2)] and len(seen) == 6
+        and torch.equal(out[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct_sliced))[0]))
+
+    p_fix = toy_p(["cat", "cat"], init_latent=init, denoising_strength=0.6, override_settings={"img2img_fix_steps": True})
+    out_fix, seen_fix, _ = toy_generate(p_fix)
+    pin = comfy.samplers.KSampler(cpu_unet("Anima"), steps=4, device="cpu", sampler="euler", scheduler="simple", denoise=0.6).sigmas
+    direct_fix = sampling_host.sample_native(cpu_unet("Anima"), *(prompt_route.flat(x) for x in scheduled), init, seed=12345, sampler="euler", steps=4, sigmas=pin, cfg=4.0)
+    checks["toy generate img2img: img2img_fix_steps=True matches the pin's KSampler with exact steps and denoise"] = (
+        seen_fix == [round(float(s), 6) for s in pin[:-1] for _ in range(2)] and len(seen_fix) == 8
+        and torch.equal(out_fix[0], native_pipeline.images(types.SimpleNamespace(), native_pipeline.decode(LatentVAE(), direct_fix))[0]))
+
+    anima_ms4 = class_sampling("Anima", comfy.model_base.ModelType.FLOW, shift=4.0)
+    p_anima_i2i = types.SimpleNamespace(override_settings={})
+    p_anima_fix = types.SimpleNamespace(override_settings={"img2img_fix_steps": True})
+    sig_default = sampling_link.native_sigmas(anima_ms4, "normal", 24, 0.12, sampler="euler", p=p_anima_i2i, hires=False)
+    sig_fixed = sampling_link.native_sigmas(anima_ms4, "normal", 24, 0.12, sampler="euler", p=p_anima_fix, hires=False)
+    sig_hires = sampling_link.native_sigmas(anima_ms4, "normal", 24, 0.12, sampler="euler", p=p_anima_i2i, hires=True)
+    sig_direct = sampling_link.native_sigmas(anima_ms4, "normal", 24, 0.12, sampler="euler")
+    checks["native_sigmas: Anima 24 steps @ 0.12 denoise runs 3 sliced steps by default and 24 exact steps for fix_steps, hires, or p=None"] = (
+        len(sig_default) == 4 and abs(float(sig_default[0]) - 0.28494) < 1e-3
+        and len(sig_fixed) == 25 and abs(float(sig_fixed[0]) - 0.35100) < 1e-3
+        and torch.equal(sig_hires, sig_fixed) and torch.equal(sig_direct, sig_fixed))
 
     import comfy.sampler_helpers
     from PIL import Image

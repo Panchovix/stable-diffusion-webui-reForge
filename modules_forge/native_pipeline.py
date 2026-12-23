@@ -1793,9 +1793,10 @@ def sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=1.
         name, function, args = found[0]
         takes = inspect.signature(function).parameters
         if 'steps' in takes or 'sigmas' in takes:
+            fix_steps = sampling_link.use_img2img_fix_steps(p=p, hires=hires)
             fixed = {}
             if 'steps' in takes:
-                fixed['steps'] = steps if denoise >= 1.0 or denoise <= 0.0 else max(steps, int(round(steps / denoise)))
+                fixed['steps'] = steps if denoise is None or denoise >= 1.0 or denoise <= 0.0 or not fix_steps else max(steps, int(round(steps / denoise)))
             if 'width' in takes:
                 spatial = (getattr(family, 'latent', None) or {}).get('spatial')
                 fixed['width'] = latent.shape[-1] * spatial if spatial and latent.ndim >= 4 else p.width
@@ -1805,8 +1806,16 @@ def sample_sigmas(p, family, unet, latent, steps, sampler, scheduler, denoise=1.
             if 'latent' in takes:
                 fixed['latent'] = latent
             sigmas = call(name, function, **keywords(name, fixed, args))
-            if denoise < 1.0 and 'steps' in takes and len(sigmas) > steps + 1:
-                sigmas = sigmas[-(steps + 1):]
+            if denoise is not None and 'steps' in takes:
+                if denoise <= 0.0:
+                    sigmas = sigmas[:0]
+                elif denoise < 1.0:
+                    if fix_steps:
+                        if len(sigmas) > steps + 1:
+                            sigmas = sigmas[-(steps + 1):]
+                    else:
+                        t_enc = int(min(denoise, 0.999) * steps)
+                        sigmas = sigmas[max(0, len(sigmas) - t_enc - 2):]
             if not hires:
                 p.extra_generation_params.update(recipe_infotext(family_hints.RECIPES[name], name, function, args))
             return sigmas

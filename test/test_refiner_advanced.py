@@ -311,7 +311,7 @@ def run_checks():
     )
     with mock.patch.object(sampling_host, "sample_stages", side_effect=capture_stages), \
          mock.patch("modules_forge.sampling_link.patch_unet"), \
-         mock.patch("modules_forge.sampling_link.native_sigmas", side_effect=lambda ms, sch, st, dn, sampler=None: torch.linspace(12.0, 0.0, st + 1) if sch != "karras" else torch.linspace(10.0, 0.0, st + 1) ** 2 / 10.0), \
+         mock.patch("modules_forge.sampling_link.native_sigmas", side_effect=lambda ms, sch, st, dn, sampler=None, **_kw: torch.linspace(12.0, 0.0, st + 1) if sch != "karras" else torch.linspace(10.0, 0.0, st + 1) ** 2 / 10.0), \
          mock.patch("modules_forge.vae_nan.decode_with_nan_fallback", side_effect=lambda vae, fn, label="vae": fn()):
         sampling_host.sample_processing(p_host, "nativo")
 
@@ -341,7 +341,7 @@ def run_checks():
     )
     unet_nat = _MockUnet()
     with mock.patch.object(sampling_host, "sample_stages", side_effect=lambda stg, lat, **kw: (native_stages.extend(list(stg)), lat)[1]), \
-         mock.patch("modules_forge.sampling_link.native_sigmas", side_effect=lambda ms, sch, st, dn, sampler=None: torch.linspace(1.0, 0.0, st + 1) if sch != "karras" else torch.linspace(1.0, 0.0, st + 1) ** 2), \
+         mock.patch("modules_forge.sampling_link.native_sigmas", side_effect=lambda ms, sch, st, dn, sampler=None, **_kw: torch.linspace(1.0, 0.0, st + 1) if sch != "karras" else torch.linspace(1.0, 0.0, st + 1) ** 2), \
          mock.patch.object(native_pipeline, "conditioned", return_value=([["pos", {}]], [["neg", {}]])), \
          mock.patch.object(native_pipeline, "controlled", side_effect=lambda p, u, pos, neg, rows, hires: (u, pos, neg)), \
          mock.patch.object(native_pipeline, "guider", return_value=None), \

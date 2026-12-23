@@ -201,12 +201,21 @@ def test_controlnet_fallback_wrapper_chaining_and_script_ui():
     )
     assert seen_sliced and seen_sliced[0][2:] == (4, 4)
 
-    # 2. MultiDiffusionForForge 9-arg UI + infotext + 7/8-arg compat
+    # 2. MultiDiffusionForForge 9-arg UI + infotext + 7/8-arg compat + per-tab DiT Global RoPE default
     script = script_mod.MultiDiffusionForForge()
+    script_img = script_mod.MultiDiffusionForForge()
+    script_img.is_img2img = True
     with gr.Blocks():
-        controls = script.ui()
+        controls = script.ui(is_img2img=False)
+        controls_img = script_img.ui(is_img2img=True)
     assert len(controls) == 9
     assert len(script.infotext_fields) == 9
+    assert controls[7].value is True
+    assert controls_img[7].value is False
+    assert script.infotext_fields[7].function({}) is True
+    assert script.infotext_fields[7].function({"multidiffusion_dit_global_rope": "False"}) is False
+    assert script_img.infotext_fields[7].function({}) is False
+    assert script_img.infotext_fields[7].function({"multidiffusion_dit_global_rope": "True"}) is True
 
     p7 = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
     script.process_before_every_sampling(p7, True, "MultiDiffusion", 512, 512, 64, 2, "random")
@@ -215,10 +224,17 @@ def test_controlnet_fallback_wrapper_chaining_and_script_ui():
     p8 = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
     script.process_before_every_sampling(p8, True, "MultiDiffusion", 512, 512, 64, 2, "random", False)
     assert p8.extra_generation_params["multidiffusion_dit_global_rope"] is False
+
+    img7 = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
+    script_img.process_before_every_sampling(img7, True, "MultiDiffusion", 512, 512, 64, 2, "random")
+    assert img7.extra_generation_params["multidiffusion_dit_global_rope"] is False
+    assert img7.sd_model.forge_objects.unet.model_options["tiled_diffusion_dit_global_rope"] is False
+
     script.is_img2img = True
     img = types.SimpleNamespace(sd_model=types.SimpleNamespace(forge_objects=types.SimpleNamespace(unet=base.clone())), extra_generation_params={})
     script.process_before_every_sampling(img, True, "MultiDiffusion", 512, 512, 64, 2, "random", True, "Hires pass only")
     assert img.extra_generation_params['multidiffusion_enabled']
+    assert img.extra_generation_params["multidiffusion_dit_global_rope"] is True
     assert "multidiffusion_apply_to" not in img.extra_generation_params
 
 

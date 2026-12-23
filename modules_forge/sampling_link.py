@@ -153,9 +153,24 @@ class CompVisVDenoiser(DiscreteVDDPMDenoiser):
         return self.inner_model.apply_model(x, t, cond)
 
 
-def pass_sigmas(unet, scheduler, steps, denoise, sampler, *, p=None, latent=None, family=None, hires=False):
+def use_img2img_fix_steps(p=None, hires=False, fix_steps=None):
+    """Match A1111 setup_img2img_steps: exact steps on Hires/Comfy direct calls, opts.img2img_fix_steps on img2img."""
+    if fix_steps is not None:
+        return bool(fix_steps)
+    if hires or p is None or bool(getattr(p, "is_hr_pass", False)):
+        return True
+    override_settings = getattr(p, "override_settings", None)
+    if isinstance(override_settings, dict) and "img2img_fix_steps" in override_settings:
+        return bool(override_settings["img2img_fix_steps"])
+    from modules import shared
+    return bool(getattr(getattr(shared, "opts", None), "img2img_fix_steps", False))
+
+
+def pass_sigmas(unet, scheduler, steps, denoise, sampler, *, p=None, latent=None, family=None, hires=False, fix_steps=None):
     """Pass a pixel size only to schedules that need one, including refiner overrides."""
-    kwargs = {}
+    kwargs = {"p": p, "hires": hires}
+    if fix_steps is not None:
+        kwargs["fix_steps"] = fix_steps
     if scheduler == 'flux2':
         from modules import sd_schedulers
 
@@ -173,11 +188,10 @@ def pass_sigmas(unet, scheduler, steps, denoise, sampler, *, p=None, latent=None
         from modules_forge.flow_match import validate_sampler
         if not getattr(p, "sampler_noise_scheduler_override", None):
             validate_sampler({"dpm_fast": "DPM fast", "dpm_adaptive": "DPM adaptive"}.get(sampler), steps)
-        kwargs.update(p=p, hires=hires)
     return native_sigmas(unet.get_model_object("model_sampling"), scheduler, steps, denoise, sampler=sampler, **kwargs)
 
 
-def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None, *, size=None, p=None, hires=False):
+def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None, *, size=None, p=None, hires=False, fix_steps=None):
     import comfy.samplers
 
     if scheduler not in ("flux2", "flow_match"):
@@ -213,7 +227,11 @@ def native_sigmas(model_sampling, scheduler, steps, denoise=1.0, sampler=None, *
         return calculate(steps)
     if denoise <= 0.0:
         return torch.FloatTensor([])
-    return calculate(int(steps / denoise))[-(steps + 1):]
+    if use_img2img_fix_steps(p=p, hires=hires, fix_steps=fix_steps):
+        return calculate(int(steps / denoise))[-(steps + 1):]
+    sigmas = calculate(steps)
+    t_enc = int(min(denoise, 0.999) * steps)
+    return sigmas[max(0, len(sigmas) - t_enc - 2):]
 
 
 def rescale_zero_terminal_snr_abar(alphas_cumprod):

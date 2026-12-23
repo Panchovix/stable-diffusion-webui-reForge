@@ -148,10 +148,18 @@ def run():
             assert p.extra_generation_params["FlowMatch mode"] == "Static"
             torch.testing.assert_close(sampling_link.pass_sigmas(unet, "flow_match", 5, 1, "euler", p=p, hires=True), torch.tensor(exponential))
             record.assert_called_with(p, {**empty, "use_exponential_sigmas": True}, hires=True)
-            with patch.dict(shared.opts.data, {"use_beta_sigmas": True}):
-                full = entry.function(10, flow)
+            with patch.dict(shared.opts.data, {"use_beta_sigmas": True, "img2img_fix_steps": False}):
+                sliced_base = entry.function(5, flow)
                 actual = sampling_link.pass_sigmas(unet, "flow_match", 5, 0.5, "euler", p=p)
-                assert torch.equal(actual, full[-6:])
+                assert torch.equal(actual, sliced_base[2:])
+                full = entry.function(10, flow)
+                with patch.dict(shared.opts.data, {"img2img_fix_steps": True}):
+                    actual_fix = sampling_link.pass_sigmas(unet, "flow_match", 5, 0.5, "euler", p=p)
+                assert torch.equal(actual_fix, full[-6:])
+                actual_hr = sampling_link.pass_sigmas(unet, "flow_match", 5, 0.5, "euler", p=p, hires=True)
+                with patch.dict(shared.opts.data, {"use_beta_sigmas": False, "use_exponential_sigmas": True}):
+                    full_hr = entry.function(10, flow)
+                assert torch.equal(actual_hr, full_hr[-6:])
                 full = entry.function(6, flow)
                 actual = sampling_link.pass_sigmas(unet, "flow_match", 5, 1, "uni_pc", p=p)
                 assert torch.equal(actual, torch.cat([full[:-2], full[-1:]]))

@@ -56,10 +56,11 @@ class MultiDiffusionForForge(scripts.Script):
     def ui(self, is_img2img=False):
         tab = 'img2img' if is_img2img else 'txt2img'
         prefix = f'{tab}_multidiffusion'
+        default_dit_global_rope = not is_img2img
         with gr.Accordion(open=False, label=self.title(), elem_id=prefix):
             with gr.Row():
                 enabled = gr.Checkbox(label='Enabled', value=False)
-                dit_global_rope = gr.Checkbox(label='DiT Global RoPE', value=True)
+                dit_global_rope = gr.Checkbox(label='DiT Global RoPE', value=default_dit_global_rope)
             apply_to = gr.Radio(label="Apply to", choices=list(PASSES), value=PASSES[0],
                                 elem_id=f'{prefix}_passes', visible=not is_img2img)
             method = gr.Radio(
@@ -97,7 +98,7 @@ class MultiDiffusionForForge(scripts.Script):
             PasteField(tile_overlap, "multidiffusion_tile_overlap"),
             PasteField(tile_batch_size, "multidiffusion_tile_batch_size"),
             PasteField(shift_method, lambda d: d.get("multidiffusion_shift_method", "random")),
-            PasteField(dit_global_rope, lambda d: _parse_bool(d.get("multidiffusion_dit_global_rope", True))),
+            PasteField(dit_global_rope, lambda d, default=default_dit_global_rope: _parse_bool(d.get("multidiffusion_dit_global_rope", default))),
             PasteField(apply_to, lambda d: _pass_mode(d.get("multidiffusion_apply_to"))),
         ]
 
@@ -107,7 +108,8 @@ class MultiDiffusionForForge(scripts.Script):
         if len(script_args) < 7:
             return
         enabled, method, tile_width, tile_height, tile_overlap, tile_batch_size, shift_method = script_args[:7]
-        dit_global_rope = _parse_bool(script_args[7]) if len(script_args) > 7 else True
+        default_dit_global_rope = not bool(getattr(self, "is_img2img", False))
+        dit_global_rope = _parse_bool(script_args[7]) if len(script_args) > 7 else default_dit_global_rope
 
         if not _parse_bool(enabled):
             return

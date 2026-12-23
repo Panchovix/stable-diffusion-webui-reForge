@@ -94,15 +94,22 @@ def run_checks():
     latent = torch.zeros([1, 128, 64, 64])
     p_sched = types.SimpleNamespace(width=1024, height=1024, extra_generation_params={}, recipes=None)
     s_default = native_pipeline.sample_sigmas(p_sched, f_46, dummy_unet, latent, 12, "euler", "simple", denoise=1.0)
+    sigmas_6 = ideogram4.ideogram4_scheduler(6, 1024, 1024, 1.25, 2.25, 0.25)
     p_denoise = types.SimpleNamespace(width=1024, height=1024, extra_generation_params={}, recipes=None)
     s_denoise = native_pipeline.sample_sigmas(p_denoise, f_46, dummy_unet, latent, 6, "euler", "simple", denoise=0.5)
+    p_denoise_fix = types.SimpleNamespace(width=1024, height=1024, extra_generation_params={}, recipes=None, override_settings={"img2img_fix_steps": True})
+    s_denoise_fix = native_pipeline.sample_sigmas(p_denoise_fix, f_46, dummy_unet, latent, 6, "euler", "simple", denoise=0.5)
+    s_denoise_hr = native_pipeline.sample_sigmas(p_denoise, f_46, dummy_unet, latent, 6, "euler", "simple", denoise=0.5, hires=True)
     p_off = types.SimpleNamespace(width=1024, height=1024, extra_generation_params={}, recipes={"ideogram4_scheduler": None})
     s_off = native_pipeline.sample_sigmas(p_off, f_46, dummy_unet, latent, 12, "euler", "simple", denoise=1.0)
-    checks["native_pipeline.sample_sigmas uses ideogram4_scheduler by default, slices denoise < 1.0, and allows opt-out"] = (
+    checks["native_pipeline.sample_sigmas uses ideogram4_scheduler by default, respects img2img_fix_steps on denoise < 1.0, and allows opt-out"] = (
         torch.equal(s_default, sigmas)
         and p_sched.extra_generation_params.get("Scheduler recipe") == "ideogram4_scheduler"
-        and tuple(s_denoise.shape) == (7,)
-        and torch.equal(s_denoise, sigmas[-7:])
+        and tuple(s_denoise.shape) == (5,)
+        and torch.equal(s_denoise, sigmas_6[2:])
+        and tuple(s_denoise_fix.shape) == (7,)
+        and torch.equal(s_denoise_fix, sigmas[-7:])
+        and torch.equal(s_denoise_hr, sigmas[-7:])
         and not torch.equal(s_off, sigmas)
         and "Scheduler recipe" not in p_off.extra_generation_params
     )
