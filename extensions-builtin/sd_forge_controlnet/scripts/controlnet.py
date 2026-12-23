@@ -95,7 +95,31 @@ UNION_TYPE_NAMES = {
 }
 
 
-@functools.lru_cache(maxsize=shared.opts.data.get("control_net_model_cache_size", 5))
+MODEL_CACHE_SIZE_OPTION = "control_net_model_cache_size"
+MODEL_CACHE_SIZE_DEFAULT = 5
+MODEL_CACHE_SIZE_MAX = 10
+
+
+def _normalize_model_cache_size(value):
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return MODEL_CACHE_SIZE_DEFAULT
+    elif isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if type(value) is int and 0 <= value <= MODEL_CACHE_SIZE_MAX:
+        return value
+    return MODEL_CACHE_SIZE_DEFAULT
+
+
+_model_cache_size = _normalize_model_cache_size(shared.opts.data.get(MODEL_CACHE_SIZE_OPTION))
+if MODEL_CACHE_SIZE_OPTION in shared.opts.data:
+    # Use the same valid integer for the startup cache and the Settings slider.
+    shared.opts.data[MODEL_CACHE_SIZE_OPTION] = _model_cache_size
+
+
+@functools.lru_cache(maxsize=_model_cache_size)
 def cached_controlnet_loader(filename):
     patch = (model_index.control_file(filename) or {}).get('patch')
     if patch is not None:
@@ -974,8 +998,10 @@ def on_ui_settings():
     shared.opts.add_option("control_net_unit_count", shared.OptionInfo(
         3, "Multi-ControlNet: ControlNet unit number (requires restart)", gr.Slider,
         {"minimum": 1, "maximum": 10, "step": 1}, section=section))
-    shared.opts.add_option("control_net_model_cache_size", shared.OptionInfo(
-        5, "Model cache size (requires restart)", gr.Slider, {"minimum": 1, "maximum": 10, "step": 1}, section=section))
+    shared.opts.add_option(MODEL_CACHE_SIZE_OPTION, shared.OptionInfo(
+        MODEL_CACHE_SIZE_DEFAULT, "Model cache size", gr.Slider,
+        {"minimum": 0, "maximum": MODEL_CACHE_SIZE_MAX, "step": 1, "precision": 0}, section=section)
+        .info("Set to 0 to disable the ControlNet model cache.").needs_restart())
     shared.opts.add_option("control_net_detectmap_autosaving", shared.OptionInfo(
         False, "Save ControlNet detection maps to disk", section=section).info("Save maps separately for units with Save detected map enabled, even when hidden in the gallery. Requires image saving."))
     shared.opts.add_option("control_net_detectedmap_dir", shared.OptionInfo(
