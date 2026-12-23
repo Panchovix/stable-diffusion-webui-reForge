@@ -546,14 +546,29 @@ def detect_variant(family, name):
     return 'None'
 
 
+def resolve_variant(family, variant):
+    if family is None or not variant or variant == 'None':
+        return None
+    variants = family.variants or {}
+    if variant in variants:
+        return variant
+    low = str(variant).strip().lower()
+    for key, spec in variants.items():
+        if low in tuple(str(a).lower() for a in (spec or {}).get('aliases') or ()):
+            return key
+    return None
+
+
 def family_defaults(family, variant):
     values = dict(family.defaults or {})
-    values.update(((family.variants or {}).get(variant) or {}).get('defaults') or {})
+    resolved = resolve_variant(family, variant)
+    values.update(((family.variants or {}).get(resolved) or {}).get('defaults') or {})
     return values
 
 
 def mu_default(family, variant):
-    spec = (family.variants or {}).get(variant) or {}
+    resolved = resolve_variant(family, variant)
+    spec = (family.variants or {}).get(resolved) or {}
     return spec.get('mu_by_resolution', (family.defaults or {}).get('mu_by_resolution'))
 
 
@@ -565,7 +580,8 @@ def dual_expert_spec(family, variant=None):
     if family is None:
         return None
     spec = dict(getattr(family, 'dual_expert', None) or {})
-    v_spec = ((family.variants or {}).get(variant) or {}).get('dual_expert')
+    resolved = resolve_variant(family, variant)
+    v_spec = ((family.variants or {}).get(resolved) or {}).get('dual_expert')
     if v_spec:
         spec.update(v_spec)
     return spec or None
@@ -802,7 +818,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
     c = types.SimpleNamespace(accordion=None, optional_rows={}, variant=None, defaults=None, shift=None, mu_by_resolution=None, ztsnr=None, sigmas_recipes=None,
                               low_noise_expert=None, expert_split=None, expert_boundary=None, low_noise_cfg=None,
                               dual_connector=None, dual_connector_strength=None, dual_connector_negative=None, dual_connector_neg_strength=None,
-                              mosstard_source=None, mosstard_mix=None, mosstard_strength=None, mosstard_extra=None, mosstard_search_box=None,
+                              mosstard_source=None, mosstard_mix=None, mosstard_strength=None, mosstard_length_comp=None, mosstard_extra=None, mosstard_search_box=None,
                               references=None, images=[], enhancer=None, enhance=None,
                               max_length=None, enhance_seed=None, video=None, frames=None, fps=None, duration=None, first_frame=None, last_frame=None, upscaler=None,
                               upscale_by=None, audio=None, audio_duration=None, lyrics=None, music=None, bpm=None, timesignature=None, language=None, keyscale=None,
@@ -846,18 +862,21 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
             if 'mosstard' in sections:
                 from modules_forge import mosstard
                 with optional_row('artist'):
-                    c.mosstard_source = gr.Dropdown(label='Artist engrams (MOSS-TARD)', choices=['Off'], value='Off', visible=False, allow_custom_value=True, elem_id=elem_id('family_mosstard_source'))
+                    c.mosstard_source = gr.Dropdown(label='Artist embeddings', choices=['Off'], value='Off', visible=False, allow_custom_value=True, elem_id=elem_id('family_mosstard_source'))
                     c.mosstard_mix = gr.Dropdown(label='Artist mix mode', choices=['concat', 'blend', 'auto'], value='concat', visible=False, elem_id=elem_id('family_mosstard_mix'))
                 with optional_row('artist'):
-                    c.mosstard_strength = gr.Slider(label='Engram strength', minimum=0.0, maximum=2.5, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_mosstard_strength'))
+                    c.mosstard_strength = gr.Slider(label='Artist strength', minimum=0.0, maximum=2.5, step=0.05, value=1.0, visible=False, elem_id=elem_id('family_mosstard_strength'))
+                    c.mosstard_length_comp = gr.Slider(label='Length compensation', minimum=0.0, maximum=2.0, step=0.05, value=mosstard.DEFAULT_MOSSTARD_LENGTH_COMP, visible=False, elem_id=elem_id('family_mosstard_length_comp'))
+                with optional_row('artist'):
                     c.mosstard_extra = gr.Textbox(label='Extra artists (optional)', placeholder='by chen bin, (@mika pikazo:0.7), diives', lines=1, visible=False, elem_id=elem_id('family_mosstard_extra'))
-                with gr.Accordion('Fuzzy artist search (5,002 artists)', open=False, visible=False, elem_id=elem_id('family_mosstard_search')) as c.mosstard_search_box:
+                with gr.Accordion('Artist search', open=False, visible=False, elem_id=elem_id('family_mosstard_search')) as c.mosstard_search_box:
                     with FormRow():
                         mt_q = gr.Textbox(label='Artist query', placeholder='fangdoye, pikazo, wlop...', lines=1, elem_id=elem_id('family_mosstard_search_q'))
                         mt_btn = gr.Button('Search', scale=0, elem_id=elem_id('family_mosstard_search_btn'))
                     mt_out = gr.Textbox(label='Matches', lines=4, interactive=False, elem_id=elem_id('family_mosstard_search_out'))
                     mt_btn.click(fn=mosstard.search_artists_ui, inputs=[mt_q, c.mosstard_source], outputs=[mt_out], show_progress='hidden', queue=False)
                     mt_q.submit(fn=mosstard.search_artists_ui, inputs=[mt_q, c.mosstard_source], outputs=[mt_out], show_progress='hidden', queue=False)
+                c.mosstard_source.input(fn=mosstard.length_comp_for_source_ui, inputs=[c.mosstard_source], outputs=[c.mosstard_length_comp], show_progress='hidden', queue=False)
     if 'references' in sections:
         with gr.Accordion('Reference images', open=False, visible=False, elem_id=elem_id('family_references')) as c.references:
             with FormRow():
@@ -951,8 +970,22 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
             return None
         return str(raw).strip().lower() in ('true', '1', 'yes', 'on')
 
+    def _pasted_variant(d):
+        raw = d.get('Variant')
+        if not raw:
+            return None
+        return resolve_variant(loaded()[1], raw) or raw
+
+    def _pasted_mosstard_length_comp(d):
+        if 'MOSS-TARD length comp' in d:
+            return float(d['MOSS-TARD length comp'])
+        if 'MOSS-TARD' not in d:
+            return None
+        from modules_forge import mosstard
+        return mosstard.default_length_comp_for_source(None, d.get('MOSS-TARD source') or 'Automatic')
+
     fields = [
-        (c.variant, 'Variant', 'variant'),
+        (c.variant, _pasted_variant, 'variant'),
         (c.shift, lambda d: d.get('Shift', d.get('Mu')), 'shift'),
         (c.ztsnr, _pasted_ztsnr, None),
         (c.low_noise_expert, lambda d: d.get('Low-noise expert', 'None'), 'low_noise_expert'),
@@ -966,6 +999,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
         (c.mosstard_source, lambda d: d.get('MOSS-TARD source', 'Automatic' if 'MOSS-TARD' in d else None), None),
         (c.mosstard_mix, lambda d: d.get('MOSS-TARD mix', 'concat' if 'MOSS-TARD' in d else None), None),
         (c.mosstard_strength, lambda d: float(d['MOSS-TARD strength']) if 'MOSS-TARD strength' in d else (1.0 if 'MOSS-TARD' in d else None), None),
+        (c.mosstard_length_comp, _pasted_mosstard_length_comp, None),
         (c.mosstard_extra, lambda d: d.get('MOSS-TARD extra', '' if 'MOSS-TARD' in d else None), None),
         (c.frames, 'Frames', 'frames'),
         (c.fps, 'FPS', 'fps'),
@@ -989,7 +1023,7 @@ def create(elem_id, sections=SECTIONS, media_tab=False, *, defer_guidance=False)
     named = [(name, getattr(c, name)) for name in (
         'variant', 'shift', 'mu_by_resolution', 'ztsnr', 'low_noise_expert', 'expert_split', 'expert_boundary', 'low_noise_cfg',
         'dual_connector', 'dual_connector_strength', 'dual_connector_negative', 'dual_connector_neg_strength',
-        'mosstard_source', 'mosstard_mix', 'mosstard_strength', 'mosstard_extra',
+        'mosstard_source', 'mosstard_mix', 'mosstard_strength', 'mosstard_length_comp', 'mosstard_extra',
         'frames', 'fps', 'video_mode',
         *VIDEO_MODE_FIELDS, 'upscaler', 'upscale_by', 'audio_duration', 'lyrics', *MUSIC_ARGS,
     )]
@@ -1079,6 +1113,7 @@ def _apply_mosstard(p, values, model=None, info=None):
     source = values.get('mosstard_source') or 'Off'
     mix_mode = values.get('mosstard_mix') or 'concat'
     strength = 1.0 if values.get('mosstard_strength') is None else float(values['mosstard_strength'])
+    raw_lc = values.get('mosstard_length_comp')
     extra = (values.get('mosstard_extra') or '').strip()
     unet = getattr(getattr(model, 'forge_objects', None), 'unet', None)
     bundled = mosstard.has_bundled_mosstard(unet) or mosstard.has_header_mosstard(getattr(info, 'filename', None))
@@ -1090,11 +1125,17 @@ def _apply_mosstard(p, values, model=None, info=None):
             p.recipes = dict(existing, mosstard=False)
         return
     if source == 'Automatic':
-        if strength == 1.0 and mix_mode == 'concat' and not extra:
+        default_lc = mosstard.default_length_comp_for_source(unet, source, info=info)
+        lc_changed = raw_lc is not None and abs(float(raw_lc) - default_lc) > 1e-4
+        if strength == 1.0 and mix_mode == 'concat' and not extra and not lc_changed:
             return
         cfg = {'strength': strength}
+        if lc_changed:
+            cfg['length_comp'] = float(raw_lc)
     else:
         cfg = {'source': source, 'strength': strength}
+        if raw_lc is not None:
+            cfg['length_comp'] = float(raw_lc)
     if mix_mode != 'concat':
         cfg['mix_mode'] = mix_mode
     if extra:
@@ -1125,8 +1166,8 @@ def setup_values(p, values, checkpoint=None, controls=None):
             elif classic['kind'] == 'v' and 'ztsnr' not in xyz_overrides and 'ztsnr' in values and getattr(p, 'ztsnr', None) is None:
                 p.ztsnr = bool(values['ztsnr'])
         return
-    variant = values.get('variant')
-    chosen = variant if variant in (family.variants or {}) else detect_variant(family, getattr(info, 'filename', None))
+    variant = resolve_variant(family, values.get('variant'))
+    chosen = variant if variant is not None else detect_variant(family, getattr(info, 'filename', None))
     if family.kind in VIDEO_KINDS and 'frames' in values:
         frames, fps, upscaler = values['frames'], values['fps'], values['upscaler']
         p.frames, p.fps = int(frames) if frames else None, float(fps) if fps else None
@@ -1161,7 +1202,7 @@ def setup_values(p, values, checkpoint=None, controls=None):
         _merge_recipes(p, recipe_ui.extract(controls.sigmas_recipes, values, family, chosen))
     if 'images' in values and family_ui.takes_references(family, chosen):
         family_ui.set_reference_images(p, *values['images'])
-    if 'variant' not in xyz_overrides and variant in (family.variants or {}):
+    if 'variant' not in xyz_overrides and variant is not None:
         p.variant = variant
     if 'shift' not in xyz_overrides and shift_label(sampling) is not None and values.get('shift'):
         p.shift = values['shift']
@@ -1367,9 +1408,10 @@ def _reference_update(family, variant):
 
 def references_visible(variant):
     _, active_info, family, _ = _resolve_active_checkpoint()
-    if family is not None and variant not in (family.variants or {}):
-        variant = detect_variant(family, getattr(active_info, 'filename', None))
-    return _reference_update(family, variant)
+    resolved = resolve_variant(family, variant)
+    if family is not None and resolved is None:
+        resolved = detect_variant(family, getattr(active_info, 'filename', None))
+    return _reference_update(family, resolved)
 
 
 def model_parts(settings):
@@ -1418,7 +1460,7 @@ def outputs():
                                 *recipe_ui.output_components(c.sigmas_recipes),
                                 c.low_noise_expert, c.expert_split, c.expert_boundary, c.low_noise_cfg,
                                 c.dual_connector, c.dual_connector_strength, c.dual_connector_negative, c.dual_connector_neg_strength,
-                                c.mosstard_source, c.mosstard_mix, c.mosstard_strength, c.mosstard_extra, c.mosstard_search_box,
+                                c.mosstard_source, c.mosstard_mix, c.mosstard_strength, c.mosstard_length_comp, c.mosstard_extra, c.mosstard_search_box,
                                 tab.width, tab.height, tab.seed_extra, tab.sampler, tab.scheduler, tab.hr_sampler, tab.hr_scheduler,
                                 getattr(tab, 'hr_family_row', None), getattr(tab, 'hr_shift', None), getattr(tab, 'hr_mu_by_resolution', None), getattr(tab, 'hr_ztsnr', None),
                                 getattr(tab, 'steps', None), getattr(tab, 'cfg', None), getattr(tab, 'negative', None)) if x is not None]
@@ -1673,9 +1715,18 @@ def refresh(previous, *values, skip_unchanged=False):
         put(c.dual_connector_negative, gr.update(visible=conn_visible, **({'value': False} if fresh else {})))
         put(c.dual_connector_neg_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
         reset_mt = fresh or (mt_visible and c.mosstard_source is not None and _was_hidden(c.mosstard_source))
+        mt_lc_default = 0.45
+        if mt_visible and reset_mt:
+            from modules_forge import mosstard
+            mt_lc_default = mosstard.default_length_comp_for_source(
+                getattr(getattr(model, 'forge_objects', None), 'unet', None),
+                mt_default,
+                info=active_info,
+            )
         put(c.mosstard_source, gr.update(visible=mt_visible, choices=mt_choices, **({'value': mt_default} if reset_mt else {})))
         put(c.mosstard_mix, gr.update(visible=mt_visible, **({'value': 'concat'} if fresh else {})))
         put(c.mosstard_strength, gr.update(visible=mt_visible, **({'value': 1.0} if fresh else {})))
+        put(c.mosstard_length_comp, gr.update(visible=mt_visible, **({'value': mt_lc_default} if reset_mt else {})))
         put(c.mosstard_extra, gr.update(visible=mt_visible, **({'value': ''} if fresh else {})))
         put(c.mosstard_search_box, gr.update(visible=mt_visible))
         row_visibility = {'expert': dual is not None, 'connector': conn_visible, 'artist': mt_visible}
@@ -1826,7 +1877,7 @@ def role_error(settings):
 
 def variant_error(variant, info, family):
     variants = list((family.variants or {}) if family is not None else {})
-    if variant in variants:
+    if resolve_variant(family, variant) is not None:
         return None
     return f"variant {variant!r} does not apply to {info.title if info is not None else 'the checkpoint'}: " + (f"its variants are {', '.join(variants)}" if variants else 'it has no variants')
 

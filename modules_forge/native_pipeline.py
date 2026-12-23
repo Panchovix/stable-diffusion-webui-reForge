@@ -2316,7 +2316,10 @@ def _generate(p):
         raise ValueError(f'{label(family)} needs an integer seed, -1 for a random one: the request has none')
     if family.max_batch and p.batch_size > family.max_batch:
         raise ValueError(f'{label(family)} takes a batch size of at most {family.max_batch}: the request asks for {p.batch_size}')
-    variant = getattr(p, 'variant', None) or family_controls.detect_variant(family, getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'filename', None))
+    raw_variant = getattr(p, 'variant', None)
+    variant = family_controls.resolve_variant(family, raw_variant) if raw_variant else family_controls.detect_variant(family, getattr(getattr(p.sd_model, 'sd_checkpoint_info', None), 'filename', None))
+    if raw_variant and variant:
+        p.variant = variant
     spec = (family.variants or {}).get(variant) or {}
     needs = spec.get('recipe')
     if needs is not None and recipe(needs) is None:

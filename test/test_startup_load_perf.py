@@ -366,7 +366,7 @@ def _check_full_ui_and_family_controls():
     assert out_moss[txt_c.mosstard_source].get("value") == "Automatic"
     assert out_moss[txt_c.mosstard_search_box].get("visible") is True
     assert out_moss[txt_c.variant].get("visible") is True
-    assert out_moss[txt_c.variant].get("value") == "mosstard"
+    assert out_moss[txt_c.variant].get("value") == "Embeddings (artists)"
     assert _is_skip(out_moss[txt_c.audio])
 
     # (d) MOSS-TARD -> ACE-Step 1.5 (Audio)

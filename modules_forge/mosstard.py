@@ -1,9 +1,10 @@
-"""Native MOSS-TARD (Transformative Artist Retrieval Diffusion) support for MOSS-Image.
+"""Native artist embedding / engram support for MOSS-Image (MOSS-TARD, Kromoss, and compatible tables).
 
 Implements single-file embedded engram extraction (`moss_engrams.weight` + `vocab_json`),
-standalone engram table loading, collision-safe 5,002-artist fuzzy tokenization (`by`, `@`,
-bare, `<engram:...>`), multi-artist mixing (`concat`, `blend`, `auto`), and ComfyUI-native
-`context_attention_bias` conditioning injection.
+standalone artist embedding table loading (uniform `[N, K, D]`, `[N, D]`, and variable
+per-artist `token_counts`), collision-safe fuzzy tokenization (`by`, `@`, bare, `<engram:...>`),
+multi-artist mixing (`concat`, `blend`, `auto`), and ComfyUI-native `context_attention_bias`
+conditioning injection.
 
 Adapted from the MIT-licensed reference implementations in GumGum10/ComfyUI-MossTard and
 GumGum10/sd-forge-mosstard, with zero modifications to vendored ComfyUI modules.
@@ -31,6 +32,8 @@ import comfy.utils
 logger = logging.getLogger(__name__)
 
 EMBEDDED_ENGRAM_KEY = "moss_engrams.weight"
+DEFAULT_MOSSTARD_LENGTH_COMP = 0.45
+DEFAULT_KROMOSS_LENGTH_COMP = 0.0
 
 _OUTER_WEIGHT_RE = re.compile(r"^\(\s*(.+?)\s*:\s*([0-9]*\.?[0-9]+)\s*\)$")
 _TRAILING_WEIGHT_RE = re.compile(r"^(.+?)\s*:\s*([0-9]*\.?[0-9]+)$")
@@ -733,16 +736,144 @@ def prompt_length_bias(valid_tokens: int, ref_tokens: int = 0, length_comp: floa
 @dataclass
 class LoadedEngramTable:
     path: str
-    weight: torch.Tensor       # [N, K, D] fp32 on CPU
-    tokens_per_entry: int
+    weight: torch.Tensor       # [N, K, D] (uniform) or [sum(K_i), D] (variable token_counts) fp32 on CPU
+    tokens_per_entry: int      # K > 0 for uniform tables, 0 when variable per-entry token_counts is used
     dim: int
     index: FuzzyEngramIndex
     metadata: dict[str, str]
     embedded: bool = False
+    token_counts: tuple[int, ...] | None = None
+    offsets: tuple[int, ...] | None = None
+
+    def get_vectors(self, index: int) -> torch.Tensor:
+        """Return [K_i, D] fp32 vectors for artist at `index`."""
+        if self.offsets is not None:
+            return self.weight[self.offsets[index] : self.offsets[index + 1]]
+        return self.weight[index]
+
+    def entry_token_count(self, index: int) -> int:
+        if self.token_counts is not None:
+            return self.token_counts[index]
+        return self.tokens_per_entry
+
+
+def default_length_comp_from_meta(
+    metadata: dict[str, str] | None,
+    *,
+    embedded: bool = False,
+    tokens_per_entry: int | None = None,
+) -> float:
+    """Infer default length compensation for a MOSS artist embedding table.
+
+    MOSS-TARD tables (embedded checkpoints or multi-token K=4 engrams) default to 0.45.
+    Kromoss and standalone single-token (K=1) artist tables default to 0.0.
+    """
+    meta = metadata or {}
+    for key in ("default_length_comp", "engram.default_length_comp", "mosstard.default_length_comp", "length_comp"):
+        raw = meta.get(key)
+        if raw is not None and str(raw).strip() != "":
+            try:
+                return max(0.0, float(raw))
+            except (TypeError, ValueError):
+                pass
+    if any(k.startswith(("mosstard.", "engram.")) for k in meta):
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    base_model = str(meta.get("base_model") or "").lower()
+    method = str(meta.get("method") or "").lower()
+    if "kromoss" in base_model or "requires_lora" in meta or method == "embedding_inversion":
+        return DEFAULT_KROMOSS_LENGTH_COMP
+    if embedded or (tokens_per_entry is not None and tokens_per_entry != 1):
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    return DEFAULT_KROMOSS_LENGTH_COMP
+
+
+def default_length_comp(table: LoadedEngramTable | None) -> float:
+    if table is None:
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    if table.token_counts is not None:
+        tok_hint = max(table.token_counts) if any(k != 1 for k in table.token_counts) else 1
+    else:
+        tok_hint = table.tokens_per_entry
+    return default_length_comp_from_meta(
+        table.metadata,
+        embedded=table.embedded,
+        tokens_per_entry=tok_hint,
+    )
+
+
+def default_length_comp_for_path(path: str | Path | None) -> float:
+    """Fast header-only default length_comp lookup (<1ms, zero tensor loads)."""
+    if not path:
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    p = Path(path)
+    if not p.is_file():
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    header = _read_safetensors_header(p)
+    if not header:
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    meta = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
+    tensor_keys = [k for k in header.keys() if k != "__metadata__"]
+    preferred_key = meta.get("engram.tensor_key") or meta.get("mosstard.engram_key") or EMBEDDED_ENGRAM_KEY
+    tkey = None
+    for cand in (preferred_key, EMBEDDED_ENGRAM_KEY, "weight", "engram.weight"):
+        if cand in header and isinstance(header[cand], dict):
+            tkey = cand
+            break
+    is_embedded = bool(tkey == EMBEDDED_ENGRAM_KEY or len(tensor_keys) > 2)
+    tok_hint: int | None = None
+    if tkey is not None:
+        shape = header[tkey].get("shape")
+        if isinstance(shape, list):
+            if len(shape) == 3:
+                tok_hint = int(shape[1])
+            elif len(shape) == 2:
+                raw_k = meta.get("tokens_per_artist") or meta.get("engram.tokens_per_artist")
+                if raw_k is not None:
+                    try:
+                        tok_hint = int(raw_k)
+                    except (TypeError, ValueError):
+                        tok_hint = 1
+                elif isinstance(meta.get("vocab_json"), str) and '"token_counts"' in meta["vocab_json"]:
+                    try:
+                        vj = json.loads(meta["vocab_json"])
+                        tc = vj.get("token_counts") if isinstance(vj, dict) else None
+                        if isinstance(tc, list) and tc:
+                            ints = [int(x) for x in tc]
+                            tok_hint = max(ints) if any(k != 1 for k in ints) else 1
+                        else:
+                            tok_hint = 1
+                    except Exception:
+                        tok_hint = 1
+                else:
+                    tok_hint = 1
+    return default_length_comp_from_meta(meta, embedded=is_embedded, tokens_per_entry=tok_hint)
+
+
+def default_length_comp_for_source(unet, source_choice: str | None, info=None) -> float:
+    sel = (source_choice or "Automatic").strip()
+    if sel == "Off":
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    if sel in ("", "Automatic"):
+        bundled = get_bundled_mosstard(unet)
+        if bundled is not None:
+            return default_length_comp(bundled)
+        filename = getattr(info, "filename", None)
+        if filename and os.path.isfile(filename):
+            return default_length_comp_for_path(filename)
+        return DEFAULT_MOSSTARD_LENGTH_COMP
+    if os.path.isfile(sel):
+        return default_length_comp_for_path(sel)
+    available = find_engram_tables()
+    if sel in available:
+        return default_length_comp_for_path(available[sel])
+    for name, path in available.items():
+        if os.path.basename(path) == sel or os.path.splitext(name)[0] == sel:
+            return default_length_comp_for_path(path)
+    return DEFAULT_MOSSTARD_LENGTH_COMP
 
 
 class _EngramCache:
-    """Thread-safe mtime+size keyed cache for embedded & standalone MOSS-TARD tables."""
+    """Thread-safe mtime+size keyed cache for embedded & standalone artist embedding tables."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -754,7 +885,11 @@ class _EngramCache:
         st = os.stat(real)
         return (real, st.st_mtime_ns, st.st_size)
 
-    def _load_vocab_raw(self, emb_path: Path | None, meta: dict[str, str]) -> tuple[list[str], dict[str, int], str]:
+    def _load_vocab_raw(
+        self,
+        emb_path: Path | None,
+        meta: dict[str, str],
+    ) -> tuple[list[str], dict[str, int], str, list[int] | None]:
         raw_obj: Any = None
         if emb_path is not None:
             for sidecar in (emb_path.parent / f"{emb_path.stem}_artists.json", emb_path.with_suffix(".json")):
@@ -777,6 +912,7 @@ class _EngramCache:
             raise FileNotFoundError(f"No embedded vocab_json or sidecar JSON found for {label}")
 
         version = 1
+        token_counts: list[int] | None = None
         if isinstance(raw_obj, list):
             names = [str(x) for x in raw_obj]
             counts: dict[str, int] = {}
@@ -792,13 +928,22 @@ class _EngramCache:
             else:
                 counts = {}
             exp_sha = str(raw_obj.get("sha256") or "")
+            raw_tc = raw_obj.get("token_counts")
+            if raw_tc is not None:
+                if not isinstance(raw_tc, list) or len(raw_tc) != len(names):
+                    raise ValueError(
+                        f"Artist embedding vocab token_counts length mismatch: expected {len(names)}, got {len(raw_tc) if isinstance(raw_tc, list) else type(raw_tc).__name__}"
+                    )
+                token_counts = [int(x) for x in raw_tc]
+                if any(k < 1 for k in token_counts):
+                    raise ValueError("Artist embedding vocab token_counts must contain positive integers >= 1")
         else:
-            raise ValueError("Unsupported MOSS-TARD engram vocab JSON schema")
+            raise ValueError("Unsupported artist embedding vocab JSON schema")
 
         sha = compute_vocab_sha256(names, version=version)
         if exp_sha and exp_sha != sha:
             logger.warning("MOSS-TARD vocab sha256 mismatch (expected %s, got %s)", exp_sha[:10], sha[:10])
-        return names, counts, sha
+        return names, counts, sha, token_counts
 
     def build_from_tensor(
         self,
@@ -818,29 +963,67 @@ class _EngramCache:
                     return hit
 
         tensor = raw_tensor.detach().to(device="cpu", dtype=torch.float32).clone().contiguous()
-        names, counts, sha = self._load_vocab_raw(emb_path, meta)
-        if tensor.ndim == 2:
-            k_meta = int(meta.get("tokens_per_artist") or meta.get("engram.tokens_per_artist") or "1")
-            if k_meta > 1 and tensor.shape[0] == len(names) * k_meta:
-                tensor = tensor.view(len(names), k_meta, tensor.shape[1])
-            else:
-                tensor = tensor.unsqueeze(1)
-        elif tensor.ndim != 3:
-            raise ValueError(f"Expected 2D [N, D] or 3D [N, K, D] MOSS-TARD tensor, got {tuple(tensor.shape)}")
+        names, counts, sha, token_counts = self._load_vocab_raw(emb_path, meta)
+        tc_tuple: tuple[int, ...] | None = None
+        offsets: tuple[int, ...] | None = None
 
-        if tensor.shape[0] != len(names):
-            raise ValueError(f"MOSS-TARD row mismatch: tensor has {tensor.shape[0]}, vocab has {len(names)}")
+        if tensor.ndim == 2:
+            rows, dim = int(tensor.shape[0]), int(tensor.shape[1])
+            if token_counts is not None:
+                expected_rows = sum(token_counts)
+                if rows != expected_rows:
+                    raise ValueError(
+                        f"Artist embedding row mismatch: tensor has {rows}, sum(token_counts) is {expected_rows}"
+                    )
+                tc_tuple = tuple(token_counts)
+                if len(set(token_counts)) == 1:
+                    tokens_per_entry = token_counts[0]
+                    tensor = tensor.view(len(names), tokens_per_entry, dim)
+                else:
+                    tokens_per_entry = 0
+                    prefix = [0]
+                    for c in token_counts:
+                        prefix.append(prefix[-1] + c)
+                    offsets = tuple(prefix)
+            else:
+                k_meta = int(meta.get("tokens_per_artist") or meta.get("engram.tokens_per_artist") or "1")
+                if k_meta > 1 and rows == len(names) * k_meta:
+                    tensor = tensor.view(len(names), k_meta, dim)
+                    tokens_per_entry = k_meta
+                elif len(names) == 1 and rows >= 1:
+                    tensor = tensor.unsqueeze(0)
+                    tokens_per_entry = rows
+                elif rows == len(names):
+                    tensor = tensor.unsqueeze(1)
+                    tokens_per_entry = 1
+                else:
+                    raise ValueError(f"Artist embedding row mismatch: tensor has {rows}, vocab has {len(names)}")
+        elif tensor.ndim == 3:
+            if tensor.shape[0] != len(names):
+                raise ValueError(f"Artist embedding row mismatch: tensor has {tensor.shape[0]}, vocab has {len(names)}")
+            tokens_per_entry = int(tensor.shape[1])
+            dim = int(tensor.shape[2])
+            if token_counts is not None:
+                if any(k != tokens_per_entry for k in token_counts):
+                    raise ValueError(
+                        f"3D artist embedding tensor has K={tokens_per_entry}, incompatible with variable token_counts"
+                    )
+                tc_tuple = tuple(token_counts)
+        else:
+            raise ValueError(f"Expected 2D [N, D] or 3D [N, K, D] artist embedding tensor, got {tuple(tensor.shape)}")
 
         src_str = key[0] if key is not None else (str(filename) if filename else "<in-memory>")
         idx = FuzzyEngramIndex(names=names, counts=counts, sha256=sha, source_path=src_str)
         loaded = LoadedEngramTable(
             path=src_str,
             weight=tensor,
-            tokens_per_entry=int(tensor.shape[1]),
-            dim=int(tensor.shape[2]),
+            tokens_per_entry=tokens_per_entry,
+            dim=dim,
             index=idx,
             metadata=meta,
             embedded=embedded,
+            token_counts=tc_tuple,
+            offsets=offsets,
         )
         if key is not None:
             with self._lock:
@@ -896,11 +1079,16 @@ def attach_mosstard_bundle(patcher, bundle: dict, metadata: dict | None, filenam
         dm = _unwrapped_diffusion_model(base)
         if dm is not None:
             setattr(dm, "_mosstard_table", table)
+    tok_desc = (
+        f"K={table.tokens_per_entry}"
+        if table.tokens_per_entry > 0
+        else f"K={min(table.token_counts)}..{max(table.token_counts)}"
+    )
     logger.info(
-        "Attached bundled MOSS-TARD table from %s (%d artists, K=%d, D=%d)",
+        "Attached bundled artist embedding table from %s (%d artists, %s, D=%d)",
         os.path.basename(filename or table.path),
         len(table.index.names),
-        table.tokens_per_entry,
+        tok_desc,
         table.dim,
     )
     return table
@@ -1016,7 +1204,7 @@ def search_artists_ui(query: str, source_choice: str = "Automatic") -> str:
                 continue
 
     if table is None:
-        return "No MOSS-TARD checkpoint or standalone engram table found on disk."
+        return "No artist embedding table or bundled MOSS checkpoint found on disk."
 
     hits = table.index.search(query or "", limit=15, min_score=0.35)
     if not hits:
@@ -1025,6 +1213,22 @@ def search_artists_ui(query: str, source_choice: str = "Automatic") -> str:
     for h in hits:
         lines.append(f"  {h['name']}  ({h['count']} posts | {h['kind']} {int(round(h['score'] * 100))}%)")
     return "\n".join(lines)
+
+
+def length_comp_for_source_ui(source_choice: str = "Automatic"):
+    import gradio as gr
+    from modules import sd_models, shared
+
+    sel = (source_choice or "").strip()
+    if not sel or sel == "Off":
+        return gr.update()
+    model = getattr(sd_models.model_data, "sd_model", None)
+    unet = getattr(getattr(model, "forge_objects", None), "unet", None)
+    info = getattr(model, "sd_checkpoint_info", None)
+    if info is None:
+        ckpt_title = getattr(shared.opts, "sd_model_checkpoint", None)
+        info = sd_models.checkpoint_aliases.get(ckpt_title) if ckpt_title else None
+    return gr.update(value=default_length_comp_for_source(unet, sel, info=info))
 
 
 def build_engram_prefix(
@@ -1045,12 +1249,18 @@ def build_engram_prefix(
         has_frac = len(resolved) > 1 and any(abs(r.weight - 1.0) > 1e-4 for r in resolved)
         eff_mode = "blend" if has_frac else "concat"
 
-    ids = torch.tensor([r.index for r in resolved], dtype=torch.long)
-    vecs = table.weight.index_select(0, ids)  # [M, K, D]
-    m_cnt, k_tok, dim = vecs.shape
+    entry_vecs = [table.get_vectors(r.index) for r in resolved]
+    m_cnt = len(entry_vecs)
     weights = [float(r.weight) for r in resolved]
 
     if eff_mode == "blend" and m_cnt > 1:
+        tok_counts = [int(v.shape[0]) for v in entry_vecs]
+        if len(set(tok_counts)) > 1:
+            raise ValueError(
+                f"Cannot blend artists with different token counts ({tok_counts}); use mix_mode='concat'."
+            )
+        k_tok = tok_counts[0]
+        vecs = torch.stack(entry_vecs, dim=0)  # [M, K, D]
         w = torch.tensor(weights, dtype=torch.float32).view(m_cnt, 1, 1)
         w_sum = w.sum().clamp_min(1e-8)
         mixed = (vecs * w).sum(dim=0) / w_sum
@@ -1063,24 +1273,25 @@ def build_engram_prefix(
         return mixed, [b] * k_tok
 
     if eff_mode == "blend":
-        v0 = vecs[0]
+        v0 = entry_vecs[0]
+        k_tok = int(v0.shape[0])
         if scale_vectors_by_weight and abs(weights[0] * strength - 1.0) > 1e-4:
             v0 = v0 * float(weights[0] * strength)
         b = weight_to_bias(weights[0] * strength, mapping=bias_mapping) + float(extra_bias)
         return v0, [b] * k_tok
 
     if eff_mode != "concat":
-        raise ValueError(f"Unsupported MOSS-TARD mix_mode {mode!r}; expected 'concat', 'blend', or 'auto'")
+        raise ValueError(f"Unsupported artist mix_mode {mode!r}; expected 'concat', 'blend', or 'auto'")
 
     if scale_vectors_by_weight:
-        flat = torch.cat([vecs[i] * float(weights[i] * strength) for i in range(m_cnt)], dim=0)
+        flat = torch.cat([v * float(w_i * strength) for v, w_i in zip(entry_vecs, weights)], dim=0)
     else:
-        flat = vecs.reshape(m_cnt * k_tok, dim)
+        flat = torch.cat(entry_vecs, dim=0)
 
     biases: list[float] = []
-    for w_i in weights:
+    for v, w_i in zip(entry_vecs, weights):
         b = weight_to_bias(w_i * strength, mapping=bias_mapping) + float(extra_bias)
-        biases.extend([b] * k_tok)
+        biases.extend([b] * int(v.shape[0]))
     return flat, biases
 
 
@@ -1222,7 +1433,9 @@ def configure(p, objects, recipe_arg=None, base_encoder=None):
     match_at = bool(args.get("match_at", True))
     match_bare = bool(args.get("match_bare", True))
     strip_triggers = bool(args.get("strip_triggers", True))
-    length_comp = float(args.get("length_comp", 0.45))
+    default_lc = default_length_comp(table)
+    raw_lc = args.get("length_comp")
+    length_comp = default_lc if raw_lc is None else float(raw_lc)
     extra_artists = str(args.get("extra_artists") or "").strip()
 
     box_res, _unknown, warnings = table.index.parse_engram_box(extra_artists, fuzzy_threshold=fuzzy_threshold)
@@ -1273,9 +1486,11 @@ def configure(p, objects, recipe_arg=None, base_encoder=None):
                 p.extra_generation_params["MOSS-TARD mix"] = mix_mode
             if abs(strength - 1.0) > 1e-4:
                 p.extra_generation_params["MOSS-TARD strength"] = round(strength, 3)
+            if abs(length_comp - default_lc) > 1e-4:
+                p.extra_generation_params["MOSS-TARD length comp"] = round(length_comp, 3)
             if extra_artists:
                 p.extra_generation_params["MOSS-TARD extra"] = extra_artists
-            logger.info("[MOSS-TARD] Applied (%s, str=%.2f): %s", mix_mode, strength, summary)
+            logger.info("[MOSS-TARD] Applied (%s, str=%.2f, lc=%.2f): %s", mix_mode, strength, length_comp, summary)
         return cond_list
 
     return encode_positive, None

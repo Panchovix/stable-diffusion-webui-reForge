@@ -258,8 +258,10 @@ HINTS = {
             'recipes': {'slg': {'double_layers': '', 'single_layers': '22', 'start_percent': 0.0, 'end_percent': 0.5}, 'edit': {'edit_format': 'Moss-Image-Edit'}},
         },
         'variants': {
-            'mosstard': {
-                'match': 'mosstard',
+            'Embeddings (artists)': {
+                'header_key': 'moss_engrams.weight',
+                'match_regex': r'mosstard|kromoss',
+                'aliases': ('mosstard',),
                 'defaults': {
                     'steps': 22, 'cfg': 3.2, 'sampler': 'euler', 'scheduler': 'simple', 'shift': 5.0,
                     'recipes': {'slg': None, 'edit': {'edit_format': 'Moss-Image-Edit'}},

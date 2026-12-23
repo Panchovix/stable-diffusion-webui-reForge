@@ -107,7 +107,7 @@ def check_defaults_and_rows(data):
 
     model = _make_family_stub('MOSSImage', shift=5.0)
     watched = [x.value for x in fc.watched]
-    assert len(c.optional_rows) == 6 and all(row.visible is False for row in c.optional_rows)
+    assert len(c.optional_rows) == 7 and all(row.visible is False for row in c.optional_rows)
     assert set(c.optional_rows).issubset(fc.outputs())
     with mock.patch.object(fc, 'loaded', return_value=(model, model.family, None)), mock.patch.object(fc, '_mosstard_state') as artist:
         artist.return_value = False, ['Off'], 'Off'
