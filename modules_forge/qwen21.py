@@ -15,7 +15,7 @@ def reference_side_limit(value):
     return value
 
 
-def reference_encoder(vae, images, resolution=1024, *, max_side=0):
+def reference_encoder(vae, images, resolution=1024, *, max_side=0, init_latent=None):
     """Share the reference VAE encodes across both prompts and all schedule segments."""
     from modules_forge import prompt_route
 
@@ -29,7 +29,7 @@ def reference_encoder(vae, images, resolution=1024, *, max_side=0):
     # TextEncodeQwenImage21 aligns the vision grid and VAE grid. Keep input
     # order and the output size chosen by the WebUI, including in img2img.
     vision, latents = [], []
-    for image in images:
+    for index, image in enumerate(images):
         pixels = image[:1]
         h, w = pixels.shape[1:3]
         scale = resolution / math.sqrt(w * h) if resolution else 1
@@ -42,7 +42,10 @@ def reference_encoder(vae, images, resolution=1024, *, max_side=0):
         if pixels.shape[-1] == 4:
             rgb = 1.0 + pixels[..., 3:] * (rgb - 1.0)
         vision.append(rgb)
-        latents.append(vae.encode(pixels))
+        if index == 0 and init_latent is not None and (width, height) == (w, h):
+            latents.append(init_latent)
+        else:
+            latents.append(vae.encode(pixels))
 
     def encode(clip, route, text):
         tokens = clip.tokenize(prompt_route.text(route, text), images=vision, keep_vision=False, prevent_empty_text=True)

@@ -110,6 +110,11 @@ def resolution_mu(spec, width, height):
 
 _UNSET = object()
 _KLEIN_REFERENCE_MAX_SIDE = 4096
+_INIT_REFERENCE_OPTIONS = {
+    'QwenImage21': ('qwen21_do_reference', False, 'Qwen 2.1 input reference'),
+    'Krea2': ('krea2_do_reference', False, 'Krea 2 input reference'),
+    'MOSSImage': ('moss_do_reference', 'Disable', 'MOSS reference method'),
+}
 
 
 def shift(p, family, unet, variant=None, silent=False, silent_notices=False):
@@ -167,7 +172,12 @@ def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=
     edit_latents = getattr(p, '_edit_reference_latents', None)
     if edit_family and edit_latents is None:
         edit_latents = edit_references(p, family, clip, init=getattr(p, 'init_latent', None))
-    encoder = (None if edit_family else references(p, family)) or audio_encoder(p, family, variant, seed=seed, on_seconds=on_seconds)
+    encoder = None
+    if not edit_family:
+        encoder = _UNSET if getattr(p, 'is_hr_pass', False) else getattr(p, '_reference_encoder', _UNSET)
+        if encoder is _UNSET:
+            encoder = references(p, family)
+    encoder = encoder or audio_encoder(p, family, variant, seed=seed, on_seconds=on_seconds)
     vid_encoder = video(p, family)
     pos_dual, neg_dual = dual_encoder(p, family, getattr(p.sd_model, 'forge_objects', None), base_encoder=encoder)
     try:
@@ -379,7 +389,12 @@ def init_latent(p, pixels, mask=None):
     vae = apply_vae_tiling(p.sd_model.forge_objects.vae, tiling)
     latent = encode(vae, pixels)
     p._klein_init_reference = None
+    p._init_reference = None
     family = p.sd_model.family
+    if init_reference_option(family) not in (None, False, 'Disable'):
+        # Retain the first input before latent resizing or scripts can change the sampling latent.
+        first = pixels[:1].movedim(1, -1).to(device='cpu', dtype=torch.float32).clone()
+        p._init_reference = (first, latent[:1].clone())
     if getattr(family, 'cls', None) == 'Flux2' and 'reference_latent' in family.recipes:
         from modules import shared
 
@@ -890,7 +905,78 @@ def patch_edit_model(p, family, unet):
     return unet
 
 
-def references(p, family):
+def init_reference_option(family):
+    from modules import shared
+
+    option = _INIT_REFERENCE_OPTIONS.get(getattr(family, 'cls', None))
+    return None if option is None else getattr(shared.opts, option[0], option[1])
+
+
+def reference_vision(p, family):
+    role, encoder = {
+        'QwenImage21': ('qwen3vl_8b', 'Qwen3-VL-8B'),
+        'Krea2': ('qwen3vl_4b', 'Qwen3-VL-4B'),
+        'MOSSImage': ('qwen35_9b', 'Qwen3.5-9B'),
+    }[family.cls]
+    clip = getattr(p.sd_model.forge_objects, 'clip', None)
+    model = getattr(clip, 'cond_stage_model', None)
+    if model is None:
+        return
+    transformer = getattr(getattr(model, role, None), 'transformer', None)
+    if getattr(transformer, 'visual', None) is None or getattr(model, 'reforge_has_vision', None) is False:
+        raise ValueError(f'{label(family)} reference images require the {encoder} text encoder with vision weights.')
+
+
+class _ReferenceVAE:
+    """Share ordered VAE encodes across prompts that use the same edit recipe."""
+
+    def __init__(self, vae, latents, init, minimum_side):
+        self.vae = vae
+        self.latents = latents
+        self.init = init
+        self.minimum_side = minimum_side
+        self.index = 0
+
+    def encode(self, pixels):
+        self.index += 1
+        if self.index > len(self.latents):
+            if min(pixels.shape[1:3]) < self.minimum_side:
+                raise ValueError(f'reference image {self.index} is smaller than the VAE minimum side of {self.minimum_side} pixels')
+            # The edit recipe can resize inputs before calling the VAE.
+            if self.index == 1 and self.init is not None and pixels.shape == self.init[0].shape:
+                latent = self.init[1]
+            else:
+                latent = self.vae.encode(pixels)
+            self.latents.append(latent)
+        return self.latents[self.index - 1]
+
+
+def moss_edit_args(p, family, args, pixels, option):
+    import math
+    from modules_forge.comfy_recipes.moss_image import EDIT_FORMATS
+
+    if option != 'Disable' and (not isinstance(option, str) or option not in EDIT_FORMATS):
+        raise ValueError(f'{label(family)} reference method {option!r} must be Disable or one of {", ".join(EDIT_FORMATS)}')
+    explicit = (getattr(p, 'recipes', None) or {}).get('edit')
+    explicit_format = isinstance(explicit, str) or isinstance(explicit, dict) and 'edit_format' in explicit
+    if option != 'Disable' and not explicit_format:
+        args = dict(args, edit_format=option)
+    fmt = args.get('edit_format')
+    if not isinstance(fmt, str) or fmt not in EDIT_FORMATS:
+        raise ValueError(f'recipe edit: edit_format must be one of {", ".join(EDIT_FORMATS)}')
+    strength = args.get('image_strength', 1.0)
+    if type(strength) not in (float, int) or not math.isfinite(strength) or strength < 0:
+        raise ValueError('recipe edit: image_strength must be a finite non-negative number')
+    if EDIT_FORMATS[fmt][1] and strength > 0:
+        reference_vision(p, family)
+        for i, px in enumerate(pixels, 1):
+            h, w = px.shape[1:3]
+            if round(min(h, w) * min(1.0, 384 / math.sqrt(h * w))) < 1:
+                raise ValueError(f'{label(family)} reference image {i} has an aspect ratio too large for vision preprocessing')
+    return args
+
+
+def references(p, family, vae=None):
     import inspect
     from modules_forge import family_hints, prompt_route
 
@@ -898,35 +984,80 @@ def references(p, family):
     images = getattr(p, 'reference_images', None) or []
     encode, cond = active(p, family, 'encode')[:1], active(p, family, 'cond')
     takes_latent = any('latent' in inspect.signature(function).parameters for _, function, _ in cond)
-    if not images or not encode and not takes_latent:
+    cls = getattr(family, 'cls', None)
+    hires = getattr(p, 'is_hr_pass', False)
+    img2img = not hires and getattr(p, 'init_latent', None) is not None
+    option = init_reference_option(family)
+    init = getattr(p, '_init_reference', None) if img2img and encode and option not in (None, False, 'Disable') else None
+    settings = _INIT_REFERENCE_OPTIONS.get(cls)
+    if img2img and settings is not None:
+        p.extra_generation_params[settings[2]] = settings[1] if init is None else option
+    if (not images and init is None) or not encode and not takes_latent:
         taken = 'reference_images' in cond_inputs(p, family) or any('ref_images' in inspect.signature(function).parameters for _, function, _ in active(p, family, 'video')[:1])
         if images and not taken:
             notice(p, f'{label(family)} has no recipe that takes reference images: {len(images)} ignored')
         return None
     pixels = [read_input(f'reference_images[{i}]', picture, x) for i, x in enumerate(images)]
     p._reference_pixels = pixels
-    vae = p.sd_model.forge_objects.vae
-    prepare = encode and family_hints.RECIPES[encode[0][0]].get('prepare')
-    if (takes_latent or prepare) and getattr(vae, 'first_stage_model', None) is not None:
+    if init is not None:
+        pixels = [init[0], *pixels]
+    if vae is None or init is None:
+        vae = p.sd_model.forge_objects.vae
+    name, function, args = encode[0] if encode else (None, None, None)
+    prepare = encode and family_hints.RECIPES[name].get('prepare')
+    moss_edit = cls == 'MOSSImage' and name == 'edit'
+    image_key = 'Hires reference images' if hires else 'Reference images'
+    optimized_edit = init is not None or moss_edit and option != 'Disable'
+    if moss_edit:
+        args = moss_edit_args(p, family, args, pixels, option)
+        fmt = args['edit_format']
+        p.extra_generation_params['MOSS edit format'] = fmt
+        p.extra_generation_params.setdefault('MOSS reference method', 'Disable')
+        if init is not None:
+            p.extra_generation_params['MOSS reference method'] = fmt
+        strength = args.get('image_strength', 1.0)
+        if strength != 1.0:
+            p.extra_generation_params['MOSS edit image strength'] = strength
+    elif name == 'qwen21_edit' or cls == 'Krea2' and name == 'qwen_edit_plus':
+        reference_vision(p, family)
+        if cls == 'Krea2':
+            if init is not None:
+                if len(pixels) > 3:
+                    raise ValueError('Krea 2 takes at most three reference images including the img2img input')
+                import math
+
+                for i, px in enumerate(pixels, 1):
+                    h, w = px.shape[1:3]
+                    resized = round(128 * min(h, w) / math.sqrt(h * w)) * 8
+                    if resized < family.latent['spatial']:
+                        raise ValueError(f'Krea 2 reference image {i} has an aspect ratio too large for VAE preprocessing')
+            method = next((a.get('reference_latents_method') for n, _, a in cond if n == 'style_ref'), None)
+            p.extra_generation_params['Krea 2 reference method'] = method or 'Disabled'
+    if (takes_latent or prepare or optimized_edit) and getattr(vae, 'first_stage_model', None) is not None:
         from modules import sd_vae
         sd_vae.apply_vae_reflective_padding(vae)
+    if moss_edit or prepare or init is not None or cls == 'Krea2' and name == 'qwen_edit_plus':
+        p.extra_generation_params[image_key] = len(pixels)
+    if init is not None:
+        p.extra_generation_params['Init image reference'] = True
     if prepare:
-        name, function, args = encode[0]
         inputs = dict(vae=vae, images=pixels)
         if name == 'qwen21_edit':
             from modules import shared
-            limit = shared.opts.reference_max_side
-            inputs['max_side'] = limit
+            from modules_forge.qwen21 import reference_side_limit
+
+            limit = reference_side_limit(shared.opts.reference_max_side)
+            inputs.update(max_side=limit, init_latent=None if init is None else init[1])
             if limit:
                 p.extra_generation_params['Reference max side'] = limit
-        encoder = call(name, function, **keywords(name, inputs, args))
-        p.extra_generation_params['Reference images'] = len(pixels)
-        return encoder
+            p.extra_generation_params['Qwen 2.1 reference resolution'] = args.get('resolution', 1024)
+        return call(name, function, **keywords(name, inputs, args))
     latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []
+
+    encoded = []
 
     def encoder(clip, route, text):
         if encode:
-            name, function, args = encode[0]
             params = inspect.signature(function).parameters
             # an images dictionary, a single image like TextEncodeQwenImageEdit, or image1, image2... like TextEncodeQwenImageEditPlus
             if 'images' in params:
@@ -937,15 +1068,16 @@ def references(p, family):
                 given = {'image': pixels[0]}
             else:
                 given = {f'image{i + 1}': x for i, x in enumerate(pixels)}
-            out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, dict(given, vae=vae), args))
+            ref_vae = _ReferenceVAE(vae, encoded, init, family.latent['spatial']) if optimized_edit else vae
+            out = call(name, function, clip, prompt_route.text(route, text), **keywords(name, dict(given, vae=ref_vae), args))
         else:
             out = prompt_route.encode(clip, route, text)
-        for name, function, args in cond:
-            if 'latent' not in inspect.signature(function).parameters:
-                out = call(name, function, out, **args)
+        for cond_name, cond_function, cond_args in cond:
+            if 'latent' not in inspect.signature(cond_function).parameters:
+                out = call(cond_name, cond_function, out, **cond_args)
                 continue
             for latent in latents:
-                out = call(name, function, out, latent, **args)
+                out = call(cond_name, cond_function, out, latent, **cond_args)
         return out
     return encoder
 
@@ -1205,6 +1337,30 @@ def pasted_recipes(params):
         resolution = str(params.get('Klein reference resolution', ''))
         if resolution.isascii() and resolution.isdecimal() and len(resolution) <= 4 and 0 < int(resolution) <= _KLEIN_REFERENCE_MAX_SIDE:
             found['reference_latent'] = {'resolution': int(resolution)}
+    elif params.get('Family') == 'QwenImage21':
+        resolution = str(params.get('Qwen 2.1 reference resolution', ''))
+        if resolution.isascii() and resolution.isdecimal() and len(resolution) <= 4 and int(resolution) <= 4096 and int(resolution) % 32 == 0:
+            found['qwen21_edit'] = {'resolution': int(resolution)}
+    elif params.get('Family') == 'MOSSImage':
+        import math
+        from modules_forge.comfy_recipes.moss_image import EDIT_FORMATS
+
+        fmt = params.get('MOSS edit format')
+        if isinstance(fmt, str) and fmt in EDIT_FORMATS:
+            found['edit'] = {'edit_format': fmt}
+            try:
+                strength = float(params.get('MOSS edit image strength', 1.0))
+            except (ValueError, TypeError):
+                strength = 1.0
+            if math.isfinite(strength) and strength >= 0 and strength != 1.0:
+                found['edit']['image_strength'] = strength
+    elif params.get('Family') == 'Krea2':
+        method = params.get('Krea 2 reference method')
+        allowed = family_hints.RECIPES['style_ref']['choices']['reference_latents_method']
+        if method == 'Disabled':
+            found.update(qwen_edit_plus={}, style_ref=None)
+        elif method in allowed:
+            found.update(qwen_edit_plus={}, style_ref={'reference_latents_method': method})
     return found
 
 
@@ -2127,6 +2283,7 @@ def generate(p):
         return _generate(p)
     finally:
         p._edit_reference_latents = None
+        p._reference_encoder = _UNSET
 
 
 def _generate(p):
@@ -2138,8 +2295,11 @@ def _generate(p):
     family = p.sd_model.family
     p.native_seconds = None
     p._reference_pixels = None
-    if getattr(family, 'cls', None) in ('Flux2', 'Anima'):
-        for key in ('Reference images', 'Init image reference', 'Hires reference images', 'Klein reference resolution'):
+    cls = getattr(family, 'cls', None)
+    if cls in ('Flux2', 'Anima') or cls in _INIT_REFERENCE_OPTIONS:
+        for key in ('Reference images', 'Init image reference', 'Hires reference images', 'Klein reference resolution',
+                    'Qwen 2.1 reference resolution', 'Krea 2 reference method', 'Reference max side', 'MOSS edit format', 'MOSS edit image strength',
+                    *[entry[2] for entry in _INIT_REFERENCE_OPTIONS.values()]):
             p.extra_generation_params.pop(key, None)
     if getattr(p, 'init_latent', None) is None:
         p.native_inpaint_cond = None
@@ -2221,8 +2381,10 @@ def _generate(p):
         groups = batches(p.prompts, p.negative_prompts)
         p_seeds = getattr(p, 'seeds', None)
         scheduled, group_seconds = [], []
-        if getattr(family, 'cls', None) in ('Flux2', 'Anima'):
+        if cls in ('Flux2', 'Anima'):
             p._edit_reference_latents = edit_references(p, family, objects.clip, vae, init=getattr(p, 'init_latent', None))
+        elif getattr(p, '_init_reference', None) is not None or cls == 'MOSSImage' and init_reference_option(family) != 'Disable':
+            p._reference_encoder = references(p, family, vae)
         for g in groups:
             g_sec = [None]
             g_seed = int(p_seeds[g[0]]) if p_seeds and g[0] < len(p_seeds) else (int(p_seeds[0]) if p_seeds else int(getattr(p, 'seed', 0) or 0))

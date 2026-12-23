@@ -266,6 +266,11 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
                     raise ValueError(f'Conflicting embedded tokenizer: {key}')
                 tokenizer_data[key] = value
         state_dicts.append(sd)
+    # The Qwen classes may instantiate a visual module with a text-only checkpoint.
+    if family.cls in ('QwenImage21', 'Krea2', 'MOSSImage'):
+        has_vision = any(key.startswith(('visual.', 'model.visual.')) for sd in state_dicts for key in sd)
+    else:
+        has_vision = None
     if gguf_paths:
         gguf_patcher.classic_notice()
     te_opt = forge_loader.text_encoder_dtype_option()
@@ -276,6 +281,8 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
     te_is_cpu = multigpu.has_gpu() and getattr(options.get('load_device'), 'type', None) == 'cpu'
     with forge_loader.comfy_load_overrides(te_dtype_opt=override_te):
         clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(disable_dynamic or gguf_paths or te_is_cpu))
+    if has_vision is not None:
+        clip.cond_stage_model.reforge_has_vision = has_vision
     if gguf_paths:
         gguf_patcher.adopt(clip.patcher, clip.cond_stage_model, '+'.join(sorted(set(labels))))
     check_text_encoder(family, clip, paths)
