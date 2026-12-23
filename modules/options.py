@@ -316,6 +316,10 @@ class Options:
         if isinstance(self.data.get('ui_reorder'), str) and self.data.get('ui_reorder') and "ui_reorder_list" not in self.data:
             self.data['ui_reorder_list'] = [i.strip() for i in self.data.get('ui_reorder').split(',')]
 
+        if isinstance(self.data.get('res_step'), str):
+            raw_step = self.data['res_step'].strip()
+            self.data['res_step'] = int(raw_step) if raw_step in ("8", "16", "32", "64", "128", "256") else 8
+
         if self.data.get('sd_sampling') == "ldm patched (Comfy)":
             print('Warning: the "ldm patched (Comfy)" sampling backend saved in the settings no longer exists, A1111 samplers use the A1111 implementation', file=sys.stderr)
 

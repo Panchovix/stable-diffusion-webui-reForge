@@ -12,13 +12,18 @@ ROLES = {'audio_vae': 'sd_audio_vae', 'latent_upscaler': 'sd_latent_upscaler', '
 INDEX_ROLES = {'audio_vae': 'vae', 'latent_upscaler': 'upscaler', 'clip_vision': 'clip_vision', 'audio_encoder': 'audio_encoder'}
 CLIP_OPTIONS = ('CLIP_stop_at_last_layers', 'sdxl_clip_l_skip', 'emphasis', 'comma_padding_backtrack', 'pad_cond_uncond', 'pad_cond_uncond_v0')
 SIZE_STEP = 8
+RES_STEP_VALUES = (8, 16, 32, 64, 128, 256)
 
 
 def resolution_step(family=None):
     """UI-only granularity, independent of the sizes accepted by API and recipes."""
     required = getattr(family, "size_multiple", None) or SIZE_STEP
-    step = str(getattr(shared.opts, "res_step", "Auto"))
-    return math.lcm(required, int(step)) if step in ("8", "16", "32", "64", "128", "256") else required
+    raw = getattr(shared.opts, "res_step", SIZE_STEP)
+    try:
+        step = int(raw)
+    except (TypeError, ValueError):
+        return required
+    return math.lcm(required, step) if step in RES_STEP_VALUES else required
 
 
 VIDEO_KINDS = ('video', 'av')

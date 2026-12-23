@@ -46,11 +46,35 @@ def run_checks():
         assert getattr(shared.opts, key) is True, key
     for key in ("confirm_leave", "video_save_frames", "img2img_batch_use_original_name"):
         assert getattr(shared.opts, key) is False, key
+    assert type(shared.opts.get_default("res_step")) is int and shared.opts.get_default("res_step") == 8
+    assert type(shared.opts.res_step) is int and shared.opts.res_step == 8
     assert family_controls.resolution_step() == 8
     assert family_controls.resolution_step(SimpleNamespace(size_multiple=16)) == 16
-    with patch.dict(shared.opts.data, res_step="32"):
+    assert family_controls.resolution_step(SimpleNamespace(size_multiple=32)) == 32
+    with patch.dict(shared.opts.data, res_step=32):
         assert family_controls.resolution_step(SimpleNamespace(size_multiple=16)) == 32
         assert family_controls.resolution_step(SimpleNamespace(size_multiple=64)) == 64
+    with patch.dict(shared.opts.data, res_step="32"):
+        assert family_controls.resolution_step(SimpleNamespace(size_multiple=16)) == 32
+
+    import io, json as _json
+    from contextlib import redirect_stderr
+    from modules import options as _options, ui_settings as _ui_settings
+    with tempfile.TemporaryDirectory() as _td:
+        for raw_val, expected_val in [("Auto", 8), ("64", 64), (32, 32), ("invalid", 8)]:
+            cfg_file = Path(_td) / "config.json"
+            cfg_file.write_text(_json.dumps({"res_step": raw_val}), encoding="utf-8")
+            o = _options.Options(shared.opts.data_labels, shared.opts.restricted_opts)
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                o.load(str(cfg_file))
+            assert type(o.res_step) is int and o.res_step == expected_val, (raw_val, o.res_step)
+            assert "bad setting value: res_step" not in buf.getvalue(), buf.getvalue()
+    import gradio as _gr
+    with _gr.Blocks(analytics_enabled=False):
+        rc = _ui_settings.create_setting_component("res_step")
+    assert isinstance(rc, _gr.Radio) and type(rc.value) is int and rc.value == 8
+    assert [v for _, v in rc.choices] == [8, 16, 32, 64, 128, 256], rc.choices
 
     items = ["Automatic", "None", "TE: sub/clip", "TE: alternate/clip", "TE: pack/uq", r"vae\ae", "TE: a/a + TE: b/b"]
     assert shared_items.module_choices(items) == items
