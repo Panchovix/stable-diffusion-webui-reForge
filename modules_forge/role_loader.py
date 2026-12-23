@@ -183,6 +183,28 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
     return patcher
 
 
+REFERENCE_ENCODERS = {
+    'QwenImage21': ('qwen3vl_8b', 'Qwen3-VL-8B'),
+    'Krea2': ('qwen3vl_4b', 'Qwen3-VL-4B'),
+    'MOSSImage': ('qwen35_9b', 'Qwen3.5-9B'),
+}
+
+
+def checkpoint_vision_roles(sd, prefix="text_encoders."):
+    # Capture before Comfy consumes the state dict. A visual submodule can
+    # exist even when the checkpoint only supplied text weights.
+    prefixes = tuple(f"{prefix}{role}.transformer.visual." for role, _ in REFERENCE_ENCODERS.values())
+    return {key[len(prefix):].partition(".")[0] for key in sd if key.startswith(prefixes)}
+
+
+def mark_checkpoint_vision(clip, roles):
+    model = getattr(clip, "cond_stage_model", None)
+    for role, _ in REFERENCE_ENCODERS.values():
+        if getattr(model, role, None) is not None:
+            model.reforge_has_vision = role in roles
+            break
+
+
 def clip_type(family):
     return getattr(comfy.sd.CLIPType, family.clip_type or 'STABLE_DIFFUSION')
 
@@ -267,7 +289,7 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
                 tokenizer_data[key] = value
         state_dicts.append(sd)
     # The Qwen classes may instantiate a visual module with a text-only checkpoint.
-    if family.cls in ('QwenImage21', 'Krea2', 'MOSSImage'):
+    if getattr(family, 'cls', None) in REFERENCE_ENCODERS:
         has_vision = any(key.startswith(('visual.', 'model.visual.')) for sd in state_dicts for key in sd)
     else:
         has_vision = None

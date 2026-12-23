@@ -111,7 +111,7 @@ def resolution_mu(spec, width, height):
 _UNSET = object()
 _KLEIN_REFERENCE_MAX_SIDE = 4096
 _INIT_REFERENCE_OPTIONS = {
-    'QwenImage21': ('qwen21_do_reference', False, 'Qwen 2.1 input reference'),
+    'QwenImage21': ('qwen21_do_reference', False, 'QwenImage21 input reference'),
     'Krea2': ('krea2_do_reference', False, 'Krea 2 input reference'),
     'MOSSImage': ('moss_do_reference', 'Disable', 'MOSS reference method'),
 }
@@ -913,11 +913,9 @@ def init_reference_option(family):
 
 
 def reference_vision(p, family):
-    role, encoder = {
-        'QwenImage21': ('qwen3vl_8b', 'Qwen3-VL-8B'),
-        'Krea2': ('qwen3vl_4b', 'Qwen3-VL-4B'),
-        'MOSSImage': ('qwen35_9b', 'Qwen3.5-9B'),
-    }[family.cls]
+    from modules_forge import role_loader
+
+    role, encoder = role_loader.REFERENCE_ENCODERS[family.cls]
     clip = getattr(p.sd_model.forge_objects, 'clip', None)
     model = getattr(clip, 'cond_stage_model', None)
     if model is None:
@@ -1050,7 +1048,7 @@ def references(p, family, vae=None):
             inputs.update(max_side=limit, init_latent=None if init is None else init[1])
             if limit:
                 p.extra_generation_params['Reference max side'] = limit
-            p.extra_generation_params['Qwen 2.1 reference resolution'] = args.get('resolution', 1024)
+            p.extra_generation_params['QwenImage21 reference resolution'] = args.get('resolution', 1024)
         return call(name, function, **keywords(name, inputs, args))
     latents = [{'samples': vae.encode(x)} for x in pixels] if takes_latent else []
 
@@ -1338,7 +1336,7 @@ def pasted_recipes(params):
         if resolution.isascii() and resolution.isdecimal() and len(resolution) <= 4 and 0 < int(resolution) <= _KLEIN_REFERENCE_MAX_SIDE:
             found['reference_latent'] = {'resolution': int(resolution)}
     elif params.get('Family') == 'QwenImage21':
-        resolution = str(params.get('Qwen 2.1 reference resolution', ''))
+        resolution = str(params.get('QwenImage21 reference resolution', ''))
         if resolution.isascii() and resolution.isdecimal() and len(resolution) <= 4 and int(resolution) <= 4096 and int(resolution) % 32 == 0:
             found['qwen21_edit'] = {'resolution': int(resolution)}
     elif params.get('Family') == 'MOSSImage':
@@ -2298,7 +2296,7 @@ def _generate(p):
     cls = getattr(family, 'cls', None)
     if cls in ('Flux2', 'Anima') or cls in _INIT_REFERENCE_OPTIONS:
         for key in ('Reference images', 'Init image reference', 'Hires reference images', 'Klein reference resolution',
-                    'Qwen 2.1 reference resolution', 'Krea 2 reference method', 'Reference max side', 'MOSS edit format', 'MOSS edit image strength',
+                    'QwenImage21 reference resolution', 'Krea 2 reference method', 'Reference max side', 'MOSS edit format', 'MOSS edit image strength',
                     *[entry[2] for entry in _INIT_REFERENCE_OPTIONS.values()]):
             p.extra_generation_params.pop(key, None)
     if getattr(p, 'init_latent', None) is None:

@@ -331,7 +331,10 @@ class CheckpointTextEncoder(SdTextEncoder):
                 )
             
             # Load weights
+            from modules_forge import role_loader
+            vision_roles = role_loader.checkpoint_vision_roles(clip_sd, prefix="")
             m, u = clip.load_sd(clip_sd, full_model=True)
+            role_loader.mark_checkpoint_vision(clip, vision_roles)
             if len(m) > 0:
                 # Filter out expected missing keys
                 m_filter = list(filter(

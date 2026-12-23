@@ -739,6 +739,14 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
         return out[0]
 
 
+def _load_checkpoint_parts(sd, **kwargs):
+    roles = role_loader.checkpoint_vision_roles(sd) if kwargs.get("output_clip") else None
+    out = _comfy.load_state_dict_guess_config(sd, **kwargs)
+    if roles is not None and out is not None and out[1] is not None:
+        role_loader.mark_checkpoint_vision(out[1], roles)
+    return out
+
+
 def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=False):
     from modules import model_dirs
     from modules_forge import vae_nan
@@ -750,7 +758,7 @@ def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=Fal
     ):
         sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
         sd = _comfy.convert_checkpoint(sd)
-        out = _comfy.load_state_dict_guess_config(
+        out = _load_checkpoint_parts(
             sd,
             output_model=False,
             output_vae=False,
@@ -842,7 +850,7 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
         metadata=metadata,
     )
     if not (compile_at_load or is_cpu or separate_vae):
-        return _comfy.load_state_dict_guess_config(sd, output_model=True, **parts)
+        return _load_checkpoint_parts(sd, output_model=True, **parts)
     # torch.compile or CPU UNet need classic weights on the UNet while keeping TE/VAE independent,
     # and a separate VAE device needs load_state_dict_guess_config called without model_options["load_device"]=unet_device.
     with torch.inference_mode(False):
@@ -877,7 +885,7 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
         te_model_options=te_opts,
         metadata=metadata,
     )
-    rest = _comfy.load_state_dict_guess_config(sd, output_model=False, **rest_parts)
+    rest = _load_checkpoint_parts(sd, output_model=False, **rest_parts)
     return (model[0],) + tuple(rest[1:])
 
 

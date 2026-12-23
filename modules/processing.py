@@ -465,6 +465,7 @@ class StableDiffusionProcessing:
     def close(self):
         self.sampler = None
         self._klein_init_reference = None
+        self._init_reference = None
         self.c = None
         self.uc = None
         if not opts.persistent_cond_cache:

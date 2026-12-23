@@ -87,6 +87,38 @@ def run_checks():
             patched['passes'].assert_called_once()
         assert p._reference_encoder is pipe._UNSET
 
+    # An embedded encoder may instantiate visual even when the file lacks
+    # vision weights. The loader consumes the original mapping in place.
+    from modules_forge import forge_loader, role_loader
+
+    for cls, (role, name) in role_loader.REFERENCE_ENCODERS.items():
+        family = SimpleNamespace(cls=cls, label=name)
+        model = SimpleNamespace(**{role: SimpleNamespace(transformer=SimpleNamespace(visual=object()))})
+        clip = SimpleNamespace(cond_stage_model=model)
+        processing = SimpleNamespace(sd_model=SimpleNamespace(forge_objects=SimpleNamespace(clip=clip)))
+        prefix = f"text_encoders.{role}.transformer."
+
+        def fake_load(weights, **kwargs):
+            weights.clear()
+            return None, clip, None, None
+
+        for vision in (False, True):
+            sd = {prefix + "model.embed_tokens.weight": None, "text_encoders.other.transformer.visual.dummy": None}
+            if vision:
+                sd[prefix + "visual.patch_embed.proj.weight"] = None
+            with mock.patch.object(forge_loader._comfy, "load_state_dict_guess_config", fake_load):
+                forge_loader._load_checkpoint_parts(sd, output_clip=True)
+            assert not sd and model.reforge_has_vision is vision
+            if vision:
+                pipe.reference_vision(processing, family)
+            else:
+                try:
+                    pipe.reference_vision(processing, family)
+                except ValueError as error:
+                    assert name in str(error) and "vision weights" in str(error)
+                else:
+                    raise AssertionError(cls)
+
     qwen, moss, krea = supported_models.QwenImage21, supported_models.MOSSImage, supported_models.Krea2
     moss_formats = {'ai-toolkit': 'index_timestep_zero_isolated', 'Moss-Image-Edit': 'index_timestep_zero_text_start',
                     'ai-toolkit (kv_cache off)': 'index_timestep_zero'}
@@ -97,7 +129,7 @@ def run_checks():
                            krea2_do_reference=True, reference_max_side=0)
     with mock.patch.object(shared, 'opts', opts):
         for cls, recipe, size, one_resize, field in (
-            (qwen, {'qwen21_edit': 0}, 128, (64, 64), 'Qwen 2.1 input reference'),
+            (qwen, {'qwen21_edit': 0}, 128, (64, 64), 'QwenImage21 input reference'),
             (moss, None, 64, (64, 64), 'MOSS reference method'),
             (krea, None, 1024, (1024, 1024), 'Krea 2 input reference'),
         ):
@@ -128,7 +160,7 @@ def run_checks():
         opts.qwen21_do_reference = False
         opts.moss_do_reference = 'Disable'
         opts.krea2_do_reference = False
-        for cls, recipe, setting, expected in ((qwen, 'qwen21_edit', 'Qwen 2.1 input reference', False),
+        for cls, recipe, setting, expected in ((qwen, 'qwen21_edit', 'QwenImage21 input reference', False),
                                                (moss, 'edit', 'MOSS reference method', 'Disable'),
                                                (krea, 'qwen_edit_plus', 'Krea 2 input reference', False)):
             p = request(cls, explicit=images[:1])
@@ -220,6 +252,27 @@ def run_checks():
         p.firstpass_image = images[0]
         assert all('reference_latents' not in m for m in conds(p))
         assert p.sd_model.forge_objects.vae.calls == []
+
+    # Test the actual infotext parser: dotted names can lose their prefix.
+    from modules import infotext_utils
+    from modules_forge import family_controls
+    from modules_forge.comfy_recipes.moss_image import EDIT_FORMATS
+
+    assert set(family_controls.MOSS_REFERENCE_METHODS) == {'Disable', *EDIT_FORMATS}
+    assert not shared.opts.qwen21_do_reference and not shared.opts.krea2_do_reference
+    assert shared.opts.moss_do_reference == 'Disable'
+    for family, key, value, fields in (
+        ('QwenImage21', 'qwen21_do_reference', True, 'QwenImage21 reference resolution: 512'),
+        ('Krea2', 'krea2_do_reference', True, 'Krea 2 reference method: Disabled'),
+        ('MOSSImage', 'moss_do_reference', 'ai-toolkit (kv_cache off)', 'MOSS edit format: ai-toolkit (kv_cache off)'),
+    ):
+        label = shared.opts.data_labels[key].infotext
+        text = f'cup\nSteps: 5, Sampler: Euler, Family: {family}, {label}: {value}, {fields}'
+        parsed = infotext_utils.parse_generation_parameters(text)
+        overrides = infotext_utils.get_override_settings(parsed)
+        assert (label, key, value) in overrides, (family, parsed)
+        assert infotext_utils.create_override_settings_dict([f'{label}: {value}'])[key] == value
+        assert pipe.pasted_recipes(parsed), parsed
 
 
 def main():
