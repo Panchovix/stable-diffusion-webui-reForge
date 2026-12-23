@@ -285,8 +285,7 @@ def _scan_network_entries(names: list[str] | None = None, *, prune_others: bool 
         real = os.path.realpath(filename)
         heartbeat()
         local_hash_lookup = {}
-        entry = network.NetworkOnDisk(base_name, filename, hash_lookup=local_hash_lookup)
-        entry._realpath = real
+        entry = network.NetworkOnDisk(base_name, filename, hash_lookup=local_hash_lookup, realpath=real)
         heartbeat()
         return (origin, filename, real, entry)
 

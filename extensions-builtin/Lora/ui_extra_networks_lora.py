@@ -120,9 +120,10 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
             loaded_name = getattr(loaded_family, "name", None)
             loaded_label = getattr(loaded_family, "label", None)
             loaded_cls = getattr(loaded_family, "cls", None)
-            if lora_family:
+            lora_families = (lora_family,) if lora_family else getattr(lora_on_disk, "_compatible_families", ())
+            if lora_families:
                 candidates = {x.casefold() for x in (loaded_name, loaded_label, loaded_cls) if isinstance(x, str) and x}
-                if lora_family.casefold() not in candidates:
+                if not candidates.intersection(family.casefold() for family in lora_families):
                     return None
             elif sd_version != network.SdVersion.Unknown:
                 return None
@@ -131,7 +132,9 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
                 family_keys = {x.casefold() for x in (loaded_name, loaded_label or loaded_name) if isinstance(x, str) and x}
                 if family_keys & hidden_keys:
                     return None
-        elif lora_family and lora_family.casefold() not in ("sd1", "sd2", "sdxl", "sd15", "sd20", "sdxlrefiner"):
+        elif getattr(lora_on_disk, "_compatible_families", ()) or (
+            lora_family and lora_family.casefold() not in ("sd1", "sd2", "sdxl", "sd15", "sd20", "sdxlrefiner")
+        ):
             return None
         elif sd_version == network.SdVersion.Unknown:
             is_sdxl = getattr(model, "is_sdxl", False)

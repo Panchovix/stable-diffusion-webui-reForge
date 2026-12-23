@@ -33,7 +33,7 @@ def run_checks():
 
     import network
     import ui_extra_networks_lora
-    from modules import cache, ui_extra_networks
+    from modules import cache, sd_models, ui_extra_networks
 
     checks = {}
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -51,20 +51,20 @@ def run_checks():
             },
         )
 
-        stored_in_cache = {}
-        def fake_cached_data_for_file(subsection, title, filename, func):
-            res = func()
-            stored_in_cache[(subsection, title)] = res
-            return res
-
-        with mock.patch.object(cache, "cached_data_for_file", side_effect=fake_cached_data_for_file):
-            nod = network.NetworkOnDisk("cover_test", st_path)
+        metadata_cache = cache.cache("safetensors-metadata")
+        metadata_cache["lora/cover_test"] = {
+            "mtime": os.path.getmtime(st_path),
+            "value": {"ss_output_name": "cover_test", "ssmd_cover_images": json.dumps([b64_png])},
+        }
+        nod = network.NetworkOnDisk("cover_test", st_path)
+        title = "lora/header-v1/" + os.path.realpath(st_path)
+        stored_metadata, _, _ = metadata_cache[title]["value"]
 
         checks["NetworkOnDisk drops ssmd_cover_images from RAM and cache while setting _has_ssmd_cover_images"] = (
             "ssmd_cover_images" not in nod.metadata
             and nod.metadata.get("_has_ssmd_cover_images") is True
-            and "ssmd_cover_images" not in stored_in_cache[("safetensors-metadata", "lora/cover_test")]
-            and stored_in_cache[("safetensors-metadata", "lora/cover_test")].get("_has_ssmd_cover_images") is True
+            and "ssmd_cover_images" not in stored_metadata
+            and stored_metadata.get("_has_ssmd_cover_images") is True
         )
 
         page = ui_extra_networks_lora.ExtraNetworksPageLora()
@@ -86,15 +86,11 @@ def run_checks():
             and decoded.getpixel((0, 0)) == (255, 128, 0)
         )
 
-        # Legacy cache compatibility: if stale cache entry still has ssmd_cover_images, NetworkOnDisk strips it on load
-        def legacy_cached(subsection, title, filename, func):
-            return {"ss_output_name": "cover_test", "ssmd_cover_images": json.dumps([b64_png])}
-
-        with mock.patch.object(cache, "cached_data_for_file", side_effect=legacy_cached):
-            nod_legacy = network.NetworkOnDisk("cover_test", st_path)
-        checks["NetworkOnDisk strips ssmd_cover_images even from pre-existing cache dicts"] = (
-            "ssmd_cover_images" not in nod_legacy.metadata
-            and nod_legacy.metadata.get("_has_ssmd_cover_images") is True
+        with mock.patch.object(sd_models, "read_metadata_from_safetensors",
+                               side_effect=AssertionError("warm cache reread the LoRA header")) as read:
+            nod_cached = network.NetworkOnDisk("cover_test", st_path)
+        checks["NetworkOnDisk reuses the processed cover metadata on subsequent scans"] = (
+            nod_cached.metadata == nod.metadata and read.call_count == 0
         )
 
     failed = [name for name, ok in checks.items() if not ok]

@@ -9,12 +9,17 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import comfy.supported_models
+from lora_family import detect_tensor_family
 from modules import sd_models, cache, errors, hashes, shared
 
 NetworkWeights = namedtuple('NetworkWeights', ['network_key', 'sd_key', 'w', 'sd_module'])
 
 metadata_tags_order = {"ss_sd_model_name": 1, "ss_resolution": 2, "ss_clip_skip": 3, "ss_num_train_images": 10, "ss_tag_frequency": 20}
-sd_base_models = ("sd_v1", "sd_v2", "sdxl_", "stable-diffusion-v1", "stable-diffusion-v2", "stable-diffusion-xl")
+_SD_BASE_MODELS = (
+    (("sd_v1", "stable-diffusion-v1"), "SD1"),
+    (("sd_v2", "stable-diffusion-v2"), "SD2"),
+    (("sdxl", "stable-diffusion-xl"), "SDXL"),
+)
 
 
 class SdVersion(enum.Enum):
@@ -25,18 +30,23 @@ class SdVersion(enum.Enum):
 
 
 class NetworkOnDisk:
-    def __init__(self, name, filename, *, hash_lookup: dict | None = None):
+    def __init__(self, name, filename, *, hash_lookup: dict | None = None, realpath: str | None = None):
         self.name = name
         self.filename = filename
+        self._realpath = realpath or os.path.realpath(filename)
         self._hash_lookup = hash_lookup
         self.metadata = {}
         self.is_safetensors = os.path.splitext(filename)[1].lower() == ".safetensors"
 
+        self._tensor_family = None
+        self._compatible_families = ()
+        record = None
         file_read_error: list[OSError] = []
 
         def read_metadata():
+            nonlocal record
             try:
-                metadata = sd_models.read_metadata_from_safetensors(filename)
+                metadata, header = sd_models.read_metadata_from_safetensors(filename, include_tensor_headers=True)
             except OSError as exc:
                 file_read_error.append(exc)
                 raise
@@ -47,15 +57,19 @@ class NetworkOnDisk:
                         metadata['_has_ssmd_cover_images'] = True
                 except Exception:
                     pass
-            return metadata
+            family, compatible = (None, ()) if self._metadata_family(metadata) else detect_tensor_family(header)
+            record = metadata, family, compatible
+            return record
 
         if self.is_safetensors:
             try:
-                cached_meta = cache.cached_data_for_file('safetensors-metadata', "lora/" + self.name, filename, read_metadata)
-                if cached_meta is None:
+                # Legacy entries only contain metadata. Read each header once
+                # under the new key so complete and empty results both cache.
+                title = "lora/header-v1/" + self._realpath
+                record = cache.cached_data_for_file('safetensors-metadata', title, filename, read_metadata)
+                if record is None:
                     # cached_data_for_file returns None if os.path.getmtime(filename) failed with OSError
                     os.stat(filename)
-                self.metadata = cached_meta or {}
             except OSError as e:
                 if file_read_error:
                     raise file_read_error[0]
@@ -63,7 +77,8 @@ class NetworkOnDisk:
                 os.stat(filename)
                 errors.display(e, f"reading lora {filename}")
                 try:
-                    self.metadata = read_metadata() or {}
+                    if record is None:
+                        read_metadata()
                 except OSError:
                     raise
                 except Exception as meta_exc:
@@ -71,20 +86,9 @@ class NetworkOnDisk:
             except Exception as e:
                 errors.display(e, f"reading lora {filename}")
 
-        if self.metadata:
-            raw_covers = self.metadata.get('ssmd_cover_images')
-            m = {}
-            for k, v in sorted(self.metadata.items(), key=lambda x: metadata_tags_order.get(x[0], 999)):
-                if k != 'ssmd_cover_images':
-                    m[k] = v
-            if raw_covers:
-                try:
-                    if any(json.loads(raw_covers)):
-                        m['_has_ssmd_cover_images'] = True
-                except Exception:
-                    pass
-
-            self.metadata = m
+        if record is not None:
+            metadata, self._tensor_family, self._compatible_families = record
+            self.metadata = dict(sorted(metadata.items(), key=lambda x: metadata_tags_order.get(x[0], 999)))
 
         self.alias = self.metadata.get('ss_output_name', self.name)
 
@@ -101,32 +105,49 @@ class NetworkOnDisk:
                 cached_hash = None
         self.set_hash(cached_hash or '', hash_lookup=hash_lookup)
 
-        self.sd_version = self.detect_version()
         self.family = self.detect_family()
+        self.sd_version = self.detect_version()
+
+    @staticmethod
+    def _base_model(metadata):
+        for field in ('ss_base_model_version', 'modelspec.architecture'):
+            base = str(metadata.get(field) or "").split("/", 1)[0].strip()
+            if base.lower() not in ("", "unknown", "none", "lora", "lycoris"):
+                return base
+        return ""
 
     def base_model(self):
-        return str(self.metadata.get('ss_base_model_version') or self.metadata.get('modelspec.architecture') or "").split("/")[0]
+        return self._base_model(self.metadata)
+
+    @classmethod
+    def _metadata_family(cls, metadata):
+        base = cls._base_model(metadata)
+        if base:
+            lower = base.lower()
+            for prefixes, version in _SD_BASE_MODELS:
+                if lower == version.lower() or lower.startswith(prefixes):
+                    return version
+            if lower in ("sd15", "sd1.5"):
+                return "SD1"
+            if lower in ("sd20", "sd21", "sd2.0", "sd2.1"):
+                return "SD2"
+            if re.fullmatch(r"anima(?:[-_ ]v?\d+(?:\.\d+)*)?", lower):
+                return "Anima"
+            key = re.sub(r"[^0-9a-z]", "", lower)
+            return next(
+                (model.__name__ for model in comfy.supported_models.models
+                 if re.sub(r"[^0-9a-z]", "", model.__name__.lower()) == key),
+                base,
+            )
+        if str(metadata.get('ss_v2', "")).lower() == "true":
+            return "SD2"
+        return None
 
     def detect_version(self):
-        if str(self.metadata.get('ss_base_model_version', "")).startswith("sdxl_"):
-            return SdVersion.SDXL
-        elif str(self.metadata.get('ss_v2', "")) == "True":
-            return SdVersion.SD2
-        elif self.base_model() and not self.base_model().startswith(sd_base_models):
-            return SdVersion.Unknown
-        elif len(self.metadata):
-            return SdVersion.SD1
-
-        return SdVersion.Unknown
+        return SdVersion.__members__.get(self.family, SdVersion.Unknown)
 
     def detect_family(self):
-        base = self.base_model()
-        if not base:
-            return None
-        if self.sd_version != SdVersion.Unknown:
-            return self.sd_version.name
-        key = re.sub(r"[^0-9a-z]", "", base.lower())
-        return next((cls.__name__ for cls in comfy.supported_models.models if cls.__name__.lower() == key), base)
+        return self._metadata_family(self.metadata) or self._tensor_family
 
     def set_hash(self, v, *, hash_lookup: dict | None = None):
         self.hash = v

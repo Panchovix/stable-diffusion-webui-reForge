@@ -772,22 +772,23 @@ def get_state_dict_from_checkpoint(pl_sd):
     return pl_sd
 
 
-def read_metadata_from_safetensors(filename):
+def read_metadata_from_safetensors(filename, *, include_tensor_headers=False):
     import json
 
-    with open(filename, mode="rb") as file:
-        metadata_len = file.read(8)
-        metadata_len = int.from_bytes(metadata_len, "little")
-        json_start = file.read(2)
-
-        assert metadata_len > 2 and json_start in (b'{"', b"{'"), f"{filename} is not a safetensors file"
-
-        res = {}
+    res = {}
+    header = {}
+    with open(filename, mode="rb", buffering=0) as file:
+        prefix = file.read(9)
+        metadata_len = int.from_bytes(prefix[:8], "little")
+        if not 2 <= metadata_len <= 100_000_000 or prefix[8:] != b'{':
+            raise ValueError(f"{filename} is not a safetensors file")
 
         try:
-            json_data = json_start + file.read(metadata_len-2)
-            json_obj = json.loads(json_data)
-            for k, v in json_obj.get("__metadata__", {}).items():
+            json_data = prefix[8:] + file.read(metadata_len - 1)
+            if len(json_data) != metadata_len:
+                raise ValueError("Incomplete safetensors header")
+            header = json.loads(json_data)
+            for k, v in header.get("__metadata__", {}).items():
                 res[k] = v
                 if isinstance(v, str) and v[0:1] == '{':
                     try:
@@ -797,9 +798,10 @@ def read_metadata_from_safetensors(filename):
         except OSError:
             raise
         except Exception:
-             errors.report(f"Error reading metadata from file: {filename}", exc_info=True)
+            errors.report(f"Error reading metadata from file: {filename}", exc_info=True)
+            header = {}
 
-        return res
+    return (res, header) if include_tensor_headers else res
 
 
 def read_state_dict(checkpoint_file, print_global_state=False, map_location=None):
