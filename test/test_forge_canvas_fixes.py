@@ -160,6 +160,7 @@ function runSuite(canvasJsPath) {
                 docListeners[ev].push(fn);
             },
         },
+        Image: class {},
         ResizeObserver: class { observe() {} disconnect() {} },
         Event: class { constructor(type, init) { this.type = type; this.bubbles = Boolean(init && init.bubbles); } },
         setInterval: () => 1,
@@ -203,6 +204,7 @@ function runSuite(canvasJsPath) {
         let prevented = false;
         const ev = Object.assign({
             type: "wheel",
+            target: drawingCanvas, // Wheel events bubble from the drawing surface to the container.
             deltaY: -100,
             deltaX: 0,
             clientX: 200,
@@ -405,6 +407,52 @@ function runSuite(canvasJsPath) {
     fireDoc("keydown", { key: "w", code: "KeyW" });
     assert.strictEqual(parseInt(scribbleWidth.value, 10), Math.min(100, Math.max(1, wStep0 - 3) + 3), "W grows brush width");
 
+    // A stroke after right-button pan used to inherit "grabbing" from the frame.
+    function checkBrush() {
+        assert.strictEqual(scribbleIndicator.style.display, "inline-block");
+        assert.strictEqual(drawingCanvas.style.cursor, "none");
+        assert.strictEqual(imageContainer.style.cursor, "");
+        assert.strictEqual(container.style.cursor, "");
+    }
+    function stroke() {
+        firePointer(drawingCanvas, "pointerdown");
+        firePointer(drawingCanvas, "pointermove");
+        checkBrush();
+        firePointer(drawingCanvas, "pointerup");
+        checkBrush();
+    }
+    firePointer(drawingCanvas, "pointermove");
+    checkBrush();
+    stroke();
+    const panStart = {button: 2, clientX: fc.imgX + 40, clientY: fc.imgY + 40};
+    firePointer(container, "pointerdown", panStart);
+    assert.strictEqual(imageContainer.style.cursor, "grabbing");
+    assert.strictEqual(scribbleIndicator.style.display, "none");
+    firePointer(container, "pointermove", {...panStart, clientX: panStart.clientX + 20});
+    firePointer(container, "pointerup", panStart);
+    checkBrush();
+    stroke();
+
+    fireDoc("keydown", { key: "f", code: "KeyF" });
+    assert.strictEqual(imageContainer.style.cursor, "grabbing");
+    fireDoc("keyup", { key: "f", code: "KeyF" });
+    checkBrush();
+    firePointer(container, "pointerdown", panStart);
+    firePointer(container, "pointercancel");
+    assert.strictEqual(fc.dragging, false);
+    assert.strictEqual(imageContainer.style.cursor, "");
+    assert.strictEqual(drawingCanvas.style.cursor, "");
+    firePointer(drawingCanvas, "pointermove");
+    checkBrush();
+    firePointer(drawingCanvas, "pointerout");
+    assert.strictEqual(scribbleIndicator.style.display, "none");
+    assert.strictEqual(drawingCanvas.style.cursor, "");
+    fc.no_scribbles = true;
+    firePointer(drawingCanvas, "pointermove");
+    assert.strictEqual(drawingCanvas.style.cursor, "");
+    fc.loadImage("");
+    assert.strictEqual(container.style.cursor, "pointer");
+
     console.log("NODE_CANVAS_OK");
 }
 
@@ -559,10 +607,10 @@ def run_checks():
         harness_path = nf.name
     try:
         proc = subprocess.run([node, harness_path, CANVAS_JS], capture_output=True, text=True, timeout=30)
-        checks["canvas.js Node VM suite (compositing, modern defaults, oaf40 v3 config, classic pan/S/Q/W)"] = (
+        checks["canvas.js Node VM suite (compositing, hotkeys, brush and pan cursors)"] = (
             proc.returncode == 0 and "NODE_CANVAS_OK" in proc.stdout
         )
-        if not checks["canvas.js Node VM suite (compositing, modern defaults, oaf40 v3 config, classic pan/S/Q/W)"]:
+        if not checks["canvas.js Node VM suite (compositing, hotkeys, brush and pan cursors)"]:
             print("NODE STDERR:", proc.stderr, "STDOUT:", proc.stdout)
     finally:
         os.unlink(harness_path)

@@ -347,10 +347,7 @@ class ForgeCanvas {
             if (self._moveKeyHeld) {
                 self._moveKeyHeld = false;
                 self._moveUsedDuringHold = false;
-                if (!self.dragging && !self.drawing) {
-                    imageContainer.style.cursor = "";
-                    drawingCanvas.style.cursor = "";
-                }
+                syncCursor();
             }
         }
 
@@ -417,7 +414,33 @@ class ForgeCanvas {
             drawingCanvas.style.opacity = "0.5";
         }
 
-        function resetScribble(e, rect) {
+        // Only replace the native cursor while the brush is visible. Pan and file
+        // drag cursors belong to the frame, which the drawing surface inherits.
+        let overCanvas = false;
+        let fileDrag = false;
+        function syncCursor() {
+            const pan = self.dragging || self._moveKeyHeld;
+            const brush = self.img && !self.no_scribbles && overCanvas && !pan && !fileDrag;
+            container.style.cursor = !self.img && !self.no_upload ? "pointer" : "";
+            imageContainer.style.cursor = fileDrag ? "copy" : pan ? "grabbing" : "";
+            drawingCanvas.style.cursor = brush ? "none" : "";
+            scribbleIndicator.style.display = brush ? "inline-block" : "none";
+        }
+
+        self.resetCanvasCursor = () => {
+            overCanvas = false;
+            fileDrag = false;
+            self.dragging = false;
+            syncCursor();
+        };
+        syncCursor();
+
+        function trackBrush(e, rect = container.getBoundingClientRect()) {
+            if (!self.img || self.no_scribbles || e.pointerType === "touch" || e.target !== drawingCanvas) return;
+            if (!overCanvas) {
+                overCanvas = true;
+                syncCursor();
+            }
             const indicatorSize = self.scribbleWidth * (self.scribbleWidthConsistent ? 1.0 : self.imgScale) * 4;
             scribbleIndicator.style.width = `${indicatorSize}px`;
             scribbleIndicator.style.height = `${indicatorSize}px`;
@@ -428,8 +451,6 @@ class ForgeCanvas {
         function endStroke() {
             if (!self.drawing) return;
             self.drawing = false;
-            drawingCanvas.style.cursor = "";
-            scribbleIndicator.style.display = "none";
             self.saveState();
         }
 
@@ -503,20 +524,16 @@ class ForgeCanvas {
             e.preventDefault();
             drawingCanvas.setPointerCapture(e.pointerId);
             self.drawing = true;
-            drawingCanvas.style.cursor = "crosshair";
-            scribbleIndicator.style.display = "none";
+            trackBrush(e);
             self.temp_draw_points = [];
             self.temp_draw_bg = drawContext.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
             self.handleDraw(e);
         });
 
+        drawingCanvas.addEventListener("pointerenter", trackBrush);
         drawingCanvas.addEventListener("pointermove", (e) => {
             if (self.drawing) self.handleDraw(e);
-            if (self.img && !self.drawing && !self.dragging && !self._moveKeyHeld && !self.no_scribbles) {
-                const rect = container.getBoundingClientRect();
-                resetScribble(e, rect);
-                scribbleIndicator.style.display = "inline-block";
-            }
+            trackBrush(e);
         });
 
         toolbar.addEventListener("pointerdown", (e) => {
@@ -534,7 +551,8 @@ class ForgeCanvas {
         });
 
         drawingCanvas.addEventListener("pointerout", (e) => {
-            scribbleIndicator.style.display = "none";
+            overCanvas = false;
+            syncCursor();
             if (!drawingCanvas.hasPointerCapture(e.pointerId)) return;
             endStroke();
         });
@@ -548,9 +566,7 @@ class ForgeCanvas {
                 self.dragging = true;
                 self.offsetX = x - self.imgX;
                 self.offsetY = y - self.imgY;
-                imageContainer.style.cursor = "grabbing";
-                drawingCanvas.style.cursor = "grabbing";
-                scribbleIndicator.style.display = "none";
+                syncCursor();
             } else if (e.button === 0 && !self.img && !self.no_upload) {
                 document.getElementById(`imageInput_${self.uuid}`).click();
             }
@@ -581,13 +597,15 @@ class ForgeCanvas {
             self._lastPointerY = y;
         });
 
-        container.addEventListener("pointerup", (e) => {
-            if (self.dragging) self.handleDragEnd(e, false);
-        });
+        function endPan() {
+            if (!self.dragging) return;
+            self.dragging = false;
+            syncCursor();
+        }
 
-        container.addEventListener("pointerout", (e) => {
-            if (self.dragging) self.handleDragEnd(e, true);
-        });
+        container.addEventListener("pointerup", endPan);
+        container.addEventListener("pointerout", endPan);
+        container.addEventListener("pointercancel", self.resetCanvasCursor);
 
         container.addEventListener("wheel", (e) => {
             if (!self.img) return;
@@ -605,10 +623,7 @@ class ForgeCanvas {
                 const nextVal = Math.min(100, Math.max(1, (parseInt(scribbleWidth.value, 10) || 1) - stepSign * 3));
                 scribbleWidth.value = nextVal;
                 updateInput(scribbleWidth);
-                resetScribble(e, rect);
-                if (!self.drawing && !self.dragging && !self._moveKeyHeld) {
-                    scribbleIndicator.style.display = "inline-block";
-                }
+                trackBrush(e, rect);
                 handled = true;
                 didNonZoom = true;
             }
@@ -640,7 +655,7 @@ class ForgeCanvas {
                 self.imgX = x - (x - self.imgX) * newScale;
                 self.imgY = y - (y - self.imgY) * newScale;
                 self.drawImage();
-                resetScribble(e, rect);
+                trackBrush(e, rect);
                 handled = true;
             }
 
@@ -657,14 +672,6 @@ class ForgeCanvas {
             return false;
         });
 
-        container.addEventListener("dragleave", () => {
-            toolbar.style.opacity = "0";
-            imageContainer.style.cursor = "";
-            drawingCanvas.style.cursor = "";
-            container.style.cursor = "";
-            scribbleIndicator.style.display = "none";
-        });
-
         function preventDefaults(e) {
             e.preventDefault();
             e.stopPropagation();
@@ -675,18 +682,17 @@ class ForgeCanvas {
         }
 
         container.addEventListener("dragenter", () => {
-            imageContainer.style.cursor = "copy";
-            drawingCanvas.style.cursor = "copy";
+            fileDrag = true;
+            syncCursor();
         });
 
         container.addEventListener("dragleave", () => {
-            imageContainer.style.cursor = "";
-            drawingCanvas.style.cursor = "";
+            toolbar.style.opacity = "0";
+            self.resetCanvasCursor();
         });
 
         container.addEventListener("drop", (e) => {
-            imageContainer.style.cursor = "";
-            drawingCanvas.style.cursor = "";
+            self.resetCanvasCursor();
             const dt = e.dataTransfer;
             const files = dt.files;
             if (files.length > 0) self.handleFileUpload(files[0]);
@@ -696,7 +702,6 @@ class ForgeCanvas {
             self.pointerInsideContainer = true;
             syncHotkeyTooltips();
             toolbar.style.opacity = "1";
-            if (!self.img && !self.no_upload) container.style.cursor = "pointer";
         });
 
         container.addEventListener("pointerleave", () => {
@@ -791,9 +796,7 @@ class ForgeCanvas {
                 if (!self._moveKeyHeld) {
                     self._moveKeyHeld = true;
                     self._moveUsedDuringHold = false;
-                    imageContainer.style.cursor = "grabbing";
-                    drawingCanvas.style.cursor = "grabbing";
-                    scribbleIndicator.style.display = "none";
+                    syncCursor();
                 }
             }
 
@@ -884,6 +887,7 @@ class ForgeCanvas {
                 self._wheelUsedDuringHold = false;
                 restoreEraser();
                 endMoveKeyPan();
+                self.resetCanvasCursor();
             });
         }
 
@@ -1002,6 +1006,7 @@ class ForgeCanvas {
         const image = new Image();
         image.onload = () => {
             this.img = base64;
+            this.resetCanvasCursor();
             this.orgWidth = image.width;
             this.orgHeight = image.height;
             const canvas = document.getElementById(`drawingCanvas_${this.uuid}`);
@@ -1029,6 +1034,7 @@ class ForgeCanvas {
             image.src = base64;
         } else {
             this.img = null;
+            this.resetCanvasCursor();
             const canvas = document.getElementById(`drawingCanvas_${this.uuid}`);
             if (!canvas) return;
             canvas.width = 1;
@@ -1244,14 +1250,6 @@ class ForgeCanvas {
         maxButton.style.display = "inline-block";
         minButton.style.display = "none";
         this.maximized = false;
-    }
-
-    handleDragEnd(e, isPointerOut) {
-        const image = document.getElementById(`image_${this.uuid}`);
-        const drawingCanvas = document.getElementById(`drawingCanvas_${this.uuid}`);
-        this.dragging = false;
-        image.style.cursor = "grab";
-        drawingCanvas.style.cursor = "grab";
     }
 }
 
