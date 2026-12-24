@@ -30,6 +30,7 @@ VERIFIED_THIRD_PARTY = (
     ('differential regional prompter*', frozenset({'Anima', 'MOSSImage', 'Krea2'})),
     ('lora block weight*', frozenset({'Anima', 'MOSSImage', 'Krea2', 'Flux', 'FluxSchnell', 'Flux2'})),
     ('adetailer*', frozenset({'Anima', 'MOSSImage'})),
+    ('snapref*', frozenset({'Anima', 'MOSSImage'})),
     ('dynamic prompts v*', '*'),
     ('cads*', '*'),
 )
