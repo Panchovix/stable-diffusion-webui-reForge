@@ -688,13 +688,17 @@ def upscale(p, family, vae, latent, firstpass_image=None):
             latent = encode(vae, upscaled_t)
             del upscaled_t
         else:
-            pixels = rgb_t.movedim(1, -1).cpu().numpy()
+            pixels_u8 = rgb_t.mul(255.0).clamp_(0.0, 255.0).to(dtype=torch.uint8).movedim(1, -1).cpu().numpy()
             del rgb_t
-            src_images = [Image.fromarray(numpy.clip(255. * x, 0, 255).astype(numpy.uint8)) for x in pixels]
-            del pixels
+            src_images = [Image.fromarray(x) for x in pixels_u8]
+            del pixels_u8
             with upscaler_utils.upscaler_session():
                 resized = [image_utils.resize_image(0, x, width, height, upscaler_name=p.hr_upscaler) for x in src_images]
-            latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x.convert('RGB')).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
+            batch_u8 = numpy.stack([numpy.array(x if x.mode == 'RGB' else x.convert('RGB')) for x in resized], axis=0)
+            enc_dev = 'cpu' if getattr(getattr(vae, 'first_stage_model', None), 'comfy_has_chunked_io', False) else shared.device
+            batch_t = torch.from_numpy(batch_u8).to(device=enc_dev).permute(0, 3, 1, 2).float().div_(255.0)
+            latent = encode(vae, batch_t)
+            del batch_t, batch_u8
     else:
         if mode is None or save_first:
             if firstpass_image is not None:

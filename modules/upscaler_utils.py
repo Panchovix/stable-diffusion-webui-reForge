@@ -1018,6 +1018,8 @@ def upscale_tensor_rgb(
     scale = max(target_w / w_in, target_h / h_in)
 
     if upscaler_name in (None, "None", "Lanczos") or scale <= 1.0:
+        if tensor_rgb.device.type == "cpu":
+            return None
         out = resize_lanczos3_tensor(tensor_rgb, target_h, target_w)
         return out.clamp_(0.0, 1.0)
 
@@ -1031,6 +1033,8 @@ def upscale_tensor_rgb(
     cls_name = type(scaler).__name__
 
     if cls_name == "UpscalerLanczos":
+        if tensor_rgb.device.type == "cpu":
+            return None
         out = resize_lanczos3_tensor(tensor_rgb, target_h, target_w)
         return out.clamp_(0.0, 1.0)
 
@@ -1042,6 +1046,12 @@ def upscale_tensor_rgb(
     device = device_fn()
     tile_size = int(getattr(shared.opts, tile_opt, 256) or 0)
     tile_overlap = int(getattr(shared.opts, overlap_opt, 16) or 0)
+    composite_on_gpu = bool(getattr(shared.opts, "composite_tiles_on_gpu", False))
+
+    # Only use the direct GPU tensor path when multi-tile compositing stays on GPU (composite_tiles_on_gpu=True)
+    # or when no multi-tile composite buffer is needed (single tile). Otherwise fall back to the fast SIMD uint8 PIL path.
+    if not composite_on_gpu and tile_size > 0 and (h_in > tile_size or w_in > tile_size):
+        return None
 
     dest_w = int((w_in * scale) // 8 * 8)
     dest_h = int((h_in * scale) // 8 * 8)
@@ -1063,8 +1073,6 @@ def upscale_tensor_rgb(
             ensure_model_on_device(model, device)
             try:
                 param = torch_utils.get_param(model)
-                # Honor composite_tiles_on_gpu: when False, accumulate multi-tile outputs in CPU RAM (0 extra VRAM) while avoiding PIL roundtrips.
-                comp_dev = None if getattr(shared.opts, "composite_tiles_on_gpu", False) else devices.cpu
                 outputs = []
                 for i in range(tensor_rgb.shape[0]):
                     if shared.state.interrupted:
@@ -1076,13 +1084,14 @@ def upscale_tensor_rgb(
                             break
                         if shared.state.interrupted:
                             return None
+                        if not composite_on_gpu and tile_size > 0 and (cur_h > tile_size or cur_w > tile_size):
+                            return None
                         out = upscale_tensor_tiles(
                             model,
                             cur,
                             tile_size=tile_size,
                             tile_overlap=tile_overlap,
                             desc=upscaler.name,
-                            composite_device=comp_dev,
                         )
                         if out is None:
                             return None
@@ -1093,6 +1102,9 @@ def upscale_tensor_rgb(
                         if out_w >= dest_w and out_h >= dest_h:
                             break
                     if int(cur.shape[-2]) != target_h or int(cur.shape[-1]) != target_w:
+                        # Never run dense FP32 Lanczos-3 matmuls on CPU; fall back to Pillow C-SIMD Lanczos.
+                        if cur.device.type == "cpu":
+                            return None
                         cur = resize_lanczos3_tensor(cur, target_h, target_w)
                     rgb_out = cur[:, [2, 1, 0], :, :].clamp_(0.0, 1.0)
                     outputs.append(rgb_out)

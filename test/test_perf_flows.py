@@ -549,9 +549,9 @@ def run_checks() -> dict[str, bool]:
     native_pipeline.encode(vae_3d, torch.zeros(3, 3, 32, 32))
     batched_enc_ok = enc2d_calls == [(4, 32, 32, 3)] and enc3d_calls == [(1, 32, 32, 3)] * 3
 
-    # 5c. Direct tensor Hires path avoids PIL/resize_image for Lanczos & Spandrel when save_images_before_highres_fix=False
-    # Direct upscale_tensor_rgb on Lanczos
-    lanczos_out = upscaler_utils.upscale_tensor_rgb(torch.full((2, 3, 16, 16), 0.5), 32, 32, upscaler_name="Lanczos")
+    # 5c. Direct tensor Hires path avoids PIL/resize_image for single-tile Spandrel when save_images_before_highres_fix=False,
+    # and never runs dense FP32 Lanczos-3 matmuls on CPU tensors (returns None -> fast Pillow C-SIMD fallback).
+    lanczos_cpu_none = upscaler_utils.upscale_tensor_rgb(torch.full((2, 3, 16, 16), 0.5), 32, 32, upscaler_name="Lanczos") is None
     # Spandrel direct tensor path through native_pipeline.upscale (UpscalerPLKSR mock in shared.sd_upscalers)
     class _FakeSpandrelMod(nn.Module):
         def __init__(self):
@@ -582,8 +582,7 @@ def run_checks() -> dict[str, bool]:
             mock.patch.object(images, "resize_image", side_effect=AssertionError("Spandrel direct tensor path should not call PIL resize_image")):
         hr_sp_out = native_pipeline.upscale(fake_hr_sp, fake_family, vae_2d, torch.zeros(2, 4, 2, 2))
     direct_hires_ok = (
-        lanczos_out is not None
-        and tuple(lanczos_out.shape) == (2, 3, 32, 32)
+        lanczos_cpu_none
         and enc_sp_shapes == [(2, 3, 32, 32)]
         and tuple(hr_sp_out.shape) == (2, 4, 4, 4)
         and sp_mod.calls >= 2
@@ -811,7 +810,11 @@ def run_checks() -> dict[str, bool]:
         shared.opts.data["disable_mmap_load_safetensors"] = prev_dm2
     multigpu_dev_ok = safe_open_devices == ["cuda:2"]
 
-    # upscale_tensor_rgb honors composite_tiles_on_gpu=False -> passes composite_device=devices.cpu
+    # upscale_tensor_rgb P4-B #44 fix:
+    # - multi-tile with composite_tiles_on_gpu=False -> returns None immediately (fast SIMD PIL fallback, 0 extra VRAM, no CPU FP32 matmul)
+    # - single-tile with composite_tiles_on_gpu=False -> runs tensor path (composite_device=None)
+    # - multi-tile with composite_tiles_on_gpu=True -> runs tensor path on GPU (composite_device=None)
+    # - never runs resize_lanczos3_tensor on CPU tensors (returns None when CPU resize needed)
     seen_comp_devs = []
     orig_utt = upscaler_utils.upscale_tensor_tiles
 
@@ -820,18 +823,55 @@ def run_checks() -> dict[str, bool]:
         return orig_utt(*args, **kwargs)
 
     prev_gpu_comp = shared.opts.data.get("composite_tiles_on_gpu", False)
+    prev_tile = shared.opts.data.get("PLKSR_tile", 512)
     try:
+        shared.opts.data["PLKSR_tile"] = 16
         with mock.patch.object(shared, "sd_upscalers", [fake_sp_entry]), \
                 mock.patch.object(devices, "device_esrgan", torch.device("cpu")), \
                 mock.patch("modules_forge.forge_util.prepare_free_memory"), \
-                mock.patch.object(upscaler_utils, "upscale_tensor_tiles", side_effect=_spy_utt):
+                mock.patch.object(upscaler_utils, "upscale_tensor_tiles", side_effect=_spy_utt), \
+                mock.patch.object(upscaler_utils, "resize_lanczos3_tensor", side_effect=AssertionError("resize_lanczos3_tensor must not run on CPU")):
             shared.opts.data["composite_tiles_on_gpu"] = False
-            upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 16, 16), 0.5), 32, 32, upscaler_name="FakePLKSR_2x")
+            # Multi-tile (32 > 16) with composite_tiles_on_gpu=False -> returns None without calling upscale_tensor_tiles
+            res_mt_false = upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 32, 32), 0.5), 64, 64, upscaler_name="FakePLKSR_2x")
+            # Single-tile (16 <= 16) with composite_tiles_on_gpu=False -> runs (exact 32x32, no resize needed)
+            res_st_false = upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 16, 16), 0.5), 32, 32, upscaler_name="FakePLKSR_2x")
+            # Single-tile needing Lanczos resize on CPU (32 != 24) -> returns None (no CPU Lanczos matmul!)
+            res_cpu_resize = upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 16, 16), 0.5), 24, 24, upscaler_name="FakePLKSR_2x")
+            # Multi-tile (32 > 16) with composite_tiles_on_gpu=True -> runs with composite_device=None
             shared.opts.data["composite_tiles_on_gpu"] = True
-            upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 16, 16), 0.5), 32, 32, upscaler_name="FakePLKSR_2x")
+            res_mt_true = upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 32, 32), 0.5), 64, 64, upscaler_name="FakePLKSR_2x")
     finally:
         shared.opts.data["composite_tiles_on_gpu"] = prev_gpu_comp
-    comp_budget_ok = seen_comp_devs == [devices.cpu, None]
+        shared.opts.data["PLKSR_tile"] = prev_tile
+    comp_budget_ok = (
+        res_mt_false is None
+        and res_st_false is not None and tuple(res_st_false.shape) == (1, 3, 32, 32)
+        and res_cpu_resize is None
+        and res_mt_true is not None and tuple(res_mt_true.shape) == (1, 3, 64, 64)
+        and seen_comp_devs == [None, None, None]
+    )
+
+    # apply_overlay keep_original=False skips redundant full-frame copy & putalpha overlay matches RGBa paste
+    base_rgb = Image.fromarray(np.random.default_rng(7).integers(0, 256, (64, 64, 3), dtype=np.uint8))
+    den_rgb = Image.fromarray(np.random.default_rng(8).integers(0, 256, (64, 64, 3), dtype=np.uint8))
+    msk_l = Image.fromarray(np.linspace(0, 255, 64, dtype=np.uint8)[None, :].repeat(64, axis=0), "L")
+    inv_l = ImageOps.invert(msk_l)
+    ov_ref_m = Image.new("RGBa", (64, 64))
+    ov_ref_m.paste(base_rgb.convert("RGBA").convert("RGBa"), mask=inv_l)
+    ov_ref = ov_ref_m.convert("RGBA")
+    ov_put = base_rgb.convert("RGBA")
+    ov_put.putalpha(inv_l)
+    out_ov_ref, orig_kept = processing.apply_overlay(den_rgb, None, ov_ref, keep_original=True)
+    out_ov_put, orig_skipped = processing.apply_overlay(den_rgb, None, ov_put, keep_original=False)
+    out_none_skip, orig_none_skip = processing.apply_overlay(den_rgb, None, None, keep_original=False)
+    ov_diff_max = int(np.abs(np.asarray(out_ov_ref, dtype=np.int16) - np.asarray(out_ov_put, dtype=np.int16)).max())
+    overlay_opt_ok = (
+        orig_kept is not None
+        and orig_skipped is None
+        and out_none_skip is den_rgb and orig_none_skip is den_rgb
+        and ov_diff_max <= 1
+    )
 
     # Inference tensor out-of-place `.add(1.0).mul_(0.5).clamp_(0.0, 1.0)` outside InferenceMode
     with torch.inference_mode():
@@ -839,7 +879,7 @@ def run_checks() -> dict[str, bool]:
     norm_t = inf_t.add(1.0).mul_(0.5).clamp_(0.0, 1.0)
     inf_add_ok = (not norm_t.is_inference()) and float(norm_t.mean().item()) == 0.5
 
-    verifier_fixes_ok = inpaint_is_ok and edit_no_cache_ok and teardown_clears_ok and multigpu_dev_ok and comp_budget_ok and inf_add_ok
+    verifier_fixes_ok = inpaint_is_ok and edit_no_cache_ok and teardown_clears_ok and multigpu_dev_ok and comp_budget_ok and overlay_opt_ok and inf_add_ok
 
     # 6f. forge_memory versioned cache: handles mixed modules safely + invalidates cleanly
     class _MixedMod(nn.Module):

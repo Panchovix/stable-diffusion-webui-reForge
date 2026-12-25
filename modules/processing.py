@@ -98,14 +98,14 @@ def _resize_inpaint_alpha(alpha, mode, size):
     return np.clip(np.asarray(resized, dtype=np.float32), 0, 1)
 
 
-def apply_overlay(image, paste_loc, overlay):
+def apply_overlay(image, paste_loc, overlay, *, keep_original: bool = True):
     if overlay is None:
-        return image, image.copy()
+        return image, (image.copy() if keep_original else image)
 
     if paste_loc is not None:
         image = uncrop(image, (overlay.width, overlay.height), paste_loc)
 
-    original_denoised_image = image.copy()
+    original_denoised_image = image.copy() if keep_original else None
 
     # A replacement overlay supplied by e.g. Soft Inpainting remains authoritative.
     precise = getattr(overlay, "_reforge_precise_overlay", None)
@@ -120,7 +120,8 @@ def apply_overlay(image, paste_loc, overlay):
         result += base
         return Image.fromarray(np.rint(result).clip(0, 255).astype(np.uint8)), original_denoised_image
 
-    image = image.convert('RGBA')
+    if image.mode != 'RGBA':
+        image = image.convert('RGBA')
     image.alpha_composite(overlay)
     image = image.convert('RGB')
 
@@ -1597,7 +1598,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
                 if p.color_corrections is not None and i < len(p.color_corrections):
                     if save_samples and opts.save_images_before_color_correction:
-                        image_without_cc, _ = apply_overlay(image, p.paste_to, overlay_image)
+                        image_without_cc, _ = apply_overlay(image, p.paste_to, overlay_image, keep_original=False)
                         images.save_image(image_without_cc, sample_dir, "", p.seeds[i], p.prompts[i], opts.samples_format, info=infotext(i), p=p, suffix="-before-color-correction")
                     image = apply_color_correction(p.color_corrections[i], image)
 
@@ -1605,7 +1606,8 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 # that is being composited over the original image,
                 # we need to keep the original image around
                 # and use it in the composite step.
-                image, original_denoised_image = apply_overlay(image, p.paste_to, overlay_image)
+                need_orig_denoised = mask_for_overlay is not None and (opts.return_mask_composite or opts.save_mask_composite)
+                image, original_denoised_image = apply_overlay(image, p.paste_to, overlay_image, keep_original=need_orig_denoised)
 
                 p.pixels_after_sampling.append(image)
 
@@ -2034,22 +2036,18 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     if upscaled_tensor is not None:
                         decoded_samples = upscaled_tensor.to(shared.device, dtype=torch.float32)
                     else:
-                        batch_images = []
+                        lowres_u8 = lowres_samples.mul(255.0).clamp_(0.0, 255.0).to(dtype=torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+                        batch_u8 = []
                         with upscaler_utils.upscaler_session():
-                            for i, x_sample in enumerate(lowres_samples):
-                                x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
-                                x_sample = x_sample.astype(np.uint8)
-                                image = Image.fromarray(x_sample)
+                            for i, x_u8 in enumerate(lowres_u8):
+                                image = Image.fromarray(x_u8)
 
                                 save_intermediate(image, i)
 
                                 image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
-                                image = np.array(image).astype(np.float32) / 255.0
-                                image = np.moveaxis(image, 2, 0)
-                                batch_images.append(image)
+                                batch_u8.append(np.array(image if image.mode == 'RGB' else image.convert('RGB')))
 
-                        decoded_samples = torch.from_numpy(np.array(batch_images))
-                        decoded_samples = decoded_samples.to(shared.device, dtype=torch.float32)
+                        decoded_samples = torch.from_numpy(np.stack(batch_u8, axis=0)).to(device=shared.device).permute(0, 3, 1, 2).float().div_(255.0)
 
                     if opts.sd_vae_encode_method != 'Full':
                         self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
@@ -2384,10 +2382,9 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             if image_mask is not None:
                 if self.mask_for_overlay.size != (image.width, image.height):
                     self.mask_for_overlay = images.resize_image(self.resize_mode, self.mask_for_overlay, image.width, image.height)
-                image_masked = Image.new('RGBa', (image.width, image.height))
-                image_masked.paste(image.convert("RGBA").convert("RGBa"), mask=ImageOps.invert(self.mask_for_overlay.convert('L')))
-
-                overlay = image_masked.convert('RGBA')
+                mask_l = self.mask_for_overlay if self.mask_for_overlay.mode == 'L' else self.mask_for_overlay.convert('L')
+                overlay = image.convert('RGBA')
+                overlay.putalpha(ImageOps.invert(mask_l))
                 if overlay_alpha is not None:
                     alpha = _resize_inpaint_alpha(overlay_alpha, self.resize_mode, image.size)
                     overlay._reforge_precise_overlay = (image.convert("RGB"), alpha)
@@ -2408,10 +2405,7 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             if add_color_corrections:
                 self.color_corrections.append(setup_color_correction(image))
 
-            image = np.array(image).astype(np.float32) / 255.0
-            image = np.moveaxis(image, 2, 0)
-
-            imgs.append(image)
+            imgs.append(np.array(image if image.mode == 'RGB' else image.convert('RGB')))
 
         single_input_repeated = False
         if len(imgs) == 1:
@@ -2426,12 +2420,11 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         elif len(imgs) <= self.batch_size:
             self.batch_size = len(imgs)
-            batch_images = np.array(imgs)
+            batch_images = np.stack(imgs, axis=0)
         else:
             raise RuntimeError(f"bad number of images passed: {len(imgs)}; expecting {self.batch_size} or less")
 
-        image = torch.from_numpy(batch_images)
-        image = image.to(shared.device, dtype=torch.float32)
+        image = torch.from_numpy(batch_images).to(device=shared.device).permute(0, 3, 1, 2).float().div_(255.0)
 
         if native_pipeline.applies(self.sd_model):
             self.init_latent = native_pipeline.init_latent(self, image, latent_mask if image_mask is not None else None)
