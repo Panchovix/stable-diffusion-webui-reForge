@@ -13,11 +13,15 @@ import re
 import numpy as np
 import piexif
 import piexif.helper
-from PIL import Image, ImageFont, ImageDraw, ImageColor, PngImagePlugin, ImageOps
+from PIL import Image, ImageFont, ImageDraw, ImageColor, PngImagePlugin, ImageOps, features
 from PIL import __version__ as pillow_version
 from pkg_resources import parse_version
-# pillow_avif needs to be imported somewhere in code for it to work
-import pillow_avif # noqa: F401
+# Pillow >= 11.3 ships native AVIF support; only import pillow_avif when absent.
+if not ("avif" in getattr(features, "modules", {}) and features.check("avif")):
+    try:
+        import pillow_avif  # noqa: F401
+    except ImportError:
+        pass
 import string
 import json
 import hashlib
