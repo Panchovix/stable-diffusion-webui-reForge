@@ -64,8 +64,22 @@ def scaled_dot_product_attention(q, k, v, *args, **kwargs):
     return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
 
 
+def _sdpa_cudnn_first_env():
+    raw = os.environ.get("REFORGE_SDPA_CUDNN_FIRST", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
 def _sdpa_cudnn_first_enabled():
-    return os.environ.get("REFORGE_SDPA_CUDNN_FIRST", "").strip().lower() in ("1", "true", "yes", "on")
+    return _sdpa_cudnn_first_env() is True
+
+
+def _device_prefers_cudnn_sdpa(capability, is_windows):
+    # Blackwell SM120 wins with cuDNN SDPA on both Linux and Windows; Hopper/SM100 keep Windows override.
+    return capability[0] == 12 or (is_windows and (capability == (9, 0) or capability[0] == 10))
 
 
 def _apply_sdpa_priority_order(backends):
@@ -93,6 +107,35 @@ def _build_sdpa_default_priority(SDPBackend):
         SDPBackend.EFFICIENT_ATTENTION,
         SDPBackend.MATH,
     ]
+
+
+def _resolve_sdpa_priorities(SDPBackend, devices, get_capability, is_nvidia, is_windows, env_override=None):
+    flash_first = [
+        SDPBackend.FLASH_ATTENTION,
+        SDPBackend.CUDNN_ATTENTION,
+        SDPBackend.EFFICIENT_ATTENTION,
+        SDPBackend.MATH,
+    ]
+    cudnn_first = [
+        SDPBackend.CUDNN_ATTENTION,
+        SDPBackend.FLASH_ATTENTION,
+        SDPBackend.EFFICIENT_ATTENTION,
+        SDPBackend.MATH,
+    ]
+    if env_override is True:
+        return cudnn_first, {}
+    if env_override is False or not is_nvidia or not devices:
+        return flash_first, {}
+    cudnn_devices = {d for d in devices if _device_prefers_cudnn_sdpa(get_capability(d), is_windows)}
+    if not cudnn_devices:
+        return flash_first, {}
+    if len(cudnn_devices) == len(devices):
+        # Homogeneous SM120 (or Windows SM90/SM100): set process-wide priority with zero per-call overrides.
+        return cudnn_first, {}
+    # Mixed multi-GPU rig: match the primary device process-wide so it avoids per-call sdpa_kernel overhead.
+    if devices[0] in cudnn_devices:
+        return cudnn_first, {d: flash_first for d in devices if d not in cudnn_devices}
+    return flash_first, {d: cudnn_first for d in cudnn_devices}
 
 
 def _run_sdpa_with_gqa(q, k, v, *args, **kwargs):
@@ -136,17 +179,14 @@ try:
     if torch.cuda.is_available():
         from torch.nn.attention import SDPBackend, sdpa_kernel
         if "set_priority" in inspect.signature(sdpa_kernel).parameters:
-            SDPA_BACKEND_PRIORITY = _build_sdpa_default_priority(SDPBackend)
-            SDPA_PRIORITY_OVERRIDES = {}
-            if not _sdpa_cudnn_first_enabled() and comfy.model_management.WINDOWS and comfy.model_management.is_nvidia():
-                for device in comfy.model_management.get_all_torch_devices():
-                    capability = torch.cuda.get_device_capability(device)
-                    if capability == (9, 0) or capability[0] == 10:
-                        SDPA_PRIORITY_OVERRIDES[device] = [
-                            SDPBackend.CUDNN_ATTENTION,
-                            SDPBackend.FLASH_ATTENTION,
-                            *SDPA_BACKEND_PRIORITY[2:],
-                        ]
+            SDPA_BACKEND_PRIORITY, SDPA_PRIORITY_OVERRIDES = _resolve_sdpa_priorities(
+                SDPBackend,
+                comfy.model_management.get_all_torch_devices() if comfy.model_management.is_nvidia() else [],
+                torch.cuda.get_device_capability,
+                comfy.model_management.is_nvidia(),
+                comfy.model_management.WINDOWS,
+                _sdpa_cudnn_first_env(),
+            )
             SDPA_DEFAULT_PRIORITY_APPLIED = _apply_sdpa_priority_order(SDPA_BACKEND_PRIORITY)
 
             SDPA_CONTIGUOUS_KV_L2_SIZE = 0

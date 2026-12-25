@@ -200,6 +200,39 @@ def run_checks():
         and len(order_after_cudnn) == len(orig_prio)
     )
 
+    # 7b. Blackwell SM120 Linux default CUDNN-first, REFORGE_SDPA_CUDNN_FIRST=0 opt-out, mixed rig & Windows SM90/SM100
+    d0, d1 = torch.device("cuda:0"), torch.device("cuda:1")
+    caps_sm120 = {d0: (12, 0)}
+    caps_ada = {d0: (8, 9)}
+    caps_mixed = {d0: (12, 0), d1: (8, 9)}
+    caps_h100 = {d0: (9, 0)}
+    p_sm120_linux, ov_sm120_linux = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_sm120.__getitem__, True, False, None)
+    p_sm120_win, ov_sm120_win = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_sm120.__getitem__, True, True, None)
+    p_sm120_optout, ov_sm120_optout = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_sm120.__getitem__, True, False, False)
+    p_ada_linux, ov_ada_linux = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_ada.__getitem__, True, False, None)
+    p_ada_force, ov_ada_force = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_ada.__getitem__, True, False, True)
+    p_mixed, ov_mixed = cops._resolve_sdpa_priorities(SDPBackend, [d0, d1], caps_mixed.__getitem__, True, False, None)
+    p_h100_linux, ov_h100_linux = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_h100.__getitem__, True, False, None)
+    p_h100_win, ov_h100_win = cops._resolve_sdpa_priorities(SDPBackend, [d0], caps_h100.__getitem__, True, True, None)
+    with mock.patch.dict(os.environ, {"REFORGE_SDPA_CUDNN_FIRST": "0"}):
+        env_zero = cops._sdpa_cudnn_first_env()
+    with mock.patch.dict(os.environ, {"REFORGE_SDPA_CUDNN_FIRST": "1"}):
+        env_one = cops._sdpa_cudnn_first_env()
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("REFORGE_SDPA_CUDNN_FIRST", None)
+        env_unset = cops._sdpa_cudnn_first_env()
+    checks["SM120 Linux/Windows default CUDNN-first with zero overrides, mixed-rig primary fast-path, and =0/=1 env controls"] = (
+        p_sm120_linux == p_cudnn and ov_sm120_linux == {}
+        and p_sm120_win == p_cudnn and ov_sm120_win == {}
+        and p_sm120_optout == p_def and ov_sm120_optout == {}
+        and p_ada_linux == p_def and ov_ada_linux == {}
+        and p_ada_force == p_cudnn and ov_ada_force == {}
+        and p_mixed == p_cudnn and ov_mixed == {d1: p_def}
+        and p_h100_linux == p_def and ov_h100_linux == {}
+        and p_h100_win == p_cudnn and ov_h100_win == {}
+        and env_zero is False and env_one is True and env_unset is None
+    )
+
     # 8. Sage2 skip_reshape=True NHD-strided zero-copy path vs HND-contiguous
     layouts_seen = []
     kernel_out_ptr = []
