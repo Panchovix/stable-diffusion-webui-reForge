@@ -166,6 +166,11 @@ _PREVIEW_STREAMS: dict[int, object] = {}
 def clear_cond_cache():
     with _NATIVE_COND_CACHE_LOCK:
         _NATIVE_COND_CACHE.clear()
+    try:
+        from modules_forge import clip_cache
+        clip_cache.clear()
+    except Exception:
+        pass
 
 
 def _prompt_has_schedule(route: str, text: str) -> bool:

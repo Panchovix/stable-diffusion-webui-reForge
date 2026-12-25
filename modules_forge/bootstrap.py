@@ -447,6 +447,8 @@ def initialize():
         multigpu.set_startup_primary_device(model_management.get_torch_device())
     forge_memory.install_cleanup_models_gc(model_management)
     vae_strips.install_strip_decode_hook()
+    from modules_forge import clip_cache
+    clip_cache.install()
     dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))
     import comfy.ldm.modules.attention as attention
 

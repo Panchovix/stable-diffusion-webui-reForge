@@ -1,10 +1,98 @@
 # Adapted from Haoming02/sd-webui-forge-classic, neo, 76586f6a (AGPL-3.0).
 # Original forecaster: https://github.com/ruwwww/comfyui-spectrum-sdxl
 
+import logging
 import math
 from collections import OrderedDict
 
 import torch
+
+_TRITON_STATE: dict[str, object] = {"checked": False, "kernel": None}
+
+
+def _get_triton_weighted_sum_kernel():
+    if _TRITON_STATE["checked"]:
+        return _TRITON_STATE["kernel"]
+    _TRITON_STATE["checked"] = True
+    try:
+        import triton
+        import triton.language as tl
+
+        @triton.jit
+        def _weighted_sum_k_kernel(
+            p0, p1, p2, p3, p4, p5, p6, p7,
+            out_ptr,
+            w0, w1, w2, w3, w4, w5, w6, w7,
+            n_elements,
+            K: tl.constexpr,
+            BLOCK_SIZE: tl.constexpr,
+        ):
+            pid = tl.program_id(0)
+            offs = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+            mask = offs < n_elements
+
+            acc = tl.load(p0 + offs, mask=mask, other=0.0).to(tl.float32) * w0
+            if K >= 2:
+                acc += tl.load(p1 + offs, mask=mask, other=0.0).to(tl.float32) * w1
+            if K >= 3:
+                acc += tl.load(p2 + offs, mask=mask, other=0.0).to(tl.float32) * w2
+            if K >= 4:
+                acc += tl.load(p3 + offs, mask=mask, other=0.0).to(tl.float32) * w3
+            if K >= 5:
+                acc += tl.load(p4 + offs, mask=mask, other=0.0).to(tl.float32) * w4
+            if K >= 6:
+                acc += tl.load(p5 + offs, mask=mask, other=0.0).to(tl.float32) * w5
+            if K >= 7:
+                acc += tl.load(p6 + offs, mask=mask, other=0.0).to(tl.float32) * w6
+            if K >= 8:
+                acc += tl.load(p7 + offs, mask=mask, other=0.0).to(tl.float32) * w7
+
+            tl.store(out_ptr + offs, acc.to(out_ptr.dtype.element_ty), mask=mask)
+
+        _TRITON_STATE["kernel"] = (triton, _weighted_sum_k_kernel)
+    except Exception:
+        _TRITON_STATE["kernel"] = None
+    return _TRITON_STATE["kernel"]
+
+
+def _weighted_sum_tensors(
+    tensors: list[torch.Tensor],
+    weights: list[float],
+    out_dtype: torch.dtype,
+    out_shape,
+) -> torch.Tensor:
+    k = len(tensors)
+    t0 = tensors[0]
+    n_el = t0.numel()
+
+    if 1 <= k <= 8 and t0.is_cuda and n_el >= 4096:
+        triton_pair = _get_triton_weighted_sum_kernel()
+        if triton_pair is not None:
+            triton_mod, kernel = triton_pair
+            try:
+                out = torch.empty(n_el, device=t0.device, dtype=out_dtype)
+                ptrs = [t if t.is_contiguous() else t.contiguous() for t in tensors]
+                while len(ptrs) < 8:
+                    ptrs.append(ptrs[0])
+                ws = [float(val) for val in weights] + [0.0] * (8 - k)
+                grid = (triton_mod.cdiv(n_el, 1024),)
+                with torch.cuda.device(t0.device):
+                    kernel[grid](
+                        ptrs[0], ptrs[1], ptrs[2], ptrs[3], ptrs[4], ptrs[5], ptrs[6], ptrs[7],
+                        out,
+                        ws[0], ws[1], ws[2], ws[3], ws[4], ws[5], ws[6], ws[7],
+                        n_el, K=k, BLOCK_SIZE=1024, num_warps=4,
+                    )
+                return out.view(out_shape)
+            except Exception as exc:
+                logging.warning("Spectrum: fused Triton weighted sum failed (%s), falling back to PyTorch", exc)
+                _TRITON_STATE["kernel"] = None
+
+    acc = tensors[0].to(torch.float32, copy=True).mul_(float(weights[0]))
+    for t, wi in zip(tensors[1:], weights[1:]):
+        if wi != 0.0:
+            acc.add_(t.to(torch.float32), alpha=float(wi))
+    return acc.to(out_dtype).view(out_shape)
 
 
 class FastChebyshevForecaster:
@@ -24,12 +112,48 @@ class FastChebyshevForecaster:
 
     def _build_design(self, taus: torch.Tensor) -> torch.Tensor:
         taus = taus.reshape(-1, 1)
-        T = [torch.ones((taus.shape[0], 1), device=taus.device, dtype=torch.float32)]
+        T = [torch.ones((taus.shape[0], 1), device=taus.device, dtype=taus.dtype)]
         if self.M > 0:
             T.append(taus)
             for _ in range(2, self.M + 1):
                 T.append(2 * taus * T[-1] - T[-2])
         return torch.cat(T[: self.M + 1], dim=1)
+
+    def _solve_scalar_weights(self, cnt: int, w: float) -> list[float]:
+        K = len(self.H_buf)
+        T = torch.tensor(self.T_buf, dtype=torch.float64)
+        X = self._build_design(T)
+        eye = torch.eye(self.M + 1, dtype=torch.float64)
+        XtX = X.T @ X + float(self.lam) * eye
+
+        tau_star = torch.tensor([self._taus(cnt)], dtype=torch.float64)
+        x_star = self._build_design(tau_star).reshape(-1, 1)
+
+        try:
+            L = torch.linalg.cholesky(XtX)
+            sol = torch.cholesky_solve(x_star, L)
+        except RuntimeError:
+            jitter = float(1e-5 * XtX.diag().mean())
+            if not math.isfinite(jitter) or jitter <= 0.0:
+                jitter = 1e-12
+            try:
+                L = torch.linalg.cholesky(XtX + jitter * eye)
+                sol = torch.cholesky_solve(x_star, L)
+            except RuntimeError:
+                sol = torch.linalg.lstsq(XtX + jitter * eye, x_star).solution
+
+        w_cheb = (X @ sol).squeeze(1).tolist()
+        blend = float(w)
+        weights = [blend * c for c in w_cheb]
+        one_m = 1.0 - blend
+        if K >= 2:
+            dt_last = float(self.time_buf[-1] - self.time_buf[-2])
+            k_slope = float(cnt - self.time_buf[-1]) / dt_last if dt_last > 1e-8 else 1.0
+            weights[-1] += one_m * (1.0 + k_slope)
+            weights[-2] += one_m * (-k_slope)
+        else:
+            weights[-1] += one_m
+        return weights
 
     def update(self, cnt: int, h: torch.Tensor):
         if self.shape and h.shape != self.shape:
@@ -47,45 +171,8 @@ class FastChebyshevForecaster:
             self.time_buf.pop(0)
 
     def predict(self, cnt: int, w: float) -> torch.Tensor:
-        device = self.H_buf[-1].device
-
-        H = torch.stack(self.H_buf, dim=0).to(torch.float32)
-        T = torch.tensor(self.T_buf, dtype=torch.float32, device=device)
-
-        X = self._build_design(T)
-        lamI = self.lam * torch.eye(self.M + 1, device=device)
-        XtX = X.T @ X + lamI
-
-        try:
-            L = torch.linalg.cholesky(XtX)
-        except RuntimeError:
-            jitter = 1e-5 * XtX.diag().mean()
-            L = torch.linalg.cholesky(XtX + jitter * torch.eye(self.M + 1, device=device))
-
-        XtH = X.T @ H
-        coef = torch.cholesky_solve(XtH, L)
-
-        tau_star = torch.tensor([self._taus(cnt)], dtype=torch.float32, device=device)
-        x_star = self._build_design(tau_star)
-
-        pred_cheb = (x_star @ coef).squeeze(0)
-
-        if len(self.H_buf) >= 2:
-            h_i = self.H_buf[-1].to(torch.float32)
-            h_im1 = self.H_buf[-2].to(torch.float32)
-
-            t_i = self.time_buf[-1]
-            t_im1 = self.time_buf[-2]
-
-            dt_last = t_i - t_im1
-            k = (cnt - t_i) / dt_last if dt_last > 1e-8 else 1.0
-
-            h_taylor = h_i + k * (h_i - h_im1)
-        else:
-            h_taylor = self.H_buf[-1].to(torch.float32)
-
-        res = (1 - w) * h_taylor + w * pred_cheb
-        return res.to(self.dtype).view(self.shape)
+        weights = self._solve_scalar_weights(cnt, w)
+        return _weighted_sum_tensors(self.H_buf, weights, self.dtype, self.shape)
 
     def reset_buffers(self):
         self.H_buf.clear()
