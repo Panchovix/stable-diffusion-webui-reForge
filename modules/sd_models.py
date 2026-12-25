@@ -816,9 +816,9 @@ def read_state_dict(checkpoint_file, print_global_state=False, map_location=None
             if not (shared.opts.disable_mmap_load_safetensors or getattr(shared.cmd_opts, 'disable_mmap', False)):
                 pl_sd = safetensors.torch.load_file(checkpoint_file, device=device)
             else:
-                with open(checkpoint_file, 'rb') as fh:
-                    pl_sd = safetensors.torch.load(fh.read())
-                pl_sd = {k: v.to(device) for k, v in pl_sd.items()}
+                dev_obj = torch.device(device) if isinstance(device, str) else device
+                with safetensors.safe_open(checkpoint_file, framework="pt", device=dev_obj.type) as fh:
+                    pl_sd = {k: fh.get_tensor(k).to(device=dev_obj, copy=True) for k in fh.keys()}
         else:
             from modules import safe
 
@@ -998,10 +998,9 @@ def complete_model_teardown(model):
         except:
             pass
     
-    # Run GC multiple times
-    for _ in range(3):
-        gc.collect()
-        
+    forge_memory.invalidate_param_mode_cache()
+    gc.collect()
+
     print(f"Model teardown completed")
 
 # Global tracking to find leaks
@@ -1027,13 +1026,11 @@ def force_memory_deallocation():
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
-    
-    # 4. Run several garbage collection passes
-    for i in range(3):
-        count = gc.collect()
-        if count == 0:
-            break
-        print(f"GC pass {i+1}: collected {count} objects")
+
+    # 4. Run a single garbage collection pass
+    count = gc.collect()
+    if count:
+        print(f"GC pass: collected {count} objects")
     
     # 5. Report memory change
     post_mem = process.memory_info().rss
@@ -1327,12 +1324,10 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
     global model_data
 
     checkpoint_info = checkpoint_info or select_checkpoint()
-    model_dirs.ensure_file_volume_available(checkpoint_info.filename, label="checkpoint", fresh=True)
-    role_loader.reject(checkpoint_info.filename)
     timer = Timer()
 
     same_checkpoint_reload = False
-    # Check if the model is already loaded (skip this check if forced_reload is True)
+    # Check if the model is already loaded BEFORE hitting disk / safetensors header rejection
     if not forced_reload:
         for i, loaded_model in enumerate(model_data.loaded_sd_models):
             if loaded_model.filename == checkpoint_info.filename:
@@ -1379,6 +1374,9 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 # Completely unload the existing model
                 complete_model_teardown(loaded_model)
                 break
+
+    model_dirs.ensure_file_volume_available(checkpoint_info.filename, label="checkpoint", fresh=True)
+    role_loader.reject(checkpoint_info.filename)
 
     loaded_model = None
     # Enforce model limit
@@ -1479,9 +1477,9 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         timer.record("calculate empty prompt")
 
         print(f"Model {checkpoint_info.title} loaded in {timer.summary()}.")
-        
-        # One final cleanup to release any temporary objects
-        force_memory_deallocation()
+        forge_memory.invalidate_param_mode_cache()
+        from modules_forge import native_pipeline
+        native_pipeline.clear_cond_cache()
     else:
         print("Error: Model failed to load")
 

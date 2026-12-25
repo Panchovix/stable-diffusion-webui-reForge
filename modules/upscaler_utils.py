@@ -2,6 +2,7 @@ import contextlib
 from functools import wraps
 import logging
 import threading
+import warnings
 from typing import Callable
 
 import numpy as np
@@ -16,6 +17,9 @@ logger = logging.getLogger(__name__)
 _SPANDREL_PATCHED = False
 _SESSION_LOCAL = threading.local()
 _GPU_LANCZOS_MAX_WEIGHT_BYTES = 128 * 1024 * 1024
+_DEFAULT_DTYPE_LOCK = threading.Lock()
+_BF16_DEFAULT_DTYPE_ARCHS = frozenset({"ATD", "DAT", "DRCT", "HAT", "SwinIR", "Swin2SR", "SRFormer", "RGT"})
+_BF16_AUTOCAST_ARCHS = frozenset({"GRL"})
 
 
 class _UpscalerSessionState:
@@ -112,6 +116,11 @@ def _try_model_device(model):
 def _move_model_outside_inference(model, device) -> None:
     with torch.inference_mode(False), torch.no_grad():
         model.to(device)
+    try:
+        from modules_forge import forge_memory
+        forge_memory.invalidate_param_mode_cache(model)
+    except Exception:
+        pass
 
 
 def _evict_other_resident_models(state: _UpscalerSessionState, keep_id: int, device=None) -> bool:
@@ -283,12 +292,19 @@ def pil_image_to_torch_bgr(img: Image.Image) -> torch.Tensor:
 def pil_rgb_to_tensor_bgr(img: Image.Image, device, dtype: torch.dtype) -> torch.Tensor:
     """Transfer uint8 RGB to `device` (8x smaller H2D than float64) and normalize to BCHW BGR on device."""
     rgb = img if img.mode == "RGB" else img.convert("RGB")
-    tensor = torch.from_numpy(np.array(rgb, dtype=np.uint8, copy=True)).to(device=device)
+    dev = torch.device(device) if isinstance(device, str) else device
+    if getattr(dev, "type", "cpu") != "cpu":
+        arr = np.asarray(rgb, dtype=np.uint8)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+            tensor = torch.from_numpy(arr).to(device=dev)
+    else:
+        tensor = torch.from_numpy(np.array(rgb, dtype=np.uint8, copy=True)).to(device=dev)
     tensor = tensor.to(dtype=dtype).mul_(1.0 / 255.0).permute(2, 0, 1)
     return tensor[[2, 1, 0], ...].unsqueeze(0).contiguous()
 
 
-def torch_bgr_to_pil_image(tensor: torch.Tensor) -> Image.Image:
+def torch_bgr_to_pil_image(tensor: torch.Tensor, *, consume: bool = False) -> Image.Image:
     if tensor.ndim == 4:
         # If we're given a tensor with a batch dimension, squeeze it out
         # (but only if it's a batch of size 1).
@@ -296,9 +312,11 @@ def torch_bgr_to_pil_image(tensor: torch.Tensor) -> Image.Image:
             raise ValueError(f"{tensor.shape} does not describe a BCHW tensor")
         tensor = tensor.squeeze(0)
     assert tensor.ndim == 3, f"{tensor.shape} does not describe a CHW tensor"
-    # Clamp, rescale and round on the tensor's device, then copy uint8 (4x less data than float32) to the CPU.
-    arr = (tensor.float().clamp(0, 1) * 255.0).round().to(torch.uint8)
-    arr = arr.flip(0).permute(1, 2, 0).contiguous()  # BGR to RGB, CHW to HWC
+    # Clamp, rescale and round in-place on the tensor's device, then copy uint8 (4x less data than float32) to CPU.
+    can_inplace = consume and tensor.dtype == torch.float32 and (not tensor.is_inference() or torch.is_inference_mode_enabled())
+    work = tensor if can_inplace else tensor.to(dtype=torch.float32, copy=True)
+    work.mul_(255.0).round_().clamp_(0.0, 255.0)
+    arr = work.to(torch.uint8).flip(0).permute(1, 2, 0).contiguous()  # BGR to RGB, CHW to HWC
     return Image.fromarray(arr.cpu().numpy(), "RGB")
 
 
@@ -360,33 +378,109 @@ def maybe_resize_lanczos3_tensor(tensor: torch.Tensor, dest_h: int, dest_w: int)
     except Exception as exc:
         if _is_oom_error(exc):
             logger.warning("GPU Lanczos downscale ran out of memory, falling back to CPU PIL resize")
-            devices.torch_gc()
+            devices.torch_gc(force=True)
             return tensor
         raise
 
 
+def _model_arch_name(model) -> str:
+    arch = getattr(model, "architecture", None)
+    if arch is not None:
+        name = getattr(arch, "id", None) or getattr(arch, "name", None)
+        if name:
+            return str(name)
+    inner = getattr(model, "model", model)
+    return type(inner).__name__
+
+
+def _call_with_dtype_guard(model, tile_tensor: torch.Tensor, *, use_autocast: bool = False) -> torch.Tensor:
+    """Execute `model(tile_tensor)` with process-locked default dtype + device context (and optional autocast)."""
+    can_autocast = use_autocast and (
+        tile_tensor.device.type != "cpu" or tile_tensor.dtype == torch.bfloat16
+    )
+    with _DEFAULT_DTYPE_LOCK:
+        prev_dtype = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(tile_tensor.dtype)
+            with torch.device(tile_tensor.device):
+                if can_autocast:
+                    with torch.autocast(device_type=tile_tensor.device.type, dtype=tile_tensor.dtype):
+                        return model(tile_tensor)
+                return model(tile_tensor)
+        finally:
+            torch.set_default_dtype(prev_dtype)
+
+
 def _run_upscaler_tensor(model, tensor: torch.Tensor) -> torch.Tensor:
-    """Run an upscaler module on a tensor tile with bfloat16->float32 fallback."""
+    """Run an upscaler module on a tensor tile with Spandrel BF16 dtype/device guard and FP32 fallback."""
     param = torch_utils.get_param(model)
 
     with torch.inference_mode():
         tile_tensor = tensor if (tensor.device == param.device and tensor.dtype == param.dtype) else tensor.to(device=param.device, dtype=param.dtype)
         with devices.without_autocast():
+            if param.dtype != torch.float32:
+                arch = _model_arch_name(model)
+                if getattr(model, "_needs_bf16_autocast_guard", False) or arch in _BF16_AUTOCAST_ARCHS:
+                    try:
+                        return _call_with_dtype_guard(model, tile_tensor, use_autocast=True)
+                    except RuntimeError as error:
+                        if param.dtype != torch.bfloat16 or not hasattr(model, "float"):
+                            raise
+                        logger.warning("Upscaler model %s does not run in bfloat16 even with autocast guard, using float32: %s", arch, error)
+                        with torch.inference_mode(False), torch.no_grad():
+                            model.float()
+                        return model(tile_tensor.float())
+                if getattr(model, "_needs_default_dtype_guard", False) or arch in _BF16_DEFAULT_DTYPE_ARCHS:
+                    try:
+                        return _call_with_dtype_guard(model, tile_tensor, use_autocast=False)
+                    except RuntimeError as error:
+                        if param.dtype != torch.bfloat16 or _is_oom_error(error):
+                            raise
+                        try:
+                            out = _call_with_dtype_guard(model, tile_tensor, use_autocast=True)
+                            try:
+                                model._needs_bf16_autocast_guard = True
+                            except Exception:
+                                pass
+                            return out
+                        except RuntimeError as error2:
+                            if not hasattr(model, "float") or _is_oom_error(error2):
+                                raise
+                            logger.warning("Upscaler model %s does not run in bfloat16, using float32: %s", arch, error2)
+                            with torch.inference_mode(False), torch.no_grad():
+                                model.float()
+                            return model(tile_tensor.float())
             try:
                 return model(tile_tensor)
             except RuntimeError as error:
-                # "Prefer half-precision upscalers" turns a model that has no fp16 into bf16, but
-                # some architectures do not run in it: spandrel's DAT builds its shifted-window
-                # mask in float32, and its attention then meets bf16 values (CUDA: "expected scalar
-                # type Float but found BFloat16"; CPU: "expected m1 and m2 to have the same dtype").
-                # The retry is once only, as the model is no longer in bf16. Such a model is put
-                # back in float32 for good and the patch is made again.
-                if param.dtype != torch.bfloat16 or not hasattr(model, "float"):
+                if param.dtype == torch.float32 or _is_oom_error(error):
                     raise
-                logger.warning("Upscaler model does not run in bfloat16, using float32: %s", error)
-                with torch.inference_mode(False), torch.no_grad():
-                    model.float()
-                return model(tile_tensor.float())
+                # Retry under default_dtype + device guard (fixes Spandrel transformer masks built in FP32/CPU),
+                # then autocast guard (fixes GRL-style mixed linear ops), before downgrading to FP32.
+                try:
+                    out = _call_with_dtype_guard(model, tile_tensor, use_autocast=False)
+                    try:
+                        model._needs_default_dtype_guard = True
+                    except Exception:
+                        pass
+                    return out
+                except RuntimeError as guard_err:
+                    if _is_oom_error(guard_err):
+                        raise
+                    try:
+                        out = _call_with_dtype_guard(model, tile_tensor, use_autocast=True)
+                        try:
+                            model._needs_bf16_autocast_guard = True
+                        except Exception:
+                            pass
+                        return out
+                    except RuntimeError as autocast_err:
+                        if param.dtype != torch.bfloat16 or not hasattr(model, "float") or _is_oom_error(autocast_err):
+                            raise error
+                        logger.warning("Upscaler model does not run in bfloat16, using float32: %s", autocast_err)
+                        with torch.inference_mode(False), torch.no_grad():
+                            model.float()
+                        return model(tile_tensor.float())
 
 
 def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
@@ -396,7 +490,7 @@ def upscale_pil_patch(model, img: Image.Image) -> Image.Image:
     with torch.inference_mode():
         param = torch_utils.get_param(model)
         tensor = pil_rgb_to_tensor_bgr(img, param.device, param.dtype)
-        return torch_bgr_to_pil_image(_run_upscaler_tensor(model, tensor))
+        return torch_bgr_to_pil_image(_run_upscaler_tensor(model, tensor), consume=True)
 
 
 def upscale_with_offload(
@@ -592,7 +686,7 @@ def upscale_with_model_gpu(
         target_size = get_upscale_target_size()
         if target_size is not None:
             output_tensor = maybe_resize_lanczos3_tensor(output_tensor, target_size[1], target_size[0])
-        output = torch_bgr_to_pil_image(output_tensor)
+        output = torch_bgr_to_pil_image(output_tensor, consume=True)
         logger.debug("=> %s", output)
         return output
 
@@ -610,7 +704,7 @@ def upscale_with_model_gpu(
     except Exception as exc:
         if _is_oom_error(exc):
             logger.warning("GPU tile compositing ran out of memory, falling back to CPU compositing")
-            devices.torch_gc()
+            devices.torch_gc(force=True)
             return upscale_with_model_cpu(
                 model,
                 img,
@@ -626,7 +720,7 @@ def upscale_with_model_gpu(
     target_size = get_upscale_target_size()
     if target_size is not None:
         output_tensor = maybe_resize_lanczos3_tensor(output_tensor, target_size[1], target_size[0])
-    return torch_bgr_to_pil_image(output_tensor)
+    return torch_bgr_to_pil_image(output_tensor, consume=True)
 
 
 def _pil_ramp_x(width: int, height: int, cache: dict[tuple[int, int], Image.Image]) -> Image.Image:
@@ -872,4 +966,136 @@ def upscale_2(
         target_size = get_upscale_target_size()
         if target_size is not None:
             output = maybe_resize_lanczos3_tensor(output, target_size[1], target_size[0])
-    return torch_bgr_to_pil_image(output)
+    return torch_bgr_to_pil_image(output, consume=True)
+
+
+_SPANDREL_TENSOR_UPSCALER_SPECS = {
+    "UpscalerPLKSR": (lambda: devices.device_esrgan, "PLKSR_tile", "PLKSR_tile_overlap"),
+    "UpscalerESRGAN": (lambda: devices.device_esrgan, "ESRGAN_tile", "ESRGAN_tile_overlap"),
+    "UpscalerRealESRGAN": (lambda: devices.device_esrgan, "ESRGAN_tile", "ESRGAN_tile_overlap"),
+    "UpscalerDAT": (lambda: devices.device_esrgan, "DAT_tile", "DAT_tile_overlap"),
+    "UpscalerHAT": (lambda: devices.device_hat, "HAT_tile", "HAT_tile_overlap"),
+    "UpscalerCOMPACT": (lambda: devices.device_compact, "COMPACT_tile", "COMPACT_tile_overlap"),
+    "UpscalerGRL": (lambda: devices.device_grl, "GRL_tile", "GRL_tile_overlap"),
+    "UpscalerOmniSR": (lambda: devices.device_omnisr, "OmniSR_tile", "OmniSR_tile_overlap"),
+    "UpscalerRCAN": (lambda: devices.device_esrgan, "RCAN_tile", "RCAN_tile_overlap"),
+    "UpscalerSPAN": (lambda: devices.device_span, "SPAN_tile", "SPAN_tile_overlap"),
+    "UpscalerSRFormer": (lambda: devices.device_srformer, "SRFormer_tile", "SRFormer_tile_overlap"),
+    "UpscalerSpandrel": (lambda: devices.device_esrgan, "SPANDREL_tile", "SPANDREL_tile_overlap"),
+    "UpscalerSwinIR": (lambda: devices.get_device_for("swinir"), "SWIN_tile", "SWIN_tile_overlap"),
+    "UpscalerScuNET": (lambda: devices.get_device_for("scunet"), "SCUNET_tile", "SCUNET_tile_overlap"),
+}
+
+
+def is_spandrel_tensor_upscaler(upscaler_name: str | None) -> bool:
+    """Return True if `upscaler_name` resolves to a supported Spandrel tensor upscaler."""
+    if not upscaler_name or upscaler_name in ("None", "Lanczos"):
+        return False
+    for entry in (getattr(shared, "sd_upscalers", None) or ()):
+        if entry.name == upscaler_name:
+            scaler = getattr(entry, "scaler", None)
+            return scaler is not None and type(scaler).__name__ in _SPANDREL_TENSOR_UPSCALER_SPECS
+    return False
+
+
+@torch.inference_mode()
+def upscale_tensor_rgb(
+    tensor_rgb: torch.Tensor,
+    target_w: int,
+    target_h: int,
+    upscaler_name: str | None = None,
+) -> torch.Tensor | None:
+    """Direct GPU/tensor RGB [0, 1] BCHW upscaler for Hires.fix; returns None if PIL fallback is needed."""
+    if not isinstance(tensor_rgb, torch.Tensor) or tensor_rgb.ndim != 4 or tensor_rgb.shape[1] != 3:
+        return None
+    if target_w <= 0 or target_h <= 0:
+        return None
+
+    _, _, h_in, w_in = tensor_rgb.shape
+    scale = max(target_w / w_in, target_h / h_in)
+
+    if upscaler_name in (None, "None", "Lanczos") or scale <= 1.0:
+        out = resize_lanczos3_tensor(tensor_rgb, target_h, target_w)
+        return out.clamp_(0.0, 1.0)
+
+    upscalers = [x for x in (getattr(shared, "sd_upscalers", None) or ()) if x.name == upscaler_name]
+    if not upscalers:
+        return None
+    upscaler = upscalers[0]
+    scaler = getattr(upscaler, "scaler", None)
+    if scaler is None:
+        return None
+    cls_name = type(scaler).__name__
+
+    if cls_name == "UpscalerLanczos":
+        out = resize_lanczos3_tensor(tensor_rgb, target_h, target_w)
+        return out.clamp_(0.0, 1.0)
+
+    spec = _SPANDREL_TENSOR_UPSCALER_SPECS.get(cls_name)
+    if spec is None:
+        return None
+
+    device_fn, tile_opt, overlap_opt = spec
+    device = device_fn()
+    tile_size = int(getattr(shared.opts, tile_opt, 256) or 0)
+    tile_overlap = int(getattr(shared.opts, overlap_opt, 16) or 0)
+
+    dest_w = int((w_in * scale) // 8 * 8)
+    dest_h = int((h_in * scale) // 8 * 8)
+
+    try:
+        with upscaler_session():
+            if getattr(shared.opts, "unload_sd_during_upscale", False) and should_unload_sd_for_upscale():
+                import comfy.model_management as model_management
+                from modules_forge import forge_memory
+                model_management.unload_all_models()
+                forge_memory.drop_unloaded_models()
+                model_management.soft_empty_cache()
+
+            prepare_upscaler_memory(device)
+            model = scaler.get_model(upscaler.data_path) if hasattr(scaler, "get_model") else scaler.load_model(upscaler.data_path)
+            if model is None:
+                return None
+
+            ensure_model_on_device(model, device)
+            try:
+                param = torch_utils.get_param(model)
+                outputs = []
+                for i in range(tensor_rgb.shape[0]):
+                    if shared.state.interrupted:
+                        return None
+                    cur = tensor_rgb[i : i + 1, [2, 1, 0], :, :].to(device=param.device, dtype=param.dtype).contiguous()
+                    for _ in range(3):
+                        cur_h, cur_w = int(cur.shape[-2]), int(cur.shape[-1])
+                        if cur_w > dest_w and cur_h > dest_h and scale != 1:
+                            break
+                        if shared.state.interrupted:
+                            return None
+                        out = upscale_tensor_tiles(
+                            model,
+                            cur,
+                            tile_size=tile_size,
+                            tile_overlap=tile_overlap,
+                            desc=upscaler.name,
+                        )
+                        if out is None:
+                            return None
+                        out_h, out_w = int(out.shape[-2]), int(out.shape[-1])
+                        cur = out
+                        if (out_h, out_w) == (cur_h, cur_w):
+                            break
+                        if out_w >= dest_w and out_h >= dest_h:
+                            break
+                    if int(cur.shape[-2]) != target_h or int(cur.shape[-1]) != target_w:
+                        cur = resize_lanczos3_tensor(cur, target_h, target_w)
+                    rgb_out = cur[:, [2, 1, 0], :, :].clamp_(0.0, 1.0)
+                    outputs.append(rgb_out)
+                return torch.cat(outputs, dim=0) if len(outputs) > 1 else outputs[0]
+            finally:
+                offload_model_if_needed(model)
+    except Exception as exc:
+        if _is_oom_error(exc):
+            logger.warning("Direct GPU tensor upscale ran out of memory, falling back to PIL path")
+            devices.torch_gc(force=True)
+            return None
+        raise

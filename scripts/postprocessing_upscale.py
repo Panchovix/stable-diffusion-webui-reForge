@@ -98,17 +98,21 @@ class ScriptPostprocessingUpscale(scripts_postprocessing.ScriptPostprocessing):
                 upscale_by = max(upscale_to_width/image.width, upscale_to_height/image.height)
                 info["Max side length"] = max_side_length
 
-        cache_key = (hash(np.array(image.getdata()).tobytes()), upscaler.name, upscale_mode, upscale_by,  upscale_to_width, upscale_to_height, upscale_crop)
-        cached_image = upscale_cache.pop(cache_key, None)
+        max_cache = int(getattr(shared.opts, "upscaling_max_images_in_cache", 0) or 0)
+        if max_cache > 0:
+            cache_key = (image.mode, image.size, hash(image.tobytes()), upscaler.name, upscale_mode, upscale_by, upscale_to_width, upscale_to_height, upscale_crop)
+            cached_image = upscale_cache.pop(cache_key, None)
 
-        if cached_image is not None:
-            image = cached_image
+            if cached_image is not None:
+                image = cached_image
+            else:
+                image = upscaler.scaler.upscale(image, upscale_by, upscaler.data_path)
+
+            upscale_cache[cache_key] = image
+            while len(upscale_cache) > max_cache:
+                upscale_cache.pop(next(iter(upscale_cache), None), None)
         else:
             image = upscaler.scaler.upscale(image, upscale_by, upscaler.data_path)
-
-        upscale_cache[cache_key] = image
-        if len(upscale_cache) > shared.opts.upscaling_max_images_in_cache:
-            upscale_cache.pop(next(iter(upscale_cache), None), None)
 
         if upscale_mode == 1 and upscale_crop:
             cropped = Image.new("RGB", (upscale_to_width, upscale_to_height))

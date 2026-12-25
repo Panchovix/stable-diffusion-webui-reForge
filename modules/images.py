@@ -570,24 +570,77 @@ class FilenameGenerator:
         return res
 
 
+import threading
+
+_SEQ_NUM_LOCK = threading.Lock()
+_SEQ_NUM_CACHE: dict[tuple[str, str], tuple[int, int, int]] = {}
+
+
+def clear_sequence_number_cache():
+    with _SEQ_NUM_LOCK:
+        _SEQ_NUM_CACHE.clear()
+
+
+def _parse_seq_prefix(filename: str, prefix: str) -> int | None:
+    if not filename.startswith(prefix):
+        return None
+    parts = os.path.splitext(filename[len(prefix):])[0].split('-')
+    try:
+        return int(parts[0])
+    except ValueError:
+        return None
+
+
+def _record_saved_sequence_number(path: str, basename: str, saved_filename: str) -> None:
+    norm = os.path.abspath(path)
+    prefix = f"{basename}-" if basename != '' else ''
+    seq = _parse_seq_prefix(saved_filename, prefix)
+    key = (norm, basename)
+    with _SEQ_NUM_LOCK:
+        if seq is None:
+            _SEQ_NUM_CACHE.pop(key, None)
+            return
+        try:
+            st = os.stat(norm)
+        except OSError:
+            _SEQ_NUM_CACHE.pop(key, None)
+            return
+        prev = _SEQ_NUM_CACHE.get(key)
+        prev_max = prev[2] if prev is not None else -1
+        _SEQ_NUM_CACHE[key] = (st.st_mtime_ns, st.st_ctime_ns, max(prev_max, seq))
+
+
 def get_next_sequence_number(path, basename):
     """
     Determines and returns the next sequence number to use when saving an image in the specified directory.
 
     The sequence starts at 0.
     """
-    result = -1
-    if basename != '':
-        basename = f"{basename}-"
+    norm = os.path.abspath(path)
+    key = (norm, basename)
+    try:
+        st = os.stat(norm)
+        mtime_ns, ctime_ns = st.st_mtime_ns, st.st_ctime_ns
+    except OSError:
+        mtime_ns = ctime_ns = -1
 
-    prefix_length = len(basename)
+    if mtime_ns != -1:
+        with _SEQ_NUM_LOCK:
+            cached = _SEQ_NUM_CACHE.get(key)
+            if cached is not None and cached[0] == mtime_ns and cached[1] == ctime_ns:
+                return cached[2] + 1
+
+    result = -1
+    prefix = f"{basename}-" if basename != '' else ''
+
     for p in os.listdir(path):
-        if p.startswith(basename):
-            parts = os.path.splitext(p[prefix_length:])[0].split('-')  # splits the filename (removing the basename first if one is defined, so the sequence number is always the first element)
-            try:
-                result = max(int(parts[0]), result)
-            except ValueError:
-                pass
+        seq = _parse_seq_prefix(p, prefix)
+        if seq is not None and seq > result:
+            result = seq
+
+    if mtime_ns != -1:
+        with _SEQ_NUM_LOCK:
+            _SEQ_NUM_CACHE[key] = (mtime_ns, ctime_ns, result)
 
     return result + 1
 
@@ -836,6 +889,7 @@ def save_image(image, path, basename, seed=None, prompt=None, extension='png', i
 
     fullfn_without_extension, extension = os.path.splitext(params.filename)
     fullfn = _atomically_save_image(image, fullfn_without_extension, extension, with_text=save_txt)
+    _record_saved_sequence_number(os.path.dirname(fullfn) or path, basename, os.path.basename(fullfn))
     params.filename = fullfn
     fullfn_without_extension = os.path.splitext(fullfn)[0]
 

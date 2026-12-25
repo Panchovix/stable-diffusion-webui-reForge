@@ -142,8 +142,10 @@ class UpscalerRTXVSR(Upscaler):
             out = tuple(max(8, round(int(side * self.scale) / 8) * 8) for side in size)
         with self.session():
             effect = self.cached_effect(nvvfx, selected_model, index, size, out)
-            frame = torch.from_numpy(numpy.array(img.convert('RGB'), dtype=numpy.float32) / 255.0)
-            with torch.cuda.device(device), torch.no_grad():
-                frame = frame.to(device).movedim(-1, 0).contiguous()
+            rgb = img if img.mode == 'RGB' else img.convert('RGB')
+            frame_u8 = torch.from_numpy(numpy.asarray(rgb, dtype=numpy.uint8))
+            with torch.cuda.device(device), torch.inference_mode():
+                frame = frame_u8.to(device=device, dtype=torch.float32).mul_(1.0 / 255.0).movedim(-1, 0).contiguous()
                 output = torch.from_dlpack(effect.run(frame).image).clone().movedim(0, -1)
-                return Image.fromarray((output.clamp(0, 1) * 255).round().byte().cpu().numpy())
+                output.mul_(255.0).round_().clamp_(0.0, 255.0)
+                return Image.fromarray(output.to(torch.uint8).cpu().numpy())

@@ -555,7 +555,7 @@ def run_checks() -> dict[str, bool]:
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as td:
-        sys.argv = [sys.argv[0], "--data-dir", td]
+        sys.argv = [sys.argv[0], "--always-cpu", "--skip-prepare-environment", "--data-dir", td]
         if ROOT not in sys.path:
             sys.path.insert(0, ROOT)
         from modules_forge import bootstrap

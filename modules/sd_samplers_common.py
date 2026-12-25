@@ -91,11 +91,9 @@ def samples_to_images_tensor(sample, approximation=None, model=None):
 
 
 def single_sample_to_image(sample, approximation=None):
-    x_sample = samples_to_images_tensor(sample.unsqueeze(0), approximation)[0] * 0.5 + 0.5
-
-    x_sample = torch.clamp(x_sample, min=0.0, max=1.0)
-    x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
-    x_sample = x_sample.astype(np.uint8)
+    x_sample = samples_to_images_tensor(sample.unsqueeze(0), approximation)[0]
+    x_sample = x_sample.float().mul(0.5).add_(0.5).clamp_(0.0, 1.0).mul_(255.0).to(torch.uint8)
+    x_sample = x_sample.permute(1, 2, 0).contiguous().cpu().numpy()
 
     return Image.fromarray(x_sample)
 
@@ -127,7 +125,7 @@ def images_tensor_to_samples(image, approximation=None, model=None):
 
         image = image.to(shared.device, dtype=devices.dtype_vae)
         image = image * 2 - 1
-        if len(image) > 1:
+        if len(image) > 1 and getattr(opts, 'batch_seed_exact_parity', True):
             x_latent = torch.stack([
                 model.get_first_stage_encoding(
                     model.encode_first_stage(torch.unsqueeze(img, 0))

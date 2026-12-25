@@ -47,30 +47,25 @@ class UpscalerScuNET(modules.upscaler.Upscaler):
             print(f"ScuNET: Unable to load model from {selected_file}: {e}", file=sys.stderr)
             return img
 
-        upscaler_utils.ensure_model_on_device(model, device)
-        try:
-            img = upscaler_utils.upscale_2(
-                img,
-                model,
-                tile_size=shared.opts.SCUNET_tile,
-                tile_overlap=shared.opts.SCUNET_tile_overlap,
-                scale=1,  # ScuNET is a denoising model, not an upscaler
-                desc='ScuNET',
-            )
-        finally:
-            upscaler_utils.offload_model_if_needed(model)
-        return img
+        return upscaler_utils.upscale_with_offload(
+            model=model,
+            img=img,
+            device=device,
+            tile_size=shared.opts.SCUNET_tile,
+            tile_overlap=shared.opts.SCUNET_tile_overlap,
+            desc='ScuNET',
+        )
 
     def load_model(self, path: str):
         if path.startswith("http"):
             filename = modelloader.load_file_from_url(path, model_dir=self.model_download_path, file_name=os.path.basename(path))
         else:
             filename = path
-        return self._load_model_cached(filename)
+        return self._load_model_cached(filename, bool(getattr(shared.opts, 'prefer_fp16_upscalers', False)))
 
     @lru_cache(maxsize=2)
-    def _load_model_cached(self, filename: str):
-        return modelloader.load_spandrel_model(filename, device=devices.cpu, expected_architecture='SCUNet')
+    def _load_model_cached(self, filename: str, prefer_half: bool):
+        return modelloader.load_spandrel_model(filename, device=devices.cpu, prefer_half=prefer_half, expected_architecture='SCUNet')
 
 
 def on_ui_settings():

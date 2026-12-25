@@ -471,6 +471,7 @@ class StableDiffusionProcessing:
         if not opts.persistent_cond_cache:
             StableDiffusionProcessing.cached_c = [None, None, None]
             StableDiffusionProcessing.cached_uc = [None, None, None]
+            native_pipeline.clear_cond_cache()
 
     def get_token_merging_ratio(self, for_hr=False):
         if for_hr:
@@ -500,14 +501,97 @@ class StableDiffusionProcessing:
         self.main_prompt = self.all_prompts[0]
         self.main_negative_prompt = self.all_negative_prompts[0]
 
+    @staticmethod
+    def _prompt_has_schedule(prompt_text: str) -> bool:
+        if not prompt_text or "[" not in prompt_text:
+            return False
+        try:
+            tree = prompt_parser.schedule_parser.parse(prompt_text)
+        except Exception:
+            return (
+                prompt_parser.get_learned_conditioning_prompt_schedules([prompt_text], 10) != [[[10, prompt_text]]]
+                or prompt_parser.get_learned_conditioning_prompt_schedules([prompt_text], 20) != [[[20, prompt_text]]]
+            )
+        return any(sub.data in ("scheduled", "alternate") for sub in tree.iter_subtrees())
+
+    @classmethod
+    def _prompts_have_schedule(cls, required_prompts) -> bool:
+        return any(cls._prompt_has_schedule(pr) for pr in required_prompts if isinstance(pr, str))
+
+    def _can_skip_uncond_at_cfg1(self, cfg_scale, *, is_hr: bool = False) -> bool:
+        """Return True ONLY when CFG==1.0 and no script/patch/refiner/perp_neg requires uncond."""
+        from modules import script_callbacks, sd_samplers_common
+        if cfg_scale is None:
+            return False
+        try:
+            if not math.isclose(float(cfg_scale), 1.0):
+                return False
+        except (TypeError, ValueError):
+            return False
+        if getattr(self, "perp_neg_scale", 0.0) or getattr(self, "hr_perp_neg_scale", 0.0):
+            return False
+        sd_model = self.sd_model or shared.sd_model
+        if sd_model is not None and getattr(sd_model, "cond_stage_key", None) == "edit":
+            return False
+        ref_cfg, _, _ = sd_samplers_common.get_refiner_overrides(self)
+        if ref_cfg is not None and not math.isclose(float(ref_cfg), 1.0):
+            return False
+        forge_objs = getattr(sd_model, "forge_objects", None) if sd_model is not None else None
+        unet = getattr(forge_objs, "unet", None) if forge_objs is not None else None
+        mopts = getattr(unet, "model_options", None) if unet is not None else None
+        if isinstance(mopts, dict):
+            if mopts.get("disable_cfg1_optimization"):
+                return False
+            for key in ("sampler_cfg_function", "sampler_pre_cfg_function", "sampler_post_cfg_function", "conditioning_modifiers"):
+                if mopts.get(key):
+                    return False
+        cb_map = getattr(script_callbacks, "callback_map", None) or {}
+        if cb_map.get("callbacks_cfg_denoiser") or cb_map.get("callbacks_after_cfg"):
+            return False
+        runner = getattr(self, "scripts", None)
+        if runner is not None:
+            s_args = getattr(self, "script_args", None) or ()
+            candidates = list(getattr(runner, "alwayson_scripts", None) or ()) + list(getattr(runner, "scripts", None) or ())
+            for sc in candidates:
+                cls_name = type(sc).__name__.lower()
+                mod_name = getattr(type(sc), "__module__", "").lower()
+                needs_guard = any(
+                    tok in cls_name or tok in mod_name
+                    for tok in ("cfg", "guidance", "pag", "sag", "slg", "perp", "reference", "controlnet", "mahiro", "apg", "nag", "dynthres", "classic_unet")
+                )
+                if not needs_guard:
+                    fn = getattr(type(sc), "process_before_every_sampling", None)
+                    base_fn = getattr(scripts.Script, "process_before_every_sampling", None)
+                    needs_guard = fn is not None and fn is not base_fn
+                if not needs_guard:
+                    continue
+                a_from = getattr(sc, "args_from", None)
+                a_to = getattr(sc, "args_to", None)
+                if isinstance(a_from, int) and isinstance(a_to, int) and a_from < a_to and s_args:
+                    slice_args = s_args[a_from:a_to]
+                    if any(
+                        (isinstance(v, bool) and v)
+                        or getattr(v, "enabled", False)
+                        or (isinstance(v, dict) and v.get("enabled"))
+                        for v in slice_args
+                    ):
+                        return False
+                elif a_from is None or a_to is None:
+                    return False
+        return True
+
     def cached_params(self, required_prompts, steps, extra_network_data, hires_steps=None, use_old_scheduling=False):
         """Returns parameters that invalidate the cond cache if changed"""
 
+        has_schedule = self._prompts_have_schedule(required_prompts)
+        is_sdxl = bool(getattr(shared.sd_model, "is_sdxl", False))
+        cond_w = getattr(required_prompts, "width", self.width) if is_sdxl else None
+        cond_h = getattr(required_prompts, "height", self.height) if is_sdxl else None
         return (
             required_prompts,
-            steps,
-            hires_steps,
-            use_old_scheduling,
+            steps if has_schedule else None,
+            hires_steps if has_schedule else None,
+            use_old_scheduling if has_schedule else None,
             opts.CLIP_stop_at_last_layers,
             opts.dynamic_clip_skip_enabled,
             opts.dynamic_clip_skip_start,
@@ -517,9 +601,9 @@ class StableDiffusionProcessing:
             extra_network_data,
             opts.sdxl_crop_left,
             opts.sdxl_crop_top,
-            opts.sdxl_zero_neg if getattr(shared.sd_model, "is_sdxl", False) else None,
-            self.width,
-            self.height,
+            opts.sdxl_zero_neg if is_sdxl else None,
+            cond_w,
+            cond_h,
             opts.sd_unet_dtype,
             opts.emphasis,
             opts.use_old_emphasis_implementation,
@@ -675,7 +759,10 @@ class StableDiffusionProcessing:
                 self.extra_generation_params["Dynamic clip skip"] = f"{start_clip_skip}->2"
                 self.extra_generation_params["Dynamic clip skip start"] = start_clip_skip
         else:
-            self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+            if self._can_skip_uncond_at_cfg1(self.cfg_scale, is_hr=False):
+                self.uc = None
+            else:
+                self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
             self.c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
             self.clip_skip = opts.CLIP_stop_at_last_layers
 
@@ -1197,8 +1284,6 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
     else:
         assert p.prompt is not None
 
-    devices.torch_gc()
-
     seed = get_fixed_seed(p.seed)
     subseed = get_fixed_seed(p.subseed)
 
@@ -1378,6 +1463,17 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                 p.scripts.post_sample(p, ps)
                 samples_ddim = ps.samples
 
+            has_batch_postprocess = False
+            if p.scripts is not None:
+                base_pb = getattr(scripts.Script, "postprocess_batch", None)
+                base_pbl = getattr(scripts.Script, "postprocess_batch_list", None)
+                active_scripts = list(getattr(p.scripts, "alwayson_scripts", None) or ()) + list(getattr(p.scripts, "scripts", None) or ())
+                has_batch_postprocess = any(
+                    (getattr(type(sc), "postprocess_batch", None) is not base_pb)
+                    or (getattr(type(sc), "postprocess_batch_list", None) is not base_pbl)
+                    for sc in active_scripts
+                )
+
             if getattr(samples_ddim, 'already_decoded', False):
                 x_samples_ddim = samples_ddim
             else:
@@ -1385,12 +1481,13 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
                 if opts.sd_vae_decode_method != 'Full':
                     p.extra_generation_params['VAE Decoder'] = opts.sd_vae_decode_method
-                x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=devices.cpu, check_for_nans=True)
+                decode_target = shared.device if (not has_batch_postprocess and getattr(shared.device, "type", "cpu") != "cpu") else devices.cpu
+                x_samples_ddim = decode_latent_batch(p.sd_model, samples_ddim, target_device=decode_target, check_for_nans=True)
                 dynamic_vram.after_stage()
 
-            x_samples_ddim = torch.stack(x_samples_ddim).float()
+            x_samples_ddim = torch.stack(x_samples_ddim).float() if isinstance(x_samples_ddim, list) else x_samples_ddim.float()
             if opts.sampling_host_mode != "nativo" and not native:
-                x_samples_ddim = torch.clamp((x_samples_ddim + 1.0) / 2.0, min=0.0, max=1.0)
+                x_samples_ddim = x_samples_ddim.add_(1.0).mul_(0.5).clamp_(0.0, 1.0)
 
             del samples_ddim
 
@@ -1399,14 +1496,28 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             state.nextjob()
 
             if p.scripts is not None:
-                p.scripts.postprocess_batch(p, x_samples_ddim, batch_number=n)
+                if has_batch_postprocess:
+                    p.scripts.postprocess_batch(p, x_samples_ddim, batch_number=n)
 
                 p.prompts = p.all_prompts[n * p.batch_size:(n + 1) * p.batch_size]
                 p.negative_prompts = p.all_negative_prompts[n * p.batch_size:(n + 1) * p.batch_size]
 
-                batch_params = scripts.PostprocessBatchListArgs(list(x_samples_ddim))
-                p.scripts.postprocess_batch_list(p, batch_params, batch_number=n)
-                x_samples_ddim = batch_params.images
+                if has_batch_postprocess:
+                    batch_params = scripts.PostprocessBatchListArgs(list(x_samples_ddim))
+                    p.scripts.postprocess_batch_list(p, batch_params, batch_number=n)
+                    x_samples_ddim = batch_params.images
+
+            x_samples_uint8_np = None
+            if not has_batch_postprocess and isinstance(x_samples_ddim, torch.Tensor) and x_samples_ddim.ndim == 4:
+                x_samples_uint8_np = (
+                    x_samples_ddim.clamp(0.0, 1.0)
+                    .mul_(255.0)
+                    .to(torch.uint8)
+                    .permute(0, 2, 3, 1)
+                    .contiguous()
+                    .cpu()
+                    .numpy()
+                )
 
             def _restore_commented_prompts(batch_prompts, all_prompts_fallback, unstripped, snapshot, batch_offset):
                 restored = list(batch_prompts)
@@ -1448,8 +1559,11 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
             for i, x_sample in enumerate(x_samples_ddim):
                 p.batch_index = i
 
-                x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
-                x_sample = x_sample.astype(np.uint8)
+                if x_samples_uint8_np is not None:
+                    x_sample = x_samples_uint8_np[i]
+                else:
+                    x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
+                    x_sample = x_sample.astype(np.uint8)
 
                 if p.restore_faces:
                     if save_samples and opts.save_images_before_face_restoration:
@@ -1534,8 +1648,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
                             output_images.append(image_mask_composite)
 
             del x_samples_ddim
-
-            devices.torch_gc()
+            x_samples_uint8_np = None
 
         if not infotexts:
             infotexts.append(Processed(p, []).infotext(p, 0))
@@ -1559,8 +1672,6 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
     if not p.disable_extra_networks and p.extra_network_data:
         extra_networks.deactivate(p, p.extra_network_data)
-
-    devices.torch_gc()
 
     res = Processed(
         p,
@@ -1842,14 +1953,17 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             devices.torch_gc()
 
             if self.latent_scale_mode is None:
-                decoded_samples = torch.stack(decode_latent_batch(self.sd_model, samples, target_device=devices.cpu, check_for_nans=True)).to(dtype=torch.float32)
+                save_before_hr = self.save_samples() and opts.save_images_before_highres_fix
+                decode_dev = devices.cpu if save_before_hr else shared.device
+                decoded_samples = torch.stack(decode_latent_batch(self.sd_model, samples, target_device=decode_dev, check_for_nans=True)).to(dtype=torch.float32)
                 dynamic_vram.after_stage()
             else:
                 decoded_samples = None
 
         self.sampler = None
-        with sd_models.SkipWritingToConfig():
-            sd_models.reload_model_weights(info=self.hr_checkpoint_info)
+        if self.hr_checkpoint_info is not None or self.sd_model is not sd_models.model_data.sd_model:
+            with sd_models.SkipWritingToConfig():
+                sd_models.reload_model_weights(info=self.hr_checkpoint_info)
         torch_compile.reconcile(self.sd_model, args_parser.args)
 
         return self.sample_hr_pass(samples, decoded_samples, seeds, subseeds, subseed_strength, prompts)
@@ -1904,23 +2018,38 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     from modules import upscaler_utils
 
                     lowres_samples = torch.clamp((decoded_samples + 1.0) / 2.0, min=0.0, max=1.0)
+                    save_before_hr = self.save_samples() and opts.save_images_before_highres_fix
 
-                    batch_images = []
-                    with upscaler_utils.upscaler_session():
-                        for i, x_sample in enumerate(lowres_samples):
-                            x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
-                            x_sample = x_sample.astype(np.uint8)
-                            image = Image.fromarray(x_sample)
+                    upscaled_tensor = None
+                    if not save_before_hr and self.firstpass_image is None and (
+                        lowres_samples.device.type != "cpu" or upscaler_utils.is_spandrel_tensor_upscaler(self.hr_upscaler)
+                    ):
+                        upscaled_tensor = upscaler_utils.upscale_tensor_rgb(
+                            lowres_samples,
+                            target_width,
+                            target_height,
+                            upscaler_name=self.hr_upscaler,
+                        )
 
-                            save_intermediate(image, i)
+                    if upscaled_tensor is not None:
+                        decoded_samples = upscaled_tensor.to(shared.device, dtype=torch.float32)
+                    else:
+                        batch_images = []
+                        with upscaler_utils.upscaler_session():
+                            for i, x_sample in enumerate(lowres_samples):
+                                x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
+                                x_sample = x_sample.astype(np.uint8)
+                                image = Image.fromarray(x_sample)
 
-                            image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
-                            image = np.array(image).astype(np.float32) / 255.0
-                            image = np.moveaxis(image, 2, 0)
-                            batch_images.append(image)
+                                save_intermediate(image, i)
 
-                    decoded_samples = torch.from_numpy(np.array(batch_images))
-                    decoded_samples = decoded_samples.to(shared.device, dtype=torch.float32)
+                                image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
+                                image = np.array(image).astype(np.float32) / 255.0
+                                image = np.moveaxis(image, 2, 0)
+                                batch_images.append(image)
+
+                        decoded_samples = torch.from_numpy(np.array(batch_images))
+                        decoded_samples = decoded_samples.to(shared.device, dtype=torch.float32)
 
                     if opts.sd_vae_encode_method != 'Full':
                         self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
@@ -2043,10 +2172,16 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             elif self.hr_cfg == 0:
                 self.hr_cfg = self.cfg_scale
                 actual_hr_cfg = self.cfg_scale
-                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                if self._can_skip_uncond_at_cfg1(actual_hr_cfg, is_hr=True):
+                    self.hr_uc = None
+                else:
+                    self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
             else:
                 actual_hr_cfg = self.hr_cfg
-                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                if self._can_skip_uncond_at_cfg1(actual_hr_cfg, is_hr=True):
+                    self.hr_uc = None
+                else:
+                    self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
 
             if self.extra_generation_params.get("Hires CFG Scale", None) == 0:
                 self.extra_generation_params["Hires CFG Scale"] = actual_hr_cfg
@@ -2278,8 +2413,11 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
             imgs.append(image)
 
+        single_input_repeated = False
         if len(imgs) == 1:
-            batch_images = np.expand_dims(imgs[0], axis=0).repeat(self.batch_size, axis=0)
+            # Encode once for deterministic VAEs and expand to batch_size afterwards instead of repeating B identical copies.
+            single_input_repeated = self.batch_size > 1
+            batch_images = np.expand_dims(imgs[0], axis=0)
             if self.overlay_images is not None:
                 self.overlay_images = self.overlay_images * self.batch_size
 
@@ -2297,12 +2435,16 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         if native_pipeline.applies(self.sd_model):
             self.init_latent = native_pipeline.init_latent(self, image, latent_mask if image_mask is not None else None)
+            if single_input_repeated and self.init_latent.shape[0] == 1:
+                self.init_latent = self.init_latent.expand(self.batch_size, *self.init_latent.shape[1:]).contiguous()
             return
 
         if opts.sd_vae_encode_method != 'Full':
             self.extra_generation_params['VAE Encoder'] = opts.sd_vae_encode_method
 
         self.init_latent = images_tensor_to_samples(image, approximation_indexes.get(opts.sd_vae_encode_method), self.sd_model)
+        if single_input_repeated and self.init_latent.shape[0] == 1:
+            self.init_latent = self.init_latent.expand(self.batch_size, *self.init_latent.shape[1:]).contiguous()
         dynamic_vram.after_stage()
         devices.torch_gc()
 
@@ -2311,26 +2453,26 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
 
         if image_mask is not None:
             init_mask = latent_mask
-            latmask = init_mask.convert('RGB').resize((self.init_latent.shape[3], self.init_latent.shape[2]))
-            latmask = np.moveaxis(np.array(latmask, dtype=np.float32), 2, 0) / 255
-            latmask = latmask[0]
+            latmask_l = init_mask.convert('L').resize((self.init_latent.shape[3], self.init_latent.shape[2]))
+            latmask = np.asarray(latmask_l, dtype=np.float32) * (1.0 / 255.0)
             if self.mask_round:
                 latmask = np.around(latmask)
-            latmask = np.tile(latmask[None], (self.init_latent.shape[1], 1, 1))
+            latmask_t = torch.from_numpy(latmask).unsqueeze(0).to(device=shared.device, dtype=devices.dtype)
 
-            self.mask = torch.asarray(1.0 - latmask).to(shared.device).type(devices.dtype)
-            self.nmask = torch.asarray(latmask).to(shared.device).type(devices.dtype)
+            self.nmask = latmask_t
+            self.mask = 1.0 - latmask_t
 
             # this needs to be fixed to be done in sample() using actual seeds for batches
             if self.inpainting_fill == 2:
-                self.init_latent = self.init_latent * self.mask + create_random_tensors(self.init_latent.shape[1:], all_seeds[0:self.init_latent.shape[0]]) * self.nmask
+                self.init_latent = torch.lerp(self.init_latent, create_random_tensors(self.init_latent.shape[1:], all_seeds[0:self.init_latent.shape[0]]).to(device=self.init_latent.device, dtype=self.init_latent.dtype), self.nmask.to(dtype=self.init_latent.dtype))
                 self.extra_generation_params["Masked content"] = 'latent noise'
 
             elif self.inpainting_fill == 3:
-                self.init_latent = self.init_latent * self.mask
+                self.init_latent = self.init_latent * self.mask.to(dtype=self.init_latent.dtype)
                 self.extra_generation_params["Masked content"] = 'latent nothing'
 
-        self.image_conditioning = self.img2img_image_conditioning(image * 2 - 1, self.init_latent, image_mask, self.mask_round)
+        cond_source_image = (image.expand(self.batch_size, *image.shape[1:]) if single_input_repeated else image) * 2 - 1
+        self.image_conditioning = self.img2img_image_conditioning(cond_source_image, self.init_latent, image_mask, self.mask_round)
 
     def sample(self, conditioning, unconditional_conditioning, seeds, subseeds, subseed_strength, prompts):
         x = self.rng.next()
@@ -2358,10 +2500,13 @@ class StableDiffusionProcessingImg2Img(StableDiffusionProcessing):
             samples = self.sampler.sample_img2img(self, self.init_latent, x, conditioning, unconditional_conditioning, image_conditioning=self.image_conditioning)
 
         if self.mask is not None:
-            blended_samples = samples * self.nmask + self.init_latent * self.mask
+            init_lat = self.init_latent.to(device=samples.device, dtype=samples.dtype)
+            nmask_t = self.nmask.to(device=samples.device, dtype=samples.dtype)
+            mask_t = self.mask.to(device=samples.device, dtype=samples.dtype)
+            blended_samples = torch.lerp(init_lat, samples, nmask_t)
 
             if self.scripts is not None:
-                mba = scripts.MaskBlendArgs(samples, self.nmask, self.init_latent, self.mask, blended_samples)
+                mba = scripts.MaskBlendArgs(samples, nmask_t, init_lat, mask_t, blended_samples)
                 self.scripts.on_mask_blend(self, mba)
                 blended_samples = mba.blended_latent
 

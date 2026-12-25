@@ -121,6 +121,7 @@ def _cast_vae(vae, dtype):
                 from modules_forge import forge_memory
                 with torch.inference_mode(forge_memory.module_is_inference(first_stage)), torch.no_grad():
                     first_stage.to(dtype=dtype)
+                forge_memory.invalidate_param_mode_cache(first_stage)
             if patcher is not None and hasattr(first_stage, "named_modules"):
                 comfy.model_management.archive_model_dtypes(first_stage)
 
@@ -160,6 +161,11 @@ def decode_with_nan_fallback(vae, decode_fn, *, label="vae"):
 
     devices.test_for_nans(out, label)
     return out
+
+
+def decode_batch_with_nan_fallback(vae, decode_items_fn, *, label="vae"):
+    """Run a multi-item decode inside a single NaN check / precision fallback cycle."""
+    return decode_with_nan_fallback(vae, decode_items_fn, label=label)
 
 
 def sync_disable_mmap():

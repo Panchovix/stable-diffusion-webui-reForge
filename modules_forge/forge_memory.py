@@ -1,10 +1,26 @@
 import contextlib
 import functools
+import weakref
 
 import torch
 
 from comfy.model_patcher import ModelPatcher
 from modules_forge._comfy import model_management
+
+_PARAM_MODE_CACHE: "weakref.WeakKeyDictionary[object, tuple[int, tuple[bool, bool]]]" = weakref.WeakKeyDictionary()
+_PARAM_MODE_CACHE_VERSION = 0
+
+
+def invalidate_param_mode_cache(target=None):
+    """Invalidate cached parameter inference-mode classification globally or for a single target."""
+    global _PARAM_MODE_CACHE_VERSION
+    if target is None:
+        _PARAM_MODE_CACHE_VERSION += 1
+        _PARAM_MODE_CACHE.clear()
+        return
+    mod = _unwrap_module(target)
+    if mod is not None:
+        _PARAM_MODE_CACHE.pop(mod, None)
 
 VAE_ALWAYS_TILED = False
 VAE_ENCODE_TILE_SIZE_X = 512
@@ -39,17 +55,39 @@ def _unwrap_module(target):
     return cur if hasattr(cur, "parameters") else None
 
 
+def _module_param_mode(mod) -> tuple[bool, bool]:
+    """Return `(has_inference_param, has_ordinary_param)` via a versioned cache (full scan on miss)."""
+    if mod is None:
+        return (False, False)
+    version = _PARAM_MODE_CACHE_VERSION
+    try:
+        cached = _PARAM_MODE_CACHE.get(mod)
+    except TypeError:
+        cached = None
+    if cached is not None and cached[0] == version:
+        return cached[1]
+    has_inf = False
+    has_ord = False
+    for param in mod.parameters():
+        if param.is_inference():
+            has_inf = True
+        else:
+            has_ord = True
+        if has_inf and has_ord:
+            break
+    result = (has_inf, has_ord)
+    try:
+        _PARAM_MODE_CACHE[mod] = (version, result)
+    except TypeError:
+        pass
+    return result
+
+
 def module_is_inference(target) -> bool:
     """Return True when target has parameters and all of them were built in inference mode."""
     mod = _unwrap_module(target)
-    if mod is None:
-        return False
-    has_params = False
-    for param in mod.parameters():
-        has_params = True
-        if not param.is_inference():
-            return False
-    return has_params
+    has_inf, has_ord = _module_param_mode(mod)
+    return has_inf and not has_ord
 
 
 def _expand_targets(targets):
@@ -69,44 +107,56 @@ def _expand_targets(targets):
 
 def _has_ordinary_params(targets) -> bool:
     for item in _expand_targets(targets):
-        mod = _unwrap_module(item)
-        if mod is not None:
-            for param in mod.parameters():
-                if not param.is_inference():
-                    return True
+        _, has_ord = _module_param_mode(_unwrap_module(item))
+        if has_ord:
+            return True
     return False
 
 
-def _all_ordinary(targets) -> bool:
+def _classify_targets(targets) -> str:
+    """Classify expanded targets in a single pass as 'ordinary', 'inference', or 'mixed'."""
     expanded = _expand_targets(targets)
     if not expanded:
-        return False
-    has_ordinary = False
+        return "mixed"
+    all_inf = True
+    any_pure_inf = False
+    any_ord = False
     for item in expanded:
-        if module_is_inference(item):
-            return False
-        if _has_ordinary_params(item):
-            has_ordinary = True
-    return has_ordinary
+        has_inf, has_ord = _module_param_mode(_unwrap_module(item))
+        is_pure_inf = has_inf and not has_ord
+        if is_pure_inf:
+            any_pure_inf = True
+        else:
+            all_inf = False
+        if has_ord:
+            any_ord = True
+    if not any_pure_inf and any_ord:
+        return "ordinary"
+    if all_inf:
+        return "inference"
+    return "mixed"
+
+
+def _all_ordinary(targets) -> bool:
+    return _classify_targets(targets) == "ordinary"
 
 
 def _all_inference(targets) -> bool:
-    expanded = _expand_targets(targets)
-    if not expanded:
-        return False
-    return all(module_is_inference(item) for item in expanded)
+    return _classify_targets(targets) == "inference"
 
 
 @contextlib.contextmanager
 def match_inference_mode(target):
     """Run inside torch.inference_mode matching target's own parameter mode."""
-    if module_is_inference(target):
+    mod = _unwrap_module(target)
+    has_inf, has_ord = _module_param_mode(mod)
+    if has_inf and not has_ord:
         if torch.is_inference_mode_enabled():
             yield
         else:
             with torch.inference_mode(True):
                 yield
-    elif _has_ordinary_params(target):
+    elif has_ord or _has_ordinary_params(target):
         if torch.is_inference_mode_enabled():
             with torch.inference_mode(False), torch.no_grad():
                 yield
@@ -138,8 +188,12 @@ def install_model_management_guards(mm=model_management):
 
             @functools.wraps(orig)
             def wrapped_loaded(self, *args, _orig=orig, **kwargs):
-                with match_inference_mode(getattr(self, "model", None)):
-                    return _orig(self, *args, **kwargs)
+                target_model = getattr(self, "model", None)
+                try:
+                    with match_inference_mode(target_model):
+                        return _orig(self, *args, **kwargs)
+                finally:
+                    invalidate_param_mode_cache(target_model)
 
             wrapped_loaded._reforge_inference_guard = True
             setattr(loaded_cls, attr, wrapped_loaded)
@@ -160,13 +214,14 @@ def install_model_management_guards(mm=model_management):
         @functools.wraps(orig)
         def wrapped(*args, _orig=orig, _getter=getter, **kwargs):
             targets = _getter(args, kwargs)
-            if _all_ordinary(targets):
+            mode = _classify_targets(targets)
+            if mode == "ordinary":
                 if torch.is_inference_mode_enabled():
                     with torch.inference_mode(False), torch.no_grad():
                         return _orig(*args, **kwargs)
                 with torch.no_grad():
                     return _orig(*args, **kwargs)
-            if _all_inference(targets) and not torch.is_inference_mode_enabled():
+            if mode == "inference" and not torch.is_inference_mode_enabled():
                 with torch.inference_mode(True):
                     return _orig(*args, **kwargs)
             return _orig(*args, **kwargs)

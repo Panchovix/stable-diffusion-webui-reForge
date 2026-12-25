@@ -35,7 +35,31 @@ def get_device_for(task):
     return model_management.get_torch_device()
 
 
-def torch_gc():
+_TORCH_GC_MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+
+
+def _should_skip_torch_gc() -> bool:
+    if model_management.cpu_mode():
+        return True
+    if model_management.vram_state == model_management.VRAMState.HIGH_VRAM:
+        return True
+    try:
+        dev = model_management.get_torch_device()
+        if getattr(dev, "type", None) != "cuda":
+            return False
+        total = model_management.get_total_memory(dev)
+        if total <= 0:
+            return False
+        free = model_management.get_free_memory(dev)
+        threshold = max(_TORCH_GC_MIN_FREE_BYTES, int(total * 0.20))
+        return free > threshold
+    except Exception:
+        return False
+
+
+def torch_gc(force: bool = False):
+    if not force and _should_skip_torch_gc():
+        return
     model_management.soft_empty_cache()
 
 

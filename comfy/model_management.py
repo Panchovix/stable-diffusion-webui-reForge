@@ -2318,6 +2318,8 @@ def processing_interrupted():
 def throw_exception_if_processing_interrupted():
     global interrupt_processing
     global interrupt_processing_mutex
+    if not interrupt_processing:
+        return
     with interrupt_processing_mutex:
         if interrupt_processing:
             interrupt_processing = False

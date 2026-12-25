@@ -273,7 +273,58 @@ def _control_needs_full_batch(conds, batch_size):
     return False
 
 
+_ROW_UUID_CACHE: dict[tuple[object, int], object] = {}
+_ROW_CONDS_CACHE: dict[int, tuple[tuple, list]] = {}
+
+
+def _row_uuid(base_uuid, row: int):
+    import uuid
+
+    key = (base_uuid, row)
+    cached = _ROW_UUID_CACHE.get(key)
+    if cached is None:
+        if len(_ROW_UUID_CACHE) >= 2048:
+            _ROW_UUID_CACHE.clear()
+        cached = uuid.uuid5(base_uuid, f"row:{row}")
+        _ROW_UUID_CACHE[key] = cached
+    return cached
+
+
+def _conds_row_cache_key(conds, batch_size: int):
+    sig = [batch_size]
+    for cond in conds:
+        if cond is None:
+            sig.append(None)
+            continue
+        items = []
+        for x in cond:
+            if not isinstance(x, dict):
+                return None
+            mc = x.get('model_conds')
+            mc_sig = tuple(
+                (mk, id(mv), id(mv.cond) if hasattr(mv, 'cond') else None)
+                for mk, mv in mc.items()
+            ) if isinstance(mc, dict) else None
+            items.append((
+                id(x),
+                x.get('uuid'),
+                x.get('_batch_row'),
+                mc_sig,
+                id(x.get('cross_attn')),
+                id(x.get('pooled_output')),
+                id(x.get('mask')),
+                id(x.get('control')),
+                x.get('strength'),
+                x.get('timestep_start'),
+                x.get('timestep_end'),
+                len(x),
+            ))
+        sig.append(tuple(items))
+    return tuple(sig)
+
+
 def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_options):
+    import threading
     import uuid
     import torch
     import comfy.conds
@@ -289,38 +340,57 @@ def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_
     if not has_rows and _control_needs_full_batch(conds, batch_size):
         return executor(model, conds, x_in, timestep, model_options)
 
+    tid = threading.get_ident()
+    cache_key = _conds_row_cache_key(conds, batch_size)
+    cached_entry = _ROW_CONDS_CACHE.get(tid) if cache_key is not None else None
+    if cached_entry is not None and cached_entry[0] == cache_key:
+        pre_sliced_rows = cached_entry[1]
+    else:
+        pre_sliced_rows = []
+        for row in range(batch_size):
+            conds_row = []
+            for cond in conds:
+                if cond is None:
+                    conds_row.append(None)
+                    continue
+                sliced = []
+                for x in cond:
+                    if '_batch_row' in x and x['_batch_row'] != row:
+                        continue
+                    x_slice = {k: v for k, v in x.items() if k != '_batch_row'}
+                    if '_batch_row' not in x and row > 0 and isinstance(x_slice.get('uuid'), uuid.UUID):
+                        x_slice['uuid'] = _row_uuid(x_slice['uuid'], row)
+                    mc = dict(x['model_conds'])
+                    for mk, mv in mc.items():
+                        if isinstance(mv, comfy.conds.CONDList):
+                            if any(isinstance(t, torch.Tensor) and t.ndim >= 1 and t.shape[0] == batch_size for t in mv.cond):
+                                mc[mk] = mv._copy_with([
+                                    t[row:row + 1].contiguous() if isinstance(t, torch.Tensor) and t.ndim >= 1 and t.shape[0] == batch_size else t
+                                    for t in mv.cond
+                                ])
+                        elif isinstance(mv, comfy.conds.CONDRegular) and not isinstance(mv, comfy.conds.CONDConstant) and isinstance(mv.cond, torch.Tensor) and mv.cond.ndim >= 1 and mv.cond.shape[0] == batch_size:
+                            mc[mk] = mv._copy_with(mv.cond[row:row + 1].contiguous())
+                    x_slice['model_conds'] = mc
+                    for tk in ('cross_attn', 'pooled_output', 'mask'):
+                        if isinstance(x_slice.get(tk), torch.Tensor) and x_slice[tk].ndim >= 1 and x_slice[tk].shape[0] == batch_size:
+                            x_slice[tk] = x_slice[tk][row:row + 1].contiguous()
+                    sliced.append(x_slice)
+                conds_row.append(sliced)
+            pre_sliced_rows.append(conds_row)
+        if cache_key is not None:
+            if len(_ROW_CONDS_CACHE) >= 32:
+                _ROW_CONDS_CACHE.clear()
+            _ROW_CONDS_CACHE[tid] = (cache_key, pre_sliced_rows)
+
     per_row_outs = []
+    ts_is_batched = isinstance(timestep, torch.Tensor) and timestep.ndim >= 1 and timestep.shape[0] == batch_size
     for row in range(batch_size):
         x_row = x_in[row:row + 1].contiguous()
-        ts_row = timestep[row:row + 1].contiguous() if isinstance(timestep, torch.Tensor) and timestep.ndim >= 1 and timestep.shape[0] == batch_size else timestep
-        conds_row = []
-        for cond in conds:
-            if cond is None:
-                conds_row.append(None)
-                continue
-            sliced = []
-            for x in cond:
-                if '_batch_row' in x and x['_batch_row'] != row:
-                    continue
-                x_slice = {k: v for k, v in x.items() if k != '_batch_row'}
-                if '_batch_row' not in x and row > 0 and isinstance(x_slice.get('uuid'), uuid.UUID):
-                    x_slice['uuid'] = uuid.uuid5(x_slice['uuid'], f"row:{row}")
-                mc = dict(x['model_conds'])
-                for mk, mv in mc.items():
-                    if isinstance(mv, comfy.conds.CONDList):
-                        if any(isinstance(t, torch.Tensor) and t.ndim >= 1 and t.shape[0] == batch_size for t in mv.cond):
-                            mc[mk] = mv._copy_with([
-                                t[row:row + 1].contiguous() if isinstance(t, torch.Tensor) and t.ndim >= 1 and t.shape[0] == batch_size else t
-                                for t in mv.cond
-                            ])
-                    elif isinstance(mv, comfy.conds.CONDRegular) and not isinstance(mv, comfy.conds.CONDConstant) and isinstance(mv.cond, torch.Tensor) and mv.cond.ndim >= 1 and mv.cond.shape[0] == batch_size:
-                        mc[mk] = mv._copy_with(mv.cond[row:row + 1].contiguous())
-                x_slice['model_conds'] = mc
-                for tk in ('cross_attn', 'pooled_output', 'mask'):
-                    if isinstance(x_slice.get(tk), torch.Tensor) and x_slice[tk].ndim >= 1 and x_slice[tk].shape[0] == batch_size:
-                        x_slice[tk] = x_slice[tk][row:row + 1].contiguous()
-                sliced.append(x_slice)
-            conds_row.append(sliced)
+        ts_row = timestep[row:row + 1].contiguous() if ts_is_batched else timestep
+        conds_row = [
+            None if c is None else [{**xs, 'model_conds': dict(xs['model_conds'])} for xs in c]
+            for c in pre_sliced_rows[row]
+        ]
         per_row_outs.append(executor(model, conds_row, x_row, ts_row, model_options))
 
     return [

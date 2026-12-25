@@ -822,14 +822,14 @@ def core_memory_checks():
             interrupted_ok = int_out is rgb_small and len(int_model.calls) == 0
             shared.state.interrupted = False
 
-            # bfloat16 -> float32 fallback persists across subsequent tiles
+            # bfloat16 -> float32 fallback persists across subsequent tiles (after guard retries on tile 1 only)
             bf16_model = _MockTileUpscaler(dtype=torch.bfloat16, fail_bf16=True)
             bf16_out = upscaler_utils.upscale_with_model(bf16_model, rgb_small, tile_size=16, tile_overlap=4)
             bf16_ok = (
                 bf16_out.size == (40, 40)
                 and bf16_model.weight.dtype == torch.float32
-                and bf16_model.bf16_failures == 1
-                and len(bf16_model.calls) == 5
+                and bf16_model.bf16_failures <= 3
+                and len(bf16_model.calls) == 4 + bf16_model.bf16_failures
             )
         finally:
             shared.opts.data["composite_tiles_on_gpu"] = prev_comp

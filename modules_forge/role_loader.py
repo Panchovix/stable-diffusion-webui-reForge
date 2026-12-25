@@ -22,12 +22,15 @@ def native_diffusion_model(filename):
     return family if family.sampling_mode == 'native' else None
 
 
-def rejection(path):
-    from modules import model_dirs
+_REJECTION_CACHE: dict[str, tuple[int, int, str | None]] = {}
+
+
+def clear_rejection_cache():
+    _REJECTION_CACHE.clear()
+
+
+def _rejection_uncached(path):
     from modules_forge import family_hints
-    if not path.lower().endswith(model_index.HEADERS):
-        return None
-    model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
     with open(path, 'rb', buffering=0) as f:
         head = f.read(8)
         if head[:4] == b'GGUF':
@@ -51,6 +54,26 @@ def rejection(path):
     return next((text for prefix, text in (forbidden or {}).items() if any(key.startswith(prefix) for key in header)), None)
 
 
+def rejection(path):
+    from modules import model_dirs
+    if not path.lower().endswith(model_index.HEADERS):
+        return None
+    norm = os.path.abspath(path)
+    try:
+        st = os.stat(norm)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
+        return _rejection_uncached(path)
+    cached = _REJECTION_CACHE.get(norm)
+    if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2]
+    model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
+    reason = _rejection_uncached(path)
+    _REJECTION_CACHE[norm] = (sig[0], sig[1], reason)
+    return reason
+
+
 def gguf_rejection(path):
     from modules_forge.gguf import reader
     try:
@@ -69,8 +92,6 @@ def gguf_rejection(path):
 
 
 def reject(path):
-    from modules import model_dirs
-    model_dirs.ensure_file_volume_available(path, label="model", fresh=True)
     reason = rejection(path)
     if reason is not None:
         raise RuntimeError(f'{os.path.basename(path)}: {reason}')
