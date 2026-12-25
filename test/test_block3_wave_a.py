@@ -81,24 +81,69 @@ def test_torch_compile_builtin_and_hidden_settings():
 
     with gr.Blocks():
         controls = script.ui()
-    assert len(controls) == 8
+    assert len(controls) == 7
+    assert isinstance(controls[0], gr.Dropdown)  # Mode (Off + compile modes)
+    assert isinstance(controls[1], gr.Radio)     # Backend
+    assert isinstance(controls[2], gr.Radio)     # Emulate precision casts
+    assert isinstance(controls[3], gr.Checkbox)  # Static shapes
+    assert isinstance(controls[4], gr.Checkbox)  # CUDA graphs
+    assert isinstance(controls[5], gr.Checkbox)  # Run eager for this generation
+    assert isinstance(controls[6], gr.CheckboxGroup)  # Inductor options
+    assert all(getattr(c, "do_not_save_to_config", False) for c in controls)
 
     snapshot = {k: getattr(shared.opts, k) for k in keys}
     try:
-        script._last_synced = script._read_opts_tuple()
+        from modules_forge import args_parser
+
+        # Start from clean Command line defaults (no --torch-compile flag)
+        for k in keys[:6]:
+            shared.opts.set(k, "Command line", run_callbacks=False)
+        shared.opts.set("torch_compile_options", [], run_callbacks=False)
+        shared.opts.set("torch_compile_eager", False, run_callbacks=False)
+
+        cli_on = args_parser.parser.parse_known_args(["--torch-compile", "--torch-compile-mode", "max-autotune-no-cudagraphs", "--torch-compile-static"])[0]
+        assert script._read_ui_tuple(cli_on) == ("max-autotune-no-cudagraphs", "inductor", "Auto", True, False, False, [])
+
+        script._last_synced = script._read_ui_tuple()
+        assert script._last_synced[0] == "Off"
         with mock.patch("modules.initialize_util.reload_model_for_compile_change") as reload_mock:
-            # No-op when values match
+            # No-op when values match (keeps "Command line" untouched)
             script.process(None, *script._last_synced)
             assert reload_mock.call_count == 0
+            assert shared.opts.torch_compile == "Command line"
 
-            # Delta changing torch_compile triggers reload and updates only that key
-            new_vals = list(script._last_synced)
-            new_vals[0] = "on" if new_vals[0] != "on" else "off"
-            new_vals[7] = not bool(new_vals[7])
+            # Selecting a mode enables compile and sets mode + triggers reload; checkbox toggles static & eager
+            new_vals = ("default", "inductor", "On", True, False, True, ["shape_padding"])
             script.process(None, *new_vals)
-            assert getattr(shared.opts, "torch_compile") == new_vals[0]
-            assert getattr(shared.opts, "torch_compile_eager") == new_vals[7]
+            assert shared.opts.torch_compile == "on"
+            assert shared.opts.torch_compile_mode == "default"
+            assert shared.opts.torch_compile_emulate_precision_casts == "on"
+            assert shared.opts.torch_compile_static == "on"
+            assert shared.opts.torch_compile_cudagraphs == "Command line"  # unchanged checkbox stays untouched
+            assert shared.opts.torch_compile_eager is True
+            assert shared.opts.torch_compile_options == ["shape_padding"]
             assert reload_mock.call_count == 1
+
+            # Switching mode while staying compiled updates mode without unnecessary model reload
+            script.process(None, "max-autotune-no-cudagraphs", "inductor", "Auto", True, False, False, ["shape_padding"])
+            assert shared.opts.torch_compile == "on"
+            assert shared.opts.torch_compile_mode == "max-autotune-no-cudagraphs"
+            assert shared.opts.torch_compile_emulate_precision_casts == "Automatic"
+            assert reload_mock.call_count == 1
+
+            # Switching back to Off disables compile (preserves last mode) and triggers reload
+            script.process(None, "Off", "inductor", "Auto", True, False, False, ["shape_padding"])
+            assert shared.opts.torch_compile == "off"
+            assert shared.opts.torch_compile_mode == "max-autotune-no-cudagraphs"
+            assert reload_mock.call_count == 2
+
+            # Reset to CLI defaults restores Command line across all keys without extra reload when already off
+            refreshed, _ = script._reset_to_cli_defaults(save=False)
+            assert refreshed == ("Off", "inductor", "Auto", False, False, False, [])
+            assert all(getattr(shared.opts, k) == "Command line" for k in keys[:6])
+            assert shared.opts.torch_compile_options == []
+            assert shared.opts.torch_compile_eager is False
+            assert reload_mock.call_count == 2
     finally:
         for k, v in snapshot.items():
             shared.opts.set(k, v, run_callbacks=False)
