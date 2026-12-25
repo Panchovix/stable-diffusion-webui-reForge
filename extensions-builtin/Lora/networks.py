@@ -417,10 +417,10 @@ def list_available_networks():
     build_seq = catalog_scan.begin_catalog_build("lora")
     prev_networks = available_networks
 
-    if shared.cmd_opts.lora_dir:
-        lora_probe = model_dirs.probe_path(shared.cmd_opts.lora_dir, check_write=False, role="lora")
+    for lora_dir in model_dirs.cmd_dir_list("lora_dir"):
+        lora_probe = model_dirs.probe_path(lora_dir, check_write=False, role="lora")
         if lora_probe.code == "missing":
-            if model_dirs.safe_makedirs_if_available(shared.cmd_opts.lora_dir, label="lora dir"):
+            if model_dirs.safe_makedirs_if_available(lora_dir, label="lora dir"):
                 model_dirs.invalidate_probe_cache(clear_scan_state=False)
 
     built_entries, busy_origins = _scan_network_entries(names=None, prune_others=True)
