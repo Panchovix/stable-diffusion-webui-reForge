@@ -1646,6 +1646,13 @@ def refresh(previous, *values, skip_unchanged=False):
         if component is not None:
             out[component] = update
 
+    def _keep_initial(comp, allowed=None):
+        if not is_initial or comp is None or not getattr(comp, '_ui_config_restored', False):
+            return False
+        if allowed is not None:
+            return getattr(comp, 'value', None) in allowed
+        return True
+
     for tab in tabs.values():
         # a tab for other kinds sees no family
         shown = tab.kinds is None or (family is not None and family.kind in tab.kinds)
@@ -1654,9 +1661,16 @@ def refresh(previous, *values, skip_unchanged=False):
         if view_key not in views:
             views[view_key] = family_view(model, None, None, info=active_info, native_only=native_only)
         v, c = views[view_key], tab.controls
-        chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
-        if v.family is None or chosen_variant not in (v.family.variants or {}):
-            chosen_variant = v.variant
+        if is_initial and v.family is not None and c.variant is not None:
+            live_var = current.get(c.variant)
+            if live_var is None:
+                live_var = getattr(c.variant, 'value', None)
+            resolved_saved = resolve_variant(v.family, live_var)
+            chosen_variant = resolved_saved if resolved_saved is not None else v.variant
+        else:
+            chosen_variant = current.get(c.variant) if (not fresh and c.variant in current) else v.variant
+            if v.family is None or chosen_variant not in (v.family.variants or {}):
+                chosen_variant = v.variant
         dual = dual_expert_spec(v.family, chosen_variant)
         conn_visible, conn_choices, conn_default = _dual_connector_state(model, v.family)
         mt_visible, mt_choices, mt_default = _mosstard_state(model, v.family, info=active_info)
@@ -1688,19 +1702,19 @@ def refresh(previous, *values, skip_unchanged=False):
             acc_kw['open'] = (acc_mode == 'Open')
         put(c.accordion, gr.update(**acc_kw))
         # the Variant list keeps its value while the checkpoint stays, references_visible follows it then
-        put(c.references, _reference_update(v.family, v.variant) if fresh else gr.update())
+        put(c.references, _reference_update(v.family, chosen_variant) if fresh else gr.update())
         put(c.enhancer, gr.update(visible=v.family is not None and family_ui.has_enhancer(v.family)))
-        put(c.variant, gr.update(visible=bool(v.variants), choices=['None', *v.variants], **({'value': v.variant} if fresh else {})))
+        put(c.variant, gr.update(visible=bool(v.variants), choices=['None', *v.variants], **({'value': chosen_variant} if fresh else {})))
         put(c.defaults, gr.update(visible=v.family is not None or classic is not None))
         eff_shift_label = v.shift if v.family is not None else (classic['shift_label'] if classic_flow else None)
         shift_val = (
             defaults['shift'] if (auto_apply and 'shift' in defaults)
             else (sampling.shift if v.shift is not None else (classic['shift_default'] if classic_flow else None))
         )
-        put(c.shift, gr.update(visible=eff_shift_label is not None, label=eff_shift_label or 'Shift', **({'value': shift_val} if fresh and eff_shift_label is not None else {})))
+        put(c.shift, gr.update(visible=eff_shift_label is not None, label=eff_shift_label or 'Shift', **({'value': shift_val} if fresh and eff_shift_label is not None and not _keep_initial(c.shift) else {})))
         mu = mu_default(v.family, chosen_variant) if v.family is not None else None
-        put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None else {})))
-        put(c.ztsnr, gr.update(visible=classic_v, **({'value': classic['ztsnr_default']} if fresh and classic_v else {})))
+        put(c.mu_by_resolution, gr.update(visible=mu is not None, **({'value': bool(mu)} if fresh and mu is not None and not _keep_initial(c.mu_by_resolution) else {})))
+        put(c.ztsnr, gr.update(visible=classic_v, **({'value': classic['ztsnr_default']} if fresh and classic_v and not _keep_initial(c.ztsnr) else {})))
         hr_row_vis = (eff_shift_label is not None) or (mu is not None) or classic_v
         put(getattr(tab, 'hr_family_row', None), gr.update(visible=hr_row_vis))
         hr_s_label = f'Hires {eff_shift_label} (0 = same)' if eff_shift_label else 'Hires Shift (0 = same)'
@@ -1710,29 +1724,32 @@ def refresh(previous, *values, skip_unchanged=False):
         if c.sigmas_recipes is not None:
             out.update(recipe_ui.refresh_updates(c.sigmas_recipes, v.family, chosen_variant, fresh=fresh))
         expert_choices = dual_expert_items(v.family, chosen_variant, getattr(getattr(model, 'sd_checkpoint_info', None), 'filename', None)) if dual is not None else ['None']
-        put(c.low_noise_expert, gr.update(visible=dual is not None, choices=expert_choices, **({'value': 'None'} if fresh else {})))
-        put(c.expert_split, gr.update(visible=dual is not None, **({'value': 'sigma'} if fresh else {})))
-        put(c.expert_boundary, gr.update(visible=dual is not None, **({'value': float(dual['boundary'])} if fresh and dual is not None and 'boundary' in dual else {})))
-        put(c.low_noise_cfg, gr.update(visible=dual is not None, **({'value': 0.0} if fresh else {})))
-        reset_conn = fresh or (conn_visible and c.dual_connector is not None and _was_hidden(c.dual_connector))
+        put(c.low_noise_expert, gr.update(visible=dual is not None, choices=expert_choices, **({'value': 'None'} if fresh and not _keep_initial(c.low_noise_expert, expert_choices) else {})))
+        put(c.expert_split, gr.update(visible=dual is not None, **({'value': 'sigma'} if fresh and not _keep_initial(c.expert_split) else {})))
+        put(c.expert_boundary, gr.update(visible=dual is not None, **({'value': float(dual['boundary'])} if fresh and dual is not None and 'boundary' in dual and not _keep_initial(c.expert_boundary) else {})))
+        put(c.low_noise_cfg, gr.update(visible=dual is not None, **({'value': 0.0} if fresh and not _keep_initial(c.low_noise_cfg) else {})))
+        reset_conn = (fresh or (conn_visible and c.dual_connector is not None and _was_hidden(c.dual_connector))) and not _keep_initial(c.dual_connector, conn_choices)
         put(c.dual_connector, gr.update(visible=conn_visible, choices=conn_choices, **({'value': conn_default} if reset_conn else {})))
-        put(c.dual_connector_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
-        put(c.dual_connector_negative, gr.update(visible=conn_visible, **({'value': False} if fresh else {})))
-        put(c.dual_connector_neg_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh else {})))
-        reset_mt = fresh or (mt_visible and c.mosstard_source is not None and _was_hidden(c.mosstard_source))
+        put(c.dual_connector_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh and not _keep_initial(c.dual_connector_strength) else {})))
+        put(c.dual_connector_negative, gr.update(visible=conn_visible, **({'value': False} if fresh and not _keep_initial(c.dual_connector_negative) else {})))
+        put(c.dual_connector_neg_strength, gr.update(visible=conn_visible, **({'value': 1.0} if fresh and not _keep_initial(c.dual_connector_neg_strength) else {})))
+        keep_mt_src = _keep_initial(c.mosstard_source, mt_choices)
+        reset_mt = (fresh or (mt_visible and c.mosstard_source is not None and _was_hidden(c.mosstard_source))) and not keep_mt_src
         mt_lc_default = 0.45
-        if mt_visible and reset_mt:
+        eff_mt_source = getattr(c.mosstard_source, 'value', mt_default) if keep_mt_src else mt_default
+        reset_mt_lc = (reset_mt or (fresh and keep_mt_src)) and not _keep_initial(c.mosstard_length_comp)
+        if mt_visible and reset_mt_lc:
             from modules_forge import mosstard
             mt_lc_default = mosstard.default_length_comp_for_source(
                 getattr(getattr(model, 'forge_objects', None), 'unet', None),
-                mt_default,
+                eff_mt_source,
                 info=active_info,
             )
         put(c.mosstard_source, gr.update(visible=mt_visible, choices=mt_choices, **({'value': mt_default} if reset_mt else {})))
-        put(c.mosstard_mix, gr.update(visible=mt_visible, **({'value': 'concat'} if fresh else {})))
-        put(c.mosstard_strength, gr.update(visible=mt_visible, **({'value': 1.0} if fresh else {})))
-        put(c.mosstard_length_comp, gr.update(visible=mt_visible, **({'value': mt_lc_default} if reset_mt else {})))
-        put(c.mosstard_extra, gr.update(visible=mt_visible, **({'value': ''} if fresh else {})))
+        put(c.mosstard_mix, gr.update(visible=mt_visible, **({'value': 'concat'} if fresh and not _keep_initial(c.mosstard_mix) else {})))
+        put(c.mosstard_strength, gr.update(visible=mt_visible, **({'value': 1.0} if fresh and not _keep_initial(c.mosstard_strength) else {})))
+        put(c.mosstard_length_comp, gr.update(visible=mt_visible, **({'value': mt_lc_default} if reset_mt_lc else {})))
+        put(c.mosstard_extra, gr.update(visible=mt_visible, **({'value': ''} if fresh and not _keep_initial(c.mosstard_extra) else {})))
         put(c.mosstard_search_box, gr.update(visible=mt_visible))
         row_visibility = {'expert': dual is not None, 'connector': conn_visible, 'artist': mt_visible}
         for row, feature in c.optional_rows.items():
@@ -1755,10 +1772,13 @@ def refresh(previous, *values, skip_unchanged=False):
         if video:
             # every update of a gr.Number sends its step, 1 when it is not given
             rule, frames, rate = video_defaults(v.family)
-            out[c.frames] = gr.update(minimum=1, step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh else {}))
+            out[c.frames] = gr.update(minimum=1, step=rule['step'], label=f"Frames ({rule['step']}k+{rule['offset']})", **({'value': frames} if fresh and not _keep_initial(c.frames) else {}))
         if video and fresh:
-            out[c.fps] = gr.update(value=rate)
-            out[c.duration] = gr.update(value=f'<p>{frames / rate:.2f} s</p>')
+            if not _keep_initial(c.fps):
+                out[c.fps] = gr.update(value=rate)
+            eff_frames = getattr(c.frames, 'value', frames) if _keep_initial(c.frames) else frames
+            eff_rate = getattr(c.fps, 'value', rate) if _keep_initial(c.fps) else rate
+            out[c.duration] = gr.update(value=f'<p>{eff_frames / eff_rate:.2f} s</p>')
         if c.video_mode is not None:
             chosen_mode = current.get(c.video_mode) if not fresh else None
             out.update(_video_mode_updates(c, v.family if video else None, chosen_variant, mode=chosen_mode, fresh=fresh))

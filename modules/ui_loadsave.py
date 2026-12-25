@@ -67,7 +67,10 @@ class UiLoadsave:
                     except ValueError:
                         return
 
+                default_value = getattr(obj, field)
                 setattr(obj, field, saved_value)
+                if field == 'value' and saved_value != default_value:
+                    obj._ui_config_restored = True
                 if init_field is not None:
                     init_field(saved_value)
 
@@ -101,6 +104,10 @@ class UiLoadsave:
                 if isinstance(val, str) and val not in choices and val in getattr(x, "hidden_schedulers", ()):
                     x.choices.append((val, val))
                     return True
+                if getattr(x, 'allow_custom_value', False):
+                    if getattr(x, 'multiselect', False):
+                        return isinstance(val, list) and all(isinstance(value, str) for value in val)
+                    return isinstance(val, str)
                 if getattr(x, 'multiselect', False):
                     return isinstance(val, list) and all(value in choices for value in val)
                 else:
