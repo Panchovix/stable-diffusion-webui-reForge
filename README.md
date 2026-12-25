@@ -66,6 +66,8 @@ Optional faster installs with [uv](https://docs.astral.sh/uv/): install `uv` on 
 
 Optional: with the `nvidia-vfx` package (0.2.0.0 or later, a CUDA 13 torch, an RTX GPU and the driver NVIDIA asks for) installed in the venv, RTX Video Super Resolution appears among the upscalers, also for the frames of a video. An older `nvidia-vfx` is ignored with a warning in the log. It is not verified yet.
 
+Optional: with [Disty0/sdnq](https://github.com/Disty0/sdnq) (`0.3.2+`, GPL-3.0, pure Python + Triton) installed in the venv (`pip install --no-deps git+https://github.com/Disty0/sdnq.git`), `sdnq` becomes available for on-the-fly diffusion and text encoder weight quantization (`Settings -> SDNQ Quantization`, `sd_unet_dtype`/`sd_text_encoder_dtype = sdnq`) and Triton quantized FlashAttention (`attention_kernel = sdnq`). See [docs/sdnq.md](docs/sdnq.md).
+
 # Backend: comfy/
 
 reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are a verbatim copy of ComfyUI at the commit named in `comfy_upstream.txt`, under the GPL-3.0 (full text in `LICENSE-ComfyUI`, also listed in `html/licenses.html`).

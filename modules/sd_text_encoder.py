@@ -144,6 +144,89 @@ def _te_load_options(te_dtype):
     return opts
 
 
+def _prepare_te_state_dict_for_sdnq(sd):
+    if "transformer.resblocks.0.ln_1.weight" in sd:
+        sd = comfy.utils.clip_text_transformers_convert(sd, "", "")
+    elif "text_projection" in sd:
+        sd = dict(sd)
+        sd["text_projection.weight"] = sd["text_projection"].transpose(0, 1)
+    if "lm_head.weight" in sd:
+        sd = dict(sd)
+        sd["model.lm_head.weight"] = sd.pop("lm_head.weight")
+    return sd
+
+
+def _apply_sdnq_to_te_state_dicts(state_dicts, metadatas, filenames, opts):
+    import comfy.model_management
+    from modules_forge import forge_loader, sdnq_ops, sdnq_quant
+
+    if forge_loader.text_encoder_dtype_option() != sdnq_quant.OPTION_NAME:
+        return state_dicts, opts, False
+    te_load_dev = opts.get("load_device") or comfy.model_management.text_encoder_device()
+    out_sds = []
+    used = False
+    for sd, meta, path in zip(state_dicts, metadatas, filenames):
+        if sdnq_quant.resolve_option(sd, meta, te_load_dev, path, role="text_encoder"):
+            sd = _prepare_te_state_dict_for_sdnq(sd)
+            sd = sdnq_quant.quantize_state_dict(sd, meta, te_load_dev, filename=path, role="text_encoder")
+            used = True
+        out_sds.append(sd)
+    if used:
+        opts = dict(
+            opts,
+            custom_operations=sdnq_ops.make_sdnq_ops(
+                sdnq_quant.get_config("text_encoder", te_load_dev),
+                base_ops=opts.get("custom_operations"),
+            ),
+        )
+    return out_sds, opts, used
+
+
+def _reload_standalone_sdnq_clip(filenames, embedding_directory, disable_dynamic=False):
+    for path in filenames:
+        model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
+    with torch.inference_mode(False), torch.no_grad():
+        clip = _load_loose_clip_with_sdnq(list(filenames), embedding_directory, disable_dynamic=disable_dynamic)
+        if getattr(clip, "cond_stage_model", None) is not None:
+            clip.cond_stage_model.requires_grad_(False)
+        return clip.patcher
+
+
+def _load_loose_clip_with_sdnq(filenames, embedding_directory, disable_dynamic=False, preloaded=None):
+    from modules_forge import vae_nan
+
+    vae_nan.sync_disable_mmap()
+    te_dtype, override_ctx = _te_dtype_override()
+    opts = _te_load_options(te_dtype)
+    te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+    state_dicts, metadatas, tokenizer_data = [], [], {}
+    preloaded = preloaded or {}
+    for path in filenames:
+        if path in preloaded and preloaded[path] is not None:
+            sd, meta = preloaded[path], None
+        else:
+            sd, meta = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
+        for key, value in (meta or {}).items():
+            if key.endswith("_tokenizer_json"):
+                tokenizer_data[key] = value
+        state_dicts.append(sd)
+        metadatas.append(meta)
+    state_dicts, opts, _ = _apply_sdnq_to_te_state_dicts(state_dicts, metadatas, filenames, opts)
+    te_kwargs = {"model_options": opts} if opts else {}
+    with override_ctx:
+        clip = comfy.sd.load_text_encoder_state_dicts(
+            state_dicts=state_dicts,
+            embedding_directory=embedding_directory,
+            clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+            tokenizer_data=tokenizer_data,
+            disable_dynamic=bool(disable_dynamic or te_is_cpu),
+            **te_kwargs,
+        )
+    if getattr(clip, "patcher", None) is not None and clip.patcher.cached_patcher_init is None:
+        clip.patcher.cached_patcher_init = (_reload_standalone_sdnq_clip, (tuple(filenames), embedding_directory))
+    return clip
+
+
 def _reload_sdxl_extracted_dual_clip(filenames, embedding_directory, te_opts=None, disable_dynamic=False):
     for path in filenames:
         model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
@@ -155,7 +238,7 @@ def _reload_sdxl_extracted_dual_clip(filenames, embedding_directory, te_opts=Non
 
 
 def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
-    from modules_forge import vae_nan
+    from modules_forge import forge_loader, sdnq_quant, vae_nan
 
     for path in filenames:
         model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
@@ -180,6 +263,12 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
     te_kwargs = {"model_options": opts} if opts else {}
 
     if not any(m[2] for m in metas):
+        if forge_loader.text_encoder_dtype_option() == sdnq_quant.OPTION_NAME:
+            preloaded = {path: full_sd for path, _, _, full_sd in metas if full_sd is not None}
+            clip = _load_loose_clip_with_sdnq(filenames, embedding_directory, disable_dynamic=disable_dynamic, preloaded=preloaded)
+            if getattr(clip, "patcher", None) is not None:
+                clip.patcher.cached_patcher_init = (_reload_sdxl_extracted_dual_clip, (tuple(filenames), embedding_directory))
+            return clip
         with override_ctx:
             return comfy.sd.load_clip(
                 filenames,
@@ -203,6 +292,8 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
         for (path, _, _, full_sd), slot in zip(metas, slots)
     ]
     del metas
+    state_dicts, opts, _ = _apply_sdnq_to_te_state_dicts(state_dicts, [None] * len(state_dicts), filenames, opts)
+    te_kwargs = {"model_options": opts} if opts else {}
     with override_ctx:
         clip = comfy.sd.load_text_encoder_state_dicts(
             state_dicts=state_dicts,
@@ -243,20 +334,23 @@ class CheckpointTextEncoder(SdTextEncoder):
         elif len(filenames) == 2:
             self.clip_model = _load_sdxl_dual_clip(filenames, shared.cmd_opts.embeddings_dir)
         else:
-            from modules_forge import vae_nan
-            vae_nan.sync_disable_mmap()
-            te_dtype, override_ctx = _te_dtype_override()
-            opts = _te_load_options(te_dtype)
-            te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
-            te_kwargs = {"model_options": opts} if opts else {}
-            with override_ctx:
-                self.clip_model = comfy.sd.load_clip(
-                    filenames,
-                    embedding_directory=shared.cmd_opts.embeddings_dir,
-                    clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
-                    disable_dynamic=te_is_cpu,
-                    **te_kwargs,
-                )
+            from modules_forge import forge_loader, sdnq_quant, vae_nan
+            if forge_loader.text_encoder_dtype_option() == sdnq_quant.OPTION_NAME:
+                self.clip_model = _load_loose_clip_with_sdnq(filenames, shared.cmd_opts.embeddings_dir)
+            else:
+                vae_nan.sync_disable_mmap()
+                te_dtype, override_ctx = _te_dtype_override()
+                opts = _te_load_options(te_dtype)
+                te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+                te_kwargs = {"model_options": opts} if opts else {}
+                with override_ctx:
+                    self.clip_model = comfy.sd.load_clip(
+                        filenames,
+                        embedding_directory=shared.cmd_opts.embeddings_dir,
+                        clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+                        disable_dynamic=te_is_cpu,
+                        **te_kwargs,
+                    )
         from modules_forge import forge_clip
         forge_clip.install_dynamic_vbar_rounding(self.clip_model)
         timer.record("load standalone text encoder")
@@ -313,11 +407,13 @@ class CheckpointTextEncoder(SdTextEncoder):
             timer.record("process clip state dict")
             
             # Create CLIP model
-            parameters = comfy.utils.calculate_parameters(clip_sd)
             embedding_directory = shared.cmd_opts.embeddings_dir
             te_dtype, override_ctx = _te_dtype_override()
             opts = _te_load_options(te_dtype)
             te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+            clip_sds, opts, _ = _apply_sdnq_to_te_state_dicts([clip_sd], [metadata], [self.te_info.filename], opts)
+            clip_sd = clip_sds[0]
+            parameters = comfy.utils.calculate_parameters(clip_sd)
             te_kwargs = {"model_options": opts} if opts else {}
             
             with override_ctx:

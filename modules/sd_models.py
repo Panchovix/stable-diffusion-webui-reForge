@@ -1423,12 +1423,22 @@ def send_model_to_trash(m):
     pass
 
 
+def _sdnq_attn_load_settings():
+    if attention_kernel.option() != 'sdnq':
+        return {}
+    return {
+        'sdnq_attn_dtype': getattr(shared.opts, 'sdnq_attn_dtype', 'int8'),
+        'sdnq_attn_smooth_k': getattr(shared.opts, 'sdnq_attn_smooth_k', True),
+        'sdnq_attn_hadamard': getattr(shared.opts, 'sdnq_attn_hadamard', False),
+    }
+
+
 def load_settings_changed(model):
     """Why a loaded model no longer matches the settings a fresh load of it would read, None if it still does"""
     recorded = getattr(model, 'load_settings', None)
     if recorded is None:
         return None
-    from modules_forge import multigpu
+    from modules_forge import multigpu, sdnq_quant
     primary = str(multigpu.active_primary_device())
     if recorded.get('primary_device') and recorded['primary_device'] != primary:
         return f"it was loaded on primary GPU {recorded['primary_device']}, primary GPU is now {primary}"
@@ -1465,6 +1475,18 @@ def load_settings_changed(model):
     vae_dtype = forge_loader.vae_dtype_option()
     if recorded.get('sd_vae_dtype', 'Automatic') != vae_dtype:
         return f"it was loaded with sd_vae_dtype {recorded.get('sd_vae_dtype', 'Automatic')}, the setting is now {vae_dtype}"
+    sdnq_changed = sdnq_quant.load_settings_changed(recorded)
+    if sdnq_changed:
+        return sdnq_changed
+    if kernel == 'sdnq':
+        for attn_key, default_val in (
+            ('sdnq_attn_dtype', 'int8'),
+            ('sdnq_attn_smooth_k', True),
+            ('sdnq_attn_hadamard', False),
+        ):
+            cur_val = getattr(shared.opts, attn_key, default_val)
+            if attn_key in recorded and recorded[attn_key] != cur_val:
+                return f"it was loaded with {attn_key} {recorded[attn_key]}, the setting is now {cur_val}"
     return None
 
 
@@ -1563,7 +1585,7 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
         sd_model.filename = checkpoint_info.filename
         if not hasattr(sd_model, 'load_settings'):
             # the A1111 path applies the text encoder setting after the load, in this function
-            from modules_forge import multigpu
+            from modules_forge import multigpu, sdnq_quant
             sd_model.load_settings = {
                 'sd_unet_dtype': sd_model.weights_info['selected'],
                 'sd_text_encoder': getattr(shared.opts, 'sd_text_encoder', 'Automatic'),
@@ -1572,6 +1594,8 @@ def load_model(checkpoint_info=None, already_loaded_state_dict=None, forced_relo
                 'attention_kernel': attention_kernel.option(),
                 **multigpu.load_settings(),
                 **torch_compile.load_settings(sd_model),
+                **sdnq_quant.load_settings(),
+                **_sdnq_attn_load_settings(),
             }
     finally:
         # Always clear state dict, even on failure

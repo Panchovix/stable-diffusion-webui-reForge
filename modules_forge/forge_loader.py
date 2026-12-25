@@ -546,9 +546,16 @@ def check_quant_formats(sd, metadata, filename):
 
 
 def quant_modes(module, load_device):
-    formats = sorted({m.quant_format for m in module.modules() if getattr(m, 'quant_format', None)})
+    from modules_forge import sdnq_quant
+    formats = sorted({
+        m.quant_format for m in module.modules()
+        if getattr(m, 'quant_format', None) and m.quant_format != sdnq_quant.OPTION_NAME
+    })
     disabled = get_disabled_quant_formats(load_device) if formats else set()
     modes = {f: 'emulated' if f in disabled else 'native' for f in formats}
+    sdnq_info = sdnq_quant.format_quant_mode(module)
+    if sdnq_info is not None:
+        modes[sdnq_info[0]] = sdnq_info[1]
     if getattr(module, 'gguf_type', None):
         modes[f'gguf {module.gguf_type}'] = 'emulated'
     return modes
@@ -701,13 +708,55 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
     return sd_model
 
 
+def _load_checkpoint_clip_sdnq(sd, metadata, te_model_options=None, filename="", disable_dynamic=False):
+    import comfy.model_detection
+    import comfy.sd
+    from modules_forge import sdnq_ops, sdnq_quant
+
+    diffusion_model_prefix = comfy.model_detection.unet_prefix_from_state_dict(sd)
+    model_config = comfy.model_detection.model_config_from_unet(sd, diffusion_model_prefix, metadata=metadata)
+    if model_config is None:
+        return None
+    clip_target = model_config.clip_target(state_dict=sd)
+    if clip_target is None:
+        return None
+    clip_sd = model_config.process_clip_state_dict(sd)
+    if len(clip_sd) == 0:
+        return None
+    vision_roles = role_loader.checkpoint_vision_roles(sd)
+    te_opts = dict(te_model_options or {})
+    te_opts.pop("sdnq", None)
+    te_load_dev = te_opts.get("load_device") or model_management.text_encoder_device()
+    if sdnq_quant.resolve_option(clip_sd, metadata, te_load_dev, filename, role="text_encoder"):
+        clip_sd = sdnq_quant.quantize_state_dict(clip_sd, metadata, te_load_dev, filename=filename, role="text_encoder")
+        te_opts["custom_operations"] = sdnq_ops.make_sdnq_ops(
+            sdnq_quant.get_config("text_encoder", te_load_dev),
+            base_ops=te_opts.get("custom_operations"),
+        )
+    parameters = comfy.utils.calculate_parameters(clip_sd)
+    tokenizer_data = {**clip_sd, **{k: v for k, v in (metadata or {}).items() if k.endswith("_tokenizer_json")}}
+    clip = comfy.sd.CLIP(
+        clip_target,
+        embedding_directory=cmd_opts.embeddings_dir,
+        tokenizer_data=tokenizer_data,
+        parameters=parameters,
+        state_dict=clip_sd,
+        model_options=te_opts,
+        disable_dynamic=disable_dynamic,
+    )
+    role_loader.mark_checkpoint_vision(clip, vision_roles)
+    return clip
+
+
 def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
+    import comfy.model_detection
     from modules import model_dirs
-    from modules_forge import int8_convrot, vae_nan
+    from modules_forge import int8_convrot, sdnq_ops, sdnq_quant, vae_nan
     model_dirs.ensure_file_volume_available(filename, label="checkpoint", fresh=True)
     vae_nan.sync_disable_mmap()
     opts = dict(model_options)
     want_int8_convrot = bool(opts.pop("int8_convrot", False))
+    want_sdnq = bool(opts.pop("sdnq", False))
     with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]), comfy_load_overrides(
         fp8_fast=bool(opts.get("fp8_optimizations", False)),
         te_dtype_opt=text_encoder_dtype_option(),
@@ -717,6 +766,14 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
         sd = _comfy.convert_checkpoint(sd)
         if want_int8_convrot:
             sd = int8_convrot.quantize_state_dict(sd, metadata, opts["load_device"], filename=filename)
+        elif want_sdnq:
+            unet_prefix = comfy.model_detection.unet_prefix_from_state_dict(sd)
+            if unet_prefix and not any(k.startswith(unet_prefix) for k in sd):
+                unet_prefix = ""
+            sd = sdnq_quant.quantize_state_dict(
+                sd, metadata, opts["load_device"], filename=filename, role="diffusion", unet_prefix=unet_prefix
+            )
+            opts["custom_operations"] = sdnq_ops.make_sdnq_ops(sdnq_quant.get_config("diffusion", opts["load_device"]))
         out = _comfy.load_state_dict_guess_config(
             sd,
             output_model=True,
@@ -755,12 +812,21 @@ def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=Fal
     from modules_forge import vae_nan
     model_dirs.ensure_file_volume_available(filename, label="checkpoint", fresh=True)
     vae_nan.sync_disable_mmap()
+    te_opts = dict(te_model_options or {})
+    want_te_sdnq = bool(te_opts.pop("sdnq", False))
     with torch.inference_mode(False), torch.no_grad(), comfy_load_overrides(
         te_dtype_opt=text_encoder_dtype_option(),
         vae_dtype_opt=vae_dtype_option(),
     ):
         sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
         sd = _comfy.convert_checkpoint(sd)
+        if want_te_sdnq:
+            clip = _load_checkpoint_clip_sdnq(sd, metadata, te_opts, filename=filename, disable_dynamic=disable_dynamic)
+            if clip is None:
+                raise RuntimeError(f"Could not reload checkpoint text encoder from {filename}")
+            if getattr(clip, "cond_stage_model", None) is not None:
+                clip.cond_stage_model.requires_grad_(False)
+            return clip.patcher
         out = _load_checkpoint_parts(
             sd,
             output_model=False,
@@ -768,7 +834,7 @@ def _reload_checkpoint_clip(filename, te_model_options=None, disable_dynamic=Fal
             output_clip=True,
             output_clipvision=False,
             embedding_directory=cmd_opts.embeddings_dir,
-            te_model_options=dict(te_model_options or {}),
+            te_model_options=te_opts,
             metadata=metadata,
             disable_dynamic=disable_dynamic,
         )
@@ -833,23 +899,37 @@ def rebuild_classic_clip_wrappers(sd_model):
     return sd_model.cond_stage_model
 
 
-def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, te_model_options=None, vae_device=None):
-    from modules_forge import int8_convrot, multigpu
+def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, te_model_options=None, vae_device=None, filename=""):
+    import comfy.model_detection
+    from modules_forge import int8_convrot, multigpu, sdnq_ops, sdnq_quant
     opts = dict(model_options)
     want_int8_convrot = bool(opts.pop("int8_convrot", False))
+    want_sdnq = bool(opts.pop("sdnq", False))
     te_opts = dict(te_model_options or {})
+    want_te_sdnq = bool(te_opts.pop("sdnq", False))
     unet_load_dev = opts.get("load_device")
+    orig_sd = sd
     if want_int8_convrot:
-        sd = int8_convrot.quantize_state_dict(sd, metadata, unet_load_dev)
+        sd = int8_convrot.quantize_state_dict(sd, metadata, unet_load_dev, filename=filename)
+    elif want_sdnq:
+        unet_prefix = comfy.model_detection.unet_prefix_from_state_dict(sd)
+        if unet_prefix and not any(k.startswith(unet_prefix) for k in sd):
+            unet_prefix = ""
+        sd = sdnq_quant.quantize_state_dict(
+            sd, metadata, unet_load_dev, filename=filename, role="diffusion", unet_prefix=unet_prefix
+        )
+        opts["custom_operations"] = sdnq_ops.make_sdnq_ops(sdnq_quant.get_config("diffusion", unet_load_dev))
     has_gpu = multigpu.has_gpu()
     is_cpu = has_gpu and getattr(unet_load_dev, "type", None) == "cpu"
+    te_is_cpu = has_gpu and getattr(te_opts.get("load_device"), "type", None) == "cpu"
     separate_vae = has_gpu and (
         (vae_device is not None and vae_device != unet_load_dev)
         or (vae_device is None and unet_load_dev is not None and unet_load_dev != model_management.get_torch_device())
     )
+    load_clip_via_sdnq = bool(output_clip and want_te_sdnq)
     parts = dict(
         output_vae=True,
-        output_clip=output_clip,
+        output_clip=bool(output_clip and not load_clip_via_sdnq),
         output_clipvision=True,
         embedding_directory=cmd_opts.embeddings_dir,
         model_options=opts,
@@ -857,7 +937,11 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
         metadata=metadata,
     )
     if not (compile_at_load or is_cpu or separate_vae):
-        return _load_checkpoint_parts(sd, output_model=True, **parts)
+        res = _load_checkpoint_parts(sd, output_model=True, **parts)
+        if load_clip_via_sdnq and res is not None:
+            clip = _load_checkpoint_clip_sdnq(orig_sd, metadata, te_opts, filename=filename, disable_dynamic=te_is_cpu)
+            return (res[0], clip, res[2], res[3])
+        return res
     # torch.compile or CPU UNet need classic weights on the UNet while keeping TE/VAE independent,
     # and a separate VAE device needs load_state_dict_guess_config called without model_options["load_device"]=unet_device.
     with torch.inference_mode(False):
@@ -885,15 +969,29 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
     rest_opts = {"load_device": vae_device} if vae_device is not None else {}
     rest_parts = dict(
         output_vae=True,
-        output_clip=output_clip,
+        output_clip=bool(output_clip and not load_clip_via_sdnq),
         output_clipvision=True,
         embedding_directory=cmd_opts.embeddings_dir,
         model_options=rest_opts,
         te_model_options=te_opts,
         metadata=metadata,
     )
-    rest = _load_checkpoint_parts(sd, output_model=False, **rest_parts)
+    rest = _load_checkpoint_parts(orig_sd, output_model=False, **rest_parts)
+    if load_clip_via_sdnq and rest is not None:
+        clip = _load_checkpoint_clip_sdnq(orig_sd, metadata, te_opts, filename=filename, disable_dynamic=te_is_cpu)
+        return (model[0], clip, rest[2], rest[3])
     return (model[0],) + tuple(rest[1:])
+
+
+def _sdnq_attn_load_settings():
+    if attention_kernel.option() != 'sdnq':
+        return {}
+    from modules import shared
+    return {
+        'sdnq_attn_dtype': getattr(shared.opts, 'sdnq_attn_dtype', 'int8'),
+        'sdnq_attn_smooth_k': getattr(shared.opts, 'sdnq_attn_smooth_k', True),
+        'sdnq_attn_hadamard': getattr(shared.opts, 'sdnq_attn_hadamard', False),
+    }
 
 
 @torch.no_grad()
@@ -929,6 +1027,7 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         )
         sd_model._separate_te_loaded = True
         sd_model.vae_rejected = parts.get('vae_rejected')
+        from modules_forge import sdnq_quant
         sd_model.load_settings = {
             'sd_unet_dtype': selected_dtype,
             'sd_text_encoder': encoder.option.label,
@@ -937,6 +1036,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
             'attention_kernel': attention_kernel.option(),
             **multigpu.load_settings(),
             **torch_compile.load_settings(sd_model),
+            **sdnq_quant.load_settings(),
+            **_sdnq_attn_load_settings(),
         }
         return sd_model
     for key, name in UNSUPPORTED.items():
@@ -988,16 +1089,21 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         if getattr(te_device, 'type', None) == 'cpu':
             te_model_options["offload_device"] = te_device
     selected_dtype = unet_dtype_option()
-    from modules_forge import int8_convrot
+    from modules_forge import int8_convrot, sdnq_quant
     if selected_dtype == int8_convrot.OPTION_NAME:
         if int8_convrot.resolve_option(sd, metadata, load_device, checkpoint_info.filename):
             model_options["int8_convrot"] = True
+    elif selected_dtype == sdnq_quant.OPTION_NAME:
+        if sdnq_quant.resolve_option(sd, metadata, load_device, checkpoint_info.filename, role="diffusion"):
+            model_options["sdnq"] = True
     else:
         dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
         if dtype is not None:
             model_options["dtype"] = dtype
             if selected_dtype == 'fp8_e4m3fn_fast':
                 model_options["fp8_optimizations"] = True
+    if text_encoder_dtype_option() == sdnq_quant.OPTION_NAME:
+        te_model_options["sdnq"] = True
     compile_at_load = torch_compile.wanted(None, args)
     with _comfy.cuda_device_context(load_device), comfy_load_overrides(
         fp8_fast=bool(model_options.get("fp8_optimizations", False)),

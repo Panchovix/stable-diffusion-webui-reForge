@@ -216,10 +216,28 @@ def reload_model_for_compile_change():
     print(f"Reloading {model.sd_checkpoint_info.title}: it was loaded without compile support, torch.compile is now on")
     return sd_models.reload_model_weights(forced_reload=True)
 
+def reload_model_for_sdnq_change():
+    """Reload the active model when an SDNQ weight quantization setting changes while SDNQ is active."""
+    from modules import shared
+    from modules_forge import sdnq_quant
+    if (
+        getattr(shared.opts, 'sd_unet_dtype', 'Automatic') != sdnq_quant.OPTION_NAME
+        and getattr(shared.opts, 'sd_text_encoder_dtype', 'Automatic') != sdnq_quant.OPTION_NAME
+    ):
+        return None
+    return reload_loaded_model_weights()
+
+def reload_model_for_sdnq_attn_change():
+    """Reload the active model when an SDNQ attention setting changes while SDNQ attention is active."""
+    from modules import shared
+    if getattr(shared.opts, 'attention_kernel', 'Automatic') != 'sdnq':
+        return None
+    return reload_loaded_model_weights()
+
 def configure_opts_onchange():
     from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack, script_callbacks
     from modules.call_queue import wrap_queued_call
-    from modules_forge import main_thread, multigpu, unlocked_fp32_linear, vae_nan
+    from modules_forge import main_thread, multigpu, sdnq_quant, unlocked_fp32_linear, vae_nan
 
     vae_nan.sync_disable_mmap()
     vae_nan.sync_upcast_attn()
@@ -264,6 +282,10 @@ def configure_opts_onchange():
     # shared.opts.onchange("cross_attention_optimization", wrap_queued_call(lambda: sd_hijack.model_hijack.redo_hijack(shared.sd_model)), call=False)
     shared.opts.onchange("sd_unet_dtype", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
     shared.opts.onchange("attention_kernel", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_loaded_model_weights))), call=False)
+    for _sdnq_key in sdnq_quant.SETTINGS_KEYS:
+        shared.opts.onchange(_sdnq_key, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_sdnq_change))), call=False)
+    for _sdnq_attn_key in ("sdnq_attn_dtype", "sdnq_attn_smooth_k", "sdnq_attn_hadamard"):
+        shared.opts.onchange(_sdnq_attn_key, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_sdnq_attn_change))), call=False)
     shared.opts.onchange("torch_compile", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_compile_change))), call=False)
     def _on_primary_gpu_change():
         res = _unless_deferred(multigpu.on_primary_device_change)()

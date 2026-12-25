@@ -1107,12 +1107,16 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
                 sd_models.reload_model_weights_if_changed()
 
         # a checkpoint that loads now reads its roles from opts, so they are set before it and its load resolves the VAE
+        from modules_forge import sdnq_quant
+        sdnq_attn_keys = ('sdnq_attn_dtype', 'sdnq_attn_smooth_k', 'sdnq_attn_hadamard')
         fresh = checkpoint is not None and all(m.filename != checkpoint.filename for m in sd_models.model_data.loaded_sd_models)
         early = [
             k for k in (
                 *role_options,
                 'sd_unet_device', 'sd_text_encoder_device', 'sd_vae_device',
                 'sd_unet_dtype', 'sd_text_encoder_dtype', 'sd_vae_dtype', 'attention_kernel', 'torch_compile',
+                *sdnq_quant.SETTINGS_KEYS,
+                *sdnq_attn_keys,
             )
             if k in p.override_settings
         ] if fresh else []
@@ -1122,6 +1126,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
         prev_vae_dtype = getattr(opts, 'sd_vae_dtype', 'Automatic')
         prev_attn_kernel = getattr(opts, 'attention_kernel', 'Automatic')
         prev_compile = getattr(opts, 'torch_compile', 'Command line')
+        prev_sdnq_opts = {k: getattr(opts, k, None) for k in (*sdnq_quant.SETTINGS_KEYS, *sdnq_attn_keys)}
         for k in early:
             opts.set(k, p.override_settings[k], is_api=True, run_callbacks=False)
 
@@ -1149,6 +1154,7 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
                     prev_vae_dtype = getattr(opts, 'sd_vae_dtype', 'Automatic')
                     prev_attn_kernel = getattr(opts, 'attention_kernel', 'Automatic')
                     prev_compile = getattr(opts, 'torch_compile', 'Command line')
+                    prev_sdnq_opts = {sk: getattr(opts, sk, None) for sk in (*sdnq_quant.SETTINGS_KEYS, *sdnq_attn_keys)}
 
             if k == 'sd_vae':
                 sd_vae.reload_vae_weights()
@@ -1156,11 +1162,24 @@ def process_images(p: StableDiffusionProcessing) -> Processed:
             if k == 'reflective_padding_vae_sd':
                 sd_vae.refresh_vae_reflective_padding()
 
+        sdnq_weight_active = (
+            getattr(opts, 'sd_unet_dtype', 'Automatic') == sdnq_quant.OPTION_NAME
+            or getattr(opts, 'sd_text_encoder_dtype', 'Automatic') == sdnq_quant.OPTION_NAME
+        )
+        sdnq_weight_changed = sdnq_weight_active and any(
+            getattr(opts, k, None) != prev_sdnq_opts[k] for k in sdnq_quant.SETTINGS_KEYS
+        )
+        sdnq_attn_changed = (
+            getattr(opts, 'attention_kernel', 'Automatic') == 'sdnq'
+            and any(getattr(opts, k, None) != prev_sdnq_opts[k] for k in sdnq_attn_keys)
+        )
         if not fresh:
             if (
                 getattr(opts, 'sd_unet_dtype', 'Automatic') != prev_unet_dtype
                 or getattr(opts, 'sd_text_encoder_dtype', 'Automatic') != prev_te_dtype
                 or getattr(opts, 'attention_kernel', 'Automatic') != prev_attn_kernel
+                or sdnq_weight_changed
+                or sdnq_attn_changed
             ):
                 from modules import initialize_util
                 initialize_util.reload_loaded_model_weights()

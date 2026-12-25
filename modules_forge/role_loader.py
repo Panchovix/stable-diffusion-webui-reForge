@@ -128,11 +128,15 @@ def unet_dtype(selected, sd, metadata, filename, family=None):
 
 
 def model_options(sd, metadata, selected_dtype, load_device, family=None, filename=''):
-    from modules_forge import int8_convrot
+    from modules_forge import int8_convrot, sdnq_quant
     options = {'load_device': load_device, 'offload_device': comfy.model_management.unet_offload_device()}
     if selected_dtype == int8_convrot.OPTION_NAME:
         if int8_convrot.resolve_option(sd, metadata, load_device, filename):
             options['int8_convrot'] = True
+        return options
+    if selected_dtype == sdnq_quant.OPTION_NAME:
+        if sdnq_quant.resolve_option(sd, metadata, load_device, filename, role='diffusion'):
+            options['sdnq'] = True
         return options
     dtype = unet_dtype(selected_dtype, sd, metadata, filename, family)
     if dtype is not None:
@@ -174,6 +178,7 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
     is_gguf = gguf_state_dict(sd)
     opts = dict(options)
     want_int8_convrot = bool(opts.pop('int8_convrot', False))
+    want_sdnq = bool(opts.pop('sdnq', False))
     load_dev = opts['load_device']
     is_cpu = multigpu.has_gpu() and getattr(load_dev, 'type', None) == 'cpu'
     if is_cpu:
@@ -184,6 +189,10 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         gguf_patcher.classic_notice()
     elif want_int8_convrot:
         sd = int8_convrot.quantize_state_dict(sd, metadata, load_dev, filename=filename)
+    elif want_sdnq:
+        from modules_forge import sdnq_ops, sdnq_quant
+        sd = sdnq_quant.quantize_state_dict(sd, metadata, load_dev, filename=filename, role='diffusion')
+        opts = dict(opts, custom_operations=sdnq_ops.make_sdnq_ops(sdnq_quant.get_config('diffusion', load_dev)))
     with _comfy.cuda_device_context(load_dev), forge_loader.comfy_load_overrides(
         fp8_fast=bool(opts.get('fp8_optimizations', False)),
     ):
@@ -277,10 +286,11 @@ def _reload_role_text_encoders(paths, family, options, disable_dynamic=False):
 
 def load_text_encoders(paths, family, options=None, disable_dynamic=False):
     from modules import model_dirs, shared
-    from modules_forge import forge_clip, forge_loader, multigpu, vae_nan
+    from modules_forge import forge_clip, forge_loader, multigpu, sdnq_ops, sdnq_quant, vae_nan
     for path in paths:
         model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
     options = dict(options or {})
+    reload_options = dict(options)
     if 'load_device' not in options:
         te_device = multigpu.resolve_text_encoder_device()
         if te_device is not None:
@@ -298,6 +308,10 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
         require(gguf_paths[0])
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
         options = dict(options, custom_operations=ops.GGMLOps, initial_device=options.get('initial_device', comfy.model_management.text_encoder_offload_device()))
+    te_opt = forge_loader.text_encoder_dtype_option()
+    want_te_sdnq = te_opt == sdnq_quant.OPTION_NAME
+    te_load_dev = options.get('load_device') or comfy.model_management.text_encoder_device()
+    sdnq_te_used = False
     vae_nan.sync_disable_mmap()
     for path in paths:
         reject(path)
@@ -309,14 +323,33 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
             forge_loader.check_quant_formats(sd, metadata, path)
             if gguf_paths and quantized(sd, metadata):
                 raise RuntimeError(f'{os.path.basename(path)}: a quantized safetensors text encoder cannot load together with the GGUF text encoder {os.path.basename(gguf_paths[0])}')
-        if options.get('custom_operations') is None:
-            sd, metadata = comfy.utils.convert_old_quants(sd, model_prefix='', metadata=metadata)
+            if want_te_sdnq and sdnq_quant.resolve_option(sd, metadata, te_load_dev, path, role='text_encoder'):
+                if 'transformer.resblocks.0.ln_1.weight' in sd:
+                    sd = comfy.utils.clip_text_transformers_convert(sd, '', '')
+                elif 'text_projection' in sd:
+                    sd = dict(sd)
+                    sd['text_projection.weight'] = sd['text_projection'].transpose(0, 1)
+                if 'lm_head.weight' in sd:
+                    sd = dict(sd)
+                    sd['model.lm_head.weight'] = sd.pop('lm_head.weight')
+                sd = sdnq_quant.quantize_state_dict(sd, metadata, te_load_dev, filename=path, role='text_encoder')
+                sdnq_te_used = True
+            elif options.get('custom_operations') is None:
+                sd, metadata = comfy.utils.convert_old_quants(sd, model_prefix='', metadata=metadata)
         for key, value in (metadata or {}).items():
             if key.endswith('_tokenizer_json'):
                 if tokenizer_data.get(key, value) != value:
                     raise ValueError(f'Conflicting embedded tokenizer: {key}')
                 tokenizer_data[key] = value
         state_dicts.append(sd)
+    if sdnq_te_used:
+        options = dict(
+            options,
+            custom_operations=sdnq_ops.make_sdnq_ops(
+                sdnq_quant.get_config('text_encoder', te_load_dev),
+                base_ops=options.get('custom_operations'),
+            ),
+        )
     # The Qwen classes may instantiate a visual module with a text-only checkpoint.
     if getattr(family, 'cls', None) in REFERENCE_ENCODERS:
         has_vision = any(key.startswith(('visual.', 'model.visual.')) for sd in state_dicts for key in sd)
@@ -324,7 +357,6 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
         has_vision = None
     if gguf_paths:
         gguf_patcher.classic_notice()
-    te_opt = forge_loader.text_encoder_dtype_option()
     te_dtype = forge_loader.resolve_te_dtype(te_opt) if te_opt != 'Automatic' else None
     override_te = te_opt if options.get('custom_operations') is None else None
     if te_dtype is not None and options.get('custom_operations') is None:
@@ -342,7 +374,7 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
         print(f"Notice: the text encoder {', '.join(os.path.basename(p) for p in paths)} stores {', '.join(formats)} weights and dequantizes them to encode")
     forge_clip.install_dynamic_vbar_rounding(clip)
     if paths and getattr(clip, 'patcher', None) is not None and clip.patcher.cached_patcher_init is None:
-        clip.patcher.cached_patcher_init = (_reload_role_text_encoders, (tuple(paths), family, dict(options)))
+        clip.patcher.cached_patcher_init = (_reload_role_text_encoders, (tuple(paths), family, dict(reload_options)))
     return clip
 
 
@@ -799,7 +831,7 @@ def _reconcile_expert_compile(patcher, family, args):
 
 def load_dual_expert(sd_model, name, family, selected_dtype):
     from modules import model_dirs
-    from modules_forge import attention_kernel, forge_loader, forge_memory, multigpu, torch_compile, vae_nan
+    from modules_forge import attention_kernel, forge_loader, forge_memory, multigpu, sdnq_quant, torch_compile, vae_nan
 
     path = resolve_dual_expert(name)
     if path is None:
@@ -808,7 +840,15 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
     reject(path)
     wanted = bool(torch_compile.wanted(family, forge_loader.args))
     load_device = multigpu.resolve_unet_device()
-    key = (os.path.realpath(path), os.stat(path).st_mtime_ns, selected_dtype, wanted, str(load_device), attention_kernel.option())
+    key = (
+        os.path.realpath(path),
+        os.stat(path).st_mtime_ns,
+        selected_dtype,
+        wanted,
+        str(load_device),
+        attention_kernel.option(),
+        sdnq_quant.config_signature('diffusion', load_device),
+    )
     cached = getattr(sd_model, '_dual_expert_cache', None)
     if cached is not None and cached[0] == key:
         base_low = cached[1]

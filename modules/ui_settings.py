@@ -36,6 +36,11 @@ def from_ui_value(key, value):
         from modules import sd_text_encoder
         previous = opts.data.get(key, opts.data_labels[key].default)
         return sd_text_encoder.from_ui_value(value, previous=previous)
+    if key in ("sdnq_group_size", "sdnq_hadamard_group_size") and isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            pass
     return value
 
 
@@ -136,6 +141,31 @@ def create_setting_component(key, is_quicksettings=False):
     return res
 
 
+_SDNQ_WEIGHT_RELOAD_KEYS = (
+    "sdnq_weights_dtype",
+    "sdnq_quantized_matmul",
+    "sdnq_weights_dtype_te",
+    "sdnq_use_svd",
+    "sdnq_svd_rank",
+    "sdnq_svd_steps",
+    "sdnq_quantize_on_gpu",
+    "sdnq_group_size",
+    "sdnq_use_hadamard",
+    "sdnq_hadamard_group_size",
+    "sdnq_use_codebook",
+    "sdnq_use_dynamic_quantization",
+    "sdnq_dynamic_loss_threshold",
+    "sdnq_dequantize_fp32",
+    "sdnq_lora_mode",
+    "sdnq_modules_to_not_convert",
+    "sdnq_quantize_conv_layers",
+    "sdnq_quantize_embedding_layers",
+)
+_SDNQ_ATTN_RELOAD_KEYS = (
+    "sdnq_attn_dtype",
+    "sdnq_attn_smooth_k",
+    "sdnq_attn_hadamard",
+)
 _COALESCED_RELOAD_KEYS = (
     "sd_model_checkpoint",
     "sd_text_encoder",
@@ -143,8 +173,16 @@ _COALESCED_RELOAD_KEYS = (
     "sd_unet_dtype",
     "attention_kernel",
     "torch_compile",
+    *_SDNQ_WEIGHT_RELOAD_KEYS,
+    *_SDNQ_ATTN_RELOAD_KEYS,
 )
-_FULL_MODEL_RELOAD_KEYS = ("sd_unet_dtype", "sd_text_encoder_dtype", "attention_kernel")
+_FULL_MODEL_RELOAD_KEYS = (
+    "sd_unet_dtype",
+    "sd_text_encoder_dtype",
+    "attention_kernel",
+    *_SDNQ_WEIGHT_RELOAD_KEYS,
+    *_SDNQ_ATTN_RELOAD_KEYS,
+)
 
 
 class UiSettings:
@@ -242,11 +280,24 @@ class UiSettings:
                     changed.append(key)
 
             changed_reload = {k for k, _, _ in rollback}
+            def _is_active_full_reload_key(k):
+                if k in _SDNQ_WEIGHT_RELOAD_KEYS:
+                    return (
+                        getattr(opts, "sd_unet_dtype", "Automatic") == "sdnq"
+                        or getattr(opts, "sd_text_encoder_dtype", "Automatic") == "sdnq"
+                    )
+                if k in _SDNQ_ATTN_RELOAD_KEYS:
+                    return getattr(opts, "attention_kernel", "Automatic") == "sdnq"
+                return True
+
             callback_keys = []
             if "sd_model_checkpoint" in changed_reload:
                 callback_keys = ["sd_model_checkpoint"]
             else:
-                full_match = next((k for k in _FULL_MODEL_RELOAD_KEYS if k in changed_reload), None)
+                full_match = next(
+                    (k for k in _FULL_MODEL_RELOAD_KEYS if k in changed_reload and _is_active_full_reload_key(k)),
+                    None,
+                )
                 if full_match is not None:
                     callback_keys = [full_match]
                 else:

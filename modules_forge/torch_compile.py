@@ -605,6 +605,10 @@ def apply(unet, cmd_args, family=None):
     if w4a8:
         logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
         return
+    from modules_forge import sdnq_quant
+    if sdnq_quant.has_quantized_matmul_layers(unet):
+        logging.warning("torch.compile: SDNQ quantized matmul layers are not compiled yet; running eager without torch.compile (set SDNQ quantized matmul to disabled to compile eager-dequant SDNQ)")
+        return
     import comfy.model_management
 
     # sage counts only when that kernel is sage, or the backend attention is sage

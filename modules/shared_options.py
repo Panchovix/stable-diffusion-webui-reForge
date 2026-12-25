@@ -19,6 +19,26 @@ def _unlocked_fp32_linear_status_html():
     return unlocked_fp32_linear.status_html()
 
 
+def _sdnq_status_html():
+    import importlib.util
+    if importlib.util.find_spec("sdnq") is not None:
+        return (
+            "<div class='settings-info'>"
+            "<strong>SDNQ package:</strong> installed. Enable weight quantization via "
+            "<code>Optimizations -&gt; Diffusion model dtype = sdnq</code> or "
+            "<code>Text Encoder dtype = sdnq</code>, or quantized FlashAttention via "
+            "<code>Attention kernel = sdnq</code>."
+            "</div>"
+        )
+    return (
+        "<div class='settings-info'>"
+        "<strong>SDNQ package:</strong> not installed. Install optionally in the venv with "
+        "<code>pip install --no-deps git+https://github.com/Disty0/sdnq.git</code> "
+        "(or <code>sdnq&gt;=0.3.2</code> once published on PyPI)."
+        "</div>"
+    )
+
+
 def _media_opt_in_choices(tabname):
     from modules import scripts
     return scripts.media_opt_in_choices(tabname)
@@ -375,18 +395,43 @@ options_templates.update(options_section(('optimizations', "Optimizations", "sd"
     "pad_cond_uncond": OptionInfo(False, "Pad prompt/negative prompt", infotext='Pad conds').info("improves performance when prompt and negative prompt have different lengths; changes seeds"),
     "pad_cond_uncond_v0": OptionInfo(False, "Pad prompt/negative prompt (v0)", infotext='Pad conds v0').info("alternative implementation for the above; used prior to 1.6.0 for DDIM sampler; overrides the above if set; WARNING: truncates negative prompt if it's too long; changes seeds"),
     "persistent_cond_cache": OptionInfo(True, "Persistent cond cache").info("do not recalculate conds from prompts if prompts have not changed since previous calculation"),
-    "sd_unet_dtype": OptionInfo("Automatic", "Diffusion model dtype", gr.Radio, {"choices": ["Automatic", "fp16", "bf16", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2", "int8_convrot"]}).info("storage dtype of the diffusion model weights; fp8_e4m3fn_fast enables fp8 optimizations / fast matrix multiplication; int8_convrot quantizes eligible linear weights on the fly at load time to per-channel ConvRot INT8 (halving weight VRAM and accelerating BF16/FP16 models on SM 7.5+ NVIDIA GPUs); Automatic follows the checkpoint and the command line flags; quantized files keep their format and a dtype the model does not support falls back to one it does, with a notice; the format of each part goes to the infotext as Weights format; changing it reloads the model"),
-    "sd_text_encoder_dtype": OptionInfo("Automatic", "Text Encoder dtype", gr.Dropdown, {"choices": ["Automatic", "fp32", "fp16", "bf16", "fp8_e4m3fn", "fp8_e5m2"]}).info("dtype override when loading text encoders; Automatic follows the model family and command line flags; changing it reloads the active model"),
+    "sd_unet_dtype": OptionInfo("Automatic", "Diffusion model dtype", gr.Radio, {"choices": ["Automatic", "fp16", "bf16", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2", "int8_convrot", "sdnq"]}).info("storage dtype of the diffusion model weights; fp8_e4m3fn_fast enables fp8 optimizations / fast matrix multiplication; int8_convrot quantizes eligible linear weights on the fly at load time to per-channel ConvRot INT8 (halving weight VRAM and accelerating BF16/FP16 models on SM 7.5+ NVIDIA GPUs); sdnq quantizes eligible weights on the fly using SDNQ (configured in Settings -> SDNQ Quantization, requires optional sdnq package); Automatic follows the checkpoint and the command line flags; quantized files keep their format and a dtype the model does not support falls back to one it does, with a notice; the format of each part goes to the infotext as Weights format; changing it reloads the model"),
+    "sd_text_encoder_dtype": OptionInfo("Automatic", "Text Encoder dtype", gr.Dropdown, {"choices": ["Automatic", "fp32", "fp16", "bf16", "fp8_e4m3fn", "fp8_e5m2", "sdnq"]}).info("dtype override when loading text encoders; sdnq quantizes eligible text encoder weights on the fly using Settings -> SDNQ Quantization; Automatic follows the model family and command line flags; changing it reloads the active model"),
     "sd_vae_dtype": OptionInfo("Automatic", "VAE dtype / device", gr.Dropdown, {"choices": ["Automatic", "fp32", "fp16", "bf16", "cpu"]}).info("precision or CPU offload for the VAE; Automatic follows the backend and command line flags; applies dynamically to active VAE"),
     "dynamic_vram": OptionInfo("Automatic", "Dynamic VRAM", gr.Radio, {"choices": ["Automatic", "Enabled", "Disabled"]}).info("startup default when no command line VRAM flag is passed").needs_restart(),
     "vram_headroom": OptionInfo(0.0, "Dynamic VRAM extra headroom (GB)", gr.Slider, {"minimum": 0.0, "maximum": 16.0, "step": 0.25}).info("0 = Automatic (CLI default); extra VRAM kept free by Dynamic VRAM when --vram-headroom is not passed").needs_restart(),
     "fast_features": OptionInfo([], "Comfy backend fast features", gr.CheckboxGroup, {"choices": ["fp16_accumulation", "fp8_matrix_mult", "cublas_ops", "autotune", "diffusion_graphs"]}).info("startup --fast features applied when --fast is not passed on the command line").needs_restart(),
-    "attention_kernel": OptionInfo("Automatic", "Attention kernel", gr.Radio, {"choices": ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck"]}).info("kernel of the attention of the diffusion model (UNet or DiT), the VAE and the text encoders keep the default; Automatic follows the command line flags; a kernel that is not installed (xformers also needs --xformers) falls back to Automatic with a notice; the kernel in use goes to the infotext as Attention when it is not the backend default; changing it reloads the model"),
+    "attention_kernel": OptionInfo("Automatic", "Attention kernel", gr.Radio, {"choices": ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck", "sdnq"]}).info("kernel of the attention of the diffusion model (UNet or DiT), the VAE and the text encoders keep the default; Automatic follows the command line flags; a kernel that is not installed (xformers also needs --xformers) falls back to Automatic with a notice; the kernel in use goes to the infotext as Attention when it is not the backend default; changing it reloads the model"),
     "attention_kernel_status": OptionHTML(_attention_kernel_status_html),
     "unlocked_fp32_linear_mode": OptionInfo("Automatic", "Unlocked FP32-accumulate Triton Linear", gr.Radio, {"choices": ["Automatic", "Force On", "Off"]}).info("accelerates dense BF16/FP16->FP32 linear layers via custom Triton GEMM on unlocked GeForce Turing/Ampere/Ada GPUs where cuBLAS heuristics stay capped at half rate; Automatic benchmarks Triton vs cuBLAS once on the active GPU and stays off with zero overhead when cuBLAS is already full rate; applies live without restart"),
     "unlocked_fp32_linear_dtypes": OptionInfo("BF16 + FP16", "Unlocked FP32 Linear dtypes", gr.Dropdown, {"choices": ["BF16 + FP16", "BF16 only", "FP16 only"]}).info("Turing uses FP16 only; FP16 automatically defers to cuBLAS when fp16_accumulation is enabled"),
     "unlocked_fp32_linear_min_speedup": OptionInfo(1.40, "Unlocked FP32 Linear auto speedup threshold", gr.Slider, {"minimum": 1.05, "maximum": 1.80, "step": 0.05}).info("minimum Triton/cuBLAS GEMM speedup factor required for Automatic mode to enable (1.40 = +40%)"),
     "unlocked_fp32_linear_status": OptionHTML(_unlocked_fp32_linear_status_html),
+}))
+
+options_templates.update(options_section(('sdnq', "SDNQ Quantization", "sd"), {
+    "sdnq_status": OptionHTML(_sdnq_status_html),
+    "sdnq_weights_dtype": OptionInfo("int8", "SDNQ weights dtype", gr.Dropdown, {"choices": ["int8", "uint8", "float8_e4m3fn", "int6", "uint6", "uint5", "uint4", "int4", "float4_e2m1fn", "uint3", "uint2"], "allow_custom_value": True}).info("storage format for diffusion model weights when Diffusion model dtype is set to sdnq; custom SDNQ dtype strings are accepted"),
+    "sdnq_quantized_matmul": OptionInfo("disabled", "SDNQ quantized matmul", gr.Dropdown, {"choices": ["disabled", "auto", "int8", "uint8", "float8_e4m3fn", "float16"]}).info("Triton dynamic quantized matmul mode on CUDA; disabled dequantizes weights eagerly before matmul (compatible with torch.compile)"),
+    "sdnq_weights_dtype_te": OptionInfo("Same as model", "SDNQ text encoder weights dtype", gr.Dropdown, {"choices": ["Same as model", "int8", "uint8", "float8_e4m3fn", "int6", "uint6", "uint5", "uint4", "int4", "float4_e2m1fn", "uint3", "uint2"], "allow_custom_value": True}).info("storage format for text encoder weights when Text Encoder dtype is set to sdnq; Same as model follows SDNQ weights dtype"),
+    "sdnq_use_svd": OptionInfo(False, "SDNQ use SVDQuant low-rank residual", gr.Checkbox).info("store a low-rank SVD residual alongside quantized weights to preserve quality at low bitwidths (especially 4-bit and below)"),
+    "sdnq_svd_rank": OptionInfo(32, "SDNQ SVD rank", gr.Slider, {"minimum": 8, "maximum": 256, "step": 8}).info("rank of the SVDQuant residual when SVDQuant is enabled"),
+    "sdnq_quantize_on_gpu": OptionInfo(True, "SDNQ quantize weights on GPU", gr.Checkbox).info("perform load-time quantization on the target GPU for speed; automatically uses CPU when load device is CPU"),
+    "sdnq_group_size": OptionInfo(0, "SDNQ group size", gr.Dropdown, {"choices": [0, -1, -2, 32, 64, 128, 256]}).info("per-group quantization size; 0 = SDNQ automatic, -1 = per-channel, -2 = per-tensor, or an explicit group size"),
+    "sdnq_use_hadamard": OptionInfo(False, "SDNQ use Hadamard rotation", gr.Checkbox).info("apply block Hadamard rotation before quantization to suppress weight outliers"),
+    "sdnq_hadamard_group_size": OptionInfo(256, "SDNQ Hadamard group size", gr.Dropdown, {"choices": [64, 128, 256, 512]}).info("block size for Hadamard rotation when enabled"),
+    "sdnq_use_codebook": OptionInfo(False, "SDNQ use Lloyd-Max codebook", gr.Checkbox).info("use non-uniform Lloyd-Max codebook quantization for low-bit weights"),
+    "sdnq_use_dynamic_quantization": OptionInfo(False, "SDNQ dynamic per-layer precision", gr.Checkbox).info("let SDNQ choose per-layer precision dynamically based on quantization error"),
+    "sdnq_dynamic_loss_threshold": OptionInfo(-1.0, "SDNQ dynamic quantization loss threshold", gr.Number).info("error threshold for dynamic per-layer precision; -1.0 uses SDNQ default"),
+    "sdnq_svd_steps": OptionInfo(8, "SDNQ SVD power-iteration steps", gr.Slider, {"minimum": 1, "maximum": 32, "step": 1}).info("number of randomized SVD power-iteration steps when SVDQuant is enabled"),
+    "sdnq_dequantize_fp32": OptionInfo(True, "SDNQ dequantize in FP32", gr.Checkbox).info("compute dequantization intermediates in FP32 before casting to compute dtype"),
+    "sdnq_lora_mode": OptionInfo("auto", "SDNQ LoRA mode", gr.Radio, {"choices": ["auto", "sidechannel", "requantize"]}).info("how LoRAs apply to SDNQ layers: auto uses lossless side-channel on <8-bit layers and requantize on >=8-bit layers; sidechannel forces lossless side-channel for standard LoRAs; requantize always merges and requantizes"),
+    "sdnq_quantize_conv_layers": OptionInfo(False, "SDNQ quantize Conv2d layers", gr.Checkbox).info("also quantize eligible 4D Conv2d weights (helpful on classic SD1.5/SDXL UNets)"),
+    "sdnq_quantize_embedding_layers": OptionInfo(False, "SDNQ quantize Embedding layers", gr.Checkbox).info("also quantize eligible 2D Embedding tables (helpful on large LLM text encoders)"),
+    "sdnq_modules_to_not_convert": OptionInfo("", "SDNQ modules to not convert", gr.Textbox, {"placeholder": "Comma-separated module name substrings"}).info("additional comma-separated layer name substrings kept unquantized on top of built-in sensitive skip layers"),
+    "sdnq_attn_dtype": OptionInfo("int8", "SDNQ attention dtype", gr.Radio, {"choices": ["int8", "float8_e4m3fn", "float16"]}).info("quantization dtype used by SDNQ Triton quantized FlashAttention when Attention kernel is set to sdnq"),
+    "sdnq_attn_smooth_k": OptionInfo(True, "SDNQ attention Smooth-K", gr.Checkbox).info("enable key-channel smoothing in SDNQ quantized FlashAttention"),
+    "sdnq_attn_hadamard": OptionInfo(False, "SDNQ attention Hadamard rotation", gr.Checkbox).info("enable Hadamard rotation in SDNQ quantized FlashAttention"),
 }))
 
 options_templates.update(options_section(multigpu.settings_section(), {

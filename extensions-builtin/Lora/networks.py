@@ -53,6 +53,143 @@ class BundledTIHash(str):
         return self.hash if shared.opts.lora_bundled_ti_to_infotext else ''
 
 
+def _sdnq_sidechannel_targets(patcher, lora_mode: str) -> dict[str, torch.nn.Module]:
+    from modules_forge import sdnq_ops
+
+    if patcher is None or str(lora_mode or "auto").strip().lower() == "requantize":
+        return {}
+    root = getattr(patcher, "model", None)
+    if root is None or not hasattr(root, "named_modules"):
+        return {}
+    targets = {}
+    for name, mod in root.named_modules():
+        if sdnq_ops.should_use_sidechannel(mod, lora_mode):
+            full_key = f"{name}.weight" if name else "weight"
+            targets[full_key] = mod
+    return targets
+
+
+def _has_sdnq_layers(forge_objects) -> bool:
+    if forge_objects is None:
+        return False
+    from comfy.quant_ops import QuantizedTensor
+    for obj in (getattr(forge_objects, "unet", None), getattr(forge_objects, "clip", None)):
+        patcher = getattr(obj, "patcher", obj)
+        root = getattr(patcher, "model", None)
+        if root is None or not hasattr(root, "modules"):
+            continue
+        for mod in root.modules():
+            w = getattr(mod, "weight", None)
+            if isinstance(w, QuantizedTensor) and w._layout_cls == "SDNQLayout":
+                return True
+    return False
+
+
+def _split_sdnq_sidechannel_lora(in_model, in_clip, lora, strength_model, strength_clip):
+    lora_mode = str(getattr(shared.opts, "sdnq_lora_mode", "auto") or "auto").strip().lower()
+    if lora_mode == "requantize":
+        return lora, {}, {}
+
+    model_targets = _sdnq_sidechannel_targets(in_model, lora_mode) if (in_model is not None and strength_model != 0) else {}
+    clip_patcher = getattr(in_clip, "patcher", None) if (in_clip is not None and strength_clip != 0) else None
+    clip_targets = _sdnq_sidechannel_targets(clip_patcher, lora_mode) if clip_patcher is not None else {}
+    if not model_targets and not clip_targets:
+        return lora, {}, {}
+
+    import comfy.lora
+    import comfy.lora_convert
+    import comfy.weight_adapter as weight_adapter
+    from comfy.weight_adapter.lora import LoRAAdapter
+
+    converted_lora = comfy.lora_convert.convert_lora(lora)
+    key_map = {}
+    if in_model is not None and model_targets:
+        key_map = comfy.lora.model_lora_keys_unet(in_model.model, key_map)
+    if in_clip is not None and clip_targets:
+        key_map = comfy.lora.model_lora_keys_clip(in_clip.cond_stage_model, key_map)
+
+    other_adapters = tuple(cls for cls in weight_adapter.adapters if cls is not LoRAAdapter)
+    model_sc: dict[str, list[tuple]] = {}
+    clip_sc: dict[str, list[tuple]] = {}
+    consumed_keys: set[str] = set()
+
+    for x, target_key in key_map.items():
+        if not isinstance(target_key, str):
+            continue
+        is_model_target = target_key in model_targets
+        is_clip_target = (not is_model_target) and (target_key in clip_targets)
+        if not is_model_target and not is_clip_target:
+            continue
+
+        # Any DoRA, diff/norm/set, reshape, or Tucker mid weight stays on Tier 2 requantization.
+        if (
+            f"{x}.dora_scale" in converted_lora
+            or f"{x}.w_norm" in converted_lora
+            or f"{x}.diff" in converted_lora
+            or f"{x}.set_weight" in converted_lora
+            or f"{x}.reshape_weight" in converted_lora
+            or f"{x}.lora_mid.weight" in converted_lora
+        ):
+            continue
+
+        alpha_name = f"{x}.alpha"
+        alpha = converted_lora[alpha_name].item() if alpha_name in converted_lora else None
+
+        per_key_loaded: set[str] = set()
+        adapter = LoRAAdapter.load(x, converted_lora, alpha, None, per_key_loaded)
+        if adapter is None:
+            continue
+
+        # Ensure no non-LoRA adapter (LoHa, LoKr, OFT, BOFT, GLoRA, etc.) also claims this prefix.
+        if any(other_cls.load(x, converted_lora, alpha, None, set()) is not None for other_cls in other_adapters):
+            continue
+
+        mat1, mat2, alpha_val, mid, dora_scale, reshape = adapter.weights
+        if mid is not None or dora_scale is not None or reshape is not None:
+            continue
+
+        if mat1.ndim == 4 and mat1.shape[2:] == (1, 1):
+            up_shape = (mat1.shape[0], mat1.shape[1])
+        elif mat1.ndim == 2:
+            up_shape = (mat1.shape[0], mat1.shape[1])
+        else:
+            continue
+
+        if mat2.ndim == 4 and mat2.shape[2:] == (1, 1):
+            down_shape = (mat2.shape[0], mat2.shape[1])
+        elif mat2.ndim == 2:
+            down_shape = (mat2.shape[0], mat2.shape[1])
+        else:
+            continue
+
+        out_dim, rank_up = up_shape
+        rank_down, in_dim = down_shape
+        if rank_up != rank_down or rank_down <= 0:
+            continue
+
+        target_mod = model_targets[target_key] if is_model_target else clip_targets[target_key]
+        if tuple(target_mod.weight.shape) != (out_dim, in_dim):
+            continue
+
+        scale = (float(alpha_val) / float(rank_down)) if alpha_val is not None else 1.0
+        strength = float(strength_model if is_model_target else strength_clip)
+        pair = (mat1, mat2, strength * scale)
+        if is_model_target:
+            model_sc.setdefault(target_key, []).append(pair)
+        else:
+            clip_sc.setdefault(target_key, []).append(pair)
+
+        consumed_keys.update(per_key_loaded)
+        if alpha_name in converted_lora:
+            consumed_keys.add(alpha_name)
+
+    if not consumed_keys:
+        return lora, {}, {}
+
+    remaining_lora = {k: v for k, v in converted_lora.items() if k not in consumed_keys}
+    return remaining_lora, model_sc, clip_sc
+
+
 def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filename=None):
     if strength_model == 0 and strength_clip == 0:
         return model, clip
@@ -62,13 +199,26 @@ def load_lora_for_models(model, clip, lora, strength_model, strength_clip, filen
         lora, _ = anima_remap.remap_lora_state_dict(lora, in_model, filename=filename)
     # comfy takes no file name: the new patch tuples get it as their 6th element, which comfy does not read
     oft_adapters.install_oft_adapters()
-    patchers = (in_model, getattr(in_clip, 'patcher', None))
-    before = [unet_patcher.patch_counts(patcher) if patcher is not None else {} for patcher in patchers]
-    out_model, out_clip = comfy.sd.load_lora_for_models(in_model, in_clip, lora, strength_model, strength_clip)
-    for patcher, counts in zip((out_model, getattr(out_clip, 'patcher', None)), before):
-        if patcher is not None:
-            oft_adapters.sanitize_oft_boft_patches(patcher)
-            unet_patcher.tag_patches(patcher, counts, filename)
+    remaining_lora, model_sc, clip_sc = _split_sdnq_sidechannel_lora(
+        in_model, in_clip, lora, strength_model, strength_clip
+    )
+    if remaining_lora or (not model_sc and not clip_sc):
+        patchers = (in_model, getattr(in_clip, 'patcher', None))
+        before = [unet_patcher.patch_counts(patcher) if patcher is not None else {} for patcher in patchers]
+        out_model, out_clip = comfy.sd.load_lora_for_models(in_model, in_clip, remaining_lora, strength_model, strength_clip)
+        for patcher, counts in zip((out_model, getattr(out_clip, 'patcher', None)), before):
+            if patcher is not None:
+                oft_adapters.sanitize_oft_boft_patches(patcher)
+                unet_patcher.tag_patches(patcher, counts, filename)
+    else:
+        out_model = in_model.clone() if in_model is not None else None
+        out_clip = in_clip.clone() if in_clip is not None else None
+    if model_sc or clip_sc:
+        from modules_forge import sdnq_ops
+        if out_model is not None and model_sc:
+            sdnq_ops.attach_sidechannel_loras(out_model, model_sc)
+        if out_clip is not None and clip_sc:
+            sdnq_ops.attach_sidechannel_loras(out_clip, clip_sc)
     return (out_model if strength_model != 0 else model), (out_clip if strength_clip != 0 else clip)
 
 
@@ -85,8 +235,11 @@ def purge_networks_from_memory():
 
 
 def patch_count(forge_objects):
+    from modules_forge import sdnq_ops
     patchers = (forge_objects.unet, getattr(forge_objects.clip, 'patcher', None))
-    return sum(len(patches) for patcher in patchers if patcher is not None for patches in patcher.patches.values())
+    total = sum(len(patches) for patcher in patchers if patcher is not None for patches in patcher.patches.values())
+    total += sum(sdnq_ops.sidechannel_key_count(patcher) for patcher in patchers if patcher is not None)
+    return total
 
 
 def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=None):
@@ -163,13 +316,24 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         print(f"Networks not found or unavailable: {', '.join(failed_to_load_networks)}")
 
     remap_tag = anima_remap.lora_remap_cache_key(getattr(getattr(current_sd, "forge_objects_original", None), "unet", None))
-    compiled_lora_targets_hash = str(compiled_lora_targets) if not remap_tag else f"{compiled_lora_targets}|{remap_tag}"
+    sdnq_mode_tag = (
+        f"sdnq:{getattr(shared.opts, 'sdnq_lora_mode', 'auto')}"
+        if _has_sdnq_layers(getattr(current_sd, "forge_objects_original", None))
+        else ""
+    )
+    hash_suffix = "|".join(tag for tag in (remap_tag, sdnq_mode_tag) if tag)
+    compiled_lora_targets_hash = str(compiled_lora_targets) if not hash_suffix else f"{compiled_lora_targets}|{hash_suffix}"
 
     if current_sd.current_lora_hash == compiled_lora_targets_hash:
         return
 
     current_sd.forge_objects.unet = current_sd.forge_objects_original.unet
     current_sd.forge_objects.clip = current_sd.forge_objects_original.clip
+    if not compiled_lora_targets:
+        from modules_forge import sdnq_ops
+        for _p in (current_sd.forge_objects.unet, getattr(current_sd.forge_objects.clip, 'patcher', None)):
+            if _p is not None and sdnq_ops.sidechannel_key_count(_p) > 0:
+                sdnq_ops.clear_sidechannel_loras(_p)
 
     current_sd.lora_matched_keys = {}
     applied_targets = []
@@ -187,7 +351,7 @@ def load_networks(names, te_multipliers=None, unet_multipliers=None, dyn_dims=No
         if getattr(current_sd, 'family', None) is not None:
             print(f"LoRA {os.path.basename(filename)}: {current_sd.lora_matched_keys[filename]} keys match the model")
 
-    current_sd.current_lora_hash = str(applied_targets) if not remap_tag else f"{applied_targets}|{remap_tag}"
+    current_sd.current_lora_hash = str(applied_targets) if not hash_suffix else f"{applied_targets}|{hash_suffix}"
     current_sd.forge_objects_after_applying_lora = current_sd.forge_objects.shallow_copy()
     return
 

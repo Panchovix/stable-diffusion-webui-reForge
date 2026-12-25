@@ -3,13 +3,14 @@ import logging
 
 import torch
 
-CHOICES = ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck"]
+CHOICES = ["Automatic", "pytorch", "xformers", "flash", "sage", "sage3", "ck", "sdnq"]
 GLOBAL_NAMES = {
     "attention_pytorch": "pytorch",
     "attention_xformers": "xformers",
     "attention_flash": "flash",
     "attention_sage": "sage",
     "attention_comfy_kitchen_int8": "ck",
+    "attention_sdnq_reforge": "sdnq",
     "attention_split": "split",
     "attention_sub_quad": "sub_quad",
     "attention_basic": "basic",
@@ -108,6 +109,12 @@ def unavailable_notice(name):
     if name == "xformers" and not bootstrap.xformers_requested(args_parser.args):
         print("Attention kernel xformers needs --xformers on the command line, following the command line flags")
         return
+    if name == "sdnq":
+        from modules_forge import attention_sdnq
+        ok, reason = attention_sdnq.available()
+        if not ok and reason:
+            print(f"Attention kernel sdnq is not available ({reason}), following the command line flags")
+            return
     print(f"Attention kernel {name} is not available, following the command line flags")
 
 
@@ -152,6 +159,9 @@ def backend_function(name):
     import comfy.ldm.modules.attention as comfy_attention
     if name == "ck":
         return attention_ck_reforge
+    if name == "sdnq":
+        from modules_forge import attention_sdnq
+        return attention_sdnq.function()
     return getattr(comfy_attention, f"attention_{name}", None)
 
 
@@ -181,6 +191,12 @@ def resolve(name, load_device):
     if name == "sage3":
         from modules_forge import attention_sage3
         return attention_sage3.function(load_device)
+    if name == "sdnq":
+        from modules_forge import attention_sdnq
+        fn = attention_sdnq.function(load_device)
+        if fn is not None:
+            attention_sdnq.register()
+        return fn
     return None
 
 

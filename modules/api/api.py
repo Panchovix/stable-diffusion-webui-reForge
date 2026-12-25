@@ -35,7 +35,7 @@ import piexif
 import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
-from modules_forge import family_controls, media
+from modules_forge import family_controls, media, sdnq_quant
 
 CHECKPOINT_LOAD_OPTIONS = frozenset((
     *processing.role_options,
@@ -45,6 +45,10 @@ CHECKPOINT_LOAD_OPTIONS = frozenset((
     "sd_vae_dtype",
     "attention_kernel",
     "torch_compile",
+    *sdnq_quant.SETTINGS_KEYS,
+    "sdnq_attn_dtype",
+    "sdnq_attn_smooth_k",
+    "sdnq_attn_hadamard",
 ))
 
 ALWAYSON_SCRIPT_ALIASES = {

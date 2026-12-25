@@ -720,7 +720,7 @@ def text_encoder_factory(dtype_llama=None, llama_quantization_metadata=None):
 
 def load_qwen35_clip():
     """Load and cache the auxiliary Qwen3.5 4B CLIP model required by Anima 3.8B."""
-    from modules_forge import multigpu, vae_nan
+    from modules_forge import multigpu, sdnq_ops, sdnq_quant, vae_nan
 
     path = find_qwen35_4b()
     if path is None or not os.path.isfile(path):
@@ -729,13 +729,24 @@ def load_qwen35_clip():
         )
     stat = os.stat(path)
     te_device = multigpu.resolve_text_encoder_device()
-    key = (os.path.realpath(path), stat.st_size, stat.st_mtime_ns, str(te_device))
+    sdnq_sig = sdnq_quant.config_signature("text_encoder", te_device)
+    key = (os.path.realpath(path), stat.st_size, stat.st_mtime_ns, str(te_device), sdnq_sig)
     if _QWEN35_CACHE["key"] == key and _QWEN35_CACHE["clip"] is not None:
         return _QWEN35_CACHE["clip"]
 
     clear_cache()
     vae_nan.sync_disable_mmap()
-    sd = comfy.utils.load_torch_file(path, safe_load=True)
+    sd, metadata = comfy.utils.load_torch_file(path, safe_load=True, return_metadata=True)
+    clip_opts = {"initial_device": comfy.model_management.text_encoder_offload_device()}
+    if te_device is not None:
+        clip_opts["load_device"] = te_device
+        if te_device.type == "cpu":
+            clip_opts["offload_device"] = te_device
+    if sdnq_sig is not None:
+        te_load_dev = te_device or comfy.model_management.text_encoder_device()
+        if sdnq_quant.resolve_option(sd, metadata, te_load_dev, path, role="text_encoder"):
+            sd = sdnq_quant.quantize_state_dict(sd, metadata, te_load_dev, filename=path, role="text_encoder")
+            clip_opts["custom_operations"] = sdnq_ops.make_sdnq_ops(sdnq_quant.get_config("text_encoder", te_load_dev))
     detection = {}
     for k in ("model.norm.weight", "model.layers.0.input_layernorm.weight", "norm.1.weight", "layers.0.input_layernorm.weight"):
         if k in sd:
@@ -746,11 +757,6 @@ def load_qwen35_clip():
         detection["llama_quantization_metadata"] = quant
     params = sum(t.numel() for t in sd.values())
     target = ClipTarget(AnimaQwen35Tokenizer, text_encoder_factory(**detection))
-    clip_opts = {"initial_device": comfy.model_management.text_encoder_offload_device()}
-    if te_device is not None:
-        clip_opts["load_device"] = te_device
-        if te_device.type == "cpu":
-            clip_opts["offload_device"] = te_device
     clip = comfy.sd.CLIP(
         target=target,
         state_dict=[sd],
