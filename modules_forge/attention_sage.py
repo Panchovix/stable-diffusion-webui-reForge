@@ -82,7 +82,14 @@ def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_
 
     if skip_reshape:
         b, _, _, dim_head = q.shape
-        tensor_layout = "HND"
+        if not skip_output_reshape and q.stride(1) < q.stride(2):
+            # Inputs arrived as NHD-strided views transposed to (B, H, S, D) (e.g. Anima/Flux/Wan/Lumina/Qwen).
+            # View-transposing back to (B, S, H, D) restores NHD contiguity and lets Sage2 write NHD output
+            # directly so the final reshape(b, -1, heads * dim_head) is a zero-copy view.
+            q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+            tensor_layout = "NHD"
+        else:
+            tensor_layout = "HND"
     else:
         b, _, dim_head = q.shape
         dim_head //= heads

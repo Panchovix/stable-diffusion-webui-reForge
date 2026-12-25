@@ -30,6 +30,8 @@ def _malloc_graph_break():
     logging.debug("Comfy model compiler graph break")
 
 def malloc_graph_enabled(device):
+    if torch.compiler.is_compiling():
+        return False
     return not args.disable_comfy_compiler and comfy.memory_management.aimdo_enabled and comfy.model_management.is_device_cuda(device)
 
 def diffusion_graphs_enabled():
@@ -92,6 +94,8 @@ def _warmup_blas(device):
         torch.addmm(one[0], one, one)
 
 def malloc_graph_begin(device):
+    if torch.compiler.is_compiling():
+        return
     global MALLOC_GRAPH_USED
     if not malloc_graph_enabled(device):
         return
@@ -118,6 +122,8 @@ def malloc_graph_begin(device):
     MALLOC_GRAPH_USED = True
 
 def malloc_graph_end():
+    if torch.compiler.is_compiling():
+        return
     thread_id = threading.get_ident()
     graph = MALLOC_GRAPHS.get(thread_id)
     if graph is not None and graph._comfy_active:
@@ -275,6 +281,10 @@ def cleanup_prefetch_queues():
         raise first_error
 
 def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False):
+    if torch.compiler.is_compiling():
+        if core is not None:
+            core()
+        return
     malloc_graph = MALLOC_GRAPHS.get(threading.get_ident())
     if malloc_graph is not None and not malloc_graph._comfy_active:
         malloc_graph = None

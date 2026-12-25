@@ -69,7 +69,19 @@ def attention(q, k, v, q_norm, k_norm, pe, heads, comfy_attention, transformer_o
     else:
         q_scale, _, q_stream = comfy.ops.cast_bias_weight(q_norm, q, offloadable=True)
         k_scale, _, k_stream = comfy.ops.cast_bias_weight(k_norm, k, offloadable=True)
-        q, k = comfy.quant_ops.ck.rms_rope_split_half(q, k, pe, q_scale, k_scale, q_norm.eps)
+        rope_fn = (
+            comfy.quant_ops.ck.rms_rope_split_half_
+            if (
+                not torch.compiler.is_compiling()
+                and not q.requires_grad
+                and not k.requires_grad
+                and not pe.requires_grad
+                and not q_scale.requires_grad
+                and not k_scale.requires_grad
+            )
+            else comfy.quant_ops.ck.rms_rope_split_half
+        )
+        q, k = rope_fn(q, k, pe, q_scale, k_scale, q_norm.eps)
         comfy.ops.uncast_bias_weight(q_norm, q_scale, None, q_stream)
         comfy.ops.uncast_bias_weight(k_norm, k_scale, None, k_stream)
     q, k = q.flatten(2), k.flatten(2)
@@ -171,17 +183,31 @@ class MOSSImage(nn.Module):
         self.final_norm_video = operations.RMSNorm(dim, eps=1e-6, dtype=dtype, device=device)
         self.final_linear_video = operations.Linear(dim, latent_channels, bias=False, dtype=dtype, device=device)
         self.video_head_modulation = operations.Linear(dim, 2 * dim, dtype=dtype, device=device)
+        self._rope_cache = None
 
     def rope(self, h, w, text_len, device, transformer_options={}, ref_shapes=(), f_offset=0):
         # (r, f, h, w): the image sits after the text on f, its rows and columns centered; reference i on r = i + 1, f = 0
         rope_options = transformer_options.get("rope_options", {})
         # NTK-aware axis scales, zero collapses the axis
         scales = (1.0, 1.0, rope_options.get("scale_y", 1.0), rope_options.get("scale_x", 1.0))
+        shift_t = rope_options.get("shift_t", 0.0)
+        shift_y = rope_options.get("shift_y", 0.0)
+        shift_x = rope_options.get("shift_x", 0.0)
+        cache_key = None
+        if not torch.compiler.is_compiling():
+            cache_key = (
+                int(h), int(w), int(text_len),
+                tuple((int(rh), int(rw)) for rh, rw in ref_shapes),
+                int(f_offset), scales, shift_t, shift_y, shift_x, device,
+            )
+            cached = self._rope_cache
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
         n = h * w + text_len
         ids = torch.zeros(1, n + sum(rh * rw for rh, rw in ref_shapes), 4, device=device, dtype=torch.float32)
-        ids[0, :h * w, 1] = text_len + f_offset + rope_options.get("shift_t", 0.0)
-        ids[0, :h * w, 2] = ((torch.arange(h, device=device, dtype=torch.float32) - (h - 1) / 2) * float(scales[2] != 0) + rope_options.get("shift_y", 0.0)).repeat_interleave(w)
-        ids[0, :h * w, 3] = ((torch.arange(w, device=device, dtype=torch.float32) - (w - 1) / 2) * float(scales[3] != 0) + rope_options.get("shift_x", 0.0)).repeat(h)
+        ids[0, :h * w, 1] = text_len + f_offset + shift_t
+        ids[0, :h * w, 2] = ((torch.arange(h, device=device, dtype=torch.float32) - (h - 1) / 2) * float(scales[2] != 0) + shift_y).repeat_interleave(w)
+        ids[0, :h * w, 3] = ((torch.arange(w, device=device, dtype=torch.float32) - (w - 1) / 2) * float(scales[3] != 0) + shift_x).repeat(h)
         ids[0, h * w:n, 1] = torch.arange(text_len, device=device, dtype=torch.float32) + f_offset
         start = n
         for i, (rh, rw) in enumerate(ref_shapes):
@@ -194,7 +220,10 @@ class MOSSImage(nn.Module):
         if len(ref_shapes) > 0:
             # the references keep the trained frequencies, Scale ROPE stretches only the generated image
             pe[:, start:] = torch.cat([comfy.ldm.flux.math.rope(ids[:, start:, i], d, 10000) for i, d in enumerate(self.rope_axes_dim)], dim=-3)
-        return pe.unsqueeze(1).transpose(1, 2).contiguous()
+        out = pe.unsqueeze(1).transpose(1, 2).contiguous()
+        if cache_key is not None:
+            self._rope_cache = (cache_key, out)
+        return out
 
     def preprocess_refs(self, refs, transformer_options={}):
         # references that attend only to each other at t = 0 depend on themselves alone: every block's keys and values for them

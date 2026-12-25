@@ -14,8 +14,27 @@ from torchvision import transforms
 import comfy.patcher_extension
 from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention
 import comfy.ldm.common_dit
+import comfy.model_management
 import comfy.ops
 import comfy.quant_ops
+
+
+def _adaln_modulate(
+    x: torch.Tensor,
+    norm_layer: nn.Module,
+    scale: torch.Tensor,
+    shift: torch.Tensor,
+) -> torch.Tensor:
+    if (
+        not comfy.model_management.in_training
+        and x.is_cuda
+        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and not getattr(norm_layer, "elementwise_affine", False)
+    ):
+        s = scale if scale.dtype == x.dtype else scale.to(x.dtype)
+        sh = shift if shift.dtype == x.dtype else shift.to(x.dtype)
+        return comfy.quant_ops.ck.adaln(x, s, sh, norm_layer.eps)
+    return torch.addcmul(shift, norm_layer(x), 1 + scale)
 
 
 # ---------------------- Feed Forward Network -----------------------
@@ -62,14 +81,13 @@ def torch_attention_op(q_B_S_H_D: torch.Tensor, k_B_S_H_D: torch.Tensor, v_B_S_H
     """
     if isinstance(q_B_S_H_D, AttentionTensorContainer):
         q_B_S_H_D, k_B_S_H_D, v_B_S_H_D = q_B_S_H_D.take(), k_B_S_H_D.take(), v_B_S_H_D.take()
-    in_q_shape = q_B_S_H_D.shape
-    in_k_shape = k_B_S_H_D.shape
-    q_B_H_S_D = rearrange(q_B_S_H_D, "b ... h k -> b h ... k").view(in_q_shape[0], in_q_shape[-2], -1, in_q_shape[-1])
-    k_B_H_S_D = rearrange(k_B_S_H_D, "b ... h v -> b h ... v").view(in_k_shape[0], in_k_shape[-2], -1, in_k_shape[-1])
-    v_B_H_S_D = rearrange(v_B_S_H_D, "b ... h v -> b h ... v").view(in_k_shape[0], in_k_shape[-2], -1, in_k_shape[-1])
+    heads = q_B_S_H_D.shape[-2]
+    q_B_H_S_D = q_B_S_H_D.transpose(1, 2) if q_B_S_H_D.ndim == 4 else q_B_S_H_D.flatten(1, -3).transpose(1, 2)
+    k_B_H_S_D = k_B_S_H_D.transpose(1, 2) if k_B_S_H_D.ndim == 4 else k_B_S_H_D.flatten(1, -3).transpose(1, 2)
+    v_B_H_S_D = v_B_S_H_D.transpose(1, 2) if v_B_S_H_D.ndim == 4 else v_B_S_H_D.flatten(1, -3).transpose(1, 2)
     q_B_H_S_D, k_B_H_S_D, v_B_H_S_D = AttentionTensorContainer(q_B_H_S_D), AttentionTensorContainer(k_B_H_S_D), AttentionTensorContainer(v_B_H_S_D)
     del q_B_S_H_D, k_B_S_H_D, v_B_S_H_D
-    return optimized_attention(q_B_H_S_D, k_B_H_S_D, v_B_H_S_D, in_q_shape[-2], skip_reshape=True, preferred_attention=preferred_attention, transformer_options=transformer_options)
+    return optimized_attention(q_B_H_S_D, k_B_H_S_D, v_B_H_S_D, heads, skip_reshape=True, preferred_attention=preferred_attention, transformer_options=transformer_options)
 
 
 class Attention(nn.Module):
@@ -174,30 +192,33 @@ class Attention(nn.Module):
                 v_input = out.get("v", v_input)
                 rope_emb = out.get("pe", rope_emb)
 
-        q = self.q_proj(q_input)
-        k = self.k_proj(k_input)
-        v = self.v_proj(v_input)
-        q, k, v = map(
-            lambda t: rearrange(t, "b ... (h d) -> b ... h d", h=self.n_heads, d=self.head_dim),
-            (q, k, v),
-        )
+        q = self.q_proj(q_input).unflatten(-1, (self.n_heads, self.head_dim))
+        k = self.k_proj(k_input).unflatten(-1, (self.n_heads, self.head_dim))
+        v = self.v_proj(v_input).unflatten(-1, (self.n_heads, self.head_dim))
 
-        def apply_norm_and_rotary_pos_emb(
-            q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, rope_emb: Optional[torch.Tensor]
-        ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            v = self.v_norm(v)
-            if self.is_selfattn and rope_emb is not None:  # only apply to self-attention!
-                q_scale, _, q_offload_stream = comfy.ops.cast_bias_weight(self.q_norm, q, offloadable=True)
-                k_scale, _, k_offload_stream = comfy.ops.cast_bias_weight(self.k_norm, k, offloadable=True)
-                q, k = comfy.quant_ops.ck.rms_rope_split_half(q, k, rope_emb, q_scale, k_scale, self.q_norm.eps)
-                comfy.ops.uncast_bias_weight(self.q_norm, q_scale, None, q_offload_stream)
-                comfy.ops.uncast_bias_weight(self.k_norm, k_scale, None, k_offload_stream)
-            else:
-                q = self.q_norm(q)
-                k = self.k_norm(k)
-            return q, k, v
-
-        q, k, v = apply_norm_and_rotary_pos_emb(q, k, v, rope_emb)
+        v = self.v_norm(v)
+        if self.is_selfattn and rope_emb is not None:  # only apply to self-attention!
+            q_scale, _, q_offload_stream = comfy.ops.cast_bias_weight(self.q_norm, q, offloadable=True)
+            k_scale, _, k_offload_stream = comfy.ops.cast_bias_weight(self.k_norm, k, offloadable=True)
+            rope_fn = (
+                comfy.quant_ops.ck.rms_rope_split_half_
+                if (
+                    not comfy.model_management.in_training
+                    and not torch.compiler.is_compiling()
+                    and not q.requires_grad
+                    and not k.requires_grad
+                    and not rope_emb.requires_grad
+                    and not q_scale.requires_grad
+                    and not k_scale.requires_grad
+                )
+                else comfy.quant_ops.ck.rms_rope_split_half
+            )
+            q, k = rope_fn(q, k, rope_emb, q_scale, k_scale, self.q_norm.eps)
+            comfy.ops.uncast_bias_weight(self.q_norm, q_scale, None, q_offload_stream)
+            comfy.ops.uncast_bias_weight(self.k_norm, k_scale, None, k_offload_stream)
+        else:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
 
         return q, k, v
 
@@ -217,9 +238,10 @@ class Attention(nn.Module):
             x (Tensor): The query tensor of shape [B, Mq, K]
             context (Optional[Tensor]): The key tensor of shape [B, Mk, K] or use x as context [self attention] if None
         """
-        q, k, v = self.compute_qkv(x, context, rope_emb=rope_emb, transformer_options=transformer_options)
-        q, k, v = AttentionTensorContainer(q), AttentionTensorContainer(k), AttentionTensorContainer(v)
-        return self.compute_attention(q, k, v, transformer_options=transformer_options)
+        return self.compute_attention(
+            *self.compute_qkv(x, context, rope_emb=rope_emb, transformer_options=transformer_options),
+            transformer_options=transformer_options,
+        )
 
 
 class Timesteps(nn.Module):
@@ -241,7 +263,7 @@ class Timesteps(nn.Module):
         cos_emb = torch.cos(emb)
         emb = torch.cat([cos_emb, sin_emb], dim=-1)
 
-        return rearrange(emb, "(b t) d -> b t d", b=timesteps_B_T.shape[0], t=timesteps_B_T.shape[1])
+        return emb.view(timesteps_B_T.shape[0], timesteps_B_T.shape[1], -1)
 
 
 class TimestepEmbedding(nn.Module):
@@ -389,19 +411,10 @@ class FinalLayer(nn.Module):
         else:
             shift_B_T_D, scale_B_T_D = self.adaln_modulation(emb_B_T_D).chunk(2, dim=-1)
 
-        shift_B_T_1_1_D, scale_B_T_1_1_D = rearrange(shift_B_T_D, "b t d -> b t 1 1 d"), rearrange(
-            scale_B_T_D, "b t d -> b t 1 1 d"
-        )
+        shift_B_T_1_1_D = shift_B_T_D.unsqueeze(2).unsqueeze(3)
+        scale_B_T_1_1_D = scale_B_T_D.unsqueeze(2).unsqueeze(3)
 
-        def _fn(
-            _x_B_T_H_W_D: torch.Tensor,
-            _norm_layer: nn.Module,
-            _scale_B_T_1_1_D: torch.Tensor,
-            _shift_B_T_1_1_D: torch.Tensor,
-        ) -> torch.Tensor:
-            return torch.addcmul(_shift_B_T_1_1_D, _norm_layer(_x_B_T_H_W_D), 1 + _scale_B_T_1_1_D)
-
-        x_B_T_H_W_D = _fn(x_B_T_H_W_D, self.layer_norm, scale_B_T_1_1_D, shift_B_T_1_1_D)
+        x_B_T_H_W_D = _adaln_modulate(x_B_T_H_W_D, self.layer_norm, scale_B_T_1_1_D, shift_B_T_1_1_D)
         x_B_T_H_W_O = self.linear(x_B_T_H_W_D)
         return x_B_T_H_W_O
 
@@ -509,78 +522,49 @@ class Block(nn.Module):
             shift_mlp_B_T_D, scale_mlp_B_T_D, gate_mlp_B_T_D = self.adaln_modulation_mlp(emb_B_T_D).chunk(3, dim=-1)
 
         # Reshape tensors from (B, T, D) to (B, T, 1, 1, D) for broadcasting
-        shift_self_attn_B_T_1_1_D = rearrange(shift_self_attn_B_T_D, "b t d -> b t 1 1 d")
-        scale_self_attn_B_T_1_1_D = rearrange(scale_self_attn_B_T_D, "b t d -> b t 1 1 d")
-        gate_self_attn_B_T_1_1_D = rearrange(gate_self_attn_B_T_D, "b t d -> b t 1 1 d")
+        shift_self_attn_B_T_1_1_D = shift_self_attn_B_T_D.unsqueeze(2).unsqueeze(3)
+        scale_self_attn_B_T_1_1_D = scale_self_attn_B_T_D.unsqueeze(2).unsqueeze(3)
+        gate_self_attn_B_T_1_1_D = gate_self_attn_B_T_D.unsqueeze(2).unsqueeze(3)
 
-        shift_cross_attn_B_T_1_1_D = rearrange(shift_cross_attn_B_T_D, "b t d -> b t 1 1 d")
-        scale_cross_attn_B_T_1_1_D = rearrange(scale_cross_attn_B_T_D, "b t d -> b t 1 1 d")
-        gate_cross_attn_B_T_1_1_D = rearrange(gate_cross_attn_B_T_D, "b t d -> b t 1 1 d")
+        shift_cross_attn_B_T_1_1_D = shift_cross_attn_B_T_D.unsqueeze(2).unsqueeze(3)
+        scale_cross_attn_B_T_1_1_D = scale_cross_attn_B_T_D.unsqueeze(2).unsqueeze(3)
+        gate_cross_attn_B_T_1_1_D = gate_cross_attn_B_T_D.unsqueeze(2).unsqueeze(3)
 
-        shift_mlp_B_T_1_1_D = rearrange(shift_mlp_B_T_D, "b t d -> b t 1 1 d")
-        scale_mlp_B_T_1_1_D = rearrange(scale_mlp_B_T_D, "b t d -> b t 1 1 d")
-        gate_mlp_B_T_1_1_D = rearrange(gate_mlp_B_T_D, "b t d -> b t 1 1 d")
+        shift_mlp_B_T_1_1_D = shift_mlp_B_T_D.unsqueeze(2).unsqueeze(3)
+        scale_mlp_B_T_1_1_D = scale_mlp_B_T_D.unsqueeze(2).unsqueeze(3)
+        gate_mlp_B_T_1_1_D = gate_mlp_B_T_D.unsqueeze(2).unsqueeze(3)
 
         B, T, H, W, D = x_B_T_H_W_D.shape
 
-        def _fn(_x_B_T_H_W_D, _norm_layer, _scale_B_T_1_1_D, _shift_B_T_1_1_D):
-            return torch.addcmul(_shift_B_T_1_1_D, _norm_layer(_x_B_T_H_W_D), 1 + _scale_B_T_1_1_D)
-
-        normalized_x_B_T_H_W_D = _fn(
+        normalized_x_B_T_H_W_D = _adaln_modulate(
             x_B_T_H_W_D,
             self.layer_norm_self_attn,
             scale_self_attn_B_T_1_1_D,
             shift_self_attn_B_T_1_1_D,
         )
-        result_B_T_H_W_D = rearrange(
-            self.self_attn(
-                # normalized_x_B_T_HW_D,
-                rearrange(normalized_x_B_T_H_W_D.to(compute_dtype), "b t h w d -> b (t h w) d"),
-                None,
-                rope_emb=rope_emb_L_1_1_D,
-                transformer_options=transformer_options,
-            ),
-            "b (t h w) d -> b t h w d",
-            t=T,
-            h=H,
-            w=W,
-        )
+        result_B_T_H_W_D = self.self_attn(
+            normalized_x_B_T_H_W_D.to(compute_dtype).reshape(B, T * H * W, D),
+            None,
+            rope_emb=rope_emb_L_1_1_D,
+            transformer_options=transformer_options,
+        ).reshape(B, T, H, W, D)
         x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_self_attn_B_T_1_1_D.to(residual_dtype), result_B_T_H_W_D.to(residual_dtype))
 
-        def _x_fn(
-            _x_B_T_H_W_D: torch.Tensor,
-            layer_norm_cross_attn: Callable,
-            _scale_cross_attn_B_T_1_1_D: torch.Tensor,
-            _shift_cross_attn_B_T_1_1_D: torch.Tensor,
-            transformer_options: Optional[dict] = {},
-        ) -> torch.Tensor:
-            _normalized_x_B_T_H_W_D = _fn(
-                _x_B_T_H_W_D, layer_norm_cross_attn, _scale_cross_attn_B_T_1_1_D, _shift_cross_attn_B_T_1_1_D
-            )
-            _result_B_T_H_W_D = rearrange(
-                self.cross_attn(
-                    rearrange(_normalized_x_B_T_H_W_D.to(compute_dtype), "b t h w d -> b (t h w) d"),
-                    crossattn_emb,
-                    rope_emb=rope_emb_L_1_1_D,
-                    transformer_options=transformer_options,
-                ),
-                "b (t h w) d -> b t h w d",
-                t=T,
-                h=H,
-                w=W,
-            )
-            return _result_B_T_H_W_D
-
-        result_B_T_H_W_D = _x_fn(
+        normalized_x_B_T_H_W_D = _adaln_modulate(
             x_B_T_H_W_D,
             self.layer_norm_cross_attn,
             scale_cross_attn_B_T_1_1_D,
             shift_cross_attn_B_T_1_1_D,
-            transformer_options=transformer_options,
         )
+        result_B_T_H_W_D = self.cross_attn(
+            normalized_x_B_T_H_W_D.to(compute_dtype).reshape(B, T * H * W, D),
+            crossattn_emb,
+            rope_emb=rope_emb_L_1_1_D,
+            transformer_options=transformer_options,
+        ).reshape(B, T, H, W, D)
         x_B_T_H_W_D = torch.addcmul(x_B_T_H_W_D, gate_cross_attn_B_T_1_1_D.to(residual_dtype), result_B_T_H_W_D.to(residual_dtype))
 
-        normalized_x_B_T_H_W_D = _fn(
+        normalized_x_B_T_H_W_D = _adaln_modulate(
             x_B_T_H_W_D,
             self.layer_norm_mlp,
             scale_mlp_B_T_1_1_D,
@@ -741,6 +725,7 @@ class MiniTrainDIT(nn.Module):
         )
 
         self.t_embedding_norm = operations.RMSNorm(model_channels, eps=1e-6, device=device, dtype=dtype)
+        self._rope_cache = None
 
     def build_pos_embed(self, device=None, dtype=None) -> None:
         if self.pos_emb_cls == "rope3d":
@@ -778,6 +763,29 @@ class MiniTrainDIT(nn.Module):
             self.extra_pos_embedder = LearnablePosEmbAxis(
                 **kwargs,  # type: ignore
             )
+
+    def _get_rope_emb(self, x_B_T_H_W_D: torch.Tensor, fps: Optional[torch.Tensor] = None, device=None) -> torch.Tensor:
+        if (
+            torch.compiler.is_compiling()
+            or self.pos_emb_learnable
+            or isinstance(fps, torch.Tensor)
+        ):
+            return self.pos_embedder(x_B_T_H_W_D, fps=fps, device=device)
+        _, T, H, W, _ = x_B_T_H_W_D.shape
+        key = (
+            int(T), int(H), int(W),
+            fps,
+            device,
+            getattr(self.pos_embedder, "h_ntk_factor", None),
+            getattr(self.pos_embedder, "w_ntk_factor", None),
+            getattr(self.pos_embedder, "t_ntk_factor", None),
+        )
+        cached = self._rope_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        emb = self.pos_embedder(x_B_T_H_W_D, fps=fps, device=device)
+        self._rope_cache = (key, emb)
+        return emb
 
     def prepare_embedded_sequence(
         self,
@@ -827,20 +835,20 @@ class MiniTrainDIT(nn.Module):
             extra_pos_emb = None
 
         if "rope" in self.pos_emb_cls.lower():
-            return x_B_T_H_W_D, self.pos_embedder(x_B_T_H_W_D, fps=fps, device=x_B_C_T_H_W.device), extra_pos_emb
+            return x_B_T_H_W_D, self._get_rope_emb(x_B_T_H_W_D, fps=fps, device=x_B_C_T_H_W.device), extra_pos_emb
         x_B_T_H_W_D = x_B_T_H_W_D + self.pos_embedder(x_B_T_H_W_D, device=x_B_C_T_H_W.device)  # [B, T, H, W, D]
 
         return x_B_T_H_W_D, None, extra_pos_emb
 
     def unpatchify(self, x_B_T_H_W_M: torch.Tensor) -> torch.Tensor:
-        x_B_C_Tt_Hp_Wp = rearrange(
-            x_B_T_H_W_M,
-            "B T H W (p1 p2 t C) -> B C (T t) (H p1) (W p2)",
-            p1=self.patch_spatial,
-            p2=self.patch_spatial,
-            t=self.patch_temporal,
+        B, T, H, W, _ = x_B_T_H_W_M.shape
+        p1 = p2 = self.patch_spatial
+        pt = self.patch_temporal
+        return (
+            x_B_T_H_W_M.reshape(B, T, H, W, p1, p2, pt, -1)
+            .permute(0, 7, 1, 6, 2, 4, 3, 5)
+            .reshape(B, -1, T * pt, H * p1, W * p2)
         )
-        return x_B_C_Tt_Hp_Wp
 
     def forward(self,
         x: torch.Tensor,

@@ -38,7 +38,11 @@ _kernel_error_logged = False
 def _sageattn3_op(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     global _kernel_error_logged
     try:
-        out = _kernel()(q, k.clone(), v, is_causal=False)
+        # sageattn3_blackwell mutates k in-place (k -= k.mean(...)).
+        # If k is non-contiguous (e.g. permuted view from skip_reshape=False), .contiguous()
+        # creates the single copy needed without double-cloning; otherwise clone to avoid mutating caller k.
+        k_in = k.contiguous() if not k.is_contiguous() else k.clone()
+        out = _kernel()(q, k_in, v, is_causal=False)
     except Exception as e:
         if not _kernel_error_logged:
             _kernel_error_logged = True

@@ -44,21 +44,53 @@ def guarded_attention(kernel_name, kernel_fn, fallback_fn):
     # one per model: after the first kernel error the model stays on the fallback, so a run is not a mix of both kernels and a failing compile is not retried
     # an out of memory error is not a kernel error: it propagates and the kernel is kept
     failed = False
+    verified = False
 
     def attention_guarded(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
-        nonlocal failed
+        nonlocal failed, verified
         # under compile dynamo traces the kernel itself, as without the guard
         if torch.compiler.is_compiling():
             return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
         if not failed:
             try:
-                return kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+                out = kernel_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+                verified = True
+                return out
             except torch.OutOfMemoryError:
                 raise
             except Exception as e:
                 failed = True
                 logging.error("Error running %s attention: %s, using pytorch attention instead.", kernel_name, e)
         return fallback_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+    kernel_container_fn = getattr(kernel_fn, "container_function", None)
+    if kernel_container_fn is not None:
+        def attention_guarded_containers(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
+            nonlocal failed, verified
+            if torch.compiler.is_compiling():
+                return kernel_container_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+            if not failed:
+                # Hold backup refs only until the first call verifies the kernel works on this GPU/model;
+                # subsequent calls preserve early-free VRAM savings from prequantization containers.
+                saved = (q.peek(), k.peek(), v.peek()) if not verified else None
+                try:
+                    out = kernel_container_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+                    verified = True
+                    return out
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception as e:
+                    failed = True
+                    logging.error("Error running %s attention: %s, using pytorch attention instead.", kernel_name, e)
+                    if saved is not None:
+                        q_raw, k_raw, v_raw = saved
+                        return fallback_fn(q_raw, k_raw, v_raw, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+                    if q.tensor is not None and k.tensor is not None and v.tensor is not None:
+                        return fallback_fn(q.take(), k.take(), v.take(), heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+                    raise
+            return fallback_fn(q.take(), k.take(), v.take(), heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+        attention_guarded.container_function = attention_guarded_containers
 
     attention_guarded.kernel_name = kernel_name
     return attention_guarded
@@ -93,6 +125,27 @@ def attention_ck_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_re
             v = v.contiguous()
     fn = comfy_attention.get_attention_function("comfy_kitchen_int8", comfy_attention.attention_comfy_kitchen_int8)
     return fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+
+def _attention_ck_reforge_containers(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
+    import comfy.ldm.modules.attention as comfy_attention
+    q_t = q.peek()
+    dim_head = q_t.shape[-1] if skip_reshape else q_t.shape[-1] // heads
+    if q_t.device.type != "cuda" or dim_head <= 0 or dim_head > 256 or (kwargs.get("low_precision_attention", True) is False and q_t.dtype == torch.float32):
+        return comfy_attention.attention_pytorch(q.take(), k.take(), v.take(), heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+    fn = comfy_attention.get_attention_function("comfy_kitchen_int8", comfy_attention.attention_comfy_kitchen_int8)
+    c_fn = getattr(fn, "container_function", None)
+    if c_fn is None:
+        return attention_ck_reforge(q.take(), k.take(), v.take(), heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+    if not torch.compiler.is_compiling():
+        for container in (q, k, v):
+            t = container.peek()
+            if t.stride(-1) != 1:
+                container.tensor = t.contiguous()
+    return c_fn(q, k, v, heads, mask=mask, attn_precision=attn_precision, skip_reshape=skip_reshape, skip_output_reshape=skip_output_reshape, **kwargs)
+
+
+attention_ck_reforge.container_function = _attention_ck_reforge_containers
 
 
 def backend_function(name):

@@ -1,4 +1,5 @@
 import math
+import os
 import sys
 import inspect
 import json
@@ -222,9 +223,16 @@ class AttentionTensorContainer:
 def wrap_attn(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        preferred_attention = kwargs.pop("preferred_attention", None)
-        containers = None
-        if len(args) >= 3 and isinstance(args[0], AttentionTensorContainer):
+        preferred_attention = kwargs.pop("preferred_attention", None) if "preferred_attention" in kwargs else None
+        if not (len(args) >= 3 and isinstance(args[0], AttentionTensorContainer)):
+            transformer_options = kwargs.get("transformer_options")
+            if (
+                (not transformer_options or ("optimized_attention_override" not in transformer_options and not transformer_options.get("torus")))
+                and (preferred_attention is None or model_management.in_training or preferred_attention.function is None)
+            ):
+                return func(*args, **kwargs)
+            containers = None
+        else:
             if not isinstance(args[1], AttentionTensorContainer) or not isinstance(args[2], AttentionTensorContainer):
                 raise TypeError("q, k, and v must all be attention tensor containers")
             containers = args[:3]
@@ -539,6 +547,24 @@ try:
 except:
     pass
 
+try:
+    @torch.library.custom_op("reforge::xformers_attn", mutates_args=())
+    def _xformers_attn_op(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        attn_bias: Optional[torch.Tensor] = None,
+        scale: Optional[float] = None,
+    ) -> torch.Tensor:
+        return xformers.ops.memory_efficient_attention(q, k, v, attn_bias=attn_bias, scale=scale)
+
+    @_xformers_attn_op.register_fake
+    def _xformers_attn_fake(q, k, v, attn_bias=None, scale=None):
+        return q.new_empty((*q.shape[:-1], v.shape[-1]))
+except AttributeError:
+    _xformers_attn_op = None
+
+
 @wrap_attn
 def attention_xformers(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
     b = q.shape[0]
@@ -577,20 +603,29 @@ def attention_xformers(q, k, v, heads, mask=None, attn_precision=None, skip_resh
         # add a singleton heads dimension
         if mask.ndim == 3:
             mask = mask.unsqueeze(1)
-        # pad to a multiple of 8
-        pad = 8 - mask.shape[-1] % 8
-        # the xformers docs says that it's allowed to have a mask of shape (1, Nq, Nk)
-        # but when using separated heads, the shape has to be (B, H, Nq, Nk)
-        # in flux, this matrix ends up being over 1GB
-        # here, we create a mask with the same batch/head size as the input mask (potentially singleton or full)
-        mask_out = torch.empty([mask.shape[0], mask.shape[1], q.shape[1], mask.shape[-1] + pad], dtype=q.dtype, device=q.device)
+        # pad to a multiple of 8 (0 when already aligned)
+        pad = (-mask.shape[-1]) % 8
+        aligned_strides = (
+            mask.stride(-1) == 1
+            and (mask.shape[-2] == 1 or mask.stride(-2) % 8 == 0)
+            and (mask.shape[1] == 1 or mask.stride(1) % 8 == 0)
+            and (mask.shape[0] == 1 or mask.stride(0) % 8 == 0)
+        )
+        if pad == 0 and mask.dtype == q.dtype and mask.device == q.device and aligned_strides:
+            mask = mask.expand(b, heads, q.shape[1], -1)
+        else:
+            # Avoid materializing q.shape[1] rows when the bias is broadcast along query length.
+            mask_rows = 1 if mask.shape[-2] == 1 else q.shape[1]
+            mask_out = torch.empty([mask.shape[0], mask.shape[1], mask_rows, mask.shape[-1] + pad], dtype=q.dtype, device=q.device)
+            mask_out[..., :mask.shape[-1]] = mask
+            mask = mask_out[..., :mask.shape[-1]]
+            mask = mask.expand(b, heads, q.shape[1], -1)
 
-        mask_out[..., :mask.shape[-1]] = mask
-        # doesn't this remove the padding again??
-        mask = mask_out[..., :mask.shape[-1]]
-        mask = mask.expand(b, heads, -1, -1)
-
-    out = xformers.ops.memory_efficient_attention(q, k, v, attn_bias=mask, scale=kwargs.get("scale", None))
+    scale = kwargs.get("scale", None)
+    if torch.compiler.is_compiling() and _xformers_attn_op is not None and (mask is None or isinstance(mask, torch.Tensor)):
+        out = torch.ops.reforge.xformers_attn(q, k, v, mask, scale)
+    else:
+        out = xformers.ops.memory_efficient_attention(q, k, v, attn_bias=mask, scale=scale)
 
     if skip_output_reshape:
         out = out.permute(0, 2, 1, 3)
@@ -784,6 +819,15 @@ def attention_sage(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=
             out = out.reshape(b, -1, heads * dim_head)
     return out
 
+@torch.compiler.assume_constant_result
+def _sage3_min_seq():
+    raw = os.environ.get("REFORGE_SAGE3_MIN_SEQ", "1024").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return 1024
+
+
 @wrap_attn
 def attention3_sage(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
     exception_fallback = False
@@ -825,7 +869,7 @@ def attention3_sage(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
             )
         dim_head = inner_dim // heads
 
-    if dim_head >= 256 or N <= 1024:
+    if dim_head >= 256 or N <= _sage3_min_seq():
         return attention_pytorch(
                 q, k, v, heads,
                 mask=mask,
@@ -843,7 +887,16 @@ def attention3_sage(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
             k_s, v_s = k, v
     else:
         q_s, k_s, v_s = _reshape_qkv_to_heads(q, k, v, B, heads, dim_head, kwargs.get("enable_gqa", False))
-        q_s, k_s, v_s = map(lambda t: t.permute(0, 2, 1, 3).contiguous(), (q_s, k_s, v_s))
+        q_s, k_s, v_s = map(lambda t: t.permute(0, 2, 1, 3), (q_s, k_s, v_s))
+        # sageattn3_blackwell's pad_128 copies whenever L % 128 != 0; skip redundant .contiguous() there.
+        # Under compile, _sageattn3_op creates the single non-aliasing copy of k; in eager mode copy k
+        # when not already copied so in-place k -= k.mean(...) cannot mutate caller storage.
+        if q_s.shape[2] % 128 == 0:
+            q_s = q_s.contiguous()
+        if v_s.shape[2] % 128 == 0:
+            v_s = v_s.contiguous()
+        if not torch.compiler.is_compiling():
+            k_s = k_s.contiguous() if k_s.shape[2] % 128 == 0 else k_s.clone()
         B, H, L, D = q_s.shape
 
     try:
@@ -896,33 +949,37 @@ except AttributeError as error:
 
 @wrap_attn
 def attention_flash(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
-    if skip_reshape:
-        b, _, _, dim_head = q.shape
-    else:
-        b, _, dim_head = q.shape
-        dim_head //= heads
-        q, k, v = _reshape_qkv_to_heads(q, k, v, b, heads, dim_head, kwargs.get("enable_gqa", False), expand_kv=False)
-        q, k, v = map(lambda t: t.transpose(1, 2), (q, k, v))
+    dim_head = q.shape[-1] if skip_reshape else q.shape[-1] // heads
+    if (
+        mask is not None
+        or q.device.type != "cuda"
+        or q.dtype not in (torch.float16, torch.bfloat16)
+        or dim_head > 256
+    ):
+        return attention_pytorch(
+            q, k, v, heads,
+            mask=mask,
+            attn_precision=attn_precision,
+            skip_reshape=skip_reshape,
+            skip_output_reshape=skip_output_reshape,
+            **kwargs,
+        )
 
-    if mask is not None:
-        # add a batch dimension if there isn't already one
-        if mask.ndim == 2:
-            mask = mask.unsqueeze(0)
-        # add a heads dimension if there isn't already one
-        if mask.ndim == 3:
-            mask = mask.unsqueeze(1)
+    b = q.shape[0]
+    if skip_reshape:
+        q_nhd, k_nhd, v_nhd = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+    else:
+        q_nhd, k_nhd, v_nhd = _reshape_qkv_to_heads(q, k, v, b, heads, dim_head, kwargs.get("enable_gqa", False), expand_kv=False)
 
     try:
-        if mask is not None:
-            raise RuntimeError("Mask must not be set for Flash attention")
         out = flash_attn_wrapper(
-            q.transpose(1, 2),
-            k.transpose(1, 2),
-            v.transpose(1, 2),
+            q_nhd,
+            k_nhd,
+            v_nhd,
             dropout_p=0.0,
             causal=False,
             softmax_scale=kwargs.get("scale", -1.0),
-        ).transpose(1, 2)
+        )
     except Exception as e:
         logging.warning(f"Flash Attention failed, using default SDPA: {e}")
         sdpa_extra = {}
@@ -930,12 +987,15 @@ def attention_flash(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
             sdpa_extra["enable_gqa"] = True
         if "scale" in kwargs:
             sdpa_extra["scale"] = kwargs["scale"]
-        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=False, **sdpa_extra)
-    if not skip_output_reshape:
-        out = (
-            out.transpose(1, 2).reshape(b, -1, heads * dim_head)
-        )
-    return out
+        q_hnd, k_hnd, v_hnd = (q, k, v) if skip_reshape else (q_nhd.transpose(1, 2), k_nhd.transpose(1, 2), v_nhd.transpose(1, 2))
+        out = comfy.ops.scaled_dot_product_attention(q_hnd, k_hnd, v_hnd, attn_mask=mask, dropout_p=0.0, is_causal=False, **sdpa_extra)
+        if not skip_output_reshape:
+            out = out.transpose(1, 2).reshape(b, -1, heads * dim_head)
+        return out
+
+    if skip_output_reshape:
+        return out.transpose(1, 2)
+    return out.reshape(b, -1, heads * dim_head)
 
 
 optimized_attention = attention_basic

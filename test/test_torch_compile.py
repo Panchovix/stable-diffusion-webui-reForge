@@ -294,6 +294,15 @@ def dims_checks():
                                                          and marked(torch_compile.dynamic_dims_hook(family("video", 3)), 1, 16, 8, 8) == set())
     audio = torch_compile.dynamic_dims_hook(family("audio", 1))
     checks["dims: a family with a 1D latent format marks nothing"] = marked(audio, 1, 8, 64) == set()
+    ctx_kw = torch.zeros(1, 32, 64)
+    image(None, (torch.zeros(1, 16, 8, 8), torch.zeros(1)), {"context": ctx_kw})
+    ctx_pos = torch.zeros(1, 48, 64)
+    image(None, (torch.zeros(1, 16, 8, 8), torch.zeros(1), ctx_pos))
+    ctx_2d = torch.zeros(1, 64)
+    image(None, (torch.zeros(1, 16, 8, 8), torch.zeros(1)), {"context": ctx_2d})
+    checks["dims: 3D context tensor has dim 1 soft-marked dynamic via kwarg or positional arg, 2D context is untouched"] = (
+        soft_marks(ctx_kw) == {1} and soft_marks(ctx_pos) == {1} and soft_marks(ctx_2d) == set()
+    )
     return checks
 
 

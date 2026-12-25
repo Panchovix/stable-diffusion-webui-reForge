@@ -63,16 +63,18 @@ def dynamic_dims_hook(family):
     # a hard mark raises when the model specializes the dim (Wan frames in its RoPE), a soft one recompiles
     mark = torch._dynamo.mark_dynamic if family is None else torch._dynamo.maybe_mark_dynamic
 
-    def mark_dims_dynamic(module, args):
-        if not dims or not args:
-            return
-        if ndim is list:
-            if isinstance(args[0], (list, tuple)):
-                for x in args[0]:
-                    if isinstance(x, torch.Tensor) and x.ndim in dims:
-                        mark(x, dims[x.ndim])
-        elif isinstance(args[0], torch.Tensor) and args[0].ndim == ndim:
-            mark(args[0], dims)
+    def mark_dims_dynamic(module, args, kwargs=None):
+        if dims and args:
+            if ndim is list:
+                if isinstance(args[0], (list, tuple)):
+                    for x in args[0]:
+                        if isinstance(x, torch.Tensor) and x.ndim in dims:
+                            mark(x, dims[x.ndim])
+            elif isinstance(args[0], torch.Tensor) and args[0].ndim == ndim:
+                mark(args[0], dims)
+        context = kwargs.get("context") if kwargs else (args[2] if len(args) > 2 else None)
+        if isinstance(context, torch.Tensor) and context.ndim == 3:
+            torch._dynamo.maybe_mark_dynamic(context, 1)
 
     return mark_dims_dynamic
 
@@ -369,6 +371,19 @@ def install_malloc_graph_guard():
     prefetch.malloc_graph_enabled = eager_only(prefetch.malloc_graph_enabled, False)
     prefetch.malloc_graph_begin = eager_only(prefetch.malloc_graph_begin, None)
     prefetch.malloc_graph_end = eager_only(prefetch.malloc_graph_end, None)
+    if not getattr(prefetch.prefetch_queue_pop, "_reforge_eager_allocations", False):
+        orig_pop = prefetch.prefetch_queue_pop
+
+        @functools.wraps(orig_pop)
+        def guarded_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False):
+            if torch.compiler.is_compiling():
+                if core is not None:
+                    core()
+                return
+            return orig_pop(queue, device, module, dtype=dtype, core=core, enable_graph=enable_graph, generator=generator, malloc_scope=malloc_scope, malloc_close_scope=malloc_close_scope)
+
+        guarded_pop._reforge_eager_allocations = True
+        prefetch.prefetch_queue_pop = guarded_pop
 
 
 def apply(unet, cmd_args, family=None):
@@ -424,7 +439,7 @@ def apply(unet, cmd_args, family=None):
     compiled = torch.compile(source_model, **kwargs)
     static = kwargs["dynamic"] is False
     if not static:
-        compiled.register_forward_pre_hook(dynamic_dims_hook(family))
+        compiled.register_forward_pre_hook(dynamic_dims_hook(family), with_kwargs=True)
     unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
     unet.add_wrapper_with_key(

@@ -65,30 +65,21 @@ def _slice_attention_vae(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> t
     return r1
 
 
-def _attention_vae_2d(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    orig_shape = q.shape
-    b, c = orig_shape[0], orig_shape[1]
-    q_sdpa, k_sdpa, v_sdpa = (
-        t.reshape(b, 1, c, -1).transpose(2, 3).contiguous()
-        for t in (q, k, v)
-    )
-    fallback = False
-    try:
-        out = F.scaled_dot_product_attention(q_sdpa, k_sdpa, v_sdpa, attn_mask=None, dropout_p=0.0, is_causal=False)
-        out = out.transpose(2, 3).reshape(orig_shape)
-    except comfy.model_management.OOM_EXCEPTION:
-        logging.warning("Qwen2D VAE SDPA out of memory; falling back to sliced attention.")
-        fallback = True
+def _ensure_vae_view_layout(t: torch.Tensor) -> torch.Tensor:
+    # model.py's xformers_attention / pytorch_attention use .view(B, [1,] C, -1), which works on
+    # NCHW slices (including .chunk(3, dim=1)) without copying, but fails on channels_last tensors.
+    _, _, h, w = t.shape
+    if t.stride(3) == 1 and (w == 1 or t.stride(2) == w) and (h == 1 or t.stride(1) == h * w):
+        return t
+    return t.contiguous()
 
-    if fallback:
-        comfy.model_management.soft_empty_cache()
-        out = _slice_attention_vae(
-            q_sdpa.view(b, -1, c),
-            k_sdpa.view(b, -1, c).transpose(1, 2),
-            v_sdpa.view(b, -1, c).transpose(1, 2),
-        ).reshape(orig_shape)
 
-    return out
+def _attention_vae_2d(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, attn_fn=None) -> torch.Tensor:
+    if attn_fn is None:
+        from comfy.ldm.modules.diffusionmodules.model import vae_attention
+        attn_fn = vae_attention()
+    q, k, v = _ensure_vae_view_layout(q), _ensure_vae_view_layout(k), _ensure_vae_view_layout(v)
+    return attn_fn(q, k, v)
 
 
 class QwenImageRMSNorm2D(nn.Module):
@@ -147,12 +138,14 @@ class QwenImageAttentionBlock2D(nn.Module):
         self.norm = QwenImageRMSNorm2D(dim)
         self.to_qkv = ops.Conv2d(dim, dim * 3, 1)
         self.proj = ops.Conv2d(dim, dim, 1)
+        from comfy.ldm.modules.diffusionmodules.model import vae_attention
+        self.optimized_attention = vae_attention()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         identity = x
         x = self.norm(x)
         q, k, v = self.to_qkv(x).chunk(3, dim=1)
-        x = _attention_vae_2d(q, k, v)
+        x = _attention_vae_2d(q, k, v, attn_fn=self.optimized_attention)
         x = self.proj(x)
         return x + identity
 
