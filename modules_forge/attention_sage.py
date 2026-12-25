@@ -1,6 +1,7 @@
 import functools
 import importlib.util
 import logging
+import os
 
 import torch
 
@@ -66,6 +67,12 @@ def _is_cuda(t: torch.Tensor) -> bool:
     return t.device.type == "cuda"
 
 
+@torch.compiler.assume_constant_result
+def _zero_v_mode() -> str:
+    mode = os.environ.get("REFORGE_SAGE_ZERO_V_MODE", "safe").strip().lower()
+    return mode if mode in ("safe", "eps", "off") else "safe"
+
+
 def _guard_zero_v(v: torch.Tensor, tensor_layout: str):
     # per_channel_fp8 in sageattention (SM89/90/120) computes scale = max(|v|) / scale_max
     # and divides v / scale, yielding 0/0 = NaN on channels that are all zero along seq_kv
@@ -74,6 +81,15 @@ def _guard_zero_v(v: torch.Tensor, tensor_layout: str):
     v_zero = (v == 0).all(dim=seq_dim, keepdim=True)
     v_safe = v.masked_fill(v_zero, 1)
     return v_safe, v_zero
+
+
+def _guard_zero_v_eps(v: torch.Tensor, tensor_layout: str):
+    # Opt-in A/B mode (REFORGE_SAGE_ZERO_V_MODE=eps): replaces all-zero v channels with 1e-4
+    # (normal in fp16/bf16 so per_channel_fp8 scale > 0 and no NaN) without touching the
+    # full-resolution [B, H, L_q, D] attention output tensor.
+    seq_dim = 1 if tensor_layout == "NHD" else 2
+    v_zero = (v == 0).all(dim=seq_dim, keepdim=True)
+    return v.masked_fill(v_zero, 1e-4), None
 
 
 def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_reshape=False, skip_output_reshape=False, **kwargs):
@@ -105,7 +121,13 @@ def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_
     # projected image/video latents along seq_kv, so skipping the guard avoids 5 extra kernels
     # and two full-tensor copies per self-attention block in eager mode.
     if q.shape[seq_dim] != v.shape[seq_dim] or v.shape[seq_dim] <= 1:
-        v_in, v_zero = _guard_zero_v(v, tensor_layout)
+        zero_v_mode = _zero_v_mode()
+        if zero_v_mode == "safe":
+            v_in, v_zero = _guard_zero_v(v, tensor_layout)
+        elif zero_v_mode == "eps":
+            v_in, v_zero = _guard_zero_v_eps(v, tensor_layout)
+        else:
+            v_in, v_zero = v, None
     else:
         v_in, v_zero = v, None
 

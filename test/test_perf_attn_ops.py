@@ -672,6 +672,51 @@ def run_checks():
         and out_s3_dir.shape == q_s3.shape
     )
 
+    # 19. bootstrap --xformers ordering: enable_mslk_xformers runs BEFORE comfy.ldm.modules.attention is imported
+    #     so --xformers selects attention_xformers (and keeps XFORMERS_ENABLED_VAE=False on mslk)
+    bootstrap_probe = """
+import os, sys, tempfile
+from unittest import mock
+sys.path.insert(0, %r)
+with tempfile.TemporaryDirectory() as data:
+    sys.argv = [os.path.join(%r, "launch.py"), "--always-cpu", "--xformers", "--skip-prepare-environment", "--data-dir", data, "--loglevel", "warning"]
+    import modules.cmd_args
+    from modules_forge import args_parser, bootstrap
+    args_parser.args, _ = args_parser.parser.parse_known_args()
+    bootstrap.parse_comfy_args(bootstrap.translate(args_parser.args, True))
+    import comfy.model_management as mm
+    # Simulate CUDA GPU state where mslk xformers has _has_cpp_library=False
+    mm.cpu_state = mm.CPUState.GPU
+    mm.XFORMERS_IS_AVAILABLE = False
+    mm.ENABLE_PYTORCH_ATTENTION = True
+    pre_import = "comfy.ldm.modules.attention" in sys.modules
+    bootstrap.enable_mslk_xformers(args_parser.args, mm)
+    from modules_forge import forge_memory
+    import comfy.ldm.modules.attention as attn
+    assert not pre_import, "attention imported before enable_mslk_xformers"
+    assert mm.XFORMERS_IS_AVAILABLE is True
+    assert mm.XFORMERS_ENABLED_VAE is False
+    assert attn.optimized_attention is attn.attention_xformers, f"got {attn.optimized_attention.__name__}"
+    assert attn.get_attention_function("xformers", None) is attn.attention_xformers
+    print("XFORMERS_OK")
+""" % (ROOT, ROOT)
+    res_xf = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", bootstrap_probe],
+        cwd=ROOT,
+        env=dict(os.environ, CUDA_VISIBLE_DEVICES=""),
+        capture_output=True,
+        text=True,
+    )
+    import inspect as _inspect
+    init_src = _inspect.getsource(sys.modules["modules_forge.bootstrap"].initialize)
+    pos_xformers = init_src.find("enable_mslk_xformers(")
+    pos_forge_mem = init_src.find("from modules_forge import forge_memory")
+    checks["bootstrap --xformers enables mslk before attention import and selects attention_xformers (VAE stays pytorch)"] = (
+        res_xf.returncode == 0
+        and res_xf.stdout.strip().splitlines()[-1:] == ["XFORMERS_OK"]
+        and 0 < pos_xformers < pos_forge_mem
+    )
+
     return checks
 
 

@@ -237,6 +237,31 @@ def run_checks():
         and torch.equal(out_nhd_x[:1], ref_nhd_x)
     )
 
+    # 10. REFORGE_SAGE_ZERO_V_MODE=safe|eps|off toggle
+    seen_eps = []
+    with mock.patch.dict(os.environ, {"REFORGE_SAGE_ZERO_V_MODE": "eps"}), \
+         mock.patch.object(attention_sage, "_is_cuda", return_value=True), \
+         mock.patch.object(attention_sage, "_guard_zero_v", side_effect=AssertionError("eps mode must not call _guard_zero_v")), \
+         mock.patch.object(attention_sage, "_sage_kernel", return_value=_fake_fp8_sage_kernel(seen_eps)):
+        out_eps = attention_sage.attention_sage_reforge(q, k, v, 4, skip_reshape=False, skip_output_reshape=False)
+    seen_off = []
+    with mock.patch.dict(os.environ, {"REFORGE_SAGE_ZERO_V_MODE": "off"}), \
+         mock.patch.object(attention_sage, "_is_cuda", return_value=True), \
+         mock.patch.object(attention_sage, "_guard_zero_v", side_effect=AssertionError("off mode must not call _guard_zero_v")), \
+         mock.patch.object(attention_sage, "_guard_zero_v_eps", side_effect=AssertionError("off mode must not call _guard_zero_v_eps")), \
+         mock.patch.object(attention_sage, "_sage_kernel", return_value=_fake_fp8_sage_kernel(seen_off)):
+        out_off = attention_sage.attention_sage_reforge(q, k, v, 4, skip_reshape=False, skip_output_reshape=False)
+    checks["REFORGE_SAGE_ZERO_V_MODE supports safe (default), eps (1e-4 finite without output mask), and off"] = (
+        attention_sage._zero_v_mode() == "safe"
+        and len(seen_eps) == 1
+        and bool(torch.isfinite(out_eps).all().item())
+        and float(out_eps[1].abs().max().item()) <= 2e-4
+        and torch.equal(out_eps[0], out_kv[0])
+        and len(seen_off) == 1
+        and bool((seen_off[0][1] == 0).all().item())
+        and bool(torch.isnan(out_off[1]).all().item())
+    )
+
     return checks
 
 

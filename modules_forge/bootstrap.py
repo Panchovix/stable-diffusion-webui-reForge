@@ -180,6 +180,18 @@ def enable_mslk_xformers(args, model_management):
     model_management.XFORMERS_VERSION = xformers.__version__
     model_management.XFORMERS_ENABLED_VAE = False
     logging.warning("xformers %s detected through mslk, the VAE keeps pytorch attention", xformers.__version__)
+    # Defensive sync if comfy.ldm.modules.attention was already imported before this call.
+    attn_mod = sys.modules.get("comfy.ldm.modules.attention")
+    if attn_mod is not None and model_management.xformers_enabled():
+        attn_mod.xformers = xformers
+        attn_mod.register_attention_function("xformers", attn_mod.attention_xformers)
+        if not (
+            model_management.sage_attention_enabled()
+            or model_management.flash_attention_enabled()
+            or model_management.comfy_kitchen_attention_enabled()
+        ):
+            attn_mod.optimized_attention = attn_mod.attention_xformers
+            attn_mod.optimized_attention_masked = attn_mod.attention_xformers
 
 
 def console_log_level(args):
@@ -420,6 +432,9 @@ def initialize():
     tokenizer_compat.install()
 
     import comfy.model_management as model_management
+    # Must run BEFORE importing modules_forge.{forge_memory,multigpu,vae_strips}, which transitively
+    # import comfy.ldm.modules.attention and lock optimized_attention at import time.
+    enable_mslk_xformers(args, model_management)
     from modules_forge import forge_memory, multigpu, vae_strips
     if not cpu_mode:
         if startup_primary_idx is not None:
@@ -432,7 +447,6 @@ def initialize():
         multigpu.set_startup_primary_device(model_management.get_torch_device())
     forge_memory.install_cleanup_models_gc(model_management)
     vae_strips.install_strip_decode_hook()
-    enable_mslk_xformers(args, model_management)
     dynamic_vram = enable_dynamic_vram(comfy.cli_args.args, model_management, console_log_level(args))
     import comfy.ldm.modules.attention as attention
 
