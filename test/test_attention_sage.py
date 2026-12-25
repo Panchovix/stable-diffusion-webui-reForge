@@ -191,6 +191,25 @@ def run_checks():
         and bool((out_fb[1] == 0).all().item())
     )
 
+    # 8. Self-attention (seq_q == seq_kv > 1) skips _guard_zero_v in both NHD and HND
+    self_ok = []
+    for skip_reshape in (False, True):
+        if skip_reshape:
+            q_s = torch.randn(2, 4, 32, 64, generator=gen, dtype=torch.bfloat16)
+            k_s = torch.randn(2, 4, 32, 64, generator=gen, dtype=torch.bfloat16)
+            v_s = torch.randn(2, 4, 32, 64, generator=gen, dtype=torch.bfloat16)
+        else:
+            q_s = torch.randn(2, 32, 4 * 64, generator=gen, dtype=torch.bfloat16)
+            k_s = torch.randn(2, 32, 4 * 64, generator=gen, dtype=torch.bfloat16)
+            v_s = torch.randn(2, 32, 4 * 64, generator=gen, dtype=torch.bfloat16)
+        seen_self = []
+        with mock.patch.object(attention_sage, "_is_cuda", return_value=True), \
+             mock.patch.object(attention_sage, "_guard_zero_v", side_effect=AssertionError("unexpected _guard_zero_v on self-attention")), \
+             mock.patch.object(attention_sage, "_sage_kernel", return_value=_fake_fp8_sage_kernel(seen_self)):
+            out_s = attention_sage.attention_sage_reforge(q_s, k_s, v_s, 4, skip_reshape=skip_reshape, skip_output_reshape=False)
+        self_ok.append(len(seen_self) == 1 and out_s.shape == (2, 32, 4 * 64) and bool(torch.isfinite(out_s).all().item()))
+    checks["self-attention (seq_q == seq_kv > 1) skips _guard_zero_v overhead in NHD and HND"] = all(self_ok)
+
     return checks
 
 

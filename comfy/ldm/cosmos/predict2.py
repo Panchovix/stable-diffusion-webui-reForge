@@ -399,7 +399,7 @@ class FinalLayer(nn.Module):
             _scale_B_T_1_1_D: torch.Tensor,
             _shift_B_T_1_1_D: torch.Tensor,
         ) -> torch.Tensor:
-            return _norm_layer(_x_B_T_H_W_D) * (1 + _scale_B_T_1_1_D) + _shift_B_T_1_1_D
+            return torch.addcmul(_shift_B_T_1_1_D, _norm_layer(_x_B_T_H_W_D), 1 + _scale_B_T_1_1_D)
 
         x_B_T_H_W_D = _fn(x_B_T_H_W_D, self.layer_norm, scale_B_T_1_1_D, shift_B_T_1_1_D)
         x_B_T_H_W_O = self.linear(x_B_T_H_W_D)
@@ -524,7 +524,7 @@ class Block(nn.Module):
         B, T, H, W, D = x_B_T_H_W_D.shape
 
         def _fn(_x_B_T_H_W_D, _norm_layer, _scale_B_T_1_1_D, _shift_B_T_1_1_D):
-            return _norm_layer(_x_B_T_H_W_D) * (1 + _scale_B_T_1_1_D) + _shift_B_T_1_1_D
+            return torch.addcmul(_shift_B_T_1_1_D, _norm_layer(_x_B_T_H_W_D), 1 + _scale_B_T_1_1_D)
 
         normalized_x_B_T_H_W_D = _fn(
             x_B_T_H_W_D,

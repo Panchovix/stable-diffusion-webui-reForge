@@ -72,7 +72,7 @@ def _guard_zero_v(v: torch.Tensor, tensor_layout: str):
     # (for example SDXL cross-attention when force_zero_embeddings zeroes an empty negative prompt).
     seq_dim = 1 if tensor_layout == "NHD" else 2
     v_zero = (v == 0).all(dim=seq_dim, keepdim=True)
-    v_safe = torch.where(v_zero, v.new_ones(()), v)
+    v_safe = v.masked_fill(v_zero, 1)
     return v_safe, v_zero
 
 
@@ -92,16 +92,30 @@ def attention_sage_reforge(q, k, v, heads, mask=None, attn_precision=None, skip_
     if mask is not None or dim_head > 128 or q.dtype not in (torch.float16, torch.bfloat16):
         return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
 
-    v_safe, v_zero = _guard_zero_v(v, tensor_layout)
-    if torch.compiler.is_compiling():
-        out = torch.ops.reforge.sageattn(q, k, v_safe, tensor_layout)
+    seq_dim = 1 if tensor_layout == "NHD" else 2
+    # Only cross-attention (seq_q != seq_kv) or single-token KV can carry all-zero conditioning
+    # channels (e.g. SDXL force_zero_embeddings). Self-attention and joint MMDiT attention mix
+    # projected image/video latents along seq_kv, so skipping the guard avoids 5 extra kernels
+    # and two full-tensor copies per self-attention block in eager mode.
+    if q.shape[seq_dim] != v.shape[seq_dim] or v.shape[seq_dim] <= 1:
+        v_in, v_zero = _guard_zero_v(v, tensor_layout)
+    else:
+        v_in, v_zero = v, None
+
+    compiling = torch.compiler.is_compiling()
+    if compiling:
+        out = torch.ops.reforge.sageattn(q, k, v_in, tensor_layout)
     else:
         try:
-            out = _sage_kernel(q.device)(q, k, v_safe, tensor_layout=tensor_layout, is_causal=False)
+            out = _sage_kernel(q.device)(q, k, v_in, tensor_layout=tensor_layout, is_causal=False)
         except Exception as e:
             _log_kernel_error(e)
             return _sage_fallback(q, k, v, heads, mask, tensor_layout, skip_output_reshape, attn_precision=attn_precision, **kwargs)
-    out = torch.where(v_zero, out.new_zeros(()), out)
+    if v_zero is not None:
+        if compiling:
+            out = torch.where(v_zero, out.new_zeros(()), out)
+        else:
+            out.masked_fill_(v_zero, 0)
     if tensor_layout == "HND":
         if not skip_output_reshape:
             out = out.transpose(1, 2).reshape(b, -1, heads * dim_head)
