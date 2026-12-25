@@ -703,10 +703,11 @@ def native_model(timer, checkpoint_info, forge_objects, selected_dtype, load_dev
 
 def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
     from modules import model_dirs
-    from modules_forge import vae_nan
+    from modules_forge import int8_convrot, vae_nan
     model_dirs.ensure_file_volume_available(filename, label="checkpoint", fresh=True)
     vae_nan.sync_disable_mmap()
     opts = dict(model_options)
+    want_int8_convrot = bool(opts.pop("int8_convrot", False))
     with torch.inference_mode(False), torch.no_grad(), _comfy.cuda_device_context(opts["load_device"]), comfy_load_overrides(
         fp8_fast=bool(opts.get("fp8_optimizations", False)),
         te_dtype_opt=text_encoder_dtype_option(),
@@ -714,6 +715,8 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
     ):
         sd, metadata = comfy.utils.load_torch_file(filename, return_metadata=True)
         sd = _comfy.convert_checkpoint(sd)
+        if want_int8_convrot:
+            sd = int8_convrot.quantize_state_dict(sd, metadata, opts["load_device"], filename=filename)
         out = _comfy.load_state_dict_guess_config(
             sd,
             output_model=True,
@@ -831,9 +834,13 @@ def rebuild_classic_clip_wrappers(sd_model):
 
 
 def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, te_model_options=None, vae_device=None):
-    from modules_forge import multigpu
+    from modules_forge import int8_convrot, multigpu
+    opts = dict(model_options)
+    want_int8_convrot = bool(opts.pop("int8_convrot", False))
     te_opts = dict(te_model_options or {})
-    unet_load_dev = model_options.get("load_device")
+    unet_load_dev = opts.get("load_device")
+    if want_int8_convrot:
+        sd = int8_convrot.quantize_state_dict(sd, metadata, unet_load_dev)
     has_gpu = multigpu.has_gpu()
     is_cpu = has_gpu and getattr(unet_load_dev, "type", None) == "cpu"
     separate_vae = has_gpu and (
@@ -845,7 +852,7 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
         output_clip=output_clip,
         output_clipvision=True,
         embedding_directory=cmd_opts.embeddings_dir,
-        model_options=model_options,
+        model_options=opts,
         te_model_options=te_opts,
         metadata=metadata,
     )
@@ -861,7 +868,7 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
             output_clip=False,
             output_clipvision=False,
             embedding_directory=cmd_opts.embeddings_dir,
-            model_options=model_options,
+            model_options=opts,
             metadata=metadata,
             disable_dynamic=bool(compile_at_load or is_cpu),
         )
@@ -981,11 +988,16 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         if getattr(te_device, 'type', None) == 'cpu':
             te_model_options["offload_device"] = te_device
     selected_dtype = unet_dtype_option()
-    dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
-    if dtype is not None:
-        model_options["dtype"] = dtype
-        if selected_dtype == 'fp8_e4m3fn_fast':
-            model_options["fp8_optimizations"] = True
+    from modules_forge import int8_convrot
+    if selected_dtype == int8_convrot.OPTION_NAME:
+        if int8_convrot.resolve_option(sd, metadata, load_device, checkpoint_info.filename):
+            model_options["int8_convrot"] = True
+    else:
+        dtype = role_loader.unet_dtype(selected_dtype, sd, metadata, checkpoint_info.filename)
+        if dtype is not None:
+            model_options["dtype"] = dtype
+            if selected_dtype == 'fp8_e4m3fn_fast':
+                model_options["fp8_optimizations"] = True
     compile_at_load = torch_compile.wanted(None, args)
     with _comfy.cuda_device_context(load_device), comfy_load_overrides(
         fp8_fast=bool(model_options.get("fp8_optimizations", False)),

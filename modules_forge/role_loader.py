@@ -128,7 +128,12 @@ def unet_dtype(selected, sd, metadata, filename, family=None):
 
 
 def model_options(sd, metadata, selected_dtype, load_device, family=None, filename=''):
+    from modules_forge import int8_convrot
     options = {'load_device': load_device, 'offload_device': comfy.model_management.unet_offload_device()}
+    if selected_dtype == int8_convrot.OPTION_NAME:
+        if int8_convrot.resolve_option(sd, metadata, load_device, filename):
+            options['int8_convrot'] = True
+        return options
     dtype = unet_dtype(selected_dtype, sd, metadata, filename, family)
     if dtype is not None:
         options['dtype'] = dtype
@@ -156,7 +161,7 @@ def _reload_role_diffusion_model(filename, options, classic=False, disable_dynam
 
 def load_diffusion_model(sd, metadata, filename, options, classic=False):
     from modules import model_dirs
-    from modules_forge import anima38b, forge_loader, mosstard, multigpu
+    from modules_forge import anima38b, forge_loader, int8_convrot, mosstard, multigpu
     if filename:
         model_dirs.ensure_file_volume_available(filename, label="diffusion model", fresh=True)
     forge_loader.check_quant_formats(sd, metadata, filename)
@@ -168,6 +173,7 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         sd, mosstard_bundle = mosstard.split_mosstard_bundle(sd, metadata)
     is_gguf = gguf_state_dict(sd)
     opts = dict(options)
+    want_int8_convrot = bool(opts.pop('int8_convrot', False))
     load_dev = opts['load_device']
     is_cpu = multigpu.has_gpu() and getattr(load_dev, 'type', None) == 'cpu'
     if is_cpu:
@@ -176,6 +182,8 @@ def load_diffusion_model(sd, metadata, filename, options, classic=False):
         from modules_forge.gguf import ops, patcher as gguf_patcher, reader
         opts = dict(opts, custom_operations=ops.GGMLOps)
         gguf_patcher.classic_notice()
+    elif want_int8_convrot:
+        sd = int8_convrot.quantize_state_dict(sd, metadata, load_dev, filename=filename)
     with _comfy.cuda_device_context(load_dev), forge_loader.comfy_load_overrides(
         fp8_fast=bool(opts.get('fp8_optimizations', False)),
     ):
