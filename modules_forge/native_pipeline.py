@@ -374,8 +374,12 @@ def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=
             id(clip),
             getattr(p.sd_model, 'filename', None),
             getattr(clip_patcher, 'patches_uuid', None),
+            getattr(p.sd_model, 'current_lora_hash', None),
             id(getattr(clip, 'cond_stage_model', None)),
             _extra_network_signature(p),
+            getattr(shared.opts, 'CLIP_stop_at_last_layers', 1),
+            getattr(shared.opts, 'emphasis', 'Original'),
+            getattr(shared.opts, 'use_old_emphasis_implementation', False),
             getattr(family, 'cls', None),
             variant,
             route,
@@ -2495,7 +2499,7 @@ def _apply_shift_value(target_unet, value, width, height, base_ms):
     return model_advanced.model_sampling_sd3(target_unet, value, multiplier=getattr(base_ms, 'multiplier', 1000))
 
 
-def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False, vae=None, base_ms=None, base_scheduled=None, base_groups=None, base_prompts=None, base_neg=None, base_cfg=None, base_steps=None):
+def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_image=None, skip_nextjob=False, vae=None, base_ms=None, base_scheduled=None, base_groups=None, base_prompts=None, base_neg=None, base_cfg=None, base_steps=None, base_clip_uuid=None, base_lora_hash=None):
     from modules import shared
     from modules_forge import family_controls, prompt_route
     from modules_forge.comfy_recipes import model_advanced
@@ -2577,6 +2581,8 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
             edit_refs_changed = not _edit_latents_equal(hr_edit_refs, base_edit_refs)
             p._edit_reference_latents = hr_edit_refs
         hr_extra_sig = _extra_network_signature(p)
+        cur_clip_uuid = getattr(getattr(getattr(objects, 'clip', None), 'patcher', None), 'patches_uuid', None)
+        cur_lora_hash = getattr(p.sd_model, 'current_lora_hash', None)
         route = prompt_route.route(p.sd_model)
         can_reuse_base = (
             base_scheduled is not None
@@ -2585,6 +2591,8 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
             and base_neg == hr_neg
             and not edit_refs_changed
             and hr_extra_sig == base_extra_sig
+            and (base_clip_uuid is None or cur_clip_uuid == base_clip_uuid)
+            and (base_lora_hash is None or cur_lora_hash == base_lora_hash)
             and getattr(p, 'hr_checkpoint_info', None) is None
             and getattr(p, '_reference_encoder', _UNSET) in (_UNSET, None)
             and not (steps != base_steps and any(_prompt_has_schedule(route, hr_prompts[g[0]]) or _prompt_has_schedule(route, hr_neg[g[0]]) for g in groups))
@@ -2745,6 +2753,8 @@ def _generate(p):
             p._edit_reference_latents = edit_references(p, family, objects.clip, vae, init=getattr(p, 'init_latent', None))
         elif getattr(p, '_init_reference', None) is not None or cls == 'MOSSImage' and init_reference_option(family) != 'Disable':
             p._reference_encoder = references(p, family, vae)
+        base_clip_uuid = getattr(getattr(getattr(objects, 'clip', None), 'patcher', None), 'patches_uuid', None)
+        base_lora_hash = getattr(p.sd_model, 'current_lora_hash', None)
         for g in groups:
             g_sec = [None]
             g_seed = int(p_seeds[g[0]]) if p_seeds and g[0] < len(p_seeds) else (int(p_seeds[0]) if p_seeds else int(getattr(p, 'seed', 0) or 0))
@@ -2801,6 +2811,7 @@ def _generate(p):
                 p, family, unet, objects, samples, variant, dual=dual, vae=vae, base_ms=pristine_ms,
                 base_scheduled=scheduled, base_groups=groups, base_prompts=p.prompts, base_neg=p.negative_prompts,
                 base_cfg=p.cfg_scale, base_steps=p.steps,
+                base_clip_uuid=base_clip_uuid, base_lora_hash=base_lora_hash,
             )
             hr_prompts = getattr(p, 'hr_prompts', None) or p.prompts
             hr_neg = getattr(p, 'hr_negative_prompts', None) or p.negative_prompts

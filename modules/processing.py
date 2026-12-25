@@ -519,68 +519,6 @@ class StableDiffusionProcessing:
     def _prompts_have_schedule(cls, required_prompts) -> bool:
         return any(cls._prompt_has_schedule(pr) for pr in required_prompts if isinstance(pr, str))
 
-    def _can_skip_uncond_at_cfg1(self, cfg_scale, *, is_hr: bool = False) -> bool:
-        """Return True ONLY when CFG==1.0 and no script/patch/refiner/perp_neg requires uncond."""
-        from modules import script_callbacks, sd_samplers_common
-        if cfg_scale is None:
-            return False
-        try:
-            if not math.isclose(float(cfg_scale), 1.0):
-                return False
-        except (TypeError, ValueError):
-            return False
-        if getattr(self, "perp_neg_scale", 0.0) or getattr(self, "hr_perp_neg_scale", 0.0):
-            return False
-        sd_model = self.sd_model or shared.sd_model
-        if sd_model is not None and getattr(sd_model, "cond_stage_key", None) == "edit":
-            return False
-        ref_cfg, _, _ = sd_samplers_common.get_refiner_overrides(self)
-        if ref_cfg is not None and not math.isclose(float(ref_cfg), 1.0):
-            return False
-        forge_objs = getattr(sd_model, "forge_objects", None) if sd_model is not None else None
-        unet = getattr(forge_objs, "unet", None) if forge_objs is not None else None
-        mopts = getattr(unet, "model_options", None) if unet is not None else None
-        if isinstance(mopts, dict):
-            if mopts.get("disable_cfg1_optimization"):
-                return False
-            for key in ("sampler_cfg_function", "sampler_pre_cfg_function", "sampler_post_cfg_function", "conditioning_modifiers"):
-                if mopts.get(key):
-                    return False
-        cb_map = getattr(script_callbacks, "callback_map", None) or {}
-        if cb_map.get("callbacks_cfg_denoiser") or cb_map.get("callbacks_after_cfg"):
-            return False
-        runner = getattr(self, "scripts", None)
-        if runner is not None:
-            s_args = getattr(self, "script_args", None) or ()
-            candidates = list(getattr(runner, "alwayson_scripts", None) or ()) + list(getattr(runner, "scripts", None) or ())
-            for sc in candidates:
-                cls_name = type(sc).__name__.lower()
-                mod_name = getattr(type(sc), "__module__", "").lower()
-                needs_guard = any(
-                    tok in cls_name or tok in mod_name
-                    for tok in ("cfg", "guidance", "pag", "sag", "slg", "perp", "reference", "controlnet", "mahiro", "apg", "nag", "dynthres", "classic_unet")
-                )
-                if not needs_guard:
-                    fn = getattr(type(sc), "process_before_every_sampling", None)
-                    base_fn = getattr(scripts.Script, "process_before_every_sampling", None)
-                    needs_guard = fn is not None and fn is not base_fn
-                if not needs_guard:
-                    continue
-                a_from = getattr(sc, "args_from", None)
-                a_to = getattr(sc, "args_to", None)
-                if isinstance(a_from, int) and isinstance(a_to, int) and a_from < a_to and s_args:
-                    slice_args = s_args[a_from:a_to]
-                    if any(
-                        (isinstance(v, bool) and v)
-                        or getattr(v, "enabled", False)
-                        or (isinstance(v, dict) and v.get("enabled"))
-                        for v in slice_args
-                    ):
-                        return False
-                elif a_from is None or a_to is None:
-                    return False
-        return True
-
     def cached_params(self, required_prompts, steps, extra_network_data, hires_steps=None, use_old_scheduling=False):
         """Returns parameters that invalidate the cond cache if changed"""
 
@@ -760,10 +698,7 @@ class StableDiffusionProcessing:
                 self.extra_generation_params["Dynamic clip skip"] = f"{start_clip_skip}->2"
                 self.extra_generation_params["Dynamic clip skip start"] = start_clip_skip
         else:
-            if self._can_skip_uncond_at_cfg1(self.cfg_scale, is_hr=False):
-                self.uc = None
-            else:
-                self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
+            self.uc = self.get_conds_with_caching(negative_cond_function(negative_prompts), negative_prompts, total_steps, [self.cached_uc], self.extra_network_data)
             self.c = self.get_conds_with_caching(prompt_parser.get_multicond_learned_conditioning, prompts, total_steps, [self.cached_c], self.extra_network_data)
             self.clip_skip = opts.CLIP_stop_at_last_layers
 
@@ -2170,16 +2105,10 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
             elif self.hr_cfg == 0:
                 self.hr_cfg = self.cfg_scale
                 actual_hr_cfg = self.cfg_scale
-                if self._can_skip_uncond_at_cfg1(actual_hr_cfg, is_hr=True):
-                    self.hr_uc = None
-                else:
-                    self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
             else:
                 actual_hr_cfg = self.hr_cfg
-                if self._can_skip_uncond_at_cfg1(actual_hr_cfg, is_hr=True):
-                    self.hr_uc = None
-                else:
-                    self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
+                self.hr_uc = self.get_conds_with_caching(negative_cond_function(hr_negative_prompts), hr_negative_prompts, self.firstpass_steps, [self.cached_hr_uc, self.cached_uc], self.hr_extra_network_data, total_steps)
 
             if self.extra_generation_params.get("Hires CFG Scale", None) == 0:
                 self.extra_generation_params["Hires CFG Scale"] = actual_hr_cfg

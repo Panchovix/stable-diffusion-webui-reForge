@@ -156,10 +156,14 @@ def run_checks() -> dict[str, bool]:
                 len(fake_clip.calls) == 2  # only pos + neg once, 2nd call (different steps, no schedule) hit cache
                 and "timestep_start" not in s2[0][0][0][1][0][1]
             )
-            # LoRA / patcher uuid invalidation
+            # LoRA / patcher uuid and current_lora_hash invalidation
             fake_clip.patcher.patches_uuid = "u2"
             native_pipeline.conds(p1, fake_clip, "a cat", "bad", 20, cfg=5.0, unet=fake_unet)
             uuid_inval_ok = len(fake_clip.calls) == 4
+            fake_sd_model.current_lora_hash = "[['loraA.safetensors', 0.8, 0.8]]"
+            native_pipeline.conds(p1, fake_clip, "a cat", "bad", 20, cfg=5.0, unet=fake_unet)
+            lora_hash_inval_ok = len(fake_clip.calls) == 6
+            fake_sd_model.current_lora_hash = ""
 
             # CFG == 1.0 skips negative TE when safe
             fake_clip.calls.clear()
@@ -238,10 +242,10 @@ def run_checks() -> dict[str, bool]:
         native_pipeline.clear_cond_cache()
 
     checks["native cond cache hits, isolates mutations, invalidates on patch/opt changes, guards CFG=1, and reuses base conds in hires"] = (
-        cache_hit_ok and uuid_inval_ok and cfg1_skip_ok and cfg1_guard_mopts_ok and cfg1_guard_script_ok and disable_cache_ok and hires_reuse_ok
+        cache_hit_ok and uuid_inval_ok and lora_hash_inval_ok and cfg1_skip_ok and cfg1_guard_mopts_ok and cfg1_guard_script_ok and disable_cache_ok and hires_reuse_ok
     )
 
-    # SDXL cached_params uses prompt_parser AST (not raw '[' substring) + CFG=1 guard + CFGDenoiser uncond=None
+    # SDXL cached_params uses prompt_parser AST (not raw '[' substring) and keeps uc/hr_uc populated at cfg=1.0
     has_sched = processing.StableDiffusionProcessing._prompt_has_schedule
     ast_sched_ok = (
         not has_sched("plain prompt")
@@ -260,33 +264,45 @@ def run_checks() -> dict[str, bool]:
         cond_stage_key="txt",
         cond_stage_model=object(),
         forge_objects=types.SimpleNamespace(unet=types.SimpleNamespace(model_options={})),
+        get_learned_conditioning=lambda texts: torch.ones((len(texts), 77, 4), dtype=torch.float32),
     )
-    dummy_proc.perp_neg_scale = 0.0
-    dummy_proc.hr_perp_neg_scale = 0.0
-    dummy_proc.scripts = None
-    dummy_proc.script_args = ()
-    dummy_proc.refiner_cfg_scale = None
-    dummy_proc.refiner_sampler = None
-    dummy_proc.refiner_scheduler = None
     orig_sd_m = sd_models.model_data.sd_model
+    orig_was_loaded = sd_models.model_data.was_loaded_at_least_once
     sd_models.model_data.sd_model = fake_sdxl_model
+    sd_models.model_data.was_loaded_at_least_once = True
     try:
         plain_a = dummy_proc.cached_params(prompt_parser.SdConditioning(["a [soft] cat"], width=1024, height=1024), 20, {}, hires_steps=None)
         plain_b = dummy_proc.cached_params(prompt_parser.SdConditioning(["a [soft] cat"], width=1024, height=1024), 20, {}, hires_steps=10)
         sched_a = dummy_proc.cached_params(prompt_parser.SdConditioning(["a [cat:dog:0.5]"], width=1024, height=1024), 20, {}, hires_steps=None)
         sched_b = dummy_proc.cached_params(prompt_parser.SdConditioning(["a [cat:dog:0.5]"], width=1024, height=1024), 20, {}, hires_steps=10)
-        sdxl_cfg1_ok = dummy_proc._can_skip_uncond_at_cfg1(1.0)
-        dummy_proc.perp_neg_scale = 2.0
-        sdxl_perp_guard_ok = not dummy_proc._can_skip_uncond_at_cfg1(1.0)
-        dummy_proc.perp_neg_scale = 0.0
-        dummy_proc.refiner_cfg_scale = 5.0
-        sdxl_refiner_guard_ok = not dummy_proc._can_skip_uncond_at_cfg1(1.0)
-        dummy_proc.refiner_cfg_scale = None
+        p_cfg1_t2i = processing.StableDiffusionProcessingTxt2Img(
+            sd_model=fake_sdxl_model,
+            prompt="a cat",
+            negative_prompt="lowres",
+            cfg_scale=1.0,
+            enable_hr=True,
+            steps=10,
+            sampler_name="Euler",
+        )
+        p_cfg1_t2i.prompts = ["a cat"]
+        p_cfg1_t2i.negative_prompts = ["lowres"]
+        p_cfg1_t2i.hr_prompts = ["a cat"]
+        p_cfg1_t2i.hr_negative_prompts = ["lowres"]
+        p_cfg1_t2i.hr_upscale_to_x = 1024
+        p_cfg1_t2i.hr_upscale_to_y = 1024
+        p_cfg1_t2i.extra_network_data = {}
+        p_cfg1_t2i.hr_extra_network_data = {}
+        p_cfg1_t2i.firstpass_steps = 10
+        with mock.patch.object(sd_models, "select_checkpoint", return_value="ckptB"):
+            p_cfg1_t2i.setup_conds()
+            p_cfg1_t2i.calculate_hr_conds()
+        sdxl_uc_populated_ok = p_cfg1_t2i.uc is not None and p_cfg1_t2i.hr_uc is not None
     finally:
         sd_models.model_data.sd_model = orig_sd_m
+        sd_models.model_data.was_loaded_at_least_once = orig_was_loaded
 
-    checks["SDXL cached_params uses prompt_parser AST schedule detection and guards CFG=1 negative skip"] = (
-        ast_sched_ok and plain_a == plain_b and sched_a != sched_b and sdxl_cfg1_ok and sdxl_perp_guard_ok and sdxl_refiner_guard_ok
+    checks["SDXL cached_params uses prompt_parser AST schedule detection and preserves uc/hr_uc at cfg=1.0"] = (
+        ast_sched_ok and plain_a == plain_b and sched_a != sched_b and sdxl_uc_populated_ok
     )
 
     # ------------------------------------------------------------------
