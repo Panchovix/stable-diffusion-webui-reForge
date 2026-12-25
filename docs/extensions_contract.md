@@ -6,12 +6,13 @@ What third-party extensions read to recognize reForge, which A1111 hooks each sa
 
 | Value | Today | Read by | Comparison |
 |---|---|---|---|
-| `modules.launch_utils.git_tag()` | `'f' + forge_version.version + '-' + git_tag_a1111()`, so it starts with `f1` | LoRA Block Weight, Regional Prompter, SuperMerger | `git_tag()[0:2] == "f1"` (Forge is `f2`, Forge Neo starts with `neo`) |
-| `modules.ui.versions_html()` | contains `reForge`, from the version link to `github.com/Panchovix/stable-diffusion-webui-reForge` | NegPiP | `"reForge" in versions_html()` |
-| `modules_forge.forge_version.version` | `1.0.0v2-v1.10.1RC` | IC-Light | `"1.10.1" in version`, otherwise it takes the WebUI for Forge Classic |
-| `import modules_forge.forge_version` | importable | Detail Daemon, IC-Light | the import succeeds (Detail Daemon then runs its Forge mode) |
+| `modules.launch_utils.git_tag()` | `reforge-2.2.0` (or `reforge-2.2.0-...`), with the legacy `f` prefix removed so it never collides with Forge's `f2` | Infotext, sysinfo, UI footer | `git_tag().startswith("reforge-")` (ported `hako-mikan` forks use structural module detection rather than `f1`) |
+| `modules.ui.versions_html()` | contains `reForge` and `v2.2.0`, from the version link to `github.com/Panchovix/stable-diffusion-webui-reForge` | NegPiP | `"reForge" in versions_html()` |
+| `modules_forge.forge_version.version` | `2.2.0` | Tag Autocomplete | `version != "classic"` |
+| `import modules_forge.forge_version` | importable | Detail Daemon, CD Tuner, Image Browser | the import succeeds |
+| `modules_forge.native_pipeline` without `backend` | importable (`backend` is absent) | NegPiP, LoRA Block Weight, Regional Prompter, SuperMerger, `neo-krea2-negpip` | `find_spec("backend") is None and find_spec("modules_forge.native_pipeline") is not None` |
 
-There is no top-level `backend` package. IC-Light imports `backend.shared` first to recognize Forge and Forge Neo. NegPiP imports `ldm.modules.attention` first, which the `ldm/modules/attention.py` shim of reForge lets through, and only tries `backend.diffusion_engine.base` when that import fails: without the shim it would set both `classic` and `reforge`. Changing the version string, the format of `git_tag()`, the link in `versions_html()`, removing the `ldm` shim or adding a `backend` package changes what these extensions run.
+There is no top-level `backend` package. Ported forks (`sd-forge-negpip-reforge`, `sd-webui-lora-block-weight-reforge`, `sd-webui-regional-prompter-reforge`, `sd-webui-supermerger-reforge`) detect reForge structurally via `modules_forge.native_pipeline` / `modules_forge.forge_version` with no `backend` package, rather than depending on the legacy `f1` tag prefix. Upstream NegPiP imports `ldm.modules.attention` first, which the `ldm/modules/attention.py` shim of reForge lets through, and checks `"reForge" in versions_html()`. Keeping `modules_forge.forge_version` importable (with `version != "classic"`), keeping `"reForge"` in `versions_html()`, keeping the `ldm` shim, and keeping `backend` absent preserves third-party extension detection.
 
 ## Hooks by sampling route
 

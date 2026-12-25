@@ -16,14 +16,16 @@ def run_checks():
     info = sysinfo.get_dict()
 
     return {
-        "forge_version.release == '2.1.0'": getattr(forge_version, "release", None) == "2.1.0",
-        "forge_version.version keeps '1.10.1'": "1.10.1" in forge_version.version,
-        "launch_utils.git_tag() starts with 'f1'": tag.startswith("f1"),
-        "ui.versions_html() contains 'reForge', 'v2.1.0', and git_tag()": (
-            "reForge" in versions and "v2.1.0" in versions and tag in versions
+        "forge_version.version == '2.2.0'": getattr(forge_version, "version", None) == "2.2.0",
+        "forge_version.release == '2.2.0'": getattr(forge_version, "release", None) == "2.2.0",
+        "launch_utils.git_tag() starts with 'reforge-2.2.0' without legacy 'f1'/'f2' prefix": (
+            tag.startswith("reforge-2.2.0") and not tag.startswith(("f1", "f2", "neo"))
         ),
-        "sysinfo.get_dict() has Release with '2.1.0' and Version starting with 'f1'": (
-            "2.1.0" in info.get("Release", "") and info.get("Version", "").startswith("f1")
+        "ui.versions_html() contains 'reForge', 'v2.2.0', and git_tag()": (
+            "reForge" in versions and "v2.2.0" in versions and tag in versions
+        ),
+        "sysinfo.get_dict() has Release with '2.2.0' and Version starting with 'reforge-2.2.0'": (
+            "2.2.0" in info.get("Release", "") and info.get("Version", "").startswith("reforge-2.2.0")
         ),
     }
 

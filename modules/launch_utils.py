@@ -85,7 +85,13 @@ def git_tag_a1111():
 
 
 def git_tag():
-    return 'f' + forge_version.version + '-' + git_tag_a1111()
+    tag_a1111 = git_tag_a1111()
+    ver = forge_version.version
+    if not tag_a1111 or tag_a1111 == "<none>" or " " in tag_a1111:
+        return f"reforge-{ver}"
+    if tag_a1111 == f"v{ver}" or tag_a1111.startswith(f"v{ver}-"):
+        return f"reforge-{tag_a1111[1:]}"
+    return f"reforge-{ver}-{tag_a1111}"
 
 
 def run(command, desc=None, errdesc=None, custom_env=None, live: bool = default_command_live) -> str:

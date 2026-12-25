@@ -19,11 +19,18 @@ def run_checks():
     textbox = gr.Textbox(elem_id="t")
     update = {"__type__": "update", "value": "x"}
     return {
-        "git_tag()[0:2] == 'f1' (LoRA Block Weight, Regional Prompter, SuperMerger)": tag[0:2] == "f1" and tag[0:2] != "f2" and not tag.startswith("neo"),
+        "git_tag() starts with 'reforge-2.2.0' and never collides with Forge 'f2' or Forge Neo 'neo'": (
+            tag.startswith("reforge-2.2.0") and tag[0:2] != "f2" and not tag.startswith("neo")
+        ),
         "'reForge' in versions_html() (NegPiP)": "reForge" in ui.versions_html(),
-        "'1.10.1' in modules_forge.forge_version.version (IC-Light)": "1.10.1" in forge_version.version,
-        "modules_forge.forge_version imports (Detail Daemon, IC-Light)": forge_version.__name__ == "modules_forge.forge_version",
-        "no top-level backend package, the Forge probe of IC-Light fails (NegPiP stops at the ldm shim before its own)": importlib.util.find_spec("backend") is None,
+        "modules_forge.forge_version.version == '2.2.0' and != 'classic' (Tag Autocomplete)": (
+            forge_version.version == "2.2.0" and forge_version.version != "classic"
+        ),
+        "modules_forge.forge_version imports (Detail Daemon, CD Tuner, Image Browser)": forge_version.__name__ == "modules_forge.forge_version",
+        "structural reForge probe: modules_forge.native_pipeline present and no top-level backend package": (
+            importlib.util.find_spec("modules_forge.native_pipeline") is not None
+            and importlib.util.find_spec("backend") is None
+        ),
         "gr.Textbox.update(value=...) on the class returns a plain update (Gradio 3 extensions)": gr.Textbox.update(value="x") == update,
         "gr.Textbox(...).update(value=...) on an instance returns the same update and keeps its elem_id": textbox.update(value="x") == update and textbox.elem_id == "t",
     }
