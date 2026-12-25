@@ -302,10 +302,11 @@ def _init_spandrel_extra_archs() -> None:
 
 
 def load_spandrel_model(path: os.PathLike, device: torch.device | None, prefer_half: bool = False, *, expected_architecture: str | None = None) -> spandrel.ImageModelDescriptor:
-    from modules import model_dirs
+    from modules import model_dirs, upscaler_utils
 
     model_dirs.ensure_file_volume_available(os.fspath(path), label="upscaler", fresh=True)
     _init_spandrel_extra_archs()
+    upscaler_utils.try_patch_spandrel()
 
     with torch.inference_mode(False), torch.no_grad():
         sd = load_torch_file(path, safe_load=True, device=device)

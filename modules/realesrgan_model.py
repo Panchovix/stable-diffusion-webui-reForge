@@ -3,8 +3,7 @@ from functools import lru_cache
 from modules import modelloader, devices, errors
 from modules.shared import cmd_opts, opts
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_offload
-from modules_forge.forge_util import prepare_free_memory
+from modules.upscaler_utils import prepare_upscaler_memory, upscale_with_offload
 
 class UpscalerRealESRGAN(Upscaler):
     def __init__(self, path):
@@ -27,7 +26,7 @@ class UpscalerRealESRGAN(Upscaler):
                 self.scalers.append(scaler)
 
     def do_upscale(self, img, path):
-        prepare_free_memory()
+        prepare_upscaler_memory(devices.device_esrgan)
         if not self.enable:
             return img
         try:

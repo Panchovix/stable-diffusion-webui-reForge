@@ -1901,20 +1901,23 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
                     else:
                         image_conditioning = self.txt2img_image_conditioning(samples)
                 else:
+                    from modules import upscaler_utils
+
                     lowres_samples = torch.clamp((decoded_samples + 1.0) / 2.0, min=0.0, max=1.0)
 
                     batch_images = []
-                    for i, x_sample in enumerate(lowres_samples):
-                        x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
-                        x_sample = x_sample.astype(np.uint8)
-                        image = Image.fromarray(x_sample)
+                    with upscaler_utils.upscaler_session():
+                        for i, x_sample in enumerate(lowres_samples):
+                            x_sample = 255. * np.moveaxis(x_sample.cpu().numpy(), 0, 2)
+                            x_sample = x_sample.astype(np.uint8)
+                            image = Image.fromarray(x_sample)
 
-                        save_intermediate(image, i)
+                            save_intermediate(image, i)
 
-                        image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
-                        image = np.array(image).astype(np.float32) / 255.0
-                        image = np.moveaxis(image, 2, 0)
-                        batch_images.append(image)
+                            image = images.resize_image(0, image, target_width, target_height, upscaler_name=self.hr_upscaler)
+                            image = np.array(image).astype(np.float32) / 255.0
+                            image = np.moveaxis(image, 2, 0)
+                            batch_images.append(image)
 
                     decoded_samples = torch.from_numpy(np.array(batch_images))
                     decoded_samples = decoded_samples.to(shared.device, dtype=torch.float32)

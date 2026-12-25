@@ -6,7 +6,6 @@ from PIL import Image
 
 from modules import devices, modelloader, script_callbacks, shared, upscaler_utils
 from modules.upscaler import Upscaler, UpscalerData
-from modules_forge.forge_util import prepare_free_memory
 
 SWINIR_MODEL_URL = "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFOWMFC_s64w8_SwinIR-L_x4_GAN.pth"
 
@@ -34,7 +33,8 @@ class UpscalerSwinIR(Upscaler):
         self.scalers = scalers
 
     def do_upscale(self, img: Image.Image, model_file: str) -> Image.Image:
-        prepare_free_memory()
+        device = self._get_device()
+        upscaler_utils.prepare_upscaler_memory(device)
 
         current_config = (model_file, shared.opts.SWIN_tile, bool(getattr(shared.opts, 'SWIN_torch_compile', False)))
 
@@ -50,8 +50,7 @@ class UpscalerSwinIR(Upscaler):
             self._cached_model = model
             self._cached_model_config = current_config
 
-        with torch.inference_mode(False), torch.no_grad():
-            model.to(self._get_device())
+        upscaler_utils.ensure_model_on_device(model, device)
         try:
             img = upscaler_utils.upscale_2(
                 img,
@@ -62,9 +61,7 @@ class UpscalerSwinIR(Upscaler):
                 desc="SwinIR",
             )
         finally:
-            with torch.inference_mode(False), torch.no_grad():
-                model.to(devices.cpu)
-            devices.torch_gc()
+            upscaler_utils.offload_model_if_needed(model)
         return img
 
     def load_model(self, path, scale=4):

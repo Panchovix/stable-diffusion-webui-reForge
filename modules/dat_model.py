@@ -4,8 +4,7 @@ from functools import lru_cache
 from modules import modelloader, devices, errors
 from modules.shared import cmd_opts, opts, hf_endpoint
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_offload
-from modules_forge.forge_util import prepare_free_memory
+from modules.upscaler_utils import prepare_upscaler_memory, upscale_with_offload
 
 
 class UpscalerDAT(Upscaler):
@@ -34,7 +33,7 @@ class UpscalerDAT(Upscaler):
                 self.scalers.append(model)
 
     def do_upscale(self, img, path):
-        prepare_free_memory()
+        prepare_upscaler_memory(devices.device_esrgan)
         try:
             model = self.load_model(path)
         except Exception:

@@ -138,10 +138,13 @@ def route(data, size, factor):
         return
     model = spandrel_model(data)
     if model is None:
+        from modules import upscaler_utils
+
         # an upscaler with a session (RTX VSR) keeps its effect for every frame of the video and closes it after
         session = getattr(data.scaler, 'session', None)
-        with session() if session is not None else contextlib.nullcontext():
-            yield per_frame(data, factor)
+        with upscaler_utils.upscaler_session():
+            with session() if session is not None else contextlib.nullcontext():
+                yield per_frame(data, factor)
         return
     with model_route(model, size, factor) as run:
         yield run

@@ -56,37 +56,41 @@ class Upscaler:
         return img
 
     def upscale(self, img: PIL.Image, scale, selected_model: str = None):
+        from modules import upscaler_utils
+
         self.scale = scale
         dest_w = int((img.width * scale) // 8 * 8)
         dest_h = int((img.height * scale) // 8 * 8)
 
-        if shared.opts.unload_sd_during_upscale:
-            import comfy.model_management as model_management
-            from modules_forge import forge_memory
-            model_management.unload_all_models()
-            forge_memory.drop_unloaded_models()
-            model_management.soft_empty_cache()
-            logger.info("Unloaded diffusion models from VRAM to RAM prior to upscale")
+        with upscaler_utils.upscaler_session():
+            if shared.opts.unload_sd_during_upscale and upscaler_utils.should_unload_sd_for_upscale():
+                import comfy.model_management as model_management
+                from modules_forge import forge_memory
+                model_management.unload_all_models()
+                forge_memory.drop_unloaded_models()
+                model_management.soft_empty_cache()
+                logger.info("Unloaded diffusion models from VRAM to RAM prior to upscale")
 
-        for i in range(3):
-            # Do not break the loop prior to do_upscale when img and dest are the same size.
-            # This is required for 1x scale post-processing models to produce an output image.
-            # FIXME: Only allow this behavior when a 1x scale model is selected.
-            if img.width > dest_w and img.height > dest_h and scale != 1:
-                break
+            for i in range(3):
+                # Do not break the loop prior to do_upscale when img and dest are the same size.
+                # This is required for 1x scale post-processing models to produce an output image.
+                # FIXME: Only allow this behavior when a 1x scale model is selected.
+                if img.width > dest_w and img.height > dest_h and scale != 1:
+                    break
 
-            if shared.state.interrupted:
-                break
+                if shared.state.interrupted:
+                    break
 
-            shape = (img.width, img.height)
+                shape = (img.width, img.height)
 
-            img = self.do_upscale(img, selected_model)
+                with upscaler_utils.upscale_target_size(dest_w, dest_h):
+                    img = self.do_upscale(img, selected_model)
 
-            if shape == (img.width, img.height):
-                break
+                if shape == (img.width, img.height):
+                    break
 
-            if img.width >= dest_w and img.height >= dest_h:
-                break
+                if img.width >= dest_w and img.height >= dest_h:
+                    break
 
         if img.width != dest_w or img.height != dest_h:
             img = img.resize((int(dest_w), int(dest_h)), resample=LANCZOS)

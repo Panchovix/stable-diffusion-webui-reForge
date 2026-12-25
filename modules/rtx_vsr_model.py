@@ -81,8 +81,20 @@ class UpscalerRTXVSR(Upscaler):
 
     @contextlib.contextmanager
     def session(self):
-        # the effect lives for one image or one video and is closed after it, as the node opens it per execution
+        # the effect lives for one image, one batch, or one video and is closed after it
         if self.active:
+            yield
+            return
+        from modules import upscaler_utils
+
+        if upscaler_utils.is_upscaler_session_active():
+            self.active = True
+
+            def _release_session():
+                self.active = False
+                self.release()
+
+            upscaler_utils.register_session_cleanup(id(self), _release_session)
             yield
             return
         self.active = True

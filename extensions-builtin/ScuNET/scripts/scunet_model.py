@@ -1,3 +1,4 @@
+from functools import lru_cache
 import os
 import sys
 
@@ -38,13 +39,15 @@ class UpscalerScuNET(modules.upscaler.Upscaler):
         self.scalers = scalers
 
     def do_upscale(self, img: PIL.Image.Image, selected_file):
-        devices.torch_gc()
+        device = devices.get_device_for('scunet')
+        upscaler_utils.prepare_upscaler_memory(device)
         try:
             model = self.load_model(selected_file)
         except Exception as e:
             print(f"ScuNET: Unable to load model from {selected_file}: {e}", file=sys.stderr)
             return img
 
+        upscaler_utils.ensure_model_on_device(model, device)
         try:
             img = upscaler_utils.upscale_2(
                 img,
@@ -55,18 +58,19 @@ class UpscalerScuNET(modules.upscaler.Upscaler):
                 desc='ScuNET',
             )
         finally:
-            with torch.inference_mode(False), torch.no_grad():
-                model.to(devices.cpu)
-            devices.torch_gc()
+            upscaler_utils.offload_model_if_needed(model)
         return img
 
     def load_model(self, path: str):
-        device = devices.get_device_for('scunet')
         if path.startswith("http"):
             filename = modelloader.load_file_from_url(path, model_dir=self.model_download_path, file_name=os.path.basename(path))
         else:
             filename = path
-        return modelloader.load_spandrel_model(filename, device=device, expected_architecture='SCUNet')
+        return self._load_model_cached(filename)
+
+    @lru_cache(maxsize=2)
+    def _load_model_cached(self, filename: str):
+        return modelloader.load_spandrel_model(filename, device=devices.cpu, expected_architecture='SCUNet')
 
 
 def on_ui_settings():

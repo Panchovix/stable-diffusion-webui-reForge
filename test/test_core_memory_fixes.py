@@ -736,7 +736,7 @@ def core_memory_checks():
                 cpu_dispatch_ok = upscaler_utils.upscale_with_model(_MockTileUpscaler(), rgb_small, tile_size=16, tile_overlap=4) == "cpu_path"
                 cpu_dispatch_ok = cpu_dispatch_ok and m_cpu.call_count == 1
 
-            # Enabled path: non-multiple (37, 29) constant + smooth gradient RGB and RGBA, full tile sizes, 4-tile no-skip
+            # Enabled path: non-multiple (37, 29) crops edge tiles for standard models, keeps square tiles for square=True, blends seamlessly
             shared.opts.data["composite_tiles_on_gpu"] = True
             shared.opts.data["enable_upscale_progressbar"] = False
             shared.state.interrupted = False
@@ -746,12 +746,28 @@ def core_memory_checks():
             out_const_rgb = upscaler_utils.upscale_with_model(const_model, const_rgb, tile_size=16, tile_overlap=4)
             const_arr = np.asarray(out_const_rgb, dtype=np.int16)
             expected_rgb = np.array([80, 140, 200], dtype=np.int16)
+            cropped_pixels = sum(s[2] * s[3] for s, _ in const_model.calls)
             const_rgb_ok = (
                 out_const_rgb.size == (74, 58)
                 and len(const_model.calls) == 9
-                and all(s == (1, 3, 16, 16) for s, _ in const_model.calls)
+                and cropped_pixels < 9 * 16 * 16
+                and all(s[2] >= 8 and s[3] >= 8 for s, _ in const_model.calls)
                 and int(np.max(np.abs(const_arr - expected_rgb))) <= 1
             )
+
+            square_model = _MockTileUpscaler()
+            square_model.size_requirements = types.SimpleNamespace(square=True, minimum=0)
+            out_square_rgb = upscaler_utils.upscale_with_model(square_model, const_rgb, tile_size=16, tile_overlap=4)
+            square_ok = (
+                out_square_rgb.size == (74, 58)
+                and len(square_model.calls) == 9
+                and all(s == (1, 3, 16, 16) for s, _ in square_model.calls)
+            )
+
+            # Verify realistic 896x1088 tile geometry matches 32% pixel reduction without extra sliver tiles
+            xs_896 = upscaler_utils._tile_starts(896, 512, 32)
+            ys_1088 = upscaler_utils._tile_starts(1088, 512, 32)
+            geom_ok = xs_896 == [0, 480] and ys_1088 == [0, 480, 960] and upscaler_utils._tile_starts(976, 512, 32) == [0, 480]
 
             const_rgba = Image.new("RGBA", (37, 29), (80, 140, 200, 255))
             out_const_rgba = upscaler_utils.upscale_with_model(_MockTileUpscaler(), const_rgba, tile_size=16, tile_overlap=4)
@@ -766,23 +782,38 @@ def core_memory_checks():
                 and float(torch.max(torch.abs(out_tensor4 - 0.5)).item()) < 1e-5
             )
 
-            # Smooth horizontal/vertical gradient matches full-frame upscale without edge seams
+            # Smooth horizontal/vertical gradient matches full-frame upscale without edge seams (both GPU and CPU composite)
             ys_grid, xs_grid = np.meshgrid(np.linspace(0, 255, 29), np.linspace(0, 255, 37), indexing="ij")
             grad_arr = np.stack([xs_grid, ys_grid, (xs_grid + ys_grid) * 0.5], axis=-1).round().clip(0, 255).astype(np.uint8)
             grad_img = Image.fromarray(grad_arr, mode="RGB")
             grad_tiled = upscaler_utils.upscale_with_model(_MockTileUpscaler(), grad_img, tile_size=16, tile_overlap=4)
             grad_full = upscaler_utils.upscale_with_model(_MockTileUpscaler(), grad_img, tile_size=0, tile_overlap=4)
             grad_diff = int(np.max(np.abs(np.asarray(grad_tiled, dtype=np.int16) - np.asarray(grad_full, dtype=np.int16))))
-            grad_ok = grad_tiled.size == (74, 58) and grad_diff <= 1
+            grad_cpu_model = _MockTileUpscaler()
+            grad_cpu = upscaler_utils.upscale_with_model_cpu(grad_cpu_model, grad_img, tile_size=16, tile_overlap=4)
+            grad_cpu_diff = int(np.max(np.abs(np.asarray(grad_cpu, dtype=np.int16) - np.asarray(grad_full, dtype=np.int16))))
+            grad_ok = (
+                grad_tiled.size == (74, 58)
+                and grad_diff <= 1
+                and grad_cpu.size == (74, 58)
+                and grad_cpu_diff <= 1
+                and sum(s[2] * s[3] for s, _ in grad_cpu_model.calls) < 9 * 16 * 16
+            )
 
             # <=4 tiles still tile when tile_size > 0 and <= tile_size / tile_size=0 run in 1 call
             four_tile_model = _MockTileUpscaler()
             _ = upscaler_utils.upscale_with_model(four_tile_model, rgb_small, tile_size=16, tile_overlap=4)
-            four_tile_ok = len(four_tile_model.calls) == 4 and all(s == (1, 3, 16, 16) for s, _ in four_tile_model.calls)
+            four_tile_ok = len(four_tile_model.calls) == 4 and all(s[2] >= 8 and s[3] >= 8 for s, _ in four_tile_model.calls)
 
             single_tile_model = _MockTileUpscaler()
             single_out = upscaler_utils.upscale_with_model(single_tile_model, Image.new("RGB", (16, 12), (10, 20, 30)), tile_size=16, tile_overlap=4)
             single_ok = single_out.size == (32, 24) and len(single_tile_model.calls) == 1
+
+            # OOM in GPU compositing falls back cleanly to CPU compositing
+            with mock.patch.object(upscaler_utils, "upscale_tensor_tiles", side_effect=RuntimeError("CUDA out of memory")), \
+                    mock.patch.object(devices, "torch_gc") as gc_oom:
+                oom_fallback_out = upscaler_utils.upscale_with_model(_MockTileUpscaler(), const_rgb, tile_size=16, tile_overlap=4)
+            oom_fallback_ok = oom_fallback_out.size == (74, 58) and gc_oom.call_count == 1
 
             # Interrupted stops cleanly returning original image
             shared.state.interrupted = True
@@ -809,16 +840,180 @@ def core_memory_checks():
             default_comp_ok
             and cpu_dispatch_ok
             and const_rgb_ok
+            and square_ok
+            and geom_ok
             and rgba_pil_ok
             and tensor4_ok
             and grad_ok
             and four_tile_ok
             and single_ok
+            and oom_fallback_ok
             and interrupted_ok
             and bf16_ok
         )
 
-    checks["composite_tiles_on_gpu defaults False, blends non-multiple tiles smoothly, and handles bf16 fallback"] = _composite_tiles_checks()
+    checks["composite_tiles_on_gpu defaults False, blends edge-cropped tiles smoothly on CPU/GPU, handles OOM fallback and bf16"] = _composite_tiles_checks()
+
+    def _upscaler_session_and_opt_checks():
+        # 1. Re-entrant upscaler_session keeps models on device across a batch and offloads once at outermost exit
+        class _SessionModel:
+            def __init__(self):
+                self.moves = []
+                self.oom_once = False
+
+            def to(self, dev):
+                if self.oom_once and dev != devices.cpu:
+                    self.oom_once = False
+                    raise RuntimeError("CUDA out of memory")
+                self.moves.append(dev)
+                return self
+
+        m1 = _SessionModel()
+        m2 = _SessionModel()
+        dev_a = object()
+        img8 = Image.new("RGB", (8, 8))
+        with mock.patch("modules.upscaler_utils.upscale_with_model", return_value=img8), \
+                mock.patch("modules_forge.forge_util.prepare_free_memory") as prep_mock, \
+                mock.patch.object(devices, "torch_gc") as gc_mock:
+            with upscaler_utils.upscaler_session():
+                for _ in range(4):
+                    with upscaler_utils.upscaler_session():
+                        upscaler_utils.prepare_upscaler_memory(dev_a)
+                        upscaler_utils.upscale_with_offload(m1, img8, device=dev_a, tile_size=64)
+                mid_moves = list(m1.moves)
+                mid_gc = gc_mock.call_count
+        session_batch_ok = (
+            prep_mock.call_count == 1
+            and mid_moves == [dev_a]
+            and mid_gc == 0
+            and m1.moves == [dev_a, devices.cpu]
+            and gc_mock.call_count == 1
+        )
+
+        # 2. Non-HIGH_VRAM evicts previous model on switch; HIGH_VRAM keeps both unless OOM
+        m_low1, m_low2 = _SessionModel(), _SessionModel()
+        with mock.patch.object(upscaler_utils, "_is_high_vram", return_value=False), \
+                mock.patch("modules.upscaler_utils.upscale_with_model", return_value=img8), \
+                mock.patch.object(devices, "torch_gc") as gc_low:
+            with upscaler_utils.upscaler_session():
+                upscaler_utils.upscale_with_offload(m_low1, img8, device=dev_a, tile_size=64)
+                upscaler_utils.upscale_with_offload(m_low2, img8, device=dev_a, tile_size=64)
+                low_evicted_mid = m_low1.moves == [dev_a, devices.cpu]
+        low_vram_switch_ok = low_evicted_mid and m_low2.moves == [dev_a, devices.cpu] and gc_low.call_count == 2
+
+        m_hi1, m_hi2 = _SessionModel(), _SessionModel()
+        m_hi2.oom_once = True
+        with mock.patch.object(upscaler_utils, "_is_high_vram", return_value=True), \
+                mock.patch("modules.upscaler_utils.upscale_with_model", return_value=img8), \
+                mock.patch.object(devices, "torch_gc") as gc_hi:
+            with upscaler_utils.upscaler_session():
+                upscaler_utils.upscale_with_offload(m_hi1, img8, device=dev_a, tile_size=64)
+                upscaler_utils.upscale_with_offload(m_hi2, img8, device=dev_a, tile_size=64)
+                hi_oom_evicted = m_hi1.moves == [dev_a, devices.cpu] and m_hi2.moves == [dev_a]
+        hi_vram_oom_ok = hi_oom_evicted and m_hi2.moves == [dev_a, devices.cpu] and gc_hi.call_count == 2
+
+        # 3. Separable Lanczos-3 tensor downscale closely matches PIL.Image.Resampling.LANCZOS
+        import numpy as np
+
+        rng = np.random.default_rng(123)
+        arr = rng.integers(0, 256, (128, 112, 3), dtype=np.uint8)
+        pil_ref = np.asarray(Image.fromarray(arr).resize((42, 48), Image.Resampling.LANCZOS), dtype=np.int16)
+        ten = torch.from_numpy(arr).float().permute(2, 0, 1).unsqueeze(0) / 255.0
+        ten_out = (upscaler_utils.resize_lanczos3_tensor(ten, 48, 42).clamp(0, 1) * 255.0).round().to(torch.uint8)
+        ten_arr = ten_out.squeeze(0).permute(1, 2, 0).numpy().astype(np.int16)
+        lanczos_ok = ten_arr.shape == pil_ref.shape and float(np.abs(pil_ref - ten_arr).mean()) < 0.5
+
+        # 4. Spandrel RRDB / ResidualDenseBlock_5C buffer patch preserves exact inference output (plus=False & plus=True)
+        from spandrel.architectures.__arch_helpers.block import RRDB, ResidualDenseBlock_5C
+
+        torch.manual_seed(7)
+        x_in = torch.randn(1, 8, 12, 12)
+        rdb_plain_orig = ResidualDenseBlock_5C(nf=8, gc=4, plus=False).eval()
+        rdb_plus_orig = ResidualDenseBlock_5C(nf=8, gc=4, plus=True).eval()
+        rrdb_orig = RRDB(nf=8, gc=4).eval()
+        with torch.no_grad():
+            ref_plain = rdb_plain_orig(x_in)
+            ref_plus = rdb_plus_orig(x_in)
+            ref_rrdb = rrdb_orig(x_in)
+
+        patched = upscaler_utils.try_patch_spandrel()
+        rdb_plain_new = ResidualDenseBlock_5C(nf=8, gc=4, plus=False).eval()
+        rdb_plain_new.load_state_dict(rdb_plain_orig.state_dict())
+        rdb_plus_new = ResidualDenseBlock_5C(nf=8, gc=4, plus=True).eval()
+        rdb_plus_new.load_state_dict(rdb_plus_orig.state_dict())
+        rrdb_new = RRDB(nf=8, gc=4).eval()
+        rrdb_new.load_state_dict(rrdb_orig.state_dict())
+        rdb_default = ResidualDenseBlock_5C().eval()
+        with torch.no_grad():
+            out_plain = rdb_plain_new(x_in)
+            out_plus = rdb_plus_new(x_in)
+            out_rrdb = rrdb_new(x_in)
+            out_default = rdb_default(torch.randn(1, 64, 4, 4))
+        rrdb_patch_ok = (
+            patched
+            and torch.allclose(ref_plain, out_plain, atol=1e-5)
+            and torch.allclose(ref_plus, out_plus, atol=1e-5)
+            and torch.allclose(ref_rrdb, out_rrdb, atol=1e-5)
+            and tuple(out_default.shape) == (1, 64, 4, 4)
+        )
+
+        # 5. UpscalerRTXVSR defers release across active upscaler_session
+        from modules import rtx_vsr_model
+
+        vsr = object.__new__(rtx_vsr_model.UpscalerRTXVSR)
+        vsr.active = False
+        vsr.effect = None
+        releases = []
+        vsr.release = lambda: releases.append(1)
+        with upscaler_utils.upscaler_session():
+            with vsr.session():
+                pass
+            with vsr.session():
+                pass
+            vsr_alive_mid = vsr.active and len(releases) == 0
+        vsr_session_ok = vsr_alive_mid and (not vsr.active) and len(releases) == 1
+
+        # 6. native_pipeline hires pixel upscale runs inside an active upscaler_session across batch rows
+        from modules_forge import native_pipeline
+
+        seen_active = []
+        fake_vae = types.SimpleNamespace(
+            spacial_compression_encode=lambda: 8,
+            spacial_compression_decode=lambda: 8,
+            temporal_compression_decode=lambda: None,
+        )
+        fake_p = types.SimpleNamespace(
+            hr_upscale_to_x=16,
+            hr_upscale_to_y=16,
+            hr_upscaler="Dummy",
+            latent_scale_mode=None,
+            truncate_x=0,
+            truncate_y=0,
+            save_samples=lambda: False,
+            seeds=[1, 2],
+            prompts=["a", "b"],
+            firstpass_image=None,
+        )
+        fake_family = types.SimpleNamespace(size_multiple=8, latent={"spatial": 8}, kind="image")
+        fake_latent = torch.zeros(2, 4, 2, 2)
+        with mock.patch.object(native_pipeline, "decode", side_effect=lambda v, z: torch.zeros(z.shape[0], 3, 8, 8)), \
+                mock.patch.object(native_pipeline, "images", side_effect=lambda p_, d: d), \
+                mock.patch.object(native_pipeline, "encode", side_effect=lambda v, t: torch.zeros(t.shape[0], 4, 2, 2)), \
+                mock.patch("modules.images.resize_image", side_effect=lambda m, im, w, h, upscaler_name=None: (seen_active.append(upscaler_utils.is_upscaler_session_active()), im.resize((w, h)))[1]):
+            native_pipeline.upscale(fake_p, fake_family, fake_vae, fake_latent, firstpass_image=None)
+        native_session_ok = seen_active == [True, True] and (not upscaler_utils.is_upscaler_session_active())
+
+        return (
+            session_batch_ok
+            and low_vram_switch_ok
+            and hi_vram_oom_ok
+            and lanczos_ok
+            and rrdb_patch_ok
+            and vsr_session_ok
+            and native_session_ok
+        )
+
+    checks["upscaler_session batches all upscalers, handles OOM/VRAM switches, GPU Lanczos-3 matches PIL, and RRDB patch matches baseline"] = _upscaler_session_and_opt_checks()
 
     from modules_forge import vision_tools
 

@@ -466,7 +466,10 @@ def upscale(p, family, vae, latent, firstpass_image=None):
             for i, image in enumerate(src_images):
                 save_before_highres_fix(p, image, i, p.seeds[i], p.prompts[i])
     if mode is None:
-        resized = [image_utils.resize_image(0, x, width, height, upscaler_name=p.hr_upscaler) for x in src_images]
+        from modules import upscaler_utils
+
+        with upscaler_utils.upscaler_session():
+            resized = [image_utils.resize_image(0, x, width, height, upscaler_name=p.hr_upscaler) for x in src_images]
         latent = encode(vae, torch.from_numpy(numpy.array([numpy.moveaxis(numpy.array(x.convert('RGB')).astype(numpy.float32) / 255.0, 2, 0) for x in resized])))
     elif mode['antialias']:
         flat = latent.squeeze(2) if latent.ndim == 5 else latent

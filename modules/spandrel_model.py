@@ -7,8 +7,7 @@ import spandrel
 from modules import modelloader, devices, errors, shared
 from modules.shared import opts
 from modules.upscaler import Upscaler, UpscalerData
-from modules.upscaler_utils import upscale_with_offload
-from modules_forge.forge_util import prepare_free_memory
+from modules.upscaler_utils import prepare_upscaler_memory, upscale_with_offload
 
 
 class UpscalerSpandrel(Upscaler):
@@ -31,7 +30,7 @@ class UpscalerSpandrel(Upscaler):
             self.scalers.append(scaler_data)
 
     def do_upscale(self, img, selected_model):
-        prepare_free_memory()
+        prepare_upscaler_memory(devices.device_esrgan)
         try:
             model = self.load_model(selected_model)
         except Exception:
