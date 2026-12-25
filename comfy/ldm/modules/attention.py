@@ -972,13 +972,14 @@ def attention_flash(q, k, v, heads, mask=None, attn_precision=None, skip_reshape
         q_nhd, k_nhd, v_nhd = _reshape_qkv_to_heads(q, k, v, b, heads, dim_head, kwargs.get("enable_gqa", False), expand_kv=False)
 
     try:
+        scale_val = kwargs.get("scale")
         out = flash_attn_wrapper(
             q_nhd,
             k_nhd,
             v_nhd,
             dropout_p=0.0,
             causal=False,
-            softmax_scale=kwargs.get("scale", -1.0),
+            softmax_scale=-1.0 if scale_val is None else scale_val,
         )
     except Exception as e:
         logging.warning(f"Flash Attention failed, using default SDPA: {e}")

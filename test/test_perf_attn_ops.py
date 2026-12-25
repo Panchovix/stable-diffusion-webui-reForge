@@ -717,6 +717,87 @@ with tempfile.TemporaryDirectory() as data:
         and 0 < pos_xformers < pos_forge_mem
     )
 
+    # 20. Mocked-CUDA audit of _make_cuda_sdpa / _run_sdpa_with_gqa (positional mask, keyword attn_mask, is_causal, GQA, override)
+    import contextlib as _cl
+    sdpa_ctx_entries = []
+
+    @_cl.contextmanager
+    def fake_sdpa_kernel(backends, set_priority=False):
+        sdpa_ctx_entries.append((list(backends), set_priority))
+        yield
+
+    # Large enough tensor to cross 1024 * 128 = 131072 elements (e.g. 2 * 4 * 256 * 64 = 131072)
+    q_lg = torch.randn(2, 4, 256, 64, generator=gen, dtype=torch.bfloat16)
+    k_lg = torch.randn(2, 4, 256, 64, generator=gen, dtype=torch.bfloat16)
+    v_lg = torch.randn(2, 4, 256, 64, generator=gen, dtype=torch.bfloat16)
+    m_lg = torch.zeros(2, 1, 256, 256, dtype=torch.bfloat16)
+    cuda_sdpa_fast = cops._make_cuda_sdpa(fake_sdpa_kernel, p_def, {}, default_priority_applied=True)
+    cuda_sdpa_override = cops._make_cuda_sdpa(fake_sdpa_kernel, p_def, {q_lg.device: p_cudnn}, default_priority_applied=True)
+    with mock.patch.object(mm, "is_nvidia", return_value=True):
+        o_kw_none = cuda_sdpa_fast(q_lg, k_lg, v_lg, attn_mask=None, dropout_p=0.0, is_causal=False)
+        o_kw_mask = cuda_sdpa_fast(q_lg, k_lg, v_lg, attn_mask=m_lg, dropout_p=0.0, is_causal=False)
+        o_pos_mask = cuda_sdpa_fast(q_lg, k_lg, v_lg, m_lg, 0.0, False)
+        o_causal = cuda_sdpa_fast(q_lg, k_lg, v_lg, is_causal=True, scale=0.125)
+        ctx_after_fast = len(sdpa_ctx_entries)
+        o_ov = cuda_sdpa_override(q_lg, k_lg, v_lg, attn_mask=m_lg, dropout_p=0.0, is_causal=False)
+        # GQA with mask when native CUDA backends say unsupported -> falls back to repeat_kv_for_gqa
+        k_gqa = torch.randn(2, 2, 256, 64, generator=gen, dtype=torch.bfloat16)
+        v_gqa = torch.randn(2, 2, 256, 64, generator=gen, dtype=torch.bfloat16)
+        with mock.patch.object(torch.backends.cuda, "SDPAParams", side_effect=lambda *a: object()), \
+             mock.patch.object(torch.backends.cuda, "can_use_flash_attention", return_value=False), \
+             mock.patch.object(torch.backends.cuda, "can_use_cudnn_attention", return_value=False), \
+             mock.patch.object(torch.backends.cuda, "can_use_efficient_attention", return_value=False):
+            o_gqa = cuda_sdpa_fast(q_lg, k_gqa, v_gqa, attn_mask=m_lg, enable_gqa=True)
+    ref_kw_mask = torch.nn.functional.scaled_dot_product_attention(q_lg, k_lg, v_lg, attn_mask=m_lg, dropout_p=0.0, is_causal=False)
+    ref_causal = torch.nn.functional.scaled_dot_product_attention(q_lg, k_lg, v_lg, is_causal=True, scale=0.125)
+    checks["CUDA _make_cuda_sdpa handles keyword attn_mask, positional mask, is_causal, GQA, zero-ctx fast path & overrides"] = (
+        ctx_after_fast == 0
+        and sdpa_ctx_entries == [(p_cudnn, True)]
+        and o_kw_none.shape == q_lg.shape
+        and torch.equal(o_kw_mask, ref_kw_mask)
+        and torch.equal(o_pos_mask, ref_kw_mask)
+        and torch.equal(o_ov, ref_kw_mask)
+        and torch.equal(o_causal, ref_causal)
+        and o_gqa.shape == q_lg.shape
+    )
+
+    # 21. Mocked-CUDA audit of attention_flash (scale=None, skip_reshape=True) & _attention_ck_reforge_containers (non-unit stride)
+    fl_scales = []
+
+    def spy_flash_scale(q_in, k_in, v_in, dropout_p=0.0, causal=False, softmax_scale=-1.0):
+        fl_scales.append((softmax_scale, tuple(q_in.shape)))
+        return q_in
+
+    q_hnd_fl = torch.randn(1, 4, 16, 64, dtype=torch.bfloat16)
+    with mock.patch.object(torch.Tensor, "device", new_callable=mock.PropertyMock, return_value=fake_cuda), \
+         mock.patch.object(cattn, "flash_attn_wrapper", side_effect=spy_flash_scale):
+        out_fl_s_none = cattn.attention_flash(q_hnd_fl, q_hnd_fl, q_hnd_fl, 4, skip_reshape=True, skip_output_reshape=True, scale=None)
+        out_fl_s_val = cattn.attention_flash(q_hnd_fl, q_hnd_fl, q_hnd_fl, 4, skip_reshape=True, skip_output_reshape=False, scale=0.125)
+
+    ck_c_strides = []
+
+    def spy_ck_c(q, k, v, heads, **kw):
+        qt, kt, vt = q.take(), k.take(), v.take()
+        ck_c_strides.append((qt.stride(-1), kt.stride(-1), vt.stride(-1)))
+        return qt
+
+    fake_ck_inner = types.SimpleNamespace(container_function=spy_ck_c)
+    non_unit = torch.randn(1, 4, 64, 16, dtype=torch.bfloat16).transpose(-1, -2)  # shape (1,4,16,64), stride(-1)==16
+    with mock.patch.object(torch.Tensor, "device", new_callable=mock.PropertyMock, return_value=fake_cuda), \
+         mock.patch.object(cattn, "get_attention_function", return_value=fake_ck_inner):
+        attention_kernel.attention_ck_reforge.container_function(
+            cattn.AttentionTensorContainer(non_unit),
+            cattn.AttentionTensorContainer(non_unit),
+            cattn.AttentionTensorContainer(non_unit),
+            4, skip_reshape=True,
+        )
+    checks["CUDA attention_flash handles scale=None/float & skip_reshape=True; ck_reforge containers fix non-unit stride(-1)"] = (
+        fl_scales == [(-1.0, (1, 16, 4, 64)), (0.125, (1, 16, 4, 64))]
+        and out_fl_s_none.shape == (1, 4, 16, 64)
+        and out_fl_s_val.shape == (1, 16, 4 * 64)
+        and ck_c_strides == [(1, 1, 1)]
+    )
+
     return checks
 
 

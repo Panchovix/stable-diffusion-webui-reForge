@@ -95,6 +95,41 @@ def _build_sdpa_default_priority(SDPBackend):
     ]
 
 
+def _run_sdpa_with_gqa(q, k, v, *args, **kwargs):
+    attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
+    if kwargs.get("enable_gqa", False) and attn_mask is not None and q.shape[-3] != k.shape[-3]:
+        dropout_p = args[1] if len(args) > 1 else kwargs.get("dropout_p", 0.0)
+        is_causal = args[2] if len(args) > 2 else kwargs.get("is_causal", False)
+        params = torch.backends.cuda.SDPAParams(q, k, v, attn_mask, dropout_p, is_causal, True)
+        supports_native_gqa = (
+            torch.backends.cuda.can_use_flash_attention(params)
+            or torch.backends.cuda.can_use_cudnn_attention(params)
+            or torch.backends.cuda.can_use_efficient_attention(params)
+        )
+        if not supports_native_gqa:
+            k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
+            kwargs["enable_gqa"] = False
+    return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+
+
+def _make_cuda_sdpa(sdpa_kernel_fn, default_priority, priority_overrides, default_priority_applied, contiguous_kv_l2_size=0):
+    def _cuda_sdpa(q, k, v, *args, **kwargs):
+        if q.nelement() < 1024 * 128:  # arbitrary number, for small inputs cudnn attention seems slower
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+        attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
+        if kwargs.get("enable_gqa", False) and attn_mask is not None and not comfy.model_management.is_nvidia():
+            k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
+            kwargs["enable_gqa"] = False
+        if contiguous_kv_l2_size and sum(t.shape[-2] * t.shape[-1] for t in (k, v) if not t.is_contiguous()) * k.element_size() > contiguous_kv_l2_size:
+            k, v = k.contiguous(), v.contiguous()
+        override = priority_overrides.get(q.device) if priority_overrides else None
+        if default_priority_applied and override is None:
+            return _run_sdpa_with_gqa(q, k, v, *args, **kwargs)
+        with sdpa_kernel_fn(override if override is not None else default_priority, set_priority=True):
+            return _run_sdpa_with_gqa(q, k, v, *args, **kwargs)
+    return _cuda_sdpa
+
+
 SDPA_DEFAULT_PRIORITY_APPLIED = False
 
 try:
@@ -120,35 +155,13 @@ try:
                 if props.gcnArchName.split(':')[0] == "gfx1151":  # aotriton gets a lot slower once one head of the strided k/v doesn't fit in L2
                     SDPA_CONTIGUOUS_KV_L2_SIZE = props.L2_cache_size
 
-            def _run_sdpa_with_gqa(q, k, v, attn_mask, *args, **kwargs):
-                if kwargs.get("enable_gqa", False) and attn_mask is not None and q.shape[-3] != k.shape[-3]:
-                    dropout_p = args[1] if len(args) > 1 else kwargs.get("dropout_p", 0.0)
-                    is_causal = args[2] if len(args) > 2 else kwargs.get("is_causal", False)
-                    params = torch.backends.cuda.SDPAParams(q, k, v, attn_mask, dropout_p, is_causal, True)
-                    supports_native_gqa = (
-                        torch.backends.cuda.can_use_flash_attention(params)
-                        or torch.backends.cuda.can_use_cudnn_attention(params)
-                        or torch.backends.cuda.can_use_efficient_attention(params)
-                    )
-                    if not supports_native_gqa:
-                        k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
-                        kwargs["enable_gqa"] = False
-                return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
-
-            def scaled_dot_product_attention(q, k, v, *args, **kwargs):
-                if q.nelement() < 1024 * 128:  # arbitrary number, for small inputs cudnn attention seems slower
-                    return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
-                attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
-                if kwargs.get("enable_gqa", False) and attn_mask is not None and not comfy.model_management.is_nvidia():
-                    k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
-                    kwargs["enable_gqa"] = False
-                if SDPA_CONTIGUOUS_KV_L2_SIZE and sum(t.shape[-2] * t.shape[-1] for t in (k, v) if not t.is_contiguous()) * k.element_size() > SDPA_CONTIGUOUS_KV_L2_SIZE:
-                    k, v = k.contiguous(), v.contiguous()
-                override = SDPA_PRIORITY_OVERRIDES.get(q.device) if SDPA_PRIORITY_OVERRIDES else None
-                if SDPA_DEFAULT_PRIORITY_APPLIED and override is None:
-                    return _run_sdpa_with_gqa(q, k, v, attn_mask, *args, **kwargs)
-                with sdpa_kernel(override if override is not None else SDPA_BACKEND_PRIORITY, set_priority=True):
-                    return _run_sdpa_with_gqa(q, k, v, attn_mask, *args, **kwargs)
+            scaled_dot_product_attention = _make_cuda_sdpa(
+                sdpa_kernel,
+                SDPA_BACKEND_PRIORITY,
+                SDPA_PRIORITY_OVERRIDES,
+                SDPA_DEFAULT_PRIORITY_APPLIED,
+                SDPA_CONTIGUOUS_KV_L2_SIZE,
+            )
         else:
             logging.warning("Torch version too old to set sdpa backend priority.")
 except (ModuleNotFoundError, TypeError):
