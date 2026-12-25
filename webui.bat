@@ -23,9 +23,38 @@ set ERROR_REPORTING=FALSE
 mkdir tmp 2>NUL
 
 %PYTHON% -c "" >tmp/stdout.txt 2>tmp/stderr.txt
-if %ERRORLEVEL% == 0 goto :check_pip
+if %ERRORLEVEL% == 0 goto :check_uv
 echo Couldn't launch python
 goto :show_stdout_stderr
+
+:check_uv
+set UV_REQUESTED=0
+set UV_RESOLVED=
+if /I "%USE_UV%" == "1" set UV_REQUESTED=1
+if /I "%USE_UV%" == "true" set UV_REQUESTED=1
+if /I "%USE_UV%" == "yes" set UV_REQUESTED=1
+if /I "%USE_UV%" == "on" set UV_REQUESTED=1
+if defined USE_UV goto :check_uv_bin
+if not defined COMMANDLINE_ARGS if "%~1" == "" goto :check_uv_bin
+%PYTHON% -c "import os, sys; tokens = os.environ.get('COMMANDLINE_ARGS', '').split() + sys.argv[1:]; sys.exit(0 if '--use-uv' in [t.strip(chr(34) + chr(39)) for t in tokens] else 1)" %* >NUL 2>NUL
+if %ERRORLEVEL% == 0 set UV_REQUESTED=1
+
+:check_uv_bin
+if not "%UV_REQUESTED%" == "1" goto :check_pip
+set "UV_CMD=uv"
+if defined UV set "UV_CMD=%UV%"
+if defined UV_BIN set "UV_CMD=%UV_BIN%"
+set "UV_CMD=%UV_CMD:"=%"
+if exist "%UV_CMD%" if not exist "%UV_CMD%\" (
+    set "UV_RESOLVED=%UV_CMD%"
+    goto :start_venv
+)
+where "%UV_CMD%" >NUL 2>NUL
+if %ERRORLEVEL% == 0 (
+    set "UV_RESOLVED=%UV_CMD%"
+    goto :start_venv
+)
+echo Warning: uv requested ^(USE_UV/--use-uv^) but "%UV_CMD%" was not found on PATH; falling back to python -m venv and pip.
 
 :check_pip
 %PYTHON% -mpip --help >tmp/stdout.txt 2>tmp/stderr.txt
@@ -44,6 +73,16 @@ dir "%VENV_DIR%\Scripts\Python.exe" >tmp/stdout.txt 2>tmp/stderr.txt
 if %ERRORLEVEL% == 0 goto :activate_venv
 
 for /f "delims=" %%i in ('CALL %PYTHON% -c "import sys; print(sys.executable)"') do set PYTHON_FULLNAME="%%i"
+if defined UV_RESOLVED goto :create_venv_uv
+goto :create_venv_std
+
+:create_venv_uv
+echo Creating venv in directory %VENV_DIR% using uv ^("%UV_RESOLVED%"^) and python %PYTHON_FULLNAME%
+"%UV_RESOLVED%" venv --python %PYTHON_FULLNAME% --seed "%VENV_DIR%" >tmp/stdout.txt 2>tmp/stderr.txt
+if %ERRORLEVEL% == 0 goto :activate_venv
+echo Warning: uv venv failed, falling back to python -m venv
+
+:create_venv_std
 echo Creating venv in directory %VENV_DIR% using python %PYTHON_FULLNAME%
 %PYTHON_FULLNAME% -m venv "%VENV_DIR%" >tmp/stdout.txt 2>tmp/stderr.txt
 if %ERRORLEVEL% == 0 goto :upgrade_pip

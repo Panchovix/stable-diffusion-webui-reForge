@@ -25,6 +25,9 @@ environment_whitelist = {
     "CLIP_PACKAGE",
     "OPENCLIP_PACKAGE",
     "IGNORE_CMD_ARGS_ERRORS",
+    "USE_UV",
+    "UV_BIN",
+    "UV",
 }
 
 

@@ -30,6 +30,11 @@
 # Requirements file to use for stable-diffusion-webui
 #export REQS_FILE="requirements_versions.txt"
 
+# Uncomment to use uv (https://docs.astral.sh/uv/) for faster venv creation and package installs
+# (or add --use-uv to COMMANDLINE_ARGS; set USE_UV=0 to force standard venv/pip)
+#export USE_UV="1"
+#export UV_BIN="uv"
+
 # Uncomment to enable accelerated launch
 #export ACCELERATE="True"
 

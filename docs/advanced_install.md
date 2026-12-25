@@ -50,6 +50,16 @@ Setting either variable also turns off the automatic choice for GPUs older than 
 
 DirectML is not supported by the reforge_comfy backend: use the `main-pre-newbackend` branch (`git checkout main-pre-newbackend`). `--directml` is ignored with a warning.
 
+## Using uv
+
+Optional opt-in support for [uv](https://docs.astral.sh/uv/) speeds up initial virtual environment creation and package installation without changing default `venv`/`pip` behavior for existing installs.
+
+- **Enable**: install `uv` on your `PATH`, then either set `export USE_UV=1` in `webui-user.sh` (`set USE_UV=1` in `webui-user.bat`) or add `--use-uv` to `COMMANDLINE_ARGS` / CLI arguments. Accepted truthy values for `USE_UV` are `1`, `true`, `yes`, and `on`.
+- **Force standard pip/venv**: set `USE_UV=0` (`false`, `no`, or `off`) to disable `uv` even if `--use-uv` is present in `COMMANDLINE_ARGS`.
+- **Custom binary**: set `UV_BIN` (or `UV`) to point to a specific `uv` executable if it is not on `PATH`.
+- **Venv creation**: when creating a new venv, `webui.sh` and `webui.bat` run `uv venv --python <python> --seed <venv_dir>`. The `--seed` flag keeps `pip` installed inside the venv so third-party extensions that invoke `python -m pip` directly keep working.
+- **Package installs and fallback**: `modules/launch_utils.py` routes `TORCH_COMMAND` (`pip ...`), core requirements, and extension `run_pip()` calls through `uv pip --python <venv_python>`, strips pip-only `--prefer-binary`, translates `-I`/`--ignore-installed` to `--reinstall`, adds `--index-strategy unsafe-best-match` when `--extra-index-url` is used (so CUDA wheels resolve across PyPI and PyTorch indexes), and forwards `PIP_CONSTRAINT` into `UV_CONSTRAINT`. If `uv` is missing, a pip subcommand is unsupported by `uv pip`, or an extension passes a pip-only flag that `uv pip` rejects, the launcher logs a warning and falls back to `python -m pip` automatically.
+
 ## Old `repositories/` folders
 
 The launcher no longer clones or reads `repositories/stable-diffusion-stability-ai`, `generative-models`, `k-diffusion`, `BLIP` or `stable-diffusion-webui-assets`: what is still needed ships with the repository, and those five folders left by an older install can be deleted. Other folders under `repositories/` were created by extensions and still belong to them.

@@ -144,12 +144,267 @@ def repo_dir(name):
     return os.path.join(script_path, dir_repos, name)
 
 
+_UV_TRUE_VALUES = {"1", "true", "yes", "on"}
+_UV_FALSE_VALUES = {"0", "false", "no", "off"}
+_UV_SUPPORTED_SUBCOMMANDS = {"install", "uninstall", "list", "freeze"}
+_SHELL_CONTROL_TOKENS = {"&&", "||", ";", "|"}
+
+
+def _parse_bool_env(value):
+    if value is None:
+        return None
+    norm = str(value).strip().lower()
+    if not norm:
+        return None
+    if norm in _UV_TRUE_VALUES:
+        return True
+    if norm in _UV_FALSE_VALUES:
+        return False
+    return None
+
+
+def _which_cmd(cmd, env=None):
+    if env is None or "PATH" not in env or env.get("PATH") == os.environ.get("PATH"):
+        return shutil.which(cmd)
+    return shutil.which(cmd, path=env.get("PATH"))
+
+
+def use_uv_enabled(env=None) -> bool:
+    source_env = os.environ if env is None else env
+    env_flag = _parse_bool_env(source_env.get("USE_UV"))
+    if env_flag is not None:
+        return env_flag
+    return bool(getattr(args, "use_uv", False))
+
+
+def find_uv(env=None) -> str | None:
+    source_env = os.environ if env is None else env
+    for key in ("UV_BIN", "UV"):
+        override = (source_env.get(key) or "").strip()
+        if override:
+            if os.path.isfile(override) and (os.name == "nt" or os.access(override, os.X_OK)):
+                return override
+            return _which_cmd(override, env=env)
+    return _which_cmd("uv", env=env)
+
+
+def _split_pip_tokens(command: str, is_windows: bool | None = None) -> list[str] | None:
+    if is_windows is None:
+        is_windows = (os.name == "nt")
+    try:
+        raw_tokens = shlex.split(command, posix=not is_windows)
+    except ValueError:
+        return None
+    if not is_windows:
+        return raw_tokens
+    tokens = []
+    for tok in raw_tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+            tokens.append(tok[1:-1])
+        else:
+            tokens.append(tok)
+    return tokens
+
+
+def _quote_windows_token(tok: str) -> str:
+    if tok and not any(ch in tok for ch in ' \t\n\r"&|<>^;%()!'):
+        return tok
+    escaped = subprocess.list2cmdline([tok])
+    if not (len(escaped) >= 2 and escaped[0] == '"' and escaped[-1] == '"'):
+        trailing_bs = len(escaped) - len(escaped.rstrip("\\"))
+        escaped = f'"{escaped}{"\\" * trailing_bs}"'
+    return escaped
+
+
+def _join_shell_tokens(tokens: list[str], is_windows: bool | None = None) -> str:
+    if is_windows is None:
+        is_windows = (os.name == "nt")
+    if not is_windows:
+        return shlex.join(tokens)
+    return " ".join(_quote_windows_token(tok) for tok in tokens)
+
+
+def _merge_constraint_var(existing: str, extra: str) -> str:
+    entries = []
+    seen = set()
+    for raw in (existing, extra):
+        for item in (raw or "").split():
+            if item and item not in seen:
+                seen.add(item)
+                entries.append(item)
+    return " ".join(entries)
+
+
+def _build_uv_env(custom_env=None) -> dict[str, str]:
+    env = (os.environ if custom_env is None else custom_env).copy()
+    pip_constraint = env.get("PIP_CONSTRAINT", "").strip()
+    if pip_constraint:
+        env["UV_CONSTRAINT"] = _merge_constraint_var(env.get("UV_CONSTRAINT", ""), pip_constraint)
+    pip_extra_index = env.get("PIP_EXTRA_INDEX_URL", "").strip()
+    if pip_extra_index and not env.get("UV_EXTRA_INDEX_URL", "").strip():
+        env["UV_EXTRA_INDEX_URL"] = pip_extra_index
+    return env
+
+
+def translate_pip_to_uv(
+    command: str,
+    uv_bin: str,
+    *,
+    python_exe: str | None = None,
+    index_url_override: str | None = None,
+    env: dict[str, str] | None = None,
+    append_index_url: bool = True,
+    is_windows: bool | None = None,
+) -> str | None:
+    tokens = _split_pip_tokens(command, is_windows=is_windows)
+    if not tokens:
+        return None
+
+    for tok in tokens:
+        if tok in _SHELL_CONTROL_TOKENS or tok.startswith((">", "<", "1>", "2>")):
+            return None
+
+    subcommand = tokens[0]
+    if subcommand not in _UV_SUPPORTED_SUBCOMMANDS:
+        return None
+
+    target_python = python if python_exe is None else python_exe
+    effective_index_url = index_url if index_url_override is None else index_url_override
+    effective_env = os.environ if env is None else env
+
+    uv_args = []
+    has_python = False
+    has_index_url = False
+    has_extra_index = False
+    has_index_strategy = False
+    saw_double_dash = False
+
+    for tok in tokens[1:]:
+        if saw_double_dash:
+            uv_args.append(tok)
+            continue
+        if tok == "--":
+            saw_double_dash = True
+            uv_args.append(tok)
+            continue
+        if tok in ("-p", "--python", "--system") or tok.startswith("--python="):
+            has_python = True
+        if subcommand == "install":
+            if tok == "--prefer-binary":
+                continue
+            if tok in ("-I", "--ignore-installed"):
+                if "--reinstall" not in uv_args:
+                    uv_args.append("--reinstall")
+                continue
+            if tok in ("-i", "--index-url", "--default-index") or tok.startswith(("--index-url=", "--default-index=")):
+                has_index_url = True
+            if tok == "--extra-index-url" or tok.startswith("--extra-index-url="):
+                has_extra_index = True
+            if tok == "--index-strategy" or tok.startswith("--index-strategy="):
+                has_index_strategy = True
+            uv_args.append(tok)
+        elif subcommand == "uninstall":
+            if tok in ("-y", "--yes"):
+                continue
+            uv_args.append(tok)
+        else:
+            uv_args.append(tok)
+
+    cmd_tokens = [uv_bin, "pip", subcommand]
+    if not has_python:
+        cmd_tokens.extend(["--python", target_python])
+    if subcommand == "install":
+        if append_index_url and effective_index_url and not has_index_url:
+            cmd_tokens.extend(["--index-url", effective_index_url])
+        env_extra_index = bool((effective_env.get("UV_EXTRA_INDEX_URL") or "").strip())
+        env_index_strategy = bool((effective_env.get("UV_INDEX_STRATEGY") or "").strip())
+        if (has_extra_index or env_extra_index) and not has_index_strategy and not env_index_strategy:
+            cmd_tokens.extend(["--index-strategy", "unsafe-best-match"])
+    cmd_tokens.extend(uv_args)
+
+    return _join_shell_tokens(cmd_tokens, is_windows=is_windows)
+
+
+def _run_pip_command(
+    command,
+    desc=None,
+    errdesc=None,
+    live=default_pip_live,
+    custom_env=None,
+    *,
+    append_install_defaults=True,
+    fallback_command=None,
+):
+    if fallback_command is None:
+        tokens = _split_pip_tokens(command)
+        subcmd = tokens[0] if tokens else None
+        if append_install_defaults and subcmd not in ("uninstall", "list", "freeze", "show", "check"):
+            index_url_line = f' --index-url {index_url}' if index_url != '' else ''
+            fallback_command = f'"{python}" -m pip {command} --prefer-binary{index_url_line}'
+        else:
+            fallback_command = f'"{python}" -m pip {command}'
+
+    effective_env = os.environ if custom_env is None else custom_env
+    if use_uv_enabled(effective_env):
+        uv_bin = find_uv(effective_env if custom_env is not None else None)
+        if uv_bin is None:
+            print(f"Warning: uv requested but not found on PATH; falling back to pip for {desc or command}")
+        else:
+            uv_env = _build_uv_env(custom_env)
+            uv_command = translate_pip_to_uv(
+                command,
+                uv_bin,
+                python_exe=python,
+                index_url_override=index_url,
+                env=uv_env,
+                append_index_url=append_install_defaults,
+            )
+            if uv_command is not None:
+                try:
+                    return run(uv_command, desc=desc, errdesc=errdesc, custom_env=uv_env, live=live)
+                except RuntimeError as exc:
+                    print(f"Warning: uv pip failed ({exc}); falling back to pip for {desc or command}")
+            else:
+                print(f"Note: pip command not supported by uv pip; falling back to pip for {desc or command}")
+
+    return run(fallback_command, desc=desc, errdesc=errdesc, custom_env=custom_env, live=live)
+
+
+def _run_torch_command(torch_command, custom_env=None, live=default_pip_live):
+    fallback_cmd = f'"{python}" -m {torch_command}'
+    stripped = torch_command.strip()
+    if stripped.startswith(("pip ", "pip\t")):
+        pip_subcmd = stripped[3:].lstrip()
+        return _run_pip_command(
+            pip_subcmd,
+            desc="Installing torch and torchvision",
+            errdesc="Couldn't install torch",
+            live=live,
+            custom_env=custom_env,
+            append_install_defaults=False,
+            fallback_command=fallback_cmd,
+        )
+    return run(
+        fallback_cmd,
+        "Installing torch and torchvision",
+        "Couldn't install torch",
+        custom_env=custom_env,
+        live=live,
+    )
+
+
 def run_pip(command, desc=None, live=default_pip_live, custom_env=None):
     if args.skip_install:
         return
 
-    index_url_line = f' --index-url {index_url}' if index_url != '' else ''
-    return run(f'"{python}" -m pip {command} --prefer-binary{index_url_line}', desc=f"Installing {desc}", errdesc=f"Couldn't install {desc}", custom_env=custom_env, live=live)
+    return _run_pip_command(
+        command,
+        desc=f"Installing {desc}",
+        errdesc=f"Couldn't install {desc}",
+        live=live,
+        custom_env=custom_env,
+        append_install_defaults=True,
+    )
 
 
 def run_python_check(code: str) -> tuple[bool, str]:
@@ -281,8 +536,12 @@ def run_extension_installer(extension_dir):
         if not os.path.isfile(requirements_file):
             requirements_file = os.path.join(script_path, requirements_file)
         if os.path.isfile(requirements_file):
-            # pip splits PIP_CONSTRAINT on whitespace, so pass the path as a file URI
-            env['PIP_CONSTRAINT'] = f"{env.get('PIP_CONSTRAINT', '')} {Path(requirements_file).resolve().as_uri()}".strip()
+            # pip and uv split PIP_CONSTRAINT / UV_CONSTRAINT on whitespace, so pass the path as a file URI
+            req_uri = Path(requirements_file).resolve().as_uri()
+            env['PIP_CONSTRAINT'] = _merge_constraint_var(env.get('PIP_CONSTRAINT', ''), req_uri)
+            env['UV_CONSTRAINT'] = _merge_constraint_var(env.get('UV_CONSTRAINT', ''), req_uri)
+        if use_uv_enabled() and not env.get('USE_UV', '').strip():
+            env['USE_UV'] = '1'
 
         stdout = run(f'"{python}" "{path_installer}"', errdesc=f"Error running install.py for extension {extension_dir}", custom_env=env, live=default_pip_live).strip()
         if stdout:
@@ -437,8 +696,10 @@ def prepare_environment():
     constraint_env = None
     if os.path.isfile(requirements_file):
         constraint_env = os.environ.copy()
-        # pip splits PIP_CONSTRAINT on whitespace, so pass the path as a file URI
-        constraint_env['PIP_CONSTRAINT'] = f"{constraint_env.get('PIP_CONSTRAINT', '')} {Path(requirements_file).resolve().as_uri()}".strip()
+        # pip and uv split PIP_CONSTRAINT / UV_CONSTRAINT on whitespace, so pass the path as a file URI
+        req_uri = Path(requirements_file).resolve().as_uri()
+        constraint_env['PIP_CONSTRAINT'] = _merge_constraint_var(constraint_env.get('PIP_CONSTRAINT', ''), req_uri)
+        constraint_env['UV_CONSTRAINT'] = _merge_constraint_var(constraint_env.get('UV_CONSTRAINT', ''), req_uri)
 
     xformers_package = os.environ.get('XFORMERS_PACKAGE', '--index-url https://download.pytorch.org/whl/cu134 xformers==0.0.36 mslk==1.4.0')
     clip_package = os.environ.get('CLIP_PACKAGE', "https://github.com/openai/CLIP/archive/d05afc436d78f1c48dc0dbf8e5980a9d471f35f6.zip")
@@ -463,13 +724,19 @@ def prepare_environment():
     print(f"Python {sys.version}")
     print(f"Version: {tag}")
     print(f"Commit hash: {commit}")
+    if use_uv_enabled():
+        uv_bin = find_uv()
+        if uv_bin:
+            print(f"Package installer: uv ({uv_bin})")
+        else:
+            print("Warning: uv requested (USE_UV/--use-uv) but not found on PATH; falling back to pip")
 
     if args.reinstall_torch or not is_installed("torch") or not is_installed("torchvision"):
         if needs_legacy_torch():
             print("GPU older than Turing detected: installing torch 2.14.1 (cu126), the last build that supports it")
             torch_command = "pip install torch==2.14.1 torchvision==0.29.1 --extra-index-url https://download.pytorch.org/whl/cu126"
         torch_env = constraint_env if 'TORCH_COMMAND' not in os.environ else None
-        run(f'"{python}" -m {torch_command}', "Installing torch and torchvision", "Couldn't install torch", custom_env=torch_env, live=default_pip_live)
+        _run_torch_command(torch_command, custom_env=torch_env, live=default_pip_live)
         importlib.invalidate_caches()
         startup_timer.record("install torch")
 
@@ -543,11 +810,13 @@ def prepare_environment():
         except importlib.metadata.PackageNotFoundError:
             legacy_rs_dist = None
         if legacy_rs_dist is not None:
-            run(
-                f'"{python}" -m pip uninstall -y gradio_rangeslider',
+            _run_pip_command(
+                "uninstall -y gradio_rangeslider",
                 desc="Uninstalling legacy gradio_rangeslider",
                 errdesc="Couldn't uninstall legacy gradio_rangeslider",
                 live=default_command_live,
+                append_install_defaults=False,
+                fallback_command=f'"{python}" -m pip uninstall -y gradio_rangeslider',
             )
             importlib.invalidate_caches()
 

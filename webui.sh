@@ -86,6 +86,44 @@ do
     esac
 done
 
+# Optional uv support (opt-in via USE_UV=1/true/yes/on or --use-uv; USE_UV=0/false/no/off forces venv/pip)
+if [[ -n "${USE_UV}" ]]; then
+    export USE_UV
+fi
+if [[ -n "${UV_BIN}" ]]; then
+    export UV_BIN
+fi
+if [[ -n "${UV}" ]]; then
+    export UV
+fi
+
+use_uv=0
+use_uv_env_lower=$(printf '%s' "${USE_UV}" | tr '[:upper:]' '[:lower:]')
+case "${use_uv_env_lower}" in
+    1|true|yes|on)
+        use_uv=1
+        ;;
+    0|false|no|off)
+        use_uv=0
+        ;;
+    "")
+        for arg in ${COMMANDLINE_ARGS} "$@"; do
+            if [[ "${arg}" == "--use-uv" ]]; then
+                use_uv=1
+                break
+            fi
+        done
+        ;;
+esac
+
+uv_cmd="${UV_BIN:-${UV:-uv}}"
+use_uv_venv=0
+if [[ $use_uv -eq 1 ]]; then
+    if [[ -f "${uv_cmd}" && -x "${uv_cmd}" ]] || hash "${uv_cmd}" &>/dev/null; then
+        use_uv_venv=1
+    fi
+fi
+
 # Disable sentry logging
 export ERROR_REPORTING=FALSE
 
@@ -173,7 +211,14 @@ do
     fi
 done
 
-if [[ $use_venv -eq 1 ]] && ! "${python_cmd}" -c "import venv" &>/dev/null
+if [[ $use_uv -eq 1 && $use_uv_venv -eq 0 ]]
+then
+    printf "\n%s\n" "${delimiter}"
+    printf "\e[1m\e[33mWARNING: uv requested (USE_UV/--use-uv) but '%s' was not found; falling back to python -m venv and pip.\e[0m" "${uv_cmd}"
+    printf "\n%s\n" "${delimiter}"
+fi
+
+if [[ $use_venv -eq 1 && $use_uv_venv -eq 0 ]] && ! "${python_cmd}" -c "import venv" &>/dev/null
 then
     printf "\n%s\n" "${delimiter}"
     printf "\e[1m\e[31mERROR: python3-venv is not installed, aborting...\e[0m"
@@ -201,8 +246,19 @@ then
     cd "${install_dir}"/"${clone_dir}"/ || { printf "\e[1m\e[31mERROR: Can't cd to %s/%s/, aborting...\e[0m" "${install_dir}" "${clone_dir}"; exit 1; }
     if [[ ! -d "${venv_dir}" ]]
     then
-        "${python_cmd}" -m venv "${venv_dir}"
-        "${venv_dir}"/bin/python -m pip install --upgrade pip
+        if [[ $use_uv_venv -eq 1 ]]
+        then
+            printf "Creating venv with uv (%s) using %s\n" "${uv_cmd}" "${python_cmd}"
+            if ! "${uv_cmd}" venv --python "${python_cmd}" --seed "${venv_dir}"
+            then
+                printf "\e[1m\e[33mWARNING: uv venv failed, falling back to %s -m venv...\e[0m\n" "${python_cmd}"
+                "${python_cmd}" -m venv "${venv_dir}"
+                "${venv_dir}"/bin/python -m pip install --upgrade pip
+            fi
+        else
+            "${python_cmd}" -m venv "${venv_dir}"
+            "${venv_dir}"/bin/python -m pip install --upgrade pip
+        fi
         first_launch=1
     fi
     # shellcheck source=/dev/null

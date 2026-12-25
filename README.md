@@ -62,6 +62,8 @@ git pull
 
 Other Python versions, the torch build the launcher installs, older GPUs, CUDA 11, xformers, DirectML and Intel Arc: see [docs/advanced_install.md](docs/advanced_install.md).
 
+Optional faster installs with [uv](https://docs.astral.sh/uv/): install `uv` on your `PATH`, then set `export USE_UV=1` in `webui-user.sh` (Linux/macOS), `set USE_UV=1` in `webui-user.bat` (Windows), or add `--use-uv` to `COMMANDLINE_ARGS`. Venv creation (`uv venv --seed`) and package installs will use `uv` and fall back to `venv`/`pip` automatically if `uv` is unavailable or an extension uses a pip-only flag (see [docs/advanced_install.md](docs/advanced_install.md#using-uv)).
+
 Optional: with the `nvidia-vfx` package (0.2.0.0 or later, a CUDA 13 torch, an RTX GPU and the driver NVIDIA asks for) installed in the venv, RTX Video Super Resolution appears among the upscalers, also for the frames of a video. An older `nvidia-vfx` is ignored with a warning in the log. It is not verified yet.
 
 # Backend: comfy/
@@ -247,6 +249,8 @@ Some extra flags that can help with performance or save VRAM, or more, depending
 
     --use-ipex
         Use Intel XPU as the torch device and install the PyTorch XPU build.
+    --use-uv
+        Use uv for faster venv creation and package installs when available (can also be enabled via USE_UV=1, disabled via USE_UV=0, or pointed to a custom binary with UV_BIN).
     --pytorch-deterministic
         Make pytorch use slower deterministic algorithms when it can. This might not make images deterministic in all cases.
 
