@@ -301,6 +301,45 @@ class CompiledApplyModel:
             comfy.utils.set_attr(executor.class_obj, "diffusion_model", original)
 
 
+def _apply_inductor_tuning_options(options):
+    from torch._inductor import config as inductor_config
+
+    conv_env = os.environ.get("REFORGE_COMPILE_CONV_BACKENDS", "").strip()
+    if conv_env:
+        if hasattr(inductor_config, "max_autotune_conv_backends"):
+            options["max_autotune_conv_backends"] = conv_env.upper()
+    elif (
+        options.get("max_autotune")
+        and getattr(torch.version, "cuda", None)
+        and not getattr(torch.version, "hip", None)
+        and hasattr(inductor_config, "max_autotune_conv_backends")
+    ):
+        # Triton conv2d templates lose 2-10x to cuDNN on NVIDIA CUDA while wasting minutes of autotuning.
+        options.setdefault("max_autotune_conv_backends", "ATEN")
+
+    cpp_wrapper_env = os.environ.get("REFORGE_COMPILE_CPP_WRAPPER", "").strip().lower()
+    if cpp_wrapper_env in ("1", "true", "yes", "on") and hasattr(inductor_config, "cpp_wrapper"):
+        options["cpp_wrapper"] = True
+    elif cpp_wrapper_env in ("0", "false", "no", "off") and hasattr(inductor_config, "cpp_wrapper"):
+        options["cpp_wrapper"] = False
+
+    realize_env = os.environ.get("REFORGE_COMPILE_REALIZE_READS", "").strip()
+    if realize_env and hasattr(inductor_config, "realize_reads_threshold"):
+        try:
+            val = int(realize_env)
+        except ValueError:
+            logging.warning("torch.compile: ignoring invalid REFORGE_COMPILE_REALIZE_READS=%r", realize_env)
+        else:
+            if val > 0:
+                options["realize_reads_threshold"] = val
+            else:
+                logging.warning("torch.compile: ignoring non-positive REFORGE_COMPILE_REALIZE_READS=%r", realize_env)
+
+    gemm_env = os.environ.get("REFORGE_COMPILE_GEMM_BACKENDS", "").strip()
+    if gemm_env and hasattr(inductor_config, "max_autotune_gemm_backends"):
+        options["max_autotune_gemm_backends"] = gemm_env.upper()
+
+
 def compile_kwargs(cmd_args, sage, family=None):
     config = settings(cmd_args)
     backend = config.backend
@@ -329,6 +368,7 @@ def compile_kwargs(cmd_args, sage, family=None):
                     reason = "torch.compile CUDA graphs is off in Settings" if config.cudagraphs_setting else "--torch-compile-cudagraphs is not set"
                 logging.warning("torch.compile: CUDA graphs of %s are turned off because %s (triton.cudagraphs=False)", " and ".join(sources), reason)
             options["triton.cudagraphs"] = False
+        _apply_inductor_tuning_options(options)
     static = config.static
     print(f"torch.compile: {backend} backend, options {options}" + (", static shapes" if static else ""))
     options["guard_filter_fn"] = skip_step_guards

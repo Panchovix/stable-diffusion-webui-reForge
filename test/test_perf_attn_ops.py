@@ -831,6 +831,94 @@ with tempfile.TemporaryDirectory() as data:
         and ck_c_strides == [(1, 1, 1)]
     )
 
+    # 22. torch_compile P0 NVIDIA max_autotune_conv_backends=ATEN + HIP exclusion + P1 A/B env knobs + CPU cpp_wrapper dynamic custom_op smoke
+    import contextlib as _cl2
+    import io as _io2
+    from modules_forge import args_parser as _ap
+
+    _tc_env_keys = (
+        "REFORGE_COMPILE_CONV_BACKENDS",
+        "REFORGE_COMPILE_CPP_WRAPPER",
+        "REFORGE_COMPILE_REALIZE_READS",
+        "REFORGE_COMPILE_GEMM_BACKENDS",
+    )
+
+    def _tc_opts(*flags, env=None, cuda="13.4", hip=None):
+        ca = _ap.parser.parse_known_args(list(flags))[0]
+        clean = {k: v for k, v in os.environ.items() if k not in _tc_env_keys}
+        if env:
+            clean.update(env)
+        with mock.patch.dict(os.environ, clean, clear=True), \
+             mock.patch.object(torch.version, "cuda", cuda), \
+             mock.patch.object(torch.version, "hip", hip), \
+             _cl2.redirect_stdout(_io2.StringIO()):
+            kw = torch_compile.compile_kwargs(ca, False)
+        return kw["options"]
+
+    o_nv_ma = _tc_opts("--torch-compile-mode", "max-autotune")
+    o_hip_ma = _tc_opts("--torch-compile-mode", "max-autotune", cuda="13.4", hip="6.3")
+    o_ab = _tc_opts(
+        "--torch-compile-mode", "max-autotune",
+        env={
+            "REFORGE_COMPILE_CONV_BACKENDS": "ATEN",
+            "REFORGE_COMPILE_CPP_WRAPPER": "1",
+            "REFORGE_COMPILE_REALIZE_READS": "2",
+            "REFORGE_COMPILE_GEMM_BACKENDS": "ATEN",
+        },
+    )
+
+    @torch.library.custom_op("reforge_test_cppw::scale_custom", mutates_args=())
+    def _scale_custom(x: torch.Tensor, scale: float = 0.5) -> torch.Tensor:
+        return x * scale
+
+    @_scale_custom.register_fake
+    def _scale_custom_fake(x: torch.Tensor, scale: float = 0.5) -> torch.Tensor:
+        return torch.empty_like(x)
+
+    class _DynCustomMod(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(16, 16)
+
+        def forward(self, x):
+            return _scale_custom(self.lin(x), 0.5) + x
+
+    _dm = _DynCustomMod().eval()
+    _x1 = torch.randn(2, 8, 16, generator=gen)
+    _x2 = torch.randn(2, 12, 16, generator=gen)
+    torch._dynamo.reset()
+    with tempfile.TemporaryDirectory() as _icache, mock.patch.dict(os.environ, {"TORCHINDUCTOR_CACHE_DIR": _icache}):
+        _cm = torch.compile(
+            _dm,
+            backend="inductor",
+            options={
+                "cpp_wrapper": True,
+                "realize_reads_threshold": 2,
+                "max_autotune_conv_backends": "ATEN",
+                "max_autotune_gemm_backends": "ATEN",
+            },
+        )
+        torch._dynamo.mark_dynamic(_x1, 1)
+        with torch.no_grad():
+            _y1 = _cm(_x1)
+            _y2 = _cm(_x2)
+            _r1 = _dm(_x1)
+            _r2 = _dm(_x2)
+    torch._dynamo.reset()
+    checks["torch_compile P0 NVIDIA conv=ATEN, HIP exclusion, P1 A/B env knobs & CPU cpp_wrapper dynamic custom_op"] = (
+        o_nv_ma.get("max_autotune_conv_backends") == "ATEN"
+        and "cpp_wrapper" not in o_nv_ma
+        and "realize_reads_threshold" not in o_nv_ma
+        and "max_autotune_gemm_backends" not in o_nv_ma
+        and "max_autotune_conv_backends" not in o_hip_ma
+        and o_ab.get("max_autotune_conv_backends") == "ATEN"
+        and o_ab.get("cpp_wrapper") is True
+        and o_ab.get("realize_reads_threshold") == 2
+        and o_ab.get("max_autotune_gemm_backends") == "ATEN"
+        and torch.allclose(_y1, _r1, atol=1e-5, rtol=1e-5)
+        and torch.allclose(_y2, _r2, atol=1e-5, rtol=1e-5)
+    )
+
     return checks
 
 
