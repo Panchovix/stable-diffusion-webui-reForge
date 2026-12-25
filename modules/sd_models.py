@@ -312,6 +312,128 @@ def _wrap_storage_read_error(path, exc):
     return OSError(msg)
 
 
+DEFAULT_CLASSIC_CHECKPOINT_URL = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
+DEFAULT_CLASSIC_CHECKPOINT_NAME = "NoobAI-XL-v1.1.safetensors"
+
+# Downloaded in dependency order (VAE -> TE -> DiT) so an interrupted or failed
+# download leaves dit_entries empty and automatically resumes on the next launch
+# without re-downloading files that already finished.
+DEFAULT_ANIMA_FILES = (
+    (
+        "vae",
+        "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors",
+        "qwen_image_vae.safetensors",
+    ),
+    (
+        "text_encoder",
+        "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors",
+        "qwen_3_06b_base.safetensors",
+    ),
+    (
+        "diffusion_model",
+        "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-base-v1.0.safetensors",
+        "anima-base-v1.0.safetensors",
+    ),
+)
+
+
+def _find_existing_role_file(role, filename, search_roots, entries):
+    roots = model_dirs.dedupe_real(search_roots)
+    for root in roots:
+        candidate = os.path.join(root, filename)
+        try:
+            if model_dirs.is_path_volume_available(candidate, fresh=False) and os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
+                return candidate
+        except OSError:
+            continue
+
+    target_base = filename.lower()
+    target_stem = os.path.splitext(filename)[0].lower()
+    for entry in (entries or {}).values():
+        fpath = entry.get("file")
+        if not fpath:
+            continue
+        if model_dirs.matching_root(os.path.abspath(fpath), roots) is None:
+            continue
+        base = os.path.basename(fpath).lower()
+        stem = os.path.splitext(base)[0]
+        if base == target_base or (stem == target_stem and entry.get("role") == role):
+            try:
+                if model_dirs.is_path_volume_available(fpath, fresh=False) and os.path.isfile(fpath) and os.path.getsize(fpath) > 0:
+                    return fpath
+            except OSError:
+                continue
+    return None
+
+
+def _pick_default_download_dir(configured_dirs, default_dir, role):
+    seen = set()
+    for raw in [*configured_dirs, default_dir]:
+        if not raw:
+            continue
+        key = catalog_scan.normalize_origin_key(raw)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        st = model_dirs.probe_path(raw, check_write=True, role=role)
+        if st.ok:
+            return st.normalized
+        if raw == default_dir:
+            model_dirs._warn_once(st, context="model download dir")
+    return None
+
+
+def _download_default_anima_models(entries, diff_dirs, te_dirs, vae_dirs):
+    default_dirs = {
+        "diffusion_model": os.path.join(paths.models_path, "diffusion_models"),
+        "text_encoder": os.path.join(paths.models_path, "text_encoders"),
+        "vae": os.path.join(paths.models_path, "VAE"),
+    }
+    configured_dirs = {
+        "diffusion_model": diff_dirs,
+        "text_encoder": te_dirs,
+        "vae": vae_dirs,
+    }
+    search_roots = {
+        "diffusion_model": [*diff_dirs, os.path.join(paths.models_path, "diffusion_models"), os.path.join(paths.models_path, "unet")],
+        "text_encoder": [*te_dirs, os.path.join(paths.models_path, "text_encoders")],
+        "vae": [*vae_dirs, os.path.join(paths.models_path, "VAE"), os.path.join(paths.models_path, "vae")],
+    }
+
+    pending = []
+    for role, url, filename in DEFAULT_ANIMA_FILES:
+        if role != "diffusion_model":
+            existing = _find_existing_role_file(role, filename, search_roots[role], entries)
+            if existing is not None:
+                log.info("[sd_models] Default Anima %s '%s' already present at '%s'; skipping download.", role, filename, existing)
+                continue
+        pending.append((role, url, filename))
+
+    if not pending:
+        return {}
+
+    needed_names = ", ".join(filename for _role, _url, filename in pending)
+    print(f"[sd_models] No checkpoints or diffusion models found. Downloading default Anima Base 1.0 files: {needed_names}")
+
+    downloaded = {}
+    for role, url, filename in pending:
+        target_dir = _pick_default_download_dir(configured_dirs[role], default_dirs[role], role)
+        if not target_dir:
+            log.warning("[sd_models] Skipping remaining default Anima downloads because target directory for %s is unavailable.", role)
+            return downloaded
+        try:
+            path = modelloader.load_file_from_url(url, model_dir=target_dir, file_name=filename)
+        except Exception as exc:
+            log.warning("[sd_models] Failed downloading default Anima %s '%s' into '%s': %s", role, filename, target_dir, exc)
+            return downloaded
+        if not path:
+            log.warning("[sd_models] Default Anima %s download returned empty path; stopping remaining downloads.", role)
+            return downloaded
+        downloaded[role] = path
+
+    return downloaded
+
+
 def list_models(*, _retry_for=None):
     """Build a new snapshot. A recovery belongs to the original build, never a newer Refresh."""
     global checkpoints_list, checkpoint_aliases, checkpoint_alisases
@@ -330,10 +452,12 @@ def list_models(*, _retry_for=None):
             except OSError as exc:
                 log.warning("[sd_models] Cannot access --ckpt path '%s': %s", cmd_ckpt, exc)
 
-    if _retry_for is not None or shared.cmd_opts.no_download_sd_model or cmd_ckpt != shared.sd_model_file or cmd_ckpt_exists:
-        model_url = None
-    else:
-        model_url = "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/main/NoobAI-XL-v1.1.safetensors"
+    allow_default_download = not (
+        _retry_for is not None
+        or shared.cmd_opts.no_download_sd_model
+        or cmd_ckpt != shared.sd_model_file
+        or cmd_ckpt_exists
+    )
 
     ckpt_dirs = model_dirs.ckpt_extra_dirs()
     diff_dirs = model_dirs.diffusion_models_dirs()
@@ -410,7 +534,7 @@ def list_models(*, _retry_for=None):
         dit_entries = model_index.diffusion_models(entries)
 
     downloaded_models = []
-    if model_url is not None and len(scanned_ckpts) == 0:
+    if allow_default_download and len(scanned_ckpts) == 0:
         offline_reasons = []
         for res in scan_results:
             if res.status == "ok":
@@ -429,15 +553,25 @@ def list_models(*, _retry_for=None):
         for st in model_dirs.unavailable_dirs(diff_dirs, role="diffusion_model"):
             offline_reasons.append(f"{st.raw} [{st.code}]")
 
+        te_dirs = []
+        vae_dirs = []
         if shared.opts.dit_checkpoints:
-            for h in catalog_scan.has_unhealthy_origins("model_index", diff_dirs):
+            te_dirs = model_dirs.text_encoders_dirs()
+            vae_dirs = model_dirs.vae_dirs()
+            for st in model_dirs.unavailable_dirs(te_dirs, role="text_encoder"):
+                offline_reasons.append(f"{st.raw} [{st.code}]")
+            for st in model_dirs.unavailable_dirs(vae_dirs, role="vae"):
+                offline_reasons.append(f"{st.raw} [{st.code}]")
+            for h in catalog_scan.has_unhealthy_origins("model_index", [*diff_dirs, *te_dirs, *vae_dirs]):
                 code_desc = h.code if h.code and h.code != "ok" else h.status
                 offline_reasons.append(f"{h.origin} [{code_desc}]")
-            default_diff_dirs = [
+            default_role_dirs = [
                 os.path.join(paths.models_path, "diffusion_models"),
                 os.path.join(paths.models_path, "unet"),
+                os.path.join(paths.models_path, "text_encoders"),
+                os.path.join(paths.models_path, "VAE"),
             ]
-            for h in catalog_scan.has_unhealthy_origins("model_index", default_diff_dirs):
+            for h in catalog_scan.has_unhealthy_origins("model_index", default_role_dirs):
                 if h.status == "unavailable" and h.code == "missing":
                     continue
                 code_desc = h.code if h.code and h.code != "ok" else h.status
@@ -449,9 +583,21 @@ def list_models(*, _retry_for=None):
             msg = f"[sd_models] Skipping automatic default checkpoint download because configured model directories are currently unavailable or failed scanning: {offline_desc}"
             log.warning(msg)
             print(msg, file=sys.stderr)
-            model_url = None
         elif dit_entries:
-            model_url = None
+            pass
+        elif shared.opts.dit_checkpoints:
+            downloaded_anima = _download_default_anima_models(entries, diff_dirs, te_dirs, vae_dirs)
+            if downloaded_anima:
+                model_dirs.invalidate_probe_cache(clear_scan_state=False)
+                entries = model_index.index()
+                dit_entries = model_index.diffusion_models(entries)
+                if "text_encoder" in downloaded_anima:
+                    te_was_loaded = "modules.sd_text_encoder" in sys.modules
+                    from modules import sd_text_encoder
+                    if te_was_loaded:
+                        sd_text_encoder.list_text_encoders()
+                if "vae" in downloaded_anima:
+                    sd_vae.refresh_vae_list()
         else:
             available_ckpt_dirs = [
                 extra_origin_raw[res.origin]
@@ -460,10 +606,10 @@ def list_models(*, _retry_for=None):
             ]
             downloaded_models = modelloader.load_models(
                 model_path=model_path,
-                model_url=model_url,
+                model_url=DEFAULT_CLASSIC_CHECKPOINT_URL,
                 command_path=available_ckpt_dirs,
                 ext_filter=[".ckpt", ".safetensors"],
-                download_name="NoobAI-XL-v1.1.safetensors",
+                download_name=DEFAULT_CLASSIC_CHECKPOINT_NAME,
                 ext_blacklist=[".vae.ckpt", ".vae.safetensors"],
             )
 
