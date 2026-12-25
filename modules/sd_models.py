@@ -817,7 +817,7 @@ def read_state_dict(checkpoint_file, print_global_state=False, map_location=None
                 pl_sd = safetensors.torch.load_file(checkpoint_file, device=device)
             else:
                 dev_obj = torch.device(device) if isinstance(device, str) else device
-                with safetensors.safe_open(checkpoint_file, framework="pt", device=dev_obj.type) as fh:
+                with safetensors.safe_open(checkpoint_file, framework="pt", device=str(dev_obj)) as fh:
                     pl_sd = {k: fh.get_tensor(k).to(device=dev_obj, copy=True) for k in fh.keys()}
         else:
             from modules import safe
@@ -999,6 +999,9 @@ def complete_model_teardown(model):
             pass
     
     forge_memory.invalidate_param_mode_cache()
+    from modules_forge import native_pipeline, sampling_host
+    native_pipeline.clear_cond_cache()
+    sampling_host.clear_row_conds_cache()
     gc.collect()
 
     print(f"Model teardown completed")

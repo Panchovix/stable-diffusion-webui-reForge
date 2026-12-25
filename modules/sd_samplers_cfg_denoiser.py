@@ -64,9 +64,11 @@ class CFGDenoiser(torch.nn.Module):
         self._refiner_cfg_scale = None
         self._refiner_cfg_applied = False
         self._refiner_stage_done = False
-        self._cached_base_mo_key = None
+        self._cached_base_mo_refs = None
         self._cached_base_mo = None
         self._cached_blend_masks = None
+        from modules_forge import sampling_host
+        self._row_conds_cache = sampling_host.RowCondsPassCache()
 
     @property
     def inner_model(self):
@@ -179,13 +181,19 @@ class CFGDenoiser(torch.nn.Module):
                 noisy_initial_latent = self.init_latent
             if noisy_initial_latent is not None and (noisy_initial_latent.device != current_latent.device or noisy_initial_latent.dtype != current_latent.dtype):
                 noisy_initial_latent = noisy_initial_latent.to(device=current_latent.device, dtype=current_latent.dtype)
-            mkey = (id(self.nmask), id(self.mask), current_latent.device, current_latent.dtype)
-            if self._cached_blend_masks is not None and self._cached_blend_masks[0] == mkey:
-                nmask, mask = self._cached_blend_masks[1]
+            cached_bm = self._cached_blend_masks
+            if (
+                cached_bm is not None
+                and cached_bm[0] is self.nmask
+                and cached_bm[1] is self.mask
+                and cached_bm[2] == current_latent.device
+                and cached_bm[3] == current_latent.dtype
+            ):
+                nmask, mask = cached_bm[4]
             else:
                 nmask = self.nmask.to(device=current_latent.device, dtype=current_latent.dtype) if (self.nmask.device != current_latent.device or self.nmask.dtype != current_latent.dtype) else self.nmask
                 mask = self.mask.to(device=current_latent.device, dtype=current_latent.dtype) if (self.mask.device != current_latent.device or self.mask.dtype != current_latent.dtype) else self.mask
-                self._cached_blend_masks = (mkey, (nmask, mask))
+                self._cached_blend_masks = (self.nmask, self.mask, current_latent.device, current_latent.dtype, (nmask, mask))
             blended_latent = torch.lerp(noisy_initial_latent, current_latent, nmask)
 
             if self.p.scripts is not None:
@@ -245,20 +253,20 @@ class CFGDenoiser(torch.nn.Module):
         extra_concat_condition = unet_obj.extra_concat_condition
         kw_mo = kwargs.get('model_options', None)
         eps_scaling = bool(opts.epsilon_scaling_enabled)
-        base_mo_key = (
-            id(unet_obj),
-            id(unet_obj.model_options),
+        base_mo_refs = (unet_obj, unet_obj.model_options, unet_obj.wrappers, unet_obj.callbacks, kw_mo, self.sample_sigmas)
+        base_mo_meta = (
             len(unet_obj.model_options),
-            id(unet_obj.wrappers),
             len(unet_obj.wrappers),
-            id(unet_obj.callbacks),
             len(unet_obj.callbacks),
-            id(kw_mo),
             len(kw_mo) if kw_mo else 0,
             eps_scaling,
-            id(self.sample_sigmas),
         )
-        if self._cached_base_mo_key == base_mo_key and self._cached_base_mo is not None:
+        if (
+            self._cached_base_mo_refs is not None
+            and self._cached_base_mo is not None
+            and self._cached_base_mo_refs[1] == base_mo_meta
+            and all(a is b for a, b in zip(self._cached_base_mo_refs[0], base_mo_refs))
+        ):
             base_mo, base_to, base_pre, base_post = self._cached_base_mo
             model_options = dict(base_mo)
             model_options["transformer_options"] = dict(base_to)
@@ -281,8 +289,9 @@ class CFGDenoiser(torch.nn.Module):
             if eps_scaling:
                 post_fns = list(model_options.get("sampler_post_cfg_function", [])) + [forge_sampler.epsilon_scaling_post_cfg]
                 model_options["sampler_post_cfg_function"] = post_fns
-            self._cached_base_mo_key = base_mo_key
+            self._cached_base_mo_refs = (base_mo_refs, base_mo_meta)
             self._cached_base_mo = (dict(model_options), dict(transformer_options), list(pre_fns), list(post_fns) if post_fns is not None else None)
+        model_options["_reforge_row_conds_cache"] = self._row_conds_cache
         seed = self.p.seeds[0]
 
         if denoiser_params.text_uncond is None:

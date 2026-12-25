@@ -425,6 +425,15 @@ class Sampler:
             return self.last_latent
         except InterruptedException:
             return self.last_latent
+        finally:
+            cfg = self.model_wrap_cfg
+            if cfg is not None:
+                rc = getattr(cfg, "_row_conds_cache", None)
+                if rc is not None and hasattr(rc, "entry"):
+                    rc.entry = None
+                cfg._cached_blend_masks = None
+                cfg._cached_base_mo = None
+                cfg._cached_base_mo_refs = None
 
     def number_of_needed_noises(self, p):
         return p.steps

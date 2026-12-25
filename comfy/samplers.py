@@ -642,22 +642,20 @@ class KSamplerX0Inpaint:
     def __init__(self, model, sigmas):
         self.inner_model = model
         self.sigmas = sigmas
-        self._cached_mask_key = None
+        self._cached_src_mask = None
+        self._cached_mask_meta = None
         self._cached_mask = None
-        self._cached_latent_mask = None
 
     def _mask_for(self, denoise_mask, dtype, device, dynamic):
-        if not dynamic:
-            key = (id(denoise_mask), dtype, device)
-            if self._cached_mask_key == key:
-                return self._cached_mask, self._cached_latent_mask
+        meta = (dtype, device)
+        if not dynamic and self._cached_src_mask is denoise_mask and self._cached_mask_meta == meta:
+            return self._cached_mask
         mask = denoise_mask.to(device=device, dtype=dtype) if (denoise_mask.dtype != dtype or denoise_mask.device != device) else denoise_mask
-        latent_mask = None
         if not dynamic:
-            self._cached_mask_key = (id(denoise_mask), dtype, device)
+            self._cached_src_mask = denoise_mask
+            self._cached_mask_meta = meta
             self._cached_mask = mask
-            self._cached_latent_mask = None
-        return mask, latent_mask
+        return mask
 
     def __call__(self, x, sigma, denoise_mask, model_options={}, seed=None):
         dynamic_mask = False
@@ -670,7 +668,7 @@ class KSamplerX0Inpaint:
                 latent_mask = 1. - denoise_mask
                 x = x * denoise_mask + scaled * latent_mask
             else:
-                mask_x, _ = self._mask_for(denoise_mask, x.dtype, x.device, dynamic_mask)
+                mask_x = self._mask_for(denoise_mask, x.dtype, x.device, dynamic_mask)
                 scaled_x = scaled.to(device=x.device, dtype=x.dtype) if (scaled.dtype != x.dtype or scaled.device != x.device) else scaled
                 x = torch.lerp(scaled_x, x, mask_x)
         out = self.inner_model(x, sigma, model_options=model_options, seed=seed)
@@ -679,7 +677,7 @@ class KSamplerX0Inpaint:
                 latent_mask = 1. - denoise_mask
                 out = out * denoise_mask + self.latent_image * latent_mask
             else:
-                mask_out, _ = self._mask_for(denoise_mask, out.dtype, out.device, dynamic_mask)
+                mask_out = self._mask_for(denoise_mask, out.dtype, out.device, dynamic_mask)
                 base_out = self.latent_image.to(device=out.device, dtype=out.dtype) if (self.latent_image.dtype != out.dtype or self.latent_image.device != out.device) else self.latent_image
                 out = torch.lerp(base_out, out, mask_out)
         return out

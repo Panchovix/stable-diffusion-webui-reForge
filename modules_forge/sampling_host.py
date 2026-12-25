@@ -274,7 +274,36 @@ def _control_needs_full_batch(conds, batch_size):
 
 
 _ROW_UUID_CACHE: dict[tuple[object, int], object] = {}
-_ROW_CONDS_CACHE: dict[int, tuple[tuple, list]] = {}
+
+
+class RowCondsPassCache:
+    """Pass-scoped holder (non-dict so `copy_nested_dicts` preserves reference identity across `model_options` clones)."""
+
+    __slots__ = ("entry",)
+
+    def __init__(self):
+        self.entry = None
+
+
+def _get_pass_row_cache_local():
+    import threading
+
+    global _PASS_ROW_CACHE
+    if _PASS_ROW_CACHE is None:
+        _PASS_ROW_CACHE = threading.local()
+    return _PASS_ROW_CACHE
+
+
+_PASS_ROW_CACHE = None
+
+
+def clear_row_conds_cache():
+    _ROW_UUID_CACHE.clear()
+    if _PASS_ROW_CACHE is not None:
+        cur = getattr(_PASS_ROW_CACHE, "cache", None)
+        if isinstance(cur, RowCondsPassCache):
+            cur.entry = None
+        _PASS_ROW_CACHE.cache = None
 
 
 def _row_uuid(base_uuid, row: int):
@@ -290,41 +319,57 @@ def _row_uuid(base_uuid, row: int):
     return cached
 
 
-def _conds_row_cache_key(conds, batch_size: int):
-    sig = [batch_size]
+def _conds_row_cache_sig(conds, batch_size: int):
+    """Return `(scalar_sig, ref_tuple)` using live object references (never bare `id()`) to prevent ABA reuse."""
+    scalars = [batch_size]
+    refs = []
     for cond in conds:
         if cond is None:
-            sig.append(None)
+            scalars.append(None)
             continue
-        items = []
+        c_scalars = []
         for x in cond:
             if not isinstance(x, dict):
                 return None
+            refs.append(x)
             mc = x.get('model_conds')
-            mc_sig = tuple(
-                (mk, id(mv), id(mv.cond) if hasattr(mv, 'cond') else None)
-                for mk, mv in mc.items()
-            ) if isinstance(mc, dict) else None
-            items.append((
-                id(x),
+            mc_keys = None
+            if isinstance(mc, dict):
+                mc_keys = tuple(mc.keys())
+                for mv in mc.values():
+                    refs.append(mv)
+                    if hasattr(mv, 'cond'):
+                        refs.append(mv.cond)
+            refs.append(x.get('cross_attn'))
+            refs.append(x.get('pooled_output'))
+            refs.append(x.get('mask'))
+            refs.append(x.get('control'))
+            c_scalars.append((
                 x.get('uuid'),
                 x.get('_batch_row'),
-                mc_sig,
-                id(x.get('cross_attn')),
-                id(x.get('pooled_output')),
-                id(x.get('mask')),
-                id(x.get('control')),
+                mc_keys,
                 x.get('strength'),
                 x.get('timestep_start'),
                 x.get('timestep_end'),
                 len(x),
             ))
-        sig.append(tuple(items))
-    return tuple(sig)
+        scalars.append(tuple(c_scalars))
+    return tuple(scalars), tuple(refs)
+
+
+def _row_sig_matches(cur_sig, cached_sig) -> bool:
+    if cur_sig is None or cached_sig is None:
+        return False
+    cur_scalars, cur_refs = cur_sig
+    cached_scalars, cached_refs = cached_sig
+    return (
+        cur_scalars == cached_scalars
+        and len(cur_refs) == len(cached_refs)
+        and all(a is b for a, b in zip(cur_refs, cached_refs))
+    )
 
 
 def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_options):
-    import threading
     import uuid
     import torch
     import comfy.conds
@@ -340,10 +385,22 @@ def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_
     if not has_rows and _control_needs_full_batch(conds, batch_size):
         return executor(model, conds, x_in, timestep, model_options)
 
-    tid = threading.get_ident()
-    cache_key = _conds_row_cache_key(conds, batch_size)
-    cached_entry = _ROW_CONDS_CACHE.get(tid) if cache_key is not None else None
-    if cached_entry is not None and cached_entry[0] == cache_key:
+    # Use a pass-scoped cache (on model_options or active sample_native scope); never retain GPU tensors globally.
+    pass_cache = None
+    if isinstance(model_options, dict) and '_reforge_row_conds_cache' in model_options:
+        pass_cache = model_options['_reforge_row_conds_cache']
+    else:
+        tls = _get_pass_row_cache_local()
+        pass_cache = getattr(tls, 'cache', None)
+
+    cur_sig = _conds_row_cache_sig(conds, batch_size) if pass_cache is not None else None
+    if isinstance(pass_cache, RowCondsPassCache):
+        cached_entry = pass_cache.entry
+    elif isinstance(pass_cache, dict):
+        cached_entry = pass_cache.get('entry')
+    else:
+        cached_entry = None
+    if cached_entry is not None and _row_sig_matches(cur_sig, cached_entry[0]):
         pre_sliced_rows = cached_entry[1]
     else:
         pre_sliced_rows = []
@@ -377,10 +434,11 @@ def parallel_rows_calc_cond_batch(executor, model, conds, x_in, timestep, model_
                     sliced.append(x_slice)
                 conds_row.append(sliced)
             pre_sliced_rows.append(conds_row)
-        if cache_key is not None:
-            if len(_ROW_CONDS_CACHE) >= 32:
-                _ROW_CONDS_CACHE.clear()
-            _ROW_CONDS_CACHE[tid] = (cache_key, pre_sliced_rows)
+        if pass_cache is not None and cur_sig is not None:
+            if isinstance(pass_cache, RowCondsPassCache):
+                pass_cache.entry = (cur_sig, pre_sliced_rows)
+            elif isinstance(pass_cache, dict):
+                pass_cache['entry'] = (cur_sig, pre_sliced_rows)
 
     per_row_outs = []
     ts_is_batched = isinstance(timestep, torch.Tensor) and timestep.ndim >= 1 and timestep.shape[0] == batch_size
@@ -580,6 +638,11 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
         if interruptible and (shared.state.interrupted or shared.state.skipped):
             raise InterruptedException
 
+    tls = _get_pass_row_cache_local()
+    prev_row_cache = getattr(tls, "cache", None)
+    row_cache = RowCondsPassCache()
+    guider.model_options["_reforge_row_conds_cache"] = row_cache
+    tls.cache = row_cache
     try:
         with comfy_sde_noise(seeds):
             samples = guider.sample(noise, latent, sampler, sigmas, denoise_mask=denoise_mask, callback=step_callback, seed=seed)
@@ -593,6 +656,8 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
         else:
             samples = model.process_latent_out(last_x0)
     finally:
+        row_cache.entry = None
+        tls.cache = prev_row_cache
         dynamic_vram.after_stage()
     return samples.to(device=comfy.model_management.intermediate_device(), dtype=comfy.model_management.intermediate_dtype())
 

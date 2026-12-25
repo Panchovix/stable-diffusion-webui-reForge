@@ -227,16 +227,23 @@ def _extra_network_signature(p):
     return tuple(sig)
 
 
-def _edit_latents_fingerprint(edit_latents):
-    if not edit_latents:
-        return None
-    fp = []
-    for t in edit_latents:
-        if hasattr(t, 'shape') and hasattr(t, 'data_ptr'):
-            fp.append((t.data_ptr(), tuple(t.shape), str(t.dtype), str(t.device)))
-        else:
-            fp.append(id(t))
-    return tuple(fp)
+def _edit_latents_equal(a, b) -> bool:
+    import torch
+
+    if not a and not b:
+        return True
+    if not a or not b or len(a) != len(b):
+        return False
+    for ta, tb in zip(a, b):
+        if ta is tb:
+            continue
+        if not (isinstance(ta, torch.Tensor) and isinstance(tb, torch.Tensor)):
+            return False
+        if ta.shape != tb.shape or ta.dtype != tb.dtype or ta.device != tb.device:
+            return False
+        if not bool(torch.equal(ta, tb)):
+            return False
+    return True
 
 
 def _can_skip_uncond_at_cfg1(p, family, cfg, unet=None, *, is_hr: bool = False) -> bool:
@@ -351,6 +358,7 @@ def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=
     can_cache = (
         bool(getattr(shared.opts, 'persistent_cond_cache', True))
         and family.kind == 'image'
+        and not edit_latents
         and encoder is None
         and vid_encoder is None
         and img_rec is None
@@ -375,7 +383,6 @@ def conds(p, clip, prompt, negative, steps, variant=None, seed=None, on_seconds=
             None if use_zero_neg else negative,
             steps if has_sched else None,
             old if has_sched else None,
-            _edit_latents_fingerprint(edit_latents),
         )
         with _NATIVE_COND_CACHE_LOCK:
             cached = _NATIVE_COND_CACHE.get(cache_key)
@@ -2563,7 +2570,7 @@ def hires(p, family, unet, objects, latent, variant=None, dual=None, firstpass_i
         edit_refs_changed = False
         if getattr(family, 'cls', None) in ('Flux2', 'Anima'):
             hr_edit_refs = edit_references(p, family, objects.clip, vae, size=(width, height), hires=True)
-            edit_refs_changed = _edit_latents_fingerprint(hr_edit_refs) != _edit_latents_fingerprint(base_edit_refs)
+            edit_refs_changed = not _edit_latents_equal(hr_edit_refs, base_edit_refs)
             p._edit_reference_latents = hr_edit_refs
         hr_extra_sig = _extra_network_signature(p)
         route = prompt_route.route(p.sd_model)

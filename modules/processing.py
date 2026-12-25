@@ -1487,7 +1487,7 @@ def process_images_inner(p: StableDiffusionProcessing) -> Processed:
 
             x_samples_ddim = torch.stack(x_samples_ddim).float() if isinstance(x_samples_ddim, list) else x_samples_ddim.float()
             if opts.sampling_host_mode != "nativo" and not native:
-                x_samples_ddim = x_samples_ddim.add_(1.0).mul_(0.5).clamp_(0.0, 1.0)
+                x_samples_ddim = x_samples_ddim.add(1.0).mul_(0.5).clamp_(0.0, 1.0)
 
             del samples_ddim
 

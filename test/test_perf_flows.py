@@ -713,7 +713,7 @@ def run_checks() -> dict[str, bool]:
     t_out = torch.randn(2, 4, 8, 8)
     no_clone_ok = denoiser.combine_denoised(t_out, None, None, 7.0) is t_out
 
-    # 6e. parallel_rows_calc_cond_batch caches per-row sliced conds & uuids across steps
+    # 6e. parallel_rows_calc_cond_batch uses pass-scoped is-identity cache (no global leak, no id() ABA)
     u_base = uuid.uuid4()
     c_tensor = torch.arange(16, dtype=torch.float32).reshape(2, 2, 4)
     conds_in = [[{
@@ -721,24 +721,125 @@ def run_checks() -> dict[str, bool]:
         "model_conds": {"c_crossattn": comfy.conds.CONDRegular(c_tensor)},
     }]]
     seen_uuids = []
+    seen_vals = []
 
     def _fake_exec(model, c_row, xr, tr, mo):
         seen_uuids.append(c_row[0][0]["uuid"])
+        seen_vals.append(float(c_row[0][0]["model_conds"]["c_crossattn"].cond.sum().item()))
         return [xr + 1.0]
 
     x_batch = torch.randn(2, 4, 4, 4)
     ts_batch = torch.tensor([0.5, 0.5])
+    import comfy.model_patcher
+    row_cache = sampling_host.RowCondsPassCache()
+    pass_mo = {"_reforge_row_conds_cache": row_cache}
     with mock.patch.object(sampling_host, "_row_uuid", wraps=sampling_host._row_uuid) as spy_uuid:
-        r_step1 = sampling_host.parallel_rows_calc_cond_batch(_fake_exec, None, conds_in, x_batch, ts_batch, {})
-        r_step2 = sampling_host.parallel_rows_calc_cond_batch(_fake_exec, None, conds_in, x_batch, ts_batch, {})
+        # Must survive create_model_options_clone (copy_nested_dicts) across steps!
+        r_step1 = sampling_host.parallel_rows_calc_cond_batch(_fake_exec, None, conds_in, x_batch, ts_batch, comfy.model_patcher.create_model_options_clone(pass_mo))
+        r_step2 = sampling_host.parallel_rows_calc_cond_batch(_fake_exec, None, conds_in, x_batch, ts_batch, comfy.model_patcher.create_model_options_clone(pass_mo))
+        # Distinct cond object with same uuid MUST miss cache (strict `is` identity, zero ABA)
+        c_tensor_new = torch.full((2, 2, 4), 7.0)
+        conds_in_2 = [[{
+            "uuid": u_base,
+            "model_conds": {"c_crossattn": comfy.conds.CONDRegular(c_tensor_new)},
+        }]]
+        sampling_host.parallel_rows_calc_cond_batch(_fake_exec, None, conds_in_2, x_batch, ts_batch, comfy.model_patcher.create_model_options_clone(pass_mo))
+    # Without pass cache in model_options or active sample_native scope, zero tensors retained globally
+    assert not hasattr(sampling_host, "_ROW_CONDS_CACHE")
     parallel_rows_ok = (
         torch.equal(r_step1[0], x_batch + 1.0)
         and torch.equal(r_step2[0], x_batch + 1.0)
-        and spy_uuid.call_count == 1  # step 2 hit cached pre_sliced_rows!
+        and spy_uuid.call_count == 2  # step 1 missed, step 2 hit, conds_in_2 missed
         and seen_uuids[0] == seen_uuids[2]
         and seen_uuids[1] == seen_uuids[3]
         and seen_uuids[0] != seen_uuids[1]
+        and seen_vals[-1] == 56.0
     )
+
+    # 6e-bis. Verifier #26 regressions:
+    # (1) KSamplerX0Inpaint uses live `is` identity (not bare id()), (2) native cond cache skips edit_latents & teardown clears it,
+    # (3) read_state_dict passes exact multi-GPU device string `str(dev_obj)` (e.g. "cuda:2"),
+    # (4) upscale_tensor_rgb honors composite_tiles_on_gpu=False by accumulating on CPU (0 extra VRAM),
+    # (5) inference-tensor `.add(1.0).mul_(0.5).clamp_(0.0, 1.0)` succeeds outside InferenceMode.
+    dm2 = torch.full_like(dm, 0.25)
+    got_inpaint_2 = inpaint_sampler(x_in, sigma, dm2)
+    inpaint_is_ok = inpaint_sampler._cached_src_mask is dm2 and not torch.equal(got_inpaint, got_inpaint_2)
+
+    # Native cond cache skips caching when edit_latents non-empty (no data_ptr ABA) + complete_model_teardown clears cache
+    fake_clip.calls.clear()
+    native_pipeline.clear_cond_cache()
+    p_edit = _make_native_p(_edit_reference_latents=[torch.ones(1, 4, 4, 4)])
+    with mock.patch.object(native_pipeline, "edit_references", return_value=[torch.ones(1, 4, 4, 4)]):
+        native_pipeline.conds(p_edit, fake_clip, "edit prompt", "bad", 20, cfg=5.0, unet=fake_unet)
+        native_pipeline.conds(p_edit, fake_clip, "edit prompt", "bad", 20, cfg=5.0, unet=fake_unet)
+    edit_no_cache_ok = len(fake_clip.calls) == 4 and len(native_pipeline._NATIVE_COND_CACHE) == 0
+
+    # Populate cache then verify complete_model_teardown clears it
+    with mock.patch.object(native_pipeline, "edit_references", return_value=None):
+        native_pipeline.conds(_make_native_p(), fake_clip, "teardown prompt", "bad", 20, cfg=5.0, unet=fake_unet)
+    had_cached_before_td = len(native_pipeline._NATIVE_COND_CACHE) > 0
+    sd_models.complete_model_teardown(types.SimpleNamespace())
+    teardown_clears_ok = had_cached_before_td and len(native_pipeline._NATIVE_COND_CACHE) == 0
+
+    # Multi-GPU device string in read_state_dict(disable_mmap=True)
+    safe_open_devices = []
+
+    class _FakeSafeOpen:
+        def __init__(self, path, framework=None, device=None):
+            safe_open_devices.append(device)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def keys(self):
+            return ["k"]
+
+        def get_tensor(self, k):
+            return types.SimpleNamespace(to=lambda device=None, copy=False: torch.zeros(1))
+
+    prev_dm2 = shared.opts.data.get("disable_mmap_load_safetensors", False)
+    try:
+        shared.opts.data["disable_mmap_load_safetensors"] = True
+        with mock.patch("modules.model_dirs.ensure_file_volume_available"), \
+                mock.patch("modules_forge.vae_nan.sync_disable_mmap"), \
+                mock.patch.object(safetensors, "safe_open", side_effect=_FakeSafeOpen):
+            sd_models.read_state_dict("/tmp/fake.safetensors", map_location=torch.device("cuda", 2))
+    finally:
+        shared.opts.data["disable_mmap_load_safetensors"] = prev_dm2
+    multigpu_dev_ok = safe_open_devices == ["cuda:2"]
+
+    # upscale_tensor_rgb honors composite_tiles_on_gpu=False -> passes composite_device=devices.cpu
+    seen_comp_devs = []
+    orig_utt = upscaler_utils.upscale_tensor_tiles
+
+    def _spy_utt(*args, **kwargs):
+        seen_comp_devs.append(kwargs.get("composite_device"))
+        return orig_utt(*args, **kwargs)
+
+    prev_gpu_comp = shared.opts.data.get("composite_tiles_on_gpu", False)
+    try:
+        with mock.patch.object(shared, "sd_upscalers", [fake_sp_entry]), \
+                mock.patch.object(devices, "device_esrgan", torch.device("cpu")), \
+                mock.patch("modules_forge.forge_util.prepare_free_memory"), \
+                mock.patch.object(upscaler_utils, "upscale_tensor_tiles", side_effect=_spy_utt):
+            shared.opts.data["composite_tiles_on_gpu"] = False
+            upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 16, 16), 0.5), 32, 32, upscaler_name="FakePLKSR_2x")
+            shared.opts.data["composite_tiles_on_gpu"] = True
+            upscaler_utils.upscale_tensor_rgb(torch.full((1, 3, 16, 16), 0.5), 32, 32, upscaler_name="FakePLKSR_2x")
+    finally:
+        shared.opts.data["composite_tiles_on_gpu"] = prev_gpu_comp
+    comp_budget_ok = seen_comp_devs == [devices.cpu, None]
+
+    # Inference tensor out-of-place `.add(1.0).mul_(0.5).clamp_(0.0, 1.0)` outside InferenceMode
+    with torch.inference_mode():
+        inf_t = torch.zeros(1, 3, 8, 8)
+    norm_t = inf_t.add(1.0).mul_(0.5).clamp_(0.0, 1.0)
+    inf_add_ok = (not norm_t.is_inference()) and float(norm_t.mean().item()) == 0.5
+
+    verifier_fixes_ok = inpaint_is_ok and edit_no_cache_ok and teardown_clears_ok and multigpu_dev_ok and comp_budget_ok and inf_add_ok
 
     # 6f. forge_memory versioned cache: handles mixed modules safely + invalidates cleanly
     class _MixedMod(nn.Module):
@@ -789,7 +890,7 @@ def run_checks() -> dict[str, bool]:
     preview_ok = len(imgs_p1) == 2 and len(imgs_p2) == 2 and cache_size_1 == 1 and imgs_p1[0].tobytes() == imgs_p2[0].tobytes()
 
     checks["masking.fill equivalence, 1ch latmask, lerp inpaint, CFGDenoiser/parallel_rows/forge_memory/seqnum/preview caches work"] = (
-        fill_ok and latmask_1ch_ok and inpaint_lerp_ok and no_clone_ok and parallel_rows_ok
+        fill_ok and latmask_1ch_ok and inpaint_lerp_ok and no_clone_ok and parallel_rows_ok and verifier_fixes_ok
         and mixed_ok and cached_fm_ok and inval_fm_ok and seq_hit_ok and seq_inval_ok and preview_ok
     )
 

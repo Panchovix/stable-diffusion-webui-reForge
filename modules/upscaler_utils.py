@@ -587,8 +587,9 @@ def upscale_tensor_tiles(
     tile_size: int,
     tile_overlap: int = 0,
     desc: str = "tiled upscale",
+    composite_device: torch.device | None = None,
 ):
-    """Upscale a (B, C, H, W) tensor by running tiles and feathered-blending overlaps on the output device."""
+    """Upscale a (B, C, H, W) tensor by running tiles and feathered-blending overlaps on `composite_device` (or model output device)."""
     _, _, h_in, w_in = tensor.shape
     if tile_size <= 0 or (h_in <= tile_size and w_in <= tile_size):
         if shared.state.interrupted:
@@ -605,6 +606,7 @@ def upscale_tensor_tiles(
 
     result = None
     weights = None
+    accum_device = None
     accum_dtype = torch.float32
     scale_y = 0.0
     scale_x = 0.0
@@ -638,22 +640,23 @@ def upscale_tensor_tiles(
                     w_out = w_in * exact_scale_x if exact_scale_x else int(round(w_in * scale_x))
                     ov_out_y = int(round(max(0, tile_overlap) * scale_y))
                     ov_out_x = int(round(max(0, tile_overlap) * scale_x))
-                    # Accumulate in float16/float32 natively; promote bfloat16 to float32 to preserve 8-bit precision.
-                    accum_dtype = torch.float32 if out.dtype == torch.bfloat16 else out.dtype
-                    result = torch.zeros((b_out, c_out, h_out, w_out), device=out.device, dtype=accum_dtype)
-                    weights = torch.zeros((b_out, 1, h_out, w_out), device=out.device, dtype=accum_dtype)
+                    accum_device = composite_device if composite_device is not None else out.device
+                    # Accumulate in float16/float32 natively; promote bfloat16 (or CPU fp16) to float32 to preserve precision/speed.
+                    accum_dtype = torch.float32 if (out.dtype == torch.bfloat16 or accum_device.type == "cpu") else out.dtype
+                    result = torch.zeros((b_out, c_out, h_out, w_out), device=accum_device, dtype=accum_dtype)
+                    weights = torch.zeros((b_out, 1, h_out, w_out), device=accum_device, dtype=accum_dtype)
 
                 y_out = y * exact_scale_y if exact_scale_y else int(round(y * scale_y))
                 x_out = x * exact_scale_x if exact_scale_x else int(round(x * scale_x))
                 mask_key = (th_out, tw_out, at_y_start, at_y_end, at_x_start, at_x_end)
                 weight = mask_cache.get(mask_key)
                 if weight is None:
-                    wy = _axis_ramp(th_out, ov_out_y, at_y_start, at_y_end, out.device, accum_dtype)
-                    wx = _axis_ramp(tw_out, ov_out_x, at_x_start, at_x_end, out.device, accum_dtype)
+                    wy = _axis_ramp(th_out, ov_out_y, at_y_start, at_y_end, accum_device, accum_dtype)
+                    wx = _axis_ramp(tw_out, ov_out_x, at_x_start, at_x_end, accum_device, accum_dtype)
                     weight = (wy[:, None] * wx[None, :]).unsqueeze(0).unsqueeze(0)
                     mask_cache[mask_key] = weight
 
-                out_cast = out if (out.device == result.device and out.dtype == accum_dtype) else out.to(device=result.device, dtype=accum_dtype)
+                out_cast = out if (out.device == accum_device and out.dtype == accum_dtype) else out.to(device=accum_device, dtype=accum_dtype)
                 result[:, :, y_out : y_out + th_out, x_out : x_out + tw_out].addcmul_(out_cast, weight)
                 weights[:, :, y_out : y_out + th_out, x_out : x_out + tw_out].add_(weight)
                 del out, out_cast
@@ -1060,6 +1063,8 @@ def upscale_tensor_rgb(
             ensure_model_on_device(model, device)
             try:
                 param = torch_utils.get_param(model)
+                # Honor composite_tiles_on_gpu: when False, accumulate multi-tile outputs in CPU RAM (0 extra VRAM) while avoiding PIL roundtrips.
+                comp_dev = None if getattr(shared.opts, "composite_tiles_on_gpu", False) else devices.cpu
                 outputs = []
                 for i in range(tensor_rgb.shape[0]):
                     if shared.state.interrupted:
@@ -1077,6 +1082,7 @@ def upscale_tensor_rgb(
                             tile_size=tile_size,
                             tile_overlap=tile_overlap,
                             desc=upscaler.name,
+                            composite_device=comp_dev,
                         )
                         if out is None:
                             return None
