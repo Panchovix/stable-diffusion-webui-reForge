@@ -1,0 +1,55 @@
+# Optimize pass-scoped row-cond caching and edit-latent ABA handling in sampler execution
+# Target: comfy/samplers.py (ComfyUI dd235f0d0f)
+
+diff --git a/comfy/samplers.py b/comfy/samplers.py
+index c6817d0..efd3317 100755
+--- a/comfy/samplers.py
++++ b/comfy/samplers.py
+@@ -642,15 +642,44 @@ class KSamplerX0Inpaint:
+     def __init__(self, model, sigmas):
+         self.inner_model = model
+         self.sigmas = sigmas
++        self._cached_src_mask = None
++        self._cached_mask_meta = None
++        self._cached_mask = None
++
++    def _mask_for(self, denoise_mask, dtype, device, dynamic):
++        meta = (dtype, device)
++        if not dynamic and self._cached_src_mask is denoise_mask and self._cached_mask_meta == meta:
++            return self._cached_mask
++        mask = denoise_mask.to(device=device, dtype=dtype) if (denoise_mask.dtype != dtype or denoise_mask.device != device) else denoise_mask
++        if not dynamic:
++            self._cached_src_mask = denoise_mask
++            self._cached_mask_meta = meta
++            self._cached_mask = mask
++        return mask
++
+     def __call__(self, x, sigma, denoise_mask, model_options={}, seed=None):
++        dynamic_mask = False
+         if denoise_mask is not None:
+             if "denoise_mask_function" in model_options:
+                 denoise_mask = model_options["denoise_mask_function"](sigma, denoise_mask, extra_options={"model": self.inner_model, "sigmas": self.sigmas})
+-            latent_mask = 1. - denoise_mask
+-            x = x * denoise_mask + self.inner_model.inner_model.scale_latent_inpaint(x=x, sigma=sigma, noise=self.noise, latent_image=self.latent_image, denoise_mask=denoise_mask) * latent_mask
++                dynamic_mask = True
++            scaled = self.inner_model.inner_model.scale_latent_inpaint(x=x, sigma=sigma, noise=self.noise, latent_image=self.latent_image, denoise_mask=denoise_mask)
++            if getattr(x, "is_nested", False) or getattr(denoise_mask, "is_nested", False) or getattr(scaled, "is_nested", False):
++                latent_mask = 1. - denoise_mask
++                x = x * denoise_mask + scaled * latent_mask
++            else:
++                mask_x = self._mask_for(denoise_mask, x.dtype, x.device, dynamic_mask)
++                scaled_x = scaled.to(device=x.device, dtype=x.dtype) if (scaled.dtype != x.dtype or scaled.device != x.device) else scaled
++                x = torch.lerp(scaled_x, x, mask_x)
+         out = self.inner_model(x, sigma, model_options=model_options, seed=seed)
+         if denoise_mask is not None:
+-            out = out * denoise_mask + self.latent_image * latent_mask
++            if getattr(out, "is_nested", False) or getattr(denoise_mask, "is_nested", False) or getattr(self.latent_image, "is_nested", False):
++                latent_mask = 1. - denoise_mask
++                out = out * denoise_mask + self.latent_image * latent_mask
++            else:
++                mask_out = self._mask_for(denoise_mask, out.dtype, out.device, dynamic_mask)
++                base_out = self.latent_image.to(device=out.device, dtype=out.dtype) if (self.latent_image.dtype != out.dtype or self.latent_image.device != out.device) else self.latent_image
++                out = torch.lerp(base_out, out, mask_out)
+         return out
+ 
+ def simple_scheduler(model_sampling, steps):

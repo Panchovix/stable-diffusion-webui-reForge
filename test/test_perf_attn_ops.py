@@ -708,9 +708,18 @@ def run_checks():
     # 19. bootstrap --xformers ordering: enable_mslk_xformers runs BEFORE comfy.ldm.modules.attention is imported
     #     so --xformers selects attention_xformers (and keeps XFORMERS_ENABLED_VAE=False on mslk)
     bootstrap_probe = """
-import os, sys, tempfile
+import importlib.util, os, sys, tempfile, types
 from unittest import mock
 sys.path.insert(0, %r)
+if importlib.util.find_spec("xformers") is None:
+    fake_xf = types.ModuleType("xformers")
+    fake_xf.__version__ = "0.0.0-mock"
+    fake_ops = types.ModuleType("xformers.ops")
+    fake_ops.memory_efficient_attention = lambda *a, **kw: None
+    fake_ops.LowerTriangularMask = object
+    fake_xf.ops = fake_ops
+    sys.modules["xformers"] = fake_xf
+    sys.modules["xformers.ops"] = fake_ops
 with tempfile.TemporaryDirectory() as data:
     sys.argv = [os.path.join(%r, "launch.py"), "--always-cpu", "--xformers", "--skip-prepare-environment", "--data-dir", data, "--loglevel", "warning"]
     import modules.cmd_args

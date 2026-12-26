@@ -19,6 +19,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTRACT = os.path.join(REPO, "tools", "comfy_contract.json")
 UPSTREAM = os.path.join(REPO, "comfy_upstream.txt")
 REQUIREMENTS = os.path.join(REPO, "requirements_versions.txt")
+PATCHES_DIR = os.path.join(REPO, "patches", "comfy")
 VENDORED = ["comfy", "node_helpers.py"]
 SCAN_DIRS = ["modules", "modules_forge", "extensions-builtin", "ldm", "sgm"]
 UPSTREAM_KEYS = ["commit", "describe", "date", "comfy_kitchen", "comfy_aimdo", "transformers", "huggingface_hub", "node_helpers_sha256"]
@@ -475,15 +476,47 @@ def write_contract():
     print("written", os.path.relpath(CONTRACT, REPO))
 
 
+def list_patches():
+    if not os.path.isdir(PATCHES_DIR):
+        return []
+    return sorted(
+        os.path.join(PATCHES_DIR, name)
+        for name in os.listdir(PATCHES_DIR)
+        if name.endswith(".patch") and os.path.isfile(os.path.join(PATCHES_DIR, name))
+    )
+
+
+def _apply_patches(target_dir, patches):
+    failures = []
+    for patch_path in patches:
+        name = os.path.basename(patch_path)
+        for flag in (["--check"], []):
+            proc = subprocess.run(
+                ["git", "-C", target_dir, "apply"] + flag + [patch_path],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+                failures.append((name, detail[0] if detail else f"exit {proc.returncode}"))
+                break
+    return failures
+
+
 def check_verbatim(report, clone, commit):
-    changed = [line[3:] for line in git(["status", "--porcelain", "--"] + VENDORED + ["LICENSE-ComfyUI"]).splitlines() if line[1] != " "]
+    patches = list_patches()
+    watch_paths = list(VENDORED) + ["LICENSE-ComfyUI"]
+    if os.path.isdir(PATCHES_DIR):
+        watch_paths.append(os.path.relpath(PATCHES_DIR, REPO))
+    changed = [line[3:] for line in git(["status", "--porcelain", "--"] + watch_paths).splitlines() if line[1] != " "]
     if changed:
         report.add("red", "verbatim", "local changes: " + " ".join(changed[:10]))
     info = read_upstream()
     if sha256_file(os.path.join(REPO, "node_helpers.py")) != info.get("node_helpers_sha256"):
         report.add("red", "verbatim", "node_helpers.py does not match node_helpers_sha256 in comfy_upstream.txt")
     if clone is None:
-        report.add("yellow", "verbatim", "no --clone given: comfy/ was not compared with upstream")
+        note = f" ({len(patches)} tracked patch(es) in patches/comfy/)" if patches else ""
+        report.add("yellow", "verbatim", f"no --clone given: comfy/ was not compared with upstream{note}")
         return
     local = set()
     for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED).split("\0"):
@@ -492,20 +525,52 @@ def check_verbatim(report, clone, commit):
             mode, blob, _ = meta.split()
             local.add((mode, blob, path))
     upstream = set()
+    upstream_modes = {}
     for entry in git(["ls-tree", "-r", "-z", commit, "--"] + VENDORED, cwd=clone).split("\0"):
         if entry:
             meta, path = entry.split("\t", 1)
             mode, _, blob = meta.split()
             upstream.add((mode, blob, path))
-    for mode, blob, path in sorted(local ^ upstream, key=lambda e: e[2])[:20]:
-        side = "repo" if (mode, blob, path) in local else "upstream"
-        report.add("red", "verbatim", f"{path} {mode} {blob[:10]} only in {side}")
+            upstream_modes[path] = mode
+    expected = upstream
+    patch_failures = []
+    if patches:
+        archive = git(["archive", "--format=tar", commit, "--"] + VENDORED, cwd=clone, binary=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                if hasattr(tarfile, "data_filter"):
+                    tar.extractall(tmp, filter="data")
+                else:
+                    tar.extractall(tmp)
+            subprocess.check_call(["git", "-C", tmp, "init", "-q"])
+            patch_failures = _apply_patches(tmp, patches)
+            for name, why in patch_failures:
+                report.add("red", "patches", f"{name} failed to apply to {commit[:10]}: {why}")
+            if not patch_failures:
+                git(["add", "-f", "-A", "--"] + VENDORED, cwd=tmp)
+                for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED, cwd=tmp).split("\0"):
+                    if entry:
+                        meta, path = entry.split("\t", 1)
+                        wanted = upstream_modes.get(path)
+                        if wanted in ("100644", "100755") and wanted != meta.split()[0]:
+                            git(["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path], cwd=tmp)
+                expected = set()
+                for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED, cwd=tmp).split("\0"):
+                    if entry:
+                        meta, path = entry.split("\t", 1)
+                        mode, blob, _ = meta.split()
+                        expected.add((mode, blob, path))
+    if not patch_failures:
+        for mode, blob, path in sorted(local ^ expected, key=lambda e: e[2])[:20]:
+            side = "repo" if (mode, blob, path) in local else ("upstream+patches" if patches else "upstream")
+            report.add("red", "verbatim", f"{path} {mode} {blob[:10]} only in {side}")
     license_upstream = git(["ls-tree", commit, "--", "LICENSE"], cwd=clone).split()
     license_local = git(["ls-files", "-s", "--", "LICENSE-ComfyUI"]).split()
     if not license_upstream or not license_local or license_upstream[2] != license_local[1]:
         report.add("red", "verbatim", "LICENSE-ComfyUI differs from LICENSE upstream")
-    if local == upstream:
-        report.add("ok", "verbatim", f"{len(local)} entries identical to {commit[:10]}")
+    if not patch_failures and local == expected:
+        suffix = f" + {len(patches)} tracked patch(es)" if patches else ""
+        report.add("ok", "verbatim", f"{len(local)} entries identical to {commit[:10]}{suffix}")
 
 
 def check_contract(report, clone=None, old=None, new=None):
@@ -876,6 +941,23 @@ def sync(args):
             if wanted in ("100644", "100755") and wanted != meta.split()[0]:
                 git(["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path])
 
+    patches = list_patches()
+    sync_patch_failures = []
+    if patches:
+        sync_patch_failures = _apply_patches(REPO, patches)
+        if not sync_patch_failures:
+            git(["add", "-f", "-A", "--"] + VENDORED)
+            for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED).split("\0"):
+                if entry:
+                    meta, path = entry.split("\t", 1)
+                    wanted = modes.get(path)
+                    if wanted in ("100644", "100755") and wanted != meta.split()[0]:
+                        git(["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path])
+            print(f"reapplied {len(patches)} tracked patch(es) from patches/comfy/")
+        else:
+            for name, why in sync_patch_failures:
+                print(f"ERROR: tracked patch {name} failed to apply to {commit[:10]}: {why}")
+
     pins, moved = update_pins(clone, commit)
     info = write_upstream(clone, commit, pins)
     git(["add", "--", "comfy_upstream.txt", "requirements_versions.txt"])
@@ -884,6 +966,8 @@ def sync(args):
         print("pin moved:", line)
 
     report = Report()
+    for name, why in sync_patch_failures:
+        report.add("red", "patches", f"sync failed to reapply {name} to {commit[:10]}: {why}")
     check_verbatim(report, clone, commit)
     check_flags_diff(report, clone, old, commit)
     check_contract(report, clone, old, commit)

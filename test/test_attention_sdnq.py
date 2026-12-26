@@ -69,6 +69,8 @@ def run_checks(pre_bootstrap_ok):
     def _forbid_gpu(*args, **kwargs):
         raise AssertionError("GPU query is forbidden on CPU")
 
+    expected_avail = (importlib.util.find_spec("sdnq") is not None) and (importlib.util.find_spec("triton") is not None)
+    expected_fn = attention_sdnq.attention_sdnq_reforge if expected_avail else None
     no_sdnq_before = "sdnq" not in sys.modules
     with mock.patch.object(torch.cuda, "is_available", side_effect=_forbid_gpu), \
          mock.patch.object(torch.cuda, "get_device_capability", side_effect=_forbid_gpu), \
@@ -82,10 +84,10 @@ def run_checks(pre_bootstrap_ok):
         pre_bootstrap_ok
         and no_sdnq_before
         and no_sdnq_after
-        and avail_ok is True
-        and avail_reason is None
-        and fn_cpu is attention_sdnq.attention_sdnq_reforge
-        and resolved_cpu is attention_sdnq.attention_sdnq_reforge
+        and avail_ok is expected_avail
+        and ((avail_reason is None) if expected_avail else bool(avail_reason))
+        and fn_cpu is expected_fn
+        and resolved_cpu is expected_fn
     )
 
     # 2. available() / function() when sdnq or triton is absent (including find_spec edge cases)
@@ -360,6 +362,7 @@ def run_checks(pre_bootstrap_ok):
     global_name = attention_kernel.global_name()
     unet_ok = _FakeUnet(torch.device("cpu"))
     with mock.patch.dict(shared.opts.data, {"attention_kernel": "sdnq"}), \
+         mock.patch.object(attention_sdnq, "available", return_value=(True, None)), \
          mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False, use_ck_attention=False):
         forge_loader.apply_attention_override(unet_ok)
     override_fn = unet_ok.model_options["transformer_options"].get("optimized_attention_override")
@@ -368,11 +371,18 @@ def run_checks(pre_bootstrap_ok):
     info_text = attention_kernel.infotext(fake_model)
     active_name, _active_desc = attention_kernel.active_info(fake_model)
 
+    def _only_present(present_set):
+        def _fake(name, *a, **kw):
+            if name in ("sdnq", "triton"):
+                return object() if name in present_set else None
+            return real_find_spec(name, *a, **kw)
+        return _fake
+
     unet_missing = _FakeUnet(torch.device("cpu"))
     notice_buf = io.StringIO()
     attention_kernel.unavailable_notice.cache_clear()
     with mock.patch.dict(shared.opts.data, {"attention_kernel": "sdnq"}), \
-         mock.patch.object(importlib.util, "find_spec", side_effect=_missing_spec({"sdnq"})), \
+         mock.patch.object(importlib.util, "find_spec", side_effect=_only_present({"triton"})), \
          mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False, use_ck_attention=False), \
          contextlib.redirect_stdout(notice_buf):
         forge_loader.apply_attention_override(unet_missing)
@@ -380,7 +390,7 @@ def run_checks(pre_bootstrap_ok):
 
     notice_triton_buf = io.StringIO()
     attention_kernel.unavailable_notice.cache_clear()
-    with mock.patch.object(importlib.util, "find_spec", side_effect=_missing_spec({"triton"})), \
+    with mock.patch.object(importlib.util, "find_spec", side_effect=_only_present({"sdnq"})), \
          contextlib.redirect_stdout(notice_triton_buf):
         attention_kernel.unavailable_notice("sdnq")
     notice_triton_text = notice_triton_buf.getvalue()
@@ -417,6 +427,7 @@ def run_checks(pre_bootstrap_ok):
             else:
                 _mf.sdnq_quant = orig_sq
 
+    has_sdnq = importlib.util.find_spec("sdnq") is not None
     dynamo_cfg = torch._dynamo.config
     dynamo_before = {
         k: getattr(dynamo_cfg, k)
@@ -424,23 +435,38 @@ def run_checks(pre_bootstrap_ok):
         if hasattr(dynamo_cfg, k)
     }
     attention_sdnq._cached_kernel = None
-    with mock.patch.object(torch.cuda, "is_available", side_effect=_forbid_gpu), \
-         mock.patch.object(torch.cuda, "get_device_capability", side_effect=_forbid_gpu), \
-         mock.patch.object(torch.cuda, "get_device_properties", side_effect=_forbid_gpu):
-        real_kernel = attention_sdnq._sdnq_kernel(torch.device("cpu"))
+    if has_sdnq:
+        with mock.patch.object(torch.cuda, "is_available", side_effect=_forbid_gpu), \
+             mock.patch.object(torch.cuda, "get_device_capability", side_effect=_forbid_gpu), \
+             mock.patch.object(torch.cuda, "get_device_properties", side_effect=_forbid_gpu):
+            real_kernel = attention_sdnq._sdnq_kernel(torch.device("cpu"))
+        real_kernel_ok = (
+            callable(real_kernel)
+            and getattr(real_kernel, "__name__", "") == "sdnq_triton_atten"
+            and os.environ.get("SDNQ_REGISTER_TRANSFORMERS") == "0"
+            and os.environ.get("SDNQ_REGISTER_DIFFUSERS") == "0"
+        )
+    else:
+        missing_raised = False
+        with mock.patch.object(torch.cuda, "is_available", side_effect=_forbid_gpu), \
+             mock.patch.object(torch.cuda, "get_device_capability", side_effect=_forbid_gpu), \
+             mock.patch.object(torch.cuda, "get_device_properties", side_effect=_forbid_gpu):
+            try:
+                attention_sdnq._sdnq_kernel(torch.device("cpu"))
+            except ModuleNotFoundError:
+                missing_raised = True
+        print("SKIP real sdnq_triton_atten import check (optional sdnq package not installed)")
+        real_kernel_ok = missing_raised
     dynamo_after = {
         k: getattr(dynamo_cfg, k)
         for k in attention_sdnq._DYNAMO_CONFIG_KEYS
         if hasattr(dynamo_cfg, k)
     }
-    checks["lazy import delegates to sdnq_quant.import_sdnq and loads real sdnq_triton_atten on CPU with zero GPU probes and unchanged dynamo config"] = (
+    checks["lazy import delegates to sdnq_quant.import_sdnq and loads real sdnq_triton_atten (or raises cleanly when absent) on CPU with zero GPU probes and unchanged dynamo config"] = (
         del_res == "delegated"
         and delegated == [("cpu", False)]
-        and callable(real_kernel)
-        and getattr(real_kernel, "__name__", "") == "sdnq_triton_atten"
+        and real_kernel_ok
         and dynamo_before == dynamo_after
-        and os.environ.get("SDNQ_REGISTER_TRANSFORMERS") == "0"
-        and os.environ.get("SDNQ_REGISTER_DIFFUSERS") == "0"
     )
 
     return checks
@@ -450,11 +476,15 @@ def main():
     sys.path.insert(0, ROOT)
     # Pre-bootstrap check: importing attention_sdnq and calling available()/function() imports neither sdnq nor triton
     from modules_forge import attention_sdnq as _pre_attn
+    expected_avail = (importlib.util.find_spec("sdnq") is not None) and (importlib.util.find_spec("triton") is not None)
+    expected_fn = _pre_attn.attention_sdnq_reforge if expected_avail else None
+    avail_ok, avail_reason = _pre_attn.available()
     pre_ok = (
         ("sdnq" not in sys.modules)
         and ("triton" not in sys.modules)
-        and _pre_attn.available() == (True, None)
-        and _pre_attn.function() is _pre_attn.attention_sdnq_reforge
+        and (avail_ok is expected_avail)
+        and ((avail_reason is None) if expected_avail else bool(avail_reason))
+        and _pre_attn.function() is expected_fn
         and ("sdnq" not in sys.modules)
         and ("triton" not in sys.modules)
     )

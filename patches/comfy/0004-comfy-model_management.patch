@@ -1,0 +1,16 @@
+# Skip redundant GC/cache flushes during hot sampling transitions
+# Target: comfy/model_management.py (ComfyUI dd235f0d0f)
+
+diff --git a/comfy/model_management.py b/comfy/model_management.py
+index f20a0e1..19c6f50 100644
+--- a/comfy/model_management.py
++++ b/comfy/model_management.py
+@@ -2318,6 +2318,8 @@ def processing_interrupted():
+ def throw_exception_if_processing_interrupted():
+     global interrupt_processing
+     global interrupt_processing_mutex
++    if not interrupt_processing:
++        return
+     with interrupt_processing_mutex:
+         if interrupt_processing:
+             interrupt_processing = False

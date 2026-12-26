@@ -51,7 +51,7 @@
   "comfy.clip_model.CLIPTextModel_.forward": "4565354fd260f5f046096611412210219726cf2e81a758a5e7f2feb95da1ebb9",
   "comfy.k_diffusion.sampling.default_noise_sampler": "ff99eda51ce1ef93d2c5508045840100f7cd18726278a7dca5d812aaca8871f2",
   "comfy.ldm.modules.attention.optimized_attention_for_device": "16e58e81fead33767c8f8b77002681e3e45a9642e5a2cee05cc428ff2b76d614",
-  "comfy.ldm.modules.attention.wrap_attn": "e7c950cfddea698c5b5c282562a8b85ad6ade86217faa500964a2bd906e35273",
+  "comfy.ldm.modules.attention.wrap_attn": "65369c02e4ab699b2fbfa05cd04a8059a9bb6ea872244f4dc485af5580049248",
   "comfy.model_detection.model_config_from_unet_config": "2e3e3091359bb92bde9f3b76c3bfbce0cfe762ec44ef758b28392e8eae3a94c1",
   "comfy.model_management.LoadedModel.is_dead": "3f1fd506778d1e02c66de145e26a67e239e9ea4e49a810ae2ffb4ce5446649a1",
   "comfy.model_management.cleanup_models_gc": "847e5f48fea3a65f2c126c701d8847e3fa5cf8012b1a635e8a93a5ac4ba1a086",
@@ -65,7 +65,7 @@
   "comfy.model_sampling.ModelSamplingDiscrete._register_schedule": "83316d0d9dfaa9b792a299e6a8ccf3b831ffaef554ea91294818894b2034d9f3",
   "comfy.model_sampling.ModelSamplingDiscrete.set_sigmas": "e1ce33db1bfe281dc1c261e52cadcae4a1a7529a61b66384e44588fa9b0d782f",
   "comfy.model_sampling.rescale_zero_terminal_snr_sigmas": "393bd50f850a2a4bb3eddd15a284a105f114897799ad13110971ba834b951cbf",
-  "comfy.ops.pick_operations": "16dd5f5805e166d11a8539d78c62fbe34e5d2fcb4a40ae3c48c99ef3941486e2",
+  "comfy.ops.pick_operations": "270a524e3ff03d7d282a5fc1aeab656c4a434f77d4df2eb2412fc50d2848e127",
   "comfy.sample.fix_empty_latent_channels": "96e102cce6c44f8a6681bf6a8b1a896a2f91819726bf341748e712384c6d3fa1",
   "comfy.sample.prepare_noise": "fb8028f7775e64319b0be42e752d22a6534576c259d0bc0d1574fe2fdf6b5b4e",
   "comfy.sample.sample_custom": "c6658311d10234bb7b349af713451df63bac1593dceadb3e469ae87bc923e333",
@@ -1110,7 +1110,10 @@
   "model_patch.anima_lllite_apply": {
    "body_hash": "6174164b5f2fc3a8049b4bac02cf7a32884ffc53e2a3cc798a139e1b33b7c99f",
    "commit": "026ed501",
-   "local_delta": null,
+   "local_delta": {
+    "hash": "b44d76f6ac7c23adbfc71c7fdb6cbecaf90a3204ff8aa84e3ac32e818ee034b3",
+    "note": "routes Anima LLLite attention patches through modules_forge.anima_remap.build_lllite_routing for cross-generation 28/40/52-block Anima compatibility"
+   },
    "source": "comfy_extras/nodes_model_patch.py",
    "symbol": "AnimaLLLiteApply.apply_patch"
   },

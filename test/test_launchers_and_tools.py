@@ -45,6 +45,16 @@ def run_checks():
         and bool(compiled.search("QwenImage"))
     )
 
+    # 1b. patches/comfy tracked patches integrity
+    patches_dir = os.path.join(ROOT, "patches", "comfy")
+    patch_files = sorted(f for f in os.listdir(patches_dir) if f.endswith(".patch")) if os.path.isdir(patches_dir) else []
+    patches_valid = bool(patch_files) and all(
+        "diff --git a/comfy/" in read_text(os.path.join("patches", "comfy", pf))
+        and "b/comfy/" in read_text(os.path.join("patches", "comfy", pf))
+        for pf in patch_files
+    )
+    checks["patches/comfy tracks clean unified diffs targeting only comfy/"] = patches_valid
+
     # 2. role_oracle.ram_guard fallback via psutil when /proc/meminfo is missing
     role_oracle = load_module("role_oracle_tested", "tools/role_oracle.py")
     with tempfile.TemporaryDirectory() as tmp:

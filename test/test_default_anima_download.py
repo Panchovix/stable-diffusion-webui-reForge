@@ -299,6 +299,87 @@ def run_checks(root_tmp):
     assert [c[2] for c in calls] == [sd_models.DEFAULT_CLASSIC_CHECKPOINT_NAME], calls
     print("PASS case6 all suppression guards and classic fallback verified")
 
+    # 7. Real load_file_from_url with empty (0-byte) placeholders and truncated/corrupt files
+    import requests
+    bank_dir = os.path.join(root_tmp, "case7_bank")
+    os.makedirs(bank_dir, exist_ok=True)
+    bank = {}
+    for fname, writer in (
+        ("qwen_image_vae.safetensors", _write_synthetic_qwen_vae),
+        ("qwen_3_06b_base.safetensors", _write_synthetic_qwen3_06b_te),
+        ("anima-base-v1.0.safetensors", _write_synthetic_anima_dit),
+    ):
+        fp = os.path.join(bank_dir, fname)
+        writer(fp)
+        bank[fname] = Path(fp).read_bytes()
+
+    class _FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+            self.headers = {"content-length": str(len(payload))}
+            self.status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1024):
+            return iter([self._payload])
+
+    # 7a. 0-byte TE or 0-byte DiT recovers cleanly via real load_file_from_url
+    for label, rel_target in (
+        ("zero_te", os.path.join("text_encoders", "qwen_3_06b_base.safetensors")),
+        ("zero_dit", os.path.join("diffusion_models", "anima-base-v1.0.safetensors")),
+    ):
+        models_root, _ = _reset_env(os.path.join(root_tmp, f"case7_{label}"))
+        target = Path(models_root) / rel_target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"")
+        fetched = []
+
+        def _fake_get(url, **kw):
+            name = url.rsplit("/", 1)[1]
+            fetched.append(name)
+            return _FakeResp(bank[name])
+
+        with mock.patch.object(shared.cmd_opts, "no_download_sd_model", False), \
+             mock.patch.object(shared.cmd_opts, "ckpt", shared.sd_model_file), \
+             mock.patch.object(requests, "get", side_effect=_fake_get):
+            sd_models.list_models()
+            assert len(sd_models.checkpoints_list) == 1, (label, sd_models.checkpoints_list)
+            assert sorted(fetched) == sorted(bank.keys()), (label, fetched)
+            for fname, expected_bytes in bank.items():
+                matches = list(Path(models_root).rglob(fname))
+                assert len(matches) == 1 and matches[0].read_bytes() == expected_bytes, (label, fname)
+            fetched.clear()
+            sd_models.list_models()
+            assert fetched == [], (label, fetched)
+
+    # 7b. Non-empty truncated VAE or TE is NOT overwritten and prevents publishing a broken DiT
+    for label, rel_target in (
+        ("truncated_vae", os.path.join("VAE", "qwen_image_vae.safetensors")),
+        ("truncated_te", os.path.join("text_encoders", "qwen_3_06b_base.safetensors")),
+    ):
+        models_root, _ = _reset_env(os.path.join(root_tmp, f"case7_{label}"))
+        target = Path(models_root) / rel_target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"TRUNCATED")
+        fetched = []
+
+        def _fake_get_trunc(url, **kw):
+            name = url.rsplit("/", 1)[1]
+            fetched.append(name)
+            return _FakeResp(bank[name])
+
+        with mock.patch.object(shared.cmd_opts, "no_download_sd_model", False), \
+             mock.patch.object(shared.cmd_opts, "ckpt", shared.sd_model_file), \
+             mock.patch.object(requests, "get", side_effect=_fake_get_trunc):
+            sd_models.list_models()
+        assert fetched == [], (label, fetched)
+        assert len(sd_models.checkpoints_list) == 0, (label, sd_models.checkpoints_list)
+        assert target.read_bytes() == b"TRUNCATED", "must not overwrite existing non-empty file"
+
+    print("PASS case7 real downloader recovers 0-byte placeholders and aborts safely on truncated safetensors")
+
 
 def test_default_anima_download():
     proc = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, capture_output=True, text=True)

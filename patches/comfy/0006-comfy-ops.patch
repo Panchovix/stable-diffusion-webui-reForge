@@ -1,0 +1,251 @@
+# Gate fp8_ops, add cast_bias_weight resident fast-path, compile-safe _fp16_linear_wanted, and Blackwell SM120 cuDNN-first SDPA
+# Target: comfy/ops.py (ComfyUI dd235f0d0f)
+
+diff --git a/comfy/ops.py b/comfy/ops.py
+index 68429ef..4318b91 100644
+--- a/comfy/ops.py
++++ b/comfy/ops.py
+@@ -16,6 +16,7 @@
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ """
+ 
++import os
+ import torch
+ import logging
+ import contextlib
+@@ -63,26 +64,130 @@ def scaled_dot_product_attention(q, k, v, *args, **kwargs):
+     return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+ 
+ 
++def _sdpa_cudnn_first_env():
++    raw = os.environ.get("REFORGE_SDPA_CUDNN_FIRST", "").strip().lower()
++    if raw in ("1", "true", "yes", "on"):
++        return True
++    if raw in ("0", "false", "no", "off"):
++        return False
++    return None
++
++
++def _sdpa_cudnn_first_enabled():
++    return _sdpa_cudnn_first_env() is True
++
++
++def _device_prefers_cudnn_sdpa(capability, is_windows):
++    # Blackwell SM120 wins with cuDNN SDPA on both Linux and Windows; Hopper/SM100 keep Windows override.
++    return capability[0] == 12 or (is_windows and (capability == (9, 0) or capability[0] == 10))
++
++
++def _apply_sdpa_priority_order(backends):
++    if not hasattr(torch._C, "_set_sdp_priority_order") or not hasattr(torch._C, "_get_sdp_priority_order"):
++        return False
++    user_priority = [int(b) for b in backends]
++    for b in torch._C._get_sdp_priority_order():
++        if b not in user_priority:
++            user_priority.append(int(b))
++    torch._C._set_sdp_priority_order(user_priority)
++    return True
++
++
++def _build_sdpa_default_priority(SDPBackend):
++    if _sdpa_cudnn_first_enabled():
++        return [
++            SDPBackend.CUDNN_ATTENTION,
++            SDPBackend.FLASH_ATTENTION,
++            SDPBackend.EFFICIENT_ATTENTION,
++            SDPBackend.MATH,
++        ]
++    return [
++        SDPBackend.FLASH_ATTENTION,
++        SDPBackend.CUDNN_ATTENTION,
++        SDPBackend.EFFICIENT_ATTENTION,
++        SDPBackend.MATH,
++    ]
++
++
++def _resolve_sdpa_priorities(SDPBackend, devices, get_capability, is_nvidia, is_windows, env_override=None):
++    flash_first = [
++        SDPBackend.FLASH_ATTENTION,
++        SDPBackend.CUDNN_ATTENTION,
++        SDPBackend.EFFICIENT_ATTENTION,
++        SDPBackend.MATH,
++    ]
++    cudnn_first = [
++        SDPBackend.CUDNN_ATTENTION,
++        SDPBackend.FLASH_ATTENTION,
++        SDPBackend.EFFICIENT_ATTENTION,
++        SDPBackend.MATH,
++    ]
++    if env_override is True:
++        return cudnn_first, {}
++    if env_override is False or not is_nvidia or not devices:
++        return flash_first, {}
++    cudnn_devices = {d for d in devices if _device_prefers_cudnn_sdpa(get_capability(d), is_windows)}
++    if not cudnn_devices:
++        return flash_first, {}
++    if len(cudnn_devices) == len(devices):
++        # Homogeneous SM120 (or Windows SM90/SM100): set process-wide priority with zero per-call overrides.
++        return cudnn_first, {}
++    # Mixed multi-GPU rig: match the primary device process-wide so it avoids per-call sdpa_kernel overhead.
++    if devices[0] in cudnn_devices:
++        return cudnn_first, {d: flash_first for d in devices if d not in cudnn_devices}
++    return flash_first, {d: cudnn_first for d in cudnn_devices}
++
++
++def _run_sdpa_with_gqa(q, k, v, *args, **kwargs):
++    attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
++    if kwargs.get("enable_gqa", False) and attn_mask is not None and q.shape[-3] != k.shape[-3]:
++        dropout_p = args[1] if len(args) > 1 else kwargs.get("dropout_p", 0.0)
++        is_causal = args[2] if len(args) > 2 else kwargs.get("is_causal", False)
++        params = torch.backends.cuda.SDPAParams(q, k, v, attn_mask, dropout_p, is_causal, True)
++        supports_native_gqa = (
++            torch.backends.cuda.can_use_flash_attention(params)
++            or torch.backends.cuda.can_use_cudnn_attention(params)
++            or torch.backends.cuda.can_use_efficient_attention(params)
++        )
++        if not supports_native_gqa:
++            k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
++            kwargs["enable_gqa"] = False
++    return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
++
++
++def _make_cuda_sdpa(sdpa_kernel_fn, default_priority, priority_overrides, default_priority_applied, contiguous_kv_l2_size=0):
++    def _cuda_sdpa(q, k, v, *args, **kwargs):
++        if q.nelement() < 1024 * 128:  # arbitrary number, for small inputs cudnn attention seems slower
++            return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
++        attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
++        if kwargs.get("enable_gqa", False) and attn_mask is not None and not comfy.model_management.is_nvidia():
++            k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
++            kwargs["enable_gqa"] = False
++        if contiguous_kv_l2_size and sum(t.shape[-2] * t.shape[-1] for t in (k, v) if not t.is_contiguous()) * k.element_size() > contiguous_kv_l2_size:
++            k, v = k.contiguous(), v.contiguous()
++        override = priority_overrides.get(q.device) if priority_overrides else None
++        if default_priority_applied and override is None:
++            return _run_sdpa_with_gqa(q, k, v, *args, **kwargs)
++        with sdpa_kernel_fn(override if override is not None else default_priority, set_priority=True):
++            return _run_sdpa_with_gqa(q, k, v, *args, **kwargs)
++    return _cuda_sdpa
++
++
++SDPA_DEFAULT_PRIORITY_APPLIED = False
++
+ try:
+     if torch.cuda.is_available():
+         from torch.nn.attention import SDPBackend, sdpa_kernel
+         if "set_priority" in inspect.signature(sdpa_kernel).parameters:
+-            SDPA_BACKEND_PRIORITY = [
+-                SDPBackend.FLASH_ATTENTION,
+-                SDPBackend.CUDNN_ATTENTION,
+-                SDPBackend.EFFICIENT_ATTENTION,
+-                SDPBackend.MATH,
+-            ]
+-            SDPA_PRIORITY_OVERRIDES = {}
+-            if comfy.model_management.WINDOWS and comfy.model_management.is_nvidia():
+-                for device in comfy.model_management.get_all_torch_devices():
+-                    capability = torch.cuda.get_device_capability(device)
+-                    if capability == (9, 0) or capability[0] == 10:
+-                        SDPA_PRIORITY_OVERRIDES[device] = [
+-                            SDPBackend.CUDNN_ATTENTION,
+-                            SDPBackend.FLASH_ATTENTION,
+-                            *SDPA_BACKEND_PRIORITY[2:],
+-                        ]
++            SDPA_BACKEND_PRIORITY, SDPA_PRIORITY_OVERRIDES = _resolve_sdpa_priorities(
++                SDPBackend,
++                comfy.model_management.get_all_torch_devices() if comfy.model_management.is_nvidia() else [],
++                torch.cuda.get_device_capability,
++                comfy.model_management.is_nvidia(),
++                comfy.model_management.WINDOWS,
++                _sdpa_cudnn_first_env(),
++            )
++            SDPA_DEFAULT_PRIORITY_APPLIED = _apply_sdpa_priority_order(SDPA_BACKEND_PRIORITY)
+ 
+             SDPA_CONTIGUOUS_KV_L2_SIZE = 0
+             if comfy.model_management.is_amd():
+@@ -90,32 +195,13 @@ try:
+                 if props.gcnArchName.split(':')[0] == "gfx1151":  # aotriton gets a lot slower once one head of the strided k/v doesn't fit in L2
+                     SDPA_CONTIGUOUS_KV_L2_SIZE = props.L2_cache_size
+ 
+-            def scaled_dot_product_attention(q, k, v, *args, **kwargs):
+-                if q.nelement() < 1024 * 128:  # arbitrary number, for small inputs cudnn attention seems slower
+-                    return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+-                attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
+-                if kwargs.get("enable_gqa", False) and attn_mask is not None and not comfy.model_management.is_nvidia():
+-                    k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
+-                    kwargs["enable_gqa"] = False
+-                if SDPA_CONTIGUOUS_KV_L2_SIZE and sum(t.shape[-2] * t.shape[-1] for t in (k, v) if not t.is_contiguous()) * k.element_size() > SDPA_CONTIGUOUS_KV_L2_SIZE:
+-                    k, v = k.contiguous(), v.contiguous()
+-                priority = SDPA_BACKEND_PRIORITY
+-                if SDPA_PRIORITY_OVERRIDES:
+-                    priority = SDPA_PRIORITY_OVERRIDES.get(q.device, priority)
+-                with sdpa_kernel(priority, set_priority=True):
+-                    if kwargs.get("enable_gqa", False) and attn_mask is not None and q.shape[-3] != k.shape[-3]:
+-                        dropout_p = args[1] if len(args) > 1 else kwargs.get("dropout_p", 0.0)
+-                        is_causal = args[2] if len(args) > 2 else kwargs.get("is_causal", False)
+-                        params = torch.backends.cuda.SDPAParams(q, k, v, attn_mask, dropout_p, is_causal, True)
+-                        supports_native_gqa = (
+-                            torch.backends.cuda.can_use_flash_attention(params)
+-                            or torch.backends.cuda.can_use_cudnn_attention(params)
+-                            or torch.backends.cuda.can_use_efficient_attention(params)
+-                        )
+-                        if not supports_native_gqa:
+-                            k, v = repeat_kv_for_gqa(k, v, q.shape[-3], -3)
+-                            kwargs["enable_gqa"] = False
+-                    return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
++            scaled_dot_product_attention = _make_cuda_sdpa(
++                sdpa_kernel,
++                SDPA_BACKEND_PRIORITY,
++                SDPA_PRIORITY_OVERRIDES,
++                SDPA_DEFAULT_PRIORITY_APPLIED,
++                SDPA_CONTIGUOUS_KV_L2_SIZE,
++            )
+         else:
+             logging.warning("Torch version too old to set sdpa backend priority.")
+ except (ModuleNotFoundError, TypeError):
+@@ -414,6 +500,21 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
+         if device is None:
+             device = input.device
+ 
++    weight = getattr(s, "weight", None)
++    bias = getattr(s, "bias", None)
++    if (
++        not getattr(s, "comfy_cast_weights", False)
++        and not hasattr(s, "_v")
++        and not getattr(s, "weight_function", ())
++        and not getattr(s, "bias_function", ())
++        and weight is not None
++        and not isinstance(weight, QuantizedTensor)
++        and weight.device == device
++        and weight.dtype == dtype
++        and (bias is None or (bias.device == device and bias.dtype == bias_dtype))
++    ):
++        return (weight, bias, None) if offloadable else (weight, bias)
++
+     def format_return(result, offloadable):
+         weight, bias, offload_stream = result
+         return (weight, bias, offload_stream) if offloadable else (weight, bias)
+@@ -1094,11 +1195,15 @@ def _linear_residual(out, residual, residual_scale):
+     return out if residual is None else torch.addcmul(residual, out, residual_scale)
+ 
+ 
++@torch.compiler.assume_constant_result
++def _allow_fp16_accumulation():
++    return bool(getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False))
++
++
+ def _fp16_linear_wanted(x):
+     """kitchen's fp16-accumulate GEMM replaces a plain linear when the user opted into
+         fp16 accumulation and the activation is fp16 on CUDA; weights come through cast_bias_weight."""
+-    return (getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False)
+-            and x.dtype == torch.float16 and x.is_cuda)
++    return x.dtype == torch.float16 and x.is_cuda and _allow_fp16_accumulation()
+ 
+ 
+ def _try_quantized_linear_input_act(x, weight, bias, input_act, act_weight, act_eps,
+@@ -2018,7 +2123,7 @@ def pick_operations(weight_dtype, compute_dtype, load_device=None, disable_fast_
+     fp8_compute = comfy.model_management.supports_fp8_compute(load_device)
+     if (
+         fp8_compute and
+-        (fp8_optimizations or PerformanceFeature.Fp8MatrixMultiplication in args.fast) and
++        (fp8_optimizations or (PerformanceFeature.Fp8MatrixMultiplication in args.fast and weight_dtype in (torch.float8_e4m3fn, torch.float8_e5m2))) and
+         not disable_fast_fp8
+     ):
+         return fp8_ops

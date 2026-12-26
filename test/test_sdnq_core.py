@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import types
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -43,8 +43,9 @@ torch.cuda.is_available = _spy_cuda_is_available
 
 from modules_forge import sdnq_quant, sdnq_ops
 
+has_sdnq = importlib.util.find_spec("sdnq") is not None
 assert "sdnq" not in sys.modules, "sdnq must not be imported eagerly at module import"
-assert sdnq_quant.is_available() is True
+assert sdnq_quant.is_available() is has_sdnq
 assert "sdnq" not in sys.modules, "is_available() must not import sdnq"
 
 orig_find_spec = importlib.util.find_spec
@@ -62,13 +63,14 @@ if orig_rl is not None:
 if orig_acc is not None:
     dynamo_cfg.accumulated_recompile_limit = sentinel_acc
 
-mod = sdnq_quant.import_sdnq(device="cpu", allow_compile=False)
-assert mod is sys.modules["sdnq"]
+if has_sdnq:
+    mod = sdnq_quant.import_sdnq(device="cpu", allow_compile=False)
+    assert mod is sys.modules["sdnq"]
+    assert os.environ.get("SDNQ_REGISTER_TRANSFORMERS") == "0"
+    assert os.environ.get("SDNQ_REGISTER_DIFFUSERS") == "0"
+    assert os.environ.get("SDNQ_DEVICE") == "cpu"
+    assert os.environ.get("SDNQ_USE_TORCH_COMPILE") == "0"
 assert cuda_calls == [], f"Unexpected CUDA calls: {cuda_calls}"
-assert os.environ.get("SDNQ_REGISTER_TRANSFORMERS") == "0"
-assert os.environ.get("SDNQ_REGISTER_DIFFUSERS") == "0"
-assert os.environ.get("SDNQ_DEVICE") == "cpu"
-assert os.environ.get("SDNQ_USE_TORCH_COMPILE") == "0"
 if orig_rl is not None:
     assert dynamo_cfg.recompile_limit == sentinel_rl, f"recompile_limit mutated: {dynamo_cfg.recompile_limit}"
 if orig_acc is not None:
@@ -188,34 +190,40 @@ def _check_config_and_resolve():
             assert sdnq_quant.resolve_option({}, {}, torch.device("cpu"), filename="m.safetensors") is False
         assert "Notice:" in out.getvalue() and "not installed" in out.getvalue()
 
-        out = io.StringIO()
-        with redirect_stdout(out):
-            assert sdnq_quant.resolve_option(
-                {"a.comfy_quant": torch.zeros(1, dtype=torch.uint8)},
-                {},
-                torch.device("cpu"),
-                filename="already_q.safetensors",
-            ) is False
-        assert "Notice:" in out.getvalue() and "keep their format" in out.getvalue()
+        with mock.patch.object(sdnq_quant, "is_available", return_value=True):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                assert sdnq_quant.resolve_option(
+                    {"a.comfy_quant": torch.zeros(1, dtype=torch.uint8)},
+                    {},
+                    torch.device("cpu"),
+                    filename="already_q.safetensors",
+                ) is False
+            assert "Notice:" in out.getvalue() and "keep their format" in out.getvalue()
 
-        out = io.StringIO()
-        with redirect_stdout(out):
-            assert sdnq_quant.resolve_option(
-                {"w": types.SimpleNamespace(tensor_type="Q4_K")},
-                {},
-                torch.device("cpu"),
-                filename="model.gguf",
-            ) is False
-        assert "Notice:" in out.getvalue()
+            out = io.StringIO()
+            with redirect_stdout(out):
+                assert sdnq_quant.resolve_option(
+                    {"w": types.SimpleNamespace(tensor_type="Q4_K")},
+                    {},
+                    torch.device("cpu"),
+                    filename="model.gguf",
+                ) is False
+            assert "Notice:" in out.getvalue()
 
-        fake_opts.sdnq_weights_dtype = "not_a_real_dtype"
-        out = io.StringIO()
-        with redirect_stdout(out):
-            assert sdnq_quant.resolve_option({}, {}, torch.device("cpu"), filename="m.safetensors") is False
-        assert "Notice:" in out.getvalue() and "unsupported weights dtype" in out.getvalue()
+            fake_opts.sdnq_weights_dtype = "not_a_real_dtype"
+            out = io.StringIO()
+            fake_sdnq_mod = types.SimpleNamespace(common=types.SimpleNamespace(accepted_weight_dtypes=("int8", "uint4"), accepted_matmul_dtypes=("int8",)))
+            cm_imp = mock.patch.object(sdnq_quant, "import_sdnq", return_value=fake_sdnq_mod) if importlib.util.find_spec("sdnq") is None else nullcontext()
+            with cm_imp, redirect_stdout(out):
+                assert sdnq_quant.resolve_option({}, {}, torch.device("cpu"), filename="m.safetensors") is False
+            assert "Notice:" in out.getvalue() and "unsupported weights dtype" in out.getvalue()
 
         fake_opts.sdnq_weights_dtype = "uint4"
-        assert sdnq_quant.resolve_option({"layers.0.linear.weight": torch.zeros(64, 256)}, {}, torch.device("cpu"), filename="m.safetensors") is True
+        has_sdnq = importlib.util.find_spec("sdnq") is not None
+        out = io.StringIO()
+        with redirect_stdout(out):
+            assert sdnq_quant.resolve_option({"layers.0.linear.weight": torch.zeros(64, 256)}, {}, torch.device("cpu"), filename="m.safetensors") is has_sdnq
 
     print("PASS config, signatures, load_settings_changed, and resolve_option gating")
 
@@ -955,25 +963,28 @@ def _check_inference_mode_detach_pickle_and_triton_allocator():
 
     # 3. ensure_triton_allocator configures Triton ContextVar allocator when NullAllocator is active
     # and preserves any pre-existing custom allocator without touching CUDA hardware.
-    import triton
-    from triton.runtime import _allocation
+    if importlib.util.find_spec("triton") is not None:
+        import triton
+        from triton.runtime import _allocation
 
-    orig_alloc = _allocation._allocator.get()
-    try:
-        triton.set_allocator(_allocation._NULL_ALLOCATOR)
-        assert isinstance(_allocation._allocator.get(), _allocation.NullAllocator)
-        sdnq_quant.ensure_triton_allocator(device="cpu")
-        assert isinstance(_allocation._allocator.get(), _allocation.NullAllocator), "CPU must not set CUDA allocator"
+        orig_alloc = _allocation._allocator.get()
+        try:
+            triton.set_allocator(_allocation._NULL_ALLOCATOR)
+            assert isinstance(_allocation._allocator.get(), _allocation.NullAllocator)
+            sdnq_quant.ensure_triton_allocator(device="cpu")
+            assert isinstance(_allocation._allocator.get(), _allocation.NullAllocator), "CPU must not set CUDA allocator"
 
-        sdnq_quant.ensure_triton_allocator(device="cuda:0")
-        assert _allocation._allocator.get() is sdnq_quant._triton_cuda_allocator
+            sdnq_quant.ensure_triton_allocator(device="cuda:0")
+            assert _allocation._allocator.get() is sdnq_quant._triton_cuda_allocator
 
-        custom_alloc = lambda size, align, stream: None
-        triton.set_allocator(custom_alloc)
-        sdnq_quant.ensure_triton_allocator(device="cuda:0")
-        assert _allocation._allocator.get() is custom_alloc, "must not clobber existing custom allocator"
-    finally:
-        triton.set_allocator(orig_alloc)
+            custom_alloc = lambda size, align, stream: None
+            triton.set_allocator(custom_alloc)
+            sdnq_quant.ensure_triton_allocator(device="cuda:0")
+            assert _allocation._allocator.get() is custom_alloc, "must not clobber existing custom allocator"
+        finally:
+            triton.set_allocator(orig_alloc)
+    else:
+        print("SKIP Triton allocator guard check (optional triton package not installed)")
 
     print("PASS inference_mode detach/Parameter/state_dict, SDNQLayout pickle roundtrip, and Triton allocator guard")
 
@@ -981,6 +992,9 @@ def _check_inference_mode_detach_pickle_and_triton_allocator():
 def run_checks():
     _run_lazy_import_hygiene_subprocess()
     _check_config_and_resolve()
+    if importlib.util.find_spec("sdnq") is None:
+        print("SKIP real sdnq quantization engine checks (optional sdnq package not installed)")
+        return
     _check_layout_aimdo_and_ops()
     _check_mocked_quantized_matmul_dispatch()
     _check_requantize_vbar_and_set_weight()

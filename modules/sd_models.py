@@ -337,15 +337,58 @@ DEFAULT_ANIMA_FILES = (
 )
 
 
+def _safetensors_file_state(path):
+    """Classify a model file as 'missing', 'empty', 'valid', or 'corrupt' without loading tensors."""
+    import json
+    try:
+        if not model_dirs.is_path_volume_available(path, fresh=False) or not os.path.isfile(path):
+            return "missing"
+        size = os.path.getsize(path)
+    except OSError:
+        return "missing"
+    if size == 0:
+        return "empty"
+    if not path.lower().endswith(".safetensors"):
+        return "valid"
+    if size <= 8:
+        return "corrupt"
+    try:
+        with open(path, "rb") as fh:
+            header_len = int.from_bytes(fh.read(8), "little")
+            if header_len <= 0 or header_len > 100_000_000 or 8 + header_len > size:
+                return "corrupt"
+            header = json.loads(fh.read(header_len).decode("utf-8"))
+    except Exception:
+        return "corrupt"
+    if not isinstance(header, dict):
+        return "corrupt"
+    tensor_count = 0
+    data_start = 8 + header_len
+    for key, meta in header.items():
+        if key == "__metadata__":
+            continue
+        if not isinstance(meta, dict):
+            return "corrupt"
+        offsets = meta.get("data_offsets")
+        if (
+            not isinstance(offsets, list)
+            or len(offsets) != 2
+            or not all(isinstance(v, int) for v in offsets)
+            or offsets[0] < 0
+            or offsets[1] < offsets[0]
+            or data_start + offsets[1] > size
+        ):
+            return "corrupt"
+        tensor_count += 1
+    return "valid" if tensor_count > 0 else "corrupt"
+
+
 def _find_existing_role_file(role, filename, search_roots, entries):
     roots = model_dirs.dedupe_real(search_roots)
     for root in roots:
         candidate = os.path.join(root, filename)
-        try:
-            if model_dirs.is_path_volume_available(candidate, fresh=False) and os.path.isfile(candidate) and os.path.getsize(candidate) > 0:
-                return candidate
-        except OSError:
-            continue
+        if _safetensors_file_state(candidate) == "valid":
+            return candidate
 
     target_base = filename.lower()
     target_stem = os.path.splitext(filename)[0].lower()
@@ -358,11 +401,16 @@ def _find_existing_role_file(role, filename, search_roots, entries):
         base = os.path.basename(fpath).lower()
         stem = os.path.splitext(base)[0]
         if base == target_base or (stem == target_stem and entry.get("role") == role):
-            try:
-                if model_dirs.is_path_volume_available(fpath, fresh=False) and os.path.isfile(fpath) and os.path.getsize(fpath) > 0:
-                    return fpath
-            except OSError:
-                continue
+            if _safetensors_file_state(fpath) == "valid":
+                return fpath
+    return None
+
+
+def _find_corrupt_role_file(filename, search_roots):
+    for root in model_dirs.dedupe_real(search_roots):
+        candidate = os.path.join(root, filename)
+        if _safetensors_file_state(candidate) == "corrupt":
+            return candidate
     return None
 
 
@@ -407,6 +455,15 @@ def _download_default_anima_models(entries, diff_dirs, te_dirs, vae_dirs):
             if existing is not None:
                 log.info("[sd_models] Default Anima %s '%s' already present at '%s'; skipping download.", role, filename, existing)
                 continue
+        corrupt = _find_corrupt_role_file(filename, search_roots[role])
+        if corrupt is not None:
+            msg = (
+                f"[sd_models] Skipping automatic default Anima download: existing {role} file '{corrupt}' "
+                "is truncated or invalid safetensors. Remove or replace it to allow automatic download."
+            )
+            log.warning(msg)
+            print(msg, file=sys.stderr)
+            return {}
         pending.append((role, url, filename))
 
     if not pending:
@@ -421,13 +478,28 @@ def _download_default_anima_models(entries, diff_dirs, te_dirs, vae_dirs):
         if not target_dir:
             log.warning("[sd_models] Skipping remaining default Anima downloads because target directory for %s is unavailable.", role)
             return downloaded
+        dest_path = os.path.join(target_dir, filename)
+        dest_state = _safetensors_file_state(dest_path)
+        if dest_state == "corrupt":
+            msg = (
+                f"[sd_models] Skipping remaining default Anima downloads: existing {role} file '{dest_path}' "
+                "is truncated or invalid safetensors. Remove or replace it to allow automatic download."
+            )
+            log.warning(msg)
+            print(msg, file=sys.stderr)
+            return downloaded
         try:
-            path = modelloader.load_file_from_url(url, model_dir=target_dir, file_name=filename)
+            if dest_state == "empty":
+                path = modelloader.load_file_from_url(url, model_dir=target_dir, file_name=filename, re_download=True)
+            else:
+                path = modelloader.load_file_from_url(url, model_dir=target_dir, file_name=filename)
         except Exception as exc:
             log.warning("[sd_models] Failed downloading default Anima %s '%s' into '%s': %s", role, filename, target_dir, exc)
             return downloaded
-        if not path:
-            log.warning("[sd_models] Default Anima %s download returned empty path; stopping remaining downloads.", role)
+        if not path or _safetensors_file_state(path) != "valid":
+            msg = f"[sd_models] Default Anima {role} download at '{path}' is empty or invalid safetensors; stopping remaining downloads."
+            log.warning(msg)
+            print(msg, file=sys.stderr)
             return downloaded
         downloaded[role] = path
 

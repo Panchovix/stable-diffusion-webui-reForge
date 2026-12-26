@@ -1,0 +1,43 @@
+# Optimize VAE I/O and encoding/decoding hot paths
+# Target: comfy/sd.py (ComfyUI dd235f0d0f)
+
+diff --git a/comfy/sd.py b/comfy/sd.py
+index 16fa7fc..b1fec6c 100644
+--- a/comfy/sd.py
++++ b/comfy/sd.py
+@@ -1443,11 +1443,14 @@ class VAE:
+                         self.first_stage_model.decode(samples, output_buffer=pixel_samples[x:x+batch_number], **vae_options)
+                     else:
+                         out = self.first_stage_model.decode(samples, **vae_options).to(device=self.output_device, dtype=self.vae_output_dtype(), copy=True)
+-                        if pixel_samples is None:
+-                            with comfy.model_prefetch.pause_malloc_graph():
+-                                pixel_samples = torch.empty((samples_in.shape[0],) + tuple(out.shape[1:]), device=self.output_device, dtype=self.vae_output_dtype())
+-                        pixel_samples[x:x+batch_number].copy_(out)
+-                        del out
++                        if pixel_samples is None and x == 0 and batch_number >= samples_in.shape[0]:
++                            pixel_samples = out
++                        else:
++                            if pixel_samples is None:
++                                with comfy.model_prefetch.pause_malloc_graph():
++                                    pixel_samples = torch.empty((samples_in.shape[0],) + tuple(out.shape[1:]), device=self.output_device, dtype=self.vae_output_dtype())
++                            pixel_samples[x:x+batch_number].copy_(out)
++                            del out
+                     self.process_output(pixel_samples[x:x+batch_number])
+             except Exception as e:
+                 model_management.raise_non_oom(e)
+@@ -1588,9 +1591,12 @@ class VAE:
+                         pixels_in = pixels_in.to(self.device)
+                         out = self.first_stage_model.encode(pixels_in)
+                     out = out.to(self.output_device).to(dtype=self.vae_output_dtype())
+-                    if samples is None:
+-                        samples = torch.empty((pixel_samples.shape[0],) + tuple(out.shape[1:]), device=self.output_device, dtype=self.vae_output_dtype())
+-                    samples[x:x + batch_number] = out
++                    if samples is None and x == 0 and batch_number >= pixel_samples.shape[0]:
++                        samples = out
++                    else:
++                        if samples is None:
++                            samples = torch.empty((pixel_samples.shape[0],) + tuple(out.shape[1:]), device=self.output_device, dtype=self.vae_output_dtype())
++                        samples[x:x + batch_number] = out
+ 
+             except Exception as e:
+                 model_management.raise_non_oom(e)

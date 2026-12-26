@@ -142,13 +142,14 @@ def _check_gradio_ui_mount() -> dict[str, bool]:
     status_comp = by_elem_id.get("setting_sdnq_status")
     status_html = str(getattr(status_comp, "value", "") or "")
 
+    has_sdnq = importlib.util.find_spec("sdnq") is not None
     widgets_ok = (
         getattr(w_dtype_comp, "allow_custom_value", False) is True
         and getattr(te_dtype_comp, "allow_custom_value", False) is True
         and (getattr(svd_rank_comp, "minimum", None), getattr(svd_rank_comp, "maximum", None), getattr(svd_rank_comp, "step", None), getattr(svd_rank_comp, "value", None)) == (8, 256, 8, 32)
         and (getattr(svd_steps_comp, "minimum", None), getattr(svd_steps_comp, "maximum", None), getattr(svd_steps_comp, "step", None), getattr(svd_steps_comp, "value", None)) == (1, 32, 1, 8)
         and "SDNQ package:" in status_html
-        and "installed" in status_html
+        and (("installed" in status_html and "not installed" not in status_html) if has_sdnq else ("not installed" in status_html))
         and ui_settings.from_ui_value("sdnq_group_size", "64") == 64
         and ui_settings.from_ui_value("sdnq_hadamard_group_size", "128") == 128
         and any("SDNQ Quantization" in str(c.get("props", {})) for c in cfg.get("components", []))
@@ -1745,7 +1746,8 @@ def _check_attention_sdnq_integration() -> dict[str, bool]:
         "sdnq_attn_dtype": "float8_e4m3fn",
         "sdnq_attn_smooth_k": False,
         "sdnq_attn_hadamard": True,
-    }), mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False, use_ck_attention=False):
+    }), mock.patch.multiple(forge_loader.args, use_sage_attention=False, use_sage_attention3=False, use_ck_attention=False), \
+         mock.patch.object(attention_sdnq, "available", return_value=(True, None)):
         forge_loader.apply_attention_override(unet)
         override_fn = unet.model_options["transformer_options"].get("optimized_attention_override")
         # CPU path transparently falls back to attention_pytorch
@@ -1782,13 +1784,17 @@ def _check_attention_sdnq_integration() -> dict[str, bool]:
 
 def run_all_checks() -> dict[str, bool]:
     checks: dict[str, bool] = {}
+    has_sdnq = importlib.util.find_spec("sdnq") is not None
     # Group 1 MUST run first to verify zero eager sdnq import across full ui.create_ui()
     checks.update(_check_gradio_ui_mount())
-    checks.update(_check_role_loader_integration())
-    checks.update(_check_forge_loader_checkpoint_integration())
-    checks.update(_check_text_encoder_integration())
-    checks.update(_check_lora_networks_integration())
-    checks.update(_check_torch_compile_integration())
+    if has_sdnq:
+        checks.update(_check_role_loader_integration())
+        checks.update(_check_forge_loader_checkpoint_integration())
+        checks.update(_check_text_encoder_integration())
+        checks.update(_check_lora_networks_integration())
+        checks.update(_check_torch_compile_integration())
+    else:
+        print("SKIP real sdnq quantization integration checks (optional sdnq package not installed)")
     checks.update(_check_cache_reload_override_and_missing_fallback())
     checks.update(_check_attention_sdnq_integration())
     return checks
