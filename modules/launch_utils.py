@@ -11,6 +11,8 @@ import importlib.metadata
 import platform
 import json
 import shlex
+import tempfile
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from typing import NamedTuple
 from pathlib import Path
@@ -244,6 +246,39 @@ def _merge_constraint_var(existing: str, extra: str) -> str:
     return " ".join(entries)
 
 
+_TORCH_PACKAGES = ("torch", "torchvision", "torchaudio")
+
+
+@contextmanager
+def _preserve_installed_torch(custom_env):
+    """Constrain dependency installs to the user's current builds without importing torch."""
+    pins = []
+    for package in _TORCH_PACKAGES:
+        try:
+            version = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        if not version or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.!+_-]*", version):
+            raise RuntimeError(f"Cannot protect {package}: invalid installed version {version!r}")
+        # ==2.15.0 also matches 2.15.0+cu134. Keep even untagged builds exact.
+        operator = "==" if "+" in version else "==="
+        pins.append(f"{package}{operator}{version}")
+
+    if not pins:
+        yield custom_env
+        return
+
+    # Close before spawning pip/uv (Windows), and keep the file alive through pip fallback.
+    with tempfile.TemporaryDirectory(prefix="reforge-torch-") as tmp:
+        constraints = Path(tmp, "constraints.txt")
+        constraints.write_text("\n".join(pins) + "\n", encoding="ascii")
+        env = (os.environ if custom_env is None else custom_env).copy()
+        uri = constraints.resolve().as_uri()
+        for key in ("PIP_CONSTRAINT", "UV_CONSTRAINT"):
+            env[key] = _merge_constraint_var(env.get(key, ""), uri)
+        yield env
+
+
 def _build_uv_env(custom_env=None) -> dict[str, str]:
     env = (os.environ if custom_env is None else custom_env).copy()
     pip_constraint = env.get("PIP_CONSTRAINT", "").strip()
@@ -286,6 +321,7 @@ def translate_pip_to_uv(
     has_index_url = False
     has_extra_index = False
     has_index_strategy = False
+    has_constraints = False
     saw_double_dash = False
 
     for tok in tokens[1:]:
@@ -299,6 +335,8 @@ def translate_pip_to_uv(
         if tok in ("-p", "--python", "--system") or tok.startswith("--python="):
             has_python = True
         if subcommand == "install":
+            if tok.startswith("-c") or tok.split("=", 1)[0] in ("--constraint", "--constraints"):
+                has_constraints = True
             if tok == "--prefer-binary":
                 continue
             if tok in ("-I", "--ignore-installed"):
@@ -323,6 +361,10 @@ def translate_pip_to_uv(
     if not has_python:
         cmd_tokens.extend(["--python", target_python])
     if subcommand == "install":
+        # uv drops UV_CONSTRAINT when any -c is supplied on the command line.
+        if has_constraints:
+            for constraint in effective_env.get("UV_CONSTRAINT", "").split():
+                cmd_tokens.extend(["-c", constraint])
         if append_index_url and effective_index_url and not has_index_url:
             cmd_tokens.extend(["--index-url", effective_index_url])
         env_extra_index = bool((effective_env.get("UV_EXTRA_INDEX_URL") or "").strip())
@@ -344,16 +386,20 @@ def _run_pip_command(
     append_install_defaults=True,
     fallback_command=None,
 ):
+    effective_env = os.environ if custom_env is None else custom_env
     if fallback_command is None:
         tokens = _split_pip_tokens(command)
         subcmd = tokens[0] if tokens else None
         if append_install_defaults and subcmd not in ("uninstall", "list", "freeze", "show", "check"):
             index_url_line = f' --index-url {index_url}' if index_url != '' else ''
             fallback_command = f'"{python}" -m pip {command} --prefer-binary{index_url_line}'
+            # pip --isolated ignores PIP_CONSTRAINT, including after uv fallback.
+            if tokens and "--isolated" in tokens and "install" in tokens:
+                for constraint in effective_env.get("PIP_CONSTRAINT", "").split():
+                    fallback_command += " " + _join_shell_tokens(["-c", constraint])
         else:
             fallback_command = f'"{python}" -m pip {command}'
 
-    effective_env = os.environ if custom_env is None else custom_env
     if use_uv_enabled(effective_env):
         uv_bin = find_uv(effective_env if custom_env is not None else None)
         if uv_bin is None:
@@ -406,14 +452,26 @@ def run_pip(command, desc=None, live=default_pip_live, custom_env=None):
     if args.skip_install:
         return
 
-    return _run_pip_command(
-        command,
-        desc=f"Installing {desc}",
-        errdesc=f"Couldn't install {desc}",
-        live=live,
-        custom_env=custom_env,
-        append_install_defaults=True,
-    )
+    # Extension callbacks also call launch.run_pip outside install.py. The
+    # launcher's explicit Torch selection uses _run_torch_command separately.
+    tokens = _split_pip_tokens(command) or []
+    subcommand = next((t for t in tokens if t in ("install", "uninstall")), None)
+    if subcommand == "uninstall":
+        # Uninstall commands do not consult constraints.
+        for token in tokens[tokens.index("uninstall") + 1:]:
+            name = re.match(r"[\w.-]+", token)
+            if name and name[0].lower() in _TORCH_PACKAGES:
+                raise RuntimeError(f"Cannot uninstall {name[0]} via launch.run_pip. Change the PyTorch build outside the extension installer.")
+    guard = _preserve_installed_torch(custom_env) if subcommand == "install" else nullcontext(custom_env)
+    with guard as env:
+        return _run_pip_command(
+            command,
+            desc=f"Installing {desc}",
+            errdesc=f"Couldn't install {desc}",
+            live=live,
+            custom_env=env,
+            append_install_defaults=True,
+        )
 
 
 def run_python_check(code: str) -> tuple[bool, str]:
@@ -771,7 +829,9 @@ def run_extension_installer(extension_dir):
         if use_uv_enabled() and not env.get('USE_UV', '').strip():
             env['USE_UV'] = '1'
 
-        stdout = run(f'"{python}" "{path_installer}"', errdesc=f"Error running install.py for extension {extension_dir}", custom_env=env, live=default_pip_live).strip()
+        # Cover installers that spawn pip or uv directly instead of using launch.run_pip.
+        with _preserve_installed_torch(env) as installer_env:
+            stdout = run(f'"{python}" "{path_installer}"', errdesc=f"Error running install.py for extension {extension_dir}", custom_env=installer_env, live=default_pip_live).strip()
         if stdout:
             print(stdout)
     except Exception as e:

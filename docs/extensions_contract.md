@@ -157,7 +157,11 @@ API: the API models use `pydantic` 2 (`2.14.4`), and so does any model an extens
 
 Old names: `modules.generation_parameters_copypaste` remains an alias of `modules.infotext_utils`, so extensions importing the old name keep loading. Forge Neo removed that alias.
 
-Install: an extension copied into `extensions/` runs its `install.py` on the next start with `PIP_CONSTRAINT` pointing to `requirements_versions.txt`, preventing extension installers from downgrading pinned core packages (`gradio==6.33.0`, `transformers==5.27.1`, `av==19.0.2`). Start with `--skip-install` to review requirements first.
+## Installation
+
+reForge runs an extension's `install.py` when installed from the UI or on startup. Use `--skip-install` at startup to review requirements first. The installer inherits `PIP_CONSTRAINT` and `UV_CONSTRAINT` with the core requirements file and temporary constraints for each installed PyTorch package (`torch`, `torchvision`, `torchaudio`). Existing constraint files remain in effect.
+
+Use `launch.run_pip` for dependency installs, including from UI callbacks. It preserves the user's [selected build](advanced_install.md#cpu-use-and-pytorch-dependencies) through uv resolution and pip fallback, and rejects named PyTorch uninstalls. For direct subprocess calls, inherit the installer environment and wait for completion. The temporary constraints expire when the installer returns. Extension code runs with the user's permissions and can bypass these constraints by clearing or overriding the environment or modifying packages directly.
 
 ## Verified extensions
 

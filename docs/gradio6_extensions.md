@@ -11,7 +11,7 @@
 - Inactive tabs (`#tab_settings`, `#tab_img2img`, extension tabs) are mounted lazily in Svelte 5 when opened, so frontend scripts should hook `onUiTabChange` / `onElementMounted` / `MutationObserver` rather than assuming every tab's DOM exists during `onUiLoaded`.
 - Active tab selectors use `[role="tab"][aria-selected="true"]` instead of legacy `.tab-nav button.selected` or `#tabs > .tabitem[id^=tab_]`.
 - Hidden controls that JavaScript must still query in the DOM should use `visible="hidden"` (Gradio 6 omits `visible=False` components from the DOM).
-- Extension `install.py` scripts run with `PIP_CONSTRAINT` pointing to `requirements_versions.txt` so older extension dependency ranges cannot downgrade `gradio`, `transformers`, or `av`.
+- [Extension installers](extensions_contract.md#installation) inherit `PIP_CONSTRAINT` and `UV_CONSTRAINT` to preserve core pins and installed PyTorch builds.
 
 ## Ported extensions for reForge & Gradio 6
 

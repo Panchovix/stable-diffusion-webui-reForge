@@ -55,6 +55,12 @@ Setting either variable also turns off the automatic choice for GPUs older than 
 - xformers is skipped unless `XFORMERS_PACKAGE` names a build that matches that torch.
 - The comfy-kitchen CUDA kernels are disabled and the warning is printed on every startup, because the build is older than CUDA 13.0.
 
+## CPU use and PyTorch dependencies
+
+To run on CPU, pass `--always-cpu --skip-torch-cuda-test`. The first flag selects the CPU for inference. The second skips the launcher's GPU check. These flags leave the installed wheels in place. For a CPU-only installation, select CPU wheels when setting up the environment. To switch an existing environment, use the explicit `TORCH_COMMAND` and `--reinstall-torch` route above with a matching set of wheels.
+
+After PyTorch selection, dependency installs through `launch.run_pip` and [extension installers](extensions_contract.md#installation) preserve the installed versions of `torch`, `torchvision` and `torchaudio`, including CPU, CUDA and other build tags. An incompatible dependency fails resolution. Choose a compatible extension release or change the PyTorch build yourself. Packages that are absent, such as optional `torchaudio`, remain available for installation when required.
+
 ## Intel Arc (XPU) and DirectML
 
 `--use-ipex` installs the PyTorch XPU build (`torch 2.15.0+xpu` from https://download.pytorch.org/whl/xpu, set `TORCH_INDEX_URL` or `TORCH_COMMAND` to change it) and the backend runs on the Intel GPU through the native XPU support of PyTorch, without intel-extension-for-pytorch. A venv that already has a CUDA torch needs `--reinstall-torch` once. It has not been tested on Intel hardware yet: if something fails, please open an issue with the console log.

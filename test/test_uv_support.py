@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import importlib.metadata
 import io
+import json
 import os
 import shlex
 import shutil
@@ -17,13 +18,14 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _make_dummy_wheel(dest_dir: str, name: str = "dummy_uv_test_pkg", version: str = "0.1.0") -> str:
+def _make_dummy_wheel(dest_dir: str, name: str = "dummy_uv_test_pkg", version: str = "0.1.0", requires=()) -> str:
     dist_info = f"{name}-{version}.dist-info"
     wheel_path = os.path.join(dest_dir, f"{name}-{version}-py3-none-any.whl")
     files = {
         f"{name}/__init__.py": f'__version__ = "{version}"\nVALUE = 42\n'.encode("utf-8"),
         f"{dist_info}/METADATA": (
             f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: {version}\n"
+            + "".join(f"Requires-Dist: {requirement}\n" for requirement in requires)
         ).encode("utf-8"),
         f"{dist_info}/WHEEL": (
             "Wheel-Version: 1.0\nGenerator: test_uv_support\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
@@ -39,6 +41,72 @@ def _make_dummy_wheel(dest_dir: str, name: str = "dummy_uv_test_pkg", version: s
         record_lines.append(f"{record_path},,")
         zf.writestr(record_path, ("\n".join(record_lines) + "\n").encode("utf-8"))
     return wheel_path
+
+
+def _check_torch_installers(venv_py, wheel_dir, uv, env):
+    """Resolve only local, metadata-only test wheels inside the disposable venv."""
+    installed = {"torch": "2.15.0+cpu", "torchvision": "0.29.2+cpu", "torchaudio": "2.15.0"}
+    wheels = [_make_dummy_wheel(wheel_dir, name, version) for name, version in installed.items()]
+    for name, version in installed.items():
+        _make_dummy_wheel(wheel_dir, name, version.split("+")[0] + "+cu134")
+    _make_dummy_wheel(wheel_dir, "torch", "2.16.0")
+    for name in ("via_pip", "via_uv", "via_launch"):
+        _make_dummy_wheel(wheel_dir, name, requires=tuple(installed))
+    _make_dummy_wheel(wheel_dir, "incompatible", requires=["torch>=2.16.0"])
+
+    ext = Path(wheel_dir).parent / "extension with spaces"
+    ext.mkdir()
+    env = {
+        **env, "USE_UV": "1", "UV_BIN": uv, "UV_NO_INDEX": "1", "PIP_NO_INDEX": "1",
+        "UV_FIND_LINKS": Path(wheel_dir).as_uri(), "PIP_FIND_LINKS": Path(wheel_dir).as_uri(),
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1", "WEBUI_LAUNCH_LIVE_OUTPUT": "0",
+    }
+    subprocess.run([uv, "pip", "install", "--python", venv_py, *wheels], env=env, check=True, timeout=30)
+    (ext / "constraints.txt").write_text("via-launch==0.1.0\n", encoding="utf-8")
+    (ext / "install.py").write_text(
+        """import os, subprocess, sys
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-U", "--upgrade-strategy=eager", "via-pip"])
+subprocess.check_call([os.environ["UV_BIN"], "pip", "install", "--python", sys.executable, "-U", "via-uv"])
+""", encoding="utf-8")
+    driver = """
+import importlib.metadata as meta
+import json
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import launch
+from modules import launch_utils
+ext = Path(sys.argv[2])
+expected = json.loads(sys.argv[3])
+launch.run_extension_installer(ext)
+for name in ("via-pip", "via-uv"):
+    assert meta.version(name) == "0.1.0"
+# UI callbacks can run outside install.py and pass their own constraints.
+launch.run_pip(f'install -U -c "{ext / "constraints.txt"}" via-launch', live=False)
+assert meta.version("via-launch") == "0.1.0"
+for cmd in (
+    "install incompatible",
+    f'install --isolated --no-index -f "{ext.parent / "wheels"}" torch==2.16.0',
+    "uninstall -y TorchVision",
+):
+    try:
+        launch.run_pip(cmd, live=False)
+    except RuntimeError as exc:
+        assert "torch" in str(exc).lower(), str(exc)
+    else:
+        raise AssertionError(f"Expected a Torch conflict for {cmd}")
+for name, version in expected.items():
+    assert meta.version(name) == version, name
+# The launcher's intentional build selection remains independent of extension pins.
+launch_utils._run_torch_command("pip install --no-deps torch==2.16.0", live=False)
+assert meta.version("torch") == "2.16.0"
+"""
+    proc = subprocess.run(
+        [venv_py, "-I", "-B", "-c", driver, ROOT, str(ext), json.dumps(installed)],
+        cwd=ROOT, env=env, text=True, capture_output=True, timeout=80,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.count("falling back to pip") == 2, proc.stdout
 
 
 def _check_eol_and_ascii(rel_path: str, expect_crlf: bool, require_ascii: bool = False) -> bool:
@@ -469,6 +537,9 @@ def run_checks():
                     text=True,
                 ).returncode == 0
             )
+
+        _check_torch_installers(venv_py, wheel_dir, real_uv, clean_env)
+        checks["extension installers preserve installed Torch builds in pip, uv, and pip fallback"] = True
 
     checks["end-to-end uv venv --seed + run_pip local wheel install, uninstall, UV_CONSTRAINT enforcement, and live pip fallback"] = (
         seeded_pip_ok and imp_ok and uninstalled_ok and constraint_rejected and uv_enforced_constraint and uv_matching_ok and fallback_installed_ok
