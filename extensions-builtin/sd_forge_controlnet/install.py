@@ -57,7 +57,6 @@ def collect_pending_requirements(req_file):
                     pending.append((
                         package,
                         f"sd-forge-controlnet requirement: changing {package_name.strip()} version from {installed_version} to {package_version.strip()}",
-                        True,
                     ))
             elif ">=" in package:
                 package_name, package_version = package.split(">=", 1)
@@ -68,13 +67,11 @@ def collect_pending_requirements(req_file):
                     pending.append((
                         package,
                         f"sd-forge-controlnet requirement: changing {package_name.strip()} version from {installed_version} to {package_version.strip()}",
-                        True,
                     ))
             elif not launch.is_installed(extract_base_package(package)):
                 pending.append((
                     package,
                     f"sd-forge-controlnet requirement: {package}",
-                    False,
                 ))
     return pending
 
@@ -84,12 +81,14 @@ def install_requirements(req_file):
     if not pending:
         return
 
+    # Only missing or unsatisfied requirements reach this point. A blanket
+    # upgrade makes uv replace satisfied dependencies, including CUDA torch.
     if len(pending) > 1:
-        quoted = " ".join(f'"{pkg}"' for pkg, _, _ in pending)
-        names = ", ".join(pkg for pkg, _, _ in pending)
+        quoted = " ".join(f'"{pkg}"' for pkg, _ in pending)
+        names = ", ".join(pkg for pkg, _ in pending)
         try:
             launch.run_pip(
-                f"install -U {quoted}",
+                f"install {quoted}",
                 f"sd-forge-controlnet requirements: {names}",
             )
             return
@@ -97,10 +96,9 @@ def install_requirements(req_file):
             print(e)
             print("Batched sd-forge-controlnet install failed, retrying packages individually...")
 
-    for package, desc, upgrade in pending:
+    for package, desc in pending:
         try:
-            flag = "-U " if upgrade else ""
-            launch.run_pip(f'install {flag}"{package}"', desc)
+            launch.run_pip(f'install "{package}"', desc)
         except Exception as e:
             print(e)
             print(

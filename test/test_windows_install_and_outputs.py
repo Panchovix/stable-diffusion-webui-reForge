@@ -2,6 +2,7 @@ import importlib.metadata
 import importlib.util
 import ntpath
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -296,6 +297,10 @@ def check_launch_utils_live_and_constraints():
 def check_batched_builtin_installers():
     checks = {}
 
+    def installs_only_requested_packages(command):
+        tokens = shlex.split(command)
+        return tokens[:1] == ["install"] and "-U" not in tokens and "--upgrade" not in tokens
+
     for label, rel_path in (
         ("sd_forge_controlnet", "extensions-builtin/sd_forge_controlnet/install.py"),
         ("forge_legacy_preprocessors", "extensions-builtin/forge_legacy_preprocessors/install.py"),
@@ -314,7 +319,7 @@ def check_batched_builtin_installers():
 
         batched_ok = (
             len(batch_calls) == 1
-            and batch_calls[0][0].startswith("install -U ")
+            and installs_only_requested_packages(batch_calls[0][0])
             and "fvcore" in batch_calls[0][0]
             and "mediapipe" in batch_calls[0][0]
             and "onnxruntime" in batch_calls[0][0]
@@ -376,8 +381,33 @@ def check_batched_builtin_installers():
         expected_items = 8 if label == "forge_legacy_preprocessors" else 5
         fallback_ok = (
             len(fallback_calls) == 1 + expected_items
+            and all(installs_only_requested_packages(cmd) for cmd in fallback_calls)
             and any("svglib" in c for c in fallback_calls[1:])
             and any("onnxruntime" in c for c in fallback_calls[1:])
+        )
+
+        # A single outdated dependency must still request the minimum version.
+        single_calls = []
+        fake_launch_single = types.SimpleNamespace(
+            is_installed=lambda pkg: True,
+            run_pip=lambda cmd, desc=None: single_calls.append(cmd),
+        )
+        with (
+            mock.patch.dict(sys.modules, {"launch": fake_launch_single}),
+            mock.patch.object(importlib.metadata, "version", side_effect=lambda pkg: "4.7.0" if pkg == "opencv-python" else _all_installed_ver(pkg)),
+        ):
+            single = _load_fresh(f"test_inst_single_{label}", rel_path)
+        single_ok = len(single_calls) == 1 and shlex.split(single_calls[0]) == ["install", "opencv-python>=4.8.0"]
+        if label == "forge_legacy_preprocessors":
+            single_calls.clear()
+            with mock.patch.object(single, "get_installed_version", return_value=None):
+                single.install_requirements(os.devnull, single._WHEEL_SPECS[-1:])
+                single.try_install_from_wheel(*single._WHEEL_SPECS[-1])
+            single_ok = single_ok and len(single_calls) == 2 and all(
+                shlex.split(cmd) == ["install", single._WHEEL_SPECS[-1][1]] for cmd in single_calls
+            )
+        checks[f"{label} installs pending packages without upgrading transitive dependencies such as torch"] = (
+            batched_ok and fallback_ok and single_ok
         )
 
         # 4. Version comparison handles .post suffixes safely

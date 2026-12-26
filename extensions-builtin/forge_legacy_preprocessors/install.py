@@ -58,7 +58,6 @@ def collect_pending_requirements(req_file):
                         package,
                         package_name.strip(),
                         f"forge_legacy_preprocessor requirement: changing {package_name.strip()} version from {installed_version} to {package_version.strip()}",
-                        True,
                     ))
             elif ">=" in package:
                 package_name, package_version = package.split(">=", 1)
@@ -70,14 +69,12 @@ def collect_pending_requirements(req_file):
                         package,
                         package_name.strip(),
                         f"forge_legacy_preprocessor requirement: changing {package_name.strip()} version from {installed_version} to {package_version.strip()}",
-                        True,
                     ))
             elif not launch.is_installed(extract_base_package(package)):
                 pending.append((
                     package,
                     package,
                     f"forge_legacy_preprocessor requirement: {package}",
-                    False,
                 ))
     return pending
 
@@ -96,7 +93,7 @@ def try_install_from_wheel(pkg_name: str, wheel_url: str, version: Optional[str]
         return
     try:
         launch.run_pip(
-            f'install -U "{wheel_url}"',
+            f'install "{wheel_url}"',
             f"forge_legacy_preprocessor requirement: {pkg_name}",
         )
     except Exception as e:
@@ -112,18 +109,19 @@ def install_requirements(req_file, wheel_specs=()):
                 wheel_url,
                 pkg_name,
                 f"forge_legacy_preprocessor requirement: {pkg_name}",
-                True,
             ))
 
     if not pending:
         return
 
+    # Only missing or unsatisfied requirements reach this point. A blanket
+    # upgrade makes uv replace satisfied dependencies, including CUDA torch.
     if len(pending) > 1:
-        quoted = " ".join(f'"{spec}"' for spec, _, _, _ in pending)
-        labels = ", ".join(label for _, label, _, _ in pending)
+        quoted = " ".join(f'"{spec}"' for spec, _, _ in pending)
+        labels = ", ".join(label for _, label, _ in pending)
         try:
             launch.run_pip(
-                f"install -U {quoted}",
+                f"install {quoted}",
                 f"forge_legacy_preprocessor requirements: {labels}",
             )
             return
@@ -131,10 +129,9 @@ def install_requirements(req_file, wheel_specs=()):
             print(e)
             print("Batched forge_legacy_preprocessor install failed, retrying packages individually...")
 
-    for spec, label, desc, upgrade in pending:
+    for spec, label, desc in pending:
         try:
-            flag = "-U " if upgrade else ""
-            launch.run_pip(f'install {flag}"{spec}"', desc)
+            launch.run_pip(f'install "{spec}"', desc)
         except Exception as e:
             print(e)
             print(
