@@ -175,7 +175,8 @@ def run_checks():
     expected_reqs = {
         "setuptools>=77.0.3,<81",
         'pillow<11; python_version < "3.13"',
-        'pillow>=11.3.0,<12; python_version >= "3.13"',
+        'pillow>=11.3.0,<12; python_version >= "3.13" and python_version < "3.15"',
+        'pillow>=13.0.0,<14; python_version >= "3.15"',
         'numpy<2; python_version < "3.13"',
         'numpy>=2,<3; python_version >= "3.13"',
         "gradio==6.33.0",
@@ -235,8 +236,9 @@ def run_checks():
         and pin_conflicts == []
     )
 
-    def _pins_for_py(py_ver):
-        out = {}
+    def _specs_for_py(py_ver):
+        exact_out = {}
+        spec_out = {}
         for raw_line in read_text("requirements_versions.txt").splitlines():
             line = raw_line.partition("#")[0].strip()
             if not line:
@@ -244,24 +246,57 @@ def run_checks():
             req = Requirement(line)
             if req.marker is not None and not req.marker.evaluate({"python_version": py_ver}):
                 continue
+            cname = canonicalize_name(req.name)
+            spec_out[cname] = req.specifier
             exact = [s.version for s in req.specifier if s.operator == "=="]
             if exact:
-                out[canonicalize_name(req.name)] = exact[0]
-        return out
+                exact_out[cname] = exact[0]
+        return exact_out, spec_out
 
-    pins_312 = _pins_for_py("3.12")
-    pins_313 = _pins_for_py("3.13")
-    pins_314 = _pins_for_py("3.14")
-    checks["requirements_versions.txt selects numpy 1.26.4/blendmodes 2024.1.1/pillow 10.4.0 on <3.13 and numpy 2.3.5/blendmodes 2025/pillow 11.3.0 on >=3.13"] = (
+    pins_312, _ = _specs_for_py("3.12")
+    pins_313, _ = _specs_for_py("3.13")
+    pins_314, _ = _specs_for_py("3.14")
+    pins_315, specs_315 = _specs_for_py("3.15")
+    checks["requirements_versions.txt selects numpy/blendmodes/pillow/scikit-image pins cleanly across Python 3.12-3.15"] = (
         pins_312.get("numpy") == "1.26.4"
         and pins_312.get("blendmodes") == "2024.1.1"
         and pins_312.get("pillow") == "10.4.0"
+        and pins_312.get("scikit-image") == "0.25.1"
         and pins_313.get("numpy") == "2.3.5"
         and pins_313.get("blendmodes") == "2025"
         and pins_313.get("pillow") == "11.3.0"
+        and pins_313.get("scikit-image") == "0.25.1"
         and pins_314.get("numpy") == "2.3.5"
         and pins_314.get("blendmodes") == "2025"
         and pins_314.get("pillow") == "11.3.0"
+        and pins_314.get("scikit-image") == "0.26.0"
+        and pins_315.get("numpy") == "2.5.5"
+        and pins_315.get("blendmodes") == "2025"
+        and pins_315.get("pillow") == "13.0.0"
+        and "scikit-image" in specs_315
+        and specs_315["scikit-image"].contains("0.26.0", prereleases=True)
+        and specs_315["scikit-image"].contains("0.27.0rc1", prereleases=True)
+    )
+
+    # 9b2. check_python_version allows 3.11-3.15, notices manual 3-lib builds on 3.15, warns on 3.16
+    pyv_errs = []
+    pyv_prints = []
+    for major, minor, micro in ((3, 14, 11), (3, 15, 2), (3, 16, 0)):
+        ver_info = types.SimpleNamespace(major=major, minor=minor, micro=micro)
+        with (
+            mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=ver_info)),
+            mock.patch.object(launch_utils.errors, "print_error_explanation", side_effect=lambda msg, m=minor: pyv_errs.append((m, msg))),
+            mock.patch("builtins.print", side_effect=lambda *a, m=minor, **kw: pyv_prints.append((m, " ".join(str(x) for x in a)))),
+        ):
+            launch_utils.check_python_version()
+    checks["launch_utils.check_python_version accepts 3.14-3.15 with 3-lib compile notice on 3.15 and rejects 3.16"] = (
+        [m for m, _ in pyv_errs] == [16]
+        and "3.11 to 3.15" in pyv_errs[0][1]
+        and len(pyv_prints) == 1
+        and pyv_prints[0][0] == 15
+        and "kornia-rs" in pyv_prints[0][1]
+        and "onnxruntime-gpu" in pyv_prints[0][1]
+        and "scikit-image" in pyv_prints[0][1]
     )
 
     # 9c. launch_utils Python >=3.13 numpy self-heal & gpu_check stderr surfacing
@@ -282,6 +317,15 @@ def run_checks():
         mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False})),
         mock.patch.object(launch_utils.importlib.metadata, "version", side_effect=_fake_meta_ver),
         mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: pip_calls.append(cmd)),
+    ):
+        launch_utils._heal_python313_numpy()
+
+    pip_calls_315 = []
+    with (
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 15, 2), stderr=sys.stderr, version=sys.version)),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False})),
+        mock.patch.object(launch_utils.importlib.metadata, "version", side_effect=_fake_meta_ver),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: pip_calls_315.append(cmd)),
     ):
         launch_utils._heal_python313_numpy()
 
@@ -306,10 +350,11 @@ def run_checks():
         except RuntimeError as exc:
             gpu_exc_msg = str(exc)
 
-    checks["launch_utils self-heals broken numpy<2 on Python >=3.13 and surfaces subprocess stderr in GPU check"] = (
+    checks["launch_utils self-heals broken numpy<2 on Python >=3.13 (and 3.15 pins) and surfaces subprocess stderr in GPU check"] = (
         not ok_check
         and "OverflowError: longdouble" in err_check
         and pip_calls == ["install numpy==2.3.5 blendmodes==2025 pillow==11.3.0"]
+        and pip_calls_315 == ["install numpy==2.5.5 blendmodes==2025 pillow==13.0.0"]
         and pip_calls_312 == []
         and "Torch is not able to use GPU" in gpu_exc_msg
         and "OverflowError: cannot convert longdouble infinity to integer" in gpu_exc_msg

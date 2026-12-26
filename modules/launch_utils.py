@@ -44,11 +44,11 @@ def check_python_version():
     minor = sys.version_info.minor
     micro = sys.version_info.micro
 
-    if not (major == 3 and 11 <= minor <= 14):
+    if not (major == 3 and 11 <= minor <= 15):
         errors.print_error_explanation(f"""
 INCOMPATIBLE PYTHON VERSION
 
-This program is tested with 3.12 Python and supports 3.11 to 3.14, but you have {major}.{minor}.{micro}.
+This program is tested with 3.12 Python and supports 3.11 to 3.15, but you have {major}.{minor}.{micro}.
 If you encounter an error with "RuntimeError: Couldn't install torch." message,
 or any other error regarding unsuccessful package (library) installation,
 please downgrade (or upgrade) to the latest version of 3.12 Python
@@ -58,6 +58,14 @@ You can download 3.12 Python from here: https://www.python.org/downloads/
 
 Use --skip-python-version-check to suppress this warning.
 """)
+    elif major == 3 and minor == 15:
+        print(
+            f"Note: Python {major}.{minor}.{micro} support is experimental. "
+            "Until official cp315 wheels are published on PyPI, you currently need to compile "
+            "3 libraries manually from source: kornia-rs, onnxruntime-gpu, and scikit-image "
+            "(or install pre-release scikit-image==0.27.0rc1). "
+            "See docs/advanced_install.md for details."
+        )
 
 
 @lru_cache()
@@ -429,7 +437,11 @@ def _heal_python313_numpy():
     major_str = np_ver.split(".", 1)[0]
     if not (major_str.isdigit() and int(major_str) < 2):
         return
-    packages = ["numpy==2.3.5"]
+    is_py315 = sys.version_info >= (3, 15)
+    target_numpy = "2.5.5" if is_py315 else "2.3.5"
+    target_pillow = "13.0.0" if is_py315 else "11.3.0"
+    min_pillow_major = 13 if is_py315 else 11
+    packages = [f"numpy=={target_numpy}"]
     try:
         bm_ver = importlib.metadata.version("blendmodes")
         bm_major = bm_ver.split(".", 1)[0]
@@ -440,11 +452,11 @@ def _heal_python313_numpy():
     try:
         pil_ver = importlib.metadata.version("Pillow")
         pil_major = pil_ver.split(".", 1)[0]
-        if pil_major.isdigit() and int(pil_major) < 11:
-            packages.append("pillow==11.3.0")
+        if pil_major.isdigit() and int(pil_major) < min_pillow_major:
+            packages.append(f"pillow=={target_pillow}")
     except importlib.metadata.PackageNotFoundError:
         pass
-    run_pip(f"install {' '.join(packages)}", "numpy 2.3.5 for Python >= 3.13")
+    run_pip(f"install {' '.join(packages)}", f"numpy {target_numpy} for Python >= 3.13")
     importlib.invalidate_caches()
 
 

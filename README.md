@@ -43,7 +43,7 @@ More examples (`SDXL v-pred`, `SDXL Rectified Flow`, `Krea 2`, `MiniMax H3 Image
 
 ### (Suggested) Clean install.
 
-You need Python 3.12 (recommended; 3.11 to 3.14 are supported), and Git.
+You need Python 3.12 (recommended; 3.11 to 3.15 are supported, though 3.15 currently requires compiling 3 libraries manually from source — see [docs/advanced_install.md](docs/advanced_install.md)), and Git.
 
 ```bash
 git clone https://github.com/Panchovix/stable-diffusion-webui-reForge.git
