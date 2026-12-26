@@ -137,11 +137,11 @@ Some extra flags that can help with performance or save VRAM, or more, depending
     --xformers
         Use xformers. The launcher installs it, see docs/advanced_install.md. Without this flag xformers is disabled.
     --use-sage-attention
-        Use SageAttention, from https://github.com/thu-ml/SageAttention, on the diffusion model. Install the sageattention package in the venv separately, without it the default attention is used.
+        Use SageAttention, from https://github.com/thu-ml/SageAttention, on the diffusion model. On Windows x86_64 (CUDA 12/13, torch >= 2.10), the launcher automatically installs `triton-windows` and the prebuilt ABI3 `sageattention` wheel (see docs/advanced_install.md); on Linux install `sageattention` separately. Without it the default attention is used.
     --use-sage-attention3
         Use SageAttention 3. Needs the sageattn3 package and a Blackwell GPU, otherwise the default attention is used with a warning.
     --use-flash-attention
-        Use FlashAttention. Needs the flash-attn package, startup stops without it.
+        Use FlashAttention. On Windows and Linux x86_64 with the default torch 2.15+cu134 (Python 3.11-3.15), the launcher automatically installs the prebuilt `flash-attn` wheel (see docs/advanced_install.md). Startup stops without `flash-attn`.
     --use-ck-attention
         Use Comfy Kitchen INT8 attention on the diffusion model via the comfy-kitchen package on NVIDIA (SM75+) or AMD HIP, otherwise the default attention is used with a warning.
     --attention-split

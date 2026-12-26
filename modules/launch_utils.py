@@ -5,6 +5,7 @@ import subprocess
 import os
 import shutil
 import sys
+import sysconfig
 import importlib.util
 import importlib.metadata
 import platform
@@ -460,6 +461,221 @@ def _heal_python313_numpy():
     importlib.invalidate_caches()
 
 
+def _installed_torch_version() -> str | None:
+    try:
+        return importlib.metadata.version("torch")
+    except Exception:
+        return None
+
+
+def _parse_torch_version(torch_version: str | None) -> tuple[tuple[int, int] | None, str]:
+    if not torch_version:
+        return None, ""
+    base, _, local = torch_version.partition("+")
+    parts = base.split(".")
+    if len(parts) < 2:
+        return None, local.lower()
+    major_m = re.match(r"(\d+)", parts[0])
+    minor_m = re.match(r"(\d+)", parts[1])
+    if not major_m or not minor_m:
+        return None, local.lower()
+    return (int(major_m.group(1)), int(minor_m.group(1))), local.lower()
+
+
+def _is_free_threaded_python() -> bool:
+    return bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+
+def _resolve_triton_windows_spec(
+    torch_version: str | None,
+    *,
+    system: str | None = None,
+    py_ver: tuple[int, ...] | None = None,
+) -> str | None:
+    eff_system = platform.system() if system is None else system
+    if eff_system != "Windows":
+        return None
+    eff_py = tuple(sys.version_info[:2]) if py_ver is None else tuple(py_ver[:2])
+    mm, local = _parse_torch_version(torch_version)
+    if mm is None or local.startswith(("cpu", "xpu")):
+        return None
+    if mm == (2, 15) and (3, 11) <= eff_py <= (3, 15):
+        return "triton-windows>=3.9.0,<3.10"
+    if mm == (2, 14) and (3, 11) <= eff_py <= (3, 14):
+        return "triton-windows>=3.8.0,<3.9"
+    return None
+
+
+def _ensure_triton_windows(torch_version: str | None = None):
+    if platform.system() != "Windows" or args.skip_install or args.use_ipex or getattr(args, "always_cpu", False):
+        return
+    if "TRITON_WINDOWS_PACKAGE" in os.environ:
+        override = os.environ["TRITON_WINDOWS_PACKAGE"].strip()
+        if not override or _parse_bool_env(override) is False:
+            return
+        if not is_installed("triton") and not is_installed("triton-windows"):
+            try:
+                run_pip(f"install {override}", "triton-windows")
+                importlib.invalidate_caches()
+                startup_timer.record("install triton-windows")
+            except Exception as exc:
+                print(f"Warning: couldn't install triton-windows ({exc}); continuing without Triton.")
+        return
+
+    tv = _installed_torch_version() if torch_version is None else torch_version
+    spec = _resolve_triton_windows_spec(tv)
+    if spec is None:
+        return
+
+    upgrade_flag = ""
+    try:
+        installed_tw = importlib.metadata.version("triton-windows")
+    except importlib.metadata.PackageNotFoundError:
+        installed_tw = None
+
+    if installed_tw is not None:
+        try:
+            import packaging.requirements
+            import packaging.version
+
+            req = packaging.requirements.Requirement(spec)
+            if req.specifier.contains(packaging.version.parse(installed_tw), prereleases=True):
+                return
+            upgrade_flag = "-U "
+        except Exception:
+            return
+    elif is_installed("triton"):
+        return
+
+    try:
+        run_pip(f'install {upgrade_flag}"{spec}"', "triton-windows")
+        importlib.invalidate_caches()
+        startup_timer.record("install triton-windows")
+    except Exception as exc:
+        print(f"Warning: couldn't install triton-windows ({exc}); continuing without Triton.")
+
+
+_SAGEATTENTION_WIN_POST6_BASE = (
+    "https://github.com/woct0rdho/SageAttention/releases/download/v2.2.0-windows.post6"
+)
+
+
+def _resolve_sageattention_wheel(
+    torch_version: str | None,
+    *,
+    system: str | None = None,
+    machine: str | None = None,
+    py_ver: tuple[int, ...] | None = None,
+    free_threaded: bool | None = None,
+) -> str | None:
+    eff_system = platform.system() if system is None else system
+    eff_machine = (platform.machine() if machine is None else machine).lower()
+    eff_py = tuple(sys.version_info[:2]) if py_ver is None else tuple(py_ver[:2])
+    eff_ft = _is_free_threaded_python() if free_threaded is None else free_threaded
+    if eff_system != "Windows" or eff_machine not in ("amd64", "x86_64") or eff_ft or eff_py < (3, 10):
+        return None
+    mm, local = _parse_torch_version(torch_version)
+    if mm is None or mm < (2, 10):
+        return None
+    if local.startswith("cu13"):
+        return f"{_SAGEATTENTION_WIN_POST6_BASE}/sageattention-2.2.0%2Bcu130torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl"
+    if local.startswith("cu12"):
+        return f"{_SAGEATTENTION_WIN_POST6_BASE}/sageattention-2.2.0%2Bcu128torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl"
+    return None
+
+
+def _ensure_sageattention(torch_version: str | None = None):
+    if not getattr(args, "use_sage_attention", False) or args.skip_install or is_installed("sageattention"):
+        return
+    if "SAGEATTENTION_PACKAGE" in os.environ:
+        override = os.environ["SAGEATTENTION_PACKAGE"].strip()
+        if not override or _parse_bool_env(override) is False:
+            return
+        try:
+            run_pip(f"install --no-deps {override}", "sageattention")
+            importlib.invalidate_caches()
+            startup_timer.record("install sageattention")
+        except Exception as exc:
+            print(f"Warning: couldn't install sageattention ({exc}); falling back to default attention.")
+        return
+
+    tv = _installed_torch_version() if torch_version is None else torch_version
+    wheel_url = _resolve_sageattention_wheel(tv)
+    if wheel_url is None:
+        print(
+            f"Skipping sageattention auto-install: no default prebuilt wheel for {platform.system()}/{platform.machine()} "
+            f"with torch {tv}. Set SAGEATTENTION_PACKAGE or install sageattention manually."
+        )
+        return
+    try:
+        run_pip(f'install --no-deps "{wheel_url}"', "sageattention")
+        importlib.invalidate_caches()
+        startup_timer.record("install sageattention")
+    except Exception as exc:
+        print(f"Warning: couldn't install sageattention ({exc}); falling back to default attention.")
+
+
+_FLASH_ATTN_PREBUILD_BASE = (
+    "https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download"
+)
+
+
+def _resolve_flash_attn_wheel(
+    torch_version: str | None,
+    *,
+    system: str | None = None,
+    machine: str | None = None,
+    py_ver: tuple[int, ...] | None = None,
+    free_threaded: bool | None = None,
+) -> str | None:
+    eff_system = platform.system() if system is None else system
+    eff_machine = (platform.machine() if machine is None else machine).lower()
+    eff_py = tuple(sys.version_info[:2]) if py_ver is None else tuple(py_ver[:2])
+    eff_ft = _is_free_threaded_python() if free_threaded is None else free_threaded
+    if eff_ft or eff_machine not in ("amd64", "x86_64"):
+        return None
+    if not (eff_py[0] == 3 and 11 <= eff_py[1] <= 15):
+        return None
+    mm, local = _parse_torch_version(torch_version)
+    if mm != (2, 15) or not local.startswith("cu134"):
+        return None
+    py_tag = f"cp{eff_py[0]}{eff_py[1]}"
+    if eff_system == "Windows":
+        return f"{_FLASH_ATTN_PREBUILD_BASE}/v1.6.1/flash_attn-2.8.3%2Bcu134torch2.15-{py_tag}-{py_tag}-win_amd64.whl"
+    if eff_system == "Linux":
+        return (
+            f"{_FLASH_ATTN_PREBUILD_BASE}/v1.5.0/"
+            f"flash_attn-2.8.3%2Bcu134torch2.15-{py_tag}-{py_tag}-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl"
+        )
+    return None
+
+
+def _ensure_flash_attn(torch_version: str | None = None):
+    if not getattr(args, "use_flash_attention", False) or args.skip_install or is_installed("flash_attn"):
+        return
+    if "FLASH_ATTN_PACKAGE" in os.environ:
+        override = os.environ["FLASH_ATTN_PACKAGE"].strip()
+        if not override or _parse_bool_env(override) is False:
+            return
+        run_pip(f"install --no-deps {override}", "flash_attn")
+        importlib.invalidate_caches()
+        startup_timer.record("install flash_attn")
+        return
+
+    tv = _installed_torch_version() if torch_version is None else torch_version
+    wheel_url = _resolve_flash_attn_wheel(tv)
+    if wheel_url is None:
+        print(
+            f"Skipping flash-attn auto-install: the default prebuilt wheels need torch 2.15+cu134 "
+            f"on Windows/Linux x86_64 (Python 3.11-3.15), installed is {platform.system()}/{platform.machine()} "
+            f"with torch {tv}. Set FLASH_ATTN_PACKAGE or install flash-attn manually."
+        )
+        return
+    run_pip(f'install --no-deps "{wheel_url}"', "flash_attn")
+    importlib.invalidate_caches()
+    startup_timer.record("install flash_attn")
+
+
 def git_fix_workspace(dir, name):
     run(f'"{git}" -C "{dir}" fetch --refetch --no-auto-gc', f"Fetching all contents for {name}", f"Couldn't fetch {name}", live=True)
     run(f'"{git}" -C "{dir}" gc --aggressive --prune=now', f"Pruning {name}", f"Couldn't prune {name}", live=True)
@@ -795,16 +1011,18 @@ def prepare_environment():
         run_pip(f"install {openclip_package}", "open_clip")
         startup_timer.record("install open_clip")
 
+    installed_torch = _installed_torch_version()
+
     if (not is_installed("xformers") or args.reinstall_xformers) and args.xformers:
-        try:
-            torch_version = importlib.metadata.version("torch")
-        except Exception:
-            torch_version = None
-        if 'XFORMERS_PACKAGE' not in os.environ and not (torch_version or "").startswith("2.15."):
-            print(f"Skipping xformers: the default package needs torch 2.15, installed torch is {torch_version}. Set XFORMERS_PACKAGE to install a matching build.")
+        if 'XFORMERS_PACKAGE' not in os.environ and not (installed_torch or "").startswith("2.15."):
+            print(f"Skipping xformers: the default package needs torch 2.15, installed torch is {installed_torch}. Set XFORMERS_PACKAGE to install a matching build.")
         else:
             run_pip(f"install -U -I --no-deps {xformers_package}", "xformers")
             startup_timer.record("install xformers")
+
+    _ensure_triton_windows(installed_torch)
+    _ensure_sageattention(installed_torch)
+    _ensure_flash_attn(installed_torch)
 
     if not is_installed("ngrok") and args.ngrok:
         run_pip("install ngrok", "ngrok")

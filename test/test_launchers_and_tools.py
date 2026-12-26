@@ -360,6 +360,125 @@ def run_checks():
         and "OverflowError: cannot convert longdouble infinity to integer" in gpu_exc_msg
     )
 
+    # 9d. triton-windows, sageattention (Windows ABI3), and flash-attn (Windows/Linux) wheel resolution & auto-install
+    tw_215_win = launch_utils._resolve_triton_windows_spec("2.15.0+cu134", system="Windows", py_ver=(3, 15))
+    tw_214_win = launch_utils._resolve_triton_windows_spec("2.14.1+cu126", system="Windows", py_ver=(3, 14))
+    tw_214_315 = launch_utils._resolve_triton_windows_spec("2.14.1+cu126", system="Windows", py_ver=(3, 15))
+    tw_cpu_win = launch_utils._resolve_triton_windows_spec("2.15.0+cpu", system="Windows", py_ver=(3, 12))
+    tw_linux = launch_utils._resolve_triton_windows_spec("2.15.0+cu134", system="Linux", py_ver=(3, 12))
+
+    sage_win_cu13 = launch_utils._resolve_sageattention_wheel("2.15.0+cu134", system="Windows", machine="AMD64", py_ver=(3, 15), free_threaded=False)
+    sage_win_cu12 = launch_utils._resolve_sageattention_wheel("2.14.1+cu126", system="Windows", machine="AMD64", py_ver=(3, 12), free_threaded=False)
+    sage_linux = launch_utils._resolve_sageattention_wheel("2.15.0+cu134", system="Linux", machine="x86_64", py_ver=(3, 12), free_threaded=False)
+    sage_old_torch = launch_utils._resolve_sageattention_wheel("2.9.1+cu130", system="Windows", machine="AMD64", py_ver=(3, 12), free_threaded=False)
+
+    fa_win_312 = launch_utils._resolve_flash_attn_wheel("2.15.0+cu134", system="Windows", machine="AMD64", py_ver=(3, 12), free_threaded=False)
+    fa_win_315 = launch_utils._resolve_flash_attn_wheel("2.15.0+cu134", system="Windows", machine="AMD64", py_ver=(3, 15), free_threaded=False)
+    fa_lin_314 = launch_utils._resolve_flash_attn_wheel("2.15.0+cu134", system="Linux", machine="x86_64", py_ver=(3, 14), free_threaded=False)
+    fa_lin_315 = launch_utils._resolve_flash_attn_wheel("2.15.0+cu134", system="Linux", machine="x86_64", py_ver=(3, 15), free_threaded=False)
+    fa_wrong_torch = launch_utils._resolve_flash_attn_wheel("2.14.1+cu126", system="Linux", machine="x86_64", py_ver=(3, 12), free_threaded=False)
+    fa_freethreaded = launch_utils._resolve_flash_attn_wheel("2.15.0+cu134", system="Linux", machine="x86_64", py_ver=(3, 14), free_threaded=True)
+
+    # Verify ensure_triton_windows installs on fresh Windows, upgrades stale 3.8 on torch 2.15, skips when satisfied or disabled
+    tw_cmds_fresh = []
+    with (
+        mock.patch.object(launch_utils.platform, "system", return_value="Windows"),
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 14, 11))),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False, "use_ipex": False, "always_cpu": False})),
+        mock.patch.dict(os.environ, {}, clear=False),
+        mock.patch.object(launch_utils.importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError("triton-windows")),
+        mock.patch.object(launch_utils, "is_installed", return_value=False),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: tw_cmds_fresh.append(cmd)),
+    ):
+        os.environ.pop("TRITON_WINDOWS_PACKAGE", None)
+        launch_utils._ensure_triton_windows("2.15.0+cu134")
+
+    tw_cmds_upgrade = []
+    with (
+        mock.patch.object(launch_utils.platform, "system", return_value="Windows"),
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 12, 16))),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False, "use_ipex": False, "always_cpu": False})),
+        mock.patch.object(launch_utils.importlib.metadata, "version", return_value="3.8.0.post29"),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: tw_cmds_upgrade.append(cmd)),
+    ):
+        launch_utils._ensure_triton_windows("2.15.0+cu134")
+
+    tw_cmds_ok = []
+    with (
+        mock.patch.object(launch_utils.platform, "system", return_value="Windows"),
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 12, 16))),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False, "use_ipex": False, "always_cpu": False})),
+        mock.patch.object(launch_utils.importlib.metadata, "version", return_value="3.9.0.post30"),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: tw_cmds_ok.append(cmd)),
+    ):
+        launch_utils._ensure_triton_windows("2.15.0+cu134")
+
+    tw_cmds_disabled = []
+    with (
+        mock.patch.object(launch_utils.platform, "system", return_value="Windows"),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False, "use_ipex": False, "always_cpu": False})),
+        mock.patch.dict(os.environ, {"TRITON_WINDOWS_PACKAGE": "0"}),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: tw_cmds_disabled.append(cmd)),
+    ):
+        launch_utils._ensure_triton_windows("2.15.0+cu134")
+
+    # Verify _ensure_sageattention and _ensure_flash_attn invoke run_pip with --no-deps and preserve %2B under uv translation
+    sage_cmds = []
+    with (
+        mock.patch.object(launch_utils.platform, "system", return_value="Windows"),
+        mock.patch.object(launch_utils.platform, "machine", return_value="AMD64"),
+        mock.patch.object(launch_utils, "_is_free_threaded_python", return_value=False),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False, "use_sage_attention": True})),
+        mock.patch.object(launch_utils, "is_installed", return_value=False),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: sage_cmds.append(cmd)),
+    ):
+        launch_utils._ensure_sageattention("2.15.0+cu134")
+
+    fa_cmds_lin = []
+    with (
+        mock.patch.object(launch_utils.platform, "system", return_value="Linux"),
+        mock.patch.object(launch_utils.platform, "machine", return_value="x86_64"),
+        mock.patch.object(launch_utils, "sys", types.SimpleNamespace(version_info=(3, 14, 11))),
+        mock.patch.object(launch_utils, "_is_free_threaded_python", return_value=False),
+        mock.patch.object(launch_utils, "args", types.SimpleNamespace(**{**vars(launch_utils.args), "skip_install": False, "use_flash_attention": True})),
+        mock.patch.object(launch_utils, "is_installed", return_value=False),
+        mock.patch.object(launch_utils, "run_pip", side_effect=lambda cmd, desc=None, **kw: fa_cmds_lin.append(cmd)),
+    ):
+        launch_utils._ensure_flash_attn("2.15.0+cu134")
+
+    uv_win_sage = launch_utils.translate_pip_to_uv(sage_cmds[0], "uv.exe", python_exe="C:\\venv\\python.exe", is_windows=True) if sage_cmds else None
+    uv_lin_fa = launch_utils.translate_pip_to_uv(fa_cmds_lin[0], "/usr/bin/uv", python_exe="/venv/bin/python", is_windows=False) if fa_cmds_lin else None
+    uv_win_tw = launch_utils.translate_pip_to_uv(tw_cmds_fresh[0], "uv.exe", python_exe="C:\\venv\\python.exe", is_windows=True) if tw_cmds_fresh else None
+
+    sysinfo = load_module("sysinfo_tested", "modules/sysinfo.py")
+    checks["launch_utils resolves and auto-installs triton-windows, Windows sageattention ABI3, and Win/Linux flash-attn wheels cleanly"] = (
+        tw_215_win == "triton-windows>=3.9.0,<3.10"
+        and tw_214_win == "triton-windows>=3.8.0,<3.9"
+        and tw_214_315 is None
+        and tw_cpu_win is None
+        and tw_linux is None
+        and sage_win_cu13 is not None and "cu130torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl" in sage_win_cu13
+        and sage_win_cu12 is not None and "cu128torch2.10.0andhigher.post6-cp310-abi3-win_amd64.whl" in sage_win_cu12
+        and sage_linux is None
+        and sage_old_torch is None
+        and fa_win_312 is not None and "v1.6.1/flash_attn-2.8.3%2Bcu134torch2.15-cp312-cp312-win_amd64.whl" in fa_win_312
+        and fa_win_315 is not None and "v1.6.1/flash_attn-2.8.3%2Bcu134torch2.15-cp315-cp315-win_amd64.whl" in fa_win_315
+        and fa_lin_314 is not None and "v1.5.0/flash_attn-2.8.3%2Bcu134torch2.15-cp314-cp314-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" in fa_lin_314
+        and fa_lin_315 is not None and "v1.5.0/flash_attn-2.8.3%2Bcu134torch2.15-cp315-cp315-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl" in fa_lin_315
+        and fa_wrong_torch is None
+        and fa_freethreaded is None
+        and tw_cmds_fresh == ['install "triton-windows>=3.9.0,<3.10"']
+        and tw_cmds_upgrade == ['install -U "triton-windows>=3.9.0,<3.10"']
+        and tw_cmds_ok == []
+        and tw_cmds_disabled == []
+        and sage_cmds == [f'install --no-deps "{sage_win_cu13}"']
+        and fa_cmds_lin == [f'install --no-deps "{fa_lin_314}"']
+        and uv_win_sage is not None and "%2Bcu130torch2.10.0andhigher" in uv_win_sage and "--no-deps" in uv_win_sage
+        and uv_lin_fa is not None and "%2Bcu134torch2.15-cp314-cp314-manylinux" in uv_lin_fa and "--no-deps" in uv_lin_fa
+        and uv_win_tw is not None and "triton-windows>=3.9.0,<3.10" in uv_win_tw
+        and {"TRITON_WINDOWS_PACKAGE", "SAGEATTENTION_PACKAGE", "FLASH_ATTN_PACKAGE"}.issubset(sysinfo.environment_whitelist)
+    )
+
     # 10. CI workflows & pyproject.toml
     warn_wf = read_text(".github/workflows/warns_merge_master.yml")
     test_wf = read_text(".github/workflows/run_tests.yaml")
