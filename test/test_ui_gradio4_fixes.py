@@ -1620,6 +1620,7 @@ def ui_gradio4_checks():
     class _GridScriptRunner:
         def __init__(self, scripts_list):
             self.alwayson_scripts = scripts_list
+            self.scripts = scripts_list
 
         def process(self, p):
             for s in self.alwayson_scripts:
