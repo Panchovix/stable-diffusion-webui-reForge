@@ -38,7 +38,10 @@ jobs:
           python -m pip install -r requirements_versions.txt
       - name: Run ComfyUI contract checks
         run: |
-          python -B tools/comfy_sync.py check
+          COMFY_COMMIT=$(sed -n 's/^commit=//p' comfy_upstream.txt | tr -d '\r\n')
+          git clone --filter=blob:none --no-checkout https://github.com/Comfy-Org/ComfyUI.git /tmp/comfyui-upstream
+          git -C /tmp/comfyui-upstream checkout --detach "$COMFY_COMMIT"
+          python -B tools/comfy_sync.py check --clone /tmp/comfyui-upstream
           python -B tools/comfy_sync.py nofam-regex > /dev/null
       - name: Run standalone CPU tests
         run: |

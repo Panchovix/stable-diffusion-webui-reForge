@@ -339,7 +339,7 @@ DEFAULT_ANIMA_FILES = (
 
 def _safetensors_file_state(path):
     """Classify a model file as 'missing', 'empty', 'valid', or 'corrupt' without loading tensors."""
-    import json
+    from modules import util
     try:
         if not model_dirs.is_path_volume_available(path, fresh=False) or not os.path.isfile(path):
             return "missing"
@@ -350,37 +350,11 @@ def _safetensors_file_state(path):
         return "empty"
     if not path.lower().endswith(".safetensors"):
         return "valid"
-    if size <= 8:
-        return "corrupt"
     try:
-        with open(path, "rb") as fh:
-            header_len = int.from_bytes(fh.read(8), "little")
-            if header_len <= 0 or header_len > 100_000_000 or 8 + header_len > size:
-                return "corrupt"
-            header = json.loads(fh.read(header_len).decode("utf-8"))
+        util.validate_safetensors_file(path)
     except Exception:
         return "corrupt"
-    if not isinstance(header, dict):
-        return "corrupt"
-    tensor_count = 0
-    data_start = 8 + header_len
-    for key, meta in header.items():
-        if key == "__metadata__":
-            continue
-        if not isinstance(meta, dict):
-            return "corrupt"
-        offsets = meta.get("data_offsets")
-        if (
-            not isinstance(offsets, list)
-            or len(offsets) != 2
-            or not all(isinstance(v, int) for v in offsets)
-            or offsets[0] < 0
-            or offsets[1] < offsets[0]
-            or data_start + offsets[1] > size
-        ):
-            return "corrupt"
-        tensor_count += 1
-    return "valid" if tensor_count > 0 else "corrupt"
+    return "valid"
 
 
 def _find_existing_role_file(role, filename, search_roots, entries):

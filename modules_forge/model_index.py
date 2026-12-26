@@ -301,6 +301,8 @@ def scan(path):
             if size > comfy.utils._SAFETENSORS_MAX_HEADER_SIZE:
                 raise ValueError('the safetensors header is too large')
             header = json.loads(read_exact(f, size))
+        from modules import util
+        util.validate_safetensors_file(path)
         entry.update(format='safetensors', header=8 + size)
         entry.update(detect(path, header, 8 + size))
     except OSError as e:

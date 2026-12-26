@@ -20,7 +20,9 @@ CONTRACT = os.path.join(REPO, "tools", "comfy_contract.json")
 UPSTREAM = os.path.join(REPO, "comfy_upstream.txt")
 REQUIREMENTS = os.path.join(REPO, "requirements_versions.txt")
 PATCHES_DIR = os.path.join(REPO, "patches", "comfy")
+PATCH_MANIFEST = os.path.join(PATCHES_DIR, "manifest.json")
 VENDORED = ["comfy", "node_helpers.py"]
+ALLOWED_PATCH_FILES = {"node_helpers.py"}
 SCAN_DIRS = ["modules", "modules_forge", "extensions-builtin", "ldm", "sgm"]
 UPSTREAM_KEYS = ["commit", "describe", "date", "comfy_kitchen", "comfy_aimdo", "transformers", "huggingface_hub", "node_helpers_sha256"]
 PINS = {"comfy-kitchen": "comfy_kitchen", "comfy-aimdo": "comfy_aimdo", "transformers": "transformers", "huggingface-hub": "huggingface_hub"}
@@ -152,12 +154,29 @@ class Report:
         return 1 if self.red else 0
 
 
-def git(args, cwd=REPO, binary=False):
-    result = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=not binary)
+def git(args, cwd=None, binary=False, env=None):
+    if cwd is None:
+        cwd = REPO
+    run_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0") if env is None else dict(env, GIT_OPTIONAL_LOCKS="0")
+    result = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=not binary, env=run_env)
     if result.returncode:
         stderr = result.stderr.decode(errors="replace") if binary else result.stderr
         raise SystemExit(f"git {' '.join(args)} failed in {cwd}: {stderr.strip()}")
     return result.stdout
+
+
+def repo_index_sha256(rel_path):
+    return hashlib.sha256(git(["show", f":{rel_path}"], binary=True)).hexdigest()
+
+
+def repo_vendored_entries():
+    entries = set()
+    for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED).split("\0"):
+        if entry:
+            meta, path = entry.split("\t", 1)
+            mode, blob, _ = meta.split()
+            entries.add((mode, blob, path))
+    return entries
 
 
 def read(path):
@@ -438,7 +457,9 @@ def cli_flags(source):
     return out
 
 
-def registry(root=REPO):
+def registry(root=None):
+    if root is None:
+        root = REPO
     models = next(node.value for node in tree(os.path.join(root, "comfy", "supported_models.py")).body
                   if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "models" for t in node.targets))
     clip_type = next(node for node in tree(os.path.join(root, "comfy", "sd.py")).body if isinstance(node, ast.ClassDef) and node.name == "CLIPType")
@@ -476,100 +497,252 @@ def write_contract():
     print("written", os.path.relpath(CONTRACT, REPO))
 
 
-def list_patches():
-    if not os.path.isdir(PATCHES_DIR):
-        return []
-    return sorted(
-        os.path.join(PATCHES_DIR, name)
-        for name in os.listdir(PATCHES_DIR)
+def _is_allowed_vendored_path(rel_path):
+    if not isinstance(rel_path, str) or not rel_path or "\\" in rel_path or rel_path.startswith("/"):
+        return False
+    parts = rel_path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    return rel_path in ALLOWED_PATCH_FILES or rel_path.startswith("comfy/")
+
+
+def _patch_numstat_paths(patch_path):
+    proc = subprocess.run(
+        ["git", "-C", REPO, "apply", "--numstat", "-z", patch_path],
+        capture_output=True,
+        env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).decode(errors="replace").strip().splitlines()
+        return None, detail[0] if detail else f"exit {proc.returncode}"
+    tokens = proc.stdout.split(b"\0")
+    paths = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if not tok:
+            i += 1
+            continue
+        parts = tok.split(b"\t", 2)
+        if len(parts) != 3:
+            return None, f"unexpected numstat record: {tok!r}"
+        path_bytes = parts[2]
+        if path_bytes == b"":
+            if i + 2 >= len(tokens):
+                return None, "truncated rename record in patch numstat"
+            paths.append(tokens[i + 1].decode("utf-8", errors="surrogateescape"))
+            paths.append(tokens[i + 2].decode("utf-8", errors="surrogateescape"))
+            i += 3
+        else:
+            paths.append(path_bytes.decode("utf-8", errors="surrogateescape"))
+            i += 1
+    return sorted(set(paths)), None
+
+
+def load_patch_manifest(require_tracked=True):
+    has_dir = os.path.isdir(PATCHES_DIR)
+    has_manifest = os.path.isfile(PATCH_MANIFEST)
+    disk_files = sorted(
+        name for name in os.listdir(PATCHES_DIR)
         if name.endswith(".patch") and os.path.isfile(os.path.join(PATCHES_DIR, name))
+    ) if has_dir else []
+    if not has_manifest:
+        if disk_files:
+            return [], ["missing patches/comfy/manifest.json for tracked patch series"]
+        return [], []
+
+    errors = []
+    try:
+        with open(PATCH_MANIFEST, encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception as exc:
+        return [], [f"cannot parse patches/comfy/manifest.json: {exc}"]
+
+    if not isinstance(raw, dict) or not isinstance(raw.get("patches"), list):
+        return [], ["patches/comfy/manifest.json must contain a 'patches' list"]
+
+    entries = []
+    seen_files = set()
+    for idx, item in enumerate(raw["patches"]):
+        if not isinstance(item, dict):
+            errors.append(f"manifest entry #{idx} must be an object")
+            continue
+        fname = item.get("file")
+        declared_paths = item.get("paths")
+        if (
+            not isinstance(fname, str)
+            or not fname.endswith(".patch")
+            or os.path.basename(fname) != fname
+            or "/" in fname
+            or "\\" in fname
+        ):
+            errors.append(f"manifest entry #{idx} has invalid patch filename: {fname!r}")
+            continue
+        if fname in seen_files:
+            errors.append(f"duplicate patch filename in manifest: {fname}")
+            continue
+        seen_files.add(fname)
+        if (
+            not isinstance(declared_paths, list)
+            or not declared_paths
+            or not all(_is_allowed_vendored_path(p) for p in declared_paths)
+            or len(set(declared_paths)) != len(declared_paths)
+        ):
+            errors.append(f"manifest entry {fname} has invalid paths: {declared_paths!r}")
+            continue
+        abs_path = os.path.join(PATCHES_DIR, fname)
+        if not os.path.isfile(abs_path):
+            errors.append(f"manifest patch file missing on disk: patches/comfy/{fname}")
+            continue
+        numstat_paths, numstat_err = _patch_numstat_paths(abs_path)
+        if numstat_err:
+            errors.append(f"cannot inspect patch {fname}: {numstat_err}")
+            continue
+        if numstat_paths != sorted(declared_paths):
+            errors.append(
+                f"patch {fname} touches {numstat_paths}, manifest declares {sorted(declared_paths)}"
+            )
+            continue
+        entries.append({"file": fname, "path": abs_path, "paths": sorted(declared_paths)})
+
+    unlisted = sorted(set(disk_files) - seen_files)
+    if unlisted:
+        errors.append("unlisted patch file(s) in patches/comfy/: " + ", ".join(unlisted))
+
+    if require_tracked:
+        tracked_manifest = git(["ls-files", "--", "patches/comfy/manifest.json"]).splitlines()
+        if not tracked_manifest:
+            errors.append("patches/comfy/manifest.json is not tracked in git")
+        tracked_patches = sorted(
+            os.path.basename(p) for p in git(["ls-files", "--", "patches/comfy/*.patch"]).splitlines()
+        )
+        if tracked_patches != sorted(seen_files):
+            errors.append(
+                f"tracked patches/comfy/*.patch ({tracked_patches}) do not match manifest.json ({sorted(seen_files)})"
+            )
+
+    return entries, errors
+
+
+def reconstruct_vendored_tree(clone, commit, manifest, stage_dir=None):
+    upstream_objects = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=clone).strip()
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    prev_alt = env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "")
+    env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = (
+        upstream_objects + os.pathsep + prev_alt if prev_alt else upstream_objects
     )
 
+    with tempfile.TemporaryDirectory() as tmp:
+        git(["init", "-q"], cwd=tmp, env=env)
+        proc = subprocess.run(
+            ["git", "-C", tmp, "read-tree", commit],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            return None, f"read-tree {commit[:10]} failed: {detail[0] if detail else f'exit {proc.returncode}'}"
 
-def _apply_patches(target_dir, patches):
-    failures = []
-    for patch_path in patches:
-        name = os.path.basename(patch_path)
-        for flag in (["--check"], []):
-            proc = subprocess.run(
-                ["git", "-C", target_dir, "apply"] + flag + [patch_path],
+        lic_line = git(["ls-files", "-s", "--", "LICENSE"], cwd=tmp, env=env).strip()
+        if not lic_line:
+            return None, f"LICENSE is missing in upstream {commit[:10]}"
+        license_blob = lic_line.split()[1]
+
+        for entry in manifest:
+            before_tree = git(["write-tree"], cwd=tmp, env=env).strip()
+            apply_proc = subprocess.run(
+                ["git", "-C", tmp, "apply", "--cached", entry["path"]],
                 capture_output=True,
                 text=True,
+                env=env,
             )
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-                failures.append((name, detail[0] if detail else f"exit {proc.returncode}"))
-                break
-    return failures
+            if apply_proc.returncode != 0:
+                detail = (apply_proc.stderr or apply_proc.stdout or "").strip().splitlines()
+                why = detail[0] if detail else f"exit {apply_proc.returncode}"
+                return None, f"{entry['file']} failed to apply to {commit[:10]}: {why}"
+            raw_diff = git(
+                ["diff-index", "--no-renames", "--name-only", "-z", "--cached", before_tree, "--"],
+                cwd=tmp,
+                env=env,
+            )
+            touched = sorted(p for p in raw_diff.split("\0") if p)
+            if touched != entry["paths"]:
+                return None, f"scope mismatch in {entry['file']}: touched {touched}, manifest declares {entry['paths']}"
+
+        entries = set()
+        modes = {}
+        for line in git(["ls-files", "-s", "-z", "--"] + VENDORED, cwd=tmp, env=env).split("\0"):
+            if line:
+                meta, path = line.split("\t", 1)
+                mode, blob, _ = meta.split()
+                entries.add((mode, blob, path))
+                modes[path] = mode
+        if "node_helpers.py" not in modes:
+            return None, f"node_helpers.py is missing in upstream {commit[:10]}"
+        node_helpers_sha = hashlib.sha256(
+            git(["show", ":node_helpers.py"], cwd=tmp, env=env, binary=True)
+        ).hexdigest()
+
+        if stage_dir is not None:
+            final_tree = git(["write-tree"], cwd=tmp, env=env).strip()
+            archive = git(
+                ["archive", "--format=tar", final_tree, "--"] + VENDORED + ["LICENSE"],
+                cwd=tmp,
+                env=env,
+                binary=True,
+            )
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                if hasattr(tarfile, "data_filter"):
+                    tar.extractall(stage_dir, filter="data")
+                else:
+                    tar.extractall(stage_dir)
+
+        return {
+            "entries": entries,
+            "modes": modes,
+            "license_blob": license_blob,
+            "node_helpers_sha256": node_helpers_sha,
+        }, None
 
 
 def check_verbatim(report, clone, commit):
-    patches = list_patches()
     watch_paths = list(VENDORED) + ["LICENSE-ComfyUI"]
     if os.path.isdir(PATCHES_DIR):
         watch_paths.append(os.path.relpath(PATCHES_DIR, REPO))
-    changed = [line[3:] for line in git(["status", "--porcelain", "--"] + watch_paths).splitlines() if line[1] != " "]
+    changed = [
+        line[3:]
+        for line in git(["status", "--porcelain", "--untracked-files=all", "--"] + watch_paths).splitlines()
+        if line[1] != " "
+    ]
     if changed:
         report.add("red", "verbatim", "local changes: " + " ".join(changed[:10]))
     info = read_upstream()
-    if sha256_file(os.path.join(REPO, "node_helpers.py")) != info.get("node_helpers_sha256"):
+    if repo_index_sha256("node_helpers.py") != info.get("node_helpers_sha256"):
         report.add("red", "verbatim", "node_helpers.py does not match node_helpers_sha256 in comfy_upstream.txt")
+    manifest, manifest_errors = load_patch_manifest(require_tracked=True)
+    for err in manifest_errors:
+        report.add("red", "patches", err)
     if clone is None:
-        note = f" ({len(patches)} tracked patch(es) in patches/comfy/)" if patches else ""
+        note = f" ({len(manifest)} tracked patch(es) in patches/comfy/manifest.json)" if manifest else ""
         report.add("yellow", "verbatim", f"no --clone given: comfy/ was not compared with upstream{note}")
         return
-    local = set()
-    for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED).split("\0"):
-        if entry:
-            meta, path = entry.split("\t", 1)
-            mode, blob, _ = meta.split()
-            local.add((mode, blob, path))
-    upstream = set()
-    upstream_modes = {}
-    for entry in git(["ls-tree", "-r", "-z", commit, "--"] + VENDORED, cwd=clone).split("\0"):
-        if entry:
-            meta, path = entry.split("\t", 1)
-            mode, _, blob = meta.split()
-            upstream.add((mode, blob, path))
-            upstream_modes[path] = mode
-    expected = upstream
-    patch_failures = []
-    if patches:
-        archive = git(["archive", "--format=tar", commit, "--"] + VENDORED, cwd=clone, binary=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                if hasattr(tarfile, "data_filter"):
-                    tar.extractall(tmp, filter="data")
-                else:
-                    tar.extractall(tmp)
-            subprocess.check_call(["git", "-C", tmp, "init", "-q"])
-            patch_failures = _apply_patches(tmp, patches)
-            for name, why in patch_failures:
-                report.add("red", "patches", f"{name} failed to apply to {commit[:10]}: {why}")
-            if not patch_failures:
-                git(["add", "-f", "-A", "--"] + VENDORED, cwd=tmp)
-                for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED, cwd=tmp).split("\0"):
-                    if entry:
-                        meta, path = entry.split("\t", 1)
-                        wanted = upstream_modes.get(path)
-                        if wanted in ("100644", "100755") and wanted != meta.split()[0]:
-                            git(["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path], cwd=tmp)
-                expected = set()
-                for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED, cwd=tmp).split("\0"):
-                    if entry:
-                        meta, path = entry.split("\t", 1)
-                        mode, blob, _ = meta.split()
-                        expected.add((mode, blob, path))
-    if not patch_failures:
-        for mode, blob, path in sorted(local ^ expected, key=lambda e: e[2])[:20]:
-            side = "repo" if (mode, blob, path) in local else ("upstream+patches" if patches else "upstream")
-            report.add("red", "verbatim", f"{path} {mode} {blob[:10]} only in {side}")
-    license_upstream = git(["ls-tree", commit, "--", "LICENSE"], cwd=clone).split()
+    if manifest_errors:
+        return
+    rebuilt, err = reconstruct_vendored_tree(clone, commit, manifest)
+    if err:
+        report.add("red", "patches", err)
+        return
+    local = repo_vendored_entries()
+    expected = rebuilt["entries"]
+    for mode, blob, path in sorted(local ^ expected, key=lambda e: e[2])[:20]:
+        side = "repo" if (mode, blob, path) in local else ("upstream+patches" if manifest else "upstream")
+        report.add("red", "verbatim", f"{path} {mode} {blob[:10]} only in {side}")
     license_local = git(["ls-files", "-s", "--", "LICENSE-ComfyUI"]).split()
-    if not license_upstream or not license_local or license_upstream[2] != license_local[1]:
+    if not license_local or rebuilt["license_blob"] != license_local[1]:
         report.add("red", "verbatim", "LICENSE-ComfyUI differs from LICENSE upstream")
-    if not patch_failures and local == expected:
-        suffix = f" + {len(patches)} tracked patch(es)" if patches else ""
+    if local == expected:
+        suffix = f" + {len(manifest)} tracked patch(es)" if manifest else ""
         report.add("ok", "verbatim", f"{len(local)} entries identical to {commit[:10]}{suffix}")
 
 
@@ -670,7 +843,9 @@ def check_recipes(report, clone, commit, old=None):
                    + (f", {len(local)} local functions match their source and call copies" if local else ""))
 
 
-def check_registry(report, root=REPO):
+def check_registry(report, root=None):
+    if root is None:
+        root = REPO
     contract = contract_registry()
     if not contract:
         report.add("red", "registry", "the contract has no registry section, run check --write")
@@ -693,7 +868,9 @@ def check_registry(report, root=REPO):
                f"{len(current['latent_formats'])} latent formats, {len(exceptions)} nofam exceptions")
 
 
-def nofam_regex(root=REPO):
+def nofam_regex(root=None):
+    if root is None:
+        root = REPO
     bases, formats = {}, {}
     for node in tree(os.path.join(root, "comfy", "supported_models.py")).body:
         if isinstance(node, ast.ClassDef):
@@ -860,14 +1037,15 @@ def torch_floors(clone, commit):
     return (found.group(1) if found else None), (min(launcher, key=version_key) if launcher else None)
 
 
-def update_pins(clone, commit):
+def compute_pins(clone, commit):
     floors = {}
     for line in git(["show", f"{commit}:requirements.txt"], cwd=clone).splitlines():
         found = re.match(r"\s*([A-Za-z0-9_.-]+)\s*(?:==|>=|~=)\s*([0-9][0-9A-Za-z.]*)", line)
         if found:
             floors[re.sub(r"[-_.]+", "-", found.group(1).lower())] = found.group(2)
     with open(REQUIREMENTS, encoding="utf-8", newline="") as f:
-        lines = f.readlines()
+        orig_lines = f.readlines()
+    lines = list(orig_lines)
     pins, moved = {}, []
     for i, line in enumerate(lines):
         found = re.match(r"([A-Za-z0-9_.-]+)==([^\s#]+)", line)
@@ -883,101 +1061,273 @@ def update_pins(clone, commit):
             moved.append(f"{found.group(1)} {version} -> {floor}")
             version = floor
         pins[PINS[name]] = version
-    with open(REQUIREMENTS, "w", encoding="utf-8", newline="") as f:
-        f.writelines(lines)
-    return pins, moved
+    return pins, moved, "".join(lines), lines != orig_lines
 
 
-def write_upstream(clone, commit, pins):
+def format_upstream(clone, commit, pins, node_helpers_sha):
     info = {
         "commit": commit,
-        "describe": git(["describe", "--tags", commit], cwd=clone).strip(),
+        "describe": git(["describe", "--tags", "--abbrev=8", commit], cwd=clone).strip(),
         "date": git(["log", "-1", "--format=%cs", commit], cwd=clone).strip(),
-        "node_helpers_sha256": sha256_file(os.path.join(REPO, "node_helpers.py")),
+        "node_helpers_sha256": node_helpers_sha,
     }
     info.update(pins)
-    with open(UPSTREAM, "w", encoding="utf-8", newline="\n") as f:
-        f.write("".join(f"{key}={info.get(key, '')}\n" for key in UPSTREAM_KEYS))
-    return info
+    text = "".join(f"{key}={info.get(key, '')}\n" for key in UPSTREAM_KEYS)
+    return info, text
+
+
+def _remove_path(path, is_dir=False):
+    if not path or not os.path.exists(path):
+        return
+    try:
+        if is_dir:
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _stage_file_bytes(staged_path, data, mode):
+    with open(staged_path, "wb") as f:
+        f.write(data)
+    if os.name == "posix" and mode is not None:
+        os.chmod(staged_path, mode)
+
+
+def _publish_sync_transaction(stage_dir, cand_rebuilt, req_text, req_changed, upstream_text, initial_head, initial_index_bytes=None):
+    """Publish all 5 sync targets and update the Git index as one rollback-safe transaction."""
+    pid = os.getpid()
+    nonce = hashlib.sha256(os.urandom(16)).hexdigest()[:8]
+    index_path = git(["rev-parse", "--path-format=absolute", "--git-path", "index"]).strip()
+    index_lock = index_path + ".lock"
+    if os.path.exists(index_lock):
+        raise RuntimeError(f"git index is locked ({index_lock})")
+
+    if initial_index_bytes is None:
+        with open(index_path, "rb") as f:
+            index_orig_bytes = f.read()
+    else:
+        index_orig_bytes = initial_index_bytes
+    index_orig_mode = (os.stat(index_path).st_mode & 0o777) if os.name == "posix" else None
+
+    def _existing_mode(path, default=0o644):
+        if os.name != "posix":
+            return None
+        try:
+            return os.stat(path).st_mode & 0o777
+        except OSError:
+            return default
+
+    nh_mode = (0o755 if cand_rebuilt["modes"].get("node_helpers.py") == "100755" else 0o644) if os.name == "posix" else None
+    comfy_dst = os.path.join(REPO, "comfy")
+    nh_dst = os.path.join(REPO, "node_helpers.py")
+    lic_dst = os.path.join(REPO, "LICENSE-ComfyUI")
+
+    comfy_new = os.path.join(REPO, f".comfy.__sync_new_{pid}_{nonce}__")
+    nh_tmp = os.path.join(REPO, f".node_helpers.py.__sync_tmp_{pid}_{nonce}__")
+    lic_tmp = os.path.join(REPO, f".LICENSE-ComfyUI.__sync_tmp_{pid}_{nonce}__")
+    req_tmp = os.path.join(REPO, f".requirements_versions.txt.__sync_tmp_{pid}_{nonce}__") if req_changed else None
+    up_tmp = os.path.join(REPO, f".comfy_upstream.txt.__sync_tmp_{pid}_{nonce}__")
+    alt_index = os.path.join(os.path.dirname(index_path), f"index.__sync_tmp_{pid}_{nonce}__")
+
+    targets = [
+        (comfy_new, comfy_dst, True),
+        (nh_tmp, nh_dst, False),
+        (lic_tmp, lic_dst, False),
+    ]
+    if req_changed:
+        targets.append((req_tmp, REQUIREMENTS, False))
+    targets.append((up_tmp, UPSTREAM, False))
+
+    swapped = []
+    acquired_lock = False
+    try:
+        # Phase A: stage all candidate payloads inside REPO before mutating any live target
+        shutil.copytree(os.path.join(stage_dir, "comfy"), comfy_new)
+        with open(os.path.join(stage_dir, "node_helpers.py"), "rb") as f:
+            _stage_file_bytes(nh_tmp, f.read(), nh_mode)
+        with open(os.path.join(stage_dir, "LICENSE"), "rb") as f:
+            _stage_file_bytes(lic_tmp, f.read(), _existing_mode(lic_dst))
+        if req_changed:
+            _stage_file_bytes(req_tmp, req_text.encode("utf-8"), _existing_mode(REQUIREMENTS))
+        _stage_file_bytes(up_tmp, upstream_text.encode("utf-8"), _existing_mode(UPSTREAM))
+
+        # Fetch and candidate reconstruction can take time. Acquire Git's writer lock
+        # and re-verify HEAD, raw index bytes, and all sync inputs/targets before swapping any file.
+        lock_fd = os.open(index_lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        acquired_lock = True
+        os.close(lock_fd)
+        tracked = VENDORED + ["LICENSE-ComfyUI", "requirements_versions.txt", "comfy_upstream.txt", "patches/comfy"]
+        if git(["rev-parse", "HEAD"]).strip() != initial_head:
+            raise RuntimeError("HEAD changed while preparing sync")
+        with open(index_path, "rb") as f:
+            if f.read() != index_orig_bytes:
+                raise RuntimeError("Git index changed while preparing sync")
+        if git(["status", "--porcelain", "--untracked-files=all", "--"] + tracked).strip():
+            raise RuntimeError("sync inputs or targets changed during preflight, preserving local edits")
+
+        # Phase B: swap all targets while keeping every backup alive until the entire transaction commits
+        for staged_src, dst, is_dir in targets:
+            backup_path = os.path.join(
+                os.path.dirname(dst),
+                f".{os.path.basename(dst)}.__sync_old_{pid}_{nonce}__",
+            )
+            had_existing = os.path.exists(dst)
+            if had_existing:
+                os.replace(dst, backup_path)
+            swapped.append((dst, backup_path if had_existing else None, is_dir))
+            os.replace(staged_src, dst)
+
+        # Phase C: build the complete updated Git index in an alternate index file, then publish under index.lock
+        shutil.copy2(index_path, alt_index)
+        alt_env = dict(os.environ, GIT_INDEX_FILE=alt_index)
+        git(
+            ["add", "-f", "-A", "--"] + VENDORED + ["LICENSE-ComfyUI", "comfy_upstream.txt", "requirements_versions.txt"],
+            env=alt_env,
+        )
+        modes = cand_rebuilt["modes"]
+        for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED, env=alt_env).split("\0"):
+            if entry:
+                meta, path = entry.split("\t", 1)
+                wanted = modes.get(path)
+                if wanted in ("100644", "100755") and wanted != meta.split()[0]:
+                    git(
+                        ["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path],
+                        env=alt_env,
+                    )
+        if os.name == "posix" and index_orig_mode is not None:
+            os.chmod(alt_index, index_orig_mode)
+
+        with open(index_path, "rb") as f:
+            if f.read() != index_orig_bytes:
+                raise RuntimeError("git index changed concurrently during sync; aborting without overwriting")
+        os.replace(alt_index, index_path)
+    except BaseException:
+        # Rollback: restore every swapped target in reverse order and clean up all staged/temp artifacts
+        for dst, backup_path, is_dir in reversed(swapped):
+            if os.path.exists(dst):
+                discard = os.path.join(
+                    os.path.dirname(dst),
+                    f".{os.path.basename(dst)}.__sync_discard_{pid}_{nonce}__",
+                )
+                try:
+                    os.replace(dst, discard)
+                    _remove_path(discard, is_dir=is_dir)
+                except OSError:
+                    _remove_path(dst, is_dir=is_dir)
+            if backup_path and os.path.exists(backup_path):
+                os.replace(backup_path, dst)
+        for staged_src, _dst, is_dir in targets:
+            _remove_path(staged_src, is_dir=is_dir)
+        _remove_path(alt_index, is_dir=False)
+        _remove_path(alt_index + ".lock", is_dir=False)
+        if acquired_lock:
+            _remove_path(index_lock, is_dir=False)
+        raise
+    else:
+        if acquired_lock:
+            _remove_path(index_lock, is_dir=False)
+        for _dst, backup_path, is_dir in swapped:
+            if backup_path:
+                _remove_path(backup_path, is_dir=is_dir)
+        _remove_path(alt_index, is_dir=False)
+        _remove_path(alt_index + ".lock", is_dir=False)
 
 
 def sync(args):
     clone = os.path.abspath(args.clone)
-    if git(["status", "--porcelain"]).strip():
+    initial_head = git(["rev-parse", "HEAD"]).strip()
+    initial_index_path = git(["rev-parse", "--path-format=absolute", "--git-path", "index"]).strip()
+    with open(initial_index_path, "rb") as f:
+        initial_index_bytes = f.read()
+    if git(["status", "--porcelain", "--untracked-files=all"]).strip():
         raise SystemExit("the worktree has local changes, run sync on a clean worktree")
     if git(["status", "--porcelain"], cwd=clone).strip():
         raise SystemExit(f"{clone} has local changes")
     if not args.no_fetch:
         git(["fetch", "--tags"], cwd=clone)
-    commit = git(["rev-parse", "--verify", args.ref + "^{commit}"], cwd=clone).strip()
+    commit = git(["rev-parse", "--verify", "--end-of-options", args.ref + "^{commit}"], cwd=clone).strip()
     old = read_upstream()["commit"]
+    old_commit = git(["rev-parse", "--verify", "--end-of-options", old + "^{commit}"], cwd=clone).strip()
     needed, installed = torch_floors(clone, commit)
     if needed is None or installed is None:
         print("warning: could not read the torch floor of upstream or of the launcher, check it by hand")
     elif version_key(needed)[:2] > version_key(installed)[:2]:
         raise SystemExit(f"upstream needs torch {needed}, the launcher installs {installed}: raise the launcher first")
 
-    archive = git(["archive", "--format=tar", commit, "--"] + VENDORED + ["LICENSE"], cwd=clone, binary=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            if hasattr(tarfile, "data_filter"):
-                tar.extractall(tmp, filter="data")
-            else:
-                tar.extractall(tmp)
-        shutil.rmtree(os.path.join(REPO, "comfy"))
-        shutil.copytree(os.path.join(tmp, "comfy"), os.path.join(REPO, "comfy"))
-        shutil.copy2(os.path.join(tmp, "node_helpers.py"), os.path.join(REPO, "node_helpers.py"))
-        shutil.copy2(os.path.join(tmp, "LICENSE"), os.path.join(REPO, "LICENSE-ComfyUI"))
-    git(["add", "-f", "-A", "--"] + VENDORED + ["LICENSE-ComfyUI"])
-    modes = {}
-    for entry in git(["ls-tree", "-r", "-z", commit, "--"] + VENDORED, cwd=clone).split("\0"):
-        if entry:
-            meta, path = entry.split("\t", 1)
-            modes[path] = meta.split()[0]
-    for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED).split("\0"):
-        if entry:
-            meta, path = entry.split("\t", 1)
-            wanted = modes.get(path)
-            if wanted in ("100644", "100755") and wanted != meta.split()[0]:
-                git(["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path])
+    # Preflight 1: validate patch manifest & verify the current checkout reproduces from current pin + manifest
+    manifest, manifest_errors = load_patch_manifest(require_tracked=True)
+    if manifest_errors:
+        report = Report()
+        for err in manifest_errors:
+            report.add("red", "patches", err)
+        return report.finish()
 
-    patches = list_patches()
-    sync_patch_failures = []
-    if patches:
-        sync_patch_failures = _apply_patches(REPO, patches)
-        if not sync_patch_failures:
-            git(["add", "-f", "-A", "--"] + VENDORED)
-            for entry in git(["ls-files", "-s", "-z", "--"] + VENDORED).split("\0"):
-                if entry:
-                    meta, path = entry.split("\t", 1)
-                    wanted = modes.get(path)
-                    if wanted in ("100644", "100755") and wanted != meta.split()[0]:
-                        git(["update-index", "--chmod=" + ("+x" if wanted == "100755" else "-x"), "--", path])
-            print(f"reapplied {len(patches)} tracked patch(es) from patches/comfy/")
-        else:
-            for name, why in sync_patch_failures:
-                print(f"ERROR: tracked patch {name} failed to apply to {commit[:10]}: {why}")
+    cur_rebuilt, cur_err = reconstruct_vendored_tree(clone, old_commit, manifest)
+    if cur_err:
+        report = Report()
+        report.add("red", "preflight", f"current pin {old_commit[:10]} failed preflight: {cur_err}")
+        return report.finish()
 
-    pins, moved = update_pins(clone, commit)
-    info = write_upstream(clone, commit, pins)
-    git(["add", "--", "comfy_upstream.txt", "requirements_versions.txt"])
+    local_entries = repo_vendored_entries()
+    license_local = git(["ls-files", "-s", "--", "LICENSE-ComfyUI"]).split()
+    license_mismatch = not license_local or cur_rebuilt["license_blob"] != license_local[1]
+    if local_entries != cur_rebuilt["entries"] or license_mismatch:
+        report = Report()
+        diff_paths = sorted({e[2] for e in (local_entries ^ cur_rebuilt["entries"])})
+        if diff_paths:
+            report.add(
+                "red",
+                "preflight",
+                f"checkout already diverges from current pin {old_commit[:10]} + manifest ({len(diff_paths)} path(s)): {', '.join(diff_paths[:12])}",
+            )
+        if license_mismatch:
+            report.add("red", "preflight", f"LICENSE-ComfyUI already diverges from current pin {old_commit[:10]}")
+        return report.finish()
+
+    # Preflight 2: build complete candidate tree, pins, and metadata in a temporary staging area before touching REPO
+    with tempfile.TemporaryDirectory() as stage_dir:
+        cand_rebuilt, cand_err = reconstruct_vendored_tree(clone, commit, manifest, stage_dir=stage_dir)
+        if cand_err:
+            report = Report()
+            report.add("red", "patches", f"sync aborted without modifying worktree: {cand_err}")
+            return report.finish()
+
+        pins, moved, req_text, req_changed = compute_pins(clone, commit)
+        info, upstream_text = format_upstream(clone, commit, pins, cand_rebuilt["node_helpers_sha256"])
+
+        # Transactional publication: all 5 targets + alternate Git index commit atomically with full rollback on error
+        try:
+            _publish_sync_transaction(
+                stage_dir, cand_rebuilt, req_text, req_changed, upstream_text, initial_head, initial_index_bytes
+            )
+        except (OSError, RuntimeError, SystemExit) as exc:
+            report = Report()
+            report.add("red", "publish", f"sync publication aborted and rolled back: {exc}")
+            return report.finish()
+    _trees.clear()
+    _names.clear()
+
+    if manifest:
+        print(f"reapplied {len(manifest)} tracked patch(es) from patches/comfy/ (manifest verified)")
     print(f"synced comfy/ from {old[:10]} to {info['describe']}")
     for line in moved:
         print("pin moved:", line)
 
     report = Report()
-    for name, why in sync_patch_failures:
-        report.add("red", "patches", f"sync failed to reapply {name} to {commit[:10]}: {why}")
     check_verbatim(report, clone, commit)
     check_flags_diff(report, clone, old, commit)
     check_contract(report, clone, old, commit)
     check_recipes(report, clone, commit, old)
+    check_registry(report)
     if not args.no_runtime:
         check_runtime(report, args.python)
     status = report.finish()
-    print(f"next: commit only comfy/, node_helpers.py, LICENSE-ComfyUI, comfy_upstream.txt and requirements_versions.txt as "
-          f"'Backend: sync comfy/ to {info['describe']}'; adapt reForge in a separate commit with check --write; "
-          f"generate on the GPU against the current reference before pushing")
+    if status == 0:
+        print(f"next: commit only comfy/, node_helpers.py, LICENSE-ComfyUI, comfy_upstream.txt and requirements_versions.txt as "
+              f"'Backend: sync comfy/ to {info['describe']}'; adapt reForge in a separate commit with check --write; "
+              f"generate on the GPU against the current reference before pushing")
     return status
 
 

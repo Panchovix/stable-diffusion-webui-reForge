@@ -380,6 +380,213 @@ def run_checks(root_tmp):
 
     print("PASS case7 real downloader recovers 0-byte placeholders and aborts safely on truncated safetensors")
 
+    # 8. Strict safetensors validation (safe_open), real HTTP edge cases (gzip/empty/no-length), and truncated DiT catalog exclusion
+    import gzip
+    import http.server
+    import json
+    import threading
+    from modules import util
+
+    def _pack_st(hdr_obj, data_bytes):
+        hb = json.dumps(hdr_obj, ensure_ascii=True).encode("utf-8")
+        hb += b" " * ((-len(hb)) % 8)
+        return len(hb).to_bytes(8, "little") + hb + data_bytes
+
+    real_te = bank["qwen_3_06b_base.safetensors"]
+    real_dit = bank["anima-base-v1.0.safetensors"]
+    probe_dir = Path(root_tmp) / "case8_probe"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+
+    st_cases = {
+        "valid": (real_te, "valid"),
+        "empty": (b"", "empty"),
+        "truncated_1b": (real_te[:-1], "corrupt"),
+        "partial_json": (real_te[:19], "corrupt"),
+        "no_shape": (_pack_st({"a": {"data_offsets": [0, 4]}}, bytes(4)), "corrupt"),
+        "trailing": (real_te + b"123", "corrupt"),
+        "shape_size": (_pack_st({"a": {"dtype": "F32", "shape": [2], "data_offsets": [0, 4]}}, bytes(4)), "corrupt"),
+        "overlap": (
+            _pack_st(
+                {
+                    "a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                    "b": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                },
+                bytes(4),
+            ),
+            "corrupt",
+        ),
+        "wrong_head": (b"<html>Error</html>", "corrupt"),
+        "offset_exceeds": (_pack_st({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, bytes(2)), "corrupt"),
+    }
+    for cname, (blob, expected_state) in st_cases.items():
+        fp = probe_dir / f"{cname}.safetensors"
+        fp.write_bytes(blob)
+        got = sd_models._safetensors_file_state(str(fp))
+        assert got == expected_state, f"safetensors state mismatch for {cname}: got {got}, expected {expected_state}"
+
+    # 8b. Real local HTTP server tests: normal, gzip Content-Encoding, truncated without Content-Length, empty 200
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = real_te
+            self.send_response(200)
+            if self.path == "/encoded":
+                data = gzip.compress(data)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(data)))
+            elif self.path == "/no_size":
+                data = data[:-1]
+            elif self.path == "/empty":
+                data = b""
+                self.send_header("Content-Length", "0")
+            elif self.path == "/short":
+                self.send_header("Content-Length", str(len(data)))
+                data = data[:12]
+            else:
+                self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), _Handler) as srv:
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            for endpoint, expect_ok in (("normal", True), ("encoded", True), ("no_size", False), ("empty", False), ("short", False)):
+                tf = probe_dir / f"http_{endpoint}.safetensors"
+                tf.write_bytes(real_te)
+                err = None
+                try:
+                    util.load_file_from_url(
+                        f"http://127.0.0.1:{srv.server_port}/{endpoint}",
+                        model_dir=str(tf.parent),
+                        file_name=tf.name,
+                        progress=False,
+                        re_download=True,
+                    )
+                except Exception as exc:
+                    err = exc
+                if expect_ok:
+                    assert err is None, (endpoint, err)
+                else:
+                    assert err is not None, f"expected failure for /{endpoint}"
+                assert tf.read_bytes() == real_te, f"original valid file corrupted for /{endpoint}"
+                assert list(tf.parent.glob(f"*{tf.name}*.tmp")) == [], f"temp file left behind for /{endpoint}"
+        finally:
+            srv.shutdown()
+            th.join()
+
+    # 8c. Preexisting 1-byte truncated DiT is excluded from catalog AND preserved untouched on disk
+    models_root, _ = _reset_env(os.path.join(root_tmp, "case8_preexisting_bad_dit"))
+    bad_dit_path = Path(models_root) / "diffusion_models" / "anima-base-v1.0.safetensors"
+    bad_dit_path.parent.mkdir(parents=True, exist_ok=True)
+    bad_dit_path.write_bytes(real_dit[:-1])
+    fetched = []
+    with mock.patch.object(shared.cmd_opts, "no_download_sd_model", False), \
+         mock.patch.object(shared.cmd_opts, "ckpt", shared.sd_model_file), \
+         mock.patch.object(requests, "get", side_effect=lambda url, **kw: (fetched.append(url), _FakeResp(bank[url.rsplit("/", 1)[1]]))[1]):
+        sd_models.list_models()
+    assert len(sd_models.checkpoints_list) == 0, sd_models.checkpoints_list
+    assert fetched == [], fetched
+    assert bad_dit_path.read_bytes() == real_dit[:-1], "preexisting bad DiT must be preserved"
+
+    # 8d. Server sends 1-byte truncated DiT (with OR without Content-Length) on first run, valid on second run:
+    # first run rejects temp before os.replace (0 ckpts, no corrupt DiT written); second run recovers cleanly!
+    class _FlexResp:
+        def __init__(self, payload: bytes, send_length: bool = True):
+            self._payload = payload
+            self.headers = {"content-length": str(len(payload))} if send_length else {}
+            self.status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1024):
+            return iter([self._payload])
+
+    for label, send_len in (("bad_dit_200", True), ("bad_dit_no_length", False)):
+        models_root, _ = _reset_env(os.path.join(root_tmp, f"case8_{label}"))
+        dit_path = Path(models_root) / "diffusion_models" / "anima-base-v1.0.safetensors"
+        first_run = True
+        calls = []
+
+        def _req_dit(url, **kw):
+            name = url.rsplit("/", 1)[1]
+            calls.append(name)
+            if first_run and name == "anima-base-v1.0.safetensors":
+                return _FlexResp(real_dit[:-1], send_length=send_len)
+            return _FlexResp(bank[name], send_length=True)
+
+        with mock.patch.object(shared.cmd_opts, "no_download_sd_model", False), \
+             mock.patch.object(shared.cmd_opts, "ckpt", shared.sd_model_file), \
+             mock.patch.object(requests, "get", side_effect=_req_dit):
+            sd_models.list_models()
+            assert len(sd_models.checkpoints_list) == 0, (label, sd_models.checkpoints_list)
+            assert not dit_path.exists(), (label, "corrupt downloaded DiT must not be published")
+            assert list(dit_path.parent.glob(f"*{dit_path.name}*.tmp")) == [], (label, "temp DiT must be cleaned up")
+
+            first_run = False
+            calls.clear()
+            sd_models.list_models()
+            assert calls == ["anima-base-v1.0.safetensors"], (label, calls)
+            assert len(sd_models.checkpoints_list) == 1, (label, sd_models.checkpoints_list)
+            assert sd_models._safetensors_file_state(str(dit_path)) == "valid"
+
+    # 8e. Concurrent downloads to the same destination use unique temp files and never corrupt a published copy
+    from concurrent.futures import ThreadPoolExecutor
+    conc_dir = probe_dir / "concurrent_pair"
+    conc_dir.mkdir(parents=True, exist_ok=True)
+    conc_target = conc_dir / "model.safetensors"
+    conc_target.write_bytes(real_te)
+    for varied in (False, True):
+        waiting = threading.Event()
+        done = threading.Event()
+
+        class _RaceResp:
+            def __init__(self, is_slow: bool):
+                self.is_slow = is_slow
+                self.headers = {}
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size=1024):
+                if self.is_slow:
+                    waiting.set()
+                    assert done.wait(timeout=10)
+                    yield bank["qwen_image_vae.safetensors"][:10] if varied else real_te[:10]
+                    raise OSError("simulated interrupted concurrent download")
+                yield real_te
+
+        def _dl(tag: str):
+            try:
+                util.load_file_from_url(
+                    f"https://example.invalid/{tag}",
+                    model_dir=str(conc_dir),
+                    file_name=conc_target.name,
+                    progress=False,
+                    re_download=True,
+                )
+                return "ok"
+            except Exception as exc:
+                return f"{type(exc).__name__}: {exc}"
+
+        with mock.patch.object(requests, "get", side_effect=lambda url, stream=True: _RaceResp(url.endswith("/one"))), \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            fut_one = pool.submit(_dl, "one")
+            assert waiting.wait(timeout=10)
+            res_two = pool.submit(_dl, "two").result(timeout=10)
+            done.set()
+            res_one = fut_one.result(timeout=10)
+        assert res_two == "ok", (varied, res_two)
+        assert "OSError" in res_one, (varied, res_one)
+        assert conc_target.read_bytes() == real_te, f"concurrent download corrupted destination (varied={varied})"
+        assert sd_models._safetensors_file_state(str(conc_target)) == "valid"
+        assert list(conc_dir.glob("*.tmp")) == [], f"leftover temp files: {list(conc_dir.glob('*.tmp'))}"
+
+    print("PASS case8 strict safe_open validation, HTTP gzip/empty/no-length, concurrent unique tmp, and truncated DiT catalog exclusion/recovery")
+
 
 def test_default_anima_download():
     proc = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, capture_output=True, text=True)

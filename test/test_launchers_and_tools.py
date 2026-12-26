@@ -45,15 +45,296 @@ def run_checks():
         and bool(compiled.search("QwenImage"))
     )
 
-    # 1b. patches/comfy tracked patches integrity
+    # 1b. patches/comfy tracked manifest and patch scope integrity
+    comfy_sync = load_module("comfy_sync_tested", "tools/comfy_sync.py")
+    manifest_entries, manifest_errors = comfy_sync.load_patch_manifest(require_tracked=False)
     patches_dir = os.path.join(ROOT, "patches", "comfy")
     patch_files = sorted(f for f in os.listdir(patches_dir) if f.endswith(".patch")) if os.path.isdir(patches_dir) else []
-    patches_valid = bool(patch_files) and all(
-        "diff --git a/comfy/" in read_text(os.path.join("patches", "comfy", pf))
-        and "b/comfy/" in read_text(os.path.join("patches", "comfy", pf))
-        for pf in patch_files
+    gitattributes = read_text(".gitattributes") if os.path.isfile(os.path.join(ROOT, ".gitattributes")) else ""
+    checks["patches/comfy/manifest.json tracks exact ordered patches, valid scope, and .gitattributes excludes patch whitespace"] = (
+        bool(patch_files)
+        and manifest_errors == []
+        and [e["file"] for e in manifest_entries] == patch_files
+        and all(
+            e["paths"] and all(p == "node_helpers.py" or p.startswith("comfy/") for p in e["paths"])
+            for e in manifest_entries
+        )
+        and "patches/comfy/*.patch" in gitattributes
+        and "-whitespace" in gitattributes
     )
-    checks["patches/comfy tracks clean unified diffs targeting only comfy/"] = patches_valid
+
+    # 1c. Offline synthetic repo tests for comfy_sync transactional sync, preflight, scope, idempotence, and autocrlf
+    def _run_synthetic_comfy_sync_tests():
+        git_env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="Test",
+            GIT_AUTHOR_EMAIL="test@example.invalid",
+            GIT_COMMITTER_NAME="Test",
+            GIT_COMMITTER_EMAIL="test@example.invalid",
+            GIT_OPTIONAL_LOCKS="0",
+        )
+
+        def _g(cwd, *args, check=True, env=None):
+            res = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env or git_env)
+            if check and res.returncode != 0:
+                raise RuntimeError(f"git {' '.join(args)} failed in {cwd}: {res.stderr or res.stdout}")
+            return res
+
+        def _snap(repo_dir):
+            return (
+                _g(repo_dir, "rev-parse", "HEAD").stdout.strip(),
+                _g(repo_dir, "status", "--porcelain", "--untracked-files=all").stdout,
+                _g(repo_dir, "ls-files", "-s").stdout,
+                open(os.path.join(repo_dir, "comfy_upstream.txt"), encoding="utf-8").read(),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            up = os.path.join(tmp, "upstream")
+            os.makedirs(os.path.join(up, "comfy"), exist_ok=True)
+            _g(up, "init", "-q")
+            with open(os.path.join(up, "comfy", "mod.py"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("def fn():\n    return 1\n")
+            with open(os.path.join(up, "comfy", "cli_args.py"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("def p(x):\n    x.add_argument('--cpu')\n")
+            with open(os.path.join(up, "node_helpers.py"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("def helper():\n    return 'ok'\n")
+            with open(os.path.join(up, "LICENSE"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("GPL\n")
+            with open(os.path.join(up, "README.md"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("torch 2.7.0 is minimally supported\n")
+            with open(os.path.join(up, "requirements.txt"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("transformers>=5.0.0\n")
+            _g(up, "add", "-A")
+            _g(up, "commit", "-q", "-m", "v1")
+            _g(up, "tag", "v1.0.0")
+            c1 = _g(up, "rev-parse", "HEAD").stdout.strip()
+
+            # v2 clean target: modifies an unrelated file so patch still applies cleanly
+            with open(os.path.join(up, "comfy", "extra.py"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("X = 2\n")
+            _g(up, "add", "-A")
+            _g(up, "commit", "-q", "-m", "v2")
+            c2 = _g(up, "rev-parse", "HEAD").stdout.strip()
+
+            # v3 conflicting target: alters comfy/mod.py where patch applies
+            with open(os.path.join(up, "comfy", "mod.py"), "w", encoding="utf-8", newline="\n") as f:
+                f.write("def fn():\n    return 999\n")
+            _g(up, "add", "-A")
+            _g(up, "commit", "-q", "-m", "v3-conflict")
+            c3 = _g(up, "rev-parse", "HEAD").stdout.strip()
+
+            # Build minimal synthetic reForge checkout with 1 patch on comfy/mod.py
+            patch_text = (
+                "diff --git a/comfy/mod.py b/comfy/mod.py\n"
+                "--- a/comfy/mod.py\n"
+                "+++ b/comfy/mod.py\n"
+                "@@ -1,2 +1,2 @@\n"
+                " def fn():\n"
+                "-    return 1\n"
+                "+    return 42\n"
+            )
+            nh_sha = comfy_sync.sha256_file(os.path.join(up, "node_helpers.py"))
+
+            def _make_repo(name, *, include_patch=True, extra_scope=False):
+                rp = os.path.join(tmp, name)
+                os.makedirs(os.path.join(rp, "comfy"), exist_ok=True)
+                os.makedirs(os.path.join(rp, "patches", "comfy"), exist_ok=True)
+                os.makedirs(os.path.join(rp, "tools"), exist_ok=True)
+                os.makedirs(os.path.join(rp, "modules"), exist_ok=True)
+                os.makedirs(os.path.join(rp, "modules_forge"), exist_ok=True)
+                _g(rp, "init", "-q")
+                with open(os.path.join(rp, "modules_forge", "bootstrap.py"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write('FLAGS = ["--cpu"]\n')
+                with open(os.path.join(rp, ".gitattributes"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write("patches/comfy/*.patch text eol=lf -whitespace\n")
+                with open(os.path.join(rp, "comfy", "mod.py"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write("def fn():\n    return 42\n")
+                with open(os.path.join(rp, "comfy", "cli_args.py"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write("def p(x):\n    x.add_argument('--cpu')\n")
+                with open(os.path.join(rp, "node_helpers.py"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write("def helper():\n    return 'ok'\n")
+                with open(os.path.join(rp, "LICENSE-ComfyUI"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write("GPL\n")
+                with open(os.path.join(rp, "requirements_versions.txt"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write("transformers==5.0.0\n")
+                with open(os.path.join(rp, "modules", "launch_utils.py"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write('x = "torch==2.15.0 "\n')
+                desc = _g(up, "describe", "--tags", "--abbrev=8", c1).stdout.strip()
+                c1_date = _g(up, "log", "-1", "--format=%cs", c1).stdout.strip()
+                with open(os.path.join(rp, "comfy_upstream.txt"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(f"commit={c1}\ndescribe={desc}\ndate={c1_date}\ncomfy_kitchen=\ncomfy_aimdo=\ntransformers=5.0.0\nhuggingface_hub=\nnode_helpers_sha256={nh_sha}\n")
+                pt = patch_text
+                if extra_scope:
+                    pt += (
+                        "diff --git a/escape.txt b/escape.txt\n"
+                        "new file mode 100644\n"
+                        "--- /dev/null\n"
+                        "+++ b/escape.txt\n"
+                        "@@ -0,0 +1 @@\n"
+                        "+outside\n"
+                    )
+                if include_patch:
+                    with open(os.path.join(rp, "patches", "comfy", "0001-mod.patch"), "w", encoding="utf-8", newline="\n") as f:
+                        f.write(pt)
+                    manifest_obj = {"patches": [{"file": "0001-mod.patch", "paths": ["comfy/mod.py"]}]}
+                else:
+                    manifest_obj = {"patches": []}
+                with open(os.path.join(rp, "patches", "comfy", "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(json.dumps(manifest_obj, indent=1) + "\n")
+                _g(rp, "add", "-A")
+                _g(rp, "commit", "-q", "-m", "init")
+                return rp
+
+            def _bind(rp):
+                return mock.patch.multiple(
+                    comfy_sync,
+                    REPO=rp,
+                    UPSTREAM=os.path.join(rp, "comfy_upstream.txt"),
+                    REQUIREMENTS=os.path.join(rp, "requirements_versions.txt"),
+                    PATCHES_DIR=os.path.join(rp, "patches", "comfy"),
+                    PATCH_MANIFEST=os.path.join(rp, "patches", "comfy", "manifest.json"),
+                )
+
+            # (a) Conflict on c3: transactional abort, worktree/index/HEAD/pin untouched, no 'synced comfy/'
+            rp_conflict = _make_repo("rp_conflict")
+            before_conflict = _snap(rp_conflict)
+            out_conflict = []
+            with _bind(rp_conflict), mock.patch("builtins.print", side_effect=lambda *a: out_conflict.append(" ".join(str(x) for x in a))):
+                rc_conflict = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c3, no_fetch=True, no_runtime=True, python=sys.executable))
+            after_conflict = _snap(rp_conflict)
+            conflict_ok = (
+                rc_conflict == 1
+                and before_conflict == after_conflict
+                and not any("synced comfy/" in ln for ln in out_conflict)
+            )
+
+            # (b) Silent loss: patch omitted from manifest while comfy/mod.py keeps optimization -> preflight stops before touching anything
+            rp_lost = _make_repo("rp_lost", include_patch=False)
+            before_lost = _snap(rp_lost)
+            with _bind(rp_lost), mock.patch("builtins.print"):
+                rc_lost = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c2, no_fetch=True, no_runtime=True, python=sys.executable))
+            after_lost = _snap(rp_lost)
+            lost_ok = rc_lost == 1 and before_lost == after_lost
+
+            # (c) Out-of-scope patch entry: rejected by BOTH offline manifest check and sync without touching repo
+            rp_scope = _make_repo("rp_scope", extra_scope=True)
+            before_scope = _snap(rp_scope)
+            with _bind(rp_scope), mock.patch("builtins.print"):
+                _, scope_errs = comfy_sync.load_patch_manifest(require_tracked=True)
+                rc_scope = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c2, no_fetch=True, no_runtime=True, python=sys.executable))
+            after_scope = _snap(rp_scope)
+            scope_ok = bool(scope_errs) and rc_scope == 1 and before_scope == after_scope and not os.path.exists(os.path.join(rp_scope, "escape.txt"))
+
+            # (d) Idempotent double sync on same pin (fixed --abbrev=8) + core.autocrlf=true node_helpers.py check
+            rp_ok = _make_repo("rp_ok")
+            with _bind(rp_ok), \
+                 mock.patch.object(comfy_sync, "check_contract"), \
+                 mock.patch.object(comfy_sync, "check_recipes"), \
+                 mock.patch.object(comfy_sync, "check_registry"), \
+                 mock.patch("builtins.print"):
+                rc_s1 = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c1, no_fetch=True, no_runtime=True, python=sys.executable))
+                rc_s2 = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c1, no_fetch=True, no_runtime=True, python=sys.executable))
+            rp_crlf = os.path.join(tmp, "rp_crlf")
+            _g(tmp, "clone", "-q", "--config", "core.autocrlf=true", rp_ok, rp_crlf)
+            crlf_on_disk = b"\r\n" in open(os.path.join(rp_crlf, "node_helpers.py"), "rb").read()
+            with _bind(rp_crlf), mock.patch("builtins.print"):
+                rep_crlf = comfy_sync.Report()
+                comfy_sync.check_verbatim(rep_crlf, up, c1)
+            idem_crlf_ok = rc_s1 == 0 and rc_s2 == 0 and crlf_on_disk and rep_crlf.red == 0 and rep_crlf.yellow == 0
+
+            # (e) Malformed manifest paths (JSON object/non-string) returns controlled error without TypeError
+            rp_mal = _make_repo("rp_mal")
+            with open(os.path.join(rp_mal, "patches", "comfy", "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps({"patches": [{"file": "0001-mod.patch", "paths": [{"bad": 1}]}]}) + "\n")
+            with _bind(rp_mal):
+                _, mal_errs = comfy_sync.load_patch_manifest(require_tracked=False)
+            malformed_ok = bool(mal_errs) and any("invalid paths" in e for e in mal_errs)
+
+            # (f) Publication fault injection: pre-existing index.lock and os.replace failures on comfy/node_helpers.py/comfy_upstream.txt/index
+            def _full_snap(repo_dir):
+                idx_file = _g(repo_dir, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip()
+                files = {}
+                for root_d, _dirs, fnames in os.walk(os.path.join(repo_dir, "comfy")):
+                    for fn in fnames:
+                        fp = os.path.join(root_d, fn)
+                        files[os.path.relpath(fp, repo_dir)] = (comfy_sync.sha256_file(fp), os.stat(fp).st_mode & 0o777)
+                for fn in ("node_helpers.py", "LICENSE-ComfyUI", "comfy_upstream.txt", "requirements_versions.txt"):
+                    fp = os.path.join(repo_dir, fn)
+                    files[fn] = (comfy_sync.sha256_file(fp), os.stat(fp).st_mode & 0o777)
+                return (
+                    _snap(repo_dir),
+                    comfy_sync.sha256_file(idx_file),
+                    sorted(files.items()),
+                )
+
+            faults_ok = True
+            for tag in ("lock", "comfy", "node_helpers.py", "comfy_upstream.txt", "index"):
+                rp_f = _make_repo(f"rp_fault_{tag.replace('.', '_')}")
+                idx_file = _g(rp_f, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip()
+                lock_file = idx_file + ".lock"
+                if tag == "lock":
+                    open(lock_file, "wb").close()
+                before_f = _full_snap(rp_f)
+                out_f = []
+                real_replace = comfy_sync.os.replace
+
+                def _fail_replace(src, dst, _tag=tag, _orig=real_replace):
+                    if os.path.basename(dst) == _tag and ("__sync_tmp_" in src or "__sync_new_" in src):
+                        raise OSError(28, "simulated publication failure", dst)
+                    return _orig(src, dst)
+
+                replace_ctx = mock.patch.object(comfy_sync.os, "replace", side_effect=_fail_replace) if tag != "lock" else mock.patch.object(comfy_sync.os, "replace", side_effect=real_replace)
+                with _bind(rp_f), replace_ctx, mock.patch("builtins.print", side_effect=lambda *a: out_f.append(" ".join(str(x) for x in a))):
+                    rc_f = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c2, no_fetch=True, no_runtime=True, python=sys.executable))
+                after_f = _full_snap(rp_f)
+                lock_preserved = os.path.exists(lock_file) if tag == "lock" else not os.path.exists(lock_file)
+                if not (rc_f == 1 and before_f == after_f and lock_preserved and not any("synced comfy/" in ln for ln in out_f)):
+                    faults_ok = False
+                    break
+
+            # (g) Concurrent edits during candidate preparation (unstaged disk edit, staged git-add edit, and HEAD change)
+            races_ok = True
+            real_reconstruct = comfy_sync.reconstruct_vendored_tree
+            for race_kind in ("disk", "index", "head"):
+                rp_r = _make_repo(f"rp_race_{race_kind}")
+                mod_path = os.path.join(rp_r, "comfy", "mod.py")
+                marker = f"# concurrent {race_kind} edit during preflight\n"
+                out_r = []
+
+                def _reconstruct_with_race(clone_arg, commit_arg, manifest_arg, stage_dir=None, _kind=race_kind, _rp=rp_r, _mod=mod_path, _marker=marker):
+                    res = real_reconstruct(clone_arg, commit_arg, manifest_arg, stage_dir=stage_dir)
+                    if stage_dir is not None:
+                        with open(_mod, "a", encoding="utf-8", newline="\n") as fh:
+                            fh.write(_marker)
+                        if _kind in ("index", "head"):
+                            _g(_rp, "add", "--", "comfy/mod.py")
+                        if _kind == "head":
+                            _g(_rp, "commit", "-q", "-m", "concurrent commit")
+                    return res
+
+                with _bind(rp_r), \
+                     mock.patch.object(comfy_sync, "reconstruct_vendored_tree", side_effect=_reconstruct_with_race), \
+                     mock.patch("builtins.print", side_effect=lambda *a: out_r.append(" ".join(str(x) for x in a))):
+                    rc_r = comfy_sync.sync(types.SimpleNamespace(clone=up, ref=c2, no_fetch=True, no_runtime=True, python=sys.executable))
+
+                idx_file = _g(rp_r, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip()
+                disk_kept = marker in open(mod_path, encoding="utf-8").read()
+                index_kept = True if race_kind == "disk" else (marker in _g(rp_r, "show", ":comfy/mod.py").stdout)
+                leftovers_r = [fn for fn in os.listdir(rp_r) if "__sync_" in fn]
+                if not (
+                    rc_r == 1
+                    and disk_kept
+                    and index_kept
+                    and not os.path.exists(idx_file + ".lock")
+                    and leftovers_r == []
+                    and not any("synced comfy/" in ln for ln in out_r)
+                ):
+                    races_ok = False
+                    break
+
+            return conflict_ok and lost_ok and scope_ok and idem_crlf_ok and malformed_ok and faults_ok and races_ok
+
+    checks["comfy_sync blocks conflicts/silent-loss/scope-escape/malformed-manifest/preflight-races, rolls back publish faults, stays idempotent, and handles autocrlf"] = _run_synthetic_comfy_sync_tests()
 
     # 2. role_oracle.ram_guard fallback via psutil when /proc/meminfo is missing
     role_oracle = load_module("role_oracle_tested", "tools/role_oracle.py")
@@ -493,11 +774,11 @@ def run_checks():
     warn_wf = read_text(".github/workflows/warns_merge_master.yml")
     test_wf = read_text(".github/workflows/run_tests.yaml")
     pyproject = read_text("pyproject.toml")
-    checks["CI workflows target main/Python 3.12 CPU suite and pyproject targets py311"] = (
+    checks["CI workflows target main/Python 3.12 CPU suite with --clone sync check and pyproject targets py311"] = (
         "- main" in warn_wf
         and "master" not in warn_wf
         and '"3.12"' in test_wf
-        and "comfy_sync.py check" in test_wf
+        and "comfy_sync.py check --clone" in test_wf
         and 'target-version = "py311"' in pyproject
     )
 

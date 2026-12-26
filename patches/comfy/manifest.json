@@ -1,0 +1,52 @@
+{
+ "patches": [
+  {
+   "file": "0001-comfy-ldm-cosmos-predict2.patch",
+   "paths": [
+    "comfy/ldm/cosmos/predict2.py"
+   ]
+  },
+  {
+   "file": "0002-comfy-ldm-modules-attention.patch",
+   "paths": [
+    "comfy/ldm/modules/attention.py"
+   ]
+  },
+  {
+   "file": "0003-comfy-ldm-moss_image-model.patch",
+   "paths": [
+    "comfy/ldm/moss_image/model.py"
+   ]
+  },
+  {
+   "file": "0004-comfy-model_management.patch",
+   "paths": [
+    "comfy/model_management.py"
+   ]
+  },
+  {
+   "file": "0005-comfy-model_prefetch.patch",
+   "paths": [
+    "comfy/model_prefetch.py"
+   ]
+  },
+  {
+   "file": "0006-comfy-ops.patch",
+   "paths": [
+    "comfy/ops.py"
+   ]
+  },
+  {
+   "file": "0007-comfy-samplers.patch",
+   "paths": [
+    "comfy/samplers.py"
+   ]
+  },
+  {
+   "file": "0008-comfy-sd.patch",
+   "paths": [
+    "comfy/sd.py"
+   ]
+  }
+ ]
+}

@@ -428,6 +428,7 @@ def run_checks(pre_bootstrap_ok):
                 _mf.sdnq_quant = orig_sq
 
     has_sdnq = importlib.util.find_spec("sdnq") is not None
+    has_triton = importlib.util.find_spec("triton") is not None
     dynamo_cfg = torch._dynamo.config
     dynamo_before = {
         k: getattr(dynamo_cfg, k)
@@ -435,7 +436,7 @@ def run_checks(pre_bootstrap_ok):
         if hasattr(dynamo_cfg, k)
     }
     attention_sdnq._cached_kernel = None
-    if has_sdnq:
+    if has_sdnq and has_triton:
         with mock.patch.object(torch.cuda, "is_available", side_effect=_forbid_gpu), \
              mock.patch.object(torch.cuda, "get_device_capability", side_effect=_forbid_gpu), \
              mock.patch.object(torch.cuda, "get_device_properties", side_effect=_forbid_gpu):
@@ -455,7 +456,8 @@ def run_checks(pre_bootstrap_ok):
                 attention_sdnq._sdnq_kernel(torch.device("cpu"))
             except ModuleNotFoundError:
                 missing_raised = True
-        print("SKIP real sdnq_triton_atten import check (optional sdnq package not installed)")
+        missing_pkgs = [p for p, ok in (("sdnq", has_sdnq), ("triton", has_triton)) if not ok]
+        print(f"SKIP real sdnq_triton_atten import check (optional package(s) not installed: {', '.join(missing_pkgs)})")
         real_kernel_ok = missing_raised
     dynamo_after = {
         k: getattr(dynamo_cfg, k)

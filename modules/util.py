@@ -261,6 +261,87 @@ Requested path was: {path}
     else:
         subprocess.Popen(["xdg-open", path])
 
+def validate_safetensors_file(file_path: str) -> None:
+    """Validate safetensors header, tensor metadata, offsets, and EOF without materializing tensors."""
+    size = os.path.getsize(file_path)
+    if size <= 8:
+        raise ValueError(f"Safetensors file is empty or too small ({size} bytes): {file_path}")
+    try:
+        import safetensors
+    except ImportError:
+        safetensors = None
+    if safetensors is not None:
+        try:
+            with safetensors.safe_open(file_path, framework="pt", device="cpu") as fh:
+                keys = fh.keys()
+        except OSError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Invalid safetensors file {file_path}: {exc}") from exc
+        if not keys:
+            raise ValueError(f"Safetensors file contains no tensors: {file_path}")
+        return
+
+    # Pure-Python fallback when safetensors is unavailable in minimal environments
+    import json
+    dtype_sizes = {
+        "BOOL": 1, "U8": 1, "I8": 1, "F8_E5M2": 1, "F8_E4M3": 1,
+        "I16": 2, "U16": 2, "F16": 2, "BF16": 2,
+        "I32": 4, "U32": 4, "F32": 4,
+        "I64": 8, "U64": 8, "F64": 8,
+    }
+    with open(file_path, "rb") as fh:
+        header_len = int.from_bytes(fh.read(8), "little")
+        if header_len <= 0 or header_len > 100_000_000 or 8 + header_len > size:
+            raise ValueError(f"Invalid safetensors header length ({header_len}) in {file_path}")
+        try:
+            header = json.loads(fh.read(header_len).decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Invalid safetensors header JSON in {file_path}: {exc}") from exc
+    if not isinstance(header, dict):
+        raise ValueError(f"Invalid safetensors header type in {file_path}")
+    data_len = size - (8 + header_len)
+    spans = []
+    for key, meta in header.items():
+        if key == "__metadata__":
+            continue
+        if not isinstance(meta, dict):
+            raise ValueError(f"Invalid tensor entry {key!r} in {file_path}")
+        dtype = meta.get("dtype")
+        shape = meta.get("shape")
+        offsets = meta.get("data_offsets")
+        if dtype not in dtype_sizes:
+            raise ValueError(f"Unsupported or missing dtype {dtype!r} for {key!r} in {file_path}")
+        if not isinstance(shape, list) or not all(isinstance(d, int) and d >= 0 for d in shape):
+            raise ValueError(f"Invalid shape {shape!r} for {key!r} in {file_path}")
+        if (
+            not isinstance(offsets, list)
+            or len(offsets) != 2
+            or not all(isinstance(v, int) for v in offsets)
+            or offsets[0] < 0
+            or offsets[1] < offsets[0]
+            or offsets[1] > data_len
+        ):
+            raise ValueError(f"Invalid data_offsets {offsets!r} for {key!r} in {file_path}")
+        elem_count = 1
+        for d in shape:
+            elem_count *= d
+        expected_bytes = elem_count * dtype_sizes[dtype]
+        if offsets[1] - offsets[0] != expected_bytes:
+            raise ValueError(f"Tensor {key!r} byte length mismatch in {file_path}")
+        spans.append((offsets[0], offsets[1]))
+    if not spans:
+        raise ValueError(f"Safetensors file contains no tensors: {file_path}")
+    spans.sort()
+    cursor = 0
+    for start, end in spans:
+        if start != cursor:
+            raise ValueError(f"Non-contiguous or overlapping tensor offsets in {file_path}")
+        cursor = end
+    if cursor != data_len:
+        raise ValueError(f"Safetensors payload length mismatch ({cursor} != {data_len}) in {file_path}")
+
+
 def load_file_from_url(
     url: str,
     *,
@@ -269,6 +350,7 @@ def load_file_from_url(
     file_name: str | None = None,
     hash_prefix: str | None = None,
     re_download: bool = False,
+    validator=None,
 ) -> str:
     """Download a file from `url` into `model_dir`, using the file present if possible.
     Returns the path to the downloaded file.
@@ -277,6 +359,8 @@ def load_file_from_url(
     hash_prefix: sha256 hex string, if provided, the hash of the downloaded file will be checked against this prefix.
         if the hash does not match, the temporary file is deleted and a ValueError is raised.
     re_download: forcibly re-download the file even if it already exists.
+    validator: optional callable(temp_file) validated before replacing the destination file.
+        When omitted for .safetensors targets, validate_safetensors_file is run automatically.
     """
     from urllib.parse import urlparse
     import requests
@@ -301,34 +385,85 @@ def load_file_from_url(
     except OSError:
         cached_empty = False
     if re_download or not os.path.exists(cached_file) or cached_empty:
+        import tempfile
         os.makedirs(model_dir, exist_ok=True)
-        temp_file = os.path.join(model_dir, f"{file_name}.tmp")
         print(f'\nDownloading: "{url}" to {cached_file}')
         response = requests.get(url, stream=True)
-        response.raise_for_status()
-        total_size = int(response.headers.get('content-length', 0))
-        written = 0
+        temp_file = None
         try:
-            with tqdm(total=total_size, unit='B', unit_scale=True, desc=file_name, disable=not progress) as progress_bar:
-                with open(temp_file, 'wb') as file:
-                    for chunk in response.iter_content(chunk_size=1024):
-                        if chunk:
-                            file.write(chunk)
-                            written += len(chunk)
-                            progress_bar.update(len(chunk))
-            if total_size > 0 and written != total_size:
-                raise IOError(f"Incomplete download for {file_name}: expected {total_size} bytes, got {written}")
+            response.raise_for_status()
+            fd, temp_file = tempfile.mkstemp(
+                prefix=f".{file_name}.",
+                suffix=".tmp",
+                dir=model_dir,
+            )
+            raw_cl = response.headers.get('content-length')
+            try:
+                total_size = int(raw_cl) if raw_cl is not None else 0
+            except (TypeError, ValueError):
+                total_size = 0
+            content_encoding = (response.headers.get('content-encoding') or '').strip().lower()
+            is_encoded = bool(content_encoding and content_encoding != 'identity')
+            written = 0
+            try:
+                with tqdm(total=0 if is_encoded else total_size, unit='B', unit_scale=True, desc=file_name, disable=not progress) as progress_bar:
+                    with os.fdopen(fd, 'wb') as file:
+                        fd = None
+                        for chunk in response.iter_content(chunk_size=1024):
+                            if chunk:
+                                file.write(chunk)
+                                written += len(chunk)
+                                progress_bar.update(len(chunk))
+            finally:
+                if fd is not None:
+                    os.close(fd)
+            if written == 0:
+                raise IOError(f"Empty download for {file_name}")
+            if total_size > 0:
+                if not is_encoded:
+                    if written != total_size:
+                        raise IOError(f"Incomplete download for {file_name}: expected {total_size} bytes, got {written}")
+                else:
+                    raw_stream = getattr(response, 'raw', None)
+                    tell_fn = getattr(raw_stream, 'tell', None)
+                    if callable(tell_fn):
+                        try:
+                            wire_bytes = tell_fn()
+                        except Exception:
+                            wire_bytes = None
+                        if isinstance(wire_bytes, int) and wire_bytes > 0 and wire_bytes != total_size:
+                            raise IOError(
+                                f"Incomplete encoded download for {file_name}: expected {total_size} wire bytes, got {wire_bytes}"
+                            )
             if hash_prefix and not compare_sha256(temp_file, hash_prefix):
                 print(f"Hash mismatch for {temp_file}. Deleting the temporary file.")
                 raise ValueError(f"File hash does not match the expected hash prefix {hash_prefix}!")
+            if validator is not None:
+                if validator(temp_file) is False:
+                    raise ValueError(f"Downloaded file {file_name} failed validation.")
+            elif cached_file.lower().endswith(".safetensors"):
+                validate_safetensors_file(temp_file)
+            if os.name == "posix":
+                try:
+                    os.chmod(temp_file, 0o644)
+                except OSError:
+                    pass
             os.replace(temp_file, cached_file)
         except Exception:
-            try:
-                if os.path.exists(temp_file):
-                    os.remove(temp_file)
-            except OSError:
-                pass
+            if temp_file:
+                try:
+                    if os.path.exists(temp_file):
+                        os.remove(temp_file)
+                except OSError:
+                    pass
             raise
+        finally:
+            close_fn = getattr(response, 'close', None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
     return cached_file
 def compare_sha256(file_path: str, hash_prefix: str) -> bool:
     """Check if the SHA256 hash of the file matches the given prefix."""
