@@ -20,8 +20,8 @@ def run_checks():
     checks = {}
 
     # 1. Settings defaults
-    checks["png_encoder defaults to Pillow and lastpng_compression_level defaults to 2 (range 1..6)"] = (
-        shared.opts.png_encoder == "Pillow"
+    checks["png_encoder defaults to LastPNG and lastpng_compression_level defaults to 2 (range 1..6)"] = (
+        shared.opts.png_encoder == "LastPNG"
         and shared.opts.lastpng_compression_level == 2
         and shared.opts.data_labels["png_encoder"].component_args["choices"] == ["Pillow", "LastPNG"]
         and shared.opts.data_labels["lastpng_compression_level"].component_args == {"minimum": 1, "maximum": 6, "step": 1}

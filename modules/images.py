@@ -61,7 +61,7 @@ def _ensure_lastpng_available() -> bool:
 
 def save_png(image, target, *, pnginfo=None, quality=None, compress_level=None, stealth_mode=None):
     global _LASTPNG_WARNED_UNAVAILABLE
-    encoder = getattr(opts, "png_encoder", "Pillow")
+    encoder = getattr(opts, "png_encoder", "LastPNG")
     use_lastpng = encoder == "LastPNG" and stealth_mode is None
 
     if use_lastpng:
