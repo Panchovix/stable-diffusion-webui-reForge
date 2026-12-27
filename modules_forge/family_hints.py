@@ -676,10 +676,10 @@ THREED_TOOLS = {
     'sv3d': ('SV3D_u', 'SV3D_p'),
 }
 THREED_VAE_BRANCHES = {
-    'trellis2_shape': (604,),
-    'trellis2_texture': (609,),
-    'hunyuan3d_shape': (896,),
-    'triposplat_decoder': (1153,),
+    'trellis2_shape': (631,),
+    'trellis2_texture': (636,),
+    'hunyuan3d_shape': (923,),
+    'triposplat_decoder': (1180,),
 }
 THREED_LATENT_FORMATS = {
     'trellis2_shape': 'Trellis2ShapeSLAT',

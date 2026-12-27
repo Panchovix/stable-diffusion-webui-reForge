@@ -338,7 +338,7 @@ def run_seedvr2(
     from modules_forge import dynamic_vram, vision_tools
 
     resolved_model = resolve_sr_model("seedvr2", model_path)
-    resolved_vae = _resolve_vae_path(vae_path, branches=(614,), tokens=("seedvr2", "seedvr"))
+    resolved_vae = _resolve_vae_path(vae_path, branches=(641,), tokens=("seedvr2", "seedvr"))
     alphas = _extract_rgba_alphas(images)
     img_t = vision_tools.coerce_image_tensor(images)
     orig_t, orig_h, orig_w, _ = img_t.shape
@@ -636,7 +636,7 @@ def run_relayvsr(
     from modules_forge import dynamic_vram, vision_tools
 
     resolved_model = resolve_sr_model("relayvsr", model_path)
-    resolved_vae = _resolve_vae_path(vae_path, branches=(997,), tokens=("relayvsr_flash", "relayvsr"))
+    resolved_vae = _resolve_vae_path(vae_path, branches=(1024,), tokens=("relayvsr_flash", "relayvsr"))
 
     def _loader(p: str) -> dict[str, Any]:
         return {"model": _load_diffusion_only(p), "vae": _load_vae_with_metadata(resolved_vae)}
