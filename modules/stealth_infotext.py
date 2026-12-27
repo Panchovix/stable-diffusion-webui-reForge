@@ -62,6 +62,14 @@ def add_data(params, mode='Alpha', compressed=True):
     return mode if index >= len(binary_data) else None
 
 def read_info_from_image_stealth(image):
+    if image.mode not in ('RGB', 'RGBA'):
+        if image.mode == 'LA' or (image.mode == 'P' and 'transparency' in image.info):
+            image = image.convert('RGBA')
+        elif image.mode in ('P', 'L', '1'):
+            image = image.convert('RGB')
+        else:
+            return None
+
     width, height = image.size
     pixels = image.load()
 

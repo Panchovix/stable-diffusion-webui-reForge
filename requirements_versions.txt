@@ -67,3 +67,4 @@ anyio==4.16.0
 hf-gradio==0.4.1
 kernels==0.19.1
 tokenizers==0.23.3
+lastpng==0.6.0

@@ -58,3 +58,4 @@ wheel
 ninja
 audioop-lts; python_version >= "3.13"
 altair; python_version >= "3.14"
+lastpng>=0.6.0

@@ -164,9 +164,13 @@ def save_pil_to_file(pil_image: Image.Image, cache_dir: os.PathLike = None, name
             metadata.add_text(key, value)
             use_metadata = True
 
-    file_obj = tempfile.NamedTemporaryFile(delete=False, suffix=".png", dir=dir)
-    pil_image.save(file_obj, pnginfo=(metadata if use_metadata else None))
-    return file_obj.name
+    from modules import images
+
+    stealth_opt = getattr(shared.opts, "stealth_pnginfo_opt", "None")
+    stealth_mode = stealth_opt if (getattr(shared.opts, "enable_pnginfo", False) and stealth_opt and stealth_opt != "None") else None
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".png", dir=dir) as file_obj:
+        images.save_png(pil_image, file_obj, pnginfo=(metadata if use_metadata else None), stealth_mode=stealth_mode)
+        return file_obj.name
 
 
 async def async_move_files_to_cache(data, block, postprocess=False, check_in_upload_folder=False, keep_in_cache=False):

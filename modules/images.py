@@ -3,10 +3,12 @@ from __future__ import annotations
 import datetime
 import errno
 import functools
+import logging
 import pytz
 import io
 import math
 import os
+import threading
 from collections import namedtuple
 import re
 
@@ -31,7 +33,79 @@ from modules import sd_samplers, shared, script_callbacks, errors, stealth_infot
 from modules.paths_internal import roboto_ttf_file
 from modules.shared import opts
 
+logger = logging.getLogger(__name__)
+
 LANCZOS = (Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)
+
+_LASTPNG_SUPPORTED_MODES = frozenset({"1", "L", "I;16", "P", "RGB", "LA", "RGBA"})
+_LASTPNG_LOCK = threading.Lock()
+_LASTPNG_PLUGIN_CHECKED = False
+_LASTPNG_PLUGIN_AVAILABLE = False
+_LASTPNG_WARNED_UNAVAILABLE = False
+
+
+def _ensure_lastpng_available() -> bool:
+    global _LASTPNG_PLUGIN_CHECKED, _LASTPNG_PLUGIN_AVAILABLE
+    if _LASTPNG_PLUGIN_CHECKED:
+        return _LASTPNG_PLUGIN_AVAILABLE
+    with _LASTPNG_LOCK:
+        if not _LASTPNG_PLUGIN_CHECKED:
+            try:
+                import LastPNGImagePlugin  # noqa: F401
+                _LASTPNG_PLUGIN_AVAILABLE = "LASTPNG" in Image.SAVE
+            except Exception:
+                _LASTPNG_PLUGIN_AVAILABLE = False
+            _LASTPNG_PLUGIN_CHECKED = True
+    return _LASTPNG_PLUGIN_AVAILABLE
+
+
+def save_png(image, target, *, pnginfo=None, quality=None, compress_level=None, stealth_mode=None):
+    global _LASTPNG_WARNED_UNAVAILABLE
+    encoder = getattr(opts, "png_encoder", "Pillow")
+    use_lastpng = encoder == "LastPNG" and stealth_mode is None
+
+    if use_lastpng:
+        if not _ensure_lastpng_available():
+            if not _LASTPNG_WARNED_UNAVAILABLE:
+                _LASTPNG_WARNED_UNAVAILABLE = True
+                logger.warning("[images] LastPNG encoder selected, but the 'lastpng' package is not installed; falling back to Pillow PNG.")
+        elif image.mode in _LASTPNG_SUPPORTED_MODES:
+            try:
+                raw_level = int(getattr(opts, "lastpng_compression_level", 2))
+            except (TypeError, ValueError):
+                raw_level = 2
+            level = max(1, min(6, raw_level))
+            start_pos = None
+            if hasattr(target, "tell") and hasattr(target, "seek"):
+                try:
+                    start_pos = target.tell()
+                except Exception:
+                    start_pos = None
+            try:
+                save_kwargs = {"format": "LASTPNG", "level": level}
+                if pnginfo is not None:
+                    save_kwargs["pnginfo"] = pnginfo
+                image.save(target, **save_kwargs)
+                return "LastPNG"
+            except Exception as exc:
+                logger.warning("[images] LastPNG save failed (%s); falling back to Pillow PNG.", exc)
+                if start_pos is not None:
+                    try:
+                        target.seek(start_pos)
+                        if hasattr(target, "truncate"):
+                            target.truncate(start_pos)
+                    except Exception:
+                        pass
+
+    pil_kwargs = {"format": "PNG"}
+    if quality is not None:
+        pil_kwargs["quality"] = quality
+    if pnginfo is not None:
+        pil_kwargs["pnginfo"] = pnginfo
+    if compress_level is not None:
+        pil_kwargs["compress_level"] = compress_level
+    image.save(target, **pil_kwargs)
+    return "Pillow"
 
 
 def get_font(fontsize: int):
@@ -689,7 +763,7 @@ def _save_image_with_geninfo(image, geninfo, filename, extension, existing_pngin
         else:
             pnginfo_data = None
 
-        image.save(filename, format=image_format, quality=opts.jpeg_quality, pnginfo=pnginfo_data)
+        save_png(image, filename, pnginfo=pnginfo_data, quality=opts.jpeg_quality, stealth_mode=stealth_mode)
 
     elif extension.lower() in (".jpg", ".jpeg", ".webp"):
         img_to_save = image

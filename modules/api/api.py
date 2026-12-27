@@ -351,7 +351,9 @@ def encode_pil_to_base64(image):
                 if isinstance(key, str) and isinstance(value, str):
                     metadata.add_text(key, value)
                     use_metadata = True
-            image.save(output_bytes, format="PNG", pnginfo=(metadata if use_metadata else None), quality=opts.jpeg_quality, compress_level=4)
+            stealth_opt = getattr(opts, "stealth_pnginfo_opt", "None")
+            stealth_mode = stealth_opt if (opts.enable_pnginfo and stealth_opt and stealth_opt != "None") else None
+            images.save_png(image, output_bytes, pnginfo=(metadata if use_metadata else None), quality=opts.jpeg_quality, compress_level=4, stealth_mode=stealth_mode)
 
         elif opts.samples_format.lower() in ("jpg", "jpeg", "webp"):
             if image.mode in ("RGBA", "P"):
@@ -926,7 +928,7 @@ class Api:
     def _pil_b64_str(pil_img: Image.Image) -> str:
         if pil_img.mode == "RGBA":
             buf = BytesIO()
-            pil_img.save(buf, format="PNG", compress_level=4)
+            images.save_png(pil_img, buf, compress_level=4)
             return base64.b64encode(buf.getvalue()).decode("ascii")
         encoded = encode_pil_to_base64(pil_img)
         return encoded.decode("ascii") if isinstance(encoded, bytes) else encoded

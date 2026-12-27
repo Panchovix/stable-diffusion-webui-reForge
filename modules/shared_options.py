@@ -119,6 +119,8 @@ options_templates.update(options_section(('saving-images', "Saving images/grids"
     "jpeg_quality": OptionInfo(80, "Quality for saved jpeg and avif images", gr.Slider, {"minimum": 1, "maximum": 100, "step": 1}),
     "alpha_threshold": OptionInfo(0, "Alpha threshold for RGBA exports", gr.Slider, {"minimum": 0, "maximum": 255, "step": 1}).info("Clear pixels with alpha below this value before embedding Stealth metadata. 0 preserves the existing export behavior."),
     "webp_lossless": OptionInfo(False, "Use lossless compression for webp images"),
+    "png_encoder": OptionInfo("Pillow", "PNG encoder", gr.Radio, {"choices": ["Pillow", "LastPNG"]}).info("LastPNG is a fast lossless Rust PNG encoder (falls back to Pillow if unavailable, incompatible, or when Stealth infotext is enabled)."),
+    "lastpng_compression_level": OptionInfo(2, "LastPNG compression level", gr.Slider, {"minimum": 1, "maximum": 6, "step": 1}).info("1 = Ultrafast, 2 = Fast (recommended, ~10x faster than Pillow at similar file size), 3 = Balance, 4 = High, 5 = Extra, 6 = MaxEffort."),
     "export_for_4chan": OptionInfo(True, "Save copy of large images as JPG").info("if the file size is above the limit, or either width or height are above the limit"),
     "img_downscale_threshold": OptionInfo(4.0, "File size limit for the above option, MB", gr.Number),
     "target_side_length": OptionInfo(4000, "Width/height limit for the above option, in pixels", gr.Number),
