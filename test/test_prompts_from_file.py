@@ -234,6 +234,83 @@ def run_checks():
         and fallback_captured[0].prompt == "--prompt hello --scheduler bad_scheduler"
     )
 
+    # 9. Extra tags: sd_vae, filename_pattern, clip_skip, hr_prompt, hr_negative_prompt, shift, hr_shift + hires job/tqdm count
+    fake_vaes = {"sdxl_vae.safetensors": "/models/VAE/sdxl_vae.safetensors", "sub/qwen_image_vae.safetensors": "/models/VAE/sub/qwen_image_vae.safetensors"}
+    with mock.patch.dict(pff.sd_vae.vae_dict, fake_vaes, clear=True), \
+         mock.patch.object(pff.sd_vae, "find_vae", return_value=None):
+        vae_ok = (
+            pff.process_vae_tag("automatic") == "Automatic"
+            and pff.process_vae_tag("auto") == "Automatic"
+            and pff.process_vae_tag("none") == "None"
+            and pff.process_vae_tag("sdxl_vae.safetensors") == "sdxl_vae.safetensors"
+            and pff.process_vae_tag("SDXL_VAE") == "sdxl_vae.safetensors"
+            and pff.process_vae_tag("qwen_image_vae") == "sub/qwen_image_vae.safetensors"
+            and assert_raises_assertion(pff.process_vae_tag, "missing_vae_xyz")
+            and assert_raises_assertion(pff.process_vae_tag, "   ")
+        )
+        extra_args = pff.cmdargs(
+            '--prompt "base cat" --sd_vae SDXL_VAE --filename_pattern "[seed]-[model_name]" '
+            '--clip_skip 2 --shift 3.5 --hr_shift 2.25 --hr_prompt detailed fur sharp eyes '
+            '--hr_negative_prompt blurry artifacts --enable_hr true --steps 20 --hr_second_pass_steps 10'
+        )
+    checks["cmdargs parses sd_vae, filename_pattern, clip_skip, shift, hr_shift, hr_prompt, hr_negative_prompt"] = (
+        vae_ok
+        and extra_args["sd_vae"] == "sdxl_vae.safetensors"
+        and extra_args["filename_pattern"] == "[seed]-[model_name]"
+        and extra_args["clip_skip"] == 2
+        and extra_args["shift"] == 3.5
+        and extra_args["hr_shift"] == 2.25
+        and extra_args["hr_prompt"] == "detailed fur sharp eyes"
+        and extra_args["hr_negative_prompt"] == "blurry artifacts"
+    )
+
+    extra_captured = []
+    extra_overrides = []
+    tqdm_totals = []
+
+    def fake_extra_process(cp):
+        extra_captured.append(cp)
+        extra_overrides.append(dict(cp.override_settings))
+        return processing.Processed(cp, [], seed=cp.seed, all_prompts=[cp.prompt], infotexts=["info"])
+
+    fake_tqdm = types.SimpleNamespace(updateTotal=lambda total: tqdm_totals.append(total))
+    p_extra = processing.StableDiffusionProcessingTxt2Img(prompt="", seed=7, steps=20, n_iter=1, enable_hr=False)
+    p_i2i_strip = processing.StableDiffusionProcessingImg2Img(prompt="", seed=7, steps=20, n_iter=1)
+    extra_lines = "\n".join([
+        '--prompt "line1" --sd_vae SDXL_VAE --filename_pattern "[seed]" --clip_skip 3 --shift 3.0 --hr_shift 1.5 --hr_prompt hi --hr_negative_prompt lo --enable_hr true --steps 20 --hr_second_pass_steps 8',
+        '--prompt "line2" --steps 12',
+    ])
+    orig_refined = pff.state.processing_has_refined_job_count
+    orig_job_count = pff.state.job_count
+    try:
+        pff.state.processing_has_refined_job_count = False
+        with mock.patch.dict(pff.sd_vae.vae_dict, fake_vaes, clear=True), \
+             mock.patch.object(pff, "process_images", side_effect=fake_extra_process), \
+             mock.patch.object(pff.shared, "total_tqdm", fake_tqdm):
+            script.run(p_extra, False, False, "start", extra_lines)
+            hr_job_count = pff.state.job_count
+            hr_refined = pff.state.processing_has_refined_job_count
+            script.run(p_i2i_strip, False, False, "start", '--prompt "i2i" --enable_hr true --hr_shift 2.0 --shift 4.0')
+    finally:
+        pff.state.processing_has_refined_job_count = orig_refined
+        pff.state.job_count = orig_job_count
+
+    checks["Script.run applies new override/hr tags, updates hires tqdm/job_count, and strips hr_* on img2img"] = (
+        len(extra_captured) == 3
+        and extra_overrides[0] == {"sd_vae": "sdxl_vae.safetensors", "samples_filename_pattern": "[seed]", "CLIP_stop_at_last_layers": 3}
+        and extra_overrides[1] == {}
+        and extra_captured[0].shift == 3.0
+        and extra_captured[0].hr_shift == 1.5
+        and extra_captured[0].hr_prompt == "hi"
+        and extra_captured[0].hr_negative_prompt == "lo"
+        and hr_job_count == 3
+        and hr_refined is True
+        and tqdm_totals == [20 + 8 + 12]
+        and extra_captured[2].shift == 4.0
+        and not hasattr(extra_captured[2], "enable_hr")
+        and not hasattr(extra_captured[2], "hr_shift")
+    )
+
     return checks
 
 

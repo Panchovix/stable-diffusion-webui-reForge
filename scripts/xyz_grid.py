@@ -12,7 +12,7 @@ import gc
 import modules.scripts as scripts
 import gradio as gr
 
-from modules import images, sd_samplers, processing, sd_models, sd_vae, sd_schedulers, shared_items, errors
+from modules import devices, extra_networks, images, sd_samplers, processing, sd_models, sd_vae, sd_schedulers, shared_items, errors
 from modules.processing import process_images, Processed, StableDiffusionProcessingTxt2Img
 from modules.shared import opts, state
 import modules.shared as shared
@@ -808,7 +808,13 @@ class Script(scripts.Script):
                 return Processed(p, [], p.seed, "")
 
             pc = copy(p)
+            pc.extra_result_images = []
+            pc.latents_after_sampling = []
+            pc.pixels_after_sampling = []
+            pc.extra_network_data = None
             pc.styles = pc.styles[:]
+            pc.override_settings = dict(getattr(p, "override_settings", None) or {})
+            pc.extra_generation_params = dict(getattr(p, "extra_generation_params", None) or {})
             x_opt.apply(pc, x, xs)
             y_opt.apply(pc, y, ys)
             z_opt.apply(pc, z, zs)
@@ -824,9 +830,39 @@ class Script(scripts.Script):
 
             try:
                 res = process_images(pc)
+            except Exception as e:
+                errors.display(e, "generating image for xyz plot")
+                res = None
 
-                # If draw_individual_labels is enabled, save the labeled image immediately
-                if draw_individual_labels and res.images:
+            if res is None:
+                # Leave the exception handler first so its traceback no longer holds tensors.
+                try:
+                    if not getattr(pc, "disable_extra_networks", False) and getattr(pc, "extra_network_data", None) is not None:
+                        extra_networks.deactivate(pc, pc.extra_network_data)
+                except Exception as e:
+                    errors.display(e, "deactivating extra networks after failed xyz cell")
+
+                try:
+                    pc.close()
+                except Exception as e:
+                    errors.display(e, "closing failed xyz cell")
+
+                del pc
+                shared.state.current_latent = None
+
+                try:
+                    if hasattr(p, "clear_prompt_cache"):
+                        p.clear_prompt_cache()
+                    gc.collect()
+                    devices.torch_gc()
+                except Exception as e:
+                    errors.display(e, "releasing memory after failed xyz cell")
+
+                return Processed(p, [], p.seed, "")
+
+            # If draw_individual_labels is enabled, save the labeled image immediately
+            if draw_individual_labels and res.images:
+                try:
                     # Create a copy of the image and add labels
                     labeled_image = res.images[0].copy()
                     label = f"X: {x_opt.format_value(p, x_opt, x)}\nY: {y_opt.format_value(p, y_opt, y)}\nZ: {z_opt.format_value(p, z_opt, z)}"
@@ -890,14 +926,12 @@ class Script(scripts.Script):
 
                     # Use the labeled image for the grid
                     res.images[0] = labeled_image
-
-            except Exception as e:
-                errors.display(e, "generating image for xyz plot")
-                res = Processed(p, [], p.seed, "")
+                except Exception as e:
+                    errors.display(e, "labeling individual image for xyz plot")
 
             # Rest of the original cell function code...
             subgrid_index = 1 + iz
-            if grid_infotext[subgrid_index] is None and ix == 0 and iy == 0:
+            if grid_infotext[subgrid_index] is None:
                 pc.extra_generation_params = copy(pc.extra_generation_params)
                 pc.extra_generation_params['Script'] = self.title()
                 if x_opt.label != 'Nothing':
@@ -912,7 +946,7 @@ class Script(scripts.Script):
                         pc.extra_generation_params["Fixed Y Values"] = ", ".join([str(y) for y in ys])
                 grid_infotext[subgrid_index] = processing.create_infotext(pc, pc.all_prompts, pc.all_seeds, pc.all_subseeds)
 
-            if grid_infotext[0] is None and ix == 0 and iy == 0 and iz == 0:
+            if grid_infotext[0] is None:
                 pc.extra_generation_params = copy(pc.extra_generation_params)
                 if z_opt.label != 'Nothing':
                     pc.extra_generation_params["Z Type"] = z_opt.label

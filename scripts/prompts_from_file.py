@@ -1,12 +1,13 @@
 import copy
+import os
 import random
 import shlex
 
 import modules.scripts as scripts
 import gradio as gr
 
-from modules import sd_samplers, sd_schedulers, errors, sd_models, shared
-from modules.processing import Processed, process_images
+from modules import sd_samplers, sd_schedulers, errors, sd_models, sd_vae, shared
+from modules.processing import Processed, StableDiffusionProcessingTxt2Img, process_images
 from modules.shared import state
 
 
@@ -14,6 +15,26 @@ def process_model_tag(tag):
     info = sd_models.get_closet_checkpoint_match(tag)
     assert info is not None, f'Unknown checkpoint: {tag}'
     return info.name
+
+
+def process_vae_tag(tag):
+    raw = str(tag).strip()
+    assert raw, 'Empty VAE name'
+    low = raw.lower()
+    if low in ("automatic", "auto"):
+        return "Automatic"
+    if low == "none":
+        return "None"
+    vaes = sd_vae.vae_dict
+    if raw in vaes:
+        return raw
+    for name in vaes:
+        base = os.path.basename(name)
+        if low in (name.lower(), base.lower(), os.path.splitext(name)[0].lower(), os.path.splitext(base)[0].lower()):
+            return name
+    if sd_vae.find_vae(raw) is not None:
+        return raw
+    raise AssertionError(f'Unknown VAE: {tag}')
 
 
 def process_string_tag(tag):
@@ -86,6 +107,7 @@ TAG_ALIASES = {
 
 prompt_tags = {
     "sd_model": process_model_tag,
+    "sd_vae": process_vae_tag,
     "outpath_samples": process_string_tag,
     "outpath_grids": process_string_tag,
     "prompt_for_display": process_string_tag,
@@ -105,6 +127,7 @@ prompt_tags = {
     "n_iter": process_int_tag,
     "steps": process_int_tag,
     "cfg_scale": process_float_tag,
+    "shift": process_float_tag,
     "width": process_int_tag,
     "height": process_int_tag,
     "restore_faces": process_boolean_tag,
@@ -126,9 +149,14 @@ prompt_tags = {
     "resize_height_to": process_int_tag,
     "hr_cfg": process_float_tag,
     "hires_cfg_scale": process_float_tag,
+    "hr_shift": process_float_tag,
     "hr_sampler_name": process_hr_sampler_tag,
     "hr_scheduler": process_hr_scheduler_tag,
     "hr_schedule_type": process_hr_scheduler_tag,
+    "hr_prompt": process_string_tag,
+    "hr_negative_prompt": process_string_tag,
+    "clip_skip": process_int_tag,
+    "filename_pattern": process_string_tag,
 }
 
 
@@ -145,7 +173,7 @@ def cmdargs(line):
 
         tag = arg[2:]
 
-        if tag == "prompt" or tag == "negative_prompt":
+        if tag in ("prompt", "negative_prompt", "hr_prompt", "hr_negative_prompt"):
             pos += 1
             prompt = args[pos]
             pos += 1
@@ -206,6 +234,9 @@ class Script(scripts.Script):
         p.do_not_save_grid = True
 
         job_count = 0
+        hires_jobs = 0
+        total_steps = 0
+        txt2img = isinstance(p, StableDiffusionProcessingTxt2Img)
         jobs = []
 
         for line in lines:
@@ -218,7 +249,17 @@ class Script(scripts.Script):
             else:
                 args = {"prompt": line}
 
-            job_count += args.get("n_iter", p.n_iter)
+            n_iter = args.get("n_iter", p.n_iter)
+            job_count += n_iter
+            if txt2img:
+                steps = args.get("steps", p.steps)
+                total_steps += steps * n_iter
+                if args.get("enable_hr", p.enable_hr):
+                    hires_jobs += n_iter
+                    hr_steps = args.get("hr_second_pass_steps", p.hr_second_pass_steps)
+                    total_steps += (hr_steps or steps) * n_iter
+            else:
+                args = {tag: value for tag, value in args.items() if tag != "enable_hr" and not tag.startswith("hr_")}
 
             jobs.append(args)
 
@@ -226,7 +267,11 @@ class Script(scripts.Script):
         if (checkbox_iterate or checkbox_iterate_batch) and p.seed == -1:
             p.seed = int(random.randrange(4294967294))
 
-        state.job_count = job_count
+        state.job_count = job_count + hires_jobs
+        if hires_jobs:
+            state.processing_has_refined_job_count = True
+            if shared.total_tqdm is not None:
+                shared.total_tqdm.updateTotal(total_steps)
 
         images = []
         all_prompts = []
@@ -241,6 +286,12 @@ class Script(scripts.Script):
             for k, v in args.items():
                 if k == "sd_model":
                     copy_p.override_settings['sd_model_checkpoint'] = v
+                elif k == "clip_skip":
+                    copy_p.override_settings['CLIP_stop_at_last_layers'] = v
+                elif k == "sd_vae":
+                    copy_p.override_settings['sd_vae'] = v
+                elif k == "filename_pattern":
+                    copy_p.override_settings['samples_filename_pattern'] = v
                 else:
                     setattr(copy_p, TAG_ALIASES.get(k, k), v)
 

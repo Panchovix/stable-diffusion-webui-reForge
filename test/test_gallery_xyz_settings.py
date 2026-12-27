@@ -255,6 +255,96 @@ def check_xyz_order():
     print("OK XYZ: runtime setting controls time order and preserves grid coordinates and infotext")
 
 
+def check_xyz_failed_cell_cleanup_and_gallery_height():
+    from modules import devices, extra_networks, processing, shared
+    from modules_forge import native_pipeline
+
+    spec = importlib.util.spec_from_file_location("xyz_grid_cleanup_tested", ROOT / "scripts/xyz_grid.py")
+    xyz = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(xyz)
+    script = xyz.Script()
+    script.current_axis_options = [
+        xyz.AxisOption("Nothing", str, lambda *args: None),
+        xyz.AxisOption("Test X", int, xyz.apply_field("test_x")),
+    ]
+
+    p = processing.StableDiffusionProcessingTxt2Img(
+        prompt="test",
+        seed=1,
+        width=8,
+        height=8,
+        override_settings={"CLIP_stop_at_last_layers": 1},
+    )
+    processing.StableDiffusionProcessing.cached_c = ["c", "c", "c"]
+    processing.StableDiffusionProcessing.cached_uc = ["u", "u", "u"]
+    processing.StableDiffusionProcessingTxt2Img.cached_hr_c = ["hc", "hc", "hc"]
+    processing.StableDiffusionProcessingTxt2Img.cached_hr_uc = ["hu", "hu", "hu"]
+    p.cached_hr_perp_uc = ["p", "p"]
+
+    deactivated = []
+    closed_cells = []
+    torch_gc_calls = []
+    cond_cache_clears = []
+    seen_extra_data = []
+    seen_overrides = []
+    orig_close = processing.StableDiffusionProcessingTxt2Img.close
+
+    def tracked_close(self):
+        closed_cells.append(self.test_x)
+        return orig_close(self)
+
+    def process_cell(pc):
+        seen_extra_data.append(pc.extra_network_data)
+        seen_overrides.append(dict(pc.override_settings))
+        pc.override_settings["mutated"] = pc.test_x
+        if pc.test_x == 1:
+            pc.extra_network_data = {"lora": ["dummy"]}
+            shared.state.current_latent = "stale_latent"
+            raise RuntimeError("boom cell 1")
+        pc.all_prompts = [pc.prompt]
+        pc.all_seeds = [pc.seed]
+        pc.all_subseeds = [pc.subseed]
+        return processing.Processed(pc, [Image.new("RGB", (8, 8), (pc.test_x, 0, 0))], seed=pc.seed, info=f"cell-{pc.test_x}")
+
+    with mock.patch.object(xyz, "process_images", side_effect=process_cell), \
+         mock.patch.object(xyz.errors, "display"), \
+         mock.patch.object(extra_networks, "deactivate", side_effect=lambda pc, data: deactivated.append((pc.test_x, data))), \
+         mock.patch.object(processing.StableDiffusionProcessingTxt2Img, "close", tracked_close), \
+         mock.patch.object(devices, "torch_gc", side_effect=lambda: torch_gc_calls.append(True)), \
+         mock.patch.object(native_pipeline, "clear_cond_cache", side_effect=lambda: cond_cache_clears.append(True)), \
+         mock.patch.object(processing, "create_infotext", side_effect=lambda pc, *a, **kw: f"grid-from-{pc.test_x}"), \
+         mock.patch.object(xyz.modules.sd_models, "reload_model_weights"), \
+         mock.patch.object(xyz.modules.sd_vae, "reload_vae_weights"), \
+         mock.patch.dict(shared.opts.data, {"return_grid": True, "grid_save": False, "persistent_cond_cache": True}):
+        result = script.run(
+            p, 1, "1,2", [], 0, "", [], 0, "", [],
+            False, False, False, 0, True, False, True, False, False, False, 0, True,
+        )
+
+    assert seen_extra_data == [None, None], seen_extra_data
+    assert seen_overrides == [{"CLIP_stop_at_last_layers": 1}, {"CLIP_stop_at_last_layers": 1}], seen_overrides
+    assert p.override_settings == {"CLIP_stop_at_last_layers": 1}
+    assert deactivated == [(1, {"lora": ["dummy"]})], deactivated
+    assert closed_cells == [1], closed_cells
+    assert shared.state.current_latent is None
+    assert processing.StableDiffusionProcessing.cached_c == [None, None, None]
+    assert processing.StableDiffusionProcessing.cached_uc == [None, None, None]
+    assert processing.StableDiffusionProcessingTxt2Img.cached_hr_c == [None, None, None]
+    assert processing.StableDiffusionProcessingTxt2Img.cached_hr_uc == [None, None, None]
+    assert p.cached_hr_perp_uc == [None, None]
+    assert len(cond_cache_clears) >= 1
+    assert len(torch_gc_calls) >= 1
+    assert result.infotexts[0] == "grid-from-2", result.infotexts
+
+    ui_js = (ROOT / "javascript/ui.js").read_text(encoding="utf-8")
+    css = (ROOT / "style.css").read_text(encoding="utf-8")
+    assert "applyGalleryHeightOption" in ui_js and "--gallery-height" in ui_js
+    assert "onOptionsAvailable(applyGalleryHeightOption)" in ui_js
+    assert "var(--gallery-height, auto)" in css and "var(--gallery-height, 768px)" in css
+    assert "#video_gallery, #audio_gallery" in css
+    print("OK XYZ + gallery height: failed cell cleans up extra networks/caches/VRAM, grid infotext falls back, and --gallery-height CSS var is wired")
+
+
 def main():
     sys.path.insert(0, str(ROOT))
     with tempfile.TemporaryDirectory() as data:
@@ -268,6 +358,7 @@ def main():
         shared_init.initialize()
         check_gallery_seeds()
         check_xyz_order()
+        check_xyz_failed_cell_cleanup_and_gallery_height()
 
 
 def test_gallery_xyz_settings():

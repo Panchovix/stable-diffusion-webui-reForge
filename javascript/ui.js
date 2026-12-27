@@ -541,7 +541,25 @@ onAfterUiUpdate(function() {
     json_elem.style.display = "none";
 });
 
+function applyGalleryHeightOption() {
+    const root = typeof document !== "undefined" ? document.documentElement : null;
+    if (!root) return;
+    const raw = typeof opts !== "undefined" && opts ? opts.gallery_height : "";
+    const text = typeof raw === "number" ? `${raw}px` : String(raw ?? "").trim();
+    const height = /^\d+(\.\d+)?$/.test(text) ? `${text}px` : text;
+    if (height && height.toLowerCase() !== "auto" && typeof CSS !== "undefined" && CSS.supports && CSS.supports("min-height", height)) {
+        root.style.setProperty("--gallery-height", height);
+    } else {
+        root.style.removeProperty("--gallery-height");
+    }
+}
+
+if (typeof onOptionsAvailable === "function") {
+    onOptionsAvailable(applyGalleryHeightOption);
+}
+
 onOptionsChanged(function() {
+    applyGalleryHeightOption();
     var elem = gradioApp().getElementById('sd_checkpoint_hash');
     var sd_checkpoint_hash = opts.sd_checkpoint_hash || "";
     var shorthash = sd_checkpoint_hash.substring(0, 10);

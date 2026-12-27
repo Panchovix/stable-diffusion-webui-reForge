@@ -474,6 +474,13 @@ class StableDiffusionProcessing:
             StableDiffusionProcessing.cached_uc = [None, None, None]
             native_pipeline.clear_cond_cache()
 
+    def clear_prompt_cache(self):
+        self.cached_c = [None, None, None]
+        self.cached_uc = [None, None, None]
+        StableDiffusionProcessing.cached_c = [None, None, None]
+        StableDiffusionProcessing.cached_uc = [None, None, None]
+        native_pipeline.clear_cond_cache()
+
     def get_token_merging_ratio(self, for_hr=False):
         if for_hr:
             return self.token_merging_ratio_hr or opts.token_merging_ratio_hr or self.token_merging_ratio or opts.token_merging_ratio
@@ -2072,6 +2079,14 @@ class StableDiffusionProcessingTxt2Img(StableDiffusionProcessing):
         if not opts.persistent_cond_cache:
             StableDiffusionProcessingTxt2Img.cached_hr_uc = [None, None, None]
             StableDiffusionProcessingTxt2Img.cached_hr_c = [None, None, None]
+
+    def clear_prompt_cache(self):
+        super().clear_prompt_cache()
+        self.cached_hr_uc = [None, None, None]
+        self.cached_hr_c = [None, None, None]
+        self.cached_hr_perp_uc = [None, None]
+        StableDiffusionProcessingTxt2Img.cached_hr_uc = [None, None, None]
+        StableDiffusionProcessingTxt2Img.cached_hr_c = [None, None, None]
 
     def setup_prompts(self):
         super().setup_prompts()

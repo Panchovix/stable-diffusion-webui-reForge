@@ -1193,6 +1193,52 @@ def core_memory_checks():
         loaded_ok and tool_only_ok and lotus_only_ok and noop_ok and load_unloads_vision_ok and load_guard_ok
     )
 
+    # Verify gc.collect() runs before model_management.soft_empty_cache(force=True) in all three unload paths
+    order_events = []
+    orig_loaded_list = list(sd_models.model_data.loaded_sd_models)
+    try:
+        # 1) unload_model_weights with cached vision model only
+        order_events.clear()
+        vision_tools._LOADED_TOOL.update({"key": ("sam3", "/tmp/s_gc.safetensors"), "obj": object(), "patchers": ()})
+        with mock.patch.object(sd_models.model_data, "sd_model", None), \
+                mock.patch.object(sd_models.gc, "collect", side_effect=lambda: order_events.append("gc")), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache", side_effect=lambda force=False: order_events.append(("empty", force))):
+            sd_models.unload_model_weights()
+        order_vision_ok = order_events == ["gc", ("empty", True)]
+
+        # 2) unload_model_weights with loaded sd_model
+        order_events.clear()
+        with mock.patch.object(sd_models.model_data, "sd_model", types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(title="ckpt_gc"))), \
+                mock.patch("modules.sd_models.model_management.unload_all_models"), \
+                mock.patch("modules.sd_models.forge_memory.drop_unloaded_models"), \
+                mock.patch("modules.face_restoration_utils.offload_face_restorers"), \
+                mock.patch("modules_forge.vision_tools.unload_vision_models"), \
+                mock.patch.object(sd_models.gc, "collect", side_effect=lambda: order_events.append("gc")), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache", side_effect=lambda force=False: order_events.append(("empty", force))):
+            sd_models.unload_model_weights()
+        order_loaded_ok = order_events == ["gc", ("empty", True)]
+
+        # 3) unload_specific_model
+        order_events.clear()
+        fake_m = types.SimpleNamespace(sd_checkpoint_info=types.SimpleNamespace(title="ckpt_spec"))
+        sd_models.model_data.loaded_sd_models[:] = [fake_m]
+        with mock.patch.object(sd_models.model_data, "sd_model", fake_m), \
+                mock.patch.object(sd_models.model_data, "set_sd_model"), \
+                mock.patch.object(sd_models, "complete_model_teardown"), \
+                mock.patch.object(sd_models.gc, "collect", side_effect=lambda: order_events.append("gc")), \
+                mock.patch("modules.sd_models.model_management.soft_empty_cache", side_effect=lambda force=False: order_events.append(("empty", force))):
+            sd_models.unload_specific_model(0)
+        order_specific_ok = order_events == ["gc", ("empty", True)]
+    finally:
+        vision_tools._LOADED_TOOL.clear()
+        vision_tools._LOADED_TOOL.update(saved_tool)
+        sd_models.model_data.loaded_sd_models[:] = orig_loaded_list
+        sd_models.model_data.sd_model = orig_sd_model
+
+    checks["sd_models unload paths call gc.collect() before soft_empty_cache(force=True)"] = (
+        order_vision_ok and order_loaded_ok and order_specific_ok
+    )
+
     return checks
 
 

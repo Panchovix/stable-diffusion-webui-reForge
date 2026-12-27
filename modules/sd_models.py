@@ -1839,8 +1839,8 @@ def unload_model_weights(model=None):
         from modules_forge import vision_tools
         if vision_tools.has_cached_models():
             vision_tools.unload_vision_models()
-            model_management.soft_empty_cache(force=True)
             gc.collect()
+            model_management.soft_empty_cache(force=True)
             return "Unloaded cached vision tool models"
         return "No model is currently loaded"
         
@@ -1855,8 +1855,8 @@ def unload_model_weights(model=None):
         face_restoration_utils.offload_face_restorers()
         vision_tools.unload_vision_models()
     
-    model_management.soft_empty_cache(force=True)
     gc.collect()
+    model_management.soft_empty_cache(force=True)
     
     return f"Unloaded model {model.sd_checkpoint_info.title} to RAM"
 
@@ -1930,8 +1930,8 @@ def unload_specific_model(model_index):
     complete_model_teardown(model_to_unload)
     
     # Force cleanup
-    model_management.soft_empty_cache(force=True)
     gc.collect()
+    model_management.soft_empty_cache(force=True)
     
     status = f"Unloaded model: {name}"
     if is_active and len(model_data.loaded_sd_models) == 0:
