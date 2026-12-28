@@ -48,6 +48,22 @@ class PasteField(tuple):
 paste_fields: dict[str, dict] = {}
 registered_param_bindings: list[ParamBinding] = []
 
+_API_PASTE_NAMES = {
+    "sampler_name": "Sampler",
+    "scheduler": "Schedule type",
+    "variant": "Variant",
+    "shift": "Shift",
+}
+
+
+def _paste_field_match_name(field_entry):
+    target = field_entry[1]
+    if isinstance(target, str):
+        return target
+    if isinstance(field_entry, PasteField) and field_entry.api in _API_PASTE_NAMES:
+        return _API_PASTE_NAMES[field_entry.api]
+    return None
+
 
 def reset():
     paste_fields.clear()
@@ -173,6 +189,18 @@ def _paste_value(output, value):
         return gr.skip()
 
 
+def _gallery_field_value(params, name, target):
+    if name in shared.opts.infotext_skip_pasting:
+        return None
+    if callable(target):
+        if name == "Sampler" and "Sampler" not in params:
+            return None
+        if name == "Schedule type" and "Schedule type" not in params and "Sampler" not in params:
+            return None
+        return target(params)
+    return params.get(target)
+
+
 def _gallery_transfer(image_fn, image_outputs, fields):
     """Transfer one image and its matching fields together. Never use a draft as fallback."""
     def transfer(gallery, infotext):
@@ -192,7 +220,16 @@ def _gallery_transfer(image_fn, image_outputs, fields):
             # Keep the selected image but not a grid's dimensions.
             return results[:1] + [gr.skip()] * (max(0, len(image_outputs) - 1) + len(fields))
         script_callbacks.infotext_pasted_callback(infotext, params)
-        return results + [_paste_value(output, params.get(name)) for name, output in fields]
+        pasted = []
+        for entry in fields:
+            if len(entry) == 3:
+                name, target, output = entry
+                raw = _gallery_field_value(params, name, target)
+            else:
+                name, output = entry
+                raw = params.get(name)
+            pasted.append(_paste_value(output, raw))
+        return results + pasted
 
     return transfer
 
@@ -226,9 +263,19 @@ def connect_paste_params_buttons():
         paired = []
         if binding.source_tabname is not None and fields is not None:
             names = ['Prompt', 'Negative prompt', 'Steps', 'Face restoration'] + (["Seed"] if shared.opts.send_seed else []) + binding.paste_field_names
-            dst_map = {name: field for field, name in fields if name in names}
+            dst_map = {}
+            for entry in fields:
+                match_name = _paste_field_match_name(entry)
+                if match_name in names and match_name not in dst_map:
+                    dst_map[match_name] = (entry[0], entry[1])
             source_fields = paste_fields.get(binding.source_tabname, {}).get("fields") or []
-            paired = [(name, field, dst_map[name]) for field, name in source_fields if name in names and name in dst_map and rendered(field)]
+            seen_names = set()
+            for entry in source_fields:
+                match_name = _paste_field_match_name(entry)
+                if match_name in names and match_name in dst_map and match_name not in seen_names and rendered(entry[0]):
+                    dst_comp, dst_target = dst_map[match_name]
+                    paired.append((match_name, entry[0], dst_comp, dst_target))
+                    seen_names.add(match_name)
 
         func = None
         image_outputs = []
@@ -266,12 +313,12 @@ def connect_paste_params_buttons():
 
         info = getattr(binding, "generation_info", None)
         if paired and rendered(info) and isinstance(src_img, gr.Gallery):
-            targets = [(name, dst) for name, _, dst in paired]
+            targets = [(name, target, dst) for name, _, dst, target in paired]
             last_event = binding.paste_button.click(
                 fn=_gallery_transfer(func, image_outputs, targets),
                 _js="extract_image_and_infotext",
                 inputs=[src_img, info],
-                outputs=image_outputs + [dst for _, dst in targets],
+                outputs=image_outputs + [dst for _, _, dst, _ in paired],
                 show_progress=False,
             )
         else:
@@ -288,10 +335,22 @@ def connect_paste_params_buttons():
                 last_event = connect_paste(binding.paste_button, fields, src_txt, override_settings_component, binding.tabname)
 
             if paired:
+                paired_dsts = [dst for _, _, dst, _ in paired]
+
+                def _transfer_ui_values(*vals, outputs=paired_dsts):
+                    from modules_forge import family_controls
+                    res = [
+                        family_controls.scheduler_update(dst, val)
+                        if getattr(dst, "hidden_schedulers", None) and isinstance(val, str)
+                        else val
+                        for val, dst in zip(vals, outputs)
+                    ]
+                    return res[0] if len(res) == 1 else tuple(res)
+
                 last_event = binding.paste_button.click(
-                    fn=lambda *x: x,
-                    inputs=[src for _, src, _ in paired],
-                    outputs=[dst for _, _, dst in paired],
+                    fn=_transfer_ui_values,
+                    inputs=[src for _, src, _, _ in paired],
+                    outputs=paired_dsts,
                     show_progress=False,
                 )
 

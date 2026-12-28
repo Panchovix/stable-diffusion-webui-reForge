@@ -1913,12 +1913,13 @@ def bind_demo(demo, settings, load_hooks=None):
         )
 
         capture_fields = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items() if field not in ("prompt", "negative_prompt")]
-        save_inputs = [quickbar.save_name, quickbar.inline_select, quickbar.active_tab, *[comp for _, _, comp in capture_fields]]
-        save_outputs = [*sync_dropdowns, quickbar.save_name, *draft_outputs, *status_targets]
+        capture_comps = [comp for _, _, comp in capture_fields]
+        save_inputs = [quickbar.save_name, quickbar.inline_select, quickbar.active_tab, *capture_comps]
+        save_outputs = [*sync_dropdowns, quickbar.save_name, *draft_outputs, *capture_comps, *status_targets]
 
         def quick_save(new_name, selected_name, active_tab, *field_values):
             def fail(message):
-                unchanged = [gr.skip() for _ in [*sync_dropdowns, quickbar.save_name, *draft_outputs]]
+                unchanged = [gr.skip() for _ in [*sync_dropdowns, quickbar.save_name, *draft_outputs, *capture_comps]]
                 return [*unchanged, *[_format_status(message, is_error=True) for _ in status_targets]]
 
             target = (new_name or "").strip()
@@ -1947,10 +1948,33 @@ def bind_demo(demo, settings, load_hooks=None):
                 saved = upsert_preset(target, preset_data)
             except (RuntimeError, OSError) as exc:
                 return fail(str(exc))
-            msg = _format_status(f"Saved '{target}' ({active_tab})")
+
+            synced_tabs = []
+            sync_updates = [gr.skip() for _ in capture_fields]
+            active_preset = getattr(shared.opts, "reForge_preset", NONE_CHOICE)
+            if getattr(shared.opts, "preset_quick_save_sync_tabs", True) and target == active_preset:
+                res = apply_preset(target, apply_opts=False)
+                tab_updates = res.get("tab_updates") or {}
+                synced_set = set()
+                for idx, (tabname, field, comp) in enumerate(capture_fields):
+                    if tabname == active_tab:
+                        continue
+                    tab_map = tab_updates.get(tabname)
+                    if not tab_map or field not in tab_map:
+                        continue
+                    if field in ("scheduler", "hr_scheduler"):
+                        sync_updates[idx] = family_controls.scheduler_update(comp, tab_map[field])
+                    else:
+                        sync_updates[idx] = gr.update(value=tab_map[field])
+                    synced_set.add(tabname)
+                synced_tabs = [PRESET_TAB_LABELS.get(t, t) for t in ALL_PRESET_TABS if t in synced_set]
+
+            suffix = f", synced {', '.join(synced_tabs)}" if synced_tabs else ""
+            msg = _format_status(f"Saved '{target}' ({active_tab}{suffix})")
             return [
                 *refresh_dropdown_updates(draft=target), "",
                 *draft_fields(target, saved, render_inline(saved, target)),
+                *sync_updates,
                 *[msg for _ in status_targets],
             ]
 

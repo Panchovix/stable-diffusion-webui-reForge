@@ -66,6 +66,7 @@ def run_checks():
     from modules_forge import family_controls
 
     for key, value in dict(send_image_info_not_ui=False, allow_i2i_send_info=False, send_cfg=False,
+                           send_sampling_params=True, preset_quick_save_sync_tabs=True,
                            paste_safe_guard=False, enable_prompt_comments=True, img2img_autosize=False,
                            hide_schedulers=[]).items():
         assert getattr(shared.opts, key) == value, key
@@ -132,6 +133,70 @@ def run_checks():
             assert restored["value"] == "Flux2" and restored["choices"][0] == "Use same scheduler"
             assert "Flux2" in restored["choices"] and "Karras" not in restored["choices"]
     print("PASS scheduler filtering, UI defaults, restoration and unchanged sampler registry")
+
+    # Callable PasteFields (Sampler, Schedule type, Variant, Shift) pair across tabs for both UI and gallery Send to
+    from modules import sd_samplers
+    it.reset()
+    with patch.dict(shared.opts.data, hide_schedulers=["Flux2"], send_seed=True, infotext_skip_pasting=[]):
+        with gr.Blocks() as transfer_demo:
+            t2i_gallery = gr.Gallery()
+            t2i_info = gr.Textbox()
+            btn_ui = gr.Button("Send UI")
+            btn_gal = gr.Button("Send Gallery")
+            t2i_prompt, i2i_prompt = gr.Textbox(), gr.Textbox()
+            t2i_sampler, i2i_sampler = gr.Dropdown(choices=["Euler", "ER SDE"], value="ER SDE"), gr.Dropdown(choices=["Euler", "ER SDE"], value="Euler")
+            t2i_sched, i2i_sched = ui_components.scheduler_dropdown("t2i_sched_test"), ui_components.scheduler_dropdown("i2i_sched_test")
+            t2i_shift, i2i_shift = gr.Slider(value=5.0), gr.Slider(value=1.0)
+            t2i_variant, i2i_variant = gr.Dropdown(choices=["None", "Edit"], value="Edit"), gr.Dropdown(choices=["None", "Edit"], value="None")
+            i2i_img = gr.Image()
+
+            it.add_paste_fields("txt2img", None, [
+                it.PasteField(t2i_prompt, "Prompt", api="prompt"),
+                it.PasteField(t2i_sampler, sd_samplers.get_sampler_from_infotext, api="sampler_name"),
+                it.PasteField(t2i_sched, sd_samplers.get_scheduler_from_infotext, api="scheduler"),
+                it.PasteField(t2i_shift, lambda d: d.get("Shift", d.get("Mu")), api="shift"),
+                it.PasteField(t2i_variant, lambda d: d.get("Variant"), api="variant"),
+            ])
+            it.add_paste_fields("img2img", i2i_img, [
+                it.PasteField(i2i_prompt, "Prompt", api="prompt"),
+                it.PasteField(i2i_sampler, sd_samplers.get_sampler_from_infotext, api="sampler_name"),
+                it.PasteField(i2i_sched, sd_samplers.get_scheduler_from_infotext, api="scheduler"),
+                it.PasteField(i2i_shift, lambda d: d.get("Shift", d.get("Mu")), api="shift"),
+                it.PasteField(i2i_variant, lambda d: d.get("Variant"), api="variant"),
+            ])
+            it.register_paste_params_button(it.ParamBinding(
+                paste_button=btn_ui, tabname="img2img", source_tabname="txt2img",
+                paste_field_names=["Sampler", "Schedule type", "Variant", "Shift"],
+            ))
+            it.register_paste_params_button(it.ParamBinding(
+                paste_button=btn_gal, tabname="img2img", source_tabname="txt2img",
+                source_image_component=t2i_gallery, generation_info=t2i_info,
+                paste_field_names=["Sampler", "Schedule type", "Variant", "Shift"],
+            ))
+            it.connect_paste_params_buttons()
+
+        t_deps = transfer_demo.get_config_file()["dependencies"]
+        ui_dep = next(d for d in t_deps if (btn_ui._id, "click") in map(tuple, d.get("targets", [])) and d.get("inputs"))
+        gal_dep = next(d for d in t_deps if (btn_gal._id, "click") in map(tuple, d.get("targets", [])) and d.get("inputs"))
+        assert ui_dep["outputs"] == [i2i_prompt._id, i2i_sampler._id, i2i_sched._id, i2i_shift._id, i2i_variant._id]
+        ui_res = transfer_demo.fns[ui_dep["id"]].fn("hello", "ER SDE", "Flux2", 5.0, "Edit")
+        assert ui_res[0] == "hello" and ui_res[1] == "ER SDE"
+        assert isinstance(ui_res[2], dict) and ui_res[2]["value"] == "Flux2" and "Flux2" in ui_res[2]["choices"]
+        assert ui_res[3] == 5.0 and ui_res[4] == "Edit"
+
+        gal_info = "hello\nSteps: 22, Sampler: ER SDE, Schedule type: Flux2, Shift: 5, Variant: Edit, Seed: 7"
+        gal_res = transfer_demo.fns[gal_dep["id"]].fn([image], gal_info)
+        assert gal_res[0] is image
+        assert gal_res[1]["value"] == "hello"
+        assert gal_res[2]["value"] == "ER SDE"
+        assert gal_res[3]["value"] == "Flux2" and "Flux2" in gal_res[3]["choices"]
+        assert gal_res[4]["value"] == 5.0 and gal_res[5]["value"] == "Edit"
+
+        with patch.dict(shared.opts.data, infotext_skip_pasting=["Sampler", "Schedule type"]):
+            gal_skip = transfer_demo.fns[gal_dep["id"]].fn([image], gal_info)
+            assert gal_skip[2] == gr.skip() and gal_skip[3] == gr.skip() and gal_skip[4]["value"] == 5.0
+    it.reset()
+    print("PASS callable PasteFields (Sampler, Schedule type, Shift, Variant) transfer in UI and gallery Send to")
     check_javascript()
 
 

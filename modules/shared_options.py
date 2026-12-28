@@ -580,6 +580,10 @@ options_templates.update(options_section(('presets', "Presets", "ui"), {
         lambda: {"choices": user_presets.list_preset_choices(), "allow_custom_value": True},
         refresh=user_presets.list_preset_choices,
     ).info("user-defined model and sampling preset from presets.json; None leaves settings unchanged"),
+    "preset_quick_save_sync_tabs": OptionInfo(
+        True,
+        "Sync other target tabs on quick Save of active preset",
+    ).info("When using the quickbar Save button to update the currently active preset, propagate the saved non-prompt settings to its other target tabs (e.g. img2img)."),
 }))
 
 options_templates.update(options_section(('ui_tabs', "Tabs", "ui"), {
@@ -598,6 +602,7 @@ options_templates.update(options_section(('ui', "User interface", "ui"), {
     "show_progress_in_title": OptionInfo(True, "Show generation progress in window title."),
     "send_seed": OptionInfo(True, "Send seed when sending prompt or image to other interface"),
     "send_cfg": OptionInfo(False, "Send CFG scale between image tabs").needs_reload_ui(),
+    "send_sampling_params": OptionInfo(True, "Send sampling parameters between image tabs").info("Include sampling method, schedule type, shift/mu, and family variant when using Send to img2img, Inpaint, or txt2media.").needs_reload_ui(),
     "send_image_info_not_ui": OptionInfo(False, "Use the selected image's parameters for Send to").info("Read the gallery result instead of the current form in txt2media and img2img. Grids and results without parameters leave the destination fields unchanged.").needs_reload_ui(),
     "allow_i2i_send_info": OptionInfo(False, "Send parameters from img2img").info("Include generation fields when sending an img2img result to Inpaint or img2img, and show Send to txt2media.").needs_reload_ui(),
     "send_size": OptionInfo(True, "Send size when sending prompt or image to another interface"),

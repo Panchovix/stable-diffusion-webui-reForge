@@ -355,11 +355,14 @@ def create_output_panel(tabname, outdir, toprow=None, send_to=True):
                 target_field_names = list(paste_field_names)
                 if image_source and shared.opts.send_cfg:
                     target_field_names.append("CFG scale")
+                if image_source and getattr(shared.opts, "send_sampling_params", True):
+                    target_field_names.extend(["Sampler", "Schedule type", "Variant", "Shift"])
                 if tabname == "video":
                     extra_names = ["CFG scale", "Sampler", "Schedule type", "Variant", "Shift"]
                     if paste_tabname == "txt2img":
                         extra_names += ["Size-1", "Size-2", "Frames", "FPS"]
-                    target_field_names = list(dict.fromkeys(target_field_names + extra_names))
+                    target_field_names.extend(extra_names)
+                target_field_names = list(dict.fromkeys(target_field_names))
                 parameters_copypaste.register_paste_params_button(parameters_copypaste.ParamBinding(
                     paste_button=paste_button,
                     tabname=paste_tabname,

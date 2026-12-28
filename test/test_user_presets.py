@@ -564,6 +564,53 @@ def run_checks():
             and qb.baseline._id in save_deps[0]["outputs"]
         )
 
+        # Quick Save syncs other target_tabs when updating the active preset (gated by preset_quick_save_sync_tabs)
+        with mock.patch.dict(shared.opts.data, {
+            "sd_model_checkpoint": "ui_ckpt.safetensors",
+            "sd_text_encoder": "Automatic",
+            "sd_vae": "Automatic",
+            "reForge_preset": "SyncActive",
+            "preset_quick_save_sync_tabs": True,
+        }):
+            user_presets.upsert_preset("SyncActive", {"steps": 20, "sampler_name": "Euler", "scheduler": "Simple"})
+            qs_inputs = [None] * n_cap
+            t2i_steps_id = user_presets.tabs["txt2img"]["steps"]._id
+            t2i_samp_id = user_presets.tabs["txt2img"]["sampler_name"]._id
+            t2i_sched_id = user_presets.tabs["txt2img"]["scheduler"]._id
+            qs_inputs[save_deps[0]["inputs"].index(t2i_steps_id) - 3] = 28
+            qs_inputs[save_deps[0]["inputs"].index(t2i_samp_id) - 3] = "ER SDE"
+            qs_inputs[save_deps[0]["inputs"].index(t2i_sched_id) - 3] = "Flux2"
+
+            out_sync_on = fn_save("", "SyncActive", "txt2img", *qs_inputs)
+            i2i_steps_out = output_for(save_deps[0], out_sync_on, user_presets.tabs["img2img"]["steps"])
+            i2i_samp_out = output_for(save_deps[0], out_sync_on, user_presets.tabs["img2img"]["sampler_name"])
+            i2i_sched_out = output_for(save_deps[0], out_sync_on, user_presets.tabs["img2img"]["scheduler"])
+            t2i_steps_out = output_for(save_deps[0], out_sync_on, user_presets.tabs["txt2img"]["steps"])
+
+            shared.opts.data["preset_quick_save_sync_tabs"] = False
+            out_sync_off = fn_save("", "SyncActive", "txt2img", *qs_inputs)
+            i2i_steps_off = output_for(save_deps[0], out_sync_off, user_presets.tabs["img2img"]["steps"])
+
+            shared.opts.data["preset_quick_save_sync_tabs"] = True
+            out_other = fn_save("SyncOther", "SyncActive", "txt2img", *qs_inputs)
+            i2i_steps_other = output_for(save_deps[0], out_other, user_presets.tabs["img2img"]["steps"])
+
+            user_presets.upsert_preset("SyncActive", {"steps": 20, "target_tabs": ["txt2img"]})
+            out_restricted = fn_save("", "SyncActive", "txt2img", *qs_inputs)
+            i2i_steps_restricted = output_for(save_deps[0], out_restricted, user_presets.tabs["img2img"]["steps"])
+
+        user_presets.delete_preset("SyncActive")
+        user_presets.delete_preset("SyncOther")
+        checks["quick_save syncs active preset updates to other target_tabs when preset_quick_save_sync_tabs is enabled"] = (
+            isinstance(i2i_steps_out, dict) and i2i_steps_out.get("value") == 28
+            and isinstance(i2i_samp_out, dict) and i2i_samp_out.get("value") == "ER SDE"
+            and isinstance(i2i_sched_out, dict) and i2i_sched_out.get("value") == "Flux2"
+            and t2i_steps_out == gr.skip()
+            and i2i_steps_off == gr.skip()
+            and i2i_steps_other == gr.skip()
+            and i2i_steps_restricted == gr.skip()
+        )
+
         checks["Manager save, new, duplicate, rename and delete keep a different preset active"] = (
             shared.opts.reForge_preset == "UiSaved"
             and all(

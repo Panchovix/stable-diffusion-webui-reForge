@@ -7,6 +7,7 @@ from __future__ import division
 
 from enum import Enum
 from typing import Callable, Dict, List, Tuple, Union
+import uuid
 from weakref import WeakSet
 
 import numpy as np
@@ -16,6 +17,7 @@ from torch import Tensor
 
 import comfy.model_management
 import comfy.model_patcher
+import comfy.patcher_extension
 import comfy.utils
 from comfy.controlnet import ControlBase, ControlNet, T2IAdapter
 from comfy.model_base import BaseModel
@@ -294,6 +296,7 @@ class AbstractDiffusion:
         self.imagescale = ImageScale()
         self.uniform_distribution = None
         self.sigmas = None
+        self._tile_uuid_cache: Dict[Tuple, object] = {}
 
     def reset(self):
         saved = (
@@ -505,6 +508,18 @@ class AbstractDiffusion:
                     control.cond_hint = self.control_params[tuple_key][param_id][batch_id]
             control = control.previous_controlnet
 
+    def _tile_uuid(self, base_uuid, bbox: BBox):
+        key = (base_uuid, bbox.x, bbox.y, bbox.w, bbox.h)
+        cached = self._tile_uuid_cache.get(key)
+        if cached is not None:
+            return cached
+        if isinstance(base_uuid, uuid.UUID):
+            val = uuid.uuid5(base_uuid, f"tile:{bbox.x},{bbox.y},{bbox.w},{bbox.h}")
+        else:
+            val = key
+        self._tile_uuid_cache[key] = val
+        return val
+
     def _anima_positions(self, boxes, batch, device):
         # Anima computes rotary matrices before post_input. Build the two
         # spatial axes separately so memory scales with tiles, not canvas area.
@@ -596,7 +611,19 @@ class AbstractDiffusion:
         if tile_cond_or_uncond:
             to["cond_or_uncond"] = tile_cond_or_uncond
         if isinstance(to.get("uuids"), list):
-            to["uuids"] = list(to["uuids"]) * num_tiles
+            base_uuids = list(to["uuids"])
+            to["uuids"] = [self._tile_uuid(u, bbox) for bbox in bboxes for u in base_uuids]
+        if shifts is not None:
+            # SpotDiffusion rolls spatial crops on every step, so per-tile
+            # diffusion caches cannot reuse velocity diffs across shifts.
+            wrappers = to.get("wrappers")
+            if isinstance(wrappers, dict):
+                dm_key = comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL
+                dm_wrappers = wrappers.get(dm_key)
+                if isinstance(dm_wrappers, dict) and any(k in dm_wrappers for k in ("easycache", "forecast_cache")):
+                    new_wrappers = dict(wrappers)
+                    new_wrappers[dm_key] = {k: v for k, v in dm_wrappers.items() if k not in ("easycache", "forecast_cache")}
+                    to["wrappers"] = new_wrappers
 
         p = max(1, int(self.patch_size))
         global_rope = self.dit_global_rope and shifts is None and bboxes

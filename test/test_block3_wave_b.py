@@ -330,6 +330,150 @@ def test_anima_global_positions():
                     torch.testing.assert_close(pos[2*i:2*i+2], expected.expand(2, -1, -1, -1, -1, -1))
 
 
+def test_tiled_diffusion_easycache_and_forecast_cache_isolation():
+    import uuid
+    import comfy.latent_formats
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.model_sampling
+    import comfy.patcher_extension
+    from modules_forge.comfy_recipes import easycache as ec_mod
+
+    ext_root = os.path.join(ROOT, "extensions-builtin", "sd_forge_multidiffusion")
+    td_mod = _load_module("test_td_ec", os.path.join(ext_root, "lib_multidiffusion", "tiled_diffusion.py"), ext_root)
+
+    class _QuadModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dtype = torch.float32
+            self.patch_size = 1
+            self.calls = 0
+
+        def _forward(self, x, timesteps, context=None, transformer_options={}, **kwargs):
+            self.calls += 1
+            return -0.05 * x
+
+        def forward(self, x, timesteps, context=None, transformer_options={}, **kwargs):
+            return comfy.patcher_extension.WrapperExecutor.new_class_executor(
+                self._forward,
+                self,
+                comfy.patcher_extension.get_all_wrappers(
+                    comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options
+                ),
+            ).execute(x, timesteps, context=context, transformer_options=transformer_options, **kwargs)
+
+    def _make_flow_patcher():
+        ms_cls = type("FlowCONST", (comfy.model_sampling.ModelSamplingDiscreteFlow, comfy.model_sampling.CONST), {})
+        ms = ms_cls()
+        ms.set_parameters(shift=5.0, multiplier=1.0)
+
+        class _Base(comfy.model_base.BaseModel):
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+                self.diffusion_model = _QuadModel()
+                self.model_config = types.SimpleNamespace(unet_config={}, manual_cast_dtype=None, sampling_settings={})
+                self.model_type = comfy.model_base.ModelType.FLOW
+                self.model_sampling = ms
+                self.latent_format = comfy.latent_formats.Flux2()
+                self.memory_usage_factor = 1.0
+                self.memory_usage_factor_conds = ()
+                self.manual_cast_dtype = None
+                self.device = torch.device("cpu")
+                self.current_patcher = None
+                self.concat_keys = ()
+                self.adm_channels = 0
+
+        return comfy.model_patcher.ModelPatcher(
+            _Base(), load_device=torch.device("cpu"), offload_device=torch.device("cpu")
+        )
+
+    sigmas = torch.linspace(0.95, 0.1, 6)
+    for method in ("MultiDiffusion", "Mixture of Diffusers", "SpotDiffusion"):
+        ref_out = None
+        for tile_bs in (1, 2, 4):
+            mp = _make_flow_patcher()
+            mp = ec_mod.easycache(mp, reuse_threshold=0.2, start_percent=0.0, end_percent=1.0, verbose=False)
+            (mp,) = td_mod.TiledDiffusion().apply(mp, method, 256, 256, 64, tile_bs)
+            holder = mp.model_options["transformer_options"]["easycache"]
+            holder.prepare_timesteps(mp.model.model_sampling)
+            wrapper = mp.model_options["model_function_wrapper"]
+
+            # N=4 (p.batch_size=2 x cond+uncond) with sharply distinct quadrant values
+            x = torch.zeros(4, 128, 28, 28)
+            x[:, :, :14, :14] = 1.0
+            x[:, :, :14, 14:] = 2.0
+            x[:, :, 14:, :14] = 3.0
+            x[:, :, 14:, 14:] = 100.0
+            u_pos, u_neg = uuid.uuid4(), uuid.uuid4()
+            dm_key = comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL
+            orig_dm_keys = set(mp.wrappers.get(dm_key, {}).keys())
+
+            for s_idx in range(5):
+                holder.skip_current_step = False
+                t = sigmas[s_idx : s_idx + 1].expand(4)
+                to = dict(mp.model_options["transformer_options"])
+                to["wrappers"] = mp.wrappers
+                to["sigmas"] = t
+                to["sample_sigmas"] = sigmas
+                to["uuids"] = [u_pos, u_neg]
+                to["cond_or_uncond"] = [0, 1]
+                out = wrapper(
+                    lambda x_in, t_in, **c: mp.model.diffusion_model(x_in, t_in, **c),
+                    {"input": x, "timestep": t, "c": {"transformer_options": to}, "cond_or_uncond": [0, 1]},
+                )
+                assert set(mp.wrappers.get(dm_key, {}).keys()) == orig_dm_keys
+                q0_err = (out[:, :, 2, 2] - (-0.05 * x[:, :, 2, 2])).abs().max().item()
+                q3_err = (out[:, :, 25, 25] - (-0.05 * x[:, :, 25, 25])).abs().max().item()
+                assert q0_err < 0.05, f"{method} tile_bs={tile_bs}: Q0 cross-tile bleed {q0_err}"
+                assert q3_err < 0.5, f"{method} tile_bs={tile_bs}: Q3 error {q3_err}"
+                x = x + 0.01 * out
+
+            if method == "SpotDiffusion":
+                assert holder.total_steps_skipped == 0
+                assert len(holder.uuid_cache_diffs) == 0
+            else:
+                assert holder.total_steps_skipped > 0
+                assert len(holder.uuid_cache_diffs) == 8  # 4 tiles x (cond + uncond)
+                if ref_out is None:
+                    ref_out = x
+                else:
+                    torch.testing.assert_close(x, ref_out, atol=1e-4, rtol=1e-4)
+
+    # ForecastCache with MultiDiffusion (unique tile keys) and SpotDiffusion (bypassed)
+    sigmas_fc = torch.linspace(0.95, 0.05, 10)
+    for method in ("MultiDiffusion", "SpotDiffusion"):
+        mp = _make_flow_patcher()
+        mp = ec_mod.forecast_cache(mp, reuse_threshold=0.5, start_percent=0.0, end_percent=1.0, max_skip=2)
+        (mp,) = td_mod.TiledDiffusion().apply(mp, method, 256, 256, 64, 4)
+        cache = mp.model_options["transformer_options"]["forecast_cache"]
+        cache.prepare(sigmas_fc, mp.model.model_sampling)
+        wrapper = mp.model_options["model_function_wrapper"]
+        x = torch.zeros(1, 128, 28, 28)
+        x[:, :, :14, :14] = 1.0
+        x[:, :, 14:, 14:] = 100.0
+        u = uuid.uuid4()
+        for s_idx in range(8):
+            cache.passes = {}
+            t = sigmas_fc[s_idx : s_idx + 1]
+            to = dict(mp.model_options["transformer_options"])
+            to["wrappers"] = mp.wrappers
+            to["sigmas"] = t
+            to["sample_sigmas"] = sigmas_fc
+            to["uuids"] = [u]
+            to["cond_or_uncond"] = [0]
+            out = wrapper(
+                lambda x_in, t_in, **c: mp.model.diffusion_model(x_in, t_in, **c),
+                {"input": x, "timestep": t, "c": {"transformer_options": to}, "cond_or_uncond": [0]},
+            )
+            q0_err = abs(out[0, 0, 2, 2].item() - (-0.05 * x[0, 0, 2, 2].item()))
+            assert q0_err < 0.05, f"ForecastCache {method}: q0_err={q0_err}"
+            x = x + 0.01 * out
+        if method == "SpotDiffusion":
+            assert cache.forecast_calls == 0 and len(cache.history) == 0
+        else:
+            assert cache.forecast_calls > 0 and len(cache.history) == 4
+
+
 def test_feature_gate_spatial_2d_and_cads():
     from modules import paths_internal
     from modules_forge import feature_gate
@@ -398,6 +542,7 @@ def main():
             test_controlnet_fallback_wrapper_chaining_and_script_ui,
             test_multidiffusion_passes_and_gallery,
             test_anima_global_positions,
+            test_tiled_diffusion_easycache_and_forecast_cache_isolation,
             test_feature_gate_spatial_2d_and_cads,
         ]
         for fn in tests:
