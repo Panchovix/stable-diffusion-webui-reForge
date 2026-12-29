@@ -2237,6 +2237,324 @@ def test_apply_te_sharding_forwards_custom_tp_device_weights() -> None:
         tp_sharding.unshard_tp_model(sharded)
 
 
+def test_apply_multigpu_torch_compile_pp_tp_on_on_off_on_lifecycle() -> None:
+    """PP/TP cached reuse must preserve compiled trackers without recompiling, clear runners on Off, and recompile cleanly on On -> On -> Off -> On."""
+    from unittest import mock
+    from comfy.ldm.flux.model import Flux
+    from comfy.patcher_extension import WrappersMP
+    from modules import shared
+    from modules_forge import args_parser, multigpu, torch_compile as tc
+
+    cpu = torch.device("cpu")
+    devs2 = [cpu, cpu]
+    real_compile = torch.compile
+
+    def _mk_base():
+        dm = Flux(
+            in_channels=4, out_channels=4, vec_in_dim=16, context_in_dim=32, hidden_size=96,
+            mlp_ratio=2.0, num_heads=6, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+            theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[],
+            dtype=torch.float32, device="cpu", operations=comfy.ops.manual_cast,
+        )
+        _init_weights(dm, seed=703)
+        dm.eval()
+        return _make_patcher(dm)
+
+    def _req(**extra):
+        kw = dict(
+            multigpu_cfg_split="Off",
+            multigpu_tp_balance="Uniform",
+            multigpu_pp_microbatch="Auto (1F1B CFG/Batch/Tiles)",
+            extra_generation_params={},
+        )
+        kw.update(extra)
+        return types.SimpleNamespace(**kw)
+
+    def _use(unet, tier, req):
+        with mock.patch.object(multigpu, "cfg_split_max_gpus", return_value=1), \
+             mock.patch.object(multigpu, "resolve_effective_shard_mode", return_value=(tier, devs2)):
+            return multigpu.apply_multigpu(req, unet)
+
+    def _active_runners(patcher, tier):
+        if tier == "tier2":
+            ex = patcher.model_options["pipeline_parallel_executor"]
+            return [fn for fn in ex.compiled_stages.values() if fn is not None]
+        return [fn for fn in patcher.tp_wrapper.compiled_runners if fn is not None]
+
+    def _run_forward(patcher, tier):
+        obj = patcher.model_options["pipeline_parallel_executor"] if tier == "tier2" else patcher.tp_wrapper
+        obj.start_pool()
+        try:
+            with torch.no_grad():
+                out = patcher.model.diffusion_model(
+                    torch.ones(1, 4, 4, 4),
+                    torch.tensor([0.5]),
+                    torch.zeros(1, 5, 32),
+                    y=torch.zeros(1, 16),
+                )
+            assert torch.isfinite(out).all().item()
+        finally:
+            obj.stop_pool()
+
+    for tier in ("tier2", "tier3"):
+        base = _mk_base()
+        meta_key = tc._PP_COMPILE_META_KEY if tier == "tier2" else tc._TP_COMPILE_META_KEY
+        tracker_cls = tc.CompiledPPStages if tier == "tier2" else tc.CompiledTPRanks
+        comp_calls: list[str] = []
+
+        def _counting_compile(mod, *a, **kw):
+            comp_calls.append(type(mod).__name__)
+            return real_compile(mod, backend="eager", dynamic=False)
+
+        def _opts(**overrides):
+            vals = {
+                "torch_compile": "Command line",
+                "torch_compile_mode": "Command line",
+                "torch_compile_backend": "Command line",
+                "torch_compile_cudagraphs": "Command line",
+                "torch_compile_static": "Command line",
+                "torch_compile_emulate_precision_casts": "Command line",
+                "torch_compile_options": [],
+                "torch_compile_eager": False,
+            }
+            vals.update(overrides)
+            return mock.patch.object(shared, "opts", types.SimpleNamespace(**vals))
+
+        try:
+            with mock.patch.object(
+                tc, "_prepare_compile_env", return_value=({"dynamic": False, "backend": "eager", "options": {}}, False)
+            ), mock.patch.object(torch, "compile", side_effect=_counting_compile):
+                sd = types.SimpleNamespace(
+                    forge_objects_original=types.SimpleNamespace(unet=base),
+                    forge_objects=types.SimpleNamespace(unet=base),
+                )
+                tc.mark(base, True)
+
+                # 1) First On: monolithic reconcile (1) + 2 stage/rank compiles = 3 total.
+                with _opts(torch_compile="on", torch_compile_static="off"):
+                    tc.reconcile(sd, args_parser.args)
+                assert isinstance(tc.patcher_wrapper(base), tc.CompiledApplyModel)
+                assert len(comp_calls) == 1
+
+                with _opts(torch_compile="on", torch_compile_static="off"):
+                    sh1 = _use(base, tier, _req())
+                tracker1 = sh1.model_options.get(meta_key)
+                assert isinstance(tracker1, tracker_cls)
+                assert tc.patcher_wrapper(sh1) is tracker1
+                assert len(sh1.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+                assert len(_active_runners(sh1, tier)) == 2
+                assert len(comp_calls) == 3
+
+                tpl = multigpu._get_active_shard_state(base)["patcher"]
+                assert tpl.model_options.get(meta_key) is tracker1
+                assert "model_function_wrapper" not in tpl.model_options
+                assert tc.patcher_wrapper(tpl) is tracker1
+                assert len(tpl.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+
+                # 2) Second identical On: must reuse exact tracker with 0 new torch.compile calls and 0 monolithic wrappers.
+                with _opts(torch_compile="on", torch_compile_static="off"):
+                    sh2 = _use(base, tier, _req())
+                assert sh2.model_options.get(meta_key) is tracker1
+                assert tc.patcher_wrapper(sh2) is tracker1
+                assert len(sh2.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+                assert len(_active_runners(sh2, tier)) == 2
+                assert len(comp_calls) == 3
+
+                # 3) Transition to Off via reconcile(): runners and trackers cleared immediately, forward executes purely eager.
+                sd.forge_objects.unet = sh2
+                with _opts(torch_compile="off"):
+                    tc.reconcile(sd, args_parser.args)
+                assert sd.compile_state == "off"
+                assert tc.patcher_wrapper(base) is None
+                assert tc.patcher_wrapper(sh2) is None
+                assert tc.patcher_wrapper(tpl) is None
+                assert len(_active_runners(sh2, tier)) == 0
+
+                with _opts(torch_compile="off"):
+                    sh3 = _use(base, tier, _req())
+                assert sh3.model_options.get(meta_key) is None
+                assert tc.patcher_wrapper(sh3) is None
+                assert len(sh3.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+                assert len(_active_runners(sh3, tier)) == 0
+                assert len(comp_calls) == 3
+                _run_forward(sh3, tier)
+                assert tracker1.compiled_calls == 0
+
+                # 4) Back to On after Off: recompiles cleanly without unsharding, then subsequent On reuses tracker.
+                # Note: for tier3, base.model.diffusion_model is already tp_wrapper, so reconcile() compiles
+                # the 2 TP ranks directly (3 -> 5) and apply_multigpu adopts that tracker (stays at 5).
+                # For tier2, reconcile() compiles monolithic base (3 -> 4) and apply_multigpu upgrades PP stages (4 -> 6).
+                expected_after_re_on = 6 if tier == "tier2" else 5
+                with _opts(torch_compile="on", torch_compile_static="off"):
+                    tc.reconcile(sd, args_parser.args)
+                    assert len(comp_calls) == (4 if tier == "tier2" else 5)
+                    sh4 = _use(base, tier, _req())
+                    tracker4 = sh4.model_options.get(meta_key)
+                    assert isinstance(tracker4, tracker_cls) and tracker4 is not tracker1
+                    assert tc.patcher_wrapper(sh4) is tracker4
+                    assert len(sh4.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+                    assert len(_active_runners(sh4, tier)) == 2
+                    assert len(comp_calls) == expected_after_re_on
+                    if tier == "tier2":
+                        assert sh4.model_options["pipeline_parallel_executor"] is sh1.model_options["pipeline_parallel_executor"]
+                    else:
+                        assert sh4.tp_wrapper is sh1.tp_wrapper
+
+                    sh5 = _use(base, tier, _req())
+                    assert sh5.model_options.get(meta_key) is tracker4
+                    assert tc.patcher_wrapper(sh5) is tracker4
+                    assert len(sh5.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+                    assert len(comp_calls) == expected_after_re_on
+
+                    # 5) Request-level run_eager / settings Off without reconcile() also clears runners and runs purely eager.
+                    sh6 = _use(base, tier, _req(run_eager=True))
+                    assert sh6.model_options.get(meta_key) is None
+                    assert tpl.model_options.get(meta_key) is None
+                    assert tc.patcher_wrapper(sh6) is None
+                    assert len(sh6.get_wrappers(WrappersMP.APPLY_MODEL, tc.COMPILE_KEY)) == 0
+                    assert len(_active_runners(sh6, tier)) == 0
+                    _run_forward(sh6, tier)
+                    assert tracker4.compiled_calls == 0
+
+                    # 6) Re-enable after run_eager and verify settings_key mismatch triggers clean recompile.
+                    sh7 = _use(base, tier, _req())
+                    tracker7 = sh7.model_options.get(meta_key)
+                    assert isinstance(tracker7, tracker_cls)
+                    assert len(comp_calls) == expected_after_re_on + 2
+                with _opts(torch_compile="on", torch_compile_static="on"):
+                    sh8 = _use(base, tier, _req())
+                    tracker8 = sh8.model_options.get(meta_key)
+                    assert isinstance(tracker8, tracker_cls) and tracker8 is not tracker7
+                    assert len(comp_calls) == expected_after_re_on + 4
+                    sh9 = _use(base, tier, _req())
+                    assert sh9.model_options.get(meta_key) is tracker8
+                    assert len(comp_calls) == expected_after_re_on + 4
+        finally:
+            multigpu._clear_active_diffusion_sharding(base)
+
+
+def test_apply_multigpu_cached_template_does_not_retain_first_request() -> None:
+    """Cached sharding templates must break tpl.parent so the first request's patcher, EasyCache holder, and tensors GC without unsharding."""
+    import contextlib
+    import gc
+    import weakref
+    from unittest import mock
+    from comfy.ldm.flux.model import Flux
+    from modules import shared
+    from modules_forge import args_parser, easycache_option, multigpu, torch_compile as tc
+
+    cpu = torch.device("cpu")
+    devs2 = [cpu, cpu]
+    real_compile = torch.compile
+
+    def _mk_base():
+        dm = Flux(
+            in_channels=4, out_channels=4, vec_in_dim=16, context_in_dim=32, hidden_size=96,
+            mlp_ratio=2.0, num_heads=6, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+            theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[],
+            dtype=torch.float32, device="cpu", operations=comfy.ops.manual_cast,
+        )
+        _init_weights(dm, seed=705)
+        dm.eval()
+        return _make_patcher(dm)
+
+    def _req(mode="Off"):
+        return types.SimpleNamespace(
+            multigpu_cfg_split="Off",
+            multigpu_tp_balance="Uniform",
+            multigpu_pp_microbatch="Auto (1F1B CFG/Batch/Tiles)",
+            extra_generation_params={},
+            easycache_mode=mode,
+            easycache_reuse_threshold=0.2,
+        )
+
+    def _use(unet, tier, req):
+        with mock.patch.object(multigpu, "cfg_split_max_gpus", return_value=1), \
+             mock.patch.object(multigpu, "resolve_effective_shard_mode", return_value=(tier, devs2)):
+            return multigpu.apply_multigpu(req, unet)
+
+    for tier in ("tier2", "tier3"):
+        for with_compile in (False, True):
+            base = _mk_base()
+            try:
+                # Use plain functions (not MagicMock) so mock call_args_list never pins request patchers.
+                compile_ctx = (
+                    mock.patch.object(
+                        tc, "_prepare_compile_env", new=lambda *_a, **_kw: ({"dynamic": False, "backend": "eager", "options": {}}, False)
+                    )
+                    if with_compile
+                    else contextlib.nullcontext()
+                )
+                torch_ctx = (
+                    mock.patch.object(torch, "compile", new=lambda m, *_a, **_kw: real_compile(m, backend="eager", dynamic=False))
+                    if with_compile
+                    else contextlib.nullcontext()
+                )
+                fake_opts = types.SimpleNamespace(
+                    torch_compile="on" if with_compile else "Command line",
+                    torch_compile_mode="Command line",
+                    torch_compile_backend="Command line",
+                    torch_compile_cudagraphs="Command line",
+                    torch_compile_static="Command line",
+                    torch_compile_emulate_precision_casts="Command line",
+                    torch_compile_options=[],
+                    torch_compile_eager=False,
+                )
+                with compile_ctx, torch_ctx, mock.patch.object(shared, "opts", fake_opts):
+                    if with_compile:
+                        tc.mark(base, True)
+                        sd = types.SimpleNamespace(
+                            forge_objects_original=types.SimpleNamespace(unet=base),
+                            forge_objects=types.SimpleNamespace(unet=base),
+                        )
+                        tc.reconcile(sd, args_parser.args)
+
+                    def _first():
+                        req = _req("EasyCache")
+                        a = easycache_option.apply_to_unet(req, base)
+                        marker = torch.empty((512, 512), device="cpu")
+                        a.model_options["transformer_options"]["extra_tensor"] = marker
+                        result = _use(a, tier, req)
+                        tpl = multigpu._get_active_shard_state(base)["patcher"]
+                        assert tpl.parent is None
+                        assert not tpl.model_options["transformer_options"]
+                        assert result.parent is a
+                        assert result.backup is base.backup and tpl.backup is base.backup
+                        assert result.hook_backup is base.hook_backup and tpl.hook_backup is base.hook_backup
+                        return (
+                            weakref.ref(marker),
+                            weakref.ref(a),
+                            weakref.ref(result),
+                            weakref.ref(result.model_options["transformer_options"]["easycache"]),
+                        )
+
+                    refs = _first()
+
+                    def _again():
+                        req = _req("Off")
+                        a = base.clone()
+                        reused = _use(a, tier, req)
+                        tpl = multigpu._get_active_shard_state(base)["patcher"]
+                        assert reused.parent is tpl
+                        assert reused.backup is base.backup
+                        assert reused.hook_backup is base.hook_backup
+                        assert "extra_tensor" not in reused.model_options["transformer_options"]
+                        assert "easycache" not in reused.model_options["transformer_options"]
+
+                    for _ in range(3):
+                        _again()
+
+                    gc.collect()
+                    # Sharding is STILL active (no unsharding performed), yet all 4 first-request objects must be collected.
+                    assert multigpu._get_active_shard_state(base) is not None
+                    alive = [ref() is not None for ref in refs]
+                    assert alive == [False, False, False, False], (
+                        f"{tier} (compile={with_compile}) retained first-request objects without unsharding: {alive}"
+                    )
+            finally:
+                multigpu._clear_active_diffusion_sharding(base)
+
+
 # ---------------------------------------------------------------------------
 # 7. Zero-CUDA-Init Invariant
 # ---------------------------------------------------------------------------
@@ -2269,6 +2587,8 @@ def _run_all() -> None:
         test_qwen3vl_32b_te_pp_and_te_tp_parity,
         test_apply_multigpu_cached_reuse_preserves_request_easycache_transitions,
         test_apply_te_sharding_forwards_custom_tp_device_weights,
+        test_apply_multigpu_torch_compile_pp_tp_on_on_off_on_lifecycle,
+        test_apply_multigpu_cached_template_does_not_retain_first_request,
         test_zero_cuda_init_invariant,
     ]
     for fn in tests:

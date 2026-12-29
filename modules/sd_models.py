@@ -1512,6 +1512,11 @@ def load_settings_changed(model):
                 cur_bal = multigpu.normalize_tp_balance_setting(getattr(shared.opts, 'multigpu_tp_balance', 'Auto (Proportional / Asymmetric)'))
                 if rec_bal != cur_bal:
                     return f"it was loaded with multigpu_tp_balance {rec_bal}, the setting is now {cur_bal}"
+            if cur_te_shard in ("pp", "auto"):
+                rec_res = multigpu.normalize_vram_pool_reserve_mb(recorded.get('multigpu_vram_pool_reserve_mb', 512))
+                cur_res = multigpu.normalize_vram_pool_reserve_mb(getattr(shared.opts, 'multigpu_vram_pool_reserve_mb', 512))
+                if rec_res != cur_res:
+                    return f"it was loaded with multigpu_vram_pool_reserve_mb {rec_res}, the setting is now {cur_res}"
     dtype = forge_loader.unet_dtype_option()
     if recorded['sd_unet_dtype'] != dtype:
         return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"

@@ -256,6 +256,11 @@ def reload_model_for_te_shard_change():
             cur_bal = multigpu.normalize_tp_balance_setting(getattr(shared.opts, 'multigpu_tp_balance', 'Auto (Proportional / Asymmetric)'))
             if rec_bal != cur_bal:
                 return reload_loaded_model_weights()
+        if cur_te_shard in ("pp", "auto"):
+            rec_res = multigpu.normalize_vram_pool_reserve_mb(recorded.get('multigpu_vram_pool_reserve_mb', 512))
+            cur_res = multigpu.normalize_vram_pool_reserve_mb(getattr(shared.opts, 'multigpu_vram_pool_reserve_mb', 512))
+            if rec_res != cur_res:
+                return reload_loaded_model_weights()
     return None
 
 def configure_opts_onchange():
@@ -322,7 +327,7 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_checkpoint_load_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(_on_checkpoint_load_mode_change)), call=False)
     for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
         shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_component_device_change))), call=False)
-    for _te_shard_key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance"):
+    for _te_shard_key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance", "multigpu_vram_pool_reserve_mb"):
         shared.opts.onchange(_te_shard_key, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_te_shard_change))), call=False)
     startup_timer.record("opts onchange")
 

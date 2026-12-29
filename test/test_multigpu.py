@@ -1315,8 +1315,16 @@ def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
          mock.patch.object(script_callbacks, "on_app_started", return_value=None), \
          mock.patch.object(ui_tempdir, "on_tmpdir_changed", return_value=None):
         initialize_util.configure_opts_onchange()
-    for key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance"):
+    for key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance", "multigpu_vram_pool_reserve_mb"):
         assert key in registered_keys, f"{key} missing from configure_opts_onchange registrations"
+
+    assert multigpu.normalize_vram_pool_reserve_mb(512) == 512
+    assert multigpu.normalize_vram_pool_reserve_mb(512.0) == 512
+    assert multigpu.normalize_vram_pool_reserve_mb("512") == 512
+    assert multigpu.normalize_vram_pool_reserve_mb("512.0") == 512
+    assert multigpu.normalize_vram_pool_reserve_mb(-64) == 0
+    assert multigpu.normalize_vram_pool_reserve_mb(None) == 512
+    assert multigpu.normalize_vram_pool_reserve_mb("invalid") == 512
 
     with mock.patch.object(multigpu, "has_gpu", return_value=True), \
          mock.patch.object(multigpu, "is_available", return_value=True), \
@@ -1331,11 +1339,42 @@ def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
                 multigpu_te_shard_mode="Pipeline Parallel",
                 multigpu_shard_devices="gpu:0,gpu:1",
                 multigpu_tp_balance="2:1",
+                multigpu_vram_pool_reserve_mb=512,
             ),
         ):
             m.load_settings = _snapshot()
+            assert m.load_settings.get("multigpu_vram_pool_reserve_mb") == 512
             assert sd_models.load_settings_changed(m) is None
             assert initialize_util.reload_model_for_te_shard_change() is None
+
+            # Equivalent reserve representations must not trigger spurious reload.
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = "512.0"
+            assert _snapshot() == m.load_settings
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+
+            # Changing PP reserve while TE PP is active must invalidate & trigger reload.
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 4096
+            assert _snapshot() != m.load_settings
+            reason_res = sd_models.load_settings_changed(m)
+            assert reason_res is not None and "multigpu_vram_pool_reserve_mb" in reason_res
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 512
+            m.load_settings = _snapshot()
+
+            # Changing PP reserve while TE Auto is active must invalidate & trigger reload.
+            shared.opts.data["multigpu_te_shard_mode"] = "Auto"
+            m.load_settings = _snapshot()
+            assert m.load_settings.get("multigpu_vram_pool_reserve_mb") == 512
+            assert sd_models.load_settings_changed(m) is None
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 4096
+            assert _snapshot() != m.load_settings
+            reason_auto_res = sd_models.load_settings_changed(m)
+            assert reason_auto_res is not None and "multigpu_vram_pool_reserve_mb" in reason_auto_res
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 512
+            shared.opts.data["multigpu_te_shard_mode"] = "Pipeline Parallel"
+            m.load_settings = _snapshot()
 
             # Changing shard devices while TE PP is active must invalidate & trigger reload.
             shared.opts.data["multigpu_shard_devices"] = "gpu:0,gpu:2"
@@ -1350,6 +1389,15 @@ def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
             assert reason_mode is not None and "multigpu_te_shard_mode" in reason_mode
             assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
 
+            # Changing PP reserve while TE TP is active must stay a no-op (TP does not use PP reserve).
+            m.load_settings = _snapshot()
+            assert "multigpu_vram_pool_reserve_mb" not in m.load_settings
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 4096
+            assert _snapshot() == m.load_settings
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 512
+
             # Changing TP ratio while TE TP is active must invalidate & trigger reload.
             m.load_settings = _snapshot()
             assert sd_models.load_settings_changed(m) is None
@@ -1359,11 +1407,14 @@ def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
             assert reason_bal is not None and "multigpu_tp_balance" in reason_bal
             assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
 
-            # When TE sharding is Off, changing shard devices / TP ratio must NOT reload the checkpoint.
+            # When TE sharding is Off, changing shard devices / TP ratio / PP reserve must NOT reload the checkpoint.
             shared.opts.data["multigpu_te_shard_mode"] = "Off"
             m.load_settings = _snapshot()
+            assert "multigpu_vram_pool_reserve_mb" not in m.load_settings
             shared.opts.data["multigpu_shard_devices"] = "gpu:0,gpu:1"
             shared.opts.data["multigpu_tp_balance"] = "2:1"
+            shared.opts.data["multigpu_vram_pool_reserve_mb"] = 4096
+            assert _snapshot() == m.load_settings
             assert sd_models.load_settings_changed(m) is None
             assert initialize_util.reload_model_for_te_shard_change() is None
 

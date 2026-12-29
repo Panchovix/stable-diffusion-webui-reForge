@@ -820,6 +820,7 @@ def _reconcile_expert_compile(patcher, family, args):
     from modules_forge import torch_compile
     if not torch_compile.wanted(family, args):
         patcher.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+        torch_compile.clear_active_sharded_compile(patcher)
         return
     if not torch_compile.capable(patcher):
         return

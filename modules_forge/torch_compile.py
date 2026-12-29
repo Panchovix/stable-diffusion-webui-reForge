@@ -796,11 +796,14 @@ def apply_pp_stages(unet, cmd_args, family=None):
     if prepared is None:
         if callable(getattr(executor, "clear_compiled_stages", None)):
             executor.clear_compiled_stages()
+        if isinstance(opts, dict):
+            opts.pop(_PP_COMPILE_META_KEY, None)
         return None
     kwargs, emulate = prepared
 
     # Bypass monolithic CompiledApplyModel completely (no monolithic torch.compile or diffusion_model swap).
-    unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+    if callable(getattr(unet, "remove_wrappers_with_key", None)):
+        unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
     if callable(getattr(executor, "clear_compiled_stages", None)):
         executor.clear_compiled_stages()
 
@@ -811,6 +814,7 @@ def apply_pp_stages(unet, cmd_args, family=None):
     static = kwargs["dynamic"] is False
     cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
     stages = list(getattr(executor, "stages", None) or ())
+    inner_model = getattr(unet, "model", None)
     tracker = CompiledPPStages(
         executor,
         cudagraphs,
@@ -820,6 +824,7 @@ def apply_pp_stages(unet, cmd_args, family=None):
         emulate is True,
         stage_count=len(stages),
     )
+    tracker._attention_kernel = getattr(unet, "attention_kernel", None)
 
     pool = opts.get("multigpu_thread_pool") or getattr(executor, "thread_pool", None)
     created_pool = False
@@ -849,7 +854,7 @@ def apply_pp_stages(unet, cmd_args, family=None):
                 topts = args[0].get("transformer_options")
             if not isinstance(topts, dict):
                 topts = kw.get("transformer_options") or {}
-            reason = eager_reason(unet.model, topts)
+            reason = eager_reason(inner_model, topts)
             if reason != tracker.eager_reason:
                 tracker.eager_reason = reason
                 if reason is not None:
@@ -924,6 +929,8 @@ def apply_tp_ranks(unet, cmd_args, family=None):
     if prepared is None:
         if callable(getattr(tp_wrapper, "clear_compiled_ranks", None)):
             tp_wrapper.clear_compiled_ranks()
+        if isinstance(opts, dict):
+            opts.pop(_TP_COMPILE_META_KEY, None)
         return None
     kwargs, emulate = prepared
 
@@ -946,6 +953,8 @@ def apply_tp_ranks(unet, cmd_args, family=None):
                 "torch.compile (TP): cudagraphs backend is not supported for TP comm backend %s; running eager",
                 getattr(tp_group, "backend", "unknown"),
             )
+            if isinstance(opts, dict):
+                opts.pop(_TP_COMPILE_META_KEY, None)
             return None
         if rank_options.get("triton.cudagraphs", False):
             logging.warning(
@@ -965,6 +974,7 @@ def apply_tp_ranks(unet, cmd_args, family=None):
     cudagraphs = rank_kwargs["backend"] == "cudagraphs" or bool(rank_options.get("triton.cudagraphs", False))
     shards = list(getattr(tp_wrapper, "shards", None) or ())
     world_size = len(shards)
+    inner_model = getattr(unet, "model", None)
     tracker = CompiledTPRanks(
         tp_wrapper,
         cudagraphs,
@@ -974,6 +984,7 @@ def apply_tp_ranks(unet, cmd_args, family=None):
         emulate is True,
         world_size=world_size,
     )
+    tracker._attention_kernel = getattr(unet, "attention_kernel", None)
 
     was_started = bool(getattr(tp_wrapper, "is_pool_started", False))
     if not was_started and callable(getattr(tp_wrapper, "start_pool", None)):
@@ -994,7 +1005,7 @@ def apply_tp_ranks(unet, cmd_args, family=None):
             topts = kw.get("transformer_options")
             if not isinstance(topts, dict):
                 topts = {}
-            reason = eager_reason(unet.model, topts)
+            reason = eager_reason(inner_model, topts)
             if rank_idx == 0:
                 if reason != tracker.eager_reason:
                     tracker.eager_reason = reason
@@ -1111,6 +1122,58 @@ def compiled_wrapper(sd_model):
     return patcher_wrapper(getattr(getattr(sd_model, "forge_objects", None), "unet", None))
 
 
+def _clear_patcher_sharded_compile(patcher) -> bool:
+    """Clear compiled PP/TP runners and metadata trackers attached to *patcher*."""
+    if patcher is None:
+        return False
+    cleared = False
+    opts = getattr(patcher, "model_options", None)
+    if isinstance(opts, dict):
+        prev_pp = opts.pop(_PP_COMPILE_META_KEY, None)
+        if isinstance(prev_pp, CompiledPPStages):
+            prev_pp.clear()
+            cleared = True
+        prev_tp = opts.pop(_TP_COMPILE_META_KEY, None)
+        if isinstance(prev_tp, CompiledTPRanks):
+            prev_tp.clear()
+            cleared = True
+        executor = opts.get("pipeline_parallel_executor")
+        if executor is not None and callable(getattr(executor, "clear_compiled_stages", None)):
+            if getattr(executor, "compiled_stages", None):
+                cleared = True
+            executor.clear_compiled_stages()
+    tp_wrapper = getattr(patcher, "tp_wrapper", None)
+    if tp_wrapper is None and isinstance(opts, dict):
+        tp_wrapper = opts.get("tp_wrapper")
+    if tp_wrapper is None:
+        dm = getattr(getattr(patcher, "model", None), "diffusion_model", None)
+        if getattr(dm, "_is_tp_wrapper", False):
+            tp_wrapper = dm
+    if tp_wrapper is not None and callable(getattr(tp_wrapper, "clear_compiled_ranks", None)):
+        if any(r is not None for r in (getattr(tp_wrapper, "compiled_runners", None) or ())):
+            cleared = True
+        tp_wrapper.clear_compiled_ranks()
+    return cleared
+
+
+def clear_active_sharded_compile(patcher) -> bool:
+    """Clear compiled PP/TP runners and trackers on *patcher* and any cached MultiGPU sharded template."""
+    cleared = _clear_patcher_sharded_compile(patcher)
+    if patcher is None:
+        return cleared
+    try:
+        from modules_forge import multigpu
+
+        state = multigpu._get_active_shard_state(patcher)
+        cached = state.get("patcher") if isinstance(state, dict) else None
+        if cached is not None and cached is not patcher:
+            if _clear_patcher_sharded_compile(cached):
+                cleared = True
+    except Exception:
+        pass
+    return cleared
+
+
 def reconcile(sd_model, cmd_args):
     """Brings the compile wrapper of the base patcher in line with the settings, before the LoRA clone of the generation"""
     unet = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
@@ -1126,19 +1189,25 @@ def reconcile(sd_model, cmd_args):
         state = (settings_key(cmd_args, family), attn_kernel)
     # each message once per change of state, not per generation
     if getattr(sd_model, "compile_state", None) == state:
+        if state == "off":
+            clear_active_sharded_compile(unet)
+            for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
+                other = getattr(objects, "unet", None)
+                if other is not None and other is not unet:
+                    _clear_patcher_sharded_compile(other)
         return
     sd_model.compile_state = state
     wrapper = patcher_wrapper(unet)
     if state == "off":
+        sharded_cleared = clear_active_sharded_compile(unet)
         if wrapper is not None:
             unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
             if isinstance(wrapper, (CompiledPPStages, CompiledTPRanks)):
                 wrapper.clear()
-            if isinstance(getattr(unet, "model_options", None), dict):
-                unet.model_options.pop(_PP_COMPILE_META_KEY, None)
-                unet.model_options.pop(_TP_COMPILE_META_KEY, None)
+        if wrapper is not None or sharded_cleared:
             print("torch.compile: off in Settings, the model runs eager")
     elif state == "unsupported":
+        clear_active_sharded_compile(unet)
         print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
     elif wrapper is None or wrapper.mode != effective_mode(cmd_args) or wrapper.settings != state[0] or getattr(wrapper, "_attention_kernel", attn_kernel) != attn_kernel:
         if family is not None and not family.compile_verified:
@@ -1147,15 +1216,23 @@ def reconcile(sd_model, cmd_args):
         built = patcher_wrapper(unet)
         if built is not None:
             built._attention_kernel = attn_kernel
-        if built is None and wrapper is not None:
-            print("torch.compile: the model runs eager from the next step")
-        elif built is not None and built is not wrapper:
+        if built is None:
+            clear_active_sharded_compile(unet)
+            if wrapper is not None:
+                print("torch.compile: the model runs eager from the next step")
+        elif built is not wrapper:
             print(f"torch.compile: {built.mode} from the next step")
     # a LoRA clone kept from an earlier generation (the LoRA did not change) does not see the base patcher again
     target = patcher_wrapper(unet)
     for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
         other = getattr(objects, "unet", None)
-        if other is None or other is unet or not hasattr(other, "get_wrappers") or patcher_wrapper(other) is target:
+        if other is None or other is unet or not hasattr(other, "get_wrappers"):
+            continue
+        if target is None:
+            other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+            _clear_patcher_sharded_compile(other)
+            continue
+        if patcher_wrapper(other) is target:
             continue
         other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
         if isinstance(target, CompiledTPRanks):
@@ -1166,14 +1243,11 @@ def reconcile(sd_model, cmd_args):
             if isinstance(getattr(other, "model_options", None), dict):
                 other.model_options[_PP_COMPILE_META_KEY] = target
                 other.model_options.pop(_TP_COMPILE_META_KEY, None)
-        elif target is not None:
+        else:
             if isinstance(getattr(other, "model_options", None), dict):
                 other.model_options.pop(_PP_COMPILE_META_KEY, None)
                 other.model_options.pop(_TP_COMPILE_META_KEY, None)
             other.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, target)
-        elif isinstance(getattr(other, "model_options", None), dict):
-            other.model_options.pop(_PP_COMPILE_META_KEY, None)
-            other.model_options.pop(_TP_COMPILE_META_KEY, None)
 
 
 def new_batch(sd_model):

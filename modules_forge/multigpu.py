@@ -7,8 +7,10 @@ import html
 import importlib
 import inspect
 import logging
+import math
 import re
 import sys
+from typing import Any
 
 import torch
 
@@ -486,17 +488,27 @@ def normalize_tp_balance_setting(raw) -> str:
     return normalize_tp_balance(raw)
 
 
+def normalize_vram_pool_reserve_mb(raw=None) -> int:
+    """Normalize Virtual VRAM / PP reserve setting to a non-negative integer MiB value (default 512)."""
+    if raw is None:
+        return 512
+    try:
+        val = float(raw)
+        if not math.isfinite(val):
+            return 512
+        return max(0, int(val))
+    except (TypeError, ValueError, OverflowError):
+        return 512
+
+
 def vram_pool_reserve_bytes() -> int:
     """Return Virtual VRAM peer headroom reserve in bytes (default 512 MiB)."""
-    mb = 512
     try:
         from modules import shared
         raw = getattr(shared.opts, "multigpu_vram_pool_reserve_mb", 512)
-        if raw is not None:
-            mb = int(raw)
     except Exception:
-        mb = 512
-    return max(0, mb) * 1024 * 1024
+        raw = 512
+    return normalize_vram_pool_reserve_mb(raw) * 1024 * 1024
 
 
 def resolve_shard_devices(primary_device=None, raw_opt=None, exclude_devices=()) -> list[torch.device]:
@@ -1475,6 +1487,11 @@ def _clear_active_diffusion_sharding(unet):
         targets.append(unet)
 
     for target in targets:
+        try:
+            from modules_forge import torch_compile
+            torch_compile._clear_patcher_sharded_compile(target)
+        except Exception as exc:
+            logger.debug("MultiGPU: sharded torch.compile cleanup skipped (%s).", exc)
         if getattr(target, "tp_wrapper", None) is not None or (
             isinstance(getattr(target, "model_options", None), dict) and "tp_wrapper" in target.model_options
         ):
@@ -1580,11 +1597,21 @@ def _apply_tier2_pipeline_parallel(p, unet, shard_devices):
     # If torch.compile attached a monolithic CompiledApplyModel during reconcile(),
     # replace it with per-shard PipelineStageModule compilation now that PP is active.
     try:
+        from comfy.patcher_extension import WrappersMP
         from modules_forge import args_parser, torch_compile
         prev_compile = torch_compile.patcher_wrapper(sharded) or torch_compile.patcher_wrapper(unet)
-        if isinstance(prev_compile, torch_compile.CompiledApplyModel):
+        if _request_disables_compile(p, torch_compile):
+            if callable(getattr(sharded, "remove_wrappers_with_key", None)):
+                sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+            torch_compile._clear_patcher_sharded_compile(sharded)
+        elif isinstance(prev_compile, torch_compile.CompiledApplyModel):
             fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
-            torch_compile.apply_pp_stages(sharded, args_parser.args, family=fam)
+            upgraded = torch_compile.apply_pp_stages(sharded, args_parser.args, family=fam)
+            if isinstance(upgraded, torch_compile.CompiledPPStages):
+                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
+                upgraded._attention_kernel = expected_attn
+            elif callable(getattr(sharded, "remove_wrappers_with_key", None)):
+                sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
     except Exception as exc:
         logger.debug("MultiGPU: per-stage torch.compile upgrade skipped (%s).", exc)
     active_devs = None
@@ -1652,11 +1679,21 @@ def _apply_tier3_tensor_parallel(p, unet, shard_devices):
     # If torch.compile attached a monolithic CompiledApplyModel during reconcile(),
     # replace it with per-rank TP compilation now that TP is active.
     try:
+        from comfy.patcher_extension import WrappersMP
         from modules_forge import args_parser, torch_compile
         prev_compile = torch_compile.patcher_wrapper(sharded) or torch_compile.patcher_wrapper(unet)
-        if isinstance(prev_compile, torch_compile.CompiledApplyModel):
+        if _request_disables_compile(p, torch_compile):
+            if callable(getattr(sharded, "remove_wrappers_with_key", None)):
+                sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+            torch_compile._clear_patcher_sharded_compile(sharded)
+        elif isinstance(prev_compile, torch_compile.CompiledApplyModel):
             fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
-            torch_compile.apply_tp_ranks(sharded, args_parser.args, family=fam)
+            upgraded = torch_compile.apply_tp_ranks(sharded, args_parser.args, family=fam)
+            if isinstance(upgraded, torch_compile.CompiledTPRanks):
+                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
+                upgraded._attention_kernel = expected_attn
+            elif callable(getattr(sharded, "remove_wrappers_with_key", None)):
+                sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
     except Exception as exc:
         logger.debug("MultiGPU: per-rank TP torch.compile upgrade skipped (%s).", exc)
 
@@ -1749,11 +1786,63 @@ _SHARD_TIER_MODEL_OPTION_KEYS = {
 }
 
 
+def _request_disables_compile(p, torch_compile_mod) -> bool:
+    """Return True when Settings or request *p* explicitly disables torch.compile / forces eager."""
+    if torch_compile_mod.option() == "off":
+        return True
+    if p is None:
+        return False
+    if bool(getattr(p, "run_eager", False)):
+        return True
+    raw_req = getattr(p, "torch_compile", None)
+    if raw_req is False or (isinstance(raw_req, str) and raw_req.strip().lower() == "off"):
+        return True
+    overrides = getattr(p, "override_settings", None)
+    if isinstance(overrides, dict):
+        ov_tc = overrides.get("torch_compile")
+        if ov_tc is False or (isinstance(ov_tc, str) and ov_tc.strip().lower() == "off"):
+            return True
+    return False
+
+
+def _pp_tracker_reusable(tracker, executor, expected_settings, expected_mode, expected_attn, torch_compile_mod) -> bool:
+    if not isinstance(tracker, torch_compile_mod.CompiledPPStages):
+        return False
+    if executor is None or tracker.executor is not executor:
+        return False
+    if tracker.settings != expected_settings or tracker.mode != expected_mode:
+        return False
+    if getattr(tracker, "_attention_kernel", expected_attn) != expected_attn:
+        return False
+    stages = getattr(executor, "stages", None) or ()
+    compiled_stages = getattr(executor, "compiled_stages", None) or {}
+    return bool(stages) and all(compiled_stages.get(idx) is not None for idx in range(len(stages)))
+
+
+def _tp_tracker_reusable(tracker, tp_wrapper, expected_settings, expected_mode, expected_attn, torch_compile_mod) -> bool:
+    if not isinstance(tracker, torch_compile_mod.CompiledTPRanks):
+        return False
+    if tp_wrapper is None or tracker.tp_wrapper is not tp_wrapper:
+        return False
+    if tracker.settings != expected_settings or tracker.mode != expected_mode:
+        return False
+    if getattr(tracker, "_attention_kernel", expected_attn) != expected_attn:
+        return False
+    shards = getattr(tp_wrapper, "shards", None) or ()
+    compiled_runners = getattr(tp_wrapper, "compiled_runners", None) or ()
+    return bool(shards) and len(compiled_runners) >= len(shards) and all(compiled_runners[r] is not None for r in range(len(shards)))
+
+
 def _make_sharded_cache_template(sharded, eff_tier: str):
     """Clone *sharded* keeping only persistent MultiGPU state so cached entries never retain request-scoped state."""
     if sharded is None or not callable(getattr(sharded, "clone", None)):
         return sharded
     tpl = sharded.clone()
+    # Break strong parent chain back to the first request's patcher so request-scoped
+    # objects (patcher, EasyCache holders, tensors) are GC'd without unsharding.
+    # Shared model/backup/hook_backup dicts remain directly aliased on tpl via clone().
+    if hasattr(tpl, "parent"):
+        tpl.parent = None
     tier_key = _SHARD_TIER_CALLBACK_KEYS.get(eff_tier)
     keep_opt_keys = _SHARD_TIER_MODEL_OPTION_KEYS.get(eff_tier, ())
 
@@ -1765,9 +1854,14 @@ def _make_sharded_cache_template(sharded, eff_tier: str):
     try:
         from modules_forge import torch_compile
 
-        mfw = src_opts.get("model_function_wrapper")
-        if isinstance(mfw, (torch_compile.CompiledPPStages, torch_compile.CompiledTPRanks)):
-            clean_opts["model_function_wrapper"] = mfw
+        if eff_tier == "tier2":
+            pp_tracker = src_opts.get(torch_compile._PP_COMPILE_META_KEY)
+            if isinstance(pp_tracker, torch_compile.CompiledPPStages):
+                clean_opts[torch_compile._PP_COMPILE_META_KEY] = pp_tracker
+        elif eff_tier == "tier3":
+            tp_tracker = src_opts.get(torch_compile._TP_COMPILE_META_KEY)
+            if isinstance(tp_tracker, torch_compile.CompiledTPRanks):
+                clean_opts[torch_compile._TP_COMPILE_META_KEY] = tp_tracker
     except Exception:
         pass
     tpl.model_options = clean_opts
@@ -1794,26 +1888,54 @@ def _make_sharded_cache_template(sharded, eff_tier: str):
             if tier_key
             else {}
         )
+    if isinstance(getattr(tpl, "object_patches", None), dict):
+        src_obj_patches = getattr(sharded, "object_patches", None) or {}
+        tpl.object_patches = (
+            {"diffusion_model": src_obj_patches["diffusion_model"]}
+            if eff_tier == "tier3" and "diffusion_model" in src_obj_patches
+            else {}
+        )
+    if isinstance(getattr(tpl, "weight_wrapper_patches", None), dict):
+        tpl.weight_wrapper_patches = {}
     if isinstance(getattr(tpl, "attachments", None), dict):
         tpl.attachments = {}
     if isinstance(getattr(tpl, "additional_models", None), dict):
         tpl.additional_models = {}
     if isinstance(getattr(tpl, "injections", None), dict):
         tpl.injections = {}
+    if isinstance(getattr(tpl, "hook_patches", None), dict):
+        tpl.hook_patches = {}
+    if hasattr(tpl, "hook_patches_backup"):
+        tpl.hook_patches_backup = None
+    if isinstance(getattr(tpl, "cached_hook_patches", None), dict):
+        tpl.cached_hook_patches = {}
     if hasattr(tpl, "current_hooks"):
         tpl.current_hooks = None
     if hasattr(tpl, "forced_hooks"):
         tpl.forced_hooks = None
+    if hasattr(tpl, "controlnet_linked_list"):
+        tpl.controlnet_linked_list = None
+    if hasattr(tpl, "extra_preserved_memory_during_sampling"):
+        tpl.extra_preserved_memory_during_sampling = 0
+    if isinstance(getattr(tpl, "extra_model_patchers_during_sampling", None), list):
+        tpl.extra_model_patchers_during_sampling = []
+    if hasattr(tpl, "extra_concat_condition"):
+        tpl.extra_concat_condition = None
     return tpl
 
 
 def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
     """Build a fresh per-request clone from *cached* with *unet*'s request-scoped options, wrappers, and hooks."""
+    import comfy.model_patcher
     import comfy.utils
+    from comfy.patcher_extension import WrappersMP
 
     reused = cached.clone()
     tier_key = _SHARD_TIER_CALLBACK_KEYS.get(eff_tier)
     keep_opt_keys = _SHARD_TIER_MODEL_OPTION_KEYS.get(eff_tier, ())
+
+    if hasattr(unet, "attention_kernel"):
+        reused.attention_kernel = unet.attention_kernel
 
     reused.model_options = comfy.utils.deepcopy_list_dict(getattr(unet, "model_options", None) or {})
     reused.model_options.setdefault("transformer_options", {})
@@ -1823,33 +1945,6 @@ def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
             reused.model_options[k] = cached_opts[k]
     if eff_tier == "tier2":
         reused.model_options["pipeline_parallel_microbatch"] = _resolve_pp_microbatch_mode(p)
-
-    try:
-        from modules_forge import args_parser, torch_compile
-
-        unet_compile = torch_compile.patcher_wrapper(unet)
-        if isinstance(unet_compile, torch_compile.CompiledApplyModel):
-            cached_mfw = cached_opts.get("model_function_wrapper")
-            if eff_tier == "tier2":
-                if isinstance(cached_mfw, torch_compile.CompiledPPStages):
-                    reused.model_options["model_function_wrapper"] = cached_mfw
-                else:
-                    fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
-                    torch_compile.apply_pp_stages(reused, args_parser.args, family=fam)
-                    upgraded = reused.model_options.get("model_function_wrapper")
-                    if isinstance(upgraded, torch_compile.CompiledPPStages):
-                        cached.model_options["model_function_wrapper"] = upgraded
-            elif eff_tier == "tier3":
-                if isinstance(cached_mfw, torch_compile.CompiledTPRanks):
-                    reused.model_options["model_function_wrapper"] = cached_mfw
-                else:
-                    fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
-                    torch_compile.apply_tp_ranks(reused, args_parser.args, family=fam)
-                    upgraded = reused.model_options.get("model_function_wrapper")
-                    if isinstance(upgraded, torch_compile.CompiledTPRanks):
-                        cached.model_options["model_function_wrapper"] = upgraded
-    except Exception as exc:
-        logger.debug("MultiGPU: cached torch.compile wrapper sync skipped (%s).", exc)
 
     if isinstance(getattr(reused, "wrappers", None), dict):
         new_wrappers = {}
@@ -1901,12 +1996,130 @@ def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
             k: list(v) for k, v in (getattr(unet, "injections", None) or {}).items()
         }
 
+    if hasattr(reused, "hook_patches") and isinstance(getattr(unet, "hook_patches", None), dict):
+        reused.hook_patches = comfy.model_patcher.create_hook_patches_clone(unet.hook_patches)
+    if hasattr(reused, "hook_patches_backup") and hasattr(unet, "hook_patches_backup"):
+        hpb = unet.hook_patches_backup
+        reused.hook_patches_backup = comfy.model_patcher.create_hook_patches_clone(hpb) if hpb else hpb
+    if hasattr(reused, "cached_hook_patches") and isinstance(getattr(unet, "cached_hook_patches", None), dict):
+        reused.cached_hook_patches = {
+            group: dict(patches_map) for group, patches_map in unet.cached_hook_patches.items()
+        }
     if hasattr(reused, "current_hooks") and hasattr(unet, "current_hooks"):
         ch = unet.current_hooks
         reused.current_hooks = ch.clone() if ch is not None and callable(getattr(ch, "clone", None)) else ch
     if hasattr(reused, "forced_hooks") and hasattr(unet, "forced_hooks"):
         fh = unet.forced_hooks
         reused.forced_hooks = fh.clone() if fh is not None and callable(getattr(fh, "clone", None)) else fh
+    if hasattr(reused, "controlnet_linked_list") and hasattr(unet, "controlnet_linked_list"):
+        reused.controlnet_linked_list = unet.controlnet_linked_list
+    if hasattr(reused, "extra_preserved_memory_during_sampling") and hasattr(unet, "extra_preserved_memory_during_sampling"):
+        reused.extra_preserved_memory_during_sampling = unet.extra_preserved_memory_during_sampling
+    if hasattr(reused, "extra_model_patchers_during_sampling") and isinstance(getattr(unet, "extra_model_patchers_during_sampling", None), list):
+        reused.extra_model_patchers_during_sampling = list(unet.extra_model_patchers_during_sampling)
+    if hasattr(reused, "extra_concat_condition") and hasattr(unet, "extra_concat_condition"):
+        reused.extra_concat_condition = unet.extra_concat_condition
+
+    # Synchronize torch.compile state AFTER copying wrappers/object_patches so incoming
+    # monolithic CompiledApplyModel never overwrites active PP/TP compiled trackers, and
+    # Off / eager transitions cleanly clear shared PP/TP compiled runners.
+    try:
+        from modules_forge import args_parser, torch_compile
+
+        disabled = _request_disables_compile(p, torch_compile)
+        unet_compile = None if disabled else torch_compile.patcher_wrapper(unet)
+        want_sharded_compile = (
+            not disabled
+            and isinstance(
+                unet_compile,
+                (torch_compile.CompiledApplyModel, torch_compile.CompiledPPStages, torch_compile.CompiledTPRanks),
+            )
+        )
+        if eff_tier == "tier2":
+            if want_sharded_compile:
+                fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+                expected_settings = torch_compile.settings_key(args_parser.args, fam)
+                expected_mode = torch_compile.effective_mode(args_parser.args)
+                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
+                executor = reused.model_options.get("pipeline_parallel_executor")
+                cached_tracker = cached_opts.get(torch_compile._PP_COMPILE_META_KEY)
+                reusable_tracker = None
+                if _pp_tracker_reusable(cached_tracker, executor, expected_settings, expected_mode, expected_attn, torch_compile):
+                    reusable_tracker = cached_tracker
+                elif _pp_tracker_reusable(unet_compile, executor, expected_settings, expected_mode, expected_attn, torch_compile):
+                    reusable_tracker = unet_compile
+                if reusable_tracker is not None:
+                    if isinstance(getattr(cached, "model_options", None), dict):
+                        cached.model_options[torch_compile._PP_COMPILE_META_KEY] = reusable_tracker
+                        cached.model_options.pop(torch_compile._TP_COMPILE_META_KEY, None)
+                    reused.model_options[torch_compile._PP_COMPILE_META_KEY] = reusable_tracker
+                    reused.model_options.pop(torch_compile._TP_COMPILE_META_KEY, None)
+                    if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                        reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+                else:
+                    upgraded = torch_compile.apply_pp_stages(reused, args_parser.args, family=fam)
+                    if isinstance(upgraded, torch_compile.CompiledPPStages):
+                        upgraded._attention_kernel = expected_attn
+                        if isinstance(getattr(cached, "model_options", None), dict):
+                            cached.model_options[torch_compile._PP_COMPILE_META_KEY] = upgraded
+                            cached.model_options.pop(torch_compile._TP_COMPILE_META_KEY, None)
+                        reused.model_options[torch_compile._PP_COMPILE_META_KEY] = upgraded
+                        reused.model_options.pop(torch_compile._TP_COMPILE_META_KEY, None)
+                    else:
+                        torch_compile._clear_patcher_sharded_compile(cached)
+                        torch_compile._clear_patcher_sharded_compile(reused)
+                    if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                        reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+            else:
+                torch_compile._clear_patcher_sharded_compile(cached)
+                torch_compile._clear_patcher_sharded_compile(reused)
+                if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                    reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+        elif eff_tier == "tier3":
+            if want_sharded_compile:
+                fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+                expected_settings = torch_compile.settings_key(args_parser.args, fam)
+                expected_mode = torch_compile.effective_mode(args_parser.args)
+                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
+                tp_wrapper = getattr(reused, "tp_wrapper", None) or reused.model_options.get("tp_wrapper")
+                cached_tracker = cached_opts.get(torch_compile._TP_COMPILE_META_KEY)
+                reusable_tracker = None
+                if _tp_tracker_reusable(cached_tracker, tp_wrapper, expected_settings, expected_mode, expected_attn, torch_compile):
+                    reusable_tracker = cached_tracker
+                elif _tp_tracker_reusable(unet_compile, tp_wrapper, expected_settings, expected_mode, expected_attn, torch_compile):
+                    reusable_tracker = unet_compile
+                if reusable_tracker is not None:
+                    if isinstance(getattr(cached, "model_options", None), dict):
+                        cached.model_options[torch_compile._TP_COMPILE_META_KEY] = reusable_tracker
+                        cached.model_options.pop(torch_compile._PP_COMPILE_META_KEY, None)
+                    reused.model_options[torch_compile._TP_COMPILE_META_KEY] = reusable_tracker
+                    reused.model_options.pop(torch_compile._PP_COMPILE_META_KEY, None)
+                    if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                        reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+                else:
+                    upgraded = torch_compile.apply_tp_ranks(reused, args_parser.args, family=fam)
+                    if isinstance(upgraded, torch_compile.CompiledTPRanks):
+                        upgraded._attention_kernel = expected_attn
+                        if isinstance(getattr(cached, "model_options", None), dict):
+                            cached.model_options[torch_compile._TP_COMPILE_META_KEY] = upgraded
+                            cached.model_options.pop(torch_compile._PP_COMPILE_META_KEY, None)
+                        reused.model_options[torch_compile._TP_COMPILE_META_KEY] = upgraded
+                        reused.model_options.pop(torch_compile._PP_COMPILE_META_KEY, None)
+                    else:
+                        torch_compile._clear_patcher_sharded_compile(cached)
+                        torch_compile._clear_patcher_sharded_compile(reused)
+                    if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                        reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+            else:
+                torch_compile._clear_patcher_sharded_compile(cached)
+                torch_compile._clear_patcher_sharded_compile(reused)
+                if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                    reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+        elif disabled:
+            if callable(getattr(reused, "remove_wrappers_with_key", None)):
+                reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+    except Exception as exc:
+        logger.debug("MultiGPU: cached torch.compile wrapper sync skipped (%s).", exc)
 
     return reused
 
@@ -2087,13 +2300,13 @@ def infotext_devices(sd_model) -> dict[str, str]:
     return out
 
 
-def load_settings() -> dict[str, str]:
+def load_settings() -> dict[str, Any]:
     """Return device/offloading load-setting fields whenever >= 1 GPU is visible."""
     if not has_gpu():
         return {}
     from modules import shared
 
-    out = {
+    out: dict[str, Any] = {
         "primary_device": str(active_primary_device()),
         "sd_unet_device": normalize_device_option(getattr(shared.opts, "sd_unet_device", "Default")),
         "sd_text_encoder_device": normalize_device_option(getattr(shared.opts, "sd_text_encoder_device", "Default")),
@@ -2112,6 +2325,10 @@ def load_settings() -> dict[str, str]:
             if te_shard_mode in ("tp", "auto"):
                 out["multigpu_tp_balance"] = normalize_tp_balance_setting(
                     getattr(shared.opts, "multigpu_tp_balance", "Auto (Proportional / Asymmetric)")
+                )
+            if te_shard_mode in ("pp", "auto"):
+                out["multigpu_vram_pool_reserve_mb"] = normalize_vram_pool_reserve_mb(
+                    getattr(shared.opts, "multigpu_vram_pool_reserve_mb", 512)
                 )
     return out
 
