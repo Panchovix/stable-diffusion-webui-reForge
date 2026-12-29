@@ -1493,6 +1493,11 @@ def load_settings_changed(model):
             cur_dev = multigpu.normalize_device_option(getattr(shared.opts, key, 'Default'))
             if recorded[key] != cur_dev:
                 return f"it was loaded with {key} {recorded[key]}, the setting is now {cur_dev}"
+    if multigpu.is_available():
+        rec_te_shard = multigpu.normalize_te_shard_mode(recorded.get('multigpu_te_shard_mode', 'Off'))
+        cur_te_shard = multigpu.normalize_te_shard_mode(getattr(shared.opts, 'multigpu_te_shard_mode', 'Off'))
+        if rec_te_shard != cur_te_shard:
+            return f"it was loaded with multigpu_te_shard_mode {rec_te_shard}, the setting is now {cur_te_shard}"
     dtype = forge_loader.unet_dtype_option()
     if recorded['sd_unet_dtype'] != dtype:
         return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"

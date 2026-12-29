@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import copy
 import html
+import importlib
+import inspect
 import logging
 import re
+import sys
 
 import torch
 
@@ -22,21 +25,114 @@ _quick_bar_hide_btn = None
 
 BAR_TITLE = "Offloading / MultiGPU / Devices"
 
+DEVICE_OPTION_KEYS = (
+    "sd_primary_gpu",
+    "sd_unet_device",
+    "sd_text_encoder_device",
+    "sd_vae_device",
+)
+
 OPTION_KEYS = (
     "sd_primary_gpu",
     "sd_unet_device",
     "sd_text_encoder_device",
     "sd_vae_device",
     "multigpu_cfg_split",
+    "multigpu_shard_mode",
+    "multigpu_te_shard_mode",
 )
 
 MULTIGPU_ONLY_KEYS = (
     "sd_primary_gpu",
     "multigpu_cfg_split",
+    "multigpu_shard_mode",
+    "multigpu_te_shard_mode",
 )
+
+SHARD_MODE_CHOICES = [
+    "Off",
+    "Auto (Overflow + Speed)",
+    "Auto (Overflow Only)",
+    "Virtual VRAM Pool (Tier 1)",
+    "Pipeline Parallel (Tier 2)",
+    "Tensor Parallel (Tier 3)",
+]
+
+TE_SHARD_MODE_CHOICES = [
+    "Off",
+    "Auto",
+    "Pipeline Parallel",
+    "Tensor Parallel",
+]
+
+PP_MICROBATCH_CHOICES = [
+    "Auto (1F1B CFG/Batch/Tiles)",
+    "Force Split",
+    "Sequential (VRAM only)",
+]
+
+TP_BALANCE_CHOICES = [
+    "Auto (Proportional / Asymmetric)",
+    "Uniform",
+]
 
 _STARTUP_PRIMARY_DEVICE: torch.device | None = None
 _ACTIVE_PRIMARY_DEVICE: torch.device | None = None
+_P2P_CACHE: dict[tuple[int, int], bool] = {}
+
+_PP_SUPPORTED_FAMILY_PREFIXES = (
+    "moss",
+    "flux",
+    "chroma",
+    "qwenimage",
+    "qwen_image",
+    "krea2",
+    "anima",
+    "cosmospredict2",
+    "wan",
+    "ltx",
+    "ideogram4",
+    "minimax_h3",
+    "acemusicflash",
+    "ace_music_flash",
+    "sd3",
+    "lumina",
+    "hidream",
+    "hunyuan",
+    "sdxl",
+    "sd15",
+    "sd20",
+    "unetmodel",
+    "llama",
+    "qwen35",
+    "gemma",
+    "museglimmer",
+)
+
+_TP_SUPPORTED_FAMILY_PREFIXES = (
+    "moss",
+    "flux",
+    "chroma",
+    "qwenimage",
+    "qwen_image",
+    "krea2",
+    "anima",
+    "cosmospredict2",
+    "wan",
+    "ltx",
+    "ideogram4",
+    "minimax_h3",
+    "sd3",
+    "lumina",
+    "hidream",
+    "hunyuandit",
+    "hunyuanvideo",
+    "hunyuanimage",
+    "llama",
+    "qwen35",
+    "gemma",
+    "museglimmer",
+)
 
 
 def visible_gpu_devices() -> list[torch.device]:
@@ -226,8 +322,457 @@ def multigpu_only_settings_section():
     return (None, BAR_TITLE, "sd")
 
 
+def clear_p2p_cache() -> None:
+    """Clear cached pairwise CUDA P2P accessibility results (primarily for tests)."""
+    _P2P_CACHE.clear()
+
+
+def can_p2p(src: torch.device, dst: torch.device) -> bool:
+    """Return True if *src* can access *dst* via CUDA P2P without ever initializing CUDA."""
+    if src is None or dst is None:
+        return False
+    if isinstance(src, str):
+        src = torch.device(src)
+    if isinstance(dst, str):
+        dst = torch.device(dst)
+    if getattr(src, "type", None) != "cuda" or getattr(dst, "type", None) != "cuda":
+        return False
+    src_idx = src.index
+    dst_idx = dst.index
+    if src_idx is None or dst_idx is None or src_idx == dst_idx:
+        return False
+    key = (int(src_idx), int(dst_idx))
+    cached = _P2P_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if not (torch.cuda.is_initialized() and torch.cuda.is_available()):
+        return False
+    try:
+        supported = bool(torch.cuda.can_device_access_peer(key[0], key[1]))
+    except Exception:
+        supported = False
+    _P2P_CACHE[key] = supported
+    return supported
+
+
+def p2p_access_matrix(devices=None) -> dict[tuple[int, int], bool]:
+    """Return pairwise CUDA P2P access flags for visible (or given) CUDA devices.
+
+    Never initializes CUDA: returns an empty dict when CUDA is not initialized and no
+    pairwise entries are cached.
+    """
+    devs = visible_gpu_devices() if devices is None else list(devices)
+    cuda_devs = [d for d in devs if getattr(d, "type", None) == "cuda" and d.index is not None]
+    if len(cuda_devs) < 2:
+        return {}
+    cuda_ready = bool(torch.cuda.is_initialized() and torch.cuda.is_available())
+    matrix: dict[tuple[int, int], bool] = {}
+    for src in cuda_devs:
+        for dst in cuda_devs:
+            if src.index == dst.index:
+                continue
+            key = (int(src.index), int(dst.index))
+            if key in _P2P_CACHE:
+                matrix[key] = _P2P_CACHE[key]
+            elif cuda_ready:
+                matrix[key] = can_p2p(src, dst)
+    return matrix
+
+
+def normalize_shard_mode(raw) -> str:
+    """Normalize MultiGPU VRAM sharding mode into a canonical token."""
+    if raw is None or raw is False:
+        return "off"
+    if raw is True:
+        return "auto"
+    s = str(raw).strip().lower()
+    if s in ("", "off", "none", "false", "disabled", "0"):
+        return "off"
+    if s in ("auto", "automatic", "auto (overflow + speed)", "auto_speed"):
+        return "auto"
+    if s in ("auto (overflow only)", "auto_overflow", "overflow", "overflow only"):
+        return "auto_overflow"
+    if s in ("virtual vram pool (tier 1)", "virtual vram pool", "tier1", "tier 1", "offload", "pool", "vram_pool"):
+        return "tier1"
+    if s in ("pipeline parallel (tier 2)", "pipeline parallel", "tier2", "tier 2", "pp", "pipeline"):
+        return "tier2"
+    if s in ("tensor parallel (tier 3)", "tensor parallel", "tier3", "tier 3", "tp", "tensor"):
+        return "tier3"
+    return "off"
+
+
+def normalize_te_shard_mode(raw) -> str:
+    """Normalize MultiGPU Text Encoder sharding mode into 'off' | 'auto' | 'pp' | 'tp'."""
+    if raw is None or raw is False:
+        return "off"
+    if raw is True:
+        return "auto"
+    s = str(raw).strip().lower()
+    if s in ("", "off", "none", "false", "disabled", "0"):
+        return "off"
+    if s in ("auto", "automatic"):
+        return "auto"
+    if s in ("pipeline parallel", "pipeline", "pp", "tier2", "tier 2"):
+        return "pp"
+    if s in ("tensor parallel", "tensor", "tp", "tier3", "tier 3"):
+        return "tp"
+    return "off"
+
+
+def normalize_pp_microbatch(raw) -> str:
+    """Normalize Pipeline Parallel microbatching mode into 'auto' | 'force_split' | 'sequential'."""
+    if raw is False:
+        return "sequential"
+    if raw is None or raw is True:
+        return "auto"
+    s = str(raw).strip().lower()
+    if s in ("", "auto", "automatic", "auto (1f1b cfg/batch/tiles)", "1f1b"):
+        return "auto"
+    if s in ("force split", "force_split", "force", "split"):
+        return "force_split"
+    if s in ("sequential (vram only)", "sequential", "vram only", "vram_only", "off", "none", "0"):
+        return "sequential"
+    return "auto"
+
+
+def normalize_tp_balance(raw) -> str:
+    """Normalize Tensor Parallel GPU balance mode into 'auto' | 'uniform'."""
+    if raw is None or isinstance(raw, bool):
+        return "auto"
+    s = str(raw).strip().lower()
+    if s in ("", "auto", "automatic", "auto (proportional / asymmetric)", "proportional", "asymmetric"):
+        return "auto"
+    if s in ("uniform", "equal", "symmetric"):
+        return "uniform"
+    return "auto"
+
+
+def vram_pool_reserve_bytes() -> int:
+    """Return Virtual VRAM peer headroom reserve in bytes (default 512 MiB)."""
+    mb = 512
+    try:
+        from modules import shared
+        raw = getattr(shared.opts, "multigpu_vram_pool_reserve_mb", 512)
+        if raw is not None:
+            mb = int(raw)
+    except Exception:
+        mb = 512
+    return max(0, mb) * 1024 * 1024
+
+
+def resolve_shard_devices(primary_device=None, raw_opt=None, exclude_devices=()) -> list[torch.device]:
+    """Resolve ordered, deduplicated GPU devices for MultiGPU VRAM sharding."""
+    gpus = visible_gpu_devices()
+    if not gpus:
+        return []
+
+    if primary_device is None:
+        primary = active_primary_device()
+    elif isinstance(primary_device, str):
+        primary = torch.device(primary_device)
+    else:
+        primary = primary_device
+    primary_is_gpu = primary is not None and getattr(primary, "type", None) not in ("cpu", None)
+
+    excluded = {
+        torch.device(d) if isinstance(d, str) else d
+        for d in (exclude_devices or ())
+        if d is not None
+    }
+
+    if raw_opt is None:
+        try:
+            from modules import shared
+            raw_opt = getattr(shared.opts, "multigpu_shard_devices", "Auto (All GPUs)")
+        except Exception:
+            raw_opt = "Auto (All GPUs)"
+
+    if isinstance(raw_opt, (list, tuple)):
+        tokens = [str(item).strip() for item in raw_opt if item is not None and str(item).strip()]
+        is_auto = not tokens
+    else:
+        s = "" if raw_opt is None else str(raw_opt).strip()
+        low = s.lower()
+        is_auto = low in ("", "auto", "auto (all gpus)", "all", "default", "automatic")
+        tokens = [] if is_auto else [tok.strip() for tok in s.split(",") if tok.strip()]
+
+    ordered: list[torch.device] = []
+    if is_auto:
+        if primary_is_gpu and primary in gpus:
+            ordered.append(primary)
+        for d in gpus:
+            if d not in ordered:
+                ordered.append(d)
+    else:
+        first_explicit_gpu: torch.device | None = None
+        for idx, tok in enumerate(tokens):
+            canon = normalize_device_option(tok)
+            if canon == "default":
+                dev = primary if (primary_is_gpu and primary in gpus) else None
+            else:
+                dev = resolve_device(tok, allow_cpu=False)
+            if dev is None or getattr(dev, "type", None) in ("cpu", None):
+                continue
+            if idx == 0 and canon != "default":
+                first_explicit_gpu = dev
+            if dev not in ordered:
+                ordered.append(dev)
+        if primary_is_gpu and primary in gpus:
+            if primary in ordered:
+                ordered.remove(primary)
+                ordered.insert(0, primary)
+            elif ordered and first_explicit_gpu is None:
+                ordered.insert(0, primary)
+
+    return [
+        d for d in ordered
+        if d not in excluded and getattr(d, "type", None) not in ("cpu", None)
+    ]
+
+
+def _is_nccl_available(is_windows: bool) -> bool:
+    if is_windows:
+        return False
+    return hasattr(torch.cuda, "nccl") and hasattr(torch._C, "_nccl_all_reduce")
+
+
+def _infer_model_family_name(p, unet, family=None) -> str | None:
+    if family is not None:
+        if isinstance(family, str):
+            return family
+        return getattr(family, "cls", None) or getattr(family, "name", None) or type(family).__name__
+    if p is not None:
+        fam = getattr(getattr(p, "sd_model", None), "family", None)
+        if fam is not None:
+            if isinstance(fam, str):
+                return fam
+            return getattr(fam, "cls", None) or getattr(fam, "name", None) or type(fam).__name__
+    if unet is not None:
+        inner = getattr(unet, "model", None)
+        if inner is not None:
+            mc = getattr(inner, "model_config", None)
+            if mc is not None and type(mc).__name__ not in ("object", "SimpleNamespace"):
+                return type(mc).__name__
+            dm = getattr(inner, "diffusion_model", None)
+            if dm is not None and type(dm).__name__ not in ("Module", "Linear", "Sequential", "SimpleNamespace", "object"):
+                return type(dm).__name__
+            if type(inner).__name__ not in ("Module", "Linear", "Sequential", "SimpleNamespace", "object"):
+                return type(inner).__name__
+    return None
+
+
+def _model_supports_pp(family_name: str | None, unet, *, family=None) -> bool:
+    try:
+        mod = importlib.import_module("modules_forge.pipeline_parallel")
+        fn = getattr(mod, "supports_model", None) or getattr(mod, "supports_pp_diffusion", None)
+        if callable(fn):
+            try:
+                return bool(fn(unet, family=family))
+            except TypeError:
+                return bool(fn(unet))
+    except ImportError:
+        pass
+    if not family_name:
+        return False
+    low = family_name.strip().lower()
+    return any(low.startswith(prefix) for prefix in _PP_SUPPORTED_FAMILY_PREFIXES)
+
+
+def _model_supports_tp(family_name: str | None, unet, *, family=None) -> bool:
+    try:
+        mod = importlib.import_module("modules_forge.tp_sharding")
+        fn = getattr(mod, "supports_model", None)
+        if callable(fn):
+            return bool(fn(unet, family=family))
+    except ImportError:
+        pass
+    if not family_name:
+        return False
+    low = family_name.strip().lower()
+    return any(low.startswith(prefix) for prefix in _TP_SUPPORTED_FAMILY_PREFIXES)
+
+
+def _is_tiled_request(p, unet) -> bool:
+    if p is not None:
+        if getattr(p, "is_tiled", False) or getattr(p, "tiled_diffusion", False) or getattr(p, "multidiffusion_enabled", False):
+            return True
+        extra = getattr(p, "extra_generation_params", None)
+        if isinstance(extra, dict) and (extra.get("multidiffusion_enabled") or extra.get("Tiled Diffusion")):
+            return True
+    if unet is not None:
+        opts = getattr(unet, "model_options", None)
+        if isinstance(opts, dict) and opts.get("tiled_diffusion"):
+            return True
+    return False
+
+
+def resolve_effective_shard_mode(
+    p,
+    unet,
+    *,
+    family=None,
+    model_bytes=None,
+    free_primary_bytes=None,
+    is_windows=None,
+    nccl_available=None,
+    p2p_all=None,
+    supports_pp=None,
+    supports_tp=None,
+) -> tuple[str, list[torch.device]]:
+    """Resolve effective MultiGPU sharding tier ('off' | 'tier1' | 'tier2' | 'tier3') and device list."""
+    raw_mode = getattr(p, "multigpu_shard_mode", None) if p is not None else None
+    if raw_mode is None:
+        try:
+            from modules import shared
+            raw_mode = getattr(shared.opts, "multigpu_shard_mode", "Off")
+        except Exception:
+            raw_mode = "Off"
+    mode = normalize_shard_mode(raw_mode)
+    if mode == "off":
+        return ("off", [])
+
+    primary = getattr(unet, "load_device", None) if unet is not None else None
+    if primary is None:
+        primary = active_primary_device()
+    if primary is None or getattr(primary, "type", None) == "cpu":
+        return ("off", [])
+
+    exclude: list[torch.device] = []
+    if unet is not None and callable(getattr(unet, "get_additional_models_with_key", None)):
+        for clone in unet.get_additional_models_with_key("multigpu") or ():
+            cdev = getattr(clone, "load_device", None)
+            if cdev is not None and cdev != primary:
+                exclude.append(cdev)
+
+    raw_devices = getattr(p, "multigpu_shard_devices", None) if p is not None else None
+    devices = resolve_shard_devices(primary_device=primary, raw_opt=raw_devices, exclude_devices=exclude)
+    if len(devices) < 2:
+        return ("off", [])
+
+    if mode == "auto_overflow":
+        if model_bytes is None and unet is not None and callable(getattr(unet, "model_size", None)):
+            try:
+                model_bytes = int(unet.model_size())
+            except Exception:
+                model_bytes = None
+        if free_primary_bytes is None:
+            if getattr(primary, "type", None) != "cuda" or (torch.cuda.is_initialized() and torch.cuda.is_available()):
+                try:
+                    free_primary_bytes = int(comfy.model_management.get_free_memory(primary))
+                except Exception:
+                    free_primary_bytes = None
+        if (
+            model_bytes is not None
+            and free_primary_bytes is not None
+            and (model_bytes + vram_pool_reserve_bytes() <= free_primary_bytes)
+        ):
+            return ("off", [])
+
+    fam_name = _infer_model_family_name(p, unet, family=family)
+    eff_supports_pp = bool(supports_pp) if supports_pp is not None else _model_supports_pp(fam_name, unet, family=family)
+    eff_supports_tp = bool(supports_tp) if supports_tp is not None else _model_supports_tp(fam_name, unet, family=family)
+
+    if mode == "tier1":
+        return ("tier1", devices)
+    if mode == "tier2":
+        if eff_supports_pp:
+            return ("tier2", devices)
+        logger.warning(
+            "MultiGPU: Pipeline Parallel (Tier 2) is not supported for %s; falling back to Virtual VRAM Pool (Tier 1).",
+            fam_name or "this model",
+        )
+        return ("tier1", devices)
+    if mode == "tier3":
+        if eff_supports_tp:
+            return ("tier3", devices)
+        if eff_supports_pp:
+            logger.warning(
+                "MultiGPU: Tensor Parallel (Tier 3) is not supported for %s; falling back to Pipeline Parallel (Tier 2).",
+                fam_name or "this model",
+            )
+            return ("tier2", devices)
+        logger.warning(
+            "MultiGPU: Tensor Parallel (Tier 3) is not supported for %s; falling back to Virtual VRAM Pool (Tier 1).",
+            fam_name or "this model",
+        )
+        return ("tier1", devices)
+
+    # Auto crossover ("auto" or overflowing "auto_overflow")
+    eff_is_windows = (sys.platform == "win32") if is_windows is None else bool(is_windows)
+    eff_nccl = _is_nccl_available(eff_is_windows) if nccl_available is None else bool(nccl_available)
+    if p2p_all is None:
+        eff_p2p_all = len(devices) >= 2 and all(can_p2p(a, b) for a in devices for b in devices if a != b)
+    else:
+        eff_p2p_all = bool(p2p_all)
+
+    raw_cfg = getattr(p, "cfg_scale", None) if p is not None else None
+    try:
+        cfg = float(raw_cfg) if raw_cfg is not None else 7.0
+    except (TypeError, ValueError):
+        cfg = 7.0
+
+    raw_bs = getattr(p, "batch_size", None) if p is not None else None
+    try:
+        batch_size = max(1, int(raw_bs)) if raw_bs is not None else 1
+    except (TypeError, ValueError):
+        batch_size = 1
+
+    tiled = _is_tiled_request(p, unet)
+
+    if (
+        not eff_is_windows
+        and eff_nccl
+        and eff_p2p_all
+        and cfg <= 1.0
+        and batch_size == 1
+        and not tiled
+        and eff_supports_tp
+    ):
+        return ("tier3", devices)
+    if eff_supports_pp:
+        return ("tier2", devices)
+    return ("tier1", devices)
+
+
+def wants_classic_patcher(role: str = "diffusion") -> bool:
+    """Return True when active MultiGPU sharding settings require a classic (non-dynamic) patcher."""
+    if not is_available():
+        return False
+    try:
+        from modules import shared
+        opts = shared.opts
+    except Exception:
+        return False
+    r = str(role or "diffusion").strip().lower()
+    if r in ("text_encoder", "te", "clip"):
+        return normalize_te_shard_mode(getattr(opts, "multigpu_te_shard_mode", "Off")) != "off"
+    mode = normalize_shard_mode(getattr(opts, "multigpu_shard_mode", "Off"))
+    return mode in ("tier2", "tier3")
+
+
+def ensure_classic_patcher_for_sharding(unet):
+    """Return a non-dynamic ModelPatcher suitable for PP/TP sharding, hot-switching from DynamicVRAM if needed."""
+    if unet is None or not callable(getattr(unet, "is_dynamic", None)) or not unet.is_dynamic():
+        return unet
+    if callable(getattr(unet, "get_non_dynamic_delegate", None)):
+        try:
+            return unet.get_non_dynamic_delegate()
+        except Exception as e:
+            logger.debug("MultiGPU: get_non_dynamic_delegate failed (%s); falling back to clone(disable_dynamic=True).", e)
+    from modules_forge.unet_patcher import cast_to_archived_model_dtypes
+
+    classic = unet.clone(disable_dynamic=True)
+    if hasattr(classic.model, "state_dict"):
+        with torch.inference_mode(False):
+            cast_to_archived_model_dtypes(classic.model)
+        classic.size = comfy.model_management.module_size(classic.model)
+    classic.hook_backup = {}
+    classic.parent = None
+    return classic
+
+
 def gpu_summary_html() -> str:
-    """Render compact HTML summary of visible GPUs and active primary device."""
+    """Render compact HTML summary of visible GPUs, active primary device, and P2P/sharding status."""
     gpus = visible_gpu_devices()
     if not gpus:
         return ""
@@ -239,10 +784,39 @@ def gpu_summary_html() -> str:
         label = html.escape(device_choice_label(idx, dev))
         badge = " <b>[Primary]</b>" if (multi and dev == primary) else ""
         items.append(f"<li><code>{label}</code>{badge}</li>")
+    status_parts: list[str] = []
+    if multi:
+        p2p_matrix = p2p_access_matrix(gpus)
+        if p2p_matrix:
+            total_pairs = len(p2p_matrix)
+            ok_pairs = sum(1 for v in p2p_matrix.values() if v)
+            if ok_pairs == total_pairs:
+                status_parts.append(f"P2P: direct ({ok_pairs}/{total_pairs} pairs)")
+            elif ok_pairs > 0:
+                status_parts.append(f"P2P: partial ({ok_pairs}/{total_pairs} pairs)")
+            else:
+                status_parts.append("P2P: unavailable (host-staged)")
+        try:
+            from modules import shared
+            raw_shard = getattr(shared.opts, "multigpu_shard_mode", "Off")
+            raw_te_shard = getattr(shared.opts, "multigpu_te_shard_mode", "Off")
+        except Exception:
+            raw_shard = "Off"
+            raw_te_shard = "Off"
+        if normalize_shard_mode(raw_shard) != "off":
+            status_parts.append(f"Sharding: {html.escape(str(raw_shard))}")
+        if normalize_te_shard_mode(raw_te_shard) != "off":
+            status_parts.append(f"TE Sharding: {html.escape(str(raw_te_shard))}")
+    status_html = (
+        f"<div style='margin: 0.25em 0 0.25em 0; font-size: 0.9em;'>{' | '.join(status_parts)}</div>"
+        if status_parts
+        else ""
+    )
     return (
         "<div class='settings-info'>"
         f"<strong>{heading}</strong>"
         f"<ul style='margin: 0.25em 0 0.5em 1.25em;'>{''.join(items)}</ul>"
+        f"{status_html}"
         "</div>"
     )
 
@@ -702,8 +1276,561 @@ def apply_cfg_split(p, unet):
     return cloned
 
 
+def _is_legacy_3arg_apply(apply_fn, modern_param_names: tuple[str, ...]) -> bool:
+    try:
+        sig = inspect.signature(apply_fn)
+    except (TypeError, ValueError):
+        return False
+    params = list(sig.parameters.values())
+    has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params)
+    pos_params = [
+        param for param in params
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return (
+        not has_var_kw
+        and len(pos_params) == 3
+        and not any(name in sig.parameters for name in modern_param_names)
+    )
+
+
+def _apply_tier1_vram_pool(p, unet, shard_devices):
+    display_name = "Virtual VRAM Pool (Tier 1)"
+    try:
+        mod = importlib.import_module("modules_forge.vram_pool")
+    except ImportError:
+        logger.info("MultiGPU: %s backend (modules_forge.vram_pool) is not yet available; continuing without sharding.", display_name)
+        return unet
+    apply_fn = next((getattr(mod, fn, None) for fn in ("apply_vram_pool", "apply") if callable(getattr(mod, fn, None))), None)
+    if apply_fn is None:
+        logger.info("MultiGPU: %s backend (modules_forge.vram_pool) has no apply entrypoint; continuing without sharding.", display_name)
+        return unet
+
+    if _is_legacy_3arg_apply(apply_fn, ("reserve_bytes", "pool_devices", "patcher")):
+        sharded = apply_fn(p, unet, shard_devices)
+        if sharded is None:
+            return unet
+        if p is not None and getattr(p, "extra_generation_params", None) is not None:
+            p.extra_generation_params["MultiGPU sharding"] = f"{display_name} ({len(shard_devices)} GPUs)"
+        return sharded
+
+    primary = getattr(unet, "load_device", None)
+    pool_devices = [d for d in shard_devices if d != primary] if primary is not None else list(shard_devices[1:])
+    if not pool_devices:
+        return unet
+    sharded = apply_fn(unet, pool_devices, reserve_bytes=vram_pool_reserve_bytes(), p=p)
+    if sharded is None:
+        return unet
+    plan = getattr(sharded, "peer_offload_plan", None)
+    overflow = getattr(plan, "overflow_blocks", None) if plan is not None else None
+    if plan is not None and overflow:
+        active_devs = None
+        if callable(getattr(plan, "active_devices", None)):
+            try:
+                active_devs = plan.active_devices()
+            except Exception:
+                active_devs = None
+        n_gpus = len(active_devs) if active_devs else len(shard_devices)
+        if p is not None and getattr(p, "extra_generation_params", None) is not None:
+            p.extra_generation_params["MultiGPU sharding"] = f"{display_name} ({n_gpus} GPUs)"
+    return sharded
+
+
+def _resolve_pp_microbatch_mode(p=None) -> str:
+    raw = getattr(p, "multigpu_pp_microbatch", None) if p is not None else None
+    if raw is None:
+        try:
+            from modules import shared
+            raw = getattr(shared.opts, "multigpu_pp_microbatch", "Auto (1F1B CFG/Batch/Tiles)")
+        except Exception:
+            raw = "Auto (1F1B CFG/Batch/Tiles)"
+    return normalize_pp_microbatch(raw)
+
+
+def _resolve_tp_balance_and_weights(p=None, num_devices: int | None = None) -> tuple[str, list[float] | None]:
+    raw = getattr(p, "multigpu_tp_balance", None) if p is not None else None
+    if raw is None:
+        try:
+            from modules import shared
+            raw = getattr(shared.opts, "multigpu_tp_balance", "Auto (Proportional / Asymmetric)")
+        except Exception:
+            raw = "Auto (Proportional / Asymmetric)"
+    if isinstance(raw, str):
+        s = raw.strip()
+        parts = [tok.strip() for tok in re.split(r"[:,\s/]+", s) if tok.strip()]
+        if len(parts) >= 2:
+            try:
+                weights = [float(tok) for tok in parts]
+            except ValueError:
+                weights = []
+            if len(weights) >= 2 and all(w > 0 for w in weights):
+                if num_devices is None or len(weights) == num_devices:
+                    return ("auto", weights)
+    return (normalize_tp_balance(raw), None)
+
+
+def _resolve_tp_balance_mode(p=None) -> str:
+    mode, _ = _resolve_tp_balance_and_weights(p)
+    return mode
+
+
+def _shard_state_anchors(unet) -> list:
+    anchors = []
+    seen_patchers: set[int] = set()
+    cur = unet
+    while cur is not None and id(cur) not in seen_patchers:
+        seen_patchers.add(id(cur))
+        candidates = [getattr(cur, "model", None)]
+        del_val = getattr(cur, "non_dynamic_delegate_model", None)
+        if del_val is not None:
+            candidates.append(del_val[0] if isinstance(del_val, tuple) and del_val else del_val)
+        nd_root = getattr(cur, "_non_dynamic_root_patcher", None)
+        if nd_root is not None:
+            candidates.append(getattr(nd_root, "model", None))
+        for obj in candidates:
+            if obj is not None and not any(obj is existing for existing in anchors):
+                anchors.append(obj)
+        cur = getattr(cur, "parent", None)
+    return anchors
+
+
+def _get_active_shard_state(unet) -> dict | None:
+    for anchor in _shard_state_anchors(unet):
+        state = getattr(anchor, "_active_multigpu_shard_state", None)
+        if isinstance(state, dict):
+            return state
+    return None
+
+
+def _set_active_shard_state(unet, state: dict | None, extra_anchor=None) -> None:
+    anchors = list(_shard_state_anchors(unet))
+    if extra_anchor is not None:
+        for obj in _shard_state_anchors(extra_anchor):
+            if not any(obj is existing for existing in anchors):
+                anchors.append(obj)
+    for anchor in anchors:
+        try:
+            if state is None:
+                if hasattr(anchor, "_active_multigpu_shard_state"):
+                    delattr(anchor, "_active_multigpu_shard_state")
+            else:
+                setattr(anchor, "_active_multigpu_shard_state", state)
+        except Exception:
+            pass
+
+
+def _clear_active_diffusion_sharding(unet):
+    """Unshard any previously active Tier 1/2/3 state attached to *unet* or its shared BaseModel."""
+    if unet is None:
+        return unet
+    state = _get_active_shard_state(unet)
+    cached = state.get("patcher") if state is not None else None
+    targets = []
+    if cached is not None:
+        targets.append(cached)
+    if not any(t is unet for t in targets):
+        targets.append(unet)
+
+    for target in targets:
+        if getattr(target, "tp_wrapper", None) is not None or (
+            isinstance(getattr(target, "model_options", None), dict) and "tp_wrapper" in target.model_options
+        ):
+            try:
+                from modules_forge import tp_sharding
+                tp_sharding.unshard_tp_model(target)
+            except Exception as exc:
+                logger.debug("MultiGPU: unshard_tp_model cleanup skipped (%s).", exc)
+        if getattr(target, "shard_plan", None) is not None or (
+            isinstance(getattr(target, "model_options", None), dict) and "pipeline_parallel_executor" in target.model_options
+        ):
+            try:
+                from modules_forge import pipeline_parallel
+                pipeline_parallel.unshard_diffusion_model(target)
+            except Exception as exc:
+                logger.debug("MultiGPU: unshard_diffusion_model cleanup skipped (%s).", exc)
+        if getattr(target, "peer_offload_plan", None) is not None or getattr(target, "peer_backup", None):
+            try:
+                from modules_forge import vram_pool
+                vram_pool.unshard_vram_pool(target)
+            except Exception as exc:
+                logger.debug("MultiGPU: unshard_vram_pool cleanup skipped (%s).", exc)
+
+    # Also ensure BaseModel.diffusion_model is not left pointing at a TP wrapper even if patcher was re-cloned.
+    for target in targets:
+        for anchor in _shard_state_anchors(target):
+            dm = getattr(anchor, "diffusion_model", None)
+            if dm is not None and getattr(dm, "_is_tp_wrapper", False) and hasattr(dm, "restore_target"):
+                try:
+                    dm.stop_pool()
+                    dm.restore_target()
+                except Exception:
+                    pass
+
+    # Evict retired sharded clone from comfy.model_management.current_loaded_models so peer VRAM frees immediately.
+    if cached is not None and cached is not unet:
+        try:
+            import comfy.model_management as _mm
+            removed_any = False
+            for lm in list(_mm.current_loaded_models):
+                lm_model = getattr(lm, "model", None)
+                if lm_model is cached or (lm_model is not None and lm_model == cached):
+                    lm.model_unload()
+                    if lm in _mm.current_loaded_models:
+                        _mm.current_loaded_models.remove(lm)
+                    removed_any = True
+            if removed_any:
+                _mm.soft_empty_cache()
+        except Exception as exc:
+            logger.debug("MultiGPU: unloading retired sharded patcher skipped (%s).", exc)
+
+    _set_active_shard_state(unet, None, extra_anchor=cached)
+    return unet
+
+
+def _apply_tier2_pipeline_parallel(p, unet, shard_devices):
+    display_name = "Pipeline Parallel (Tier 2)"
+    try:
+        mod = importlib.import_module("modules_forge.pipeline_parallel")
+    except ImportError:
+        logger.info("MultiGPU: %s backend (modules_forge.pipeline_parallel) is not yet available; downgrading to Tier 1.", display_name)
+        return _apply_tier1_vram_pool(p, unet, shard_devices)
+
+    supports_fn = getattr(mod, "supports_pp_diffusion", None) or getattr(mod, "supports_model", None)
+    if callable(supports_fn):
+        try:
+            supported = bool(supports_fn(unet))
+        except Exception:
+            supported = False
+        if not supported:
+            logger.warning("MultiGPU: Pipeline Parallel (Tier 2) does not support this model; downgrading to Virtual VRAM Pool (Tier 1).")
+            return _apply_tier1_vram_pool(p, unet, shard_devices)
+
+    apply_fn = next((getattr(mod, fn, None) for fn in ("apply_pipeline_parallel", "apply") if callable(getattr(mod, fn, None))), None)
+    if apply_fn is None:
+        logger.info("MultiGPU: %s backend (modules_forge.pipeline_parallel) has no apply entrypoint; downgrading to Tier 1.", display_name)
+        return _apply_tier1_vram_pool(p, unet, shard_devices)
+
+    if _is_legacy_3arg_apply(apply_fn, ("reserve_bytes", "stage_devices", "patcher", "microbatch_mode")):
+        target_unet = ensure_classic_patcher_for_sharding(unet)
+        sharded = apply_fn(p, target_unet, shard_devices)
+    else:
+        microbatch_mode = _resolve_pp_microbatch_mode(p)
+        sharded = apply_fn(
+            unet,
+            shard_devices,
+            reserve_bytes=vram_pool_reserve_bytes(),
+            p=p,
+            microbatch_mode=microbatch_mode,
+        )
+
+    if sharded is None:
+        logger.warning("MultiGPU: Pipeline Parallel (Tier 2) declined to shard; downgrading to Virtual VRAM Pool (Tier 1).")
+        return _apply_tier1_vram_pool(p, unet, shard_devices)
+
+    plan = getattr(sharded, "shard_plan", None)
+    # If torch.compile attached a monolithic CompiledApplyModel during reconcile(),
+    # replace it with per-shard PipelineStageModule compilation now that PP is active.
+    try:
+        from modules_forge import args_parser, torch_compile
+        prev_compile = torch_compile.patcher_wrapper(sharded) or torch_compile.patcher_wrapper(unet)
+        if isinstance(prev_compile, torch_compile.CompiledApplyModel):
+            fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+            torch_compile.apply_pp_stages(sharded, args_parser.args, family=fam)
+    except Exception as exc:
+        logger.debug("MultiGPU: per-stage torch.compile upgrade skipped (%s).", exc)
+    active_devs = None
+    if plan is not None and callable(getattr(plan, "active_devices", None)):
+        try:
+            active_devs = plan.active_devices()
+        except Exception:
+            active_devs = None
+    n_gpus = len(active_devs) if active_devs else len(shard_devices)
+    if p is not None and getattr(p, "extra_generation_params", None) is not None:
+        p.extra_generation_params["MultiGPU sharding"] = f"{display_name} ({n_gpus} GPUs)"
+    return sharded
+
+
+def _apply_tier3_tensor_parallel(p, unet, shard_devices):
+    mod_name = "modules_forge.tp_sharding"
+    display_name = "Tensor Parallel (Tier 3)"
+    try:
+        mod = importlib.import_module(mod_name)
+    except ImportError:
+        logger.info("MultiGPU: %s backend (%s) is not yet available; downgrading to Tier 2.", display_name, mod_name)
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+
+    supports_fn = getattr(mod, "supports_model", None) or getattr(mod, "supports_tp_diffusion", None)
+    if callable(supports_fn):
+        try:
+            supported = bool(supports_fn(unet))
+        except Exception:
+            supported = False
+        if not supported:
+            logger.warning("MultiGPU: Tensor Parallel (Tier 3) does not support this model; downgrading to Pipeline Parallel (Tier 2).")
+            return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+
+    apply_fn = next((getattr(mod, fn, None) for fn in ("apply_tensor_parallel", "apply") if callable(getattr(mod, fn, None))), None)
+    if apply_fn is None:
+        logger.info("MultiGPU: %s backend (%s) has no apply entrypoint; downgrading to Tier 2.", display_name, mod_name)
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+
+    if _is_legacy_3arg_apply(apply_fn, ("balance_mode", "device_weights", "force_comm_backend", "patcher", "devices")):
+        target_unet = ensure_classic_patcher_for_sharding(unet)
+        sharded = apply_fn(p, target_unet, shard_devices)
+    else:
+        balance_mode, custom_weights = _resolve_tp_balance_and_weights(p, num_devices=len(shard_devices))
+        call_kw = {
+            "balance_mode": balance_mode,
+            "p": p,
+        }
+        if custom_weights is not None:
+            try:
+                sig_p = inspect.signature(apply_fn).parameters
+                if "device_weights" in sig_p or any(v.kind == inspect.Parameter.VAR_KEYWORD for v in sig_p.values()):
+                    call_kw["device_weights"] = custom_weights
+            except (TypeError, ValueError):
+                pass
+        sharded = apply_fn(
+            unet,
+            shard_devices,
+            **call_kw,
+        )
+
+    if sharded is None:
+        logger.warning("MultiGPU: Tensor Parallel (Tier 3) declined to shard; downgrading to Pipeline Parallel (Tier 2).")
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+
+    # If torch.compile attached a monolithic CompiledApplyModel during reconcile(),
+    # replace it with per-rank TP compilation now that TP is active.
+    try:
+        from modules_forge import args_parser, torch_compile
+        prev_compile = torch_compile.patcher_wrapper(sharded) or torch_compile.patcher_wrapper(unet)
+        if isinstance(prev_compile, torch_compile.CompiledApplyModel):
+            fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+            torch_compile.apply_tp_ranks(sharded, args_parser.args, family=fam)
+    except Exception as exc:
+        logger.debug("MultiGPU: per-rank TP torch.compile upgrade skipped (%s).", exc)
+
+    plan = getattr(sharded, "tp_plan", None)
+    active_devs = None
+    if plan is not None and callable(getattr(plan, "active_devices", None)):
+        try:
+            active_devs = plan.active_devices()
+        except Exception:
+            active_devs = None
+    n_gpus = len(active_devs) if active_devs else len(shard_devices)
+    if p is not None and getattr(p, "extra_generation_params", None) is not None:
+        p.extra_generation_params["MultiGPU sharding"] = f"{display_name} ({n_gpus} GPUs)"
+    return sharded
+
+
+def _desired_shard_signature(p, unet, tier: str, shard_devices: list[torch.device]) -> tuple:
+    import os
+    devs_key = tuple(str(d) for d in shard_devices)
+    patches_uuid = getattr(unet, "patches_uuid", None)
+    obj_patches = getattr(unet, "object_patches", None)
+    ms_patch_id = id(obj_patches["model_sampling"]) if isinstance(obj_patches, dict) and "model_sampling" in obj_patches else None
+    if tier == "tier1":
+        submode = (vram_pool_reserve_bytes(), os.environ.get("REFORGE_VRAM_POOL_PRIMARY_CAP_MB", "").strip())
+    elif tier == "tier2":
+        submode = (vram_pool_reserve_bytes(), _resolve_pp_microbatch_mode(p))
+    elif tier == "tier3":
+        b_mode, c_weights = _resolve_tp_balance_and_weights(p, num_devices=len(shard_devices))
+        submode = (b_mode, tuple(c_weights) if c_weights is not None else None)
+    else:
+        submode = None
+    return (tier, devs_key, submode, patches_uuid, ms_patch_id)
+
+
+def _cached_sharded_patcher_valid(prev_state: dict, unet) -> bool:
+    cached = prev_state.get("patcher")
+    cached_model = getattr(cached, "model", None)
+    if cached is None or cached_model is None:
+        return False
+    valid_models = _shard_state_anchors(unet)
+    if not any(cached_model is m for m in valid_models):
+        return False
+    eff_tier = prev_state.get("eff_tier")
+    if eff_tier == "tier3":
+        return getattr(cached, "tp_wrapper", None) is not None
+    if eff_tier == "tier2":
+        opts = getattr(cached, "model_options", None) or {}
+        return getattr(cached, "shard_plan", None) is not None and opts.get("pipeline_parallel_executor") is not None
+    if eff_tier == "tier1":
+        return getattr(cached, "peer_offload_plan", None) is not None
+    return False
+
+
+def _log_multigpu_vram_summary(label: str, devices) -> None:
+    """Log per-GPU allocated/peak and driver used/total VRAM in GiB only when multi-GPU sharding is attached on CUDA."""
+    devs = list(devices or ())
+    if len(devs) < 2:
+        return
+    if not (torch.cuda.is_initialized() and torch.cuda.is_available()):
+        return
+    parts: list[str] = []
+    for d in devs:
+        if getattr(d, "type", None) != "cuda":
+            continue
+        try:
+            alloc_gib = torch.cuda.memory_allocated(d) / (1024 ** 3)
+            peak_gib = torch.cuda.max_memory_allocated(d) / (1024 ** 3)
+            free_b, total_b = torch.cuda.mem_get_info(d)
+            used_gib = (total_b - free_b) / (1024 ** 3)
+            total_gib = total_b / (1024 ** 3)
+            parts.append(f"{d}: alloc={alloc_gib:.2f}GiB peak={peak_gib:.2f}GiB used={used_gib:.2f}/{total_gib:.2f}GiB")
+        except Exception:
+            continue
+    if parts:
+        msg = f"MultiGPU VRAM summary ({label}): {' | '.join(parts)}"
+        logger.info(msg)
+        print(msg, flush=True)
+
+
+def apply_multigpu(p, unet):
+    """Unified MultiGPU diffusion entrypoint: applies CFG Split first, then VRAM sharding."""
+    if unet is None:
+        return unet
+    if cfg_split_max_gpus(p) >= 2:
+        unet = apply_cfg_split(p, unet)
+
+    tier, shard_devices = resolve_effective_shard_mode(p, unet)
+    if tier == "off" or len(shard_devices) < 2:
+        return _clear_active_diffusion_sharding(unet)
+
+    sig = _desired_shard_signature(p, unet, tier, shard_devices)
+    prev_state = _get_active_shard_state(unet)
+    if prev_state is not None and prev_state.get("sig") == sig and _cached_sharded_patcher_valid(prev_state, unet):
+        cached = prev_state["patcher"]
+        label = prev_state.get("infotext_label")
+        if label and p is not None and getattr(p, "extra_generation_params", None) is not None:
+            p.extra_generation_params["MultiGPU sharding"] = label
+        return cached
+
+    if prev_state is not None or getattr(unet, "tp_wrapper", None) is not None or getattr(unet, "shard_plan", None) is not None or getattr(unet, "peer_offload_plan", None) is not None:
+        unet = _clear_active_diffusion_sharding(unet)
+
+    orig_unet = unet
+    if tier == "tier1":
+        sharded = _apply_tier1_vram_pool(p, unet, shard_devices)
+    elif tier == "tier2":
+        sharded = _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+    else:
+        sharded = _apply_tier3_tensor_parallel(p, unet, shard_devices)
+
+    eff_tier = None
+    if getattr(sharded, "tp_wrapper", None) is not None:
+        eff_tier = "tier3"
+    elif getattr(sharded, "shard_plan", None) is not None and (getattr(sharded, "model_options", None) or {}).get("pipeline_parallel_executor") is not None:
+        eff_tier = "tier2"
+    elif getattr(sharded, "peer_offload_plan", None) is not None:
+        eff_tier = "tier1"
+
+    if eff_tier is not None:
+        label = None
+        if p is not None and isinstance(getattr(p, "extra_generation_params", None), dict):
+            label = p.extra_generation_params.get("MultiGPU sharding")
+        _set_active_shard_state(orig_unet, {
+            "sig": sig,
+            "patcher": sharded,
+            "eff_tier": eff_tier,
+            "infotext_label": label,
+        }, extra_anchor=sharded)
+        _log_multigpu_vram_summary(eff_tier, shard_devices)
+    return sharded
+
+
+def apply_te_sharding(clip, family=None):
+    """Apply configured MultiGPU sharding (PP or TP) to a text encoder CLIP wrapper when available."""
+    if clip is None or not is_available():
+        return clip
+    try:
+        from modules import shared
+        raw_mode = getattr(shared.opts, "multigpu_te_shard_mode", "Off")
+    except Exception:
+        raw_mode = "Off"
+    mode = normalize_te_shard_mode(raw_mode)
+    if mode == "off":
+        return clip
+
+    patcher = getattr(clip, "patcher", None)
+    primary = getattr(patcher, "load_device", None) if patcher is not None else active_primary_device()
+    if primary is None or getattr(primary, "type", None) == "cpu":
+        return clip
+    devices = resolve_shard_devices(primary_device=primary)
+    if len(devices) < 2:
+        return clip
+
+    is_win = sys.platform == "win32"
+    if mode == "auto":
+        p2p_ok = all(can_p2p(a, b) for a in devices for b in devices if a != b)
+        candidates = ("tp", "pp") if (_is_nccl_available(is_win) and p2p_ok) else ("pp", "tp")
+    else:
+        candidates = (mode,)
+
+    backend_map = {
+        "pp": (("modules_forge.pp_text_encoders", "modules_forge.pipeline_parallel"), ("apply_te_pipeline_parallel", "apply_te_sharding", "apply_te")),
+        "tp": (("modules_forge.tp_sharding",), ("apply_te_tensor_parallel", "apply_te_sharding", "apply_te")),
+    }
+    orig_clip = clip
+    classic_clip = None
+    for cand in candidates:
+        mod_names, fn_names = backend_map[cand]
+        for mod_name in mod_names:
+            try:
+                mod = importlib.import_module(mod_name)
+            except ImportError:
+                continue
+            apply_fn = next((getattr(mod, fn, None) for fn in fn_names if callable(getattr(mod, fn, None))), None)
+            if apply_fn is None:
+                continue
+            target_clip = classic_clip if classic_clip is not None else orig_clip
+            target_patcher = getattr(target_clip, "patcher", None)
+            if target_patcher is not None and callable(getattr(target_patcher, "is_dynamic", None)) and target_patcher.is_dynamic():
+                classic_patcher = ensure_classic_patcher_for_sharding(target_patcher)
+                if classic_patcher is not target_patcher:
+                    target_clip = target_clip.clone() if callable(getattr(target_clip, "clone", None)) else copy.copy(target_clip)
+                    target_clip.patcher = classic_patcher
+                    if hasattr(target_clip, "cond_stage_model"):
+                        target_clip.cond_stage_model = classic_patcher.model
+                classic_clip = target_clip
+            call_kwargs = {"family": family}
+            try:
+                sig = inspect.signature(apply_fn)
+                has_var_kw = any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+                )
+                if cand == "pp" and ("reserve_bytes" in sig.parameters or has_var_kw):
+                    call_kwargs["reserve_bytes"] = vram_pool_reserve_bytes()
+                if cand == "tp" and ("balance_mode" in sig.parameters or has_var_kw):
+                    call_kwargs["balance_mode"] = _resolve_tp_balance_mode()
+            except (TypeError, ValueError):
+                pass
+            if cand == "tp":
+                supports_te = getattr(mod, "supports_tp_text_encoder", None)
+                if callable(supports_te):
+                    try:
+                        if not supports_te(target_clip):
+                            if mode == "auto":
+                                continue
+                            return orig_clip
+                    except Exception:
+                        if mode == "auto":
+                            continue
+                        return orig_clip
+            sharded = apply_fn(target_clip, devices, **call_kwargs)
+            if sharded is None or (mode == "auto" and sharded is target_clip):
+                if mode == "auto":
+                    continue
+                return orig_clip
+            _log_multigpu_vram_summary(f"te_{cand}", devices)
+            return sharded
+    logger.info("MultiGPU: Text Encoder %s sharding backend is not yet available; continuing without TE sharding.", mode)
+    return orig_clip
+
+
 def infotext_devices(sd_model) -> dict[str, str]:
-    """Return non-default per-component device overrides for generation infotext."""
+    """Return non-default per-component device overrides and sharding modes for generation infotext."""
     if not has_gpu():
         return {}
     from modules import shared
@@ -722,6 +1849,13 @@ def infotext_devices(sd_model) -> dict[str, str]:
         resolved = resolve_device(canon, allow_cpu=allow_cpu, log_unavailable=False)
         if resolved is not None:
             out[label] = canon
+    if is_available():
+        shard_mode = normalize_shard_mode(getattr(shared.opts, "multigpu_shard_mode", "Off"))
+        if shard_mode != "off":
+            out["MultiGPU shard mode"] = shard_mode
+        te_shard_mode = normalize_te_shard_mode(getattr(shared.opts, "multigpu_te_shard_mode", "Off"))
+        if te_shard_mode != "off":
+            out["MultiGPU TE shard mode"] = te_shard_mode
     return out
 
 
@@ -731,12 +1865,20 @@ def load_settings() -> dict[str, str]:
         return {}
     from modules import shared
 
-    return {
+    out = {
         "primary_device": str(active_primary_device()),
         "sd_unet_device": normalize_device_option(getattr(shared.opts, "sd_unet_device", "Default")),
         "sd_text_encoder_device": normalize_device_option(getattr(shared.opts, "sd_text_encoder_device", "Default")),
         "sd_vae_device": normalize_device_option(getattr(shared.opts, "sd_vae_device", "Default")),
     }
+    if is_available():
+        shard_mode = normalize_shard_mode(getattr(shared.opts, "multigpu_shard_mode", "Off"))
+        if shard_mode != "off":
+            out["multigpu_shard_mode"] = shard_mode
+        te_shard_mode = normalize_te_shard_mode(getattr(shared.opts, "multigpu_te_shard_mode", "Off"))
+        if te_shard_mode != "off":
+            out["multigpu_te_shard_mode"] = te_shard_mode
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -778,7 +1920,7 @@ def create_quick_bar(settings) -> None:
                 comp_args = info.component_args() if callable(info.component_args) else dict(info.component_args or {})
                 cur_val = getattr(shared.opts, key)
                 choices = comp_args.get("choices") or []
-                if key != "multigpu_cfg_split" and isinstance(cur_val, str) and choices and cur_val not in choices:
+                if key in DEVICE_OPTION_KEYS and isinstance(cur_val, str) and choices and cur_val not in choices:
                     canon = normalize_device_option(cur_val)
                     matched = next((c for c in choices if normalize_device_option(c) == canon), None)
                     if matched is not None:

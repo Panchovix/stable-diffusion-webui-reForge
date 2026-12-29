@@ -339,6 +339,145 @@ class LazyCastingParamPiece(torch.nn.Parameter):
         return caster.state_dict_tensor(self.state_dict_key)
 
 
+def _tensor_nbytes(tensor) -> int:
+    if tensor is None:
+        return 0
+    if hasattr(tensor, "_qdata"):
+        total = tensor._qdata.numel() * tensor._qdata.element_size()
+        params = getattr(tensor, "_params", None)
+        if params is not None:
+            for v in vars(params).values():
+                if isinstance(v, torch.Tensor):
+                    total += v.numel() * v.element_size()
+        return int(total)
+    if hasattr(tensor, "nbytes"):
+        return int(tensor.nbytes)
+    if hasattr(tensor, "numel") and hasattr(tensor, "element_size"):
+        return int(tensor.numel() * tensor.element_size())
+    return 0
+
+
+def _unpack_peer_backup_entry(entry):
+    if isinstance(entry, tuple):
+        orig_weight = entry[0]
+        entry_device = entry[1] if len(entry) > 1 else None
+        entry_bytes = entry[2] if len(entry) > 2 else None
+    else:
+        orig_weight = getattr(entry, "weight")
+        entry_device = getattr(entry, "device", None)
+        entry_bytes = getattr(entry, "nbytes", None)
+    if isinstance(entry_device, str):
+        entry_device = torch.device(entry_device)
+    return orig_weight, entry_device, entry_bytes
+
+
+def _resolve_shard_device(shard_plan, module_name: str, default: torch.device | None) -> torch.device | None:
+    if shard_plan is None:
+        return default
+    dev = None
+    device_for = getattr(shard_plan, "device_for", None)
+    if callable(device_for):
+        try:
+            dev = device_for(module_name, default=default)
+        except TypeError:
+            dev = device_for(module_name)
+    else:
+        mod_map = getattr(shard_plan, "module_device_map", None)
+        if isinstance(mod_map, dict):
+            cur = module_name or ""
+            while True:
+                if cur in mod_map:
+                    dev = mod_map[cur]
+                    break
+                if "." not in cur:
+                    break
+                cur = cur.rsplit(".", 1)[0]
+    if dev is None:
+        dev = default
+    if isinstance(dev, str):
+        dev = torch.device(dev)
+    return dev
+
+
+def _safe_device_free_memory(dev) -> int:
+    if dev is None:
+        return 0
+    gfm = comfy.model_management.get_free_memory
+    if getattr(dev, "type", None) == "cuda":
+        is_real_gfm = (
+            getattr(gfm, "__module__", None) == "comfy.model_management"
+            and getattr(gfm, "__name__", None) == "get_free_memory"
+        )
+        if is_real_gfm and not (torch.cuda.is_initialized() and torch.cuda.is_available()):
+            return 0
+    try:
+        return max(0, int(gfm(dev)))
+    except Exception:
+        return 0
+
+
+def _compute_mixed_sm_lcd_dtype(weight_dtype, stage_devices):
+    if weight_dtype is None or not stage_devices:
+        return None
+    cuda_devs = []
+    seen = set()
+    for d in stage_devices:
+        if isinstance(d, str):
+            d = torch.device(d)
+        if getattr(d, "type", None) == "cuda" and d not in seen:
+            seen.add(d)
+            cuda_devs.append(d)
+    if len(cuda_devs) < 2:
+        return None
+    get_cap = torch.cuda.get_device_capability
+    is_real_cap = getattr(get_cap, "__module__", None) == "torch.cuda"
+    if is_real_cap and not (torch.cuda.is_initialized() and torch.cuda.is_available()):
+        return None
+    try:
+        caps = {get_cap(d) for d in cuda_devs}
+    except Exception:
+        return None
+    if len(caps) <= 1:
+        return None
+    try:
+        casts = [comfy.model_management.unet_manual_cast(weight_dtype, d) for d in cuda_devs]
+    except Exception:
+        return None
+    if all(c is None for c in casts):
+        return None
+    if any(c == torch.float32 for c in casts):
+        return torch.float32
+    try:
+        all_fp16 = all(comfy.model_management.should_use_fp16(d, prioritize_performance=False) for d in cuda_devs)
+        all_bf16 = all(comfy.model_management.should_use_bf16(d) for d in cuda_devs)
+    except Exception:
+        all_fp16 = False
+        all_bf16 = False
+    non_none = [c for c in casts if c is not None]
+    if weight_dtype == torch.bfloat16 or torch.bfloat16 in non_none:
+        if all_bf16:
+            return torch.bfloat16
+        if all_fp16:
+            return torch.float16
+        return torch.float32
+    if weight_dtype == torch.float16 or torch.float16 in non_none:
+        if all_fp16:
+            return torch.float16
+        if all_bf16:
+            return torch.bfloat16
+        return torch.float32
+    candidate = non_none[0]
+    if candidate == torch.float16 and all_fp16:
+        return torch.float16
+    if candidate == torch.bfloat16 and all_bf16:
+        return torch.bfloat16
+    if all_fp16:
+        return torch.float16
+    if all_bf16:
+        return torch.bfloat16
+    return torch.float32
+
+
 class ModelPatcher:
     def __init__(self, model, load_device, offload_device, size=0, weight_inplace_update=False, fast_disk=False):
         self.size = size
@@ -364,6 +503,11 @@ class ModelPatcher:
         self.patches_uuid = uuid.uuid4()
         self.parent = None
         self.pinned = set()
+        self.shard_plan = None
+        self.peer_offload_plan = None
+        self.peer_backup = {}
+        self.tp_wrapper = None
+        self.tp_plan = None
 
         self.attachments: dict[str] = {}
         self.additional_models: dict[str, list[ModelPatcher]] = {}
@@ -390,6 +534,9 @@ class ModelPatcher:
         if not hasattr(self.model, 'model_loaded_weight_memory'):
             self.model.model_loaded_weight_memory = 0
 
+        if not hasattr(self.model, 'model_loaded_weight_memory_per_device'):
+            self.model.model_loaded_weight_memory_per_device = {}
+
         if not hasattr(self.model, 'lowvram_patch_counter'):
             self.model.lowvram_patch_counter = 0
 
@@ -413,6 +560,228 @@ class ModelPatcher:
 
     def loaded_size(self):
         return self.model.model_loaded_weight_memory
+
+    def loaded_devices(self) -> list[torch.device]:
+        devices: list[torch.device] = []
+        seen = set()
+
+        def _add(dev):
+            if dev is None:
+                return
+            if isinstance(dev, str):
+                dev = torch.device(dev)
+            if dev not in seen:
+                seen.add(dev)
+                devices.append(dev)
+
+        _add(self.load_device)
+
+        shard_plan = getattr(self, "shard_plan", None)
+        if shard_plan is not None:
+            stage_devs = getattr(shard_plan, "stage_devices", None)
+            if callable(stage_devs):
+                stage_devs = stage_devs()
+            if stage_devs:
+                for dev in stage_devs:
+                    _add(dev)
+            else:
+                plan_bytes = getattr(shard_plan, "device_bytes", None)
+                if callable(plan_bytes):
+                    plan_bytes = plan_bytes()
+                if isinstance(plan_bytes, dict):
+                    for dev in plan_bytes:
+                        _add(dev)
+
+        peer_plan = getattr(self, "peer_offload_plan", None)
+        if peer_plan is not None:
+            active_devs = getattr(peer_plan, "active_devices", None)
+            if callable(active_devs):
+                per_dev_live = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+                live_map = self.loaded_size_by_device() if (per_dev_live or self.loaded_size() > 0) else None
+                try:
+                    active_devs = active_devs(live_loaded_by_device=live_map)
+                except TypeError:
+                    active_devs = active_devs()
+            if active_devs:
+                for dev in active_devs:
+                    _add(dev)
+            else:
+                plan_bytes = getattr(peer_plan, "device_bytes", None)
+                if callable(plan_bytes):
+                    plan_bytes = plan_bytes()
+                if isinstance(plan_bytes, dict):
+                    for dev in plan_bytes:
+                        _add(dev)
+
+        tp_plan = getattr(self, "tp_plan", None)
+        if tp_plan is not None:
+            tp_devs = getattr(tp_plan, "active_devices", None)
+            if callable(tp_devs):
+                tp_devs = tp_devs()
+            elif tp_devs is None:
+                tp_devs = getattr(tp_plan, "devices", None)
+            if tp_devs:
+                for dev in tp_devs:
+                    _add(dev)
+            else:
+                plan_bytes = getattr(tp_plan, "device_bytes", None)
+                if callable(plan_bytes):
+                    plan_bytes = plan_bytes()
+                if isinstance(plan_bytes, dict):
+                    for dev in plan_bytes:
+                        _add(dev)
+
+        tp_wrapper = getattr(self, "tp_wrapper", None)
+        if tp_wrapper is not None:
+            wrapper_devs = getattr(tp_wrapper, "devices", None)
+            if wrapper_devs:
+                for dev in wrapper_devs:
+                    _add(dev)
+
+        per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+        if isinstance(per_dev, dict):
+            for dev, mem in per_dev.items():
+                if mem and mem > 0:
+                    _add(dev)
+
+        for entry in getattr(self, "peer_backup", {}).values():
+            _, entry_dev, _ = _unpack_peer_backup_entry(entry)
+            _add(entry_dev)
+
+        return devices
+
+    def model_size_by_device(self) -> dict[torch.device, int]:
+        shard_plan = getattr(self, "shard_plan", None)
+        if shard_plan is not None:
+            device_bytes = getattr(shard_plan, "device_bytes", None)
+            if callable(device_bytes):
+                device_bytes = device_bytes()
+            if device_bytes:
+                return dict(device_bytes)
+
+        peer_plan = getattr(self, "peer_offload_plan", None)
+        if peer_plan is not None:
+            device_bytes = getattr(peer_plan, "device_bytes", None)
+            if callable(device_bytes):
+                device_bytes = device_bytes()
+            if device_bytes:
+                return dict(device_bytes)
+
+        tp_plan = getattr(self, "tp_plan", None)
+        if tp_plan is not None:
+            device_bytes = getattr(tp_plan, "device_bytes", None)
+            if callable(device_bytes):
+                device_bytes = device_bytes()
+            if device_bytes:
+                return dict(device_bytes)
+
+        tp_wrapper = getattr(self, "tp_wrapper", None)
+        if tp_wrapper is not None:
+            device_bytes = getattr(tp_wrapper, "device_bytes", None)
+            if callable(device_bytes):
+                device_bytes = device_bytes()
+            if device_bytes:
+                return dict(device_bytes)
+
+        return {self.load_device: self.model_size()}
+
+    def loaded_size_by_device(self) -> dict[torch.device, int]:
+        per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+        if per_dev:
+            return dict(per_dev)
+        tp_wrapper = getattr(self, "tp_wrapper", None)
+        if tp_wrapper is not None:
+            loaded_fn = getattr(tp_wrapper, "loaded_size_by_device", None)
+            if callable(loaded_fn):
+                loaded_map = loaded_fn()
+                if loaded_map:
+                    return dict(loaded_map)
+        return {self.load_device: self.loaded_size()}
+
+    def restore_peer_backups(self, target_device=None, memory_to_free=None) -> int:
+        peer_backup = getattr(self, "peer_backup", None)
+        if not peer_backup:
+            return 0
+        if memory_to_free is not None and memory_to_free <= 0:
+            return 0
+
+        target_dev = torch.device(target_device) if isinstance(target_device, str) else target_device
+
+        # Group matching keys by parent module so weight+bias of a module are restored together.
+        grouped: dict[int, tuple[object, list[str]]] = {}
+        for key in list(peer_backup.keys()):
+            _, entry_dev, _ = _unpack_peer_backup_entry(peer_backup[key])
+            if target_dev is not None and entry_dev != target_dev:
+                continue
+            try:
+                module, _ = comfy.utils.resolve_attr(self.model, key)
+            except AttributeError:
+                module = None
+            group_id = id(module) if module is not None else id(key)
+            if group_id not in grouped:
+                grouped[group_id] = (module, [])
+            grouped[group_id][1].append(key)
+
+        freed = 0
+        freed_by_device: dict[torch.device, int] = {}
+        restored_modules = []
+
+        for module, mod_keys in grouped.values():
+            for key in mod_keys:
+                entry = peer_backup.pop(key, None)
+                if entry is None:
+                    continue
+                orig_weight, entry_dev, entry_bytes = _unpack_peer_backup_entry(entry)
+                try:
+                    owner, attr_name = comfy.utils.resolve_attr(self.model, key)
+                except AttributeError:
+                    owner, attr_name = None, None
+                current_tensor = getattr(owner, attr_name, None) if owner is not None else None
+                nbytes = int(entry_bytes) if entry_bytes is not None else _tensor_nbytes(current_tensor if current_tensor is not None else orig_weight)
+
+                if owner is not None and attr_name is not None:
+                    if attr_name in getattr(owner, "_buffers", {}):
+                        comfy.utils.set_attr_buffer(self.model, key, orig_weight)
+                    else:
+                        comfy.utils.set_attr_param(self.model, key, orig_weight)
+
+                freed += nbytes
+                if entry_dev is not None:
+                    freed_by_device[entry_dev] = freed_by_device.get(entry_dev, 0) + nbytes
+
+            if module is not None:
+                restored_modules.append(module)
+
+            if memory_to_free is not None and freed >= memory_to_free:
+                break
+
+        if restored_modules:
+            remaining_module_ids = set()
+            for rem_key in peer_backup:
+                try:
+                    rem_mod, _ = comfy.utils.resolve_attr(self.model, rem_key)
+                    remaining_module_ids.add(id(rem_mod))
+                except AttributeError:
+                    pass
+            for module in restored_modules:
+                if id(module) not in remaining_module_ids:
+                    if hasattr(module, "_peer_source_device"):
+                        delattr(module, "_peer_source_device")
+                    if hasattr(module, "_peer_prefetched"):
+                        delattr(module, "_peer_prefetched")
+
+        per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+        if isinstance(per_dev, dict):
+            for dev, dev_freed in freed_by_device.items():
+                if dev in per_dev:
+                    per_dev[dev] = max(0, per_dev[dev] - dev_freed)
+
+        return freed
+
+    def partially_unload_device(self, device, memory_to_free) -> int:
+        if device is None or memory_to_free is None or memory_to_free <= 0:
+            return 0
+        return self.restore_peer_backups(target_device=device, memory_to_free=memory_to_free)
 
     def lowvram_patch_counter(self):
         return self.model.lowvram_patch_counter
@@ -459,6 +828,15 @@ class ModelPatcher:
         n.force_cast_weights = self.force_cast_weights
 
         n.backup, n.backup_buffers, n.object_patches_backup, n.pinned = model_override[1]
+        n.shard_plan = self.shard_plan
+        n.peer_offload_plan = self.peer_offload_plan
+        n.peer_backup = self.peer_backup if (n.model is self.model and n.backup is self.backup) else {}
+        if n.model is self.model:
+            n.tp_wrapper = self.tp_wrapper
+            n.tp_plan = self.tp_plan
+        else:
+            n.tp_wrapper = None
+            n.tp_plan = None
 
         # attachments
         n.attachments = {}
@@ -564,6 +942,7 @@ class ModelPatcher:
                 n = self.clone(model_override=mm.get_clone_model_override())
                 n.load_device = mm.load_device
                 n.hook_backup = mm.hook_backup
+                n.peer_backup = mm.peer_backup
                 n.is_multigpu_base_clone = mm.is_multigpu_base_clone
                 n.remove_additional_models("multigpu")
                 orig_additional_models: dict[str, list[ModelPatcher]] = comfy.patcher_extension.copy_nested_dicts(n.additional_models)
@@ -964,8 +1343,9 @@ class ModelPatcher:
             self.pinned.remove(key)
 
     def unpin_all_weights(self):
-        for callback in self.get_all_callbacks(CallbacksMP.ON_UNLOAD_RAM):
-            callback(self)
+        if CallbacksMP is not None:
+            for callback in self.get_all_callbacks(CallbacksMP.ON_UNLOAD_RAM):
+                callback(self)
         for key in list(self.pinned):
             self.unpin_weight(key)
 
@@ -1011,28 +1391,114 @@ class ModelPatcher:
     def load(self, device_to=None, lowvram_model_memory=0, force_patch_weights=False, full_load=False):
         with self.use_ejected():
             self.unpatch_hooks()
+            tp_wrapper = getattr(self, "tp_wrapper", None)
+            prev_tp_wrapper = getattr(self.model, "_loaded_tp_wrapper", None)
+            if prev_tp_wrapper is not None and prev_tp_wrapper is not tp_wrapper:
+                stop_fn = getattr(prev_tp_wrapper, "stop_pool", None)
+                if callable(stop_fn):
+                    stop_fn()
+                offload_fn = getattr(prev_tp_wrapper, "offload_shards", None)
+                if callable(offload_fn):
+                    offload_fn(self.offload_device)
+                restore_fn = getattr(prev_tp_wrapper, "restore_target", None)
+                if callable(restore_fn):
+                    restore_fn()
+                self.model._loaded_tp_wrapper = None
+                self.model._loaded_tp_plan = None
+            if tp_wrapper is not None:
+                install_fn = getattr(tp_wrapper, "install_target", None)
+                if callable(install_fn):
+                    install_fn()
+                load_fn = getattr(tp_wrapper, "load_shards_to_devices", None)
+                per_dev_loaded = load_fn() if callable(load_fn) else {}
+                total_loaded = sum(int(v) for v in per_dev_loaded.values())
+                self.model.model_loaded_weight_memory = total_loaded
+                per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+                if not isinstance(per_dev, dict):
+                    per_dev = {}
+                    self.model.model_loaded_weight_memory_per_device = per_dev
+                per_dev.clear()
+                per_dev.update(per_dev_loaded)
+                self.model.model_lowvram = False
+                self.model.model_offload_buffer_memory = 0
+                self.model.device = device_to
+                self.model._loaded_shard_plan = None
+                self.model._loaded_tp_plan = getattr(self, "tp_plan", None)
+                self.model._loaded_tp_wrapper = tp_wrapper
+                self.model.current_weight_patches_uuid = self.patches_uuid
+                for callback in self.get_all_callbacks(CallbacksMP.ON_LOAD):
+                    callback(self, device_to, lowvram_model_memory, force_patch_weights, full_load)
+                self.apply_hooks(self.forced_hooks, force_apply=True)
+                return
+
             mem_counter = 0
             patch_counter = 0
             lowvram_counter = 0
             lowvram_mem_counter = 0
+            shard_plan = getattr(self, "shard_plan", None)
+            peer_plan = getattr(self, "peer_offload_plan", None)
+
+            shard_mem_per_dev: dict[torch.device, int] = {}
+            disabled_quants_by_dev: dict[torch.device, set] = {}
+            if shard_plan is not None:
+                stage_devs = list(getattr(shard_plan, "stage_devices", None) or ())
+                for sd in stage_devs:
+                    sd_norm = torch.device(sd) if isinstance(sd, str) else sd
+                    if sd_norm is not None:
+                        shard_mem_per_dev.setdefault(sd_norm, 0)
+                lcd_dtype = _compute_mixed_sm_lcd_dtype(self.model_dtype(), stage_devs)
+                if lcd_dtype is not None and getattr(self.model, "manual_cast_dtype", None) != lcd_dtype:
+                    if "manual_cast_dtype" not in self.object_patches_backup:
+                        self.object_patches_backup["manual_cast_dtype"] = getattr(self.model, "manual_cast_dtype", None)
+                    self.model.manual_cast_dtype = lcd_dtype
+                    self.force_cast_weights = True
+                if torch.cuda.is_initialized() and torch.cuda.is_available():
+                    for sd in list(shard_mem_per_dev.keys()):
+                        if getattr(sd, "type", None) == "cuda":
+                            try:
+                                disabled_quants_by_dev[sd] = set(comfy.ops.get_disabled_quant_formats(sd))
+                            except Exception:
+                                disabled_quants_by_dev[sd] = set()
+
             loading = self._load_list()
 
             load_completely = []
             offloaded = []
+            peer_offloaded = []
             offload_buffer = 0
             loading.sort(reverse=True)
             for i, x in enumerate(loading):
                 module_offload_mem, module_mem, n, m, params = x
-
-                lowvram_weight = False
-
-                potential_offload = max(offload_buffer, module_offload_mem + sum([ x1[1] for x1 in loading[i+1:i+1+comfy.model_management.NUM_STREAMS]]))
-                lowvram_fits = mem_counter + module_mem + potential_offload < lowvram_model_memory
+                target_dev = _resolve_shard_device(shard_plan, n, device_to) if shard_plan is not None else device_to
 
                 weight_key = "{}.weight".format(n)
                 bias_key = "{}.bias".format(n)
 
-                if not full_load and hasattr(m, "comfy_cast_weights"):
+                if peer_plan is not None and shard_plan is None:
+                    peer_dev = peer_plan.peer_device_for(n, m)
+                    if peer_dev is not None and peer_dev != device_to and getattr(peer_dev, "type", None) != "cpu":
+                        m.comfy_force_cast_weights = self.force_cast_weights
+                        if hasattr(m, "comfy_cast_weights"):
+                            if not hasattr(m, "prev_comfy_cast_weights"):
+                                m.prev_comfy_cast_weights = m.comfy_cast_weights
+                            m.comfy_cast_weights = True
+                            m.weight_function = []
+                            m.bias_function = []
+                            if weight_key in self.weight_wrapper_patches:
+                                m.weight_function.extend(self.weight_wrapper_patches[weight_key])
+                            if bias_key in self.weight_wrapper_patches:
+                                m.bias_function.extend(self.weight_wrapper_patches[bias_key])
+                            mem_counter += move_weight_functions(m, device_to)
+                        peer_offloaded.append((module_mem, n, m, params, peer_dev))
+                        continue
+
+                lowvram_weight = False
+                is_cpu_spill = peer_plan is not None and shard_plan is None and peer_plan.is_cpu_spill(n)
+
+                potential_offload = max(offload_buffer, module_offload_mem + sum([ x1[1] for x1 in loading[i+1:i+1+comfy.model_management.NUM_STREAMS]]))
+                lowvram_fits = (not is_cpu_spill) and (mem_counter + module_mem + potential_offload < lowvram_model_memory)
+
+                if (not full_load or is_cpu_spill) and hasattr(m, "comfy_cast_weights"):
                     if not lowvram_fits:
                         offload_buffer = potential_offload
                         lowvram_weight = True
@@ -1043,6 +1509,10 @@ class ModelPatcher:
 
                 cast_weight = self.force_cast_weights
                 m.comfy_force_cast_weights = self.force_cast_weights
+                if shard_plan is not None:
+                    qfmt = getattr(m, "quant_format", None)
+                    if qfmt and qfmt in disabled_quants_by_dev.get(target_dev, ()):
+                        m._full_precision_mm = True
                 if lowvram_weight:
                     if hasattr(m, "comfy_cast_weights"):
                         m.weight_function = []
@@ -1071,7 +1541,9 @@ class ModelPatcher:
 
                     if full_load or lowvram_fits:
                         mem_counter += module_mem
-                        load_completely.append((module_mem, n, m, params))
+                        if shard_plan is not None and target_dev is not None:
+                            shard_mem_per_dev[target_dev] = shard_mem_per_dev.get(target_dev, 0) + module_mem
+                        load_completely.append((module_mem, n, m, params, target_dev))
                     else:
                         offload_buffer = potential_offload
 
@@ -1085,13 +1557,17 @@ class ModelPatcher:
                 if bias_key in self.weight_wrapper_patches:
                     m.bias_function.extend(self.weight_wrapper_patches[bias_key])
 
-                mem_counter += move_weight_functions(m, device_to)
+                wf_mem = move_weight_functions(m, target_dev)
+                mem_counter += wf_mem
+                if shard_plan is not None and target_dev is not None and wf_mem:
+                    shard_mem_per_dev[target_dev] = shard_mem_per_dev.get(target_dev, 0) + wf_mem
 
-            load_completely.sort(reverse=True)
+            load_completely.sort(key=lambda item: item[0], reverse=True)
             for x in load_completely:
                 n = x[1]
                 m = x[2]
                 params = x[3]
+                target_dev = x[4]
                 if hasattr(m, "comfy_patched_weights"):
                     if m.comfy_patched_weights == True:
                         continue
@@ -1101,15 +1577,18 @@ class ModelPatcher:
                         comfy.ops.disable_weight_init._zero_init_parameter(m, param)
                     key = key_param_name_to_key(n, param)
                     self.unpin_weight(key)
-                    self.patch_weight_to_device(key, device_to=device_to)
-                if comfy.model_management.is_device_cuda(device_to):
+                    self.patch_weight_to_device(key, device_to=target_dev)
+                if shard_plan is not None:
+                    if comfy.model_management.is_device_cuda(target_dev):
+                        torch.cuda.synchronize(target_dev)
+                elif comfy.model_management.is_device_cuda(device_to):
                     torch.cuda.synchronize()
 
                 logging.debug("lowvram: loaded module regularly {} {}".format(n, m))
                 m.comfy_patched_weights = True
 
             for x in load_completely:
-                x[2].to(device_to)
+                x[2].to(x[4])
 
             for x in offloaded:
                 n = x[1]
@@ -1117,20 +1596,91 @@ class ModelPatcher:
                 for param in params:
                     self.pin_weight_to_device(key_param_name_to_key(n, param))
 
+            if shard_plan is not None:
+                handled_ids = (
+                    {id(x[2]) for x in load_completely}
+                    | {id(x[2]) for x in offloaded}
+                    | {id(x[2]) for x in peer_offloaded}
+                )
+                for n, m in self.model.named_modules():
+                    if id(m) in handled_ids:
+                        continue
+                    target_dev = _resolve_shard_device(shard_plan, n, device_to)
+                    if target_dev is None:
+                        continue
+                    for param_name, param in list(m.named_parameters(recurse=False)):
+                        if param is None or getattr(param, "is_meta", False):
+                            continue
+                        key = key_param_name_to_key(n, param_name)
+                        self.unpin_weight(key)
+                        self.patch_weight_to_device(key, device_to=target_dev)
+                        cur_param = m._parameters.get(param_name)
+                        if cur_param is not None and not getattr(cur_param, "is_meta", False):
+                            if cur_param.device != target_dev:
+                                comfy.utils.set_attr_param(self.model, key, cur_param.to(device=target_dev))
+                            pbytes = _tensor_nbytes(m._parameters.get(param_name))
+                            mem_counter += pbytes
+                            shard_mem_per_dev[target_dev] = shard_mem_per_dev.get(target_dev, 0) + pbytes
+                    persistent_bufs = {
+                        bname for bname in m._buffers.keys()
+                        if bname not in getattr(m, "_non_persistent_buffers_set", ())
+                    }
+                    for buf_name, buf in list(m.named_buffers(recurse=False)):
+                        if buf is None or getattr(buf, "is_meta", False):
+                            continue
+                        if buf.device != target_dev:
+                            m._buffers[buf_name] = buf.to(device=target_dev)
+                        if buf_name in persistent_bufs:
+                            bbytes = _tensor_nbytes(m._buffers.get(buf_name))
+                            mem_counter += bbytes
+                            shard_mem_per_dev[target_dev] = shard_mem_per_dev.get(target_dev, 0) + bbytes
+                    wf_mem = move_weight_functions(m, target_dev)
+                    if wf_mem:
+                        mem_counter += wf_mem
+                        shard_mem_per_dev[target_dev] = shard_mem_per_dev.get(target_dev, 0) + wf_mem
+
+            per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+            extra_primary_before = per_dev.get(device_to, 0) if isinstance(per_dev, dict) else 0
+            peer_mem_counter = 0
+            if peer_offloaded:
+                from modules_forge import vram_pool
+                for _mod_mem, n, m, params, peer_dev in peer_offloaded:
+                    if getattr(m, "_peer_source_device", None) == peer_dev:
+                        peer_mem_counter += _mod_mem
+                        continue
+                    peer_mem_counter += vram_pool.park_module_on_peer(self, n, m, params, peer_dev, device_to)
+            if isinstance(per_dev, dict) and shard_plan is None:
+                mem_counter += max(0, per_dev.get(device_to, 0) - extra_primary_before)
+
             usable_stat = "{:.2f} MB usable,".format(lowvram_model_memory / (1024 * 1024)) if lowvram_model_memory < 1e32 else ""
-            if lowvram_counter > 0:
-                logging.info("loaded partially; {} {:.2f} MB loaded, {:.2f} MB offloaded, {:.2f} MB buffer reserved, lowvram patches: {}".format(usable_stat, mem_counter / (1024 * 1024), lowvram_mem_counter / (1024 * 1024), offload_buffer / (1024 * 1024), patch_counter))
+            if lowvram_counter > 0 or len(peer_offloaded) > 0:
+                if len(peer_offloaded) > 0:
+                    logging.info("loaded partially; {} {:.2f} MB loaded, {:.2f} MB offloaded, {:.2f} MB peer-parked, {:.2f} MB buffer reserved, lowvram patches: {}".format(usable_stat, mem_counter / (1024 * 1024), lowvram_mem_counter / (1024 * 1024), peer_mem_counter / (1024 * 1024), offload_buffer / (1024 * 1024), patch_counter))
+                else:
+                    logging.info("loaded partially; {} {:.2f} MB loaded, {:.2f} MB offloaded, {:.2f} MB buffer reserved, lowvram patches: {}".format(usable_stat, mem_counter / (1024 * 1024), lowvram_mem_counter / (1024 * 1024), offload_buffer / (1024 * 1024), patch_counter))
                 self.model.model_lowvram = True
             else:
                 logging.info("loaded completely; {} {:.2f} MB loaded, full load: {}".format(usable_stat, mem_counter / (1024 * 1024), full_load))
                 self.model.model_lowvram = False
-                if full_load:
+                if full_load and shard_plan is None:
                     self.model.to(device_to)
                     mem_counter = self.model_size()
 
             self.model.lowvram_patch_counter += patch_counter
             self.model.device = device_to
-            self.model.model_loaded_weight_memory = mem_counter
+            self.model._loaded_shard_plan = shard_plan
+            if shard_plan is not None:
+                total_sharded = sum(shard_mem_per_dev.values())
+                self.model.model_loaded_weight_memory = total_sharded if total_sharded > 0 else mem_counter
+                if not isinstance(per_dev, dict):
+                    per_dev = {}
+                    self.model.model_loaded_weight_memory_per_device = per_dev
+                per_dev.clear()
+                per_dev.update(shard_mem_per_dev)
+            else:
+                self.model.model_loaded_weight_memory = mem_counter
+                if isinstance(per_dev, dict) and (len(peer_offloaded) > 0 or per_dev):
+                    per_dev[device_to] = mem_counter
             self.model.model_offload_buffer_memory = offload_buffer
             self.model.current_weight_patches_uuid = self.patches_uuid
 
@@ -1158,9 +1708,30 @@ class ModelPatcher:
 
     def unpatch_model(self, device_to=None, unpatch_weights=True):
         self.eject_model()
+        tp_wrapper = getattr(self, "tp_wrapper", None) or getattr(self.model, "_loaded_tp_wrapper", None)
+        if tp_wrapper is not None:
+            stop_fn = getattr(tp_wrapper, "stop_pool", None)
+            if callable(stop_fn):
+                stop_fn()
+            if unpatch_weights:
+                offload_fn = getattr(tp_wrapper, "offload_shards", None)
+                if callable(offload_fn):
+                    offload_fn(device_to)
+                self.model._loaded_tp_plan = None
+                self.model._loaded_tp_wrapper = None
+            restore_fn = getattr(tp_wrapper, "restore_target", None)
+            if callable(restore_fn):
+                restore_fn()
         if unpatch_weights:
             self.unpatch_hooks()
             self.unpin_all_weights()
+            meta_peer_restored = []
+            if self.peer_backup:
+                for k, entry in self.peer_backup.items():
+                    orig, _, _ = _unpack_peer_backup_entry(entry)
+                    if getattr(orig, "is_meta", False):
+                        meta_peer_restored.append((k, orig))
+                self.restore_peer_backups()
             if self.model.model_lowvram:
                 for m in self.model.modules():
                     move_weight_functions(m, device_to)
@@ -1182,9 +1753,34 @@ class ModelPatcher:
             self.backup.clear()
 
             if device_to is not None:
+                if meta_peer_restored:
+                    for k, _ in meta_peer_restored:
+                        try:
+                            owner, attr_name = comfy.utils.resolve_attr(self.model, k)
+                        except AttributeError:
+                            continue
+                        placeholder = torch.empty(0, device=device_to)
+                        if attr_name in getattr(owner, "_buffers", {}):
+                            comfy.utils.set_attr_buffer(self.model, k, placeholder)
+                        else:
+                            comfy.utils.set_attr_param(self.model, k, placeholder)
                 self.model.to(device_to)
+                if meta_peer_restored:
+                    for k, orig in meta_peer_restored:
+                        try:
+                            owner, attr_name = comfy.utils.resolve_attr(self.model, k)
+                        except AttributeError:
+                            continue
+                        if attr_name in getattr(owner, "_buffers", {}):
+                            comfy.utils.set_attr_buffer(self.model, k, orig)
+                        else:
+                            comfy.utils.set_attr_param(self.model, k, orig)
                 self.model.device = device_to
             self.model.model_loaded_weight_memory = 0
+            self.model._loaded_shard_plan = None
+            per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+            if isinstance(per_dev, dict):
+                per_dev.clear()
             self.model.model_offload_buffer_memory = 0
 
             for m in self.model.modules():
@@ -1296,14 +1892,42 @@ class ModelPatcher:
                 self.partially_unload(self.offload_device, -extra_memory, force_patch_weights=force_patch_weights)
                 return 0
             full_load = False
-            if self.model.model_lowvram == False and self.model.model_loaded_weight_memory > 0:
+            shard_plan = getattr(self, "shard_plan", None)
+            shard_plan_changed = getattr(self.model, "_loaded_shard_plan", None) is not shard_plan
+            tp_plan = getattr(self, "tp_plan", None)
+            tp_plan_changed = getattr(self.model, "_loaded_tp_plan", None) is not tp_plan
+            if self.model.model_lowvram == False and self.model.model_loaded_weight_memory > 0 and not shard_plan_changed and not tp_plan_changed:
                 self.apply_hooks(self.forced_hooks, force_apply=True)
                 return 0
-            if self.model.model_loaded_weight_memory + extra_memory > self.model_size():
+            effective_extra = extra_memory
+            if tp_plan is not None:
+                tp_devs = list(getattr(tp_plan, "devices", None) or ())
+                if len(tp_devs) > 1 and effective_extra < 1e30:
+                    seen_tp = {device_to}
+                    for td in tp_devs:
+                        td_norm = torch.device(td) if isinstance(td, str) else td
+                        if td_norm is None or td_norm in seen_tp:
+                            continue
+                        seen_tp.add(td_norm)
+                        effective_extra += _safe_device_free_memory(td_norm)
+                full_load = True
+            elif shard_plan is not None:
+                stage_devs = list(getattr(shard_plan, "stage_devices", None) or ())
+                if len(stage_devs) > 1 and effective_extra < 1e30:
+                    seen_stage = {device_to}
+                    for sd in stage_devs:
+                        sd_norm = torch.device(sd) if isinstance(sd, str) else sd
+                        if sd_norm is None or sd_norm in seen_stage:
+                            continue
+                        seen_stage.add(sd_norm)
+                        effective_extra += _safe_device_free_memory(sd_norm)
+                if self.model.model_loaded_weight_memory + effective_extra >= self.model_size():
+                    full_load = True
+            elif self.model.model_loaded_weight_memory + effective_extra > self.model_size():
                 full_load = True
             current_used = self.model.model_loaded_weight_memory
             try:
-                self.load(device_to, lowvram_model_memory=current_used + extra_memory, force_patch_weights=force_patch_weights, full_load=full_load)
+                self.load(device_to, lowvram_model_memory=current_used + effective_extra, force_patch_weights=force_patch_weights, full_load=full_load)
             except Exception as e:
                 self.detach()
                 raise e
@@ -1323,11 +1947,21 @@ class ModelPatcher:
 
     def detach(self, unpatch_all=True):
         self.eject_model()
+        tp_wrapper = getattr(self, "tp_wrapper", None)
+        if tp_wrapper is not None:
+            stop_fn = getattr(tp_wrapper, "stop_pool", None)
+            if callable(stop_fn):
+                stop_fn()
+            if not unpatch_all:
+                restore_fn = getattr(tp_wrapper, "restore_target", None)
+                if callable(restore_fn):
+                    restore_fn()
         self.model_patches_to(self.offload_device)
         if unpatch_all:
             self.unpatch_model(self.offload_device, unpatch_weights=unpatch_all)
-        for callback in self.get_all_callbacks(CallbacksMP.ON_DETACH):
-            callback(self, unpatch_all)
+        if CallbacksMP is not None:
+            for callback in self.get_all_callbacks(CallbacksMP.ON_DETACH):
+                callback(self, unpatch_all)
         return self.model
 
     def current_loaded_device(self):
@@ -1342,8 +1976,9 @@ class ModelPatcher:
         self.clean_hooks()
         if hasattr(self.model, "current_patcher"):
             self.model.current_patcher = None
-        for callback in self.get_all_callbacks(CallbacksMP.ON_CLEANUP):
-            callback(self)
+        if CallbacksMP is not None:
+            for callback in self.get_all_callbacks(CallbacksMP.ON_CLEANUP):
+                callback(self)
 
     def add_callback(self, call_type: str, callback: Callable):
         self.add_callback_with_key(call_type, None, callback)
@@ -1857,10 +2492,11 @@ class ModelPatcherDynamic(ModelPatcher):
         assert pin_state["prompt_refs"] > 0
         pin_state["prompt_refs"] -= 1
 
-    def _vbar_get(self, create=False):
-        if self.load_device == torch.device("cpu"):
+    def _vbar_get(self, create=False, device=None):
+        target_dev = self.load_device if device is None else device
+        if target_dev is None or target_dev == torch.device("cpu") or getattr(target_dev, "type", None) == "cpu":
             return None
-        vbar = self.model.dynamic_vbars.get(self.load_device, None)
+        vbar = self.model.dynamic_vbars.get(target_dev, None)
         if create and vbar is None:
             # x10. We dont know what model defined type casts we have in the vbar, but virtual address
             # space is pretty free. This will cover someone casting an entire model from FP4 to FP32
@@ -1885,13 +2521,48 @@ class ModelPatcherDynamic(ModelPatcher):
                             m.writeback(m._v_weight)
                             m._v_signature = None
 
-            vbar = comfy_aimdo.model_vbar.ModelVBAR(size, self.load_device.index, pageout_callback=pageout)
-            self.model.dynamic_vbars[self.load_device] = vbar
+            vbar = comfy_aimdo.model_vbar.ModelVBAR(size, target_dev.index, pageout_callback=pageout)
+            self.model.dynamic_vbars[target_dev] = vbar
         return vbar
 
     def loaded_size(self):
+        shard_plan = getattr(self, "shard_plan", None)
+        if shard_plan is not None and getattr(shard_plan, "hybrid_vbar", False) and self.model.dynamic_vbars:
+            vbar_total = sum(v.loaded_size() for v in self.model.dynamic_vbars.values() if v is not None)
+            return vbar_total + self.model.model_loaded_weight_memory
         vbar = self._vbar_get()
         return (vbar.loaded_size() if vbar is not None else 0) + self.model.model_loaded_weight_memory
+
+    def loaded_size_by_device(self) -> dict[torch.device, int]:
+        shard_plan = getattr(self, "shard_plan", None)
+        per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+        if shard_plan is not None and getattr(shard_plan, "hybrid_vbar", False):
+            result = dict(per_dev) if per_dev else {}
+            for dev, vbar in self.model.dynamic_vbars.items():
+                if vbar is not None:
+                    result[dev] = result.get(dev, 0) + vbar.loaded_size()
+            if not result:
+                result[self.load_device] = self.loaded_size()
+            return result
+        if per_dev:
+            result = dict(per_dev)
+            vbar = self._vbar_get()
+            vbar_loaded = vbar.loaded_size() if vbar is not None else 0
+            if self.load_device in result:
+                result[self.load_device] = result[self.load_device] + vbar_loaded
+            else:
+                result[self.load_device] = vbar_loaded + self.model.model_loaded_weight_memory
+            return result
+        return {self.load_device: self.loaded_size()}
+
+    def partially_unload_device(self, device, memory_to_free) -> int:
+        freed = super().partially_unload_device(device, memory_to_free)
+        if device is not None and memory_to_free is not None and memory_to_free > freed:
+            dev = torch.device(device) if isinstance(device, str) else device
+            vbar = self.model.dynamic_vbars.get(dev)
+            if vbar is not None:
+                freed += vbar.free_memory(memory_to_free - freed)
+        return freed
 
     #Pinning is deferred to ops time. Assert against this API to avoid pin leaks.
 
@@ -1925,6 +2596,7 @@ class ModelPatcherDynamic(ModelPatcher):
 
     def restore_loaded_backups(self):
         restored = self.model.model_loaded_weight_memory
+        restored += self.restore_peer_backups()
         for key in list(self.backup.keys()):
             bk = self.backup.pop(key)
             comfy.utils.set_attr_param(self.model, key, bk.weight)
@@ -1932,6 +2604,9 @@ class ModelPatcherDynamic(ModelPatcher):
             owner, buf = self.backup_buffers.pop(key)
             comfy.utils.set_attr_buffer(owner, key.rsplit(".", 1)[-1], buf)
         self.model.model_loaded_weight_memory = 0
+        per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+        if isinstance(per_dev, dict):
+            per_dev.clear()
         return restored
 
 
@@ -1956,9 +2631,11 @@ class ModelPatcherDynamic(ModelPatcher):
             self.unpatch_hooks()
 
             pin_state = self.model.dynamic_pins[self.load_device]
+            shard_plan = getattr(self, "shard_plan", None)
+            hybrid_pp = shard_plan is not None and bool(getattr(shard_plan, "hybrid_vbar", False))
             get_modules = getattr(self.model, "get_dynamic_vram__modules", None)
             modules = None if get_modules is None else frozenset(m for root in get_modules() for m in root.modules())
-            if modules != pin_state["load_modules"] and self._vbar_get() is not None:
+            if modules != pin_state["load_modules"] and (self._vbar_get() is not None or (hybrid_pp and self.model.dynamic_vbars)):
                 comfy.model_management.synchronize()
                 comfy.model_prefetch.cleanup_prefetch_queues()
                 for m in self.model.modules():
@@ -1967,9 +2644,30 @@ class ModelPatcherDynamic(ModelPatcher):
                     group = getattr(m, "_combined_linear", None)
                     if group is not None:
                         group._v = group._v_weight = None
-                self.model.dynamic_vbars.pop(self.load_device).close()
+                if hybrid_pp:
+                    for stale_dev in list(self.model.dynamic_vbars.keys()):
+                        self.model.dynamic_vbars.pop(stale_dev).close()
+                else:
+                    self.model.dynamic_vbars.pop(self.load_device).close()
             pin_state["load_modules"] = modules
             vbar = self._vbar_get(create=True)
+            vbar_by_dev: dict[torch.device, object] = {}
+            hybrid_mem_per_dev: dict[torch.device, int] = {}
+            if hybrid_pp:
+                if vbar is not None:
+                    vbar_by_dev[self.load_device] = vbar
+                hybrid_mem_per_dev[self.load_device] = 0
+                for sd in list(getattr(shard_plan, "stage_devices", None) or ()):
+                    sd_norm = torch.device(sd) if isinstance(sd, str) else sd
+                    if sd_norm is None:
+                        continue
+                    hybrid_mem_per_dev.setdefault(sd_norm, 0)
+                    self.register_load_device(sd_norm)
+                    self.model.dynamic_pins[sd_norm]["active"] = True
+                    stage_vbar = self._vbar_get(create=True, device=sd_norm)
+                    if stage_vbar is not None:
+                        stage_vbar.prioritize()
+                        vbar_by_dev[sd_norm] = stage_vbar
             if not pin_state["hostbufs_initialized"]:
                 hostbuf_size = comfy.model_management.pinned_hostbuf_size(self.model_size())
                 pin_state["weights"] = (comfy_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
@@ -1984,7 +2682,14 @@ class ModelPatcherDynamic(ModelPatcher):
             if vbar is not None:
                 vbar.prioritize()
 
-            loading = self._load_list(for_dynamic=True, default_device=device_to, modules=modules)
+            peer_plan = getattr(self, "peer_offload_plan", None)
+            use_peer_plan = (not hybrid_pp) and peer_plan is not None and not getattr(self.model, "comfy_writable", False)
+            if use_peer_plan and vbar is not None:
+                primary_budget = getattr(peer_plan, "primary_budget_bytes", 0) or 0
+                if primary_budget > 0 and hasattr(vbar, "set_watermark_limit"):
+                    vbar.set_watermark_limit(int(primary_budget))
+
+            loading = self._load_list(for_dynamic=True, default_device=None if hybrid_pp else device_to, modules=modules)
             loading.sort()
 
             get_units = getattr(self.model, "get_dynamic_vram__units", None)
@@ -2015,9 +2720,47 @@ class ModelPatcherDynamic(ModelPatcher):
             loading.extend((*entry, None) for entry in loading_by_module.values())
             loading.extend(last_loading)
             v_block = None
+            block_has_peer = False
 
             for x in loading:
                 *_, module_mem, n, m, params, end_of_block = x
+                target_dev = _resolve_shard_device(shard_plan, n, device_to) if hybrid_pp else device_to
+                target_vbar = vbar_by_dev.get(target_dev, vbar) if hybrid_pp else vbar
+
+                peer_dev = peer_plan.peer_device_for(n, m) if use_peer_plan else None
+                if peer_dev is not None and peer_dev != device_to and getattr(peer_dev, "type", None) != "cpu":
+                    if hasattr(m, "_v"):
+                        try:
+                            comfy_aimdo.model_vbar.vbar_unpin(m._v)
+                        except Exception:
+                            pass
+                        delattr(m, "_v")
+                    for stale_attr in ("_v_block", "_v_signature", "_v_weight", "_v_bias"):
+                        m.__dict__.pop(stale_attr, None)
+                    group = getattr(m, "_combined_linear", None)
+                    if group is not None:
+                        group._v = None
+                        group._v_weight = None
+                    if hasattr(m, "comfy_cast_weights"):
+                        m.comfy_cast_weights = True
+                        m.seed_key = n
+                        m._pin_state = pin_state
+                        m.weight_lowvram_function = None
+                        m.bias_lowvram_function = None
+                        w_key = key_param_name_to_key(n, "weight")
+                        b_key = key_param_name_to_key(n, "bias")
+                        m.weight_function = list(self.weight_wrapper_patches.get(w_key, ()))
+                        m.bias_function = list(self.weight_wrapper_patches.get(b_key, ()))
+                        move_weight_functions(m, device_to)
+                    from modules_forge import vram_pool
+                    vram_pool.park_module_on_peer(self, n, m, params, peer_dev, device_to)
+                    block_has_peer = True
+                    if end_of_block is not None:
+                        unit = end_of_block
+                        (unit[0] if isinstance(unit, (list, tuple)) else unit)._v_block = None
+                        v_block = None
+                        block_has_peer = False
+                    continue
 
                 def set_dirty(item, dirty):
                     if dirty or not hasattr(item, "_v_signature"):
@@ -2052,17 +2795,20 @@ class ModelPatcherDynamic(ModelPatcher):
                         geometry = comfy.memory_management.TensorGeometry(shape=weight.shape, dtype=model_dtype)
                     return (False, comfy.memory_management.vram_aligned_size(geometry))
 
-                def force_load_param(self, param_key, device_to):
+                def force_load_param(self, param_key, dest_dev):
                     key = key_param_name_to_key(n, param_key)
                     weight, _, _ = get_key_weight(self.model, key)
                     if weight is None:
                         return
                     if key in self.backup:
                         comfy.utils.set_attr_param(self.model, key, self.backup[key].weight)
-                    self.patch_weight_to_device(key, device_to=device_to, force_cast=True)
+                    self.patch_weight_to_device(key, device_to=dest_dev, force_cast=True)
                     weight, _, _ = get_key_weight(self.model, key)
                     if weight is not None:
-                        self.model.model_loaded_weight_memory += weight.numel() * weight.element_size()
+                        nbytes = weight.numel() * weight.element_size()
+                        self.model.model_loaded_weight_memory += nbytes
+                        if hybrid_pp and dest_dev is not None:
+                            hybrid_mem_per_dev[dest_dev] = hybrid_mem_per_dev.get(dest_dev, 0) + nbytes
 
                 if hasattr(m, "comfy_cast_weights"):
                     m.comfy_cast_weights = True
@@ -2086,16 +2832,23 @@ class ModelPatcherDynamic(ModelPatcher):
                         if hasattr(m, "_v"):
                             comfy_aimdo.model_vbar.vbar_unpin(m._v)
                             delattr(m, "_v")
-                        force_load_param(self, "weight", device_to)
-                        force_load_param(self, "bias", device_to)
+                        force_load_param(self, "weight", target_dev)
+                        force_load_param(self, "bias", target_dev)
                     else:
-                        if vbar is not None and not hasattr(m, "_v"):
-                            m._v = vbar.alloc(v_weight_size)
+                        if target_vbar is not None:
+                            if hasattr(m, "_v") and m._v[0] is not target_vbar:
+                                try:
+                                    comfy_aimdo.model_vbar.vbar_unpin(m._v)
+                                except Exception:
+                                    pass
+                                delattr(m, "_v")
+                            if not hasattr(m, "_v"):
+                                m._v = target_vbar.alloc(v_weight_size)
                         allocated_size += v_weight_size
 
                     for param in params:
                         if param not in ("weight", "bias"):
-                            force_load_param(self, param, device_to)
+                            force_load_param(self, param, target_dev)
 
                 else:
                     for param in params:
@@ -2104,18 +2857,51 @@ class ModelPatcherDynamic(ModelPatcher):
                         if key not in self.backup:
                             self.backup[key] = collections.namedtuple('Dimension', ['weight', 'inplace_update'])(weight, False)
                         model_dtype = getattr(m, param + "_comfy_model_dtype", None)
-                        casted_weight = weight.to(dtype=model_dtype, device=device_to)
+                        casted_weight = weight.to(dtype=model_dtype, device=target_dev)
                         comfy.utils.set_attr_param(self.model, key, casted_weight)
-                        self.model.model_loaded_weight_memory += casted_weight.numel() * casted_weight.element_size()
+                        nbytes = casted_weight.numel() * casted_weight.element_size()
+                        self.model.model_loaded_weight_memory += nbytes
+                        if hybrid_pp and target_dev is not None:
+                            hybrid_mem_per_dev[target_dev] = hybrid_mem_per_dev.get(target_dev, 0) + nbytes
 
-                move_weight_functions(m, device_to)
+                move_weight_functions(m, target_dev)
 
                 if hasattr(m, "_v"):
-                    v_block = m._v if v_block is None else (v_block[0], v_block[1], max(v_block[2], m._v[1] + m._v[2] - v_block[1]))
+                    if v_block is None or v_block[0] is not m._v[0]:
+                        v_block = m._v
+                    else:
+                        v_block = (v_block[0], v_block[1], max(v_block[2], m._v[1] + m._v[2] - v_block[1]))
                 if end_of_block is not None:
                     unit = end_of_block
-                    (unit[0] if isinstance(unit, (list, tuple)) else unit)._v_block = v_block
+                    (unit[0] if isinstance(unit, (list, tuple)) else unit)._v_block = None if block_has_peer else v_block
                     v_block = None
+                    block_has_peer = False
+
+            if hybrid_pp:
+                # Non-leaf modules skipped by _load_list(default_device=None) need direct params on their shard device.
+                loaded_mod_ids = {id(x[-3]) for x in loading}
+                for n, m in self.model.named_modules():
+                    if id(m) in loaded_mod_ids:
+                        continue
+                    if modules is not None and m not in modules:
+                        continue
+                    direct_params = list(m.named_parameters(recurse=False))
+                    if not direct_params:
+                        continue
+                    target_dev = _resolve_shard_device(shard_plan, n, device_to)
+                    for param_name, param in direct_params:
+                        if param is None or getattr(param, "is_meta", False):
+                            continue
+                        key = key_param_name_to_key(n, param_name)
+                        if key not in self.backup:
+                            self.backup[key] = collections.namedtuple('Dimension', ['weight', 'inplace_update'])(param, False)
+                        model_dtype = getattr(m, param_name + "_comfy_model_dtype", None)
+                        casted_weight = param.to(dtype=model_dtype, device=target_dev)
+                        comfy.utils.set_attr_param(self.model, key, casted_weight)
+                        nbytes = casted_weight.numel() * casted_weight.element_size()
+                        self.model.model_loaded_weight_memory += nbytes
+                        if target_dev is not None:
+                            hybrid_mem_per_dev[target_dev] = hybrid_mem_per_dev.get(target_dev, 0) + nbytes
 
             for key, buf in self.model.named_buffers(recurse=True):
                 module, buf_name = comfy.utils.resolve_attr(self.model, key)
@@ -2124,9 +2910,13 @@ class ModelPatcherDynamic(ModelPatcher):
                 if key not in self.backup_buffers:
                     self.backup_buffers[key] = (module, buf)
                 model_dtype = getattr(module, buf_name + "_comfy_model_dtype", None)
-                casted_buf = buf.to(dtype=model_dtype, device=device_to)
+                buf_dev = _resolve_shard_device(shard_plan, key.rpartition(".")[0], device_to) if hybrid_pp else device_to
+                casted_buf = buf.to(dtype=model_dtype, device=buf_dev)
                 comfy.utils.set_attr_buffer(self.model, key, casted_buf)
-                self.model.model_loaded_weight_memory += casted_buf.numel() * casted_buf.element_size()
+                nbytes = casted_buf.numel() * casted_buf.element_size()
+                self.model.model_loaded_weight_memory += nbytes
+                if hybrid_pp and buf_dev is not None:
+                    hybrid_mem_per_dev[buf_dev] = hybrid_mem_per_dev.get(buf_dev, 0) + nbytes
 
             force_load_stat = f" Force pre-loaded {len(self.backup)} weights: {self.model.model_loaded_weight_memory // 1024} KB." if len(self.backup) > 0 else ""
             log_key = (self.patches_uuid, allocated_size, num_patches, len(self.backup), self.model.model_loaded_weight_memory)
@@ -2137,6 +2927,15 @@ class ModelPatcherDynamic(ModelPatcher):
 
             self.model.device = device_to
             self.model.current_weight_patches_uuid = self.patches_uuid
+            per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+            if hybrid_pp:
+                if not isinstance(per_dev, dict):
+                    per_dev = {}
+                    self.model.model_loaded_weight_memory_per_device = per_dev
+                per_dev.clear()
+                per_dev.update(hybrid_mem_per_dev)
+            elif isinstance(per_dev, dict) and per_dev:
+                per_dev[device_to] = self.model.model_loaded_weight_memory
 
             for callback in self.get_all_callbacks(CallbacksMP.ON_LOAD):
                 #These are all super dangerous. Who knows what the custom nodes actually do here...
@@ -2148,8 +2947,15 @@ class ModelPatcherDynamic(ModelPatcher):
         assert not force_patch_weights #See above
         assert self.load_device != torch.device("cpu")
 
-        vbar = self._vbar_get()
-        vbar_freed = 0 if vbar is None else vbar.free_memory(memory_to_free)
+        shard_plan = getattr(self, "shard_plan", None)
+        if shard_plan is not None and getattr(shard_plan, "hybrid_vbar", False) and memory_to_free >= 1e30:
+            vbar_freed = 0
+            for v in self.model.dynamic_vbars.values():
+                if v is not None:
+                    vbar_freed += v.free_memory(memory_to_free)
+        else:
+            vbar = self._vbar_get()
+            vbar_freed = 0 if vbar is None else vbar.free_memory(memory_to_free)
         freed = vbar_freed
 
         backup_freed = 0

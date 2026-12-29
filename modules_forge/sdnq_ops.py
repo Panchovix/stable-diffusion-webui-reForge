@@ -63,8 +63,18 @@ def _apply_sidechannel_delta(
         up, down, scale = _normalize_sidechannel_pair(entry)
         if scale == 0.0:
             continue
-        down_t = down.to(device=dev, dtype=dtype, non_blocking=dev.type == "cuda")
-        up_t = up.to(device=dev, dtype=dtype, non_blocking=dev.type == "cuda")
+        if down.device == dev and down.dtype == dtype:
+            down_t = down
+        elif down.device == dev:
+            down_t = down.to(dtype=dtype)
+        else:
+            down_t = down.to(device=dev, dtype=dtype, non_blocking=dev.type == "cuda")
+        if up.device == dev and up.dtype == dtype:
+            up_t = up
+        elif up.device == dev:
+            up_t = up.to(dtype=dtype)
+        else:
+            up_t = up.to(device=dev, dtype=dtype, non_blocking=dev.type == "cuda")
         delta = F.linear(F.linear(x, down_t), up_t)
         if scale != 1.0:
             delta = delta * scale
@@ -541,18 +551,26 @@ def make_sdnq_ops(config: sdnq_quant.SDNQRuntimeConfig | None = None, base_ops=N
                 )
 
             def forward(self, input, *args, **kwargs):
-                output = super().forward(input, *args, **kwargs)
-                sc = _ACTIVE_SIDECHANNEL.get()
-                if sc:
-                    entries = None
-                    full_key = self._sdnq_full_weight_key
-                    if full_key is not None:
-                        entries = sc.get(full_key)
-                    if entries is None and self._sdnq_weight_key is not None:
-                        entries = sc.get(self._sdnq_weight_key)
-                    if entries:
-                        output = _apply_sidechannel_delta(input, output, entries)
-                return output
+                dev = getattr(input, "device", None)
+                ctx = contextlib.nullcontext()
+                if dev is not None and dev.type == "cuda":
+                    import comfy.model_management
+                    ctx = comfy.model_management.cuda_device_context(dev)
+                with ctx:
+                    if dev is not None and dev.type == "cuda":
+                        sdnq_quant.ensure_triton_allocator(dev)
+                    output = super().forward(input, *args, **kwargs)
+                    sc = _ACTIVE_SIDECHANNEL.get()
+                    if sc:
+                        entries = None
+                        full_key = self._sdnq_full_weight_key
+                        if full_key is not None:
+                            entries = sc.get(full_key)
+                        if entries is None and self._sdnq_weight_key is not None:
+                            entries = sc.get(self._sdnq_weight_key)
+                        if entries:
+                            output = _apply_sidechannel_delta(input, output, entries)
+                    return output
 
         class Conv2d(parent_ops.Conv2d):
             comfy_cast_weights = True

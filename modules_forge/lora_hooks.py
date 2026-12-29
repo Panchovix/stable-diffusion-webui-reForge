@@ -577,6 +577,15 @@ def cleanup_registered_hooks(state):
 def release_unused_dynamic_delegate(sd_model):
     root = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
     if root is not None and root.is_dynamic() and getattr(root, "non_dynamic_delegate_model", None) is not None:
+        try:
+            from modules import shared
+            from modules_forge import multigpu
+            if multigpu.is_available():
+                raw_mode = getattr(getattr(shared, "opts", None), "multigpu_shard_mode", "Off")
+                if multigpu.normalize_shard_mode(raw_mode) != "off":
+                    return
+        except Exception:
+            pass
         from modules_forge import forge_memory
         forge_memory.unload_delegate_of(root)
 

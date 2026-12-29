@@ -14,7 +14,12 @@ import comfy.ops
 import comfy.quant_ops
 from comfy.ldm.modules.attention import optimized_attention_for_device
 from comfy.rmsnorm import rms_norm
-from comfy.text_encoders.llama import RMSNorm, MLP, BaseLlama, BaseGenerate, FixedKV, _make_scaled_embedding
+from comfy.text_encoders.llama import (
+    RMSNorm, MLP, BaseLlama, BaseGenerate, FixedKV, _make_scaled_embedding,
+    _pp_get_layer_devices, _pp_transfer, _pp_move_freqs_cis,
+    _pp_gather_device, _pp_move_to_gather, _pp_apply_norm_on_epilogue,
+    _pp_cuda_ctx,
+)
 from comfy.text_encoders.tokenizer import tokenizer_from_json
 
 
@@ -501,11 +506,20 @@ class Gemma4Transformer(nn.Module):
             else:
                 per_layer_inputs = per_layer_proj
 
+        pp_devices = _pp_get_layer_devices(self)
+        transfer_hook = getattr(self, "_pp_transfer_hook", None) if pp_devices is not None else None
+        entry_device = (getattr(self, "_pp_entry_device", None) or pp_devices[0]) if pp_devices is not None else x.device
+        epilogue_device = (getattr(self, "_pp_epilogue_device", None) or pp_devices[-1]) if pp_devices is not None else x.device
+        cur_stage_dev = pp_devices[0] if (pp_devices is not None and transfer_hook is not None) else x.device
+
         # KV sharing: later layers reuse KV from the last non-shared sliding/global layer
         num_kv_shared = self.config.num_kv_shared_layers
         first_kv_shared = self.config.num_hidden_layers - num_kv_shared if num_kv_shared > 0 else self.config.num_hidden_layers
         shared_sliding_kv = None  # KV from last non-shared sliding layer
         shared_global_kv = None   # KV from last non-shared global layer
+        shared_sliding_by_dev = {}
+        shared_global_by_dev = {}
+        shared_decode_kv_by_dev = {}
         share_source = {}
         if num_kv_shared > 0:
             for i in range(first_kv_shared):
@@ -513,14 +527,14 @@ class Gemma4Transformer(nn.Module):
 
         prefetch_queue = comfy.model_prefetch.make_prefetch_queue(
             list(self._prefetch_units), x.device,
-            {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None})
+            {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None and pp_devices is None})
 
         fixed_kv = (past_key_values is not None and len(past_key_values) > 0
                     and isinstance(past_key_values[0], FixedKV))
         decode = fixed_kv and seq_len == 1
         # Compiled decode needs fixed-capacity attention for a stable allocation trace;
         # CUDA graph capture has additional prefetch and device requirements.
-        compiled_decode = decode and past_len > 0 and mask is None and self.graph_dynamic_vbar_blocks
+        compiled_decode = decode and past_len > 0 and mask is None and self.graph_dynamic_vbar_blocks and pp_devices is None
         if compiled_decode:
             x = x.clone()
         enable_graph = (compiled_decode
@@ -541,7 +555,10 @@ class Gemma4Transformer(nn.Module):
             decode_masks = {}
             for kv in past_key_values:
                 if isinstance(kv, FixedKV) and id(kv.position) not in decode_masks:
-                    decode_masks[id(kv.position)] = _fixed_kv_decode_mask(mask, kv, min_val)
+                    kv_mask = mask
+                    if pp_devices is not None and transfer_hook is None and kv.position.device != mask.device:
+                        kv_mask = _pp_transfer(self, mask, kv.position.device, tag="decode_mask")
+                    decode_masks[id(kv.position)] = _fixed_kv_decode_mask(kv_mask, kv, min_val)
         if compiled_decode:
             capacities = tuple(sorted({kv.key.shape[2] for kv in past_key_values if isinstance(kv, FixedKV)}))
             valid = past_len + 1
@@ -562,26 +579,76 @@ class Gemma4Transformer(nn.Module):
             elif intermediate_output < 0:
                 intermediate_output = len(self.layers) + intermediate_output
 
+        freqs_cis_cache = {cur_stage_dev: freqs_cis} if pp_devices is not None else None
+        mask_cache = {cur_stage_dev: mask} if (pp_devices is not None and mask is not None) else None
+        gather_dev = _pp_gather_device(len(self.layers), only_layers is None, epilogue_device) if pp_devices is not None else None
+
         next_key_values = []
         for i, layer in enumerate(self.layers):
+            if pp_devices is not None:
+                layer_dev = pp_devices[i]
+                need_hop = (layer_dev != cur_stage_dev) or (transfer_hook is None and x.device != layer_dev)
+                if need_hop:
+                    x = _pp_transfer(self, x, layer_dev, tag="x")
+                    if mask is not None:
+                        if layer_dev not in mask_cache:
+                            base_mask = mask_cache[entry_device] if entry_device in mask_cache else mask
+                            mask_cache[layer_dev] = _pp_transfer(self, base_mask, layer_dev, tag="mask")
+                        mask = mask_cache[layer_dev]
+                    base_freqs = freqs_cis_cache[entry_device] if entry_device in freqs_cis_cache else freqs_cis
+                    freqs_cis = _pp_move_freqs_cis(self, base_freqs, layer_dev, cache=freqs_cis_cache)
+                    cur_stage_dev = layer_dev
+
             if all_intermediate is not None:
                 if only_layers is None or (i in only_layers):
-                    all_intermediate.append(x.unsqueeze(1).clone())
+                    tap = x.unsqueeze(1).clone()
+                    if pp_devices is not None:
+                        tap = _pp_move_to_gather(self, tap, gather_dev)
+                    all_intermediate.append(tap)
 
             past_kv = past_key_values[i] if past_key_values is not None and len(past_key_values) > 0 else None
 
             layer_kwargs = {}
             if per_layer_inputs is not None:
-                layer_kwargs['per_layer_input'] = per_layer_inputs[:, :, i, :]
+                pli = per_layer_inputs[:, :, i, :]
+                if pp_devices is not None and (cur_stage_dev != entry_device or (transfer_hook is None and pli.device != cur_stage_dev)):
+                    pli = _pp_transfer(self, pli, cur_stage_dev, tag="per_layer_input")
+                layer_kwargs['per_layer_input'] = pli
 
             is_sliding = hasattr(layer, 'sliding_attention') and layer.sliding_attention
             if i >= first_kv_shared and num_kv_shared > 0:
                 if decode:
-                    layer_kwargs['shared_kv'] = past_key_values[share_source[bool(is_sliding)]]
+                    src_idx = share_source[bool(is_sliding)]
+                    src_cache = past_key_values[src_idx]
+                    if pp_devices is not None and (cur_stage_dev != pp_devices[src_idx] or (transfer_hook is None and src_cache.key.device != x.device)):
+                        dkey = (bool(is_sliding), cur_stage_dev)
+                        mirrored = shared_decode_kv_by_dev.get(dkey)
+                        if mirrored is None:
+                            if decode_masks is not None:
+                                mk = _pp_transfer(self, src_cache.key, cur_stage_dev, tag="shared_decode_kv_k")
+                                mv = _pp_transfer(self, src_cache.value, cur_stage_dev, tag="shared_decode_kv_v")
+                            else:
+                                n_valid = min(src_cache.index + 1, src_cache.key.shape[2])
+                                mk = _pp_transfer(self, src_cache.key[:, :, :n_valid], cur_stage_dev, tag="shared_decode_kv_k")
+                                mv = _pp_transfer(self, src_cache.value[:, :, :n_valid], cur_stage_dev, tag="shared_decode_kv_v")
+                            mirrored = type(src_cache)(mk, mv, src_cache.index, src_cache.position, src_cache.seqlen)
+                            shared_decode_kv_by_dev[dkey] = mirrored
+                        layer_kwargs['shared_kv'] = mirrored
+                    else:
+                        layer_kwargs['shared_kv'] = src_cache
                 else:
                     shared = shared_sliding_kv if is_sliding else shared_global_kv
                     if shared is not None:
-                        layer_kwargs['shared_kv'] = shared
+                        if pp_devices is not None:
+                            src_map = shared_sliding_by_dev if is_sliding else shared_global_by_dev
+                            if cur_stage_dev not in src_map:
+                                src_map[cur_stage_dev] = (
+                                    _pp_transfer(self, shared[0], cur_stage_dev, tag="shared_kv_k"),
+                                    _pp_transfer(self, shared[1], cur_stage_dev, tag="shared_kv_v"),
+                                )
+                            layer_kwargs['shared_kv'] = src_map[cur_stage_dev]
+                        else:
+                            layer_kwargs['shared_kv'] = shared
 
             if compiled_decode:
                 bias_cache = layer_kwargs.get('shared_kv', past_kv)
@@ -589,6 +656,8 @@ class Gemma4Transformer(nn.Module):
             elif decode:
                 bias_cache = layer_kwargs.get('shared_kv', past_kv)
                 layer_mask = None if decode_masks is None else decode_masks[id(bias_cache.position)]
+                if pp_devices is not None and layer_mask is not None and (transfer_hook is None and layer_mask.device != x.device):
+                    layer_mask = _pp_transfer(self, layer_mask, cur_stage_dev, tag="decode_mask")
             else:
                 layer_mask = mask
 
@@ -596,7 +665,8 @@ class Gemma4Transformer(nn.Module):
 
             def core():
                 nonlocal x
-                output, current_kv, shareable_kv = layer(x=x, attention_mask=layer_mask, freqs_cis=freqs_cis, past_key_value=past_kv, **layer_kwargs)
+                with _pp_cuda_ctx(cur_stage_dev, pp_devices is not None):
+                    output, current_kv, shareable_kv = layer(x=x, attention_mask=layer_mask, freqs_cis=freqs_cis, past_key_value=past_kv, **layer_kwargs)
                 if compiled_decode:
                     x.copy_(output)
                 else:
@@ -619,8 +689,12 @@ class Gemma4Transformer(nn.Module):
             if i < first_kv_shared and shareable_kv is not None:
                 if is_sliding:
                     shared_sliding_kv = shareable_kv
+                    if pp_devices is not None:
+                        shared_sliding_by_dev = {cur_stage_dev: shareable_kv}
                 else:
                     shared_global_kv = shareable_kv
+                    if pp_devices is not None:
+                        shared_global_by_dev = {cur_stage_dev: shareable_kv}
 
             if i == intermediate_output:
                 intermediate = x.clone()
@@ -635,17 +709,36 @@ class Gemma4Transformer(nn.Module):
                 if isinstance(kv, FixedKV):
                     kv.advance(seq_len)
 
+        if pp_devices is not None and (epilogue_device != cur_stage_dev or (transfer_hook is None and x.device != epilogue_device)):
+            x = _pp_transfer(self, x, epilogue_device, tag="epilogue_x")
+            cur_stage_dev = epilogue_device
+
         if self.norm is not None:
-            x = self.norm(x)
+            with _pp_cuda_ctx(epilogue_device, pp_devices is not None):
+                x = self.norm(x)
 
         if all_intermediate is not None:
             if only_layers is None or (len(self.layers) in only_layers):
-                all_intermediate.append(x.unsqueeze(1).clone())
+                tap = x.unsqueeze(1).clone()
+                if pp_devices is not None:
+                    tap = _pp_move_to_gather(self, tap, gather_dev)
+                all_intermediate.append(tap)
             if len(all_intermediate) > 0:
                 intermediate = torch.cat(all_intermediate, dim=1)
+                all_intermediate = None
 
         if intermediate is not None and final_layer_norm_intermediate and self.norm is not None:
-            intermediate = self.norm(intermediate)
+            with _pp_cuda_ctx(epilogue_device, pp_devices is not None):
+                if pp_devices is not None:
+                    intermediate = _pp_apply_norm_on_epilogue(self, self.norm, intermediate, epilogue_device)
+                else:
+                    intermediate = self.norm(intermediate)
+
+        if pp_devices is not None:
+            if entry_device != cur_stage_dev or (transfer_hook is None and x.device != entry_device):
+                x = _pp_transfer(self, x, entry_device, tag="return_x")
+            if intermediate is not None and (transfer_hook is not None or intermediate.device != entry_device):
+                intermediate = _pp_transfer(self, intermediate, entry_device, tag="return_intermediate")
 
         # Only hand back the KV cache when caching was actually requested; SDClipModel reads
         # outputs[2] as the pooled output.
@@ -669,7 +762,10 @@ class Gemma4Base(BaseLlama, BaseGenerate, torch.nn.Module):
         if cap:
             logits = cap * torch.tanh(logits / cap)
         if self.model.config.suppress_tokens:
-            logits.index_fill_(-1, self.model._suppress_tokens, torch.finfo(logits.dtype).min)
+            suppress = self.model._suppress_tokens
+            if suppress.device != logits.device:
+                suppress = suppress.to(logits.device, non_blocking=True)
+            logits.index_fill_(-1, suppress, torch.finfo(logits.dtype).min)
         return logits
 
     def init_kv_cache(self, batch, max_cache_len, device, execution_dtype):
@@ -678,27 +774,35 @@ class Gemma4Base(BaseLlama, BaseGenerate, torch.nn.Module):
         if not self.model.fixed_kv:
             return [() for _ in range(num_layers)]
         first_shared = num_layers - cfg.num_kv_shared_layers if cfg.num_kv_shared_layers > 0 else num_layers
-        # position/seqlen device tensors are shared per cache geometry and filled once per step
+        pp_devices = _pp_get_layer_devices(self.model)
+        use_mock = getattr(self.model, "_pp_transfer_hook", None) is not None
+        # position/seqlen device tensors are shared per (device, cache geometry) and filled once per step
         trackers = {}
         caches = []
         for i in range(num_layers):
             if i >= first_shared:
                 caches.append(())
                 continue
+            layer_dev = pp_devices[i] if pp_devices is not None else device
+            alloc_dev = device if (pp_devices is not None and use_mock) else layer_dev
             sliding = cfg.sliding_attention[i % len(cfg.sliding_attention)] if cfg.sliding_attention else False
             head_dim = cfg.head_dim if sliding else cfg.global_head_dim
             k_eq_v = cfg.attention_k_eq_v and not sliding
             kv_heads = cfg.num_global_key_value_heads if k_eq_v else cfg.num_key_value_heads
             length = min(sliding, max_cache_len) if sliding else max_cache_len
             cache_cls = RingKV if sliding else FixedKV
-            tracker = trackers.get((cache_cls, length))
+            tracker_key = (layer_dev, cache_cls, length) if pp_devices is not None else (cache_cls, length)
+            tracker = trackers.get(tracker_key)
             if tracker is None:
-                tracker = (torch.empty((1,), device=device, dtype=torch.int64),
-                           torch.zeros((batch,), device=device, dtype=torch.int32))
-                trackers[(cache_cls, length)] = tracker
+                tracker = (torch.empty((1,), device=alloc_dev, dtype=torch.int64),
+                           torch.zeros((batch,), device=alloc_dev, dtype=torch.int32))
+                trackers[tracker_key] = tracker
             # zero-init: decode attends full capacity with masked tails, 0*0 stays finite
-            key = torch.zeros((batch, kv_heads, length, head_dim), device=device, dtype=execution_dtype)
-            caches.append(cache_cls(key, torch.zeros_like(key), 0, tracker[0], tracker[1]))
+            key = torch.zeros((batch, kv_heads, length, head_dim), device=alloc_dev, dtype=execution_dtype)
+            cache = cache_cls(key, torch.zeros_like(key), 0, tracker[0], tracker[1])
+            if pp_devices is not None:
+                cache._pp_device = layer_dev
+            caches.append(cache)
         return caches
 
     def preprocess_embed(self, embed, device):

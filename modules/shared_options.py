@@ -450,6 +450,12 @@ options_templates.update(options_section(multigpu.settings_section(), {
 }))
 options_templates.update(options_section(multigpu.multigpu_only_settings_section(), {
     "multigpu_cfg_split": OptionInfo("Off", "MultiGPU CFG Split", gr.Dropdown, lambda: {"choices": multigpu.cfg_split_choices(), "allow_custom_value": True}).info("Parallelize CFG > 1 / batch / AND conditioning across multiple GPUs using deepclones (requires enough VRAM per GPU)"),
+    "multigpu_shard_mode": OptionInfo("Off", "MultiGPU VRAM sharding mode", gr.Dropdown, lambda: {"choices": multigpu.SHARD_MODE_CHOICES}).info("Aggregate VRAM across multiple GPUs via Virtual VRAM Pool (Tier 1), Pipeline Parallel (Tier 2), or Tensor Parallel (Tier 3)"),
+    "multigpu_shard_devices": OptionInfo("Auto (All GPUs)", "MultiGPU sharding devices", gr.Textbox, {"placeholder": "Auto (All GPUs) or e.g. gpu:0,gpu:1,gpu:2"}).info("Ordered comma-separated GPU list for VRAM sharding, or Auto (All GPUs) to use all visible GPUs not reserved by CFG Split"),
+    "multigpu_te_shard_mode": OptionInfo("Off", "MultiGPU Text Encoder sharding", gr.Dropdown, lambda: {"choices": multigpu.TE_SHARD_MODE_CHOICES}).info("Shard large LLM text encoders across multiple GPUs using Pipeline Parallel or Tensor Parallel"),
+    "multigpu_pp_microbatch": OptionInfo("Auto (1F1B CFG/Batch/Tiles)", "Pipeline Parallel microbatching", gr.Dropdown, lambda: {"choices": multigpu.PP_MICROBATCH_CHOICES}).info("Control 1F1B microbatch pipelining across CFG, batch, and tiled diffusion passes under Pipeline Parallel"),
+    "multigpu_tp_balance": OptionInfo("Auto (Proportional / Asymmetric)", "Tensor Parallel GPU balance", gr.Dropdown, lambda: {"choices": multigpu.TP_BALANCE_CHOICES, "allow_custom_value": True}).info("Balance Tensor Parallel head and FFN splits proportionally to GPU capacity/compute, uniformly, or with a custom ratio like 2:1 or 3:1"),
+    "multigpu_vram_pool_reserve_mb": OptionInfo(512, "Virtual VRAM peer reserve (MB)", gr.Slider, {"minimum": 128, "maximum": 8192, "step": 64}).info("Headroom reserved on each GPU when offloading or detecting overflow for Virtual VRAM Pool"),
 }))
 
 options_templates.update(options_section(('compatibility', "Compatibility (Classic SD1 / SD2 / SDXL)", "sd"), {

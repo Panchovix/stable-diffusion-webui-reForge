@@ -227,6 +227,8 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
     # aggregation) is duplicated there with per-device scheduling layered on top.
     if 'multigpu_clones' in model_options:
         return _calc_cond_batch_multigpu(model, conds, x_in, timestep, model_options)
+    if 'pipeline_parallel_executor' in model_options and model_options.get('pipeline_parallel_executor') is not None:
+        return _calc_cond_batch_pp(model, conds, x_in, timestep, model_options)
     out_conds = [None] * len(conds)
     out_counts = [None] * len(conds)
     # separate conds by matching hooks
@@ -360,6 +362,494 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
 
     for i in range(len(out_conds)):
         if out_conds[i] is None:  # no output for this cond, e.g. outside its timestep range
+            out_conds[i] = torch.zeros_like(x_in)
+        else:
+            out_conds[i] /= out_counts[i]
+
+    return out_conds
+
+
+def _pp_slice_cond_sample(cond_dict: dict, sample_idx: int, batch_size: int):
+    """Slice a processed conditioning dict to single sample `[sample_idx:sample_idx+1]`, or return None if unsplittable."""
+    sliced = {}
+    for k, obj in cond_dict.items():
+        if isinstance(obj, comfy.conds.CONDConstant):
+            sliced[k] = obj
+        elif isinstance(obj, comfy.conds.CONDList):
+            new_list = []
+            for item in obj.cond:
+                if torch.is_tensor(item) and item.ndim >= 1:
+                    if item.shape[0] == batch_size:
+                        new_list.append(item[sample_idx:sample_idx + 1])
+                    elif item.shape[0] == 1:
+                        new_list.append(item)
+                    else:
+                        return None
+                else:
+                    new_list.append(item)
+            sliced[k] = obj._copy_with(new_list)
+        elif hasattr(obj, "cond") and hasattr(obj, "_copy_with"):
+            val = obj.cond
+            if torch.is_tensor(val) and val.ndim >= 1:
+                if val.shape[0] == batch_size:
+                    sliced[k] = obj._copy_with(val[sample_idx:sample_idx + 1])
+                elif val.shape[0] == 1:
+                    sliced[k] = obj
+                else:
+                    return None
+            else:
+                sliced[k] = obj
+        else:
+            return None
+    return sliced
+
+
+def _pp_can_split_control(control, batch_size: int) -> bool:
+    if control is None:
+        return True
+    cur = control
+    while cur is not None:
+        hint = getattr(cur, "cond_hint_original", None)
+        if torch.is_tensor(hint) and hint.ndim >= 1 and hint.shape[0] > 1 and hint.shape[0] == batch_size:
+            return False
+        cur = getattr(cur, "previous_controlnet", None)
+    return True
+
+
+def _pp_preprocess_apply_model(model: BaseModel, x: torch.Tensor, t: torch.Tensor, c: dict):
+    """Mirror BaseModel._apply_model preprocessing on entry device for main-thread cache gates."""
+    c_kwargs = dict(c)
+    c_concat = c_kwargs.pop("c_concat", None)
+    c_crossattn = c_kwargs.pop("c_crossattn", None)
+    control = c_kwargs.pop("control", None)
+    transformer_options = dict(c_kwargs.pop("transformer_options", {}) or {})
+
+    if type(model).__name__ == "LongCatImage":
+        rope_opts = dict(transformer_options.get("rope_options", {}))
+        pe_len = float(c_crossattn.shape[1]) if c_crossattn is not None else 512.0
+        rope_opts.setdefault("shift_t", 1.0)
+        rope_opts.setdefault("shift_y", pe_len)
+        rope_opts.setdefault("shift_x", pe_len)
+        transformer_options["rope_options"] = rope_opts
+
+    sigma = t
+    xc = model.model_sampling.calculate_input(sigma, x)
+    if c_concat is not None:
+        xc = torch.cat([xc] + [comfy.model_management.cast_to_device(c_concat, xc.device, xc.dtype)], dim=1)
+
+    context = c_crossattn
+    dtype = model.get_dtype_inference()
+    xc = xc.to(dtype)
+    device = xc.device
+    t_proc = model.model_sampling.timestep(t).float()
+    if context is not None:
+        context = comfy.model_management.cast_to_device(context, device, dtype)
+
+    def _conv(val):
+        if hasattr(val, "dtype"):
+            if val.dtype != torch.int and val.dtype != torch.long:
+                return comfy.model_management.cast_to_device(val, device, dtype)
+            return comfy.model_management.cast_to_device(val, device, None)
+        return val
+
+    extra_conds = {}
+    for o, extra in c_kwargs.items():
+        if hasattr(extra, "dtype"):
+            extra = _conv(extra)
+        elif isinstance(extra, list):
+            extra = [_conv(ext) for ext in extra]
+        extra_conds[o] = extra
+
+    t_proc = model.process_timestep(t_proc, x=x, **extra_conds)
+    if "latent_shapes" in extra_conds:
+        xc = comfy.utils.unpack_latents(xc, extra_conds.pop("latent_shapes"))
+
+    patcher = getattr(model, "current_patcher", None)
+    transformer_options["prefetch_dynamic_vbars"] = patcher is not None and patcher.is_dynamic()
+    diff_kwargs = {
+        "context": context,
+        "control": control,
+        "transformer_options": transformer_options,
+        **extra_conds,
+    }
+    return xc, t_proc, diff_kwargs, sigma, x
+
+
+def _pp_postprocess_apply_model(model: BaseModel, model_output, sigma: torch.Tensor, x_orig: torch.Tensor):
+    if not torch.is_tensor(model_output) and len(model_output) > 1:
+        model_output, _ = comfy.utils.pack_latents(model_output)
+    return model.model_sampling.calculate_denoised(sigma, model_output.float(), x_orig)
+
+
+def _calc_cond_batch_pp(model: BaseModel, conds: list[list[dict]], x_in: torch.Tensor, timestep: torch.Tensor, model_options: dict[str]):
+    """Pipeline Parallelism 1F1B microbatching counterpart to `_calc_cond_batch`.
+
+    Keeps `cond` (index 0) ordered FIRST so main-thread cache gates (EasyCache,
+    ForecastCache `ref_key`, Spectrum) stay deterministic, splits CFG / batch /
+    MultiDiffusion tiles into microbatches for 1F1B stage overlap under `"auto"`
+    or `"force_split"`, runs ControlNet on `d_0` and scatters residuals per stage,
+    dispatches non-cached microbatches in a single 1F1B wave via `PPExecutor`,
+    and commits post-step cache updates sequentially on the main thread.
+    """
+    executor = model_options["pipeline_parallel_executor"]
+    patcher = getattr(model, "current_patcher", None)
+    plan = (
+        model_options.get("pipeline_parallel_plan")
+        or getattr(executor, "plan", None)
+        or (getattr(patcher, "shard_plan", None) if patcher is not None else None)
+    )
+    microbatch_mode = str(model_options.get("pipeline_parallel_microbatch", "auto") or "auto").strip().lower()
+    output_device = x_in.device
+    stage_devices = list(getattr(plan, "stage_devices", None) or ()) if plan is not None else []
+    entry_device = stage_devices[0] if stage_devices else output_device
+
+    out_conds = [None] * len(conds)
+    out_counts = [None] * len(conds)
+    hooked_to_run: dict[comfy.hooks.HookGroup, list[tuple[tuple, int]]] = {}
+    default_conds = []
+    has_default_conds = False
+
+    for i in range(len(conds)):
+        cond = conds[i]
+        default_c = []
+        if cond is not None:
+            for x in cond:
+                if "default" in x:
+                    default_c.append(x)
+                    has_default_conds = True
+                    continue
+                p = get_area_and_mult(x, x_in, timestep)
+                if p is None:
+                    continue
+                if p.hooks is not None:
+                    model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                hooked_to_run.setdefault(p.hooks, list())
+                hooked_to_run[p.hooks] += [(p, i)]
+        default_conds.append(default_c)
+
+    if has_default_conds:
+        finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
+
+    model.current_patcher.prepare_state(timestep, model_options)
+
+    mfw = model_options.get("model_function_wrapper")
+    spectrum_wrapper = (
+        mfw
+        if (
+            callable(mfw)
+            and getattr(mfw, "is_spectrum_wrapper", False)
+            and callable(getattr(mfw, "pp_check_microbatch", None))
+        )
+        else None
+    )
+    custom_mfw = (
+        getattr(spectrum_wrapper, "pp_previous_wrapper", None)
+        if spectrum_wrapper is not None
+        else (mfw if callable(mfw) else None)
+    )
+
+    for hooks, to_run in hooked_to_run.items():
+        if not to_run:
+            continue
+        # Stable sort so cond (index 0) ALWAYS precedes uncond (index 1) and extra conds.
+        ordered_run = sorted(to_run, key=lambda item: item[1])
+
+        mb_records = []
+        # For small Conv2d UNets (SD1.5/SD2/SDXL) under "auto", keep batched [cond, uncond]
+        # grouping (sequential cond batching) for higher cuDNN throughput and ZTSNR FP16 parity;
+        # "force_split" still forces 1F1B B=1 splitting when explicitly requested.
+        use_sequential_batching = (
+            microbatch_mode == "sequential"
+            or (microbatch_mode == "auto" and getattr(plan, "family", None) == "unet")
+        )
+        if use_sequential_batching:
+            pending = list(ordered_run)
+            while pending:
+                first = pending[0]
+                first_shape = first[0][0].shape
+                cand_indices = [idx for idx in range(len(pending)) if can_concat_cond(pending[idx][0], first[0])]
+                # Preserve cond-first order inside the concatenated chunk.
+                to_batch = cand_indices[:1]
+                free_memory = model.current_patcher.get_free_memory(entry_device)
+                for div in range(1, len(cand_indices) + 1):
+                    batch_amount = cand_indices[: max(1, len(cand_indices) // div)]
+                    input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
+                    cond_shapes = collections.defaultdict(list)
+                    for tt in batch_amount:
+                        for k, v in pending[tt][0].conditioning.items():
+                            cond_shapes[k].append(v.size())
+                    if model.memory_required(input_shape, cond_shapes=cond_shapes) * 1.5 < free_memory:
+                        to_batch = batch_amount
+                        break
+                selected = [pending[idx] for idx in to_batch]
+                for idx in reversed(to_batch):
+                    pending.pop(idx)
+                mb_records.append({
+                    "input_x": torch.cat([o[0].input_x for o in selected]),
+                    "mult": [o[0].mult for o in selected],
+                    "conds_list": [o[0].conditioning for o in selected],
+                    "area": [o[0].area for o in selected],
+                    "cond_or_uncond": [o[1] for o in selected],
+                    "uuids": [o[0].uuid for o in selected],
+                    "control": selected[-1][0].control,
+                    "patches": selected[-1][0].patches,
+                    "batch_chunks": len(selected),
+                    "batch_slice": None,
+                    "timestep": torch.cat([timestep] * len(selected)),
+                    "sigmas": timestep,
+                })
+        else:
+            # "auto" or "force_split": intentionally keep cond/uncond/tiles separate
+            # and split batch_size >= 2 into individual microbatches for 1F1B overlap.
+            for p_obj, cond_index in ordered_run:
+                in_x = p_obj.input_x
+                bsz = in_x.shape[0] if (torch.is_tensor(in_x) and not getattr(in_x, "is_nested", False) and in_x.ndim >= 1) else 1
+                did_split = False
+                if bsz >= 2 and _pp_can_split_control(p_obj.control, bsz):
+                    per_sample_conds = [_pp_slice_cond_sample(p_obj.conditioning, b, bsz) for b in range(bsz)]
+                    if all(sc is not None for sc in per_sample_conds):
+                        for b in range(bsz):
+                            m_val = p_obj.mult[b:b + 1] if (torch.is_tensor(p_obj.mult) and p_obj.mult.ndim >= 1 and p_obj.mult.shape[0] == bsz) else p_obj.mult
+                            t_val = timestep[b:b + 1] if (torch.is_tensor(timestep) and timestep.ndim >= 1 and timestep.shape[0] == bsz) else timestep
+                            sample_uuid = (p_obj.uuid, b)
+                            mb_records.append({
+                                "input_x": in_x[b:b + 1],
+                                "mult": [m_val],
+                                "conds_list": [per_sample_conds[b]],
+                                "area": [p_obj.area],
+                                "cond_or_uncond": [cond_index],
+                                "uuids": [sample_uuid],
+                                "control": p_obj.control,
+                                "patches": p_obj.patches,
+                                "batch_chunks": 1,
+                                "batch_slice": slice(b, b + 1),
+                                "timestep": t_val,
+                                "sigmas": t_val,
+                            })
+                        did_split = True
+                if not did_split:
+                    mb_records.append({
+                        "input_x": in_x,
+                        "mult": [p_obj.mult],
+                        "conds_list": [p_obj.conditioning],
+                        "area": [p_obj.area],
+                        "cond_or_uncond": [cond_index],
+                        "uuids": [p_obj.uuid],
+                        "control": p_obj.control,
+                        "patches": p_obj.patches,
+                        "batch_chunks": 1,
+                        "batch_slice": None,
+                        "timestep": timestep,
+                        "sigmas": timestep,
+                    })
+
+        if spectrum_wrapper is not None and callable(getattr(spectrum_wrapper, "pp_set_active_microbatches", None)):
+            spectrum_wrapper.pp_set_active_microbatches(len(mb_records))
+
+        base_hook_topts = model.current_patcher.apply_hooks(hooks=hooks)
+        base_model_topts = model_options.get("transformer_options")
+
+        # Prepare per-microbatch inputs, transformer_options, and ControlNet residuals on d_0.
+        has_diff_cache = False
+        for rec in mb_records:
+            mb_x = rec["input_x"]
+            mb_t = rec["timestep"]
+            if mb_x.device != entry_device:
+                mb_x = mb_x.to(entry_device)
+            if torch.is_tensor(mb_t) and mb_t.device != entry_device:
+                mb_t = mb_t.to(entry_device)
+            mb_c = cond_cat(rec["conds_list"], device=entry_device if entry_device != output_device else None)
+
+            topts = comfy.patcher_extension.copy_nested_dicts(base_hook_topts) if isinstance(base_hook_topts, dict) else {}
+            if base_model_topts is not None:
+                topts = comfy.patcher_extension.merge_nested_dicts(topts, base_model_topts, copy_dict1=False)
+            if rec["patches"] is not None:
+                topts["patches"] = comfy.patcher_extension.merge_nested_dicts(
+                    topts.get("patches", {}),
+                    rec["patches"],
+                )
+            topts["cond_or_uncond"] = rec["cond_or_uncond"][:]
+            topts["uuids"] = rec["uuids"][:]
+            topts["sigmas"] = rec["sigmas"].to(entry_device) if (torch.is_tensor(rec["sigmas"]) and rec["sigmas"].device != entry_device) else rec["sigmas"]
+
+            mb_c["transformer_options"] = topts
+
+            if rec["control"] is not None:
+                ctrl = rec["control"].get_control(mb_x, mb_t, mb_c, rec["batch_chunks"], topts)
+                if ctrl is not None and plan is not None:
+                    from modules_forge import pipeline_parallel
+                    ctrl = pipeline_parallel.scatter_control_residuals(ctrl, plan)
+                mb_c["control"] = ctrl
+
+            ec = topts.get("easycache")
+            fc = topts.get("forecast_cache")
+            ec_ok = ec is not None and callable(getattr(ec, "pp_check_microbatch", None))
+            fc_ok = fc is not None and callable(getattr(fc, "pp_check_microbatch", None))
+            if ec_ok or fc_ok:
+                has_diff_cache = True
+
+            rec["prepared_x"] = mb_x
+            rec["prepared_t"] = mb_t
+            rec["prepared_c"] = mb_c
+            rec["ec_holder"] = ec if ec_ok else None
+            rec["fc_holder"] = fc if fc_ok else None
+
+        use_raw_diff_wave = bool(
+            has_diff_cache
+            and hasattr(model, "model_sampling")
+            and custom_mfw is None
+        )
+
+        # Evaluate main-thread cache gates synchronously (cond FIRST!) before launching 1F1B wave.
+        mb_outputs = [None] * len(mb_records)
+        wave_entries = []
+
+        for rec_idx, rec in enumerate(mb_records):
+            mb_x = rec["prepared_x"]
+            mb_t = rec["prepared_t"]
+            mb_c = rec["prepared_c"]
+
+            spec_state = None
+            if spectrum_wrapper is not None:
+                spec_args = {
+                    "input": mb_x,
+                    "timestep": mb_t,
+                    "c": mb_c,
+                    "cond_or_uncond": rec["cond_or_uncond"],
+                }
+                spec_hit, spec_out, spec_state = spectrum_wrapper.pp_check_microbatch(
+                    model.apply_model,
+                    spec_args,
+                    active_microbatches=len(mb_records),
+                )
+                if spec_hit:
+                    mb_outputs[rec_idx] = spec_out
+                    continue
+
+            if custom_mfw is not None:
+                out = custom_mfw(
+                    model.apply_model,
+                    {
+                        "input": mb_x,
+                        "timestep": mb_t,
+                        "c": mb_c,
+                        "cond_or_uncond": rec["cond_or_uncond"],
+                    },
+                )
+                if spectrum_wrapper is not None:
+                    out = spectrum_wrapper.pp_commit_microbatch(out, spec_state)
+                mb_outputs[rec_idx] = out
+                continue
+
+            if use_raw_diff_wave:
+                xc, t_proc, diff_kwargs, sigma, x_orig = _pp_preprocess_apply_model(model, mb_x, mb_t, mb_c)
+                diff_topts = diff_kwargs["transformer_options"]
+                ec_holder = rec["ec_holder"]
+                fc_holder = rec["fc_holder"]
+                ec_state = None
+                fc_state = None
+
+                if ec_holder is not None:
+                    ec_hit, ec_out, ec_state = ec_holder.pp_check_microbatch(xc, diff_topts)
+                    if ec_hit:
+                        denoised = _pp_postprocess_apply_model(model, ec_out, sigma, x_orig)
+                        if spectrum_wrapper is not None:
+                            denoised = spectrum_wrapper.pp_commit_microbatch(denoised, spec_state)
+                        mb_outputs[rec_idx] = denoised
+                        continue
+                    diff_topts["_pp_cache_handled_easycache"] = True
+
+                if fc_holder is not None:
+                    fc_hit, fc_out, fc_state = fc_holder.pp_check_microbatch(xc, diff_topts)
+                    if fc_hit:
+                        if ec_holder is not None:
+                            ec_holder.pp_commit_microbatch(fc_out, ec_state)
+                        denoised = _pp_postprocess_apply_model(model, fc_out, sigma, x_orig)
+                        if spectrum_wrapper is not None:
+                            denoised = spectrum_wrapper.pp_commit_microbatch(denoised, spec_state)
+                        mb_outputs[rec_idx] = denoised
+                        continue
+                    diff_topts["_pp_cache_handled_forecast_cache"] = True
+
+                wave_entries.append((
+                    rec_idx,
+                    {"x": xc, "timestep": t_proc, "kwargs": diff_kwargs},
+                    {
+                        "mode": "raw",
+                        "sigma": sigma,
+                        "x_orig": x_orig,
+                        "ec_holder": ec_holder,
+                        "ec_state": ec_state,
+                        "fc_holder": fc_holder,
+                        "fc_state": fc_state,
+                        "spec_state": spec_state,
+                    },
+                ))
+            else:
+                wave_entries.append((
+                    rec_idx,
+                    {
+                        "input": mb_x,
+                        "x": mb_x,
+                        "timestep": mb_t,
+                        "c": mb_c,
+                        "kwargs": mb_c,
+                    },
+                    {"mode": "apply", "spec_state": spec_state},
+                ))
+
+        # Dispatch all non-cached microbatches as a single 1F1B wave.
+        if wave_entries:
+            wave_payloads = [entry[1] for entry in wave_entries]
+            wave_results = executor.run_microbatches(
+                wave_payloads,
+                apply_fn=None if use_raw_diff_wave else model.apply_model,
+            )
+            # Commit post-step cache updates sequentially on main thread (cond-first order).
+            for (rec_idx, _payload, meta), wave_out in zip(wave_entries, wave_results):
+                if meta["mode"] == "raw":
+                    if meta["fc_holder"] is not None:
+                        wave_out = meta["fc_holder"].pp_commit_microbatch(wave_out, meta["fc_state"])
+                    if meta["ec_holder"] is not None:
+                        wave_out = meta["ec_holder"].pp_commit_microbatch(wave_out, meta["ec_state"])
+                    denoised = _pp_postprocess_apply_model(model, wave_out, meta["sigma"], meta["x_orig"])
+                else:
+                    denoised = wave_out
+                if spectrum_wrapper is not None:
+                    denoised = spectrum_wrapper.pp_commit_microbatch(denoised, meta["spec_state"])
+                mb_outputs[rec_idx] = denoised
+
+        # Aggregate microbatch results onto output_device identically to _calc_cond_batch.
+        for rec, out_tensor in zip(mb_records, mb_outputs):
+            if out_tensor.device != output_device:
+                out_tensor = out_tensor.to(output_device)
+            output = out_tensor.chunk(rec["batch_chunks"])
+            bs = rec["batch_slice"]
+            for o in range(rec["batch_chunks"]):
+                cond_index = rec["cond_or_uncond"][o]
+                a = rec["area"][o]
+                m = rec["mult"][o]
+                if out_conds[cond_index] is None:
+                    out_conds[cond_index] = torch.zeros_like(x_in)
+                    out_counts[cond_index] = x_in.new_full((), 1e-37)
+                if (torch.is_tensor(m) or bs is not None) and out_counts[cond_index].ndim == 0:
+                    out_counts[cond_index] = out_counts[cond_index].expand_as(x_in).clone()
+                out_c = out_conds[cond_index]
+                out_cts = out_counts[cond_index]
+                if bs is not None:
+                    out_c = out_c[bs]
+                    out_cts = out_cts[bs]
+                if a is not None:
+                    dims = len(a) // 2
+                    for d_idx in range(dims):
+                        out_c = out_c.narrow(d_idx + 2, a[d_idx + dims], a[d_idx])
+                        out_cts = out_cts.narrow(d_idx + 2, a[d_idx + dims], a[d_idx])
+                out_c += output[o] * m
+                out_cts += m
+        del mb_outputs
+
+    for i in range(len(out_conds)):
+        if out_conds[i] is None:
             out_conds[i] = torch.zeros_like(x_in)
         else:
             out_conds[i] /= out_counts[i]
@@ -1295,6 +1785,21 @@ class CFGGuider:
             extra_devices = [p.load_device for p in multigpu_patchers]
             all_devices = [device] + extra_devices
             self.model_options["multigpu_thread_pool"] = comfy.multigpu.MultiGPUThreadPool(all_devices)
+        elif getattr(self.model_patcher, "shard_plan", None) is not None:
+            stage_devices = list(getattr(self.model_patcher.shard_plan, "stage_devices", None) or ())
+            unique_stage_devices = list(dict.fromkeys(stage_devices))
+            pp_executor = self.model_options.get("pipeline_parallel_executor")
+            if (
+                stage_devices
+                and len(unique_stage_devices) == len(stage_devices)
+                and all(getattr(d, "type", None) != "cpu" for d in unique_stage_devices)
+            ):
+                pool = comfy.multigpu.MultiGPUThreadPool(unique_stage_devices)
+                self.model_options["multigpu_thread_pool"] = pool
+                if pp_executor is not None and callable(getattr(pp_executor, "start_pool", None)):
+                    pp_executor.start_pool(pool)
+            elif stage_devices and pp_executor is not None and callable(getattr(pp_executor, "start_pool", None)):
+                pp_executor.start_pool(None)
 
         with comfy.model_management.cuda_device_context(device):
             try:
@@ -1304,10 +1809,34 @@ class CFGGuider:
                 cast_to_load_options(self.model_options, device=device, dtype=self.model_patcher.model_dtype())
 
                 self.model_patcher.pre_run()
+                patcher_to = self.model_patcher.model_options.get("transformer_options")
+                if isinstance(patcher_to, dict) and "prefetch_peer_pool" in patcher_to:
+                    self.model_options.setdefault("transformer_options", {})["prefetch_peer_pool"] = patcher_to["prefetch_peer_pool"]
                 for multigpu_patcher in multigpu_patchers:
                     multigpu_patcher.pre_run()
                 output = self.inner_sample(noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
             finally:
+                try:
+                    mp = self.model_patcher
+                    active_devs = None
+                    for plan_attr in ("peer_offload_plan", "shard_plan", "tp_plan"):
+                        plan = getattr(mp, plan_attr, None)
+                        if plan is not None:
+                            if callable(getattr(plan, "active_devices", None)):
+                                active_devs = plan.active_devices()
+                            if active_devs:
+                                break
+                    if active_devs and len(active_devs) >= 2:
+                        from modules_forge import multigpu as _mg
+                        _mg._log_multigpu_vram_summary("post_sample", active_devs)
+                except Exception:
+                    pass
+                to_opts = self.model_options.get("transformer_options")
+                if isinstance(to_opts, dict):
+                    to_opts.pop("prefetch_peer_pool", None)
+                pp_executor = self.model_options.get("pipeline_parallel_executor")
+                if pp_executor is not None and callable(getattr(pp_executor, "stop_pool", None)):
+                    pp_executor.stop_pool()
                 thread_pool = self.model_options.pop("multigpu_thread_pool", None)
                 if thread_pool is not None:
                     thread_pool.shutdown()

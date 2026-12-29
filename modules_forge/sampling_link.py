@@ -464,7 +464,7 @@ def patch_unet(p, is_refiner=False, hooks=True):
             model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
             if getattr(model_wrap, 'model_patcher', None) is not None:
                 model_wrap.model_patcher = patched
-    split_unet = multigpu.apply_cfg_split(p, p.sd_model.forge_objects.unet)
+    split_unet = multigpu.apply_multigpu(p, p.sd_model.forge_objects.unet)
     if split_unet is not p.sd_model.forge_objects.unet:
         p.sd_model.forge_objects.unet = split_unet
         model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)

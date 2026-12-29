@@ -278,13 +278,13 @@ def _reload_role_text_encoders(paths, family, options, disable_dynamic=False):
     for path in paths:
         model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
     with torch.inference_mode(False), torch.no_grad():
-        patcher = load_text_encoders(list(paths), family, dict(options or {}), disable_dynamic=disable_dynamic).patcher
+        patcher = load_text_encoders(list(paths), family, dict(options or {}), disable_dynamic=disable_dynamic, apply_sharding=False).patcher
         if getattr(patcher, 'model', None) is not None:
             patcher.model.requires_grad_(False)
         return patcher
 
 
-def load_text_encoders(paths, family, options=None, disable_dynamic=False):
+def load_text_encoders(paths, family, options=None, disable_dynamic=False, apply_sharding=True):
     from modules import model_dirs, shared
     from modules_forge import forge_clip, forge_loader, multigpu, sdnq_ops, sdnq_quant, vae_nan
     for path in paths:
@@ -362,8 +362,9 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
     if te_dtype is not None and options.get('custom_operations') is None:
         options = dict(options, dtype=te_dtype)
     te_is_cpu = multigpu.has_gpu() and getattr(options.get('load_device'), 'type', None) == 'cpu'
+    want_classic_te = multigpu.wants_classic_patcher('text_encoder')
     with forge_loader.comfy_load_overrides(te_dtype_opt=override_te):
-        clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(disable_dynamic or gguf_paths or te_is_cpu))
+        clip = comfy.sd.load_text_encoder_state_dicts(state_dicts, embedding_directory=[shared.cmd_opts.embeddings_dir], clip_type=clip_type(family), model_options=options, tokenizer_data=tokenizer_data, disable_dynamic=bool(disable_dynamic or gguf_paths or te_is_cpu or want_classic_te))
     if has_vision is not None:
         clip.cond_stage_model.reforge_has_vision = has_vision
     if gguf_paths:
@@ -375,6 +376,8 @@ def load_text_encoders(paths, family, options=None, disable_dynamic=False):
     forge_clip.install_dynamic_vbar_rounding(clip)
     if paths and getattr(clip, 'patcher', None) is not None and clip.patcher.cached_patcher_init is None:
         clip.patcher.cached_patcher_init = (_reload_role_text_encoders, (tuple(paths), family, dict(reload_options)))
+    if apply_sharding:
+        clip = multigpu.apply_te_sharding(clip, family=family)
     return clip
 
 
@@ -687,7 +690,8 @@ def load_roles(checkpoint_info, family, state_dict, metadata, selected_dtype):
     # a compiled model is loaded outside inference mode, where weights built in inference mode turn into broken tensors
     # torch.compile does not compile a dynamically loaded model, so with compile on the family loads classic, as GGUF weights do
     force_cpu_classic = multigpu.has_gpu() and getattr(load_device, 'type', None) == 'cpu'
-    classic = torch_compile.wanted(family, forge_loader.args) or force_cpu_classic
+    want_classic_shard = multigpu.wants_classic_patcher('diffusion')
+    classic = torch_compile.wanted(family, forge_loader.args) or force_cpu_classic or want_classic_shard
     dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(state_dict) and not classic
     ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
     with torch.inference_mode(not (ordinary or force_cpu_classic)), torch.no_grad():
@@ -839,12 +843,14 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
     model_dirs.ensure_file_volume_available(path, label="low-noise expert", fresh=True)
     reject(path)
     wanted = bool(torch_compile.wanted(family, forge_loader.args))
+    want_classic_shard = bool(multigpu.wants_classic_patcher('diffusion'))
     load_device = multigpu.resolve_unet_device()
     key = (
         os.path.realpath(path),
         os.stat(path).st_mtime_ns,
         selected_dtype,
         wanted,
+        want_classic_shard,
         str(load_device),
         attention_kernel.option(),
         sdnq_quant.config_signature('diffusion', load_device),
@@ -865,7 +871,7 @@ def load_dual_expert(sd_model, name, family, selected_dtype):
             sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
         options = model_options(sd, metadata, selected_dtype, load_device, family, path)
         force_cpu_classic = multigpu.has_gpu() and getattr(load_device, 'type', None) == 'cpu'
-        classic = wanted or force_cpu_classic
+        classic = wanted or force_cpu_classic or want_classic_shard
         dynamic = comfy.memory_management.aimdo_enabled and not gguf_state_dict(sd) and not classic
         ordinary = torch_compile.compiles(family, forge_loader.args, dynamic) and not force_cpu_classic
         with torch.inference_mode(not (ordinary or force_cpu_classic)), torch.no_grad():

@@ -19,7 +19,12 @@ from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention
 from comfy import sd1_clip
 import comfy.text_encoders.qwen_vl
 
-from .llama import SPEC_ROWS, BaseLlama, BaseGenerate, FixedKV, FixedKVCache, Int8FixedKVCache, KVCacheModel, Llama2_, MLP, RMSNorm, VerifyTree, apply_penalty, apply_rope, penalty_active, precompute_freqs_cis, rope_matrix
+from .llama import (
+    SPEC_ROWS, BaseLlama, BaseGenerate, FixedKV, FixedKVCache, Int8FixedKVCache,
+    KVCacheModel, Llama2_, MLP, RMSNorm, VerifyTree, apply_penalty, apply_rope,
+    penalty_active, precompute_freqs_cis, rope_matrix,
+    _pp_get_layer_devices, _pp_transfer, _pp_cuda_ctx,
+)
 from .token_stream import report_generated_tokens
 from .tokenizer import Qwen2Tokenizer, tokenizer_from_json
 from .dflash import DFLASH_MODES, DFlash, generate_dflash, resolve_generation_mode
@@ -892,7 +897,6 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
         # chunk is a verify tree that is one chain: each row attends and commits after the
         # row before it.
         kwargs.pop("decode_buffers", None)
-        trackers = [kv.ctl_tracker if isinstance(kv, LinearKV) else kv.tracker for kv in past_key_values]
         start = 0
         while start < embeds.shape[1]:
             size = next(s for s in (SPEC_ROWS, 4, 1) if start + s <= embeds.shape[1])
@@ -900,13 +904,17 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
             for _ in range(size - 1):
                 spec = [spec]
             tree = VerifyTree(spec, size, embeds.device) if size > 1 else None
-            for tracker in trackers:
-                tracker["tree"] = tree
+            for kv in past_key_values:
+                if tree is None:
+                    kv.set_verification_tree(None)
+                else:
+                    kv_dev = kv.ctl.device if isinstance(kv, LinearKV) else kv.position.device
+                    kv.set_verification_tree(tree.for_device(kv_dev))
             positions = position_ids[..., start:start + size] if position_ids is not None else None
             result = super().prefill(embeds[:, start:start + size], past_key_values, positions, **kwargs)
             start += size
-        for tracker in trackers:
-            tracker["tree"] = None
+        for kv in past_key_values:
+            kv.set_verification_tree(None)
         return result
 
     def cache_capacity(self, needed, state):
@@ -935,7 +943,7 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
             return generate_dflash(self, drafter, embeds, max_length, stop_tokens, mtp,
                                    sampling=sampling, position_ids=kwargs.get("position_ids"),
                                    repetition_penalty=repetition_penalty, presence_penalty=kwargs.get("presence_penalty", 0.0) or 0.0,
-                                   model_state=kwargs.get("model_state"), enable_graph=self.model.graph_dynamic_vbar_blocks)
+                                   model_state=kwargs.get("model_state"), enable_graph=self.model.graph_dynamic_vbar_blocks and _pp_get_layer_devices(self.model) is None)
         return self._generate_mtp(embeds, max_length, stop_tokens, mtp, sampling=sampling, position_ids=kwargs.get("position_ids"),
                                   repetition_penalty=repetition_penalty, presence_penalty=kwargs.get("presence_penalty", 0.0) or 0.0,
                                   model_state=kwargs.get("model_state"))
@@ -1024,7 +1032,11 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
         # only attention caches move rows on commit; linear caches record the path for the next forward
         attention_kv = [kv for kv in pkv if not isinstance(kv, LinearKV)]
         draft_top = torch.empty((embeds.shape[0], 7 if adaptive else tree.fanout), device=device, dtype=torch.long)
-        use_graph = self.model.graph_dynamic_vbar_blocks
+        pp_devices = _pp_get_layer_devices(self.model)
+        mtp_dev = device
+        if pp_devices is not None and getattr(self.model, "_pp_transfer_hook", None) is None:
+            mtp_dev = getattr(self.model, "_pp_epilogue_device", pp_devices[-1])
+        use_graph = self.model.graph_dynamic_vbar_blocks and pp_devices is None
         compile_allocations = use_graph and comfy.model_prefetch.malloc_graph_enabled(device)
         embed = self.model.embed_tokens
         draft_token = torch.empty_like(nt_buf)
@@ -1041,16 +1053,22 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
             host_rows = hasattr(embed, "_v") and embed.weight_lowvram_function is None and len(embed.weight_function) == 0 and comfy.ops.vbar_above_watermark(embed)
             queue = comfy.model_prefetch.make_prefetch_queue(
                 [None if host_rows else embed, [head, self.mtp, mtp_kv.storage]], device,
-                {"prefetch_dynamic_vbars": self.model.prefetch_dynamic_vbars})
+                {"prefetch_dynamic_vbars": self.model.prefetch_dynamic_vbars and pp_devices is None})
 
             def embed_core():
                 draft_emb.copy_(embed.host_rows(draft_token, out_dtype=dt) if host_rows else embed(draft_token).to(dt))
 
             def core():
-                with mtp_kv.cast(device):
-                    n1, r1 = self.mtp(draft_emb, draft_hidden, draft_freqs, mtp_kv)
+                m_emb = _pp_transfer(self.model, draft_emb, mtp_dev, tag="mtp_emb") if pp_devices is not None else draft_emb
+                m_hid = _pp_transfer(self.model, draft_hidden, mtp_dev, tag="mtp_hidden") if pp_devices is not None else draft_hidden
+                m_freqs = _pp_transfer(self.model, draft_freqs, mtp_dev, tag="mtp_freqs") if pp_devices is not None else draft_freqs
+                with _pp_cuda_ctx(mtp_dev, pp_devices is not None):
+                    with mtp_kv.cast(mtp_dev):
+                        n1, r1 = self.mtp(m_emb, m_hid, m_freqs, mtp_kv)
+                    logits = self.logits(n1)[:, -1]
+                if pp_devices is not None:
+                    r1 = _pp_transfer(self.model, r1, device, tag="mtp_hidden_out")
                 draft_hidden.copy_(r1)
-                logits = self.logits(n1)[:, -1]
                 if adaptive:
                     draft_top.copy_(logits.topk(7, dim=-1).indices)
                     draft_token.copy_(draft_top[:, :1])
@@ -1128,10 +1146,12 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
             # is still verifying, so only the moves themselves run after the accept sync
             storages = tuple(kv.storage for kv in attention_kv)
             queue = comfy.model_prefetch.make_prefetch_queue([storages], device,
-                                                             {"prefetch_dynamic_vbars": self.model.prefetch_dynamic_vbars})
+                                                             {"prefetch_dynamic_vbars": self.model.prefetch_dynamic_vbars and pp_devices is None})
             with contextlib.ExitStack() as casts:
-                comfy.model_prefetch.prefetch_queue_pop(queue, device, storages,
-                                                        core=lambda: [casts.enter_context(kv.cast(device)) for kv in attention_kv])
+                comfy.model_prefetch.prefetch_queue_pop(
+                    queue, device, storages,
+                    core=lambda: [casts.enter_context(kv.cast(kv.position.device if torch.is_tensor(kv.position) else device)) for kv in attention_kv],
+                )
                 vals = torch.cat(packet).tolist()
                 t, dr = vals[:tree.rows], [None] + vals[tree.rows:2 * tree.rows - 1]
                 # Continue only along a child containing the main model's chosen token.
@@ -1220,17 +1240,54 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
         return ids
 
     def init_kv_cache(self, batch, max_cache_len, device, execution_dtype, mtp=False):
-        past_key_values = self.init_layer_caches(self.model.config, self.model.layers, batch, max_cache_len, device, execution_dtype)
-        extra = [self.mtp.layers[0].self_attn.init_kv_cache(batch, max_cache_len, device, execution_dtype, {}, storage_device="meta")] if mtp else []
+        pp_devices = _pp_get_layer_devices(self.model)
+        use_mock = getattr(self.model, "_pp_transfer_hook", None) is not None
+        past_key_values = self.init_layer_caches(
+            self.model.config, self.model.layers, batch, max_cache_len, device, execution_dtype,
+            layer_devices=pp_devices, use_mock=use_mock,
+        )
+        mtp_dev = device
+        if pp_devices is not None and not use_mock:
+            mtp_dev = getattr(self.model, "_pp_epilogue_device", pp_devices[-1])
+        extra = [self.mtp.layers[0].self_attn.init_kv_cache(batch, max_cache_len, mtp_dev, execution_dtype, {}, storage_device="meta")] if mtp else []
         return KVCacheModel(past_key_values, extra)
 
     @staticmethod
-    def init_layer_caches(model_config, layers, batch, max_cache_len, device, execution_dtype):
+    def init_layer_caches(model_config, layers, batch, max_cache_len, device, execution_dtype, layer_devices=None, use_mock=False):
         past_key_values = []
-        shared = {}
-        tracker = LinearKV.deferred_tracker(device)
-        for layer in layers:
+        if layer_devices is None:
+            shared = {}
+            tracker = LinearKV.deferred_tracker(device)
+            for layer in layers:
+                if layer.layer_type == "linear_attention":
+                    recurrent_state = torch.zeros(
+                        [batch, model_config.linear_num_value_heads, model_config.linear_key_head_dim, model_config.linear_value_head_dim],
+                        device="meta", dtype=torch.float32
+                    )
+                    conv_dim = model_config.linear_num_key_heads * model_config.linear_key_head_dim * 2 + model_config.linear_num_value_heads * model_config.linear_value_head_dim
+                    conv_state = torch.zeros(
+                        [batch, conv_dim, model_config.conv_kernel_size - 1],
+                        device="meta", dtype=execution_dtype
+                    )
+                    kv = LinearKV(conv_state, recurrent_state, 0, None, None)
+                    kv.qkv_buf, kv.proj_buf, kv.gates_buf, kv.sumsq_buf = comfy_kitchen.gated_delta_deferred_buffers(
+                        batch, conv_dim, model_config.linear_num_value_heads, model_config.linear_num_key_heads, execution_dtype, "meta")
+                    kv.ctl, kv.ctl_tracker = tracker["ctl"], tracker
+                    past_key_values.append(kv)
+                else:
+                    past_key_values.append(layer.self_attn.init_kv_cache(batch, max_cache_len, device, execution_dtype, shared, storage_device="meta"))
+            return past_key_values
+
+        shared_by_dev = {}
+        tracker_by_dev = {}
+        for idx, layer in enumerate(layers):
+            layer_dev = layer_devices[idx]
+            alloc_dev = device if use_mock else layer_dev
             if layer.layer_type == "linear_attention":
+                tracker = tracker_by_dev.get(layer_dev)
+                if tracker is None:
+                    tracker = LinearKV.deferred_tracker(alloc_dev)
+                    tracker_by_dev[layer_dev] = tracker
                 recurrent_state = torch.zeros(
                     [batch, model_config.linear_num_value_heads, model_config.linear_key_head_dim, model_config.linear_value_head_dim],
                     device="meta", dtype=torch.float32
@@ -1244,9 +1301,13 @@ class Qwen35(BaseLlama, BaseGenerate, torch.nn.Module):
                 kv.qkv_buf, kv.proj_buf, kv.gates_buf, kv.sumsq_buf = comfy_kitchen.gated_delta_deferred_buffers(
                     batch, conv_dim, model_config.linear_num_value_heads, model_config.linear_num_key_heads, execution_dtype, "meta")
                 kv.ctl, kv.ctl_tracker = tracker["ctl"], tracker
+                kv._pp_device = layer_dev
                 past_key_values.append(kv)
             else:
-                past_key_values.append(layer.self_attn.init_kv_cache(batch, max_cache_len, device, execution_dtype, shared, storage_device="meta"))
+                shared = shared_by_dev.setdefault(layer_dev, {})
+                kv = layer.self_attn.init_kv_cache(batch, max_cache_len, alloc_dev, execution_dtype, shared, storage_device="meta")
+                kv._pp_device = layer_dev
+                past_key_values.append(kv)
         return past_key_values
 
 # Tokenizer and Text Encoder Wrappers

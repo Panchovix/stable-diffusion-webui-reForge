@@ -3,6 +3,7 @@ from torch import nn
 
 import comfy.model_prefetch as prefetch
 import comfy.ops
+import comfy.patcher_extension
 from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention
 from comfy.ldm.modules.diffusionmodules.util import timestep_embedding
 from comfy.text_encoders.llama import RMSNorm, precompute_freqs_cis, rope_matrix
@@ -95,6 +96,16 @@ class AceMusicFlashDiT(nn.Module):
         return text, fixed, music
 
     def forward(self, x, timestep, context, fixed, music, transformer_options={}, **kwargs):
+        wrappers = comfy.patcher_extension.get_all_wrappers(comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options)
+        if not wrappers:
+            return self._forward(x, timestep, context, fixed, music, transformer_options, **kwargs)
+        return comfy.patcher_extension.WrapperExecutor.new_class_executor(
+            self._forward,
+            self,
+            wrappers,
+        ).execute(x, timestep, context, fixed, music, transformer_options, **kwargs)
+
+    def _forward(self, x, timestep, context, fixed, music, transformer_options={}, **kwargs):
         audio = x.transpose(1, 2)
         if audio.shape[1] % 2:
             tail = self.silence_latents[:, audio.shape[1] % self.silence_latents.shape[1]:][:, :1]

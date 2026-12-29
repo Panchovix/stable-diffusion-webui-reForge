@@ -29,6 +29,13 @@ from comfy.text_encoders.llama import (
     get_graph_owner,
     precompute_freqs_cis,
     rope_matrix,
+    _pp_get_layer_devices,
+    _pp_transfer,
+    _pp_move_freqs_cis,
+    _pp_gather_device,
+    _pp_move_to_gather,
+    _pp_apply_norm_on_epilogue,
+    _pp_cuda_ctx,
 )
 from comfy.text_encoders.tokenizer import FastTokenizer
 
@@ -247,10 +254,10 @@ class MuseGlimmerModel(nn.Module):
         return hidden, rope_matrix(self.compute_freqs_cis(positions, device))
 
     @staticmethod
-    def init_layer_caches(config, layers, batch, max_cache_len, device, execution_dtype, *, ring_extra=0):
+    def init_layer_caches(config, layers, batch, max_cache_len, device, execution_dtype, *, ring_extra=0, layer_devices=None, use_mock=False):
         caches = []
         shared = {}
-        for layer in layers:
+        for idx, layer in enumerate(layers):
             window = layer.self_attn.sliding_window
             if window:
                 capacity = min(window + ring_extra, max_cache_len)
@@ -260,11 +267,21 @@ class MuseGlimmerModel(nn.Module):
                 capacity = max_cache_len
                 cls = FixedKVCache
                 geom = ("fixed", capacity, 0)
-            if geom not in shared:
-                shared[geom] = cls.shared(batch, device)
-            cache = cls.zeros(batch, config.num_key_value_heads, capacity, config.head_dim, "meta", execution_dtype, shared[geom])
+            if layer_devices is not None:
+                layer_dev = layer_devices[idx]
+                alloc_dev = device if use_mock else layer_dev
+                shared_key = (layer_dev, geom)
+            else:
+                layer_dev = device
+                alloc_dev = device
+                shared_key = geom
+            if shared_key not in shared:
+                shared[shared_key] = cls.shared(batch, alloc_dev)
+            cache = cls.zeros(batch, config.num_key_value_heads, capacity, config.head_dim, "meta", execution_dtype, shared[shared_key])
             if window:
                 cache.window = window
+            if layer_devices is not None:
+                cache._pp_device = layer_dev
             caches.append(cache)
         return caches
 
@@ -289,7 +306,13 @@ class MuseGlimmerModel(nn.Module):
                 position_ids = torch.arange(past_len, past_len + seq_len, device=x.device).unsqueeze(0)
             freqs_cis = self.compute_freqs_cis(position_ids, x.device)
 
-        enable_graph = self.graph_dynamic_vbar_blocks and (fixed_kv_decode or spec_decode)
+        pp_devices = _pp_get_layer_devices(self)
+        transfer_hook = getattr(self, "_pp_transfer_hook", None) if pp_devices is not None else None
+        entry_device = (getattr(self, "_pp_entry_device", None) or pp_devices[0]) if pp_devices is not None else x.device
+        epilogue_device = (getattr(self, "_pp_epilogue_device", None) or pp_devices[-1]) if pp_devices is not None else x.device
+        cur_stage_dev = pp_devices[0] if (pp_devices is not None and transfer_hook is not None) else x.device
+
+        enable_graph = self.graph_dynamic_vbar_blocks and (fixed_kv_decode or spec_decode) and pp_devices is None
         if enable_graph:
             if decode_buffers is None:
                 x = x.clone()
@@ -316,18 +339,39 @@ class MuseGlimmerModel(nn.Module):
             elif intermediate_output < 0:
                 intermediate_output = len(self.layers) + intermediate_output
 
+        freqs_cis_cache = {cur_stage_dev: freqs_cis} if pp_devices is not None else None
+        attn_mask_cache = {cur_stage_dev: attention_mask} if (pp_devices is not None and attention_mask is not None) else None
+        gather_dev = _pp_gather_device(len(self.layers), only_layers is None, epilogue_device) if pp_devices is not None else None
+
         prefetch_modules = (
             [(layer, kv.storage) for layer, kv in zip(self.layers, past_key_values)]
             if fixed_kv else list(self.layers)
         )
         prefetch_queue = comfy.model_prefetch.make_prefetch_queue(
-            prefetch_modules, x.device, {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None}
+            prefetch_modules, x.device, {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None and pp_devices is None}
         )
 
         for i, layer in enumerate(self.layers):
+            if pp_devices is not None:
+                layer_dev = pp_devices[i]
+                need_hop = (layer_dev != cur_stage_dev) or (transfer_hook is None and x.device != layer_dev)
+                if need_hop:
+                    x = _pp_transfer(self, x, layer_dev, tag="x")
+                    base_freqs = freqs_cis_cache[entry_device] if entry_device in freqs_cis_cache else freqs_cis
+                    freqs_cis = _pp_move_freqs_cis(self, base_freqs, layer_dev, cache=freqs_cis_cache)
+                    if attention_mask is not None:
+                        if layer_dev not in attn_mask_cache:
+                            base_mask = attn_mask_cache[entry_device] if entry_device in attn_mask_cache else attention_mask
+                            attn_mask_cache[layer_dev] = _pp_transfer(self, base_mask, layer_dev, tag="attention_mask")
+                        attention_mask = attn_mask_cache[layer_dev]
+                    cur_stage_dev = layer_dev
+
             if all_intermediate is not None and (only_layers is None or i in only_layers):
                 with comfy.model_prefetch.pause_malloc_graph():
-                    all_intermediate.append(x.unsqueeze(1).clone())
+                    tap = x.unsqueeze(1).clone()
+                    if pp_devices is not None:
+                        tap = _pp_move_to_gather(self, tap, gather_dev)
+                    all_intermediate.append(tap)
 
             past_kv = past_key_values[i] if past_key_values is not None else None
             if fixed_kv:
@@ -336,8 +380,9 @@ class MuseGlimmerModel(nn.Module):
                     past_kv.prepare_mask(seq_len, x.dtype)
 
             def core():
-                with past_kv.cast(x.device) if fixed_kv else contextlib.nullcontext():
-                    output, _ = layer(x, freqs_cis, attention_mask, past_kv, spec_decode=spec_decode)
+                with _pp_cuda_ctx(cur_stage_dev, pp_devices is not None):
+                    with past_kv.cast(x.device) if fixed_kv else contextlib.nullcontext():
+                        output, _ = layer(x, freqs_cis, attention_mask, past_kv, spec_decode=spec_decode)
                 if output is not x:
                     x.copy_(output)
 
@@ -352,18 +397,39 @@ class MuseGlimmerModel(nn.Module):
 
         comfy.model_prefetch.prefetch_queue_pop(prefetch_queue, x.device, None, malloc_scope="block")
 
+        if pp_devices is not None and (epilogue_device != cur_stage_dev or (transfer_hook is None and x.device != epilogue_device)):
+            x = _pp_transfer(self, x, epilogue_device, tag="epilogue_x")
+            cur_stage_dev = epilogue_device
+
         if all_intermediate is not None and only_layers is not None and len(self.layers) in only_layers:
             with comfy.model_prefetch.pause_malloc_graph():
-                all_intermediate.append(x.unsqueeze(1).clone())
+                tap = x.unsqueeze(1).clone()
+                if pp_devices is not None:
+                    tap = _pp_move_to_gather(self, tap, gather_dev)
+                all_intermediate.append(tap)
 
-        x = self.norm(x)
+        with _pp_cuda_ctx(epilogue_device, pp_devices is not None):
+            x = self.norm(x)
 
         if all_intermediate is not None and only_layers is None:
-            all_intermediate.append(x.unsqueeze(1).clone())
+            tap = x.unsqueeze(1).clone()
+            if pp_devices is not None:
+                tap = _pp_move_to_gather(self, tap, gather_dev)
+            all_intermediate.append(tap)
         if all_intermediate is not None:
             intermediate = torch.cat(all_intermediate, dim=1)
+            all_intermediate = None
         if intermediate is not None and final_layer_norm_intermediate:
-            intermediate = self.norm(intermediate)
+            with _pp_cuda_ctx(epilogue_device, pp_devices is not None):
+                if pp_devices is not None:
+                    intermediate = _pp_apply_norm_on_epilogue(self, self.norm, intermediate, epilogue_device)
+                else:
+                    intermediate = self.norm(intermediate)
+        if pp_devices is not None:
+            if entry_device != cur_stage_dev or (transfer_hook is None and x.device != entry_device):
+                x = _pp_transfer(self, x, entry_device, tag="return_x")
+            if intermediate is not None and (transfer_hook is not None or intermediate.device != entry_device):
+                intermediate = _pp_transfer(self, intermediate, entry_device, tag="return_intermediate")
         if past_key_values is not None:
             return x, intermediate, past_key_values
         return x, intermediate
@@ -428,9 +494,12 @@ class MuseGlimmer(BaseLlama, BaseGenerate, nn.Module):
 
     def init_kv_cache(self, batch, max_cache_len, device, execution_dtype, *, ring_extra=None):
         extra = self._ring_extra if ring_extra is None else ring_extra
+        pp_devices = _pp_get_layer_devices(self.model)
         caches = self.model.init_layer_caches(
             self.model.config, self.model.layers, batch, max_cache_len, device, execution_dtype,
             ring_extra=extra,
+            layer_devices=pp_devices,
+            use_mock=getattr(self.model, "_pp_transfer_hook", None) is not None,
         )
         return KVCacheModel(caches)
 
@@ -534,7 +603,7 @@ class MuseGlimmer(BaseLlama, BaseGenerate, nn.Module):
                 execution_dtype=execution_dtype,
                 repetition_penalty=repetition_penalty,
                 presence_penalty=kwargs.get("presence_penalty", 0.0) or 0.0,
-                model_state=model_state, enable_graph=self.model.graph_dynamic_vbar_blocks,
+                model_state=model_state, enable_graph=self.model.graph_dynamic_vbar_blocks and _pp_get_layer_devices(self.model) is None,
             )
         except Exception:
             if had_penalty:

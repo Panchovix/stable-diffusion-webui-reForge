@@ -254,6 +254,124 @@ def _clone_output(out):
     return out
 
 
+_PP_STATE_UNCLONED_KEYS = frozenset({"transformer_options", "control", "ref_kv", "prefix_cache"})
+_PP_COMPILE_META_KEY = "_torch_compile_pp_stages"
+_TP_COMPILE_META_KEY = "_torch_compile_tp_ranks"
+
+
+def _clone_pp_stage_output(out):
+    """Clone stage output tensors safely so CUDA graph replay on microbatch m+1 never clobbers m."""
+    if isinstance(out, dict):
+        cloned = {}
+        for k, v in out.items():
+            if k in _PP_STATE_UNCLONED_KEYS:
+                cloned[k] = v
+            elif torch.is_tensor(v) or getattr(v, "is_nested", False):
+                cloned[k] = _clone_output(v)
+            elif isinstance(v, list):
+                cloned[k] = [_clone_output(item) if (torch.is_tensor(item) or getattr(item, "is_nested", False)) else item for item in v]
+            elif isinstance(v, tuple):
+                cloned[k] = tuple(_clone_output(item) if (torch.is_tensor(item) or getattr(item, "is_nested", False)) else item for item in v)
+            else:
+                cloned[k] = v
+        return cloned
+    if isinstance(out, list):
+        return [_clone_output(item) if (torch.is_tensor(item) or getattr(item, "is_nested", False)) else item for item in out]
+    if isinstance(out, tuple):
+        return tuple(_clone_output(item) if (torch.is_tensor(item) or getattr(item, "is_nested", False)) else item for item in out)
+    return _clone_output(out)
+
+
+def _pp_stage_dynamic_dims_hook(family):
+    """Per-stage forward pre-hook marking dynamic dims inside PP `state: dict` or direct tensor args."""
+    base_hook = dynamic_dims_hook(family)
+
+    def mark_stage_dims(module, args, kwargs=None):
+        if args and isinstance(args[0], dict):
+            state = args[0]
+            primary = None
+            for key in ("x", "h", "img", "hidden_states", "vx"):
+                val = state.get(key)
+                if val is not None:
+                    primary = val
+                    break
+            ctx = None
+            for ckey in ("context", "txt", "v_context", "crossattn_emb"):
+                cval = state.get(ckey)
+                if torch.is_tensor(cval) and cval.ndim == 3:
+                    ctx = cval
+                    break
+            if primary is not None:
+                if torch.is_tensor(primary) and primary.ndim == 3:
+                    torch._dynamo.maybe_mark_dynamic(primary, 1)
+                    if ctx is not None:
+                        torch._dynamo.maybe_mark_dynamic(ctx, 1)
+                else:
+                    base_hook(module, (primary,), {"context": ctx} if ctx is not None else {})
+            elif ctx is not None:
+                torch._dynamo.maybe_mark_dynamic(ctx, 1)
+            for seq_key in ("img", "txt", "vx", "ax", "a_context"):
+                t = state.get(seq_key)
+                if torch.is_tensor(t) and t.ndim == 3:
+                    torch._dynamo.maybe_mark_dynamic(t, 1)
+            return
+        base_hook(module, args, kwargs)
+
+    return mark_stage_dims
+
+
+class CompiledPPStages:
+    """Tracks per-stage PP torch.compile state for infotext and reconcile without monolithic wrapping."""
+
+    def __init__(self, executor, cudagraphs, mode=None, settings=None, static=False, emulate=False, stage_count=0):
+        self.executor = executor
+        self.cudagraphs = cudagraphs
+        self.mode = mode
+        self.settings = settings
+        self.static = static
+        self.emulate = emulate
+        self.stage_count = stage_count
+        self.eager_reason = None
+        self.new_batch()
+
+    def new_batch(self):
+        self.compiled_calls = 0
+        self.eager_reasons = []
+
+    def clear(self):
+        if self.executor is not None and callable(getattr(self.executor, "clear_compiled_stages", None)):
+            self.executor.clear_compiled_stages()
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+class CompiledTPRanks:
+    """Tracks per-rank TP torch.compile state for infotext and reconcile without monolithic wrapping."""
+
+    def __init__(self, tp_wrapper, cudagraphs, mode=None, settings=None, static=False, emulate=False, world_size=0):
+        self.tp_wrapper = tp_wrapper
+        self.cudagraphs = cudagraphs
+        self.mode = mode
+        self.settings = settings
+        self.static = static
+        self.emulate = emulate
+        self.world_size = world_size
+        self.eager_reason = None
+        self.new_batch()
+
+    def new_batch(self):
+        self.compiled_calls = 0
+        self.eager_reasons = []
+
+    def clear(self):
+        if self.tp_wrapper is not None and callable(getattr(self.tp_wrapper, "clear_compiled_ranks", None)):
+            self.tp_wrapper.clear_compiled_ranks()
+
+    def __deepcopy__(self, memo):
+        return self
+
+
 _DIFFUSION_CACHE_WRAPPER_KEYS = ("easycache", "forecast_cache")
 _NONRECURSIVE_DISABLED_CACHE: dict[object, object] = {}
 
@@ -372,8 +490,23 @@ class CompiledApplyModel:
             _restore()
 
     def __call__(self, executor, x, t, c_concat=None, c_crossattn=None, control=None, transformer_options={}, **kwargs):
+        patcher = getattr(executor.class_obj, "current_patcher", None)
+        if patcher is not None and (
+            getattr(patcher, "shard_plan", None) is not None
+            or getattr(patcher, "tp_wrapper", None) is not None
+            or (getattr(patcher, "model_options", None) or {}).get("tp_wrapper") is not None
+        ):
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
         actual_model = getattr(executor.class_obj, "diffusion_model", None)
-        if self.source_model is not None and actual_model is not None and actual_model is not self.source_model:
+        if getattr(actual_model, "_is_tp_wrapper", False):
+            return executor(x, t, c_concat, c_crossattn, control, transformer_options, **kwargs)
+        is_tp_shard = bool(getattr(actual_model, "_is_tp_shard", False))
+        if (
+            not is_tp_shard
+            and self.source_model is not None
+            and actual_model is not None
+            and actual_model is not self.source_model
+        ):
             secondary_reason = "MultiGPU secondary clone"
             if secondary_reason not in self.eager_reasons:
                 self.eager_reasons.append(secondary_reason)
@@ -585,33 +718,36 @@ def install_comfy_kitchen_empty_tensor_guard(device=None) -> bool:
     return True
 
 
-def apply(unet, cmd_args, family=None):
+def _prepare_compile_env(unet, cmd_args, family=None):
+    """Shared pre-compile checks, kwargs construction, and inductor cache/guard setup."""
     from modules_forge import multigpu
 
     if unet.is_dynamic():
         logging.warning("torch.compile: the diffusion model is loaded with dynamic VRAM, which torch.compile does not compile, the model runs without torch.compile")
         if option() == "on":
             dynamic_notice(cmd_args)
-        return
+        return None
     if multigpu.has_gpu() and getattr(getattr(unet, "load_device", None), "type", None) == "cpu":
         logging.warning("torch.compile: diffusion model is placed on CPU, running eager without torch.compile")
-        return
-    # the kernel forge_loader.apply_attention_override recorded on this model, a per-model override or the backend one
+        return None
     kernel = getattr(unet, "attention_kernel", None)
     if kernel in ("split", "sub_quad"):
         warn_unsupported_attention()
-        return
-    w4a8 = sorted({m.quant_format for m in unet.model.diffusion_model.modules() if QUANT_ALGOS.get(getattr(m, "quant_format", None), {}).get("comfy_tensor_layout") == "AsymW4A8Int8Layout"})
+        return None
+    dm = unet.model.diffusion_model
+    inspect_root = getattr(dm, "orig_model", None) if getattr(dm, "_is_tp_wrapper", False) else dm
+    if inspect_root is None:
+        inspect_root = dm
+    w4a8 = sorted({m.quant_format for m in inspect_root.modules() if QUANT_ALGOS.get(getattr(m, "quant_format", None), {}).get("comfy_tensor_layout") == "AsymW4A8Int8Layout"})
     if w4a8:
         logging.warning("torch.compile: %s weights cannot be compiled, the model runs without torch.compile", ", ".join(w4a8))
-        return
+        return None
     from modules_forge import sdnq_quant
     if sdnq_quant.has_quantized_matmul_layers(unet):
         logging.warning("torch.compile: SDNQ quantized matmul layers are not compiled yet; running eager without torch.compile (set SDNQ quantized matmul to disabled to compile eager-dequant SDNQ)")
-        return
+        return None
     import comfy.model_management
 
-    # sage counts only when that kernel is sage, or the backend attention is sage
     sage3 = None
     if kernel == "sage3":
         from modules_forge import attention_sage3
@@ -619,9 +755,16 @@ def apply(unet, cmd_args, family=None):
     sage = kernel in ("sage", "sage3") or comfy.model_management.sage_attention_enabled()
     kwargs = compile_kwargs(cmd_args, bool(sage), family)
     if kwargs is None:
-        # a wrapper built with earlier settings would keep the model compiled
         unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
-        return
+        opts = getattr(unet, "model_options", None)
+        if isinstance(opts, dict):
+            prev_pp = opts.pop(_PP_COMPILE_META_KEY, None)
+            if isinstance(prev_pp, CompiledPPStages):
+                prev_pp.clear()
+            prev_tp = opts.pop(_TP_COMPILE_META_KEY, None)
+            if isinstance(prev_tp, CompiledTPRanks):
+                prev_tp.clear()
+        return None
     if sage3 is not None:
         attention_sage3.compile_through_op()
     emulate = kwargs["options"].get("emulate_precision_casts")
@@ -637,8 +780,291 @@ def apply(unet, cmd_args, family=None):
         torch._dynamo.config.accumulated_recompile_limit = 512
     else:
         torch._dynamo.config.cache_size_limit = RECOMPILE_LIMIT
-    source_model = unet.get_model_object("diffusion_model")
     install_malloc_graph_guard()
+    return kwargs, emulate
+
+
+def apply_pp_stages(unet, cmd_args, family=None):
+    """Compile each PipelineStageModule independently in its owning worker thread (bypassing monolithic CompiledApplyModel)."""
+    shard_plan = getattr(unet, "shard_plan", None)
+    opts = getattr(unet, "model_options", None) or {}
+    executor = opts.get("pipeline_parallel_executor")
+    if shard_plan is None or executor is None:
+        return None
+
+    prepared = _prepare_compile_env(unet, cmd_args, family=family)
+    if prepared is None:
+        if callable(getattr(executor, "clear_compiled_stages", None)):
+            executor.clear_compiled_stages()
+        return None
+    kwargs, emulate = prepared
+
+    # Bypass monolithic CompiledApplyModel completely (no monolithic torch.compile or diffusion_model swap).
+    unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+    if callable(getattr(executor, "clear_compiled_stages", None)):
+        executor.clear_compiled_stages()
+
+    stage_devices = list(getattr(shard_plan, "stage_devices", None) or ())
+    for d_k in stage_devices:
+        install_comfy_kitchen_empty_tensor_guard(d_k)
+
+    static = kwargs["dynamic"] is False
+    cudagraphs = kwargs["backend"] == "cudagraphs" or kwargs["options"].get("triton.cudagraphs", False)
+    stages = list(getattr(executor, "stages", None) or ())
+    tracker = CompiledPPStages(
+        executor,
+        cudagraphs,
+        effective_mode(cmd_args),
+        settings_key(cmd_args, family),
+        static,
+        emulate is True,
+        stage_count=len(stages),
+    )
+
+    pool = opts.get("multigpu_thread_pool") or getattr(executor, "thread_pool", None)
+    created_pool = False
+    if pool is None and callable(getattr(executor, "start_pool", None)):
+        executor.start_pool()
+        pool = getattr(executor, "thread_pool", None)
+    if pool is None and stage_devices:
+        unique_devs = list(dict.fromkeys(stage_devices))
+        if len(unique_devs) == len(stage_devices) and all(getattr(d, "type", None) != "cpu" for d in unique_devs):
+            import comfy.multigpu
+            pool = comfy.multigpu.MultiGPUThreadPool(unique_devs)
+            created_pool = True
+
+    def _compile_stage(stage_idx, stage_mod, stage_dev):
+        import comfy.model_management
+
+        if getattr(stage_dev, "type", None) != "cpu":
+            if getattr(stage_dev, "type", None) != "cuda" or (torch.cuda.is_initialized() and torch.cuda.is_available()):
+                comfy.model_management.set_torch_device(stage_dev)
+        compiled_stage = torch.compile(stage_mod, **kwargs)
+        if not static:
+            compiled_stage.register_forward_pre_hook(_pp_stage_dynamic_dims_hook(family), with_kwargs=True)
+
+        def _compiled_stage_runner(*args, **kw):
+            topts = None
+            if args and isinstance(args[0], dict):
+                topts = args[0].get("transformer_options")
+            if not isinstance(topts, dict):
+                topts = kw.get("transformer_options") or {}
+            reason = eager_reason(unet.model, topts)
+            if reason != tracker.eager_reason:
+                tracker.eager_reason = reason
+                if reason is not None:
+                    logging.warning("torch.compile (PP stage %d): %s, running eager until that changes", stage_idx, reason)
+            if reason is not None:
+                if reason not in tracker.eager_reasons:
+                    tracker.eager_reasons.append(reason)
+                return stage_mod(*args, **kw)
+            tracker.compiled_calls += 1
+            if cudagraphs:
+                torch.compiler.cudagraph_mark_step_begin()
+                return _clone_pp_stage_output(compiled_stage(*args, **kw))
+            return compiled_stage(*args, **kw)
+
+        _compiled_stage_runner.compiled_module = compiled_stage
+        _compiled_stage_runner.stage_idx = stage_idx
+        _compiled_stage_runner.stage_device = stage_dev
+        _compiled_stage_runner.cudagraphs = cudagraphs
+        return _compiled_stage_runner
+
+    try:
+        pool_devices = set(getattr(pool, "devices", ()) or ()) if pool is not None else set()
+        submitted = []
+        direct_results = {}
+        for k, stage_mod in enumerate(stages):
+            d_k = (
+                getattr(stage_mod, "stage_device", None)
+                or getattr(stage_mod, "device", None)
+                or (stage_devices[k] if k < len(stage_devices) else getattr(unet, "load_device", None))
+            )
+            if pool is not None and d_k in pool_devices and callable(getattr(pool, "submit", None)):
+                pool.submit(d_k, _compile_stage, k, stage_mod, d_k)
+                submitted.append(("dev", k, d_k))
+            elif pool is not None and callable(getattr(pool, "submit_stage", None)):
+                pool.submit_stage(k, _compile_stage, k, stage_mod, d_k)
+                submitted.append(("stage", k, d_k))
+            else:
+                direct_results[k] = _compile_stage(k, stage_mod, d_k)
+
+        for mode_kind, k, d_k in submitted:
+            if mode_kind == "dev":
+                compiled_fn, err = pool.get_result(d_k)
+            else:
+                compiled_fn, err = pool.get_result_stage(k)
+            if err is not None:
+                raise err
+            direct_results[k] = compiled_fn
+
+        for k in sorted(direct_results):
+            executor.set_compiled_stage(k, direct_results[k])
+    finally:
+        if created_pool and pool is not None:
+            pool.shutdown()
+
+    if isinstance(getattr(unet, "model_options", None), dict):
+        unet.model_options[_PP_COMPILE_META_KEY] = tracker
+    return tracker
+
+
+def apply_tp_ranks(unet, cmd_args, family=None):
+    """Compile each TP rank shard independently in its owning worker thread."""
+    opts = getattr(unet, "model_options", None) or {}
+    tp_wrapper = getattr(unet, "tp_wrapper", None) or opts.get("tp_wrapper")
+    if tp_wrapper is None:
+        dm = getattr(getattr(unet, "model", None), "diffusion_model", None)
+        if getattr(dm, "_is_tp_wrapper", False):
+            tp_wrapper = dm
+    if tp_wrapper is None:
+        return None
+
+    prepared = _prepare_compile_env(unet, cmd_args, family=family)
+    if prepared is None:
+        if callable(getattr(tp_wrapper, "clear_compiled_ranks", None)):
+            tp_wrapper.clear_compiled_ranks()
+        return None
+    kwargs, emulate = prepared
+
+    # Bypass monolithic CompiledApplyModel completely.
+    if callable(getattr(unet, "remove_wrappers_with_key", None)):
+        unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+    if callable(getattr(tp_wrapper, "clear_compiled_ranks", None)):
+        tp_wrapper.clear_compiled_ranks()
+
+    tp_group = getattr(tp_wrapper, "tp_group", None)
+    supports_cg = bool(getattr(tp_group, "supports_cudagraphs", False))
+    config = settings(cmd_args)
+    rank_kwargs = dict(kwargs)
+    rank_options = dict(kwargs.get("options") or {})
+    rank_kwargs["options"] = rank_options
+
+    if not supports_cg:
+        if rank_kwargs["backend"] == "cudagraphs":
+            logging.warning(
+                "torch.compile (TP): cudagraphs backend is not supported for TP comm backend %s; running eager",
+                getattr(tp_group, "backend", "unknown"),
+            )
+            return None
+        if rank_options.get("triton.cudagraphs", False):
+            logging.warning(
+                "torch.compile (TP): disabling triton.cudagraphs because TP comm backend %s does not support CUDA graphs",
+                getattr(tp_group, "backend", "unknown"),
+            )
+        rank_options["triton.cudagraphs"] = False
+    elif not config.cudagraphs:
+        # Default triton.cudagraphs=False safely on Linux NCCL unless explicitly requested.
+        rank_options["triton.cudagraphs"] = False
+
+    rank_devices = list(getattr(tp_wrapper, "devices", None) or ())
+    for d_r in rank_devices:
+        install_comfy_kitchen_empty_tensor_guard(d_r)
+
+    static = rank_kwargs["dynamic"] is False
+    cudagraphs = rank_kwargs["backend"] == "cudagraphs" or bool(rank_options.get("triton.cudagraphs", False))
+    shards = list(getattr(tp_wrapper, "shards", None) or ())
+    world_size = len(shards)
+    tracker = CompiledTPRanks(
+        tp_wrapper,
+        cudagraphs,
+        effective_mode(cmd_args),
+        settings_key(cmd_args, family),
+        static,
+        emulate is True,
+        world_size=world_size,
+    )
+
+    was_started = bool(getattr(tp_wrapper, "is_pool_started", False))
+    if not was_started and callable(getattr(tp_wrapper, "start_pool", None)):
+        tp_wrapper.start_pool()
+
+    def _compile_rank(rank_idx, rank_mod, rank_dev):
+        import comfy.model_management
+
+        if rank_dev is not None and getattr(rank_dev, "type", None) != "cpu":
+            if getattr(rank_dev, "type", None) != "cuda" or (torch.cuda.is_initialized() and torch.cuda.is_available()):
+                comfy.model_management.set_torch_device(rank_dev)
+        install_comfy_kitchen_empty_tensor_guard(rank_dev)
+        compiled_rank = torch.compile(rank_mod, **rank_kwargs)
+        if not static:
+            compiled_rank.register_forward_pre_hook(dynamic_dims_hook(family), with_kwargs=True)
+
+        def _compiled_rank_runner(*args, **kw):
+            topts = kw.get("transformer_options")
+            if not isinstance(topts, dict):
+                topts = {}
+            reason = eager_reason(unet.model, topts)
+            if rank_idx == 0:
+                if reason != tracker.eager_reason:
+                    tracker.eager_reason = reason
+                    if reason is not None:
+                        logging.warning("torch.compile (TP rank %d): %s, running eager until that changes", rank_idx, reason)
+                if reason is not None and reason not in tracker.eager_reasons:
+                    tracker.eager_reasons.append(reason)
+            if reason is not None:
+                return rank_mod(*args, **kw)
+            if rank_idx == 0:
+                tracker.compiled_calls += 1
+            if cudagraphs:
+                torch.compiler.cudagraph_mark_step_begin()
+                return _clone_output(compiled_rank(*args, **kw))
+            return compiled_rank(*args, **kw)
+
+        _compiled_rank_runner.compiled_module = compiled_rank
+        _compiled_rank_runner.rank = rank_idx
+        _compiled_rank_runner.device = rank_dev
+        _compiled_rank_runner.cudagraphs = cudagraphs
+        return _compiled_rank_runner
+
+    get_rank_mod = getattr(tp_wrapper, "get_rank_module", None)
+    submit_rank = getattr(tp_wrapper, "submit_rank", None)
+    get_rank_res = getattr(tp_wrapper, "get_rank_result", None)
+    compiled_results = {}
+    submitted = []
+    for r in range(world_size):
+        rank_mod = get_rank_mod(r) if callable(get_rank_mod) else shards[r]
+        d_r = rank_devices[r] if r < len(rank_devices) else getattr(unet, "load_device", None)
+        if callable(submit_rank) and callable(get_rank_res):
+            submit_rank(r, _compile_rank, r, rank_mod, d_r)
+            submitted.append(r)
+        else:
+            compiled_results[r] = _compile_rank(r, rank_mod, d_r)
+
+    for r in submitted:
+        compiled_fn, err = get_rank_res(r)
+        if err is not None:
+            raise err
+        compiled_results[r] = compiled_fn
+
+    for r in sorted(compiled_results):
+        tp_wrapper.set_compiled_rank(r, compiled_results[r])
+
+    if isinstance(getattr(unet, "model_options", None), dict):
+        unet.model_options[_TP_COMPILE_META_KEY] = tracker
+    return tracker
+
+
+def apply(unet, cmd_args, family=None):
+    opts = getattr(unet, "model_options", None) or {}
+    if (
+        getattr(unet, "tp_wrapper", None) is not None
+        or opts.get("tp_wrapper") is not None
+        or getattr(getattr(getattr(unet, "model", None), "diffusion_model", None), "_is_tp_wrapper", False)
+    ):
+        return apply_tp_ranks(unet, cmd_args, family=family)
+
+    if (
+        getattr(unet, "shard_plan", None) is not None
+        and opts.get("pipeline_parallel_executor") is not None
+    ):
+        return apply_pp_stages(unet, cmd_args, family=family)
+
+    prepared = _prepare_compile_env(unet, cmd_args, family=family)
+    if prepared is None:
+        return
+    kwargs, emulate = prepared
+    source_model = unet.get_model_object("diffusion_model")
     install_comfy_kitchen_empty_tensor_guard(getattr(unet, "load_device", None))
     compiled = torch.compile(source_model, **kwargs)
     static = kwargs["dynamic"] is False
@@ -664,9 +1090,21 @@ def apply(unet, cmd_args, family=None):
 
 
 def patcher_wrapper(unet):
-    if unet is None or not hasattr(unet, "get_wrappers"):
+    if unet is None:
         return None
-    return next((w for w in unet.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY) if isinstance(w, CompiledApplyModel)), None)
+    if hasattr(unet, "get_wrappers"):
+        found = next((w for w in unet.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY) if isinstance(w, CompiledApplyModel)), None)
+        if found is not None:
+            return found
+    opts = getattr(unet, "model_options", None)
+    if isinstance(opts, dict):
+        tp_tracker = opts.get(_TP_COMPILE_META_KEY)
+        if isinstance(tp_tracker, CompiledTPRanks):
+            return tp_tracker
+        pp_tracker = opts.get(_PP_COMPILE_META_KEY)
+        if isinstance(pp_tracker, CompiledPPStages):
+            return pp_tracker
+    return None
 
 
 def compiled_wrapper(sd_model):
@@ -694,6 +1132,11 @@ def reconcile(sd_model, cmd_args):
     if state == "off":
         if wrapper is not None:
             unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+            if isinstance(wrapper, (CompiledPPStages, CompiledTPRanks)):
+                wrapper.clear()
+            if isinstance(getattr(unet, "model_options", None), dict):
+                unet.model_options.pop(_PP_COMPILE_META_KEY, None)
+                unet.model_options.pop(_TP_COMPILE_META_KEY, None)
             print("torch.compile: off in Settings, the model runs eager")
     elif state == "unsupported":
         print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
@@ -715,8 +1158,22 @@ def reconcile(sd_model, cmd_args):
         if other is None or other is unet or not hasattr(other, "get_wrappers") or patcher_wrapper(other) is target:
             continue
         other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
-        if target is not None:
+        if isinstance(target, CompiledTPRanks):
+            if isinstance(getattr(other, "model_options", None), dict):
+                other.model_options[_TP_COMPILE_META_KEY] = target
+                other.model_options.pop(_PP_COMPILE_META_KEY, None)
+        elif isinstance(target, CompiledPPStages):
+            if isinstance(getattr(other, "model_options", None), dict):
+                other.model_options[_PP_COMPILE_META_KEY] = target
+                other.model_options.pop(_TP_COMPILE_META_KEY, None)
+        elif target is not None:
+            if isinstance(getattr(other, "model_options", None), dict):
+                other.model_options.pop(_PP_COMPILE_META_KEY, None)
+                other.model_options.pop(_TP_COMPILE_META_KEY, None)
             other.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, target)
+        elif isinstance(getattr(other, "model_options", None), dict):
+            other.model_options.pop(_PP_COMPILE_META_KEY, None)
+            other.model_options.pop(_TP_COMPILE_META_KEY, None)
 
 
 def new_batch(sd_model):
@@ -744,7 +1201,7 @@ def infotext(sd_model):
 @contextlib.contextmanager
 def uniform_grad_mode(patcher):
     # a model that can be compiled keeps its weights ordinary also while the wrapper is off, so it can turn on without a reload
-    if capable(patcher) or patcher.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY):
+    if capable(patcher) or patcher.get_wrappers(WrappersMP.APPLY_MODEL, COMPILE_KEY) or patcher_wrapper(patcher) is not None:
         with torch.inference_mode(False), torch.no_grad():
             yield
     else:

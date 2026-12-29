@@ -168,8 +168,16 @@ class GGMLLayer(torch.nn.Module):
             if device is None:
                 device = input.device
 
-        bias = None
         non_blocking = comfy.model_management.device_supports_non_blocking(device)
+        peer_prefetched = getattr(s, "_peer_prefetched", None)
+        if peer_prefetched is not None and (device is None or peer_prefetched[0] is None or peer_prefetched[0].device == device):
+            pref_weight, pref_bias = peer_prefetched
+            bias_src = pref_bias if pref_bias is not None else (s.bias.to(device) if s.bias is not None else None)
+            bias = comfy.ops.cast_to(s.get_weight(bias_src, dtype), bias_dtype, device, non_blocking=non_blocking, copy=False) if bias_src is not None else None
+            weight = comfy.ops.cast_to(s.get_weight(pref_weight, dtype), dtype, device, non_blocking=non_blocking, copy=False)
+            return weight, bias
+
+        bias = None
         if s.bias is not None:
             bias = s.get_weight(s.bias.to(device), dtype)
             bias = comfy.ops.cast_to(bias, bias_dtype, device, non_blocking=non_blocking, copy=False)

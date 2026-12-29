@@ -17,6 +17,7 @@
 """
 
 import os
+import sys
 import torch
 import logging
 import contextlib
@@ -36,6 +37,9 @@ import comfy_aimdo.torch
 
 def run_every_op():
     if torch.compiler.is_compiling():
+        return
+    tp_comm = sys.modules.get("modules_forge.tp_comm")
+    if tp_comm is not None and tp_comm.is_in_tp_lockstep():
         return
 
     comfy.model_management.throw_exception_if_processing_interrupted()
@@ -560,6 +564,26 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                 offload_state = (offload_stream, device, object())
                 comfy.model_management.PENDING_VBAR_CASTS[offload_state[2]] = (s._v, offload_state)
         return format_return((weight, bias, offload_state), offloadable)
+
+
+    peer_prefetched = getattr(s, "_peer_prefetched", None)
+    if peer_prefetched is not None and (device is None or peer_prefetched[0] is None or peer_prefetched[0].device == device):
+        weight, bias = peer_prefetched
+        weight_has_function = len(s.weight_function) > 0
+        bias_has_function = len(s.bias_function) > 0
+        if bias is None and s.bias is not None:
+            bias = s.bias if (device is None or s.bias.device == device) else comfy.model_management.cast_to(s.bias, None, device, non_blocking=non_blocking, copy=bias_has_function)
+        if bias is not None:
+            bias = bias.to(dtype=bias_dtype, copy=bias_has_function)
+            for f in s.bias_function:
+                bias = f(bias)
+        if weight is not None and (weight_has_function or weight.dtype != dtype):
+            weight = weight.to(dtype=dtype) if isinstance(weight, QuantizedTensor) else weight.to(dtype=dtype, copy=weight_has_function)
+            if isinstance(weight, QuantizedTensor):
+                weight = weight.dequantize()
+            for f in s.weight_function:
+                weight = f(weight)
+        return format_return((weight, bias, (None, None, None)), offloadable)
 
 
     if offloadable and (device != s.weight.device or
@@ -1256,6 +1280,8 @@ class CombinedLinear:
 
     def prepare(self, device):
         """Concatenate the members' resident weights in place; they are gone afterwards."""
+        if any(getattr(m, "_peer_source_device", None) is not None or not hasattr(m, "_v") for m in self.linears):
+            return
         weights = []
         for s in self.linears:
             # FIXME: add bias support if ever needed
@@ -1304,7 +1330,7 @@ def _has_linear_cast_hooks(linear):
 
 def linear_input_act(linear, x, input_act, act_weight=None, act_eps=0.0,
                      residual=None, residual_scale=None):
-    if isinstance(linear, CombinedLinear):
+    if isinstance(linear, CombinedLinear) or getattr(linear, "_tp_linear_input_act", False):
         return linear.linear_input_act(x, input_act, act_weight, act_eps, residual, residual_scale)
     run_every_op()
     weight = linear.weight

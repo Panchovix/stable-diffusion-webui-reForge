@@ -188,6 +188,98 @@ class SpectrumNode:
         previous = patched.model_options.get("model_function_wrapper")
         histories = OrderedDict()
         counts = counts if counts is not None else {"full": 0, "predicted": 0}
+        max_histories = [8]
+
+        def _trim_histories():
+            cap = max(8, max_histories[0])
+            while len(histories) > cap:
+                histories.popitem(last=False)
+
+        def pp_set_active_microbatches(num_microbatches: int):
+            max_histories[0] = max(8, int(num_microbatches))
+
+        def pp_check_microbatch(model_function, args, *, active_microbatches=None):
+            """Main-thread PP gate check for Spectrum.
+
+            Returns `(hit, predicted_output, commit_state)`:
+            - If `hit` is True, `predicted_output` is computed immediately via `_weighted_sum_tensors` on `d_0`.
+            - If `hit` is False, dispatch full compute in the 1F1B wave and then call `pp_commit_microbatch(output, commit_state)` on the main thread.
+            """
+            if active_microbatches is not None:
+                pp_set_active_microbatches(active_microbatches)
+            x, sigma, cond = args["input"], args["timestep"], args["c"]
+            if not isinstance(x, torch.Tensor) or x.is_nested or not x.is_floating_point():
+                return False, None, {"bypass": True}
+            opts = cond.get("transformer_options") or {}
+            grid = opts.get("sample_sigmas")
+            hr_steps = hires() if hires else None
+            n = len(grid) - 1 if isinstance(grid, torch.Tensor) and grid.ndim == 1 else hr_steps or steps
+            stop = int(n * stop_caching_step)
+            if stop <= max(1, warmup_steps) or (window_size == 1 and not flex_window):
+                return False, None, {"bypass": True}
+
+            key = (id(getattr(model_function, "__self__", model_function)), hr_steps is not None,
+                   tuple(args.get("cond_or_uncond") or ()), tuple(opts.get("uuids") or ()),
+                   x.shape, x.device, x.dtype, n)
+            t = float(sigma.reshape(-1)[0]) if isinstance(sigma, torch.Tensor) else float(sigma)
+            state = histories.pop(key, None)
+            if state is None or t >= state[0]:
+                count, cached, window = 0, 0, float(window_size)
+                fit = FastChebyshevForecaster(m=m, lam=lam, steps=n)
+            else:
+                _, count, cached, window, fit = state
+            if count >= stop:
+                return False, None, {
+                    "bypass": False,
+                    "key": key,
+                    "t": t,
+                    "count": count,
+                    "cached": cached,
+                    "window": window,
+                    "fit": None,
+                    "x_shape": x.shape,
+                    "update_fit": False,
+                }
+            if count < warmup_steps or not fit.H_buf or cached + 1 >= math.floor(window):
+                return False, None, {
+                    "bypass": False,
+                    "key": key,
+                    "t": t,
+                    "count": count,
+                    "cached": cached,
+                    "window": window,
+                    "fit": fit,
+                    "x_shape": x.shape,
+                    "update_fit": True,
+                }
+            output = fit.predict(count, w).to(x.dtype)
+            counts["predicted"] += 1
+            cached += 1
+            histories[key] = t, count + 1, cached, window, fit
+            _trim_histories()
+            return True, output, None
+
+        def pp_commit_microbatch(output, state):
+            """Main-thread post-wave Spectrum state update for a computed microbatch."""
+            counts["full"] += 1
+            if state is None or state.get("bypass"):
+                return output
+            key = state["key"]
+            t = state["t"]
+            count = state["count"]
+            cached = state["cached"]
+            window = state["window"]
+            fit = state["fit"]
+            if state["update_fit"]:
+                if not isinstance(output, torch.Tensor) or output.is_nested or output.shape != state["x_shape"]:
+                    return output
+                fit.update(count, output)
+                if count >= warmup_steps:
+                    window += flex_window
+                cached = 0
+            histories[key] = t, count + 1, cached, window, fit
+            _trim_histories()
+            return output
 
         def run(model_function, args):
             x, sigma, cond = args["input"], args["timestep"], args["c"]
@@ -237,9 +329,13 @@ class SpectrumNode:
                 counts["predicted"] += 1
                 cached += 1
             histories[key] = t, count + 1, cached, window, fit
-            if len(histories) > 8:
-                histories.popitem(last=False)
+            _trim_histories()
             return output
 
+        run.is_spectrum_wrapper = True
+        run.pp_previous_wrapper = previous
+        run.pp_set_active_microbatches = pp_set_active_microbatches
+        run.pp_check_microbatch = pp_check_microbatch
+        run.pp_commit_microbatch = pp_commit_microbatch
         patched.set_model_unet_function_wrapper(run)
         return patched

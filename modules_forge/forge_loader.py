@@ -922,6 +922,8 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
     has_gpu = multigpu.has_gpu()
     is_cpu = has_gpu and getattr(unet_load_dev, "type", None) == "cpu"
     te_is_cpu = has_gpu and getattr(te_opts.get("load_device"), "type", None) == "cpu"
+    want_classic_unet = bool(multigpu.wants_classic_patcher("diffusion"))
+    want_classic_te = bool(multigpu.wants_classic_patcher("text_encoder"))
     separate_vae = has_gpu and (
         (vae_device is not None and vae_device != unet_load_dev)
         or (vae_device is None and unet_load_dev is not None and unet_load_dev != model_management.get_torch_device())
@@ -936,14 +938,15 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
         te_model_options=te_opts,
         metadata=metadata,
     )
-    if not (compile_at_load or is_cpu or separate_vae):
+    if not (compile_at_load or is_cpu or separate_vae or want_classic_unet or want_classic_te):
         res = _load_checkpoint_parts(sd, output_model=True, **parts)
         if load_clip_via_sdnq and res is not None:
             clip = _load_checkpoint_clip_sdnq(orig_sd, metadata, te_opts, filename=filename, disable_dynamic=te_is_cpu)
             return (res[0], clip, res[2], res[3])
         return res
-    # torch.compile or CPU UNet need classic weights on the UNet while keeping TE/VAE independent,
+    # torch.compile, CPU UNet, or MultiGPU PP/TP sharding need classic weights on the UNet while keeping TE/VAE independent,
     # and a separate VAE device needs load_state_dict_guess_config called without model_options["load_device"]=unet_device.
+    force_classic_unet = bool(compile_at_load or is_cpu or want_classic_unet)
     with torch.inference_mode(False):
         model = _comfy.load_state_dict_guess_config(
             dict(sd),
@@ -954,9 +957,9 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
             embedding_directory=cmd_opts.embeddings_dir,
             model_options=opts,
             metadata=metadata,
-            disable_dynamic=bool(compile_at_load or is_cpu),
+            disable_dynamic=force_classic_unet,
         )
-        if (compile_at_load or is_cpu) and model is not None and getattr(model[0], "model", None) is not None:
+        if force_classic_unet and model is not None and getattr(model[0], "model", None) is not None:
             if hasattr(model[0].model, "requires_grad_"):
                 model[0].model.requires_grad_(False)
             cast_to_archived_model_dtypes(model[0].model)
@@ -976,9 +979,11 @@ def load_checkpoint(sd, metadata, model_options, output_clip, compile_at_load, t
         te_model_options=te_opts,
         metadata=metadata,
     )
+    if want_classic_te:
+        rest_parts["disable_dynamic"] = True
     rest = _load_checkpoint_parts(orig_sd, output_model=False, **rest_parts)
     if load_clip_via_sdnq and rest is not None:
-        clip = _load_checkpoint_clip_sdnq(orig_sd, metadata, te_opts, filename=filename, disable_dynamic=te_is_cpu)
+        clip = _load_checkpoint_clip_sdnq(orig_sd, metadata, te_opts, filename=filename, disable_dynamic=bool(te_is_cpu or want_classic_te))
         return (model[0], clip, rest[2], rest[3])
     return (model[0],) + tuple(rest[1:])
 
@@ -1141,7 +1146,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         out[1].patcher.cached_patcher_init = (_reload_checkpoint_clip, (checkpoint_info.filename, dict(te_model_options)))
     if out[2] is not None and getattr(out[2], 'patcher', None) is not None and getattr(out[2].patcher, 'cached_patcher_init', None) is None:
         out[2].patcher.cached_patcher_init = (_reload_checkpoint_vae, (checkpoint_info.filename, vae_device))
-    forge_objects = ForgeSD(unet, out[1], out[2], out[3])
+    clip_out = multigpu.apply_te_sharding(out[1]) if out[1] is not None else out[1]
+    forge_objects = ForgeSD(unet, clip_out, out[2], out[3])
     
     family = families.describe(forge_objects.unet.model.model_config)
     if family.sampling_mode == 'native':

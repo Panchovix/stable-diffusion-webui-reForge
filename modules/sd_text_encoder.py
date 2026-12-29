@@ -193,12 +193,13 @@ def _reload_standalone_sdnq_clip(filenames, embedding_directory, disable_dynamic
 
 
 def _load_loose_clip_with_sdnq(filenames, embedding_directory, disable_dynamic=False, preloaded=None):
-    from modules_forge import vae_nan
+    from modules_forge import multigpu, vae_nan
 
     vae_nan.sync_disable_mmap()
     te_dtype, override_ctx = _te_dtype_override()
     opts = _te_load_options(te_dtype)
     te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+    want_classic_te = multigpu.wants_classic_patcher("text_encoder")
     state_dicts, metadatas, tokenizer_data = [], [], {}
     preloaded = preloaded or {}
     for path in filenames:
@@ -219,7 +220,7 @@ def _load_loose_clip_with_sdnq(filenames, embedding_directory, disable_dynamic=F
             embedding_directory=embedding_directory,
             clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
             tokenizer_data=tokenizer_data,
-            disable_dynamic=bool(disable_dynamic or te_is_cpu),
+            disable_dynamic=bool(disable_dynamic or te_is_cpu or want_classic_te),
             **te_kwargs,
         )
     if getattr(clip, "patcher", None) is not None and clip.patcher.cached_patcher_init is None:
@@ -260,6 +261,8 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
     te_dtype, override_ctx = _te_dtype_override()
     opts = _te_load_options(te_dtype)
     te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+    from modules_forge import multigpu
+    want_classic_te = multigpu.wants_classic_patcher("text_encoder")
     te_kwargs = {"model_options": opts} if opts else {}
 
     if not any(m[2] for m in metas):
@@ -274,7 +277,7 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
                 filenames,
                 embedding_directory=embedding_directory,
                 clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
-                disable_dynamic=bool(disable_dynamic or te_is_cpu),
+                disable_dynamic=bool(disable_dynamic or te_is_cpu or want_classic_te),
                 **te_kwargs,
             )
 
@@ -299,7 +302,7 @@ def _load_sdxl_dual_clip(filenames, embedding_directory, disable_dynamic=False):
             state_dicts=state_dicts,
             embedding_directory=embedding_directory,
             clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
-            disable_dynamic=bool(disable_dynamic or te_is_cpu),
+            disable_dynamic=bool(disable_dynamic or te_is_cpu or want_classic_te),
             **te_kwargs,
         )
     if getattr(clip, "patcher", None) is not None and clip.patcher.cached_patcher_init is None:
@@ -312,6 +315,7 @@ def _reload_checkpoint_extracted_clip(filename, disable_dynamic=False):
     with torch.inference_mode(False), torch.no_grad():
         info = TextEncoderInfo(filename=filename, title=os.path.basename(filename), model_name=os.path.splitext(os.path.basename(filename))[0])
         loader = CheckpointTextEncoder(info, family=None)
+        loader._skip_te_sharding = True
         loader._load_clip_from_checkpoint(disable_dynamic=disable_dynamic)
         if getattr(loader.clip_model, "cond_stage_model", None) is not None:
             loader.clip_model.cond_stage_model.requires_grad_(False)
@@ -326,11 +330,17 @@ class CheckpointTextEncoder(SdTextEncoder):
         self.family = family
         
     def _load_standalone_clip(self, filenames, timer):
+        from modules_forge import multigpu
         for path in filenames:
             model_dirs.ensure_file_volume_available(path, label="text encoder", fresh=True)
+        sharded_in_role_loader = False
         if self.family is not None:
             from modules_forge import role_loader
-            self.clip_model = role_loader.load_text_encoders(filenames, self.family)
+            if getattr(self, "_skip_te_sharding", False):
+                self.clip_model = role_loader.load_text_encoders(filenames, self.family, apply_sharding=False)
+            else:
+                self.clip_model = role_loader.load_text_encoders(filenames, self.family)
+            sharded_in_role_loader = True
         elif len(filenames) == 2:
             self.clip_model = _load_sdxl_dual_clip(filenames, shared.cmd_opts.embeddings_dir)
         else:
@@ -342,17 +352,20 @@ class CheckpointTextEncoder(SdTextEncoder):
                 te_dtype, override_ctx = _te_dtype_override()
                 opts = _te_load_options(te_dtype)
                 te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+                want_classic_te = multigpu.wants_classic_patcher("text_encoder")
                 te_kwargs = {"model_options": opts} if opts else {}
                 with override_ctx:
                     self.clip_model = comfy.sd.load_clip(
                         filenames,
                         embedding_directory=shared.cmd_opts.embeddings_dir,
                         clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
-                        disable_dynamic=te_is_cpu,
+                        disable_dynamic=bool(te_is_cpu or want_classic_te),
                         **te_kwargs,
                     )
         from modules_forge import forge_clip
         forge_clip.install_dynamic_vbar_rounding(self.clip_model)
+        if not sharded_in_role_loader and not getattr(self, "_skip_te_sharding", False):
+            self.clip_model = multigpu.apply_te_sharding(self.clip_model, family=self.family)
         timer.record("load standalone text encoder")
         print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
         return self.clip_model
@@ -407,10 +420,12 @@ class CheckpointTextEncoder(SdTextEncoder):
             timer.record("process clip state dict")
             
             # Create CLIP model
+            from modules_forge import multigpu
             embedding_directory = shared.cmd_opts.embeddings_dir
             te_dtype, override_ctx = _te_dtype_override()
             opts = _te_load_options(te_dtype)
             te_is_cpu = getattr(opts.get("load_device"), "type", None) == "cpu"
+            want_classic_te = multigpu.wants_classic_patcher("text_encoder")
             clip_sds, opts, _ = _apply_sdnq_to_te_state_dicts([clip_sd], [metadata], [self.te_info.filename], opts)
             clip_sd = clip_sds[0]
             parameters = comfy.utils.calculate_parameters(clip_sd)
@@ -422,7 +437,7 @@ class CheckpointTextEncoder(SdTextEncoder):
                     embedding_directory=embedding_directory, 
                     tokenizer_data=clip_sd, 
                     parameters=parameters,
-                    disable_dynamic=bool(disable_dynamic or te_is_cpu),
+                    disable_dynamic=bool(disable_dynamic or te_is_cpu or want_classic_te),
                     **te_kwargs,
                 )
             
@@ -450,6 +465,8 @@ class CheckpointTextEncoder(SdTextEncoder):
             self.clip_model = clip
             from modules_forge import forge_clip
             forge_clip.install_dynamic_vbar_rounding(self.clip_model)
+            if not getattr(self, "_skip_te_sharding", False):
+                self.clip_model = multigpu.apply_te_sharding(self.clip_model, family=self.family)
             print(f"Loaded text encoder {self.te_info.title} in {timer.summary()}")
             
         except Exception as e:

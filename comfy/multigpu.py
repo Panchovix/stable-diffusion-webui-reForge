@@ -48,6 +48,11 @@ class MultiGPUThreadPool:
                 result_q.put((None, e))
             return
         try:
+            from modules_forge.sdnq_quant import ensure_triton_allocator
+            ensure_triton_allocator(device)
+        except Exception:
+            pass
+        try:
             while True:
                 item = work_q.get()
                 if item is None:

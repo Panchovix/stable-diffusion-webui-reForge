@@ -802,7 +802,32 @@ class LoadedModel:
     def model_offloaded_memory(self):
         return self.model.model_size() - self.model.loaded_size()
 
+    def loaded_devices(self) -> list[torch.device]:
+        model = self.model
+        if model is not None and hasattr(model, "loaded_devices"):
+            devices = model.loaded_devices()
+            if devices:
+                return list(devices)
+        return [self.device]
+
+    def loaded_size_per_device(self) -> dict[torch.device, int]:
+        model = self.model
+        if model is not None and hasattr(model, "loaded_size_by_device"):
+            return dict(model.loaded_size_by_device())
+        return {self.device: self.model_loaded_memory()}
+
+    def model_size_per_device(self) -> dict[torch.device, int]:
+        model = self.model
+        if model is not None and hasattr(model, "model_size_by_device"):
+            return dict(model.model_size_by_device())
+        return {self.device: self.model_memory()}
+
     def model_memory_required(self, device):
+        devices = self.loaded_devices()
+        size_per_dev = self.model_size_per_device()
+        if len(devices) > 1 or len(size_per_dev) > 1 or (device != self.device and device in size_per_dev):
+            loaded_per_dev = self.loaded_size_per_device()
+            return max(0, size_per_dev.get(device, 0) - loaded_per_dev.get(device, 0))
         if device == self.model.current_loaded_device():
             return self.model_offloaded_memory()
         else:
@@ -831,14 +856,27 @@ class LoadedModel:
             return True
         return False
 
-    def model_unload(self, memory_to_free=None, unpatch_weights=True):
+    def model_unload(self, memory_to_free=None, unpatch_weights=True, target_device=None):
+        target_dev = torch.device(target_device) if isinstance(target_device, str) else target_device
+        if target_dev is not None and target_dev != self.device:
+            if self.loaded_size_per_device().get(target_dev, 0) == 0:
+                return False
+            if (memory_to_free is not None
+                and self.model is not None
+                and hasattr(self.model, "partially_unload_device")):
+                freed = self.model.partially_unload_device(target_dev, memory_to_free)
+                if freed >= memory_to_free:
+                    return False
+                if freed > 0 and self.model.loaded_size() > 0:
+                    return False
         if memory_to_free is not None:
             if memory_to_free < self.model.loaded_size():
                 freed = self.model.partially_unload(self.model.offload_device, memory_to_free)
                 if freed >= memory_to_free:
                     return False
         self.model.detach(unpatch_weights)
-        self.model_finalizer.detach()
+        if self.model_finalizer is not None:
+            self.model_finalizer.detach()
         self.model_finalizer = None
         self.real_model = None
         return True
@@ -854,7 +892,7 @@ class LoadedModel:
             self._patcher_finalizer.detach()
 
     def is_dead(self):
-        return self.real_model() is not None and self.model is None
+        return self.real_model is not None and self.real_model() is not None and self.model is None
 
 
 def use_more_memory(extra_memory, loaded_models, device):
@@ -899,12 +937,15 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
 
     for i in range(len(current_loaded_models) -1, -1, -1):
         shift_model = current_loaded_models[i]
-        if device is None or shift_model.device == device:
+        if device is None or device in shift_model.loaded_devices():
             if shift_model not in keep_loaded and not shift_model.is_dead():
                 model = shift_model.model
-                if for_dynamic and model.is_dynamic() and model.model.dynamic_pins[model.load_device]["active"]:
-                    memory_required -= model.loaded_size()
-                    continue
+                if for_dynamic and model.is_dynamic():
+                    pin_device = model.load_device if device is None else device
+                    pin_info = getattr(model.model, "dynamic_pins", {}).get(pin_device)
+                    if pin_info and pin_info.get("active"):
+                        memory_required -= shift_model.loaded_size_per_device().get(pin_device, model.loaded_size())
+                        continue
                 can_unload.append((-shift_model.model_offloaded_memory(), sys.getrefcount(shift_model.model), shift_model.model_memory(), i))
                 shift_model.currently_used = False
 
@@ -914,12 +955,16 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         memory_to_free = 1e32
         if not DISABLE_SMART_MEMORY or device is None:
             memory_to_free = 0 if device is None else memory_required - get_free_memory(device)
-            if current_loaded_models[i].model.is_dynamic() and for_dynamic:
+            if current_loaded_models[i].model.is_dynamic() and for_dynamic and (device is None or device == current_loaded_models[i].device):
                 #don't actually unload dynamic models for the sake of other dynamic models
                 #as that works on-demand.
-                memory_required -= current_loaded_models[i].model.loaded_size()
+                loaded_on_dev = (
+                    current_loaded_models[i].loaded_size_per_device().get(device, current_loaded_models[i].model.loaded_size())
+                    if device is not None else current_loaded_models[i].model.loaded_size()
+                )
+                memory_required -= loaded_on_dev
                 memory_to_free = 0
-        if memory_to_free > 0 and current_loaded_models[i].model_unload(memory_to_free):
+        if memory_to_free > 0 and current_loaded_models[i].model_unload(memory_to_free, target_device=device):
             logging.debug(f"Unloading {current_loaded_models[i].model.model.__class__.__name__}")
             unloaded_model.append(i)
 
@@ -994,10 +1039,16 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
     total_memory_required = {}
     total_pins_required = {}
     for loaded_model in models_to_load:
-        device = loaded_model.device
-        total_memory_required[device] = total_memory_required.get(device, 0) + loaded_model.model_memory_required(device)
-        if not loaded_model.model.is_dynamic():
-            total_pins_required[device] = total_pins_required.get(device, 0) + loaded_model.model_memory()
+        seen_devices = set()
+        size_per_dev = loaded_model.model_size_per_device()
+        for device in loaded_model.loaded_devices():
+            if device in seen_devices:
+                continue
+            seen_devices.add(device)
+            total_memory_required[device] = total_memory_required.get(device, 0) + loaded_model.model_memory_required(device)
+            if not loaded_model.model.is_dynamic():
+                dev_mem = size_per_dev.get(device, 0) if (len(size_per_dev) > 1 or device != loaded_model.device) else loaded_model.model_memory()
+                total_pins_required[device] = total_pins_required.get(device, 0) + dev_mem
 
     for device in total_memory_required:
         if device != torch.device("cpu"):
@@ -1395,9 +1446,9 @@ def current_stream(device):
     if device is None:
         return None
     if is_device_cuda(device):
-        return torch.cuda.current_stream()
+        return torch.cuda.current_stream(device)
     elif is_device_xpu(device):
-        return torch.xpu.current_stream()
+        return torch.xpu.current_stream(device)
     elif is_device_npu(device):
         return torch.npu.current_stream(device)
     else:
@@ -1547,6 +1598,11 @@ def reset_cast_buffers():
 
     STREAM_CAST_BUFFERS.clear()
     STREAM_AIMDO_CAST_BUFFERS.clear()
+    try:
+        from modules_forge import vram_pool
+        vram_pool.release_all_rings()
+    except ImportError:
+        pass
     soft_empty_cache()
 
 def new_stream(device):
@@ -1637,6 +1693,32 @@ def cast_to_gathered(tensors, r, non_blocking=False, stream=None, r2=None):
                 dest2_view.copy_(tensor if dest_view is None else dest_view, non_blocking=non_blocking)
 
 
+def _empty_quantized_like_on_device(weight, device, dtype=None):
+    """Allocate an empty QuantizedTensor on *device* without cloning source-device params."""
+    import dataclasses
+
+    params = weight._params
+    empty_qdata = torch.empty(weight._qdata.shape, dtype=weight._qdata.dtype, device=device)
+    if dataclasses.is_dataclass(params):
+        tensor_fields = set(params._tensor_fields()) if hasattr(params, "_tensor_fields") else set()
+        kwargs = {}
+        for f in dataclasses.fields(params):
+            if f.name == "decode_lut":
+                kwargs[f.name] = None
+                continue
+            val = getattr(params, f.name)
+            if f.name in tensor_fields and isinstance(val, torch.Tensor):
+                kwargs[f.name] = torch.empty(val.shape, dtype=val.dtype, device=device)
+            elif f.name == "orig_dtype" and dtype is not None:
+                kwargs[f.name] = dtype
+            else:
+                kwargs[f.name] = val
+        dst_params = type(params)(**kwargs)
+    else:
+        dst_params = params
+    return comfy.quant_ops.QuantizedTensor(empty_qdata, weight._layout_cls, dst_params)
+
+
 def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, stream=None, r=None):
     if device is None or weight.device == device:
         if not copy:
@@ -1650,18 +1732,18 @@ def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, str
                 return weight.to(dtype=dtype, copy=copy)
         return weight.to(dtype=dtype, copy=copy)
 
-
+    is_qt = isinstance(weight, comfy.quant_ops.QuantizedTensor)
     if stream is not None:
         wf_context = stream
         if hasattr(wf_context, "as_context"):
             wf_context = wf_context.as_context(stream)
         with wf_context:
             if r is None:
-                r = torch.empty_like(weight, dtype=dtype, device=device)
+                r = _empty_quantized_like_on_device(weight, device, dtype) if is_qt else torch.empty_like(weight, dtype=dtype, device=device)
             r.copy_(weight, non_blocking=non_blocking)
     else:
         if r is None:
-            r = torch.empty_like(weight, dtype=dtype, device=device)
+            r = _empty_quantized_like_on_device(weight, device, dtype) if is_qt else torch.empty_like(weight, dtype=dtype, device=device)
         r.copy_(weight, non_blocking=non_blocking)
     return r
 

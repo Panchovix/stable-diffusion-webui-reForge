@@ -23,6 +23,11 @@ def after_stage():
             if model is not None and model.is_dynamic():
                 model.model.dynamic_pins[model.load_device]["active"] = False
         comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
+    try:
+        from modules_forge import vram_pool
+        vram_pool.release_all_rings()
+    except ImportError:
+        pass
     comfy.model_management.cleanup_ephemeral_models()
     if not comfy.memory_management.aimdo_enabled:
         return

@@ -593,7 +593,7 @@ def sample_native(unet, positive, negative, latent, *, seed, sampler, steps, sch
     # the downscale_ratio_temporal of the latent node, as common_ksampler passes it
     latent = comfy.sample.fix_empty_latent_channels(unet, latent, **({} if downscale_ratio_temporal is None else {'downscale_ratio_temporal': downscale_ratio_temporal}))
     from modules_forge import multigpu
-    unet = multigpu.apply_cfg_split(p, unet)
+    unet = multigpu.apply_multigpu(p, unet)
     if noise is None:
         noise = prepare_batch_noise(latent, seed, seeds, subseeds=subseeds, subseed_strength=subseed_strength)
     if sigmas is None:
