@@ -138,6 +138,8 @@ class PPShardPlan:
     prelude_modules: list[str] = field(default_factory=list)
     epilogue_modules: list[str] = field(default_factory=list)
     hybrid_vbar: bool = False
+    device_budgets: dict[torch.device, int] = field(default_factory=dict)
+    stage_budgets: list[int] = field(default_factory=list)
 
     # Optional structural metadata for controlnet scattering & stage adapters.
     block_prefixes: list[str] = field(default_factory=list)
@@ -160,6 +162,15 @@ class PPShardPlan:
             ndev = _normalize_device(dev)
             norm_bytes[ndev] = norm_bytes.get(ndev, 0) + int(nbytes)
         self.device_bytes = norm_bytes
+        norm_budgets: dict[torch.device, int] = {}
+        for dev, nbytes in self.device_budgets.items():
+            if nbytes is None:
+                continue
+            ndev = _normalize_device(dev)
+            if ndev is not None:
+                norm_budgets[ndev] = max(0, int(nbytes))
+        self.device_budgets = norm_budgets
+        self.stage_budgets = [max(0, int(b)) for b in self.stage_budgets]
         self.prelude_modules = list(self.prelude_modules)
         self.epilogue_modules = list(self.epilogue_modules)
         self.hybrid_vbar = bool(self.hybrid_vbar)
@@ -1296,6 +1307,90 @@ def _resolve_attr_size(dm: nn.Module, path: str) -> int:
     return 0
 
 
+def _resolve_pp_device_cap(cap_spec: Any, device: torch.device, idx: int) -> int | None:
+    if cap_spec is None:
+        return None
+    if isinstance(cap_spec, int):
+        return cap_spec if cap_spec > 0 else None
+    if isinstance(cap_spec, dict):
+        val = cap_spec.get(device)
+        if val is None:
+            val = cap_spec.get(str(device))
+        return int(val) if (val is not None and int(val) > 0) else None
+    if isinstance(cap_spec, (list, tuple)):
+        if not cap_spec:
+            return None
+        val = cap_spec[0] if len(cap_spec) == 1 else (cap_spec[idx] if 0 <= idx < len(cap_spec) else None)
+        return int(val) if (val is not None and int(val) > 0) else None
+    return None
+
+
+def _query_pp_free_budgets(
+    devices: list[torch.device],
+    total_model_bytes: int,
+    reserve_bytes: int,
+    free_memory_fn: Callable[[torch.device], int] | None,
+    max_vram_per_gpu_bytes: Any = None,
+) -> tuple[list[int], dict[torch.device, int], bool]:
+    res_b = max(0, int(reserve_bytes))
+    fallback_free = max(total_model_bytes * 2, 16 * 1024 ** 3)
+    gfm = comfy.model_management.get_free_memory
+    is_real_gfm = (
+        getattr(gfm, "__module__", None) == "comfy.model_management"
+        and getattr(gfm, "__name__", None) == "get_free_memory"
+    )
+    free_budgets: list[int] = []
+    device_budgets: dict[torch.device, int] = {}
+    any_known = False
+    all_known = True
+    any_explicit_cap = False
+
+    for idx, d in enumerate(devices):
+        cap = _resolve_pp_device_cap(max_vram_per_gpu_bytes, d, idx)
+        dev_known = False
+        usable = fallback_free
+        if free_memory_fn is not None:
+            usable = max(0, int(free_memory_fn(d)) - res_b)
+            dev_known = True
+        elif not is_real_gfm:
+            try:
+                usable = max(0, int(gfm(d)) - res_b)
+                dev_known = True
+            except Exception:
+                usable = fallback_free
+                dev_known = False
+        elif d.type == "cuda":
+            if _cuda_ready(d):
+                try:
+                    usable = max(0, int(gfm(d)) - res_b)
+                    dev_known = True
+                except Exception:
+                    usable = fallback_free
+                    dev_known = False
+        else:
+            try:
+                usable = max(0, int(gfm(d)) - res_b)
+                dev_known = True
+            except Exception:
+                usable = fallback_free
+                dev_known = False
+
+        if cap is not None:
+            any_explicit_cap = True
+            usable = min(usable, cap) if dev_known else cap
+            dev_known = True
+
+        free_budgets.append(usable)
+        if dev_known:
+            any_known = True
+            device_budgets[d] = usable
+        else:
+            all_known = False
+
+    known_budgets = bool(any_known and (all_known or any_explicit_cap))
+    return free_budgets, device_budgets, known_budgets
+
+
 def build_diffusion_pp_plan(
     patcher: Any,
     stage_devices: list[torch.device],
@@ -1303,6 +1398,8 @@ def build_diffusion_pp_plan(
     reserve_bytes: int = DEFAULT_RESERVE_BYTES,
     free_memory_fn: Callable[[torch.device], int] | None = None,
     flops_weights: list[float] | None = None,
+    max_vram_per_gpu_bytes: Any = None,
+    cpu_offload_mode: str = "auto",
 ) -> PPShardPlan:
     """Build a byte-weighted ``PPShardPlan`` for a supported reForge diffusion model."""
     dm = _extract_diffusion_model(patcher)
@@ -1351,9 +1448,14 @@ def build_diffusion_pp_plan(
             b_sz += _module_bytes(co_mod)
         block_bytes.append(b_sz)
 
-    mem_fn = free_memory_fn if free_memory_fn is not None else _default_free_memory
-    res_b = max(0, int(reserve_bytes))
-    free_budgets = [max(0, int(mem_fn(d)) - res_b) for d in devices]
+    est_total_bytes = max(prelude_bytes + sum(block_bytes) + epilogue_bytes, _module_bytes(dm))
+    free_budgets, device_budgets, known_budgets = _query_pp_free_budgets(
+        devices,
+        est_total_bytes,
+        reserve_bytes,
+        free_memory_fn,
+        max_vram_per_gpu_bytes=max_vram_per_gpu_bytes,
+    )
 
     stage_ranges = partition_blocks_by_bytes(
         block_bytes=block_bytes,
@@ -1366,6 +1468,7 @@ def build_diffusion_pp_plan(
 
     module_device_map: dict[str, torch.device] = {}
     device_bytes: dict[torch.device, int] = {d: 0 for d in devices}
+    stage_bytes: list[int] = [0] * len(devices)
 
     d_first = devices[0]
     d_last = devices[-1]
@@ -1376,6 +1479,7 @@ def build_diffusion_pp_plan(
         prelude_full.append(full)
         module_device_map[full] = d_first
     device_bytes[d_first] = device_bytes.get(d_first, 0) + prelude_bytes
+    stage_bytes[0] += prelude_bytes
 
     epilogue_full: list[str] = []
     for rel in epilogue_rel:
@@ -1383,6 +1487,7 @@ def build_diffusion_pp_plan(
         epilogue_full.append(full)
         module_device_map[full] = d_last
     device_bytes[d_last] = device_bytes.get(d_last, 0) + epilogue_bytes
+    stage_bytes[-1] += epilogue_bytes
 
     block_prefixes: list[str] = []
     for stage_k, (start, end) in enumerate(stage_ranges):
@@ -1395,10 +1500,18 @@ def build_diffusion_pp_plan(
             for co_rel, _ in colocated.get(idx, ()):
                 module_device_map[prefix + co_rel] = dev_k
             device_bytes[dev_k] = device_bytes.get(dev_k, 0) + block_bytes[idx]
+            stage_bytes[stage_k] += block_bytes[idx]
 
     total_model_bytes = max(sum(device_bytes.values()), _module_bytes(dm))
     total_free_budget = sum(free_budgets)
-    hybrid_vbar = bool(total_model_bytes > total_free_budget)
+    per_stage_overflow = any(stage_bytes[k] > free_budgets[k] for k in range(len(devices)))
+    eff_offload = str(cpu_offload_mode or "auto").strip().lower()
+    if eff_offload == "off":
+        hybrid_vbar = False
+    elif eff_offload == "force_hybrid":
+        hybrid_vbar = True
+    else:
+        hybrid_vbar = bool(known_budgets and (total_model_bytes > total_free_budget or per_stage_overflow))
 
     return PPShardPlan(
         stage_devices=devices,
@@ -1409,6 +1522,8 @@ def build_diffusion_pp_plan(
         prelude_modules=prelude_full,
         epilogue_modules=epilogue_full,
         hybrid_vbar=hybrid_vbar,
+        device_budgets=device_budgets,
+        stage_budgets=list(free_budgets) if known_budgets else [],
         block_prefixes=block_prefixes,
         control_input_block_offset=extra_meta["control_input_block_offset"],
         control_output_block_offset=extra_meta["control_output_block_offset"],
@@ -6008,6 +6123,8 @@ def apply_pipeline_parallel(
     microbatch_mode: str = "auto",
     free_memory_fn: Callable[[torch.device], int] | None = None,
     flops_weights: list[float] | None = None,
+    max_vram_per_gpu_bytes: Any = None,
+    cpu_offload_mode: str | None = None,
 ):
     """Attach a Tier 2 Pipeline Parallelism plan, 1F1B executor, and lifecycle hooks to a cloned patcher."""
     if patcher is None:
@@ -6034,6 +6151,23 @@ def apply_pipeline_parallel(
     else:
         eff_reserve = max(0, int(reserve_bytes))
 
+    eff_caps = max_vram_per_gpu_bytes
+    if eff_caps is None:
+        try:
+            from modules_forge import multigpu
+            eff_caps = multigpu.resolve_max_vram_per_gpu_list(devices, p=p)
+        except Exception:
+            eff_caps = None
+
+    if cpu_offload_mode is None:
+        try:
+            from modules_forge import multigpu
+            eff_offload = multigpu.resolve_cpu_offload_mode(p=p)
+        except Exception:
+            eff_offload = "auto"
+    else:
+        eff_offload = str(cpu_offload_mode).strip().lower()
+
     eff_mb_mode = microbatch_mode
     if p is not None:
         raw_mb = getattr(p, "multigpu_pp_microbatch", None)
@@ -6050,6 +6184,8 @@ def apply_pipeline_parallel(
         reserve_bytes=eff_reserve,
         free_memory_fn=free_memory_fn,
         flops_weights=flops_weights,
+        max_vram_per_gpu_bytes=eff_caps,
+        cpu_offload_mode=eff_offload,
     )
 
     target_patcher = patcher
@@ -6169,36 +6305,77 @@ def unshard_diffusion_model(patcher: Any) -> None:
         patcher.shard_plan = None
 
     # Move only weights parked on secondary GPU devices back to primary load device when safe
-    # (never pull CPU-offloaded/pinned lowvram tensors onto GPU via dm.to()).
+    # (never pull CPU-offloaded/pinned lowvram tensors onto GPU via dm.to(), and offload to CPU
+    # instead of spiking primary CUDA VRAM when hybrid/lowvram is active or free VRAM is tight).
     if dm is not None and old_plan is not None:
         primary_dev = _normalize_device(getattr(patcher, "load_device", None))
         if primary_dev is None and old_plan.stage_devices:
             primary_dev = old_plan.stage_devices[0]
         can_move = primary_dev is not None and (primary_dev.type != "cuda" or _cuda_ready(primary_dev))
         if can_move:
+            target_dev = primary_dev
+            if primary_dev.type == "cuda":
+                secondary_bytes = 0
+                for mod in dm.modules():
+                    for param in mod._parameters.values():
+                        if param is not None and not getattr(param, "is_meta", False):
+                            if param.device.type == "cuda" and param.device != primary_dev:
+                                secondary_bytes += param.numel() * param.element_size()
+                    for buf in mod._buffers.values():
+                        if buf is not None and not getattr(buf, "is_meta", False):
+                            if buf.device.type == "cuda" and buf.device != primary_dev:
+                                secondary_bytes += buf.numel() * buf.element_size()
+                if secondary_bytes > 0:
+                    inner_model = getattr(patcher, "model", None)
+                    try:
+                        free_primary = int(comfy.model_management.get_free_memory(primary_dev))
+                    except Exception:
+                        free_primary = 0
+                    need_cpu_offload = (
+                        bool(getattr(old_plan, "hybrid_vbar", False))
+                        or bool(getattr(inner_model, "model_lowvram", False))
+                        or secondary_bytes > free_primary
+                    )
+                    if need_cpu_offload:
+                        offload_dev = _normalize_device(getattr(patcher, "offload_device", None)) or torch.device("cpu")
+                        is_dyn = callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic()
+                        if callable(getattr(patcher, "unpatch_model", None)) and not is_dyn:
+                            patcher.unpatch_model(offload_dev, unpatch_weights=True)
+                            return
+                        target_dev = offload_dev
+
             moved_any = False
             with torch.no_grad():
                 for mod in dm.modules():
                     for p_name, param in list(mod._parameters.items()):
                         if param is None or getattr(param, "is_meta", False):
                             continue
-                        if param.device != primary_dev and (primary_dev.type == "cpu" or param.device.type == primary_dev.type):
-                            param.data = param.data.to(primary_dev)
+                        if param.device != target_dev and (target_dev.type == "cpu" or param.device.type == target_dev.type):
+                            if target_dev.type == "cpu" and param.device.type != "cuda":
+                                continue
+                            param.data = param.data.to(target_dev)
                             moved_any = True
                     for b_name, buf in list(mod._buffers.items()):
                         if buf is None or getattr(buf, "is_meta", False):
                             continue
-                        if buf.device != primary_dev and (primary_dev.type == "cpu" or buf.device.type == primary_dev.type):
-                            mod._buffers[b_name] = buf.to(primary_dev)
+                        if buf.device != target_dev and (target_dev.type == "cpu" or buf.device.type == target_dev.type):
+                            if target_dev.type == "cpu" and buf.device.type != "cuda":
+                                continue
+                            mod._buffers[b_name] = buf.to(target_dev)
                             moved_any = True
             if moved_any:
                 inner_model = getattr(patcher, "model", None)
                 per_dev = getattr(inner_model, "model_loaded_weight_memory_per_device", None)
                 if isinstance(per_dev, dict):
-                    total = sum(per_dev.values())
-                    per_dev.clear()
-                    if total > 0:
-                        per_dev[primary_dev] = total
+                    if target_dev == primary_dev:
+                        total = sum(per_dev.values())
+                        per_dev.clear()
+                        if total > 0:
+                            per_dev[primary_dev] = total
+                    else:
+                        for d_key in list(per_dev.keys()):
+                            if getattr(d_key, "type", None) == "cuda" and d_key != primary_dev:
+                                per_dev.pop(d_key, None)
 
 
 __all__ = [

@@ -1517,6 +1517,14 @@ def load_settings_changed(model):
                 cur_res = multigpu.normalize_vram_pool_reserve_mb(getattr(shared.opts, 'multigpu_vram_pool_reserve_mb', 512))
                 if rec_res != cur_res:
                     return f"it was loaded with multigpu_vram_pool_reserve_mb {rec_res}, the setting is now {cur_res}"
+            rec_offload = multigpu.normalize_cpu_offload_mode(recorded.get('multigpu_cpu_offload_mode', 'Auto (Overflow to CPU)'))
+            cur_offload = multigpu.normalize_cpu_offload_mode(getattr(shared.opts, 'multigpu_cpu_offload_mode', 'Auto (Overflow to CPU)'))
+            if rec_offload != cur_offload:
+                return f"it was loaded with multigpu_cpu_offload_mode {rec_offload}, the setting is now {cur_offload}"
+            rec_cap = multigpu.normalize_max_vram_per_gpu_option(recorded.get('multigpu_max_vram_per_gpu_gb', ''))
+            cur_cap = multigpu.normalize_max_vram_per_gpu_option(getattr(shared.opts, 'multigpu_max_vram_per_gpu_gb', ''))
+            if rec_cap != cur_cap:
+                return f"it was loaded with multigpu_max_vram_per_gpu_gb {rec_cap or 'auto'}, the setting is now {cur_cap or 'auto'}"
     dtype = forge_loader.unet_dtype_option()
     if recorded['sd_unet_dtype'] != dtype:
         return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"

@@ -3123,6 +3123,1027 @@ def test_apply_multigpu_late_gc_of_retired_clone_preserves_live_session() -> Non
 
 
 # ---------------------------------------------------------------------------
+# 6b. MultiGPU + CPU Offload (Per-GPU Caps, hybrid_vbar, Classic Per-GPU
+#     Lowvram, Tier 1 CPU Spill, and Automatic TP -> PP / Tier 1 Fallback)
+# ---------------------------------------------------------------------------
+
+
+def test_tier1_vram_pool_per_gpu_caps_and_cpu_spill() -> None:
+    """Tier 1 vram_pool must honor max_vram_per_gpu_bytes caps on primary & peers and spill excess to CPU RAM."""
+    from modules_forge import vram_pool
+
+    dev0 = torch.device("cuda:0")
+    dev1 = torch.device("cuda:1")
+    cpu = torch.device("cpu")
+    GIB = 1024 ** 3
+
+    class _MetaBlock(nn.Module):
+        def __init__(self, n_floats: int):
+            super().__init__()
+            self.proj = nn.Linear(n_floats, 1, bias=False, device="meta", dtype=torch.float32)
+
+    class _MetaChain(nn.Module):
+        def __init__(self, num_blocks: int, block_bytes: int):
+            super().__init__()
+            self.blocks = nn.ModuleList([_MetaBlock(block_bytes // 4) for _ in range(num_blocks)])
+
+    model = _MetaChain(num_blocks=10, block_bytes=1 * GIB)
+    patcher = types.SimpleNamespace(model=model)
+    cfg = vram_pool.VirtualVRAMConfig(
+        compute_device=dev0,
+        pool_devices=[dev1],
+        reserve_bytes=0,
+        max_vram_per_gpu_bytes=[3 * GIB, 2 * GIB],
+    )
+    # Even when real free memory is ample (32 GiB + 16 GiB), explicit caps force spill!
+    plan = vram_pool.InterGPUOffloadPlanner.build_plan(
+        patcher,
+        cfg,
+        free_memory_fn=lambda d: 32 * GIB if d == dev0 else 16 * GIB,
+        can_p2p_fn=lambda _a, _b: True,
+    )
+    assert plan.primary_budget_bytes == 3 * GIB
+    assert plan.device_bytes[dev0] == 3 * GIB
+    assert plan.device_bytes[dev1] == 2 * GIB
+    assert plan.device_bytes[cpu] == 5 * GIB
+    assert len(plan.overflow_blocks) == 2
+    assert len(plan.cpu_spill_modules) == 5
+    for i in range(5, 10):
+        assert plan.is_cpu_spill(f"blocks.{i}.proj")
+
+    # Offline uninitialized CUDA with free_memory_fn=None also honors explicit caps cleanly (0 CUDA init).
+    plan_offline = vram_pool.InterGPUOffloadPlanner.build_plan(
+        patcher,
+        cfg,
+        free_memory_fn=None,
+        can_p2p_fn=lambda _a, _b: True,
+    )
+    assert plan_offline.primary_budget_bytes == 3 * GIB
+    assert plan_offline.device_bytes[dev0] == 3 * GIB
+    assert plan_offline.device_bytes[dev1] == 2 * GIB
+    assert plan_offline.device_bytes[cpu] == 5 * GIB
+
+    # Real small model with pure CPU spill (primary cap < model, peer cap < 1 block):
+    # apply_vram_pool must still attach peer_offload_plan and handle ON_PRE_RUN cleanly.
+    class _SmallChain(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = nn.ModuleList([nn.Sequential(nn.Linear(128, 128, bias=False)) for _ in range(4)])
+
+    small_m = _SmallChain()
+    small_p = _make_patcher(small_m)
+    small_p.load_device = dev0
+    blk_bytes = 128 * 128 * 4  # 64 KiB each
+    pooled = vram_pool.apply_vram_pool(
+        small_p,
+        [dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        can_p2p_fn=lambda _a, _b: True,
+        max_vram_per_gpu_bytes=[blk_bytes, blk_bytes // 2],
+    )
+    assert pooled is not small_p
+    assert pooled.peer_offload_plan is not None
+    assert pooled.peer_offload_plan.overflow_blocks == []
+    assert pooled.peer_offload_plan.device_bytes[cpu] == 3 * blk_bytes
+    assert len(pooled.peer_offload_plan.cpu_spill_modules) == 3
+    pooled.pre_run()
+    pooled.cleanup()
+
+
+def test_tier2_pp_diffusion_and_te_hybrid_vbar_budgets_and_watermarks() -> None:
+    """Tier 2 PP & TE PP must set hybrid_vbar + device_budgets under caps/force_hybrid, preserve Dynamic VRAM, and apply per-GPU vbar watermarks."""
+    from unittest import mock
+    import comfy.model_patcher as mp
+    from comfy.ldm.flux.model import Flux
+    from comfy.text_encoders.llama import BaseGenerate, BaseLlama, Llama2_, Llama2Config
+    from modules import shared
+    from modules_forge import comfy_multigpu_patcher, multigpu, pipeline_parallel, pp_text_encoders
+
+    comfy_multigpu_patcher.install()
+    dev0, dev1 = torch.device("cuda:0"), torch.device("cuda:1")
+    GIB = 1024 ** 3
+
+    # --- A. Diffusion PP (Flux) ---
+    dm = Flux(
+        in_channels=4, out_channels=4, vec_in_dim=16, context_in_dim=32, hidden_size=96,
+        mlp_ratio=2.0, num_heads=6, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+        theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[],
+        dtype=torch.float32, device="cpu", operations=OPS,
+    ).eval()
+    _init_weights(dm, seed=910)
+    total_dm_bytes = comfy.model_management.module_size(dm)
+    cap0 = total_dm_bytes // 3
+    cap1 = total_dm_bytes // 4
+
+    plan_cap = pipeline_parallel.build_diffusion_pp_plan(
+        dm,
+        [dev0, dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        max_vram_per_gpu_bytes=[cap0, cap1],
+        cpu_offload_mode="auto",
+    )
+    assert plan_cap.hybrid_vbar is True
+    assert plan_cap.device_budgets == {dev0: cap0, dev1: cap1}
+    assert plan_cap.stage_budgets == [cap0, cap1]
+
+    # Force Hybrid sets hybrid_vbar=True even when GPUs easily hold the entire model.
+    plan_force = pipeline_parallel.build_diffusion_pp_plan(
+        dm,
+        [dev0, dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        cpu_offload_mode="force_hybrid",
+    )
+    assert plan_force.hybrid_vbar is True
+    assert plan_force.device_budgets == {dev0: 4 * GIB, dev1: 4 * GIB}
+
+    # Off (GPUs Only) keeps hybrid_vbar=False even under tiny cap.
+    plan_off = pipeline_parallel.build_diffusion_pp_plan(
+        dm,
+        [dev0, dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        max_vram_per_gpu_bytes=[cap0, cap1],
+        cpu_offload_mode="off",
+    )
+    assert plan_off.hybrid_vbar is False
+
+    # apply_pipeline_parallel preserves Dynamic VRAM patcher when hybrid_vbar=True,
+    # and converts to classic delegate when hybrid_vbar=False.
+    import comfy_aimdo.host_buffer
+
+    class _FakeHostBuffer:
+        def __init__(self, *args, **kwargs):
+            self.size = 0
+
+    with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", _FakeHostBuffer):
+        dyn_p = mp.ModelPatcherDynamic(dm, load_device=dev0, offload_device=torch.device("cpu"))
+        delegate_calls = []
+        classic_del = _make_patcher(copy.deepcopy(dm))
+        classic_del.load_device = dev0
+
+        def _fake_delegate():
+            delegate_calls.append(1)
+            return classic_del.clone()
+
+        dyn_p.get_non_dynamic_delegate = _fake_delegate
+        sh_hybrid = pipeline_parallel.apply_pipeline_parallel(
+            dyn_p,
+            [dev0, dev1],
+            reserve_bytes=0,
+            free_memory_fn=lambda _d: 4 * GIB,
+            max_vram_per_gpu_bytes=[cap0, cap1],
+            cpu_offload_mode="auto",
+        )
+        try:
+            assert sh_hybrid.is_dynamic() is True
+            assert sh_hybrid.shard_plan.hybrid_vbar is True
+            assert delegate_calls == []
+        finally:
+            pipeline_parallel.unshard_diffusion_model(sh_hybrid)
+
+        sh_classic = pipeline_parallel.apply_pipeline_parallel(
+            dyn_p,
+            [dev0, dev1],
+            reserve_bytes=0,
+            free_memory_fn=lambda _d: 4 * GIB,
+            cpu_offload_mode="auto",
+        )
+        try:
+            assert sh_classic.is_dynamic() is False
+            assert sh_classic.shard_plan.hybrid_vbar is False
+            assert len(delegate_calls) == 1
+        finally:
+            pipeline_parallel.unshard_diffusion_model(sh_classic)
+
+        # Verify _multigpu_dyn_load applies stage_vbar.set_watermark(dev_budget) per stage GPU AFTER prioritize().
+        class _FakeVBAR:
+            def __init__(self, size_or_dev, dev_index=None, pageout_callback=None):
+                self.max_size = int(size_or_dev) if dev_index is not None else 128 * 1024 * 1024
+                self.dev = torch.device("cuda", dev_index) if dev_index is not None else size_or_dev
+                self.prioritized = 0
+                self.watermarks = []
+                self.current_watermark = self.max_size
+                self.allocs = []
+                self.offset = 0
+                self.base_addr = 0x1000
+                self.closed = False
+
+            def prioritize(self):
+                self.prioritized += 1
+                self.current_watermark = self.max_size
+
+            def set_watermark(self, limit):
+                val = int(limit)
+                self.watermarks.append(val)
+                self.current_watermark = val
+
+            def alloc(self, size):
+                off = self.offset
+                self.allocs.append(int(size))
+                self.offset += int(size)
+                return (self, self.base_addr + off, int(size))
+
+            def loaded_size(self):
+                return 0
+
+            def close(self):
+                self.closed = True
+
+        class _TwoStageTinyModel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.stage0 = OPS.Linear(128, 128, bias=False)  # 64 KiB > 16 KiB -> VBAR allocated
+                self.stage1 = OPS.Linear(128, 128, bias=False)  # 64 KiB > 16 KiB -> VBAR allocated
+
+        tiny_m = _TwoStageTinyModel()
+        tiny_m.comfy_writable = False
+        tiny_dyn = mp.ModelPatcherDynamic(tiny_m, load_device=dev0, offload_device=torch.device("cpu"))
+        fake_vbars = {dev0: _FakeVBAR(dev0), dev1: _FakeVBAR(dev1)}
+        tiny_dyn.model.dynamic_vbars = dict(fake_vbars)
+        tiny_dyn.model.dynamic_pins[dev0]["hostbufs_initialized"] = True
+        tiny_dyn.shard_plan = pipeline_parallel.PPShardPlan(
+            stage_devices=[dev0, dev1],
+            stage_ranges=[(0, 1), (1, 2)],
+            module_device_map={"stage0": dev0, "stage1": dev1},
+            device_bytes={dev0: 65536, dev1: 65536},
+            family="flux",
+            hybrid_vbar=True,
+            device_budgets={dev0: 48 * 1024, dev1: 32 * 1024},
+        )
+        tiny_dyn.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert fake_vbars[dev0].watermarks == [48 * 1024], fake_vbars[dev0].watermarks
+        assert fake_vbars[dev1].watermarks == [32 * 1024], fake_vbars[dev1].watermarks
+        assert fake_vbars[dev0].current_watermark == 48 * 1024
+        assert fake_vbars[dev1].current_watermark == 32 * 1024
+        assert tiny_m.stage0._v[0] is fake_vbars[dev0]
+        assert tiny_m.stage1._v[0] is fake_vbars[dev1]
+
+    # --- B. Text Encoder PP (Llama2_) ---
+    class _MiniLlama4(BaseLlama, BaseGenerate, nn.Module):
+        def __init__(self):
+            super().__init__()
+            cfg = Llama2Config(
+                vocab_size=64, hidden_size=64, intermediate_size=128, num_hidden_layers=4,
+                num_attention_heads=4, num_key_value_heads=4, rms_norm_eps=1e-6,
+                rope_theta=10000.0, transformer_type="llama", final_norm=True, lm_head=True,
+            )
+            cfg.head_dim = 16
+            self.num_layers = cfg.num_hidden_layers
+            self.model = Llama2_(cfg, device="cpu", dtype=torch.float32, ops=OPS)
+            self.dtype = torch.float32
+
+    te_wrap = _MiniLlama4().eval()
+    _init_weights(te_wrap, seed=911)
+    te_total = comfy.model_management.module_size(te_wrap)
+    te_cap0 = te_total // 3
+    te_cap1 = te_total // 4
+
+    te_plan_cap = pp_text_encoders.build_te_pp_plan(
+        te_wrap,
+        [dev0, dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        max_vram_per_gpu_bytes=[te_cap0, te_cap1],
+        cpu_offload_mode="auto",
+    )
+    assert te_plan_cap.hybrid_vbar is True
+    assert te_plan_cap.device_budgets == {dev0: te_cap0, dev1: te_cap1}
+
+    te_plan_force = pp_text_encoders.build_te_pp_plan(
+        te_wrap,
+        [dev0, dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        cpu_offload_mode="force_hybrid",
+    )
+    assert te_plan_force.hybrid_vbar is True
+
+    te_plan_off = pp_text_encoders.build_te_pp_plan(
+        te_wrap,
+        [dev0, dev1],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: 4 * GIB,
+        max_vram_per_gpu_bytes=[te_cap0, te_cap1],
+        cpu_offload_mode="off",
+    )
+    assert te_plan_off.hybrid_vbar is False
+
+    # apply_te_sharding must NOT prematurely strip Dynamic VRAM before apply_te_pipeline_parallel checks hybrid_vbar!
+    with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", _FakeHostBuffer):
+        te_clip = _FakeCLIP(te_wrap)
+        te_clip.patcher = mp.ModelPatcherDynamic(te_wrap, load_device=dev0, offload_device=torch.device("cpu"))
+        te_del_calls = []
+
+        def _te_delegate():
+            te_del_calls.append(1)
+            p = _make_patcher(copy.deepcopy(te_wrap))
+            p.load_device = dev0
+            return p
+
+        te_clip.patcher.get_non_dynamic_delegate = _te_delegate
+        opts_te = types.SimpleNamespace(
+            multigpu_te_shard_mode="Pipeline Parallel",
+            multigpu_cpu_offload_mode="Force Hybrid (GPUs + CPU Budget)",
+            multigpu_max_vram_per_gpu_gb=f"{te_cap0 / GIB:.9g},{te_cap1 / GIB:.9g}",
+            multigpu_vram_pool_reserve_mb=0,
+        )
+        with mock.patch.object(shared, "opts", opts_te), \
+             mock.patch.object(multigpu, "is_available", return_value=True), \
+             mock.patch.object(multigpu, "resolve_shard_devices", return_value=[dev0, dev1]):
+            sh_te = multigpu.apply_te_sharding(te_clip)
+        try:
+            assert sh_te.patcher.is_dynamic() is True
+            assert sh_te.patcher.shard_plan.hybrid_vbar is True
+            assert te_del_calls == []
+        finally:
+            pp_text_encoders.unshard_te_pipeline_parallel(sh_te)
+
+
+def test_classic_mp_load_per_gpu_budget_lowvram_spill_and_parity() -> None:
+    """Classic _multigpu_mp_load with shard_plan tracks per-GPU budgets independently and spills only excess layers to CPU with exact parity."""
+    from unittest import mock
+    import comfy.model_management as mm
+    import comfy.model_patcher as mp
+    from comfy.ldm.flux.model import Flux
+    from modules_forge import comfy_multigpu_patcher, pipeline_parallel
+
+    comfy_multigpu_patcher.install()
+    dev0, dev1 = torch.device("cuda:0"), torch.device("cuda:1")
+    cpu = torch.device("cpu")
+
+    # 1. Per-GPU independent accounting on 2 logical GPUs (zero real CUDA allocations):
+    # dev0 fits 100% of its 3 modules; dev1 fits 1 module and spills 2 excess modules to lowvram_weight!
+    class _TwoStageClassic(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.s0 = nn.ModuleList([OPS.Linear(64, 64, bias=False) for _ in range(3)])  # 16 KiB each = 48 KiB
+            self.s1 = nn.ModuleList([OPS.Linear(64, 64, bias=False) for _ in range(3)])  # 16 KiB each = 48 KiB
+
+    m2 = _TwoStageClassic()
+    mod_bytes = 64 * 64 * 4  # 16 KiB
+    p2 = mp.ModelPatcher(m2, load_device=dev0, offload_device=cpu)
+    p2.shard_plan = pipeline_parallel.PPShardPlan(
+        stage_devices=[dev0, dev1],
+        stage_ranges=[(0, 3), (3, 6)],
+        module_device_map={"s0": dev0, "s1": dev1},
+        device_bytes={dev0: 3 * mod_bytes, dev1: 3 * mod_bytes},
+        family="flux",
+        hybrid_vbar=True,
+        device_budgets={dev0: 4 * mod_bytes, dev1: 2 * mod_bytes + 1},
+    )
+    moved_targets: dict[int, torch.device] = {}
+
+    def _fake_patch_weight(key, device_to=None, inplace_update=False, return_weight=False, force_cast=False):
+        return None
+
+    orig_mod_to = nn.Module.to
+
+    def _fake_mod_to(self_m, *args, **kwargs):
+        dev = args[0] if args else kwargs.get("device")
+        if isinstance(dev, torch.device) and dev.type == "cuda":
+            moved_targets[id(self_m)] = dev
+            return self_m
+        return orig_mod_to(self_m, *args, **kwargs)
+
+    with mock.patch.object(mm, "NUM_STREAMS", 0), \
+         mock.patch.object(mm, "is_device_cuda", return_value=False), \
+         mock.patch.object(p2, "patch_weight_to_device", side_effect=_fake_patch_weight), \
+         mock.patch.object(nn.Module, "to", _fake_mod_to):
+        p2.load(dev0, lowvram_model_memory=4 * mod_bytes, force_patch_weights=False, full_load=False)
+
+    # dev0 fit completely -> ALL 3 s0 layers resident on dev0, 0 lowvramed!
+    for blk in m2.s0:
+        assert not hasattr(blk, "prev_comfy_cast_weights")
+        assert moved_targets.get(id(blk)) == dev0
+    # dev1 had budget 2*mod_bytes+1 with 3*mod_bytes total -> 1 resident on dev1 + 1 offload buffer, 2 spilled!
+    s1_resident = [blk for blk in m2.s1 if not hasattr(blk, "prev_comfy_cast_weights")]
+    s1_offloaded = [blk for blk in m2.s1 if hasattr(blk, "prev_comfy_cast_weights")]
+    assert len(s1_resident) == 1 and moved_targets.get(id(s1_resident[0])) == dev1
+    assert len(s1_offloaded) == 2 and all(id(b) not in moved_targets for b in s1_offloaded)
+    assert p2.model.model_lowvram is True
+    assert p2.model.model_loaded_weight_memory_per_device[dev0] == 3 * mod_bytes
+    assert p2.model.model_loaded_weight_memory_per_device[dev1] == 1 * mod_bytes
+
+    # 2. Live CPU execution parity on classic Flux with PP shard_plan + per-GPU budget spilling excess to lowvram!
+    dm = Flux(
+        in_channels=4, out_channels=4, vec_in_dim=16, context_in_dim=32, hidden_size=96,
+        mlp_ratio=2.0, num_heads=6, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+        theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[],
+        dtype=torch.float32, device="cpu", operations=OPS,
+    ).eval()
+    _init_weights(dm, seed=915)
+    g = torch.Generator(device="cpu").manual_seed(916)
+    x = torch.randn(1, 4, 4, 4, generator=g)
+    t = torch.tensor([0.5])
+    ctx = torch.randn(1, 5, 32, generator=g)
+    y = torch.randn(1, 16, generator=g)
+    with torch.no_grad():
+        ref_out = dm(x, t, ctx, y=y)
+
+    dm_bytes = comfy.model_management.module_size(dm)
+    half_budget = dm_bytes // 2
+    p_flux = _make_patcher(dm)
+    pp_flux = pipeline_parallel.apply_pipeline_parallel(
+        p_flux,
+        [cpu, cpu],
+        reserve_bytes=0,
+        free_memory_fn=lambda _d: half_budget // 2,
+        cpu_offload_mode="auto",
+    )
+    try:
+        assert pp_flux.shard_plan.hybrid_vbar is True
+        with mock.patch.object(mm, "NUM_STREAMS", 0):
+            pp_flux.partially_load(cpu, extra_memory=half_budget)
+        assert pp_flux.model.model_lowvram is True
+        lowvram_mods = [m for m in dm.modules() if hasattr(m, "prev_comfy_cast_weights")]
+        resident_mods = [m for m in dm.modules() if getattr(m, "comfy_patched_weights", False) is True]
+        assert len(lowvram_mods) > 0 and len(resident_mods) > 0
+        pp_flux.pre_run()
+        try:
+            with torch.no_grad():
+                out = pp_flux.model.diffusion_model(x, t, ctx, y=y)
+            torch.testing.assert_close(out, ref_out, rtol=0, atol=0)
+        finally:
+            pp_flux.cleanup()
+    finally:
+        pipeline_parallel.unshard_diffusion_model(pp_flux)
+
+
+def test_tier3_tp_automatic_overflow_fallback_diffusion_and_te() -> None:
+    """TP must automatically fall back to Tier 2 PP (hybrid_vbar) or Tier 1 (cpu_spill) on VRAM overflow or Force Hybrid, and stay on TP when Off or budgets unknown."""
+    from unittest import mock
+    from comfy.ldm.flux.model import Flux
+    from comfy.text_encoders.llama import BaseGenerate, BaseLlama, Llama2_, Llama2Config
+    from modules import shared
+    from modules_forge import multigpu, pipeline_parallel, pp_text_encoders, tp_sharding, vram_pool
+
+    cpu = torch.device("cpu")
+    devs2 = [cpu, cpu]
+    GIB = 1024 ** 3
+
+    # --- A. Diffusion TP -> Tier 2 PP (hybrid_vbar) fallback, Off keeps TP, unknown keeps TP ---
+    dm = Flux(
+        in_channels=4, out_channels=4, vec_in_dim=16, context_in_dim=32, hidden_size=96,
+        mlp_ratio=2.0, num_heads=6, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+        theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[],
+        dtype=torch.float32, device="cpu", operations=OPS,
+    ).eval()
+    _init_weights(dm, seed=920)
+    base_p = _make_patcher(dm)
+    dm_bytes = base_p.model_size()
+    tiny_gb = f"{(dm_bytes * 0.25) / GIB:.9g}"  # 25% per GPU -> 50% combined < 100% model!
+    asym_rank1_ovf_gb = f"10,{(dm_bytes * 0.1) / GIB:.9g}"  # sum > model, but rank 1 overflows!
+
+    def _run_diff(offload_mode: str, max_vram_gb: str = ""):
+        p_req = types.SimpleNamespace(
+            multigpu_cfg_split="Off",
+            multigpu_tp_balance="Uniform",
+            multigpu_pp_microbatch="Auto (1F1B CFG/Batch/Tiles)",
+            multigpu_cpu_offload_mode=offload_mode,
+            multigpu_max_vram_per_gpu_gb=max_vram_gb,
+            extra_generation_params={},
+        )
+        with mock.patch.object(multigpu, "cfg_split_max_gpus", return_value=1), \
+             mock.patch.object(multigpu, "resolve_effective_shard_mode", return_value=("tier3", devs2)):
+            return multigpu.apply_multigpu(p_req, base_p), p_req
+
+    try:
+        # 1. Unknown budgets (no CUDA, no cap) under Auto -> stays on Tier 3 TP!
+        sh_unk, _ = _run_diff("Auto (Overflow to CPU)", "")
+        assert sh_unk.tp_wrapper is not None and sh_unk.shard_plan is None
+
+        # 2. Combined VRAM overflow under Auto -> automatically falls back to Tier 2 PP (hybrid_vbar=True)!
+        sh_ovf, _ = _run_diff("Auto (Overflow to CPU)", tiny_gb)
+        assert sh_ovf.tp_wrapper is None
+        assert sh_ovf.shard_plan is not None and sh_ovf.shard_plan.hybrid_vbar is True
+
+        # 3. Single-rank overflow (asymmetric cap) under Auto -> automatically falls back to Tier 2 PP!
+        sh_asym, _ = _run_diff("Auto (Overflow to CPU)", asym_rank1_ovf_gb)
+        assert sh_asym.tp_wrapper is None
+        assert sh_asym.shard_plan is not None and sh_asym.shard_plan.hybrid_vbar is True
+
+        # 4. Force Hybrid (even with no cap / ample VRAM) -> falls back from TP to Tier 2 PP (hybrid_vbar=True)!
+        sh_fh, _ = _run_diff("Force Hybrid (GPUs + CPU Budget)", "")
+        assert sh_fh.tp_wrapper is None
+        assert sh_fh.shard_plan is not None and sh_fh.shard_plan.hybrid_vbar is True
+
+        # 5. Off (GPUs Only) even with tiny cap -> stays on Tier 3 TP!
+        sh_off_mode, _ = _run_diff("Off (GPUs Only)", tiny_gb)
+        assert sh_off_mode.tp_wrapper is not None and sh_off_mode.shard_plan is None
+
+        # 6. Non-PP model overflowing under TP -> falls back through Tier 2 PP to Tier 1 (cpu_spill)!
+        dev0, dev1 = torch.device("cuda:0"), torch.device("cuda:1")
+
+        class _NonPPChain(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.blocks = nn.ModuleList([nn.Sequential(nn.Linear(128, 128, bias=False)) for _ in range(4)])
+
+        non_pp_m = _NonPPChain()
+        non_pp_p = _make_patcher(non_pp_m)
+        non_pp_p.load_device = dev0
+        blk_b = 128 * 128 * 4
+        p_req_t1 = types.SimpleNamespace(
+            multigpu_cfg_split="Off",
+            multigpu_tp_balance="Uniform",
+            multigpu_cpu_offload_mode="Auto (Overflow to CPU)",
+            multigpu_max_vram_per_gpu_gb=f"{blk_b / GIB:.9g},{blk_b / GIB:.9g}",
+            extra_generation_params={},
+        )
+        with mock.patch.object(multigpu, "cfg_split_max_gpus", return_value=1), \
+             mock.patch.object(multigpu, "resolve_effective_shard_mode", return_value=("tier3", [dev0, dev1])), \
+             mock.patch.object(pipeline_parallel, "supports_pp_diffusion", return_value=False):
+            sh_t1 = multigpu.apply_multigpu(p_req_t1, non_pp_p)
+        try:
+            assert sh_t1.tp_wrapper is None and sh_t1.shard_plan is None
+            assert sh_t1.peer_offload_plan is not None
+            assert sh_t1.peer_offload_plan.device_bytes.get(cpu, 0) > 0
+            assert len(sh_t1.peer_offload_plan.cpu_spill_modules) > 0
+        finally:
+            vram_pool.unshard_vram_pool(sh_t1)
+    finally:
+        multigpu._clear_active_diffusion_sharding(base_p)
+
+    # --- B. Text Encoder TP -> TE PP (hybrid_vbar) fallback ---
+    class _MiniLlamaTE(BaseLlama, BaseGenerate, nn.Module):
+        def __init__(self):
+            super().__init__()
+            cfg = Llama2Config(
+                vocab_size=64, hidden_size=96, intermediate_size=192, num_hidden_layers=4,
+                num_attention_heads=6, num_key_value_heads=6, rms_norm_eps=1e-6,
+                rope_theta=10000.0, transformer_type="llama", final_norm=True, lm_head=True,
+            )
+            cfg.head_dim = 16
+            self.num_layers = cfg.num_hidden_layers
+            self.model = Llama2_(cfg, device="cpu", dtype=torch.float32, ops=OPS)
+            self.dtype = torch.float32
+
+    te_wrap = _MiniLlamaTE().eval()
+    _init_weights(te_wrap, seed=921)
+    te_bytes = comfy.model_management.module_size(te_wrap)
+    te_tiny_gb = f"{(te_bytes * 0.25) / GIB:.9g}"
+
+    def _run_te(te_mode: str, offload_mode: str, max_vram_gb: str = "", shard_devs=None):
+        clip = _FakeCLIP(copy.deepcopy(te_wrap))
+        clip.patcher.load_device = torch.device("meta:0")
+        opts = types.SimpleNamespace(
+            multigpu_te_shard_mode=te_mode,
+            multigpu_tp_balance="Uniform",
+            multigpu_vram_pool_reserve_mb=0,
+            multigpu_cpu_offload_mode=offload_mode,
+            multigpu_max_vram_per_gpu_gb=max_vram_gb,
+        )
+        with mock.patch.object(shared, "opts", opts), \
+             mock.patch.object(multigpu, "is_available", return_value=True), \
+             mock.patch.object(multigpu, "resolve_shard_devices", return_value=list(shard_devs or devs2)):
+            return multigpu.apply_te_sharding(clip)
+
+    cuda_devs2 = [torch.device("cuda:0"), torch.device("cuda:1")]
+    # 1. TE TP + Auto + tiny cap -> falls back to TE PP with hybrid_vbar=True (zero CUDA init)!
+    sh_te_ovf = _run_te("Tensor Parallel", "Auto (Overflow to CPU)", te_tiny_gb, shard_devs=cuda_devs2)
+    try:
+        assert getattr(sh_te_ovf.patcher, "tp_wrapper", None) is None
+        assert getattr(sh_te_ovf.patcher, "shard_plan", None) is not None
+        assert sh_te_ovf.patcher.shard_plan.hybrid_vbar is True
+        assert sh_te_ovf.patcher.shard_plan.stage_devices == cuda_devs2
+    finally:
+        pp_text_encoders.unshard_te_pipeline_parallel(sh_te_ovf)
+
+    # 2. TE TP + Force Hybrid -> falls back to TE PP with hybrid_vbar=True!
+    sh_te_fh = _run_te("Tensor Parallel", "Force Hybrid (GPUs + CPU Budget)", "", shard_devs=cuda_devs2)
+    try:
+        assert getattr(sh_te_fh.patcher, "tp_wrapper", None) is None
+        assert getattr(sh_te_fh.patcher, "shard_plan", None) is not None
+        assert sh_te_fh.patcher.shard_plan.hybrid_vbar is True
+    finally:
+        pp_text_encoders.unshard_te_pipeline_parallel(sh_te_fh)
+
+    # 3. TE TP + Off (GPUs Only) + tiny cap -> stays on TE TP!
+    sh_te_off = _run_te("Tensor Parallel", "Off (GPUs Only)", te_tiny_gb, shard_devs=devs2)
+    try:
+        assert getattr(sh_te_off.patcher, "tp_wrapper", None) is not None
+        assert getattr(sh_te_off.patcher, "shard_plan", None) is None
+    finally:
+        tp_sharding.unshard_tp_model(sh_te_off)
+
+    # 4. TE TP + Auto + no cap (known_budgets=False) -> stays on TE TP!
+    sh_te_unk = _run_te("Tensor Parallel", "Auto (Overflow to CPU)", "", shard_devs=devs2)
+    try:
+        assert getattr(sh_te_unk.patcher, "tp_wrapper", None) is not None
+        assert getattr(sh_te_unk.patcher, "shard_plan", None) is None
+    finally:
+        tp_sharding.unshard_tp_model(sh_te_unk)
+
+
+def test_multigpu_cpu_offload_lifecycle_repros_no_extra_mem_inflation_or_vbar_leak() -> None:
+    """Regression tests for MultiGPU + CPU offload lifecycle invariants:
+    1) _multigpu_mp_partially_load credits only primary GPU's freed bytes (never peer GPUs') to extra_memory;
+    2) _multigpu_dyn_load & _dyn_load close stale peer dynamic_vbars, clear stale _v handles, and deactivate peer pins on stage drop / Off;
+    3) dynamic_vram.after_stage() deactivates dynamic_pins across ALL stage GPUs (not only load_device).
+    """
+    from unittest import mock
+    import comfy.memory_management as cmm
+    import comfy.model_management as mm
+    import comfy.model_patcher as mp
+    import comfy.model_prefetch as mpf
+    import comfy.system_memory as csm
+    import comfy_aimdo.host_buffer
+    import comfy_aimdo.model_vbar
+    from modules_forge import comfy_multigpu_patcher, dynamic_vram, pipeline_parallel
+
+    comfy_multigpu_patcher.install()
+    dev0 = torch.device("cuda:0")
+    dev1 = torch.device("cuda:1")
+    dev2 = torch.device("cuda:2")
+    cpu = torch.device("cpu")
+
+    # --- 1. _multigpu_mp_partially_load primary-only extra_memory credit ---
+    class _TwoStage96K(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.s0 = nn.ModuleList([OPS.Linear(64, 64, bias=False) for _ in range(3)])  # 48 KiB
+            self.s1 = nn.ModuleList([OPS.Linear(64, 64, bias=False) for _ in range(3)])  # 48 KiB
+
+    m_96k = _TwoStage96K()
+    mod_b = 64 * 64 * 4  # 16 KiB
+    p_96k = mp.ModelPatcher(m_96k, load_device=dev0, offload_device=cpu)
+    plan_2g = pipeline_parallel.PPShardPlan(
+        stage_devices=[dev0, dev1],
+        stage_ranges=[(0, 3), (3, 6)],
+        module_device_map={"s0": dev0, "s1": dev1},
+        device_bytes={dev0: 3 * mod_b, dev1: 3 * mod_b},
+        family="flux",
+        hybrid_vbar=False,
+    )
+    p_96k.shard_plan = plan_2g
+    orig_mod_to = nn.Module.to
+
+    def _noop_cuda_to(self_m, *args, **kwargs):
+        dev = args[0] if args else kwargs.get("device")
+        if isinstance(dev, torch.device) and dev.type == "cuda":
+            return self_m
+        return orig_mod_to(self_m, *args, **kwargs)
+
+    with mock.patch.object(mm, "NUM_STREAMS", 0), \
+         mock.patch.object(mm, "is_device_cuda", return_value=False), \
+         mock.patch.object(p_96k, "patch_weight_to_device", return_value=None), \
+         mock.patch.object(nn.Module, "to", _noop_cuda_to):
+        # Load 48 KiB on dev0 + 48 KiB on dev1 (96 KiB total).
+        p_96k.partially_load(dev0, extra_memory=4 * mod_b)
+        assert p_96k.model.model_loaded_weight_memory == 6 * mod_b
+        assert p_96k.model.model_loaded_weight_memory_per_device == {dev0: 3 * mod_b, dev1: 3 * mod_b}
+
+        # Switch shard_plan = None (Off) with only 16 KiB free on dev0.
+        # True available memory on dev0 after unloading is 48 KiB + 16 KiB = 64 KiB < 96 KiB!
+        p_96k.shard_plan = None
+        recorded_load_args = []
+        orig_load = p_96k.load
+
+        def _spy_load(device_to=None, lowvram_model_memory=0, force_patch_weights=False, full_load=False):
+            recorded_load_args.append((lowvram_model_memory, full_load))
+            return orig_load(
+                device_to=device_to,
+                lowvram_model_memory=lowvram_model_memory,
+                force_patch_weights=force_patch_weights,
+                full_load=full_load,
+            )
+
+        with mock.patch.object(p_96k, "load", side_effect=_spy_load):
+            p_96k.partially_load(dev0, extra_memory=1 * mod_b)
+
+        assert recorded_load_args == [(4 * mod_b, False)], recorded_load_args
+        assert p_96k.model.model_lowvram is True
+
+        # Also verify shard_plan_A -> shard_plan_B credits only dev0's freed bytes, not dev1's.
+        p_96k.shard_plan = plan_2g
+        p_96k.partially_load(dev0, extra_memory=4 * mod_b)
+        assert p_96k.model.model_loaded_weight_memory_per_device == {dev0: 3 * mod_b, dev1: 3 * mod_b}
+
+        plan_2g_tight = pipeline_parallel.PPShardPlan(
+            stage_devices=[dev0, dev1],
+            stage_ranges=[(0, 3), (3, 6)],
+            module_device_map={"s0": dev0, "s1": dev1},
+            device_bytes={dev0: 3 * mod_b, dev1: 3 * mod_b},
+            family="flux",
+            hybrid_vbar=True,
+            device_budgets={dev0: 6 * mod_b, dev1: 6 * mod_b},
+        )
+        p_96k.shard_plan = plan_2g_tight
+        recorded_load_args.clear()
+        with mock.patch.object(p_96k, "load", side_effect=_spy_load):
+            p_96k.partially_load(dev0, extra_memory=1 * mod_b)
+        assert recorded_load_args == [(4 * mod_b, False)], recorded_load_args
+
+    # --- 2 & 3. Stale peer dynamic_vbars / dynamic_pins cleanup + dynamic_vram.after_stage ---
+    class _FakeHostBuffer:
+        def __init__(self, *args, **kwargs):
+            self.size = 0
+
+    created_vbars: list = []
+
+    class _FakeVBAR:
+        def __init__(self, size, device_idx, pageout_callback=None):
+            self.max_size = int(size)
+            self.dev = torch.device("cuda", int(device_idx))
+            self.closed = False
+            self.watermarks = []
+            self.current_watermark = self.max_size
+            self.allocs = []
+            self.offset = 0
+            self.base_addr = 0x2000 + len(created_vbars) * 0x100000
+            created_vbars.append(self)
+
+        def prioritize(self):
+            self.current_watermark = self.max_size
+
+        def set_watermark(self, limit):
+            val = int(limit)
+            self.watermarks.append(val)
+            self.current_watermark = val
+
+        def alloc(self, size):
+            off = self.offset
+            self.allocs.append(int(size))
+            self.offset += int(size)
+            return (self, self.base_addr + off, int(size))
+
+        def loaded_size(self):
+            return 0
+
+        def free_memory(self, n):
+            return 0
+
+        def close(self):
+            self.closed = True
+
+    class _ThreeStageDyn(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.s0 = OPS.Linear(128, 128, bias=False)
+            self.s1 = OPS.Linear(128, 128, bias=False)
+            self.s2 = OPS.Linear(128, 128, bias=False)
+
+    m_dyn = _ThreeStageDyn()
+    m_dyn.comfy_writable = False
+    with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", _FakeHostBuffer), \
+         mock.patch.object(comfy_aimdo.model_vbar, "ModelVBAR", _FakeVBAR), \
+         mock.patch.object(comfy_aimdo.model_vbar, "vbar_unpin", return_value=None), \
+         mock.patch.object(mm, "synchronize", return_value=None), \
+         mock.patch.object(mpf, "cleanup_prefetch_queues", return_value=None):
+        p_dyn = mp.ModelPatcherDynamic(m_dyn, load_device=dev0, offload_device=cpu)
+        v0, v1, v2 = _FakeVBAR(1024 * 1024, 0), _FakeVBAR(1024 * 1024, 1), _FakeVBAR(1024 * 1024, 2)
+        p_dyn.model.dynamic_vbars = {dev0: v0, dev1: v1, dev2: v2}
+        p_dyn.model.dynamic_pins[dev0]["hostbufs_initialized"] = True
+        p_dyn.shard_plan = pipeline_parallel.PPShardPlan(
+            stage_devices=[dev0, dev1, dev2],
+            stage_ranges=[(0, 1), (1, 2), (2, 3)],
+            module_device_map={"s0": dev0, "s1": dev1, "s2": dev2},
+            device_bytes={dev0: 65536, dev1: 65536, dev2: 65536},
+            family="flux",
+            hybrid_vbar=True,
+            device_budgets={dev0: 48 * 1024, dev1: 48 * 1024, dev2: 48 * 1024},
+        )
+        p_dyn.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert m_dyn.s0._v[0] is v0 and m_dyn.s1._v[0] is v1 and m_dyn.s2._v[0] is v2
+        assert p_dyn.model.dynamic_pins[dev0]["active"] is True
+        assert p_dyn.model.dynamic_pins[dev1]["active"] is True
+        assert p_dyn.model.dynamic_pins[dev2]["active"] is True
+
+        # 3. dynamic_vram.after_stage() deactivates ALL stage GPU dynamic_pins!
+        with mock.patch.object(cmm, "aimdo_enabled", True), \
+             mock.patch.object(mm, "loaded_models", return_value=[p_dyn]), \
+             mock.patch.object(mm, "reset_cast_buffers", return_value=None), \
+             mock.patch.object(mm, "cleanup_ephemeral_models", return_value=None), \
+             mock.patch.object(comfy_aimdo.model_vbar, "vbars_reset_watermark_limits", return_value=None), \
+             mock.patch.object(csm, "virtual_memory_available", return_value=64 * 1024 ** 3):
+            dynamic_vram.after_stage()
+        assert p_dyn.model.dynamic_pins[dev0]["active"] is False
+        assert p_dyn.model.dynamic_pins[dev1]["active"] is False
+        assert p_dyn.model.dynamic_pins[dev2]["active"] is False
+
+        # Re-load on 3 GPUs, then drop dev2 -> hybrid_pp on [dev0, dev1] must rebuild VBARs cleanly
+        # (closing v0/v1/v2 so no leaked holes remain) and allocate s2 onto the fresh dev1 VBAR.
+        p_dyn.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert p_dyn.model.dynamic_pins[dev2]["active"] is True
+        p_dyn.shard_plan = pipeline_parallel.PPShardPlan(
+            stage_devices=[dev0, dev1],
+            stage_ranges=[(0, 1), (1, 3)],
+            module_device_map={"s0": dev0, "s1": dev1, "s2": dev1},
+            device_bytes={dev0: 65536, dev1: 131072},
+            family="flux",
+            hybrid_vbar=True,
+            device_budgets={dev0: 48 * 1024, dev1: 48 * 1024},
+        )
+        p_dyn.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert v0.closed is True and v1.closed is True and v2.closed is True
+        assert dev2 not in p_dyn.model.dynamic_vbars
+        assert p_dyn.model.dynamic_pins[dev2]["active"] is False
+        assert dev2 not in p_dyn.model.model_loaded_weight_memory_per_device
+        v0_2g = p_dyn.model.dynamic_vbars[dev0]
+        v1_2g = p_dyn.model.dynamic_vbars[dev1]
+        assert m_dyn.s0._v[0] is v0_2g and m_dyn.s1._v[0] is v1_2g and m_dyn.s2._v[0] is v1_2g
+        assert v0_2g.current_watermark == 48 * 1024 and v1_2g.current_watermark == 48 * 1024
+
+        # Transition hybrid_pp -> Off (shard_plan = None): must close v0_2g and v1_2g,
+        # deactivate dev1 pin, and build a fresh single dev0 VBAR with full watermark.
+        p_dyn.shard_plan = None
+        p_dyn.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert v0_2g.closed is True and v1_2g.closed is True
+        assert list(p_dyn.model.dynamic_vbars.keys()) == [dev0]
+        v0_off = p_dyn.model.dynamic_vbars[dev0]
+        assert v0_off is not v0_2g and v0_off.current_watermark == v0_off.max_size
+        assert p_dyn.model.dynamic_pins[dev1]["active"] is False
+        assert dev1 not in p_dyn.model.model_loaded_weight_memory_per_device
+        assert m_dyn.s0._v[0] is v0_off and m_dyn.s1._v[0] is v0_off and m_dyn.s2._v[0] is v0_off
+
+
+def test_dynamic_vram_1gpu_to_hybrid_pp_to_off_and_unshard_eviction() -> None:
+    """Reproduce live 5090+5080 crash: stale _v_signature/_v_weight across VBAR switch, watermark order, Tier 1 spill order, and unshard eviction."""
+    from unittest import mock
+
+    import comfy.model_management as mm
+    import comfy.model_patcher as mp
+    import comfy.model_prefetch as mpf
+    import comfy_aimdo.host_buffer
+    import comfy_aimdo.model_vbar
+    from modules_forge import comfy_multigpu_patcher, multigpu, pipeline_parallel, vram_pool
+
+    comfy_multigpu_patcher.install()
+
+    dev0 = torch.device("cuda", 0)
+    dev1 = torch.device("cuda", 1)
+    cpu = torch.device("cpu")
+
+    class _FakeHostBuffer:
+        def __init__(self, *args, **kwargs):
+            self.size = 0
+
+    created: list = []
+
+    class _FakeVBAR:
+        def __init__(self, size, device_idx, pageout_callback=None):
+            self.max_size = int(size)
+            self.dev = torch.device("cuda", int(device_idx))
+            self.closed = False
+            self.prioritized = 0
+            self.watermarks = []
+            self.current_watermark = self.max_size
+            self.offset = 0
+            self.base_addr = 0x10000 + len(created) * 0x1000000
+            created.append(self)
+
+        def prioritize(self):
+            self.prioritized += 1
+            self.current_watermark = self.max_size
+
+        def set_watermark(self, limit):
+            val = int(limit)
+            self.watermarks.append(val)
+            self.current_watermark = val
+
+        def alloc(self, size):
+            off = self.offset
+            self.offset += int(size)
+            return (self, self.base_addr + off, int(size))
+
+        def loaded_size(self):
+            return 0
+
+        def free_memory(self, n):
+            return 0
+
+        def close(self):
+            self.closed = True
+
+    class _TwoStage(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.stage0 = OPS.Linear(128, 128, bias=False)
+            self.stage1 = OPS.Linear(128, 128, bias=False)
+
+    m = _TwoStage()
+    m.comfy_writable = False
+
+    with mock.patch.object(comfy_aimdo.host_buffer, "HostBuffer", _FakeHostBuffer), \
+         mock.patch.object(comfy_aimdo.model_vbar, "ModelVBAR", _FakeVBAR), \
+         mock.patch.object(comfy_aimdo.model_vbar, "vbar_unpin", return_value=None), \
+         mock.patch.object(mm, "synchronize", return_value=None), \
+         mock.patch.object(mm, "cleanup_vbar_casts", return_value=None), \
+         mock.patch.object(mpf, "cleanup_prefetch_queues", return_value=None):
+        p = mp.ModelPatcherDynamic(m, load_device=dev0, offload_device=cpu)
+        p.model.dynamic_pins[dev0]["hostbufs_initialized"] = True
+
+        # 1. Start in 1-GPU Dynamic VRAM (Off) and simulate completed cuda:0 forward caching _v_signature/_v_weight.
+        p.shard_plan = None
+        p.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        v_initial = p.model.dynamic_vbars[dev0]
+        assert m.stage0._v[0] is v_initial and m.stage1._v[0] is v_initial
+        stale_w = torch.zeros(1)
+        for mod in (m.stage0, m.stage1):
+            mod._v_signature = (1, 0)
+            mod._v_weight = stale_w
+            mod._v_bias = None
+            mod._v_block = mod._v
+
+        # 2. Transition 1-GPU -> hybrid_pp (dev0: 64 MiB, dev1: 32 MiB).
+        cap0 = 64 * 1024 * 1024
+        cap1 = 32 * 1024 * 1024
+        p.shard_plan = pipeline_parallel.PPShardPlan(
+            stage_devices=[dev0, dev1],
+            stage_ranges=[(0, 1), (1, 2)],
+            module_device_map={"stage0": dev0, "stage1": dev1},
+            device_bytes={dev0: 65536, dev1: 65536},
+            family="krea2",
+            hybrid_vbar=True,
+            device_budgets={dev0: cap0, dev1: cap1},
+        )
+        p.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert v_initial.closed is True
+        v_hyb0 = p.model.dynamic_vbars[dev0]
+        v_hyb1 = p.model.dynamic_vbars[dev1]
+        assert v_hyb0 is not v_initial
+        assert v_hyb0.offset == 65536 and v_hyb1.offset == 65536
+        assert m.stage0._v[0] is v_hyb0 and m.stage1._v[0] is v_hyb1
+        # Stale cuda:0 signature & weight MUST be cleared so stage1 cannot reuse cuda:0 tensor on cuda:1.
+        for mod in (m.stage0, m.stage1):
+            assert mod._v_signature is None
+            assert not hasattr(mod, "_v_weight")
+            assert not hasattr(mod, "_v_bias")
+        # Watermarks MUST hold after prioritize().
+        assert v_hyb0.current_watermark <= cap0
+        assert v_hyb1.current_watermark <= cap1
+
+        # 3. Reload with SAME hybrid_pp plan -> reuses VBARs AND preserves watermark after prioritize().
+        p.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert p.model.dynamic_vbars[dev0] is v_hyb0 and p.model.dynamic_vbars[dev1] is v_hyb1
+        assert v_hyb0.closed is False and v_hyb1.closed is False
+        assert v_hyb0.current_watermark <= cap0
+        assert v_hyb1.current_watermark <= cap1
+
+        # 4. Transition hybrid_pp -> Off -> closes both VBARs, fresh dev0 VBAR with full watermark.
+        p.shard_plan = None
+        p.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        assert v_hyb0.closed is True and v_hyb1.closed is True
+        v_off = p.model.dynamic_vbars[dev0]
+        assert list(p.model.dynamic_vbars.keys()) == [dev0]
+        assert v_off is not v_hyb0 and v_off.current_watermark == v_off.max_size
+        assert m.stage0._v[0] is v_off and m.stage1._v[0] is v_off
+
+        # 5. Tier 1 Dynamic VRAM CPU spill: spill module allocated AFTER primary module + watermark set.
+        p.peer_offload_plan = vram_pool.PeerOffloadPlan(
+            compute_device=dev0,
+            pool_devices=[dev1],
+            primary_budget_bytes=32 * 1024 * 1024,
+            module_device_map={"stage0": cpu, "stage1": dev0},
+            device_bytes={dev0: 65536},
+            cpu_spill_modules={"stage0"},
+        )
+        p.load(dev0, lowvram_model_memory=0, force_patch_weights=False, full_load=False)
+        v_t1 = p.model.dynamic_vbars[dev0]
+        assert v_off.closed is True
+        assert m.stage1._v[1] < m.stage0._v[1], "CPU-spill module must be allocated after primary-resident module"
+        assert v_t1.current_watermark == 32 * 1024 * 1024
+
+    # 6. _clear_active_diffusion_sharding unloads LoadedModel even when lm.model is base_unet BEFORE unshard_diffusion_model.
+    m2 = _TwoStage()
+    base_p = mp.ModelPatcher(m2, load_device=dev0, offload_device=cpu)
+    base_p.shard_plan = pipeline_parallel.PPShardPlan(
+        stage_devices=[dev0, dev1],
+        stage_ranges=[(0, 1), (1, 2)],
+        module_device_map={"stage0": dev0, "stage1": dev1},
+        device_bytes={dev0: 65536, dev1: 65536},
+        family="krea2",
+        hybrid_vbar=False,
+    )
+    order: list[str] = []
+
+    class _FakeLM:
+        def __init__(self, mdl):
+            self.model = mdl
+
+        def model_unload(self):
+            order.append("unload")
+
+    fake_lm = _FakeLM(base_p)
+    orig_loaded = list(mm.current_loaded_models)
+    try:
+        mm.current_loaded_models[:] = [fake_lm]
+        with mock.patch.object(
+            pipeline_parallel,
+            "unshard_diffusion_model",
+            side_effect=lambda _t: order.append("unshard"),
+        ), mock.patch.object(mm, "soft_empty_cache", return_value=None):
+            multigpu._clear_active_diffusion_sharding(base_p)
+        assert order == ["unload", "unshard"], order
+        assert fake_lm not in mm.current_loaded_models
+    finally:
+        mm.current_loaded_models[:] = orig_loaded
+
+
+# ---------------------------------------------------------------------------
 # 7. Zero-CUDA-Init Invariant
 # ---------------------------------------------------------------------------
 
@@ -3160,6 +4181,12 @@ def _run_all() -> None:
         test_apply_multigpu_torch_compile_new_batch_resets_and_preserves_hires,
         test_apply_multigpu_torch_compile_sage_propagates_before_compile_prep,
         test_apply_multigpu_late_gc_of_retired_clone_preserves_live_session,
+        test_tier1_vram_pool_per_gpu_caps_and_cpu_spill,
+        test_tier2_pp_diffusion_and_te_hybrid_vbar_budgets_and_watermarks,
+        test_classic_mp_load_per_gpu_budget_lowvram_spill_and_parity,
+        test_tier3_tp_automatic_overflow_fallback_diffusion_and_te,
+        test_multigpu_cpu_offload_lifecycle_repros_no_extra_mem_inflation_or_vbar_leak,
+        test_dynamic_vram_1gpu_to_hybrid_pp_to_off_and_unshard_eviction,
         test_zero_cuda_init_invariant,
     ]
     for fn in tests:

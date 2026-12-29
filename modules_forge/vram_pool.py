@@ -482,6 +482,28 @@ def _clone_tensor_safe(tensor: torch.Tensor) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 
 
+def _resolve_device_cap(
+    cap_spec: Any,
+    device: torch.device,
+    idx: int,
+) -> int | None:
+    if cap_spec is None:
+        return None
+    if isinstance(cap_spec, int):
+        return cap_spec if cap_spec > 0 else None
+    if isinstance(cap_spec, dict):
+        val = cap_spec.get(device)
+        if val is None:
+            val = cap_spec.get(str(device))
+        return int(val) if (val is not None and int(val) > 0) else None
+    if isinstance(cap_spec, (list, tuple)):
+        if not cap_spec:
+            return None
+        val = cap_spec[0] if len(cap_spec) == 1 else (cap_spec[idx] if 0 <= idx < len(cap_spec) else None)
+        return int(val) if (val is not None and int(val) > 0) else None
+    return None
+
+
 @dataclass
 class VirtualVRAMConfig:
     """Configuration for Tier 1 Virtual VRAM inter-GPU offload pooling."""
@@ -491,6 +513,8 @@ class VirtualVRAMConfig:
     reserve_bytes: int = DEFAULT_RESERVE_BYTES
     primary_headroom_bytes: int = 0
     p2p_only: bool = False
+    max_vram_per_gpu_bytes: Any = None
+    cpu_offload_mode: str = "auto"
 
     def __post_init__(self) -> None:
         self.compute_device = _normalize_device(self.compute_device)
@@ -508,6 +532,7 @@ class VirtualVRAMConfig:
         self.reserve_bytes = max(0, int(self.reserve_bytes))
         self.primary_headroom_bytes = max(0, int(self.primary_headroom_bytes))
         self.p2p_only = bool(self.p2p_only)
+        self.cpu_offload_mode = str(self.cpu_offload_mode or "auto").strip().lower()
 
 
 # ---------------------------------------------------------------------------
@@ -806,31 +831,65 @@ class InterGPUOffloadPlanner:
         free_memory_fn: Callable[[torch.device], int] | None = None,
         can_p2p_fn: Callable[[torch.device, torch.device], bool] | None = None,
         extra_primary_reserved_bytes: int = 0,
+        max_vram_per_gpu_bytes: Any = None,
+        cpu_offload_mode: str | None = None,
     ) -> PeerOffloadPlan:
         """Build an execution-ordered, P2P-tiered, proportional `PeerOffloadPlan`."""
         model = getattr(patcher, "model", patcher)
         compute_device = config.compute_device
         pool_devices = list(config.pool_devices)
         extra_reserved = max(0, int(extra_primary_reserved_bytes))
+        eff_caps = max_vram_per_gpu_bytes if max_vram_per_gpu_bytes is not None else config.max_vram_per_gpu_bytes
+        eff_offload = str(cpu_offload_mode if cpu_offload_mode is not None else config.cpu_offload_mode or "auto").strip().lower()
 
-        free_fn = free_memory_fn if free_memory_fn is not None else _default_free_memory
         p2p_fn = can_p2p_fn if can_p2p_fn is not None else _default_can_p2p
+        gfm = comfy.model_management.get_free_memory
+        is_real_gfm = (
+            getattr(gfm, "__module__", None) == "comfy.model_management"
+            and getattr(gfm, "__name__", None) == "get_free_memory"
+        )
+        cuda_ready = bool(torch.cuda.is_initialized() and torch.cuda.is_available())
 
-        free_primary = max(0, int(free_fn(compute_device)))
+        def _query_free(dev: torch.device) -> tuple[int, bool]:
+            if free_memory_fn is not None:
+                return max(0, int(free_memory_fn(dev))), True
+            if not is_real_gfm:
+                try:
+                    return max(0, int(gfm(dev))), True
+                except Exception:
+                    return 0, False
+            if dev.type == "cuda" and not cuda_ready:
+                return 0, False
+            try:
+                return max(0, int(gfm(dev))), True
+            except Exception:
+                return 0, False
+
+        free_primary, primary_free_known = _query_free(compute_device)
         if free_memory_fn is None:
             cap_raw = os.environ.get("REFORGE_VRAM_POOL_PRIMARY_CAP_MB", "").strip()
             if cap_raw:
                 try:
                     cap_mb = float(cap_raw)
                     if cap_mb > 0:
-                        free_primary = min(free_primary, int(cap_mb * 1024 * 1024))
+                        cap_env_b = int(cap_mb * 1024 * 1024)
+                        free_primary = min(free_primary, cap_env_b) if primary_free_known else cap_env_b
+                        primary_free_known = True
                 except ValueError:
                     pass
+        primary_cap = _resolve_device_cap(eff_caps, compute_device, 0)
 
         # Writable models always stay on primary VBAR (never offloaded to peer GPUs).
         if model is None or getattr(model, "comfy_writable", False):
             total = _tensor_nbytes(model) if isinstance(model, torch.Tensor) else 0
-            budget = max(0, free_primary - config.primary_headroom_bytes - extra_reserved - config.reserve_bytes)
+            if primary_free_known:
+                budget = max(0, free_primary - config.primary_headroom_bytes - extra_reserved - config.reserve_bytes)
+                if primary_cap is not None:
+                    budget = min(budget, primary_cap)
+            elif primary_cap is not None:
+                budget = max(0, primary_cap)
+            else:
+                budget = 0
             return PeerOffloadPlan(
                 compute_device=compute_device,
                 pool_devices=pool_devices,
@@ -848,14 +907,21 @@ class InterGPUOffloadPlanner:
         total_model_bytes = pinned_bytes + total_block_bytes
 
         max_block_aligned = max(block_aligned_bytes, default=0)
-        no_ring_primary_budget = max(
-            0,
-            free_primary - config.primary_headroom_bytes - extra_reserved - config.reserve_bytes,
-        )
+        if primary_free_known:
+            no_ring_primary_budget = max(
+                0,
+                free_primary - config.primary_headroom_bytes - extra_reserved - config.reserve_bytes,
+            )
+            if primary_cap is not None:
+                no_ring_primary_budget = min(no_ring_primary_budget, primary_cap)
+        elif primary_cap is not None:
+            no_ring_primary_budget = max(0, primary_cap)
+        else:
+            no_ring_primary_budget = 0
 
         # If the entire model already fits comfortably on compute_device without offloading,
         # skip creating a ring buffer or moving any blocks.
-        if not blocks or total_model_bytes <= no_ring_primary_budget:
+        if not blocks or (total_model_bytes <= no_ring_primary_budget and eff_offload != "force_hybrid"):
             return PeerOffloadPlan(
                 compute_device=compute_device,
                 pool_devices=pool_devices,
@@ -869,14 +935,21 @@ class InterGPUOffloadPlanner:
 
         # Reserve 2-slot ping-pong ring + headroom + extra + reserve on compute_device.
         ring_slot_bytes = max_block_aligned
-        primary_budget = max(
-            0,
-            free_primary
-            - 2 * ring_slot_bytes
-            - config.primary_headroom_bytes
-            - extra_reserved
-            - config.reserve_bytes,
-        )
+        if primary_free_known:
+            primary_budget = max(
+                0,
+                free_primary
+                - 2 * ring_slot_bytes
+                - config.primary_headroom_bytes
+                - extra_reserved
+                - config.reserve_bytes,
+            )
+            if primary_cap is not None:
+                primary_budget = min(primary_budget, primary_cap)
+        elif primary_cap is not None:
+            primary_budget = max(0, primary_cap)
+        else:
+            primary_budget = 0
 
         # 1. Fill compute_device with contiguous prefix blocks 0..M-1 (zero transfer cost).
         primary_used = pinned_bytes
@@ -893,6 +966,10 @@ class InterGPUOffloadPlanner:
                 break
 
         # 2. Rank peer pool devices into Tier P0 (P2P enabled) before Tier P1 (non-P2P/host-staged).
+        peer_cap_by_dev: dict[torch.device, int | None] = {
+            dev: _resolve_device_cap(eff_caps, dev, pos)
+            for pos, dev in enumerate(pool_devices, start=1)
+        }
         tier_p0: list[torch.device] = []
         tier_p1: list[torch.device] = []
         for dev in pool_devices:
@@ -906,7 +983,17 @@ class InterGPUOffloadPlanner:
         free_by_peer: dict[torch.device, int] = {}
         for tier in tiers:
             for dev in tier:
-                free_by_peer[dev] = max(0, int(free_fn(dev)) - config.reserve_bytes)
+                raw_peer_free, peer_known = _query_free(dev)
+                peer_cap = peer_cap_by_dev.get(dev)
+                if peer_known:
+                    usable_peer = max(0, raw_peer_free - config.reserve_bytes)
+                    if peer_cap is not None:
+                        usable_peer = min(usable_peer, peer_cap)
+                elif peer_cap is not None:
+                    usable_peer = max(0, peer_cap)
+                else:
+                    usable_peer = 0
+                free_by_peer[dev] = usable_peer
 
         block_device_map: dict[nn.Module, torch.device] = {}
         module_device_map: dict[str, torch.device] = {}
@@ -1889,9 +1976,10 @@ def apply_vram_pool(
     p2p_only: bool = False,
     free_memory_fn: Callable[[torch.device], int] | None = None,
     can_p2p_fn: Callable[[torch.device, torch.device], bool] | None = None,
+    max_vram_per_gpu_bytes: Any = None,
+    cpu_offload_mode: str | None = None,
 ):
     """Attach a Tier 1 Virtual VRAM `PeerOffloadPlan` and lifecycle callbacks to a cloned *patcher*."""
-    del p  # Reserved for caller context / future hints.
     if patcher is None:
         return None
     from modules_forge import comfy_multigpu_patcher
@@ -1928,6 +2016,25 @@ def apply_vram_pool(
     else:
         eff_reserve = max(0, int(reserve_bytes))
 
+    eff_caps = max_vram_per_gpu_bytes
+    if eff_caps is None:
+        try:
+            from modules_forge import multigpu
+
+            eff_caps = multigpu.resolve_max_vram_per_gpu_list([compute_device] + filtered_peers, p=p)
+        except Exception:
+            eff_caps = None
+
+    if cpu_offload_mode is None:
+        try:
+            from modules_forge import multigpu
+
+            eff_offload = multigpu.resolve_cpu_offload_mode(p=p)
+        except Exception:
+            eff_offload = "auto"
+    else:
+        eff_offload = str(cpu_offload_mode).strip().lower()
+
     # Discount co-loaded additional models (e.g., ControlNets) living on compute_device.
     co_loaded_extra = 0
     if extra_primary_reserved_bytes == 0 and callable(getattr(patcher, "get_additional_models", None)):
@@ -1958,6 +2065,8 @@ def apply_vram_pool(
         reserve_bytes=eff_reserve,
         primary_headroom_bytes=primary_headroom_bytes,
         p2p_only=p2p_only,
+        max_vram_per_gpu_bytes=eff_caps,
+        cpu_offload_mode=eff_offload,
     )
     plan = InterGPUOffloadPlanner.build_plan(
         patcher,
@@ -1967,7 +2076,7 @@ def apply_vram_pool(
         extra_primary_reserved_bytes=total_extra,
     )
 
-    if not plan.overflow_blocks:
+    if not plan.overflow_blocks and not plan.cpu_spill_modules:
         return patcher
 
     _ensure_tier1_hooks()
@@ -1980,16 +2089,17 @@ def apply_vram_pool(
     def _on_pre_run(cur_patcher: Any) -> None:
         _cleanup_patcher_runtime(cur_patcher)
         active_plan = getattr(cur_patcher, "peer_offload_plan", None) or plan
-        ring = PeerPrefetchRing(active_plan, compute_device=active_plan.compute_device)
-        ring.allocate()
-        to = cur_patcher.model_options.setdefault("transformer_options", {})
-        to["prefetch_peer_pool"] = ring
+        if active_plan.overflow_blocks:
+            ring = PeerPrefetchRing(active_plan, compute_device=active_plan.compute_device)
+            ring.allocate()
+            to = cur_patcher.model_options.setdefault("transformer_options", {})
+            to["prefetch_peer_pool"] = ring
 
-        controller = None
-        if not uses_prefetch_queue:
-            controller = PeerBlockPrefetchController(ring, active_plan.overflow_blocks).attach()
+            controller = None
+            if not uses_prefetch_queue:
+                controller = PeerBlockPrefetchController(ring, active_plan.overflow_blocks).attach()
 
-        cur_patcher._vram_pool_runtime = (ring, controller)
+            cur_patcher._vram_pool_runtime = (ring, controller)
         prestage_sdnq_sidechannel(cur_patcher, active_plan.compute_device)
 
     def _on_cleanup(cur_patcher: Any) -> None:

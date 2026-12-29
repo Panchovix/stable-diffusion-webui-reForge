@@ -58,6 +58,17 @@ _ORIG_MM_RESET_CAST_BUFFERS = None
 _ORIG_CONTROL_LORA_PRE_RUN = None
 _ORIG_POOL_INIT = None
 
+_PINNED_MEMORY_LOCK = threading.RLock()
+_ORIG_PM_GET_PIN = None
+_ORIG_PM_PIN_MEMORY = None
+_ORIG_PM_FLUSH_PIN = None
+
+_STREAM_LOCK = threading.RLock()
+_ORIG_MM_GET_OFFLOAD_STREAM = None
+_ORIG_MM_GET_AIMDO_CAST_BUFFER = None
+
+_VBAR_PAGE_BYTES = 32 << 20  # 32 MiB AIMDO VBAR page size
+
 
 class _NoOpFinalizer:
     @staticmethod
@@ -574,13 +585,38 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
         peer_plan = getattr(self, "peer_offload_plan", None)
 
         shard_mem_per_dev: dict[torch.device, int] = {}
+        shard_offload_buf_per_dev: dict[torch.device, int] = {}
+        shard_budget_cache: dict[torch.device, int | float] = {}
+        plan_budgets: dict[torch.device, int] = {}
         disabled_quants_by_dev: dict[torch.device, set] = {}
+        effective_full_load = full_load
         if shard_plan is not None:
             stage_devs = list(getattr(shard_plan, "stage_devices", None) or ())
             for sd in stage_devs:
                 sd_norm = torch.device(sd) if isinstance(sd, str) else sd
                 if sd_norm is not None:
                     shard_mem_per_dev.setdefault(sd_norm, 0)
+            raw_budgets = getattr(shard_plan, "device_budgets", None)
+            if callable(raw_budgets):
+                raw_budgets = raw_budgets()
+            if isinstance(raw_budgets, dict):
+                for bdev, bval in raw_budgets.items():
+                    if bval is None:
+                        continue
+                    bdev_norm = torch.device(bdev) if isinstance(bdev, str) else bdev
+                    if bdev_norm is not None:
+                        plan_budgets[bdev_norm] = max(0, int(bval))
+            if bool(getattr(shard_plan, "hybrid_vbar", False)):
+                effective_full_load = False
+            elif plan_budgets:
+                plan_dev_bytes = getattr(shard_plan, "device_bytes", None)
+                if callable(plan_dev_bytes):
+                    plan_dev_bytes = plan_dev_bytes()
+                if isinstance(plan_dev_bytes, dict) and any(
+                    int(plan_dev_bytes.get(bdev, 0) or 0) > bval
+                    for bdev, bval in plan_budgets.items()
+                ):
+                    effective_full_load = False
             lcd_dtype = _compute_mixed_sm_lcd_dtype(self.model_dtype(), stage_devs)
             if lcd_dtype is not None and getattr(self.model, "manual_cast_dtype", None) != lcd_dtype:
                 if "manual_cast_dtype" not in self.object_patches_backup:
@@ -595,16 +631,53 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
                         except Exception:
                             disabled_quants_by_dev[sd] = set()
 
+        def _budget_for_shard_dev(tdev: torch.device | None) -> int | float:
+            if tdev is None:
+                return lowvram_model_memory
+            if tdev in shard_budget_cache:
+                return shard_budget_cache[tdev]
+            if tdev in plan_budgets:
+                budget_val = plan_budgets[tdev]
+                if tdev == device_to and 0 < lowvram_model_memory < 1e30:
+                    budget_val = min(budget_val, lowvram_model_memory)
+            elif tdev == device_to:
+                budget_val = lowvram_model_memory
+            else:
+                gfm = comfy.model_management.get_free_memory
+                is_real_gfm = (
+                    getattr(gfm, "__module__", None) == "comfy.model_management"
+                    and getattr(gfm, "__name__", None) == "get_free_memory"
+                )
+                is_uninit_cuda = (
+                    getattr(tdev, "type", None) == "cuda"
+                    and is_real_gfm
+                    and not (torch.cuda.is_initialized() and torch.cuda.is_available())
+                )
+                budget_val = lowvram_model_memory if is_uninit_cuda else _safe_device_free_memory(tdev)
+            shard_budget_cache[tdev] = budget_val
+            return budget_val
+
         loading = self._load_list()
 
         load_completely = []
         offloaded = []
+        already_lowvram_ids: set[int] = set()
         peer_offloaded = []
         offload_buffer = 0
         loading.sort(reverse=True)
+        loading_devs = (
+            [_resolve_shard_device(shard_plan, item[2], device_to) for item in loading]
+            if shard_plan is not None
+            else [device_to] * len(loading)
+        )
+        shard_total_mem_per_dev: dict[torch.device, int] = {}
+        if shard_plan is not None:
+            for item, tdev in zip(loading, loading_devs):
+                if tdev is not None:
+                    shard_total_mem_per_dev[tdev] = shard_total_mem_per_dev.get(tdev, 0) + item[1]
         for i, x in enumerate(loading):
             module_offload_mem, module_mem, n, m, params = x
-            target_dev = _resolve_shard_device(shard_plan, n, device_to) if shard_plan is not None else device_to
+            target_dev = loading_devs[i]
 
             weight_key = "{}.weight".format(n)
             bias_key = "{}.bias".format(n)
@@ -630,19 +703,42 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
             lowvram_weight = False
             is_cpu_spill = peer_plan is not None and shard_plan is None and peer_plan.is_cpu_spill(n)
 
-            potential_offload = max(
-                offload_buffer,
-                module_offload_mem + sum([x1[1] for x1 in loading[i + 1 : i + 1 + comfy.model_management.NUM_STREAMS]]),
-            )
-            lowvram_fits = (not is_cpu_spill) and (mem_counter + module_mem + potential_offload < lowvram_model_memory)
+            if shard_plan is not None and target_dev is not None:
+                dev_budget = _budget_for_shard_dev(target_dev)
+                dev_mem = shard_mem_per_dev.get(target_dev, 0)
+                dev_offload_buf = shard_offload_buf_per_dev.get(target_dev, 0)
+                next_same_dev_mem = 0
+                num_streams = comfy.model_management.NUM_STREAMS
+                if num_streams > 0:
+                    same_cnt = 0
+                    for j in range(i + 1, len(loading)):
+                        if loading_devs[j] == target_dev:
+                            next_same_dev_mem += loading[j][1]
+                            same_cnt += 1
+                            if same_cnt >= num_streams:
+                                break
+                potential_offload = max(dev_offload_buf, module_offload_mem + next_same_dev_mem)
+                if shard_total_mem_per_dev.get(target_dev, 0) <= dev_budget:
+                    lowvram_fits = True
+                else:
+                    lowvram_fits = (dev_mem + module_mem + potential_offload < dev_budget)
+            else:
+                potential_offload = max(
+                    offload_buffer,
+                    module_offload_mem + sum([x1[1] for x1 in loading[i + 1 : i + 1 + comfy.model_management.NUM_STREAMS]]),
+                )
+                lowvram_fits = (not is_cpu_spill) and (mem_counter + module_mem + potential_offload < lowvram_model_memory)
 
-            if (not full_load or is_cpu_spill) and hasattr(m, "comfy_cast_weights"):
+            if (not effective_full_load or is_cpu_spill) and hasattr(m, "comfy_cast_weights"):
                 if not lowvram_fits:
-                    offload_buffer = potential_offload
+                    if shard_plan is not None and target_dev is not None:
+                        shard_offload_buf_per_dev[target_dev] = potential_offload
+                    offload_buffer = max(offload_buffer, potential_offload)
                     lowvram_weight = True
                     lowvram_counter += 1
                     lowvram_mem_counter += module_mem
                     if hasattr(m, "prev_comfy_cast_weights"):  # Already lowvramed
+                        already_lowvram_ids.add(id(m))
                         continue
 
             cast_weight = self.force_cast_weights
@@ -677,13 +773,15 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
                 if hasattr(m, "comfy_cast_weights"):
                     mp.wipe_lowvram_weight(m)
 
-                if full_load or lowvram_fits:
+                if effective_full_load or lowvram_fits:
                     mem_counter += module_mem
                     if shard_plan is not None and target_dev is not None:
                         shard_mem_per_dev[target_dev] = shard_mem_per_dev.get(target_dev, 0) + module_mem
                     load_completely.append((module_mem, n, m, params, target_dev))
                 else:
-                    offload_buffer = potential_offload
+                    if shard_plan is not None and target_dev is not None:
+                        shard_offload_buf_per_dev[target_dev] = potential_offload
+                    offload_buffer = max(offload_buffer, potential_offload)
 
             if cast_weight and hasattr(m, "comfy_cast_weights"):
                 m.prev_comfy_cast_weights = m.comfy_cast_weights
@@ -739,6 +837,7 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
                 {id(x[2]) for x in load_completely}
                 | {id(x[2]) for x in offloaded}
                 | {id(x[2]) for x in peer_offloaded}
+                | already_lowvram_ids
             )
             for n, m in self.model.named_modules():
                 if id(m) in handled_ids:
@@ -792,7 +891,11 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
         if isinstance(per_dev, dict) and shard_plan is None:
             mem_counter += max(0, per_dev.get(device_to, 0) - extra_primary_before)
 
-        usable_stat = "{:.2f} MB usable,".format(lowvram_model_memory / (1024 * 1024)) if lowvram_model_memory < 1e32 else ""
+        if shard_plan is not None and shard_budget_cache:
+            finite_budgets = [b for b in shard_budget_cache.values() if b < 1e32]
+            usable_stat = "{:.2f} MB usable,".format(sum(finite_budgets) / (1024 * 1024)) if finite_budgets else ""
+        else:
+            usable_stat = "{:.2f} MB usable,".format(lowvram_model_memory / (1024 * 1024)) if lowvram_model_memory < 1e32 else ""
         if lowvram_counter > 0 or len(peer_offloaded) > 0:
             if len(peer_offloaded) > 0:
                 logging.info(
@@ -817,9 +920,9 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
                 )
             self.model.model_lowvram = True
         else:
-            logging.info("loaded completely; {} {:.2f} MB loaded, full load: {}".format(usable_stat, mem_counter / (1024 * 1024), full_load))
+            logging.info("loaded completely; {} {:.2f} MB loaded, full load: {}".format(usable_stat, mem_counter / (1024 * 1024), effective_full_load))
             self.model.model_lowvram = False
-            if full_load and shard_plan is None:
+            if effective_full_load and shard_plan is None:
                 self.model.to(device_to)
                 mem_counter = self.model_size()
 
@@ -849,23 +952,39 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
 
 def _multigpu_mp_partially_load(self, device_to, extra_memory=0, force_patch_weights=False):
     with self.use_ejected(skip_and_inject_on_exit_only=True):
-        unpatch_weights = self.model.current_weight_patches_uuid is not None and (
-            self.model.current_weight_patches_uuid != self.patches_uuid or force_patch_weights
-        )
+        shard_plan = getattr(self, "shard_plan", None)
+        shard_plan_changed = getattr(self.model, "_loaded_shard_plan", None) is not shard_plan
+        tp_plan = getattr(self, "tp_plan", None)
+        tp_plan_changed = getattr(self.model, "_loaded_tp_plan", None) is not tp_plan
         used = self.model.model_loaded_weight_memory
+        per_dev_before = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+        primary_used_before = (
+            int(per_dev_before.get(device_to, 0) or 0)
+            if isinstance(per_dev_before, dict) and per_dev_before
+            else used
+        )
+        unpatch_weights = (
+            (shard_plan_changed and used > 0)
+            or (
+                self.model.current_weight_patches_uuid is not None
+                and (self.model.current_weight_patches_uuid != self.patches_uuid or force_patch_weights)
+            )
+        )
         self.unpatch_model(self.offload_device, unpatch_weights=unpatch_weights)
         if unpatch_weights:
-            extra_memory += used - self.model.model_loaded_weight_memory
+            per_dev_after = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+            primary_used_after = (
+                int(per_dev_after.get(device_to, 0) or 0)
+                if isinstance(per_dev_after, dict) and per_dev_after
+                else self.model.model_loaded_weight_memory
+            )
+            extra_memory += max(0, primary_used_before - primary_used_after)
 
         self.patch_model(load_weights=False)
         if extra_memory < 0 and not unpatch_weights:
             self.partially_unload(self.offload_device, -extra_memory, force_patch_weights=force_patch_weights)
             return 0
         full_load = False
-        shard_plan = getattr(self, "shard_plan", None)
-        shard_plan_changed = getattr(self.model, "_loaded_shard_plan", None) is not shard_plan
-        tp_plan = getattr(self, "tp_plan", None)
-        tp_plan_changed = getattr(self.model, "_loaded_tp_plan", None) is not tp_plan
         if (
             self.model.model_lowvram == False
             and self.model.model_loaded_weight_memory > 0
@@ -875,6 +994,7 @@ def _multigpu_mp_partially_load(self, device_to, extra_memory=0, force_patch_wei
             self.apply_hooks(self.forced_hooks, force_apply=True)
             return 0
         effective_extra = extra_memory
+        load_lowvram_memory = self.model.model_loaded_weight_memory + effective_extra
         if tp_plan is not None:
             tp_devs = list(getattr(tp_plan, "devices", None) or ())
             if len(tp_devs) > 1 and effective_extra < 1e30:
@@ -885,26 +1005,70 @@ def _multigpu_mp_partially_load(self, device_to, extra_memory=0, force_patch_wei
                         continue
                     seen_tp.add(td_norm)
                     effective_extra += _safe_device_free_memory(td_norm)
+            load_lowvram_memory = self.model.model_loaded_weight_memory + effective_extra
             full_load = True
         elif shard_plan is not None:
-            stage_devs = list(getattr(shard_plan, "stage_devices", None) or ())
-            if len(stage_devs) > 1 and effective_extra < 1e30:
-                seen_stage = {device_to}
-                for sd in stage_devs:
-                    sd_norm = torch.device(sd) if isinstance(sd, str) else sd
-                    if sd_norm is None or sd_norm in seen_stage:
+            per_dev_used = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+            primary_used = (
+                int(per_dev_used.get(device_to, 0) or 0)
+                if isinstance(per_dev_used, dict) and device_to in per_dev_used
+                else self.model.model_loaded_weight_memory
+            )
+            load_lowvram_memory = primary_used + extra_memory
+            plan_hybrid = bool(getattr(shard_plan, "hybrid_vbar", False))
+            raw_budgets = getattr(shard_plan, "device_budgets", None)
+            if callable(raw_budgets):
+                raw_budgets = raw_budgets()
+            norm_budgets: dict[torch.device, int] = {}
+            if isinstance(raw_budgets, dict):
+                for bdev, bval in raw_budgets.items():
+                    if bval is None:
                         continue
-                    seen_stage.add(sd_norm)
-                    effective_extra += _safe_device_free_memory(sd_norm)
-            if self.model.model_loaded_weight_memory + effective_extra >= self.model_size():
-                full_load = True
+                    bdev_norm = torch.device(bdev) if isinstance(bdev, str) else bdev
+                    if bdev_norm is not None:
+                        norm_budgets[bdev_norm] = max(0, int(bval))
+            if not plan_hybrid:
+                stage_devs = list(getattr(shard_plan, "stage_devices", None) or ())
+                plan_dev_bytes = getattr(shard_plan, "device_bytes", None)
+                if callable(plan_dev_bytes):
+                    plan_dev_bytes = plan_dev_bytes()
+                fits_all = True
+                if isinstance(plan_dev_bytes, dict) and plan_dev_bytes:
+                    for sd in stage_devs:
+                        sd_norm = torch.device(sd) if isinstance(sd, str) else sd
+                        if sd_norm is None:
+                            continue
+                        need = int(plan_dev_bytes.get(sd_norm, 0) or 0)
+                        if sd_norm == device_to:
+                            avail = min(load_lowvram_memory, norm_budgets[sd_norm]) if sd_norm in norm_budgets else load_lowvram_memory
+                        elif sd_norm in norm_budgets:
+                            avail = norm_budgets[sd_norm]
+                        else:
+                            peer_free = _safe_device_free_memory(sd_norm)
+                            avail = peer_free if peer_free > 0 else load_lowvram_memory
+                        if need > avail:
+                            fits_all = False
+                            break
+                else:
+                    total_avail = load_lowvram_memory
+                    if len(stage_devs) > 1 and total_avail < 1e30:
+                        seen_stage = {device_to}
+                        for sd in stage_devs:
+                            sd_norm = torch.device(sd) if isinstance(sd, str) else sd
+                            if sd_norm is None or sd_norm in seen_stage:
+                                continue
+                            seen_stage.add(sd_norm)
+                            total_avail += norm_budgets.get(sd_norm, _safe_device_free_memory(sd_norm))
+                    fits_all = total_avail >= self.model_size()
+                if fits_all:
+                    full_load = True
         elif self.model.model_loaded_weight_memory + effective_extra > self.model_size():
             full_load = True
         current_used = self.model.model_loaded_weight_memory
         try:
             self.load(
                 device_to,
-                lowvram_model_memory=current_used + effective_extra,
+                lowvram_model_memory=load_lowvram_memory,
                 force_patch_weights=force_patch_weights,
                 full_load=full_load,
             )
@@ -950,6 +1114,161 @@ def _dyn_partially_unload_device(self, device, memory_to_free) -> int:
     return freed
 
 
+def _align_vbar_watermark_bytes(cap_bytes: int) -> int:
+    cap = int(cap_bytes)
+    if cap <= 0:
+        return 0
+    if cap >= _VBAR_PAGE_BYTES:
+        return (cap // _VBAR_PAGE_BYTES) * _VBAR_PAGE_BYTES
+    return cap
+
+
+def _apply_vbar_watermark_cap(vbar, cap_bytes: int) -> None:
+    if vbar is None:
+        return
+    aligned = _align_vbar_watermark_bytes(cap_bytes)
+    if hasattr(vbar, "set_watermark"):
+        vbar.set_watermark(aligned)
+    elif hasattr(vbar, "set_watermark_limit"):
+        vbar.set_watermark_limit(aligned)
+
+
+def _clear_module_vbar_state(module) -> None:
+    for attr in ("_v", "_v_block", "_v_signature", "_v_weight", "_v_bias", "_v_relayout", "_prefetch"):
+        module.__dict__.pop(attr, None)
+    group = getattr(module, "_combined_linear", None)
+    if group is not None:
+        group._v = None
+        group._v_weight = None
+
+
+def _compute_vbar_layout_key(self, *, hybrid_pp: bool, shard_plan, use_peer_plan: bool, peer_plan) -> tuple:
+    if hybrid_pp:
+        stage_devs = tuple(
+            str(torch.device(d) if isinstance(d, str) else d)
+            for d in (getattr(shard_plan, "stage_devices", None) or ())
+        )
+        stage_ranges = tuple(tuple(r) for r in (getattr(shard_plan, "stage_ranges", None) or ()))
+        mod_map = tuple(
+            sorted((str(k), str(v)) for k, v in (getattr(shard_plan, "module_device_map", None) or {}).items())
+        )
+        return ("hybrid_pp", str(self.load_device), stage_devs, stage_ranges, mod_map)
+    if use_peer_plan:
+        mod_map = tuple(
+            sorted((str(k), str(v)) for k, v in (getattr(peer_plan, "module_device_map", None) or {}).items())
+        )
+        spill = tuple(sorted(str(k) for k in (getattr(peer_plan, "cpu_spill_modules", None) or ())))
+        return ("tier1_peer", str(self.load_device), mod_map, spill)
+    return ("single", str(self.load_device))
+
+
+def _reset_all_dynamic_vbars(self, keep_active_devs: set[torch.device] | None = None) -> None:
+    """Synchronize, clear pending casts/queues/module VBAR attrs, and close every VBAR on *self.model*."""
+    import comfy.model_management
+    import comfy.model_prefetch
+
+    dynamic_vbars = getattr(self.model, "dynamic_vbars", None)
+    dynamic_pins = getattr(self.model, "dynamic_pins", None)
+    per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+
+    comfy.model_management.synchronize()
+    if torch.cuda.is_initialized() and torch.cuda.is_available() and isinstance(dynamic_vbars, dict):
+        for dev in list(dynamic_vbars.keys()):
+            if getattr(dev, "type", None) == "cuda":
+                try:
+                    torch.cuda.synchronize(dev)
+                except Exception:
+                    pass
+
+    cleanup_casts = getattr(comfy.model_management, "cleanup_vbar_casts", None)
+    if callable(cleanup_casts):
+        try:
+            cleanup_casts()
+        except Exception:
+            pass
+
+    try:
+        comfy.model_prefetch.cleanup_prefetch_queues(all_threads=True)
+    except TypeError:
+        comfy.model_prefetch.cleanup_prefetch_queues()
+
+    for m in self.model.modules():
+        _clear_module_vbar_state(m)
+
+    if isinstance(dynamic_vbars, dict):
+        for dev in list(dynamic_vbars.keys()):
+            vbar = dynamic_vbars.pop(dev, None)
+            if vbar is not None:
+                vbar.close()
+
+    if isinstance(per_dev, dict):
+        per_dev.clear()
+
+    keep_devs = keep_active_devs or set()
+    if isinstance(dynamic_pins, dict):
+        for pin_dev, pin_info in dynamic_pins.items():
+            if pin_dev not in keep_devs and isinstance(pin_info, dict) and pin_info.get("active"):
+                pin_info["active"] = False
+
+
+def _cleanup_stale_dynamic_vbars(self, keep_vbar_devs: set[torch.device]) -> None:
+    """Close & unpin stale peer dynamic VBARs and deactivate peer pins outside *keep_vbar_devs*."""
+    import comfy.model_management
+    import comfy.model_prefetch
+    import comfy_aimdo.model_vbar
+
+    dynamic_vbars = getattr(self.model, "dynamic_vbars", None)
+    dynamic_pins = getattr(self.model, "dynamic_pins", None)
+    per_dev = getattr(self.model, "model_loaded_weight_memory_per_device", None)
+
+    stale_devs = (
+        [dev for dev in list(dynamic_vbars.keys()) if dev not in keep_vbar_devs]
+        if isinstance(dynamic_vbars, dict)
+        else []
+    )
+    if stale_devs:
+        comfy.model_management.synchronize()
+        comfy.model_prefetch.cleanup_prefetch_queues()
+        stale_vbar_ids = {
+            id(dynamic_vbars[dev])
+            for dev in stale_devs
+            if dynamic_vbars.get(dev) is not None
+        }
+        if stale_vbar_ids:
+            for m in self.model.modules():
+                mv = getattr(m, "_v", None)
+                if isinstance(mv, tuple) and mv and id(mv[0]) in stale_vbar_ids:
+                    try:
+                        comfy_aimdo.model_vbar.vbar_unpin(mv)
+                    except Exception:
+                        pass
+                    for attr in ("_v", "_v_block", "_v_signature", "_v_weight", "_v_bias"):
+                        m.__dict__.pop(attr, None)
+                else:
+                    mv_blk = getattr(m, "_v_block", None)
+                    if isinstance(mv_blk, tuple) and mv_blk and id(mv_blk[0]) in stale_vbar_ids:
+                        m.__dict__.pop("_v_block", None)
+                group = getattr(m, "_combined_linear", None)
+                if group is not None:
+                    gv = getattr(group, "_v", None)
+                    if isinstance(gv, tuple) and gv and id(gv[0]) in stale_vbar_ids:
+                        group._v = None
+                        group._v_weight = None
+        for stale_dev in stale_devs:
+            stale_vbar = dynamic_vbars.pop(stale_dev, None)
+            if stale_vbar is not None:
+                stale_vbar.close()
+            if isinstance(per_dev, dict):
+                per_dev.pop(stale_dev, None)
+
+    if isinstance(dynamic_pins, dict):
+        for pin_dev, pin_info in dynamic_pins.items():
+            if pin_dev not in keep_vbar_devs and isinstance(pin_info, dict) and pin_info.get("active"):
+                pin_info["active"] = False
+            if pin_dev not in keep_vbar_devs and isinstance(per_dev, dict):
+                per_dev.pop(pin_dev, None)
+
+
 def _multigpu_dyn_load(self, device_to=None, lowvram_model_memory=0, force_patch_weights=False, full_load=False, dirty=False):
     import tqdm
     import comfy.lora
@@ -976,27 +1295,47 @@ def _multigpu_dyn_load(self, device_to=None, lowvram_model_memory=0, force_patch
         pin_state = self.model.dynamic_pins[self.load_device]
         shard_plan = getattr(self, "shard_plan", None)
         hybrid_pp = shard_plan is not None and bool(getattr(shard_plan, "hybrid_vbar", False))
+        peer_plan = getattr(self, "peer_offload_plan", None)
+        use_peer_plan = (not hybrid_pp) and peer_plan is not None and not getattr(self.model, "comfy_writable", False)
         get_modules = getattr(self.model, "get_dynamic_vram__modules", None)
         modules = None if get_modules is None else frozenset(m for root in get_modules() for m in root.modules())
-        if modules != pin_state["load_modules"] and (self._vbar_get() is not None or (hybrid_pp and self.model.dynamic_vbars)):
-            comfy.model_management.synchronize()
-            comfy.model_prefetch.cleanup_prefetch_queues()
-            for m in self.model.modules():
-                for name in ("_v", "_v_block", "_v_signature", "_v_weight", "_v_bias"):
-                    m.__dict__.pop(name, None)
-                group = getattr(m, "_combined_linear", None)
-                if group is not None:
-                    group._v = group._v_weight = None
-            if hybrid_pp:
-                for stale_dev in list(self.model.dynamic_vbars.keys()):
-                    self.model.dynamic_vbars.pop(stale_dev).close()
-            else:
-                self.model.dynamic_vbars.pop(self.load_device).close()
+        keep_vbar_devs: set[torch.device] = {self.load_device}
+        if hybrid_pp:
+            for sd in list(getattr(shard_plan, "stage_devices", None) or ()):
+                sd_norm = torch.device(sd) if isinstance(sd, str) else sd
+                if sd_norm is not None:
+                    keep_vbar_devs.add(sd_norm)
+        layout_key = _compute_vbar_layout_key(
+            self,
+            hybrid_pp=hybrid_pp,
+            shard_plan=shard_plan,
+            use_peer_plan=use_peer_plan,
+            peer_plan=peer_plan,
+        )
+        prev_layout_key = getattr(self.model, "_multigpu_vbar_layout_key", None)
+        modules_changed = modules != pin_state["load_modules"]
+        has_existing_v = any(hasattr(m, "_v") for m in self.model.modules())
+        layout_changed = (prev_layout_key != layout_key) and (prev_layout_key is not None or has_existing_v)
+        if (modules_changed or layout_changed) and (self.model.dynamic_vbars or has_existing_v):
+            _reset_all_dynamic_vbars(self, keep_active_devs=keep_vbar_devs)
+        self.model._multigpu_vbar_layout_key = layout_key
         pin_state["load_modules"] = modules
+        _cleanup_stale_dynamic_vbars(self, keep_vbar_devs)
         vbar = self._vbar_get(create=True)
         vbar_by_dev: dict[torch.device, object] = {}
+        dev_budgets: dict[torch.device, int] = {}
         hybrid_mem_per_dev: dict[torch.device, int] = {}
         if hybrid_pp:
+            raw_budgets = getattr(shard_plan, "device_budgets", None)
+            if callable(raw_budgets):
+                raw_budgets = raw_budgets()
+            if isinstance(raw_budgets, dict):
+                for bdev, bval in raw_budgets.items():
+                    if bval is None:
+                        continue
+                    bdev_norm = torch.device(bdev) if isinstance(bdev, str) else bdev
+                    if bdev_norm is not None and int(bval) >= 0:
+                        dev_budgets[bdev_norm] = int(bval)
             if vbar is not None:
                 vbar_by_dev[self.load_device] = vbar
             hybrid_mem_per_dev[self.load_device] = 0
@@ -1024,13 +1363,6 @@ def _multigpu_dyn_load(self, device_to=None, lowvram_model_memory=0, force_patch
         pin_state["active"] = True
         if vbar is not None:
             vbar.prioritize()
-
-        peer_plan = getattr(self, "peer_offload_plan", None)
-        use_peer_plan = (not hybrid_pp) and peer_plan is not None and not getattr(self.model, "comfy_writable", False)
-        if use_peer_plan and vbar is not None:
-            primary_budget = getattr(peer_plan, "primary_budget_bytes", 0) or 0
-            if primary_budget > 0 and hasattr(vbar, "set_watermark_limit"):
-                vbar.set_watermark_limit(int(primary_budget))
 
         loading = self._load_list(for_dynamic=True, default_device=None if hybrid_pp else device_to, modules=modules)
         loading.sort()
@@ -1060,6 +1392,15 @@ def _multigpu_dyn_load(self, device_to=None, lowvram_model_memory=0, force_patch
         unit_loading(last_dynamic_units, last_loading)
         loading.extend((*entry, None) for entry in loading_by_module.values())
         loading.extend(last_loading)
+        if use_peer_plan:
+            non_spill_loading = []
+            spill_loading = []
+            for entry in loading:
+                if peer_plan.is_cpu_spill(entry[-4]):
+                    spill_loading.append(entry)
+                else:
+                    non_spill_loading.append(entry)
+            loading = non_spill_loading + spill_loading
         v_block = None
         block_has_peer = False
 
@@ -1170,18 +1511,14 @@ def _multigpu_dyn_load(self, device_to=None, lowvram_model_memory=0, force_patch
 
                 if force_load:
                     if hasattr(m, "_v"):
-                        comfy_aimdo.model_vbar.vbar_unpin(m._v)
-                        delattr(m, "_v")
+                        _clear_module_vbar_state(m)
                     force_load_param(self, "weight", target_dev)
                     force_load_param(self, "bias", target_dev)
                 else:
                     if target_vbar is not None:
                         if hasattr(m, "_v") and m._v[0] is not target_vbar:
-                            try:
-                                comfy_aimdo.model_vbar.vbar_unpin(m._v)
-                            except Exception:
-                                pass
-                            delattr(m, "_v")
+                            _clear_module_vbar_state(m)
+                            m._v_signature = None
                         if not hasattr(m, "_v"):
                             m._v = target_vbar.alloc(v_weight_size)
                     allocated_size += v_weight_size
@@ -1282,6 +1619,25 @@ def _multigpu_dyn_load(self, device_to=None, lowvram_model_memory=0, force_patch
             per_dev.update(hybrid_mem_per_dev)
         elif isinstance(per_dev, dict) and per_dev:
             per_dev[device_to] = self.model.model_loaded_weight_memory
+
+        # Ensure zero pages are pinned before lowering watermarks AFTER prioritize() and buffer loads.
+        cleanup_casts = getattr(comfy.model_management, "cleanup_vbar_casts", None)
+        if callable(cleanup_casts):
+            try:
+                cleanup_casts()
+            except Exception:
+                pass
+        if hybrid_pp:
+            for dev_k, stage_vbar in vbar_by_dev.items():
+                dev_budget = dev_budgets.get(dev_k)
+                if dev_budget is not None and dev_budget >= 0:
+                    vbar_cap = max(0, int(dev_budget) - int(hybrid_mem_per_dev.get(dev_k, 0) or 0))
+                    _apply_vbar_watermark_cap(stage_vbar, vbar_cap)
+        elif use_peer_plan and vbar is not None:
+            primary_budget = getattr(peer_plan, "primary_budget_bytes", None)
+            if primary_budget is not None and int(primary_budget) > 0:
+                vbar_cap = max(0, int(primary_budget) - int(self.model.model_loaded_weight_memory or 0))
+                _apply_vbar_watermark_cap(vbar, vbar_cap)
 
         for callback in self.get_all_callbacks(mp.CallbacksMP.ON_LOAD):
             callback(self, device_to, lowvram_model_memory, force_patch_weights, full_load)
@@ -1633,6 +1989,13 @@ def _install_model_patcher() -> None:
         peer_plan = getattr(self, "peer_offload_plan", None)
         use_peer_plan = (not hybrid_pp) and peer_plan is not None and not getattr(self.model, "comfy_writable", False)
         if not hybrid_pp and not use_peer_plan:
+            single_key = ("single", str(self.load_device))
+            prev_key = getattr(self.model, "_multigpu_vbar_layout_key", None)
+            if prev_key is not None and prev_key != single_key:
+                _reset_all_dynamic_vbars(self, keep_active_devs={self.load_device})
+            else:
+                _cleanup_stale_dynamic_vbars(self, {self.load_device})
+            self.model._multigpu_vbar_layout_key = single_key
             res = _ORIG_DYN_LOAD(
                 self,
                 device_to=device_to,
@@ -1661,7 +2024,10 @@ def _install_model_patcher() -> None:
     @functools.wraps(_ORIG_DYN_PARTIALLY_UNLOAD)
     def _dyn_partially_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
         shard_plan = getattr(self, "shard_plan", None)
-        if shard_plan is not None and getattr(shard_plan, "hybrid_vbar", False) and memory_to_free >= 1e30:
+        has_peer_vbars = any(dev != self.load_device for dev in self.model.dynamic_vbars)
+        if memory_to_free >= 1e30 and (
+            (shard_plan is not None and getattr(shard_plan, "hybrid_vbar", False)) or has_peer_vbars
+        ):
             assert not force_patch_weights
             assert self.load_device != torch.device("cpu")
             extra_freed = 0
@@ -2176,6 +2542,64 @@ def _install_multigpu() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _install_pinned_memory_and_streams() -> None:
+    global _ORIG_PM_GET_PIN, _ORIG_PM_PIN_MEMORY, _ORIG_PM_FLUSH_PIN
+    global _ORIG_MM_GET_OFFLOAD_STREAM, _ORIG_MM_GET_AIMDO_CAST_BUFFER
+
+    import comfy.model_management as mm
+    import comfy.pinned_memory as pm
+
+    if _ORIG_PM_GET_PIN is None:
+        _ORIG_PM_GET_PIN = pm.get_pin
+
+        @functools.wraps(_ORIG_PM_GET_PIN)
+        def _locked_get_pin(*args, **kwargs):
+            with _PINNED_MEMORY_LOCK:
+                return _ORIG_PM_GET_PIN(*args, **kwargs)
+
+        pm.get_pin = _locked_get_pin
+
+    if _ORIG_PM_PIN_MEMORY is None:
+        _ORIG_PM_PIN_MEMORY = pm.pin_memory
+
+        @functools.wraps(_ORIG_PM_PIN_MEMORY)
+        def _locked_pin_memory(*args, **kwargs):
+            with _PINNED_MEMORY_LOCK:
+                return _ORIG_PM_PIN_MEMORY(*args, **kwargs)
+
+        pm.pin_memory = _locked_pin_memory
+
+    if _ORIG_PM_FLUSH_PIN is None:
+        _ORIG_PM_FLUSH_PIN = pm.flush_pin
+
+        @functools.wraps(_ORIG_PM_FLUSH_PIN)
+        def _locked_flush_pin(*args, **kwargs):
+            with _PINNED_MEMORY_LOCK:
+                return _ORIG_PM_FLUSH_PIN(*args, **kwargs)
+
+        pm.flush_pin = _locked_flush_pin
+
+    if _ORIG_MM_GET_OFFLOAD_STREAM is None:
+        _ORIG_MM_GET_OFFLOAD_STREAM = mm.get_offload_stream
+
+        @functools.wraps(_ORIG_MM_GET_OFFLOAD_STREAM)
+        def _locked_get_offload_stream(*args, **kwargs):
+            with _STREAM_LOCK:
+                return _ORIG_MM_GET_OFFLOAD_STREAM(*args, **kwargs)
+
+        mm.get_offload_stream = _locked_get_offload_stream
+
+    if _ORIG_MM_GET_AIMDO_CAST_BUFFER is None:
+        _ORIG_MM_GET_AIMDO_CAST_BUFFER = mm.get_aimdo_cast_buffer
+
+        @functools.wraps(_ORIG_MM_GET_AIMDO_CAST_BUFFER)
+        def _locked_get_aimdo_cast_buffer(*args, **kwargs):
+            with _STREAM_LOCK:
+                return _ORIG_MM_GET_AIMDO_CAST_BUFFER(*args, **kwargs)
+
+        mm.get_aimdo_cast_buffer = _locked_get_aimdo_cast_buffer
+
+
 def install() -> None:
     """Install all ComfyUI MultiGPU runtime hooks idempotently."""
     global _INSTALLED
@@ -2185,6 +2609,7 @@ def install() -> None:
             return
         _install_model_patcher()
         _install_model_management()
+        _install_pinned_memory_and_streams()
         _install_controlnet()
         _install_multigpu()
         ensure_ace_music_flash_wrapper_hook()

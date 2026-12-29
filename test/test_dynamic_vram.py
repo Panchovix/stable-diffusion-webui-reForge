@@ -396,7 +396,7 @@ def stage_checks():
             stack.enter_context(mock.patch.object(comfy.model_management, "loaded_models", _loaded))
             yield calls
 
-    dyn_pin = {"cuda:0": {"active": True}}
+    dyn_pin = {"cuda:0": {"active": True}, "cuda:1": {"active": True}}
     dyn_dummy = types.SimpleNamespace(is_dynamic=lambda: True, load_device="cuda:0", model=types.SimpleNamespace(dynamic_pins=dyn_pin))
     with node_end(False) as calls:
         dynamic_vram.after_stage()
@@ -408,7 +408,8 @@ def stage_checks():
     checks["after_stage with dynamic VRAM: cleanup_prefetch_queues, reset_cast_buffers, deactivates dynamic pins, vbars_reset_watermark_limits, cleanup_ephemeral_models"] = (
         calls == [("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("loaded_models",), ("vbars_reset_watermark_limits",), ("cleanup_ephemeral_models",)]
         and debug == [("analyze",), ("cleanup_prefetch_queues",), ("reset_cast_buffers",), ("loaded_models",), ("vbars_reset_watermark_limits",), ("cleanup_ephemeral_models",)]
-        and dyn_pin["cuda:0"]["active"] is False)
+        and dyn_pin["cuda:0"]["active"] is False
+        and dyn_pin["cuda:1"]["active"] is False)
     with node_end(True, headroom=10 * 1024 ** 3, available=4 * 1024 ** 3) as pressure:
         dynamic_vram.after_stage()
     checks["after_stage frees pins by the RAM shortfall under the headroom of the generation plus 512 MB, as the executor of the pin"] = (

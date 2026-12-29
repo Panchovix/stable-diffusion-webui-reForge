@@ -1315,7 +1315,14 @@ def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
          mock.patch.object(script_callbacks, "on_app_started", return_value=None), \
          mock.patch.object(ui_tempdir, "on_tmpdir_changed", return_value=None):
         initialize_util.configure_opts_onchange()
-    for key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance", "multigpu_vram_pool_reserve_mb"):
+    for key in (
+        "multigpu_te_shard_mode",
+        "multigpu_shard_devices",
+        "multigpu_tp_balance",
+        "multigpu_vram_pool_reserve_mb",
+        "multigpu_cpu_offload_mode",
+        "multigpu_max_vram_per_gpu_gb",
+    ):
         assert key in registered_keys, f"{key} missing from configure_opts_onchange registrations"
 
     assert multigpu.normalize_vram_pool_reserve_mb(512) == 512
@@ -1492,6 +1499,181 @@ def check_multigpu_compile_intent_attention_and_session_ownership():
     assert wr1() is None
 
 
+def check_cpu_offload_options_normalizers_wants_classic_and_te_reload():
+    """Verify MultiGPU CPU offload parsers, wants_classic_patcher Dynamic VRAM preservation, and TE reload triggers."""
+    from modules import initialize_util, script_callbacks, sd_models, shared, ui_tempdir
+    from modules_forge import forge_loader, multigpu, role_loader, unlocked_fp32_linear, vae_nan
+
+    GIB = 1024 ** 3
+
+    # 1. normalize_cpu_offload_mode
+    assert multigpu.normalize_cpu_offload_mode("Auto (Overflow to CPU)") == "auto"
+    assert multigpu.normalize_cpu_offload_mode("auto") == "auto"
+    assert multigpu.normalize_cpu_offload_mode("") == "auto"
+    assert multigpu.normalize_cpu_offload_mode(None) == "auto"
+    assert multigpu.normalize_cpu_offload_mode(True) == "auto"
+    assert multigpu.normalize_cpu_offload_mode("Off (GPUs Only)") == "off"
+    assert multigpu.normalize_cpu_offload_mode("off") == "off"
+    assert multigpu.normalize_cpu_offload_mode("gpu_only") == "off"
+    assert multigpu.normalize_cpu_offload_mode(False) == "off"
+    assert multigpu.normalize_cpu_offload_mode("Force Hybrid (GPUs + CPU Budget)") == "force_hybrid"
+    assert multigpu.normalize_cpu_offload_mode("force_hybrid") == "force_hybrid"
+    assert multigpu.normalize_cpu_offload_mode("hybrid") == "force_hybrid"
+    assert multigpu.normalize_cpu_offload_mode("unknown-token") == "auto"
+
+    # 2. parse_max_vram_per_gpu_bytes & normalize_max_vram_per_gpu_option
+    for empty_val in ("", "  ", None, False, 0, "0", "0.0", "0, 0", "auto", "none", "default"):
+        assert multigpu.parse_max_vram_per_gpu_bytes(empty_val) is None, empty_val
+        assert multigpu.parse_max_vram_per_gpu_bytes(empty_val, num_devices=2) is None, empty_val
+        assert multigpu.normalize_max_vram_per_gpu_option(empty_val) == "", empty_val
+
+    assert multigpu.parse_max_vram_per_gpu_bytes("12") == [12 * GIB]
+    assert multigpu.parse_max_vram_per_gpu_bytes(12, num_devices=2) == [12 * GIB, 12 * GIB]
+    assert multigpu.parse_max_vram_per_gpu_bytes("12.5", num_devices=3) == [int(12.5 * GIB)] * 3
+    assert multigpu.parse_max_vram_per_gpu_bytes("20,10") == [20 * GIB, 10 * GIB]
+    assert multigpu.parse_max_vram_per_gpu_bytes("20, 10", num_devices=2) == [20 * GIB, 10 * GIB]
+    assert multigpu.parse_max_vram_per_gpu_bytes("20, 10", num_devices=3) == [20 * GIB, 10 * GIB, None]
+    assert multigpu.parse_max_vram_per_gpu_bytes("20, 0", num_devices=2) == [20 * GIB, None]
+    assert multigpu.parse_max_vram_per_gpu_bytes("20, 10, 8", num_devices=2) == [20 * GIB, 10 * GIB]
+
+    for bad_val in ("abc", "-5", "20,abc", "20,-1", "nan", "inf", "-inf"):
+        assert multigpu.parse_max_vram_per_gpu_bytes(bad_val) is None, bad_val
+        assert multigpu.parse_max_vram_per_gpu_bytes(bad_val, num_devices=2) is None, bad_val
+        assert multigpu.normalize_max_vram_per_gpu_option(bad_val) == "", bad_val
+
+    assert multigpu.normalize_max_vram_per_gpu_option("12") == "12"
+    assert multigpu.normalize_max_vram_per_gpu_option("12.0") == "12"
+    assert multigpu.normalize_max_vram_per_gpu_option("20.0, 10") == "20,10"
+    assert multigpu.normalize_max_vram_per_gpu_option("20, 0") == "20,0"
+
+    # 3. wants_classic_patcher preserves Dynamic VRAM for Tier 2 / TE PP / TE Auto under auto & force_hybrid
+    with mock.patch.object(multigpu, "is_available", return_value=True):
+        with mock.patch.dict(shared.opts.data, {"multigpu_cpu_offload_mode": "Auto (Overflow to CPU)"}):
+            for shard_mode, expected in (
+                ("Off", False),
+                ("Auto (Overflow + Speed)", False),
+                ("Auto (Overflow Only)", False),
+                ("Virtual VRAM Pool (Tier 1)", False),
+                ("Pipeline Parallel (Tier 2)", False),
+                ("Tensor Parallel (Tier 3)", True),
+            ):
+                shared.opts.data["multigpu_shard_mode"] = shard_mode
+                assert multigpu.wants_classic_patcher("diffusion") is expected, shard_mode
+            for te_mode, expected in (
+                ("Off", False),
+                ("Auto", False),
+                ("Pipeline Parallel", False),
+                ("Tensor Parallel", True),
+            ):
+                shared.opts.data["multigpu_te_shard_mode"] = te_mode
+                assert multigpu.wants_classic_patcher("text_encoder") is expected, te_mode
+
+        with mock.patch.dict(shared.opts.data, {"multigpu_cpu_offload_mode": "Force Hybrid (GPUs + CPU Budget)"}):
+            for shard_mode in ("Pipeline Parallel (Tier 2)", "Tensor Parallel (Tier 3)"):
+                shared.opts.data["multigpu_shard_mode"] = shard_mode
+                assert multigpu.wants_classic_patcher("diffusion") is False, shard_mode
+            for te_mode in ("Auto", "Pipeline Parallel", "Tensor Parallel"):
+                shared.opts.data["multigpu_te_shard_mode"] = te_mode
+                assert multigpu.wants_classic_patcher("text_encoder") is False, te_mode
+
+        with mock.patch.dict(shared.opts.data, {"multigpu_cpu_offload_mode": "Off (GPUs Only)"}):
+            shared.opts.data["multigpu_shard_mode"] = "Pipeline Parallel (Tier 2)"
+            assert multigpu.wants_classic_patcher("diffusion") is True
+            shared.opts.data["multigpu_shard_mode"] = "Tensor Parallel (Tier 3)"
+            assert multigpu.wants_classic_patcher("diffusion") is True
+            shared.opts.data["multigpu_te_shard_mode"] = "Pipeline Parallel"
+            assert multigpu.wants_classic_patcher("text_encoder") is True
+            shared.opts.data["multigpu_te_shard_mode"] = "Auto"
+            assert multigpu.wants_classic_patcher("text_encoder") is True
+
+    # 4. opts.onchange registration + load_settings / load_settings_changed / reload_model_for_te_shard_change
+    registered_keys = []
+    with mock.patch.object(shared.opts, "onchange", side_effect=lambda k, *_a, **_kw: registered_keys.append(k)), \
+         mock.patch.object(vae_nan, "sync_disable_mmap", return_value=None), \
+         mock.patch.object(vae_nan, "sync_upcast_attn", return_value=None), \
+         mock.patch.object(unlocked_fp32_linear, "sync_from_opts", return_value=None), \
+         mock.patch.object(script_callbacks, "on_app_started", return_value=None), \
+         mock.patch.object(ui_tempdir, "on_tmpdir_changed", return_value=None):
+        initialize_util.configure_opts_onchange()
+    assert "multigpu_cpu_offload_mode" in registered_keys
+    assert "multigpu_max_vram_per_gpu_gb" in registered_keys
+
+    def _snapshot():
+        return {
+            "sd_unet_dtype": forge_loader.unet_dtype_option(),
+            "attention_kernel": getattr(shared.opts, "attention_kernel", "Automatic"),
+            "sd_text_encoder": getattr(shared.opts, "sd_text_encoder", "Automatic"),
+            "sd_text_encoder_dtype": forge_loader.text_encoder_dtype_option(),
+            "sd_vae_dtype": forge_loader.vae_dtype_option(),
+            "sd_vae": getattr(shared.opts, "sd_vae", "Automatic"),
+            "sd_vae_overrides_per_model_preferences": getattr(shared.opts, "sd_vae_overrides_per_model_preferences", True),
+            **multigpu.load_settings(),
+        }
+
+    m = types.SimpleNamespace(filename="dummy.safetensors", sd_checkpoint_info=None, load_settings={})
+    with mock.patch.object(multigpu, "has_gpu", return_value=True), \
+         mock.patch.object(multigpu, "is_available", return_value=True), \
+         mock.patch.object(multigpu, "active_primary_device", return_value=torch.device("meta:0")), \
+         mock.patch.object(role_loader, "native_diffusion_model", return_value=None), \
+         mock.patch.object(sd_models.model_data, "sd_model", m), \
+         mock.patch.object(role_loader, "is_incomplete_multi_te_selection", return_value=False), \
+         mock.patch.object(initialize_util, "reload_loaded_model_weights", return_value="reloaded"):
+        with mock.patch.dict(
+            shared.opts.data,
+            dict(
+                multigpu_te_shard_mode="Pipeline Parallel",
+                multigpu_shard_devices="gpu:0,gpu:1",
+                multigpu_cpu_offload_mode="Auto (Overflow to CPU)",
+                multigpu_max_vram_per_gpu_gb="12",
+            ),
+        ):
+            m.load_settings = _snapshot()
+            assert m.load_settings["multigpu_cpu_offload_mode"] == "auto"
+            assert m.load_settings["multigpu_max_vram_per_gpu_gb"] == "12"
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+
+            # Equivalent representations must NOT trigger spurious reloads.
+            shared.opts.data["multigpu_max_vram_per_gpu_gb"] = "12.0"
+            shared.opts.data["multigpu_cpu_offload_mode"] = "auto"
+            assert _snapshot() == m.load_settings
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+
+            # Changing cpu offload mode while TE sharding is active must invalidate & reload.
+            shared.opts.data["multigpu_cpu_offload_mode"] = "Force Hybrid (GPUs + CPU Budget)"
+            reason_mode = sd_models.load_settings_changed(m)
+            assert reason_mode is not None and "multigpu_cpu_offload_mode" in reason_mode
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+            m.load_settings = _snapshot()
+
+            # Changing per-GPU VRAM cap while TE sharding is active must invalidate & reload.
+            shared.opts.data["multigpu_max_vram_per_gpu_gb"] = "20,10"
+            reason_cap = sd_models.load_settings_changed(m)
+            assert reason_cap is not None and "multigpu_max_vram_per_gpu_gb" in reason_cap
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+            m.load_settings = _snapshot()
+
+            # Also active when TE sharding is Tensor Parallel.
+            shared.opts.data["multigpu_te_shard_mode"] = "Tensor Parallel"
+            m.load_settings = _snapshot()
+            shared.opts.data["multigpu_max_vram_per_gpu_gb"] = "8,8"
+            reason_tp_cap = sd_models.load_settings_changed(m)
+            assert reason_tp_cap is not None and "multigpu_max_vram_per_gpu_gb" in reason_tp_cap
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+
+            # When TE sharding is Off: both settings are omitted from load_settings and changes are no-ops.
+            shared.opts.data["multigpu_te_shard_mode"] = "Off"
+            m.load_settings = _snapshot()
+            assert "multigpu_cpu_offload_mode" not in m.load_settings
+            assert "multigpu_max_vram_per_gpu_gb" not in m.load_settings
+            shared.opts.data["multigpu_cpu_offload_mode"] = "Off (GPUs Only)"
+            shared.opts.data["multigpu_max_vram_per_gpu_gb"] = "4,4"
+            assert _snapshot() == m.load_settings
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -1516,6 +1698,7 @@ CHECKS = [
     check_cublas_ops_guards,
     check_te_shard_load_settings_and_reload_on_devices_and_ratio_change,
     check_multigpu_compile_intent_attention_and_session_ownership,
+    check_cpu_offload_options_normalizers_wants_classic_and_te_reload,
 ]
 
 

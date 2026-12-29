@@ -819,12 +819,35 @@ def test_classic_patcher_helpers_and_apply_entrypoints():
         assert multigpu.wants_classic_patcher("diffusion") is False
         assert multigpu.wants_classic_patcher("text_encoder") is False
 
+        # Under default Auto CPU offload: Tier 2 PP & TE PP/Auto preserve Dynamic VRAM for hybrid_vbar
         fake_opts.multigpu_shard_mode = "Pipeline Parallel (Tier 2)"
+        assert multigpu.wants_classic_patcher("diffusion") is False
+        fake_opts.multigpu_shard_mode = "Tensor Parallel (Tier 3)"
         assert multigpu.wants_classic_patcher("diffusion") is True
         fake_opts.multigpu_shard_mode = "Virtual VRAM Pool (Tier 1)"
         assert multigpu.wants_classic_patcher("diffusion") is False
         fake_opts.multigpu_te_shard_mode = "Auto"
+        assert multigpu.wants_classic_patcher("text_encoder") is False
+        fake_opts.multigpu_te_shard_mode = "Tensor Parallel"
         assert multigpu.wants_classic_patcher("text_encoder") is True
+
+        # Under Off (GPUs Only): Tier 2 PP and TE Auto/PP force classic non-dynamic patchers
+        fake_opts.multigpu_cpu_offload_mode = "Off (GPUs Only)"
+        fake_opts.multigpu_shard_mode = "Pipeline Parallel (Tier 2)"
+        assert multigpu.wants_classic_patcher("diffusion") is True
+        fake_opts.multigpu_te_shard_mode = "Auto"
+        assert multigpu.wants_classic_patcher("text_encoder") is True
+
+        # Under Force Hybrid: even Tier 3 TP / TE TP preserve Dynamic VRAM for hybrid fallback
+        fake_opts.multigpu_cpu_offload_mode = "Force Hybrid (GPUs + CPU Budget)"
+        fake_opts.multigpu_shard_mode = "Tensor Parallel (Tier 3)"
+        assert multigpu.wants_classic_patcher("diffusion") is False
+        fake_opts.multigpu_te_shard_mode = "Tensor Parallel"
+        assert multigpu.wants_classic_patcher("text_encoder") is False
+
+        fake_opts.multigpu_cpu_offload_mode = "Auto (Overflow to CPU)"
+        fake_opts.multigpu_shard_mode = "Virtual VRAM Pool (Tier 1)"
+        fake_opts.multigpu_te_shard_mode = "Auto"
 
         # infotext_devices & load_settings include non-default sharding modes
         info = multigpu.infotext_devices(None)
@@ -954,6 +977,8 @@ with tempfile.TemporaryDirectory() as data:
         "multigpu_pp_microbatch",
         "multigpu_tp_balance",
         "multigpu_vram_pool_reserve_mb",
+        "multigpu_cpu_offload_mode",
+        "multigpu_max_vram_per_gpu_gb",
     )
     for k in new_keys:
         assert k in shared.opts.data_labels, f"missing option {{k}}"
@@ -965,6 +990,8 @@ with tempfile.TemporaryDirectory() as data:
     assert shared.opts.multigpu_pp_microbatch == "Auto (1F1B CFG/Batch/Tiles)"
     assert shared.opts.multigpu_tp_balance == "Auto (Proportional / Asymmetric)"
     assert shared.opts.multigpu_vram_pool_reserve_mb == 512
+    assert shared.opts.multigpu_cpu_offload_mode == "Auto (Overflow to CPU)"
+    assert shared.opts.multigpu_max_vram_per_gpu_gb == ""
 
     # Verify choices & component metadata
     assert shared.opts.data_labels["multigpu_shard_mode"].component_args()["choices"] == multigpu.SHARD_MODE_CHOICES
@@ -972,6 +999,7 @@ with tempfile.TemporaryDirectory() as data:
     assert shared.opts.data_labels["multigpu_pp_microbatch"].component_args()["choices"] == multigpu.PP_MICROBATCH_CHOICES
     assert shared.opts.data_labels["multigpu_tp_balance"].component_args()["choices"] == multigpu.TP_BALANCE_CHOICES
     assert shared.opts.data_labels["multigpu_vram_pool_reserve_mb"].component_args == {{"minimum": 128, "maximum": 8192, "step": 64}}
+    assert shared.opts.data_labels["multigpu_cpu_offload_mode"].component_args()["choices"] == multigpu.CPU_OFFLOAD_MODE_CHOICES
 
     # Verify create_quick_bar NEVER calls normalize_device_option on non-device dropdowns
     # and does NOT corrupt multigpu_shard_mode / multigpu_te_shard_mode values
@@ -1046,6 +1074,8 @@ with tempfile.TemporaryDirectory() as data:
         "multigpu_pp_microbatch",
         "multigpu_tp_balance",
         "multigpu_vram_pool_reserve_mb",
+        "multigpu_cpu_offload_mode",
+        "multigpu_max_vram_per_gpu_gb",
     ):
         assert shared.opts.data_labels[k].section[0] is None, k
     print("OK")

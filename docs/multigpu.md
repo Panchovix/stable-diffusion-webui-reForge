@@ -13,7 +13,7 @@ All modes run inside the single WebUI Python process (no `torchrun` or multi-pro
 MultiGPU controls activate automatically based on the GPUs visible to PyTorch:
 
 - **1 GPU visible:** **Settings -> Offloading / MultiGPU / Devices** exposes per-component CPU offloading (`Diffusion model device`, `Text Encoder device`, `VAE device`) and the optional top bar toggle.
-- **2+ GPUs visible:** Full MultiGPU controls appear (`Primary GPU`, `MultiGPU CFG Split`, `MultiGPU VRAM sharding mode`, `MultiGPU sharding devices`, `MultiGPU Text Encoder sharding`, `Pipeline Parallel microbatching`, `Tensor Parallel GPU balance`, and `Virtual VRAM peer reserve (MB)`).
+- **2+ GPUs visible:** Full MultiGPU controls appear (`Primary GPU`, `MultiGPU CFG Split`, `MultiGPU VRAM sharding mode`, `MultiGPU sharding devices`, `MultiGPU Text Encoder sharding`, `Pipeline Parallel microbatching`, `Tensor Parallel GPU balance`, `Virtual VRAM peer reserve (MB)`, `MultiGPU CPU offload mode`, and `MultiGPU max VRAM per GPU (GB)`).
 - **0 GPUs / `--always-cpu`:** The section is hidden completely.
 
 Relevant startup flags:
@@ -63,6 +63,8 @@ All controls live in **Settings -> Offloading / MultiGPU / Devices**. You can al
 | **Pipeline Parallel microbatching** | `multigpu_pp_microbatch` | `Auto (1F1B CFG/Batch/Tiles)` | `Auto (1F1B CFG/Batch/Tiles)`, `Force Split`, `Sequential (VRAM only)` | 2+ GPUs |
 | **Tensor Parallel GPU balance** | `multigpu_tp_balance` | `Auto (Proportional / Asymmetric)` | `Auto (Proportional / Asymmetric)`, `Uniform`, or custom ratio (e.g. `2:1`, `3:1`) | 2+ GPUs |
 | **Virtual VRAM peer reserve (MB)** | `multigpu_vram_pool_reserve_mb` | `512` | Slider: `128` to `8192` (step `64`) | 2+ GPUs |
+| **MultiGPU CPU offload mode** | `multigpu_cpu_offload_mode` | `Auto (Overflow to CPU)` | `Auto (Overflow to CPU)`, `Off (GPUs Only)`, `Force Hybrid (GPUs + CPU Budget)` | 2+ GPUs |
+| **MultiGPU max VRAM per GPU (GB)** | `multigpu_max_vram_per_gpu_gb` | `""` | Textbox: empty/`0` = auto, single number (e.g. `12`), or comma-separated (e.g. `20,10`) | 2+ GPUs |
 
 Non-default device placements and active MultiGPU modes are recorded automatically in PNG generation infotext (`Model device`, `Text encoder device`, `VAE device`, `MultiGPU CFG split`, `MultiGPU sharding`, `MultiGPU shard mode`, `MultiGPU TE shard mode`).
 
@@ -120,6 +122,22 @@ Select **`Tensor Parallel (Tier 3)`** to shard attention projections (Q/K/V/O, i
 - **Text Encoder TP** (`multigpu_te_shard_mode = Tensor Parallel`): Applies TP sharding to large standalone LLM text encoders (`Qwen3/Qwen3-VL`, `Qwen3.5`, `Gemma 4`, `Mistral`, `Llama`, `MuseGlimmer`).
 - **Automatic fallback chain:** If a model family (such as Conv2d UNet or `ACE Music v1 Flash`) or a quantization alignment constraint (`AsymW4A8Int8` group alignment) declines Tier 3 TP, reForge automatically downgrades `Tier 3 -> Tier 2 PP -> Tier 1 Pool`.
 - **When to use:** Large DiT checkpoints (`MOSS-Image`, `Krea 2`, `Ideogram 4.6`, `Flux`, `MiniMax H3`, `Wan`, `LTX`) on Linux with NCCL + P2P — especially distilled `CFG = 1`, `batch = 1` models and heavy VRAM overflow workloads.
+
+### MultiGPU + CPU Offload (Hybrid Overflow)
+
+When a model exceeds the combined usable VRAM of all selected GPUs (or when you want to cap model VRAM per GPU for co-loaded text encoders, VAEs, or display headroom), reForge transparently spills only the remaining weights to CPU RAM instead of OOMing:
+
+- **`MultiGPU CPU offload mode`** (`multigpu_cpu_offload_mode`):
+  - **`Auto (Overflow to CPU)`** (default): Fills each selected GPU up to its usable VRAM budget (`free - reserve`, optionally capped by `multigpu_max_vram_per_gpu_gb`) and automatically spills any overflow to CPU RAM — via Tier 1 `cpu_spill`, Tier 2 PP `hybrid_vbar` (DynamicVRAM), or classic per-GPU `lowvram` fallback. If Tier 3 TP (diffusion or Text Encoder) cannot keep full shards resident within combined or per-GPU usable VRAM, reForge logs the reason and automatically falls back to Tier 2 PP (`hybrid_vbar`) or Tier 1 (`cpu_spill`).
+  - **`Off (GPUs Only)`**: Keeps strictly GPU-only placement without forcing `hybrid_vbar` or auto-falling back from TP to CPU-spilling tiers.
+  - **`Force Hybrid (GPUs + CPU Budget)`**: Keeps DynamicVRAM `hybrid_vbar` / per-GPU budget enforcement active with CPU offload even when the model would otherwise fit completely on GPUs (ideal alongside an explicit per-GPU VRAM cap).
+- **`MultiGPU max VRAM per GPU (GB)`** (`multigpu_max_vram_per_gpu_gb`):
+  - Empty or `0`: Automatic usable VRAM (`free - reserve`) per GPU.
+  - Single value (e.g., `12`): Caps usable model VRAM on every participating GPU to `12 GiB`.
+  - Comma-separated values (e.g., `20,10` or `20,0`): Sets asymmetric per-GPU caps in GiB matching `multigpu_shard_devices` order (`0` leaves that GPU uncapped).
+- **DynamicVRAM (`hybrid_vbar`) & Classic (`--disable-dynamic-vram`) per-GPU budgets:**
+  - Under **DynamicVRAM**, Tier 2 PP and TE PP preserve `ModelPatcherDynamic` when `hybrid_vbar` is active, attach an independent AIMDO `ModelVBAR` per stage GPU, and apply `set_watermark_limit(device_budget)` on each stage GPU so every GPU strictly stays within its VRAM budget and pages overflow cleanly to CPU RAM. When the model fits completely on GPUs under `Auto`, PP still converts to a classic non-dynamic delegate for maximum speed.
+  - Under **classic loading** (`--disable-dynamic-vram` or classic patchers), PP tracks loaded weight memory per stage GPU (`shard_mem_per_dev[gpu]`) against each GPU's own budget and spills only the excess layers of overflowing GPUs to CPU (`lowvram_weight`), leaving GPUs whose stages fit 100% resident.
 
 ---
 
@@ -189,8 +207,9 @@ Select **`Tensor Parallel (Tier 3)`** to shard attention projections (Q/K/V/O, i
   - **Tier 2 PP:** Supports standard LoRAs, LoRA hooks, and ControlNet (ControlNet executes on stage 0 and scatters residuals to target stages).
   - **Tier 3 TP:** Slices LoRA/DoRA/LoHa/LoKr patches and SDNQ side-channel deltas per rank without duplicating full weights in RAM; GGUF `GGMLTensor` patches stay attached per shard.
 - **DynamicVRAM (AIMDO) vs Classic Loading**:
-  - **Tier 1 Pool** works directly with DynamicVRAM enabled (preserving VBAR handles and `--fast diffusion_graphs` on the resident primary prefix).
-  - **Tier 2 PP**, **Tier 3 TP**, and **TE Sharding** automatically hot-switch to a classic non-dynamic patcher delegate when active — you do **not** need to pass `--disable-dynamic-vram`. Turning sharding back to `Off` restores normal single-GPU behavior.
+  - **Tier 1 Pool** works directly with DynamicVRAM enabled (preserving VBAR handles and `--fast diffusion_graphs` on the resident primary prefix, with primary watermark budgeting and automatic CPU spill when all peer GPUs are full).
+  - **Tier 2 PP** and **TE PP** keep DynamicVRAM active with per-GPU `hybrid_vbar` watermarks whenever the model overflows combined/per-GPU VRAM or `Force Hybrid` is selected, and automatically hot-switch to a classic non-dynamic patcher delegate when the model fits completely across GPUs (zero speed regression).
+  - **Tier 3 TP** and **TE TP** hot-switch to a classic non-dynamic patcher delegate when shards fit on GPUs, and automatically fall back to Tier 2 PP (`hybrid_vbar`) or Tier 1 (`cpu_spill`) on overflow when CPU offload is enabled (`Auto` or `Force Hybrid`). Turning sharding back to `Off` restores normal single-GPU behavior.
 - **Interrupt / Cancel Safety**:
   - Under Tier 3 TP, interrupt checks are evaluated at step entry and deferred during active NCCL/barrier collectives so cancelling mid-generation will not deadlock.
 - **`--fast cublas_ops`**:

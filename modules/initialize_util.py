@@ -261,6 +261,14 @@ def reload_model_for_te_shard_change():
             cur_res = multigpu.normalize_vram_pool_reserve_mb(getattr(shared.opts, 'multigpu_vram_pool_reserve_mb', 512))
             if rec_res != cur_res:
                 return reload_loaded_model_weights()
+        rec_offload = multigpu.normalize_cpu_offload_mode(recorded.get('multigpu_cpu_offload_mode', 'Auto (Overflow to CPU)'))
+        cur_offload = multigpu.normalize_cpu_offload_mode(getattr(shared.opts, 'multigpu_cpu_offload_mode', 'Auto (Overflow to CPU)'))
+        if rec_offload != cur_offload:
+            return reload_loaded_model_weights()
+        rec_cap = multigpu.normalize_max_vram_per_gpu_option(recorded.get('multigpu_max_vram_per_gpu_gb', ''))
+        cur_cap = multigpu.normalize_max_vram_per_gpu_option(getattr(shared.opts, 'multigpu_max_vram_per_gpu_gb', ''))
+        if rec_cap != cur_cap:
+            return reload_loaded_model_weights()
     return None
 
 def configure_opts_onchange():
@@ -327,7 +335,14 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_checkpoint_load_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(_on_checkpoint_load_mode_change)), call=False)
     for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
         shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_component_device_change))), call=False)
-    for _te_shard_key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance", "multigpu_vram_pool_reserve_mb"):
+    for _te_shard_key in (
+        "multigpu_te_shard_mode",
+        "multigpu_shard_devices",
+        "multigpu_tp_balance",
+        "multigpu_vram_pool_reserve_mb",
+        "multigpu_cpu_offload_mode",
+        "multigpu_max_vram_per_gpu_gb",
+    ):
         shared.opts.onchange(_te_shard_key, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_te_shard_change))), call=False)
     startup_timer.record("opts onchange")
 

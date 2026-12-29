@@ -21,7 +21,11 @@ def after_stage():
         comfy.model_management.reset_cast_buffers()
         for model in comfy.model_management.loaded_models():
             if model is not None and model.is_dynamic():
-                model.model.dynamic_pins[model.load_device]["active"] = False
+                pins = getattr(model.model, "dynamic_pins", None)
+                if isinstance(pins, dict):
+                    for pin_state in pins.values():
+                        if isinstance(pin_state, dict) and "active" in pin_state:
+                            pin_state["active"] = False
         comfy_aimdo.model_vbar.vbars_reset_watermark_limits()
     try:
         from modules_forge import vram_pool

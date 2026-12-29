@@ -78,6 +78,12 @@ TP_BALANCE_CHOICES = [
     "Uniform",
 ]
 
+CPU_OFFLOAD_MODE_CHOICES = [
+    "Auto (Overflow to CPU)",
+    "Off (GPUs Only)",
+    "Force Hybrid (GPUs + CPU Budget)",
+]
+
 _STARTUP_PRIMARY_DEVICE: torch.device | None = None
 _ACTIVE_PRIMARY_DEVICE: torch.device | None = None
 _P2P_CACHE: dict[tuple[int, int], bool] = {}
@@ -511,6 +517,371 @@ def vram_pool_reserve_bytes() -> int:
     return normalize_vram_pool_reserve_mb(raw) * 1024 * 1024
 
 
+def normalize_cpu_offload_mode(raw) -> str:
+    """Normalize MultiGPU CPU offload mode into 'auto' | 'off' | 'force_hybrid'."""
+    if raw is False:
+        return "off"
+    if raw is None or raw is True:
+        return "auto"
+    s = str(raw).strip().lower()
+    if s in ("", "auto", "automatic", "auto (overflow to cpu)", "overflow", "default"):
+        return "auto"
+    if s in ("off", "none", "false", "disabled", "0", "off (gpus only)", "gpus only", "gpu_only", "gpu only"):
+        return "off"
+    if s in ("force_hybrid", "force hybrid", "force hybrid (gpus + cpu budget)", "hybrid", "force", "always"):
+        return "force_hybrid"
+    return "auto"
+
+
+def resolve_cpu_offload_mode(p=None) -> str:
+    """Resolve effective MultiGPU CPU offload mode ('auto' | 'off' | 'force_hybrid')."""
+    raw = getattr(p, "multigpu_cpu_offload_mode", None) if p is not None else None
+    if raw is None:
+        try:
+            from modules import shared
+            raw = getattr(shared.opts, "multigpu_cpu_offload_mode", "Auto (Overflow to CPU)")
+        except Exception:
+            raw = "Auto (Overflow to CPU)"
+    return normalize_cpu_offload_mode(raw)
+
+
+def _raw_max_vram_per_gpu_opt(p=None):
+    raw = getattr(p, "multigpu_max_vram_per_gpu_gb", None) if p is not None else None
+    if raw is None:
+        try:
+            from modules import shared
+            raw = getattr(shared.opts, "multigpu_max_vram_per_gpu_gb", "")
+        except Exception:
+            raw = ""
+    return raw
+
+
+def parse_max_vram_per_gpu_bytes(raw=None, num_devices: int | None = None) -> list[int | None] | None:
+    """Parse per-GPU usable model VRAM cap in GiB into a list of byte limits (or None when uncapped).
+
+    - Empty string, None, '0', 'auto', or invalid inputs return None (automatic free VRAM minus reserve).
+    - Single positive number (e.g. '12' or 12.5) caps every GPU (broadcast to *num_devices* when given).
+    - Comma-separated values (e.g. '20,10' or '20,0') set asymmetric caps matching shard device order
+      ('0' / 'auto' leaves that GPU uncapped as None).
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not math.isfinite(val) or val < 0:
+            logger.warning("MultiGPU: invalid multigpu_max_vram_per_gpu_gb value %r; using automatic VRAM limits.", raw)
+            return None
+        if val == 0:
+            return None
+        cap_bytes = int(round(val * (1024 ** 3)))
+        if cap_bytes <= 0:
+            return None
+        if num_devices is None:
+            return [cap_bytes]
+        n = int(num_devices)
+        return [cap_bytes] * n if n > 0 else None
+
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(item).strip() for item in raw if item is not None and str(item).strip()]
+        if not tokens:
+            return None
+    else:
+        s = str(raw).strip()
+        low = s.lower()
+        if low in ("", "0", "0.0", "auto", "none", "off", "default", "unlimited"):
+            return None
+        tokens = [tok.strip() for tok in s.split(",") if tok.strip()]
+        if not tokens:
+            return None
+
+    parsed: list[int | None] = []
+    for tok in tokens:
+        tok_low = tok.lower()
+        if tok_low in ("auto", "none", "default", "unlimited"):
+            parsed.append(None)
+            continue
+        try:
+            val = float(tok)
+        except ValueError:
+            logger.warning("MultiGPU: invalid multigpu_max_vram_per_gpu_gb value %r; using automatic VRAM limits.", raw)
+            return None
+        if not math.isfinite(val) or val < 0:
+            logger.warning("MultiGPU: invalid multigpu_max_vram_per_gpu_gb value %r; using automatic VRAM limits.", raw)
+            return None
+        if val == 0:
+            parsed.append(None)
+        else:
+            cap_bytes = int(round(val * (1024 ** 3)))
+            parsed.append(cap_bytes if cap_bytes > 0 else None)
+
+    if not parsed or all(v is None for v in parsed):
+        return None
+    if num_devices is not None:
+        n = int(num_devices)
+        if n <= 0:
+            return None
+        if len(parsed) == 1:
+            return [parsed[0]] * n
+        aligned = list(parsed[:n])
+        if len(aligned) < n:
+            aligned.extend([None] * (n - len(aligned)))
+        if all(v is None for v in aligned):
+            return None
+        return aligned
+    return parsed
+
+
+def normalize_max_vram_per_gpu_option(raw) -> str:
+    """Normalize multigpu_max_vram_per_gpu_gb into a canonical string ('' when uncapped)."""
+    parsed = parse_max_vram_per_gpu_bytes(raw)
+    if not parsed:
+        return ""
+    return ",".join("0" if b is None else f"{b / (1024 ** 3):.9g}" for b in parsed)
+
+
+def resolve_max_vram_per_gpu_list(
+    devices: list[torch.device],
+    p=None,
+    raw_opt=None,
+) -> list[int | None] | None:
+    """Resolve positional per-GPU byte caps aligned to *devices* order (or None if uncapped)."""
+    devs = [torch.device(d) if isinstance(d, str) else d for d in (devices or ()) if d is not None]
+    if not devs:
+        return None
+    raw = _raw_max_vram_per_gpu_opt(p) if raw_opt is None else raw_opt
+    return parse_max_vram_per_gpu_bytes(raw, num_devices=len(devs))
+
+
+def resolve_max_vram_per_gpu_bytes(
+    devices: list[torch.device],
+    p=None,
+    raw_opt=None,
+) -> dict[torch.device, int]:
+    """Resolve per-device explicit usable VRAM caps in bytes matching *devices* order."""
+    devs = [torch.device(d) if isinstance(d, str) else d for d in (devices or ()) if d is not None]
+    parsed = resolve_max_vram_per_gpu_list(devs, p=p, raw_opt=raw_opt)
+    if not parsed:
+        return {}
+    return {dev: int(cap) for dev, cap in zip(devs, parsed) if cap is not None}
+
+
+def _query_usable_gpu_budgets(
+    devices: list[torch.device],
+    *,
+    p=None,
+    reserve_bytes: int | None = None,
+    free_memory_fn=None,
+    max_vram_per_gpu_bytes=None,
+) -> tuple[list[int | None], bool]:
+    """Return ``(per_device_usable_budgets, known_budgets)`` without initializing CUDA.
+
+    Each entry is an ``int`` byte budget when known (from real initialized CUDA free memory,
+    mocked ``get_free_memory`` / ``free_memory_fn``, or explicit ``multigpu_max_vram_per_gpu_gb``),
+    or ``None`` when unknown (e.g. CPU-only tests without CUDA and without explicit caps).
+    """
+    devs = [torch.device(d) if isinstance(d, str) else d for d in (devices or ()) if d is not None]
+    if not devs:
+        return ([], False)
+
+    res_b = vram_pool_reserve_bytes() if reserve_bytes is None else max(0, int(reserve_bytes))
+    caps = (
+        max_vram_per_gpu_bytes
+        if max_vram_per_gpu_bytes is not None
+        else resolve_max_vram_per_gpu_list(devs, p=p)
+    )
+    gfm = comfy.model_management.get_free_memory
+    is_real_gfm = (
+        getattr(gfm, "__module__", None) == "comfy.model_management"
+        and getattr(gfm, "__name__", None) == "get_free_memory"
+    )
+    cuda_ready = bool(torch.cuda.is_initialized() and torch.cuda.is_available())
+
+    def _cap_at(dev: torch.device, idx: int) -> int | None:
+        if caps is None:
+            return None
+        if isinstance(caps, int):
+            return caps if caps > 0 else None
+        if isinstance(caps, dict):
+            val = caps.get(dev)
+            if val is None:
+                val = caps.get(str(dev))
+            return int(val) if (val is not None and int(val) > 0) else None
+        if isinstance(caps, (list, tuple)):
+            if not caps:
+                return None
+            val = caps[0] if len(caps) == 1 else (caps[idx] if idx < len(caps) else None)
+            return int(val) if (val is not None and int(val) > 0) else None
+        return None
+
+    budgets: list[int | None] = []
+    for idx, dev in enumerate(devs):
+        cap = _cap_at(dev, idx)
+        usable: int | None = None
+        if free_memory_fn is not None:
+            usable = max(0, int(free_memory_fn(dev)) - res_b)
+        elif not is_real_gfm:
+            try:
+                usable = max(0, int(gfm(dev)) - res_b)
+            except Exception:
+                usable = None
+        elif dev.type == "cuda":
+            if cuda_ready:
+                try:
+                    usable = max(0, int(gfm(dev)) - res_b)
+                except Exception:
+                    usable = None
+        elif dev.type not in ("cpu", "meta"):
+            try:
+                usable = max(0, int(gfm(dev)) - res_b)
+            except Exception:
+                usable = None
+
+        if cap is not None:
+            usable = min(usable, cap) if usable is not None else cap
+        budgets.append(usable)
+
+    return (budgets, any(b is not None for b in budgets))
+
+
+def _estimate_model_bytes(target_obj) -> int:
+    """Estimate total model weight size in bytes for a ModelPatcher, CLIP wrapper, or nn.Module."""
+    if target_obj is None:
+        return 0
+    patcher = getattr(target_obj, "patcher", None)
+    size_owner = patcher if patcher is not None else target_obj
+    size_fn = getattr(size_owner, "model_size", None)
+    if callable(size_fn):
+        try:
+            sz = int(size_fn())
+            if sz > 0:
+                return sz
+        except Exception:
+            pass
+    inner = (
+        getattr(size_owner, "model", None)
+        or getattr(target_obj, "cond_stage_model", None)
+        or target_obj
+    )
+    if isinstance(inner, torch.nn.Module):
+        try:
+            return max(0, int(comfy.model_management.module_size(inner)))
+        except Exception:
+            return 0
+    return 0
+
+
+def _estimate_tp_rank_weights(devices: list[torch.device], *, p=None, role: str = "diffusion") -> list[float]:
+    k = len(devices)
+    if k == 0:
+        return []
+    b_mode, custom_weights = _resolve_tp_balance_and_weights(p if role == "diffusion" else None, num_devices=k)
+    if custom_weights is not None and len(custom_weights) == k:
+        raw_w = [max(1e-6, float(w)) for w in custom_weights]
+    elif b_mode == "uniform":
+        raw_w = [1.0] * k
+    else:
+        cuda_ready = bool(torch.cuda.is_initialized() and torch.cuda.is_available())
+        raw_w = []
+        for dev in devices:
+            if getattr(dev, "type", None) == "cuda" and cuda_ready:
+                try:
+                    total = float(getattr(torch.cuda.get_device_properties(dev), "total_memory", 0) or 0)
+                    if total > 0:
+                        raw_w.append(total)
+                        continue
+                except Exception:
+                    pass
+            raw_w.append(1.0)
+        if len(set(raw_w)) <= 1:
+            raw_w = [1.0] * k
+    w_sum = sum(raw_w) or float(k)
+    return [w / w_sum for w in raw_w]
+
+
+def _should_fallback_from_tp(
+    target_obj,
+    shard_devices: list[torch.device],
+    *,
+    p=None,
+    role: str = "diffusion",
+    free_memory_fn=None,
+) -> tuple[bool, str]:
+    """Return ``(should_fallback, reason)`` when TP cannot stay resident under active CPU offload mode."""
+    cpu_offload = resolve_cpu_offload_mode(p if role == "diffusion" else None)
+    if cpu_offload == "off":
+        return (False, "")
+    if cpu_offload == "force_hybrid":
+        return (True, "multigpu_cpu_offload_mode is Force Hybrid (Tensor Parallel requires full GPU residency)")
+
+    budgets, known_budgets = _query_usable_gpu_budgets(
+        shard_devices,
+        p=p if role == "diffusion" else None,
+        free_memory_fn=free_memory_fn,
+    )
+    if not known_budgets:
+        return (False, "")
+
+    model_bytes = _estimate_model_bytes(target_obj)
+    if model_bytes <= 0:
+        return (False, "")
+
+    if all(b is not None for b in budgets):
+        total_usable = sum(int(b) for b in budgets if b is not None)
+        if model_bytes > total_usable:
+            return (
+                True,
+                f"model ({model_bytes / (1024 ** 3):.2f} GiB) exceeds combined usable GPU VRAM ({total_usable / (1024 ** 3):.2f} GiB)",
+            )
+
+    weights = _estimate_tp_rank_weights(shard_devices, p=p, role=role)
+    for r, (dev, budget_r, w_r) in enumerate(zip(shard_devices, budgets, weights)):
+        if budget_r is None:
+            continue
+        est_rank_bytes = int(model_bytes * w_r)
+        if est_rank_bytes > budget_r:
+            return (
+                True,
+                f"estimated TP rank {r} on {dev} ({est_rank_bytes / (1024 ** 3):.2f} GiB) exceeds usable GPU budget ({budget_r / (1024 ** 3):.2f} GiB)",
+            )
+    return (False, "")
+
+
+def _tp_plan_exceeds_budgets(
+    tp_plan,
+    shard_devices: list[torch.device],
+    *,
+    p=None,
+    role: str = "diffusion",
+) -> tuple[bool, str]:
+    """Post-build check verifying built TP shard bytes fit known per-GPU budgets."""
+    if tp_plan is None or len(set(shard_devices)) != len(shard_devices):
+        return (False, "")
+    cpu_offload = resolve_cpu_offload_mode(p if role == "diffusion" else None)
+    if cpu_offload == "off":
+        return (False, "")
+    budgets, known_budgets = _query_usable_gpu_budgets(
+        shard_devices,
+        p=p if role == "diffusion" else None,
+    )
+    if not known_budgets:
+        return (False, "")
+    dev_bytes = getattr(tp_plan, "device_bytes", None)
+    if callable(dev_bytes):
+        dev_bytes = dev_bytes()
+    if not isinstance(dev_bytes, dict) or not dev_bytes:
+        return (False, "")
+    for r, (dev, budget_r) in enumerate(zip(shard_devices, budgets)):
+        if budget_r is None:
+            continue
+        actual_r = int(dev_bytes.get(dev, 0) or 0)
+        if actual_r > budget_r:
+            return (
+                True,
+                f"built TP rank {r} on {dev} ({actual_r / (1024 ** 3):.2f} GiB) exceeds usable GPU budget ({budget_r / (1024 ** 3):.2f} GiB)",
+            )
+    return (False, "")
+
+
 def resolve_shard_devices(primary_device=None, raw_opt=None, exclude_devices=()) -> list[torch.device]:
     """Resolve ordered, deduplicated GPU devices for MultiGPU VRAM sharding."""
     gpus = visible_gpu_devices()
@@ -701,23 +1072,31 @@ def resolve_effective_shard_mode(
         return ("off", [])
 
     if mode == "auto_overflow":
-        if model_bytes is None and unet is not None and callable(getattr(unet, "model_size", None)):
-            try:
-                model_bytes = int(unet.model_size())
-            except Exception:
-                model_bytes = None
-        if free_primary_bytes is None:
-            if getattr(primary, "type", None) != "cuda" or (torch.cuda.is_initialized() and torch.cuda.is_available()):
+        if resolve_cpu_offload_mode(p) != "force_hybrid":
+            if model_bytes is None and unet is not None and callable(getattr(unet, "model_size", None)):
                 try:
-                    free_primary_bytes = int(comfy.model_management.get_free_memory(primary))
+                    model_bytes = int(unet.model_size())
                 except Exception:
-                    free_primary_bytes = None
-        if (
-            model_bytes is not None
-            and free_primary_bytes is not None
-            and (model_bytes + vram_pool_reserve_bytes() <= free_primary_bytes)
-        ):
-            return ("off", [])
+                    model_bytes = None
+            if free_primary_bytes is None:
+                if getattr(primary, "type", None) != "cuda" or (torch.cuda.is_initialized() and torch.cuda.is_available()):
+                    try:
+                        free_primary_bytes = int(comfy.model_management.get_free_memory(primary))
+                    except Exception:
+                        free_primary_bytes = None
+            caps = resolve_max_vram_per_gpu_list(devices, p=p)
+            primary_cap = caps[0] if caps else None
+            primary_usable: int | None = None
+            if free_primary_bytes is not None:
+                primary_usable = max(0, free_primary_bytes - vram_pool_reserve_bytes())
+            if primary_cap is not None:
+                primary_usable = min(primary_usable, primary_cap) if primary_usable is not None else primary_cap
+            if (
+                model_bytes is not None
+                and primary_usable is not None
+                and model_bytes <= primary_usable
+            ):
+                return ("off", [])
 
     fam_name = _infer_model_family_name(p, unet, family=family)
     eff_supports_pp = bool(supports_pp) if supports_pp is not None else _model_supports_pp(fam_name, unet, family=family)
@@ -794,11 +1173,29 @@ def wants_classic_patcher(role: str = "diffusion") -> bool:
         opts = shared.opts
     except Exception:
         return False
+    cpu_offload = normalize_cpu_offload_mode(
+        getattr(opts, "multigpu_cpu_offload_mode", "Auto (Overflow to CPU)")
+    )
     r = str(role or "diffusion").strip().lower()
     if r in ("text_encoder", "te", "clip"):
-        return normalize_te_shard_mode(getattr(opts, "multigpu_te_shard_mode", "Off")) != "off"
+        te_mode = normalize_te_shard_mode(getattr(opts, "multigpu_te_shard_mode", "Off"))
+        if te_mode == "off":
+            return False
+        if cpu_offload == "off":
+            return True
+        if cpu_offload == "force_hybrid":
+            return False
+        # Preserve Dynamic VRAM for TE PP / Auto so hybrid_vbar stays active on overflow;
+        # apply_te_pipeline_parallel converts to classic delegate when the model fits on GPUs.
+        return te_mode == "tp"
     mode = normalize_shard_mode(getattr(opts, "multigpu_shard_mode", "Off"))
-    return mode in ("tier2", "tier3")
+    if cpu_offload == "off":
+        return mode in ("tier2", "tier3")
+    if cpu_offload == "force_hybrid":
+        return False
+    # Preserve Dynamic VRAM for Tier 2 PP so hybrid_vbar stays active on overflow;
+    # apply_pipeline_parallel converts to classic delegate when the model fits on GPUs.
+    return mode == "tier3"
 
 
 def ensure_classic_patcher_for_sharding(unet):
@@ -1373,12 +1770,24 @@ def _apply_tier1_vram_pool(p, unet, shard_devices, *, want_compile: bool | None 
     pool_devices = [d for d in shard_devices if d != primary] if primary is not None else list(shard_devices[1:])
     if not pool_devices:
         return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
-    sharded = apply_fn(unet, pool_devices, reserve_bytes=vram_pool_reserve_bytes(), p=p)
+    call_kw: dict[str, Any] = {"reserve_bytes": vram_pool_reserve_bytes(), "p": p}
+    try:
+        sig_p = inspect.signature(apply_fn).parameters
+        has_var_kw = any(v.kind == inspect.Parameter.VAR_KEYWORD for v in sig_p.values())
+        if "max_vram_per_gpu_bytes" in sig_p or has_var_kw:
+            ordered_devs = ([primary] + pool_devices) if primary is not None else list(shard_devices)
+            call_kw["max_vram_per_gpu_bytes"] = resolve_max_vram_per_gpu_list(ordered_devs, p=p)
+        if "cpu_offload_mode" in sig_p or has_var_kw:
+            call_kw["cpu_offload_mode"] = resolve_cpu_offload_mode(p)
+    except (TypeError, ValueError):
+        pass
+    sharded = apply_fn(unet, pool_devices, **call_kw)
     if sharded is None:
         return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
     plan = getattr(sharded, "peer_offload_plan", None)
     overflow = getattr(plan, "overflow_blocks", None) if plan is not None else None
-    if plan is not None and overflow:
+    cpu_spill = getattr(plan, "cpu_spill_modules", None) if plan is not None else None
+    if plan is not None and (overflow or cpu_spill):
         active_devs = None
         if callable(getattr(plan, "active_devices", None)):
             try:
@@ -1501,6 +1910,41 @@ def _clear_active_diffusion_sharding(unet):
             if dm is not None and getattr(dm, "_is_tp_wrapper", False) and not any(w is dm for w in dead_tp_wrappers):
                 dead_tp_wrappers.append(dm)
 
+    # Evict active/retired sharded entries from comfy.model_management.current_loaded_models
+    # BEFORE unshard_* touches tensors so peer weights offload cleanly to CPU without spiking primary VRAM.
+    has_active_sharding = state is not None or any(
+        getattr(t, "tp_wrapper", None) is not None
+        or getattr(t, "shard_plan", None) is not None
+        or getattr(t, "peer_offload_plan", None) is not None
+        or bool(getattr(t, "peer_backup", None))
+        for t in targets
+    )
+    if cached is not None or has_active_sharding:
+        try:
+            import comfy.model_management as _mm
+            target_inners = {
+                id(getattr(t, "model", None))
+                for t in targets
+                if getattr(t, "model", None) is not None
+            }
+            removed_any = False
+            for lm in list(_mm.current_loaded_models):
+                lm_model = getattr(lm, "model", None)
+                lm_inner = getattr(lm_model, "model", None)
+                same_sharded = (
+                    (cached is not None and (lm_model is cached or (lm_model is not None and lm_model == cached)))
+                    or (lm_inner is not None and id(lm_inner) in target_inners)
+                )
+                if same_sharded and (has_active_sharding or lm_model is not unet):
+                    lm.model_unload()
+                    if lm in _mm.current_loaded_models:
+                        _mm.current_loaded_models.remove(lm)
+                    removed_any = True
+            if removed_any:
+                _mm.soft_empty_cache()
+        except Exception as exc:
+            logger.debug("MultiGPU: unloading retired sharded patcher skipped (%s).", exc)
+
     for target in targets:
         try:
             from modules_forge import torch_compile
@@ -1564,29 +2008,6 @@ def _clear_active_diffusion_sharding(unet):
                 except Exception:
                     pass
 
-    # Evict retired sharded clone from comfy.model_management.current_loaded_models so peer VRAM frees immediately.
-    if cached is not None and cached is not unet:
-        try:
-            import comfy.model_management as _mm
-            cached_inner = getattr(cached, "model", None)
-            removed_any = False
-            for lm in list(_mm.current_loaded_models):
-                lm_model = getattr(lm, "model", None)
-                same_sharded = (
-                    lm_model is cached
-                    or (lm_model is not None and lm_model == cached)
-                    or (cached_inner is not None and getattr(lm_model, "model", None) is cached_inner)
-                )
-                if same_sharded and lm_model is not unet:
-                    lm.model_unload()
-                    if lm in _mm.current_loaded_models:
-                        _mm.current_loaded_models.remove(lm)
-                    removed_any = True
-            if removed_any:
-                _mm.soft_empty_cache()
-        except Exception as exc:
-            logger.debug("MultiGPU: unloading retired sharded patcher skipped (%s).", exc)
-
     _set_active_shard_state(unet, None, extra_anchor=cached)
     return unet
 
@@ -1619,12 +2040,24 @@ def _apply_tier2_pipeline_parallel(p, unet, shard_devices, *, want_compile: bool
         sharded = apply_fn(p, target_unet, shard_devices)
     else:
         microbatch_mode = _resolve_pp_microbatch_mode(p)
+        call_kw = {
+            "reserve_bytes": vram_pool_reserve_bytes(),
+            "p": p,
+            "microbatch_mode": microbatch_mode,
+        }
+        try:
+            sig_p = inspect.signature(apply_fn).parameters
+            has_var_kw = any(v.kind == inspect.Parameter.VAR_KEYWORD for v in sig_p.values())
+            if "max_vram_per_gpu_bytes" in sig_p or has_var_kw:
+                call_kw["max_vram_per_gpu_bytes"] = resolve_max_vram_per_gpu_list(shard_devices, p=p)
+            if "cpu_offload_mode" in sig_p or has_var_kw:
+                call_kw["cpu_offload_mode"] = resolve_cpu_offload_mode(p)
+        except (TypeError, ValueError):
+            pass
         sharded = apply_fn(
             unet,
             shard_devices,
-            reserve_bytes=vram_pool_reserve_bytes(),
-            p=p,
-            microbatch_mode=microbatch_mode,
+            **call_kw,
         )
 
     if sharded is None:
@@ -1683,6 +2116,14 @@ def _apply_tier2_pipeline_parallel(p, unet, shard_devices, *, want_compile: bool
 def _apply_tier3_tensor_parallel(p, unet, shard_devices, *, want_compile: bool | None = None):
     mod_name = "modules_forge.tp_sharding"
     display_name = "Tensor Parallel (Tier 3)"
+    fallback_tp, fb_reason = _should_fallback_from_tp(unet, shard_devices, p=p, role="diffusion")
+    if fallback_tp:
+        logger.warning(
+            "MultiGPU: Tensor Parallel (Tier 3) cannot stay resident on GPUs (%s); "
+            "automatically falling back to Pipeline Parallel (Tier 2) / Virtual VRAM Pool (Tier 1) with CPU offload.",
+            fb_reason,
+        )
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
     try:
         mod = importlib.import_module(mod_name)
     except ImportError:
@@ -1728,6 +2169,21 @@ def _apply_tier3_tensor_parallel(p, unet, shard_devices, *, want_compile: bool |
 
     if sharded is None:
         logger.warning("MultiGPU: Tensor Parallel (Tier 3) declined to shard; downgrading to Pipeline Parallel (Tier 2).")
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
+
+    post_ovf, post_reason = _tp_plan_exceeds_budgets(getattr(sharded, "tp_plan", None), shard_devices, p=p, role="diffusion")
+    if post_ovf:
+        unshard_fn = getattr(mod, "unshard_tp_model", None)
+        if callable(unshard_fn):
+            try:
+                unshard_fn(sharded)
+            except Exception:
+                pass
+        logger.warning(
+            "MultiGPU: Tensor Parallel (Tier 3) cannot stay resident on GPUs (%s); "
+            "automatically falling back to Pipeline Parallel (Tier 2) / Virtual VRAM Pool (Tier 1) with CPU offload.",
+            post_reason,
+        )
         return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
 
     # Upgrade or apply per-rank TP torch.compile independently of whether the previous
@@ -1786,15 +2242,24 @@ def _desired_shard_signature(p, unet, tier: str, shard_devices: list[torch.devic
     patches_uuid = getattr(unet, "patches_uuid", None)
     obj_patches = getattr(unet, "object_patches", None)
     ms_patch_id = id(obj_patches["model_sampling"]) if isinstance(obj_patches, dict) and "model_sampling" in obj_patches else None
+    cpu_offload = resolve_cpu_offload_mode(p)
+    max_vram_norm = normalize_max_vram_per_gpu_option(_raw_max_vram_per_gpu_opt(p))
     if tier == "tier1":
-        submode = (vram_pool_reserve_bytes(), os.environ.get("REFORGE_VRAM_POOL_PRIMARY_CAP_MB", "").strip())
+        submode = (vram_pool_reserve_bytes(), os.environ.get("REFORGE_VRAM_POOL_PRIMARY_CAP_MB", "").strip(), cpu_offload, max_vram_norm)
     elif tier == "tier2":
-        submode = (vram_pool_reserve_bytes(), _resolve_pp_microbatch_mode(p))
+        submode = (vram_pool_reserve_bytes(), _resolve_pp_microbatch_mode(p), cpu_offload, max_vram_norm)
     elif tier == "tier3":
         b_mode, c_weights = _resolve_tp_balance_and_weights(p, num_devices=len(shard_devices))
-        submode = (b_mode, tuple(c_weights) if c_weights is not None else None)
+        submode = (
+            b_mode,
+            tuple(c_weights) if c_weights is not None else None,
+            cpu_offload,
+            max_vram_norm,
+            vram_pool_reserve_bytes() if cpu_offload != "off" else None,
+            _resolve_pp_microbatch_mode(p) if cpu_offload != "off" else None,
+        )
     else:
-        submode = None
+        submode = (cpu_offload, max_vram_norm)
     return (tier, devs_key, submode, patches_uuid, ms_patch_id)
 
 
@@ -2350,11 +2815,27 @@ def apply_te_sharding(clip, family=None):
         return clip
 
     is_win = sys.platform == "win32"
+    cpu_offload_mode = resolve_cpu_offload_mode()
+    max_vram_list = resolve_max_vram_per_gpu_list(devices)
+    allow_tp_post_overflow_fallback = False
     if mode == "auto":
         p2p_ok = all(can_p2p(a, b) for a in devices for b in devices if a != b)
         candidates = ("tp", "pp") if (_is_nccl_available(is_win) and p2p_ok) else ("pp", "tp")
     else:
         candidates = (mode,)
+
+    if "tp" in candidates and cpu_offload_mode != "off":
+        fallback_tp, fb_reason = _should_fallback_from_tp(clip, devices, p=None, role="text_encoder")
+        if fallback_tp:
+            logger.warning(
+                "MultiGPU TE: Tensor Parallel cannot stay resident on GPUs (%s); "
+                "automatically falling back to Pipeline Parallel with CPU offload.",
+                fb_reason,
+            )
+            candidates = ("pp",)
+        elif mode == "tp":
+            candidates = ("tp", "pp")
+            allow_tp_post_overflow_fallback = True
 
     backend_map = {
         "pp": (("modules_forge.pp_text_encoders", "modules_forge.pipeline_parallel"), ("apply_te_pipeline_parallel", "apply_te_sharding", "apply_te")),
@@ -2362,7 +2843,10 @@ def apply_te_sharding(clip, family=None):
     }
     orig_clip = clip
     classic_clip = None
+    tp_overflowed = False
     for cand in candidates:
+        if cand == "pp" and allow_tp_post_overflow_fallback and not tp_overflowed:
+            break
         mod_names, fn_names = backend_map[cand]
         for mod_name in mod_names:
             try:
@@ -2372,24 +2856,34 @@ def apply_te_sharding(clip, family=None):
             apply_fn = next((getattr(mod, fn, None) for fn in fn_names if callable(getattr(mod, fn, None))), None)
             if apply_fn is None:
                 continue
-            target_clip = classic_clip if classic_clip is not None else orig_clip
-            target_patcher = getattr(target_clip, "patcher", None)
-            if target_patcher is not None and callable(getattr(target_patcher, "is_dynamic", None)) and target_patcher.is_dynamic():
-                classic_patcher = ensure_classic_patcher_for_sharding(target_patcher)
-                if classic_patcher is not target_patcher:
-                    target_clip = target_clip.clone() if callable(getattr(target_clip, "clone", None)) else copy.copy(target_clip)
-                    target_clip.patcher = classic_patcher
-                    if hasattr(target_clip, "cond_stage_model"):
-                        target_clip.cond_stage_model = classic_patcher.model
-                classic_clip = target_clip
-            call_kwargs = {"family": family}
+            if cand == "tp":
+                target_clip = classic_clip if classic_clip is not None else orig_clip
+                target_patcher = getattr(target_clip, "patcher", None)
+                if target_patcher is not None and callable(getattr(target_patcher, "is_dynamic", None)) and target_patcher.is_dynamic():
+                    classic_patcher = ensure_classic_patcher_for_sharding(target_patcher)
+                    if classic_patcher is not target_patcher:
+                        target_clip = target_clip.clone() if callable(getattr(target_clip, "clone", None)) else copy.copy(target_clip)
+                        target_clip.patcher = classic_patcher
+                        if hasattr(target_clip, "cond_stage_model"):
+                            target_clip.cond_stage_model = classic_patcher.model
+                    classic_clip = target_clip
+            else:
+                # Preserve Dynamic VRAM on orig_clip for TE PP so hybrid_vbar stays available
+                # on overflow; apply_te_pipeline_parallel converts to classic delegate when it fits.
+                target_clip = orig_clip
+            call_kwargs: dict[str, Any] = {"family": family}
             try:
                 sig = inspect.signature(apply_fn)
                 has_var_kw = any(
                     param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
                 )
-                if cand == "pp" and ("reserve_bytes" in sig.parameters or has_var_kw):
-                    call_kwargs["reserve_bytes"] = vram_pool_reserve_bytes()
+                if cand == "pp":
+                    if "reserve_bytes" in sig.parameters or has_var_kw:
+                        call_kwargs["reserve_bytes"] = vram_pool_reserve_bytes()
+                    if "max_vram_per_gpu_bytes" in sig.parameters or has_var_kw:
+                        call_kwargs["max_vram_per_gpu_bytes"] = max_vram_list
+                    if "cpu_offload_mode" in sig.parameters or has_var_kw:
+                        call_kwargs["cpu_offload_mode"] = cpu_offload_mode
                 if cand == "tp" and ("balance_mode" in sig.parameters or has_var_kw):
                     b_mode, c_weights = _resolve_tp_balance_and_weights(num_devices=len(devices))
                     call_kwargs["balance_mode"] = b_mode
@@ -2414,6 +2908,27 @@ def apply_te_sharding(clip, family=None):
                 if mode == "auto":
                     continue
                 return orig_clip
+            if cand == "tp" and cpu_offload_mode != "off":
+                post_ovf, post_reason = _tp_plan_exceeds_budgets(
+                    getattr(getattr(sharded, "patcher", None), "tp_plan", None),
+                    devices,
+                    p=None,
+                    role="text_encoder",
+                )
+                if post_ovf:
+                    unshard_fn = getattr(mod, "unshard_tp_model", None)
+                    if callable(unshard_fn):
+                        try:
+                            unshard_fn(sharded)
+                        except Exception:
+                            pass
+                    logger.warning(
+                        "MultiGPU TE: Tensor Parallel cannot stay resident on GPUs (%s); "
+                        "automatically falling back to Pipeline Parallel with CPU offload.",
+                        post_reason,
+                    )
+                    tp_overflowed = True
+                    break
             _log_multigpu_vram_summary(f"te_{cand}", devices)
             return sharded
     logger.info("MultiGPU: Text Encoder %s sharding backend is not yet available; continuing without TE sharding.", mode)
@@ -2471,6 +2986,12 @@ def load_settings() -> dict[str, Any]:
             out["multigpu_te_shard_mode"] = te_shard_mode
             out["multigpu_shard_devices"] = normalize_shard_devices_option(
                 getattr(shared.opts, "multigpu_shard_devices", "Auto (All GPUs)")
+            )
+            out["multigpu_cpu_offload_mode"] = normalize_cpu_offload_mode(
+                getattr(shared.opts, "multigpu_cpu_offload_mode", "Auto (Overflow to CPU)")
+            )
+            out["multigpu_max_vram_per_gpu_gb"] = normalize_max_vram_per_gpu_option(
+                getattr(shared.opts, "multigpu_max_vram_per_gpu_gb", "")
             )
             if te_shard_mode in ("tp", "auto"):
                 out["multigpu_tp_balance"] = normalize_tp_balance_setting(

@@ -85,6 +85,8 @@ class _FallbackPPShardPlan:
     prelude_modules: list[str] = field(default_factory=list)
     epilogue_modules: list[str] = field(default_factory=list)
     hybrid_vbar: bool = False
+    device_budgets: dict[torch.device, int] = field(default_factory=dict)
+    stage_budgets: list[int] = field(default_factory=list)
 
     def device_for(self, module_name: str, default: torch.device | None = None) -> torch.device:
         name = module_name or ""
@@ -354,39 +356,88 @@ def supports_pp_text_encoder(clip_or_model: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _resolve_te_device_cap(cap_spec: Any, device: torch.device, idx: int) -> int | None:
+    if cap_spec is None:
+        return None
+    if isinstance(cap_spec, int):
+        return cap_spec if cap_spec > 0 else None
+    if isinstance(cap_spec, dict):
+        val = cap_spec.get(device)
+        if val is None:
+            val = cap_spec.get(str(device))
+        return int(val) if (val is not None and int(val) > 0) else None
+    if isinstance(cap_spec, (list, tuple)):
+        if not cap_spec:
+            return None
+        val = cap_spec[0] if len(cap_spec) == 1 else (cap_spec[idx] if 0 <= idx < len(cap_spec) else None)
+        return int(val) if (val is not None and int(val) > 0) else None
+    return None
+
+
 def _query_free_budgets(
     stage_devices: list[torch.device],
     total_model_bytes: int,
     reserve_bytes: int,
     free_memory_fn: Callable[[torch.device], int] | None,
-) -> tuple[list[int], bool]:
+    max_vram_per_gpu_bytes: Any = None,
+) -> tuple[list[int], dict[torch.device, int], bool]:
     budgets: list[int] = []
-    known = True
+    device_budgets: dict[torch.device, int] = {}
+    any_known = False
+    all_known = True
+    any_explicit_cap = False
     cuda_ready = bool(torch.cuda.is_initialized() and torch.cuda.is_available())
-    fallback_free = max(total_model_bytes * 2, 16 * 1024 ** 3) + reserve_bytes
+    gfm = comfy.model_management.get_free_memory
+    is_real_gfm = (
+        getattr(gfm, "__module__", None) == "comfy.model_management"
+        and getattr(gfm, "__name__", None) == "get_free_memory"
+    )
+    fallback_free = max(total_model_bytes * 2, 16 * 1024 ** 3)
 
-    for dev in stage_devices:
+    for idx, dev in enumerate(stage_devices):
+        cap = _resolve_te_device_cap(max_vram_per_gpu_bytes, dev, idx)
+        dev_known = False
+        usable = fallback_free
         if free_memory_fn is not None:
-            raw_free = int(free_memory_fn(dev))
+            usable = max(0, int(free_memory_fn(dev)) - reserve_bytes)
+            dev_known = True
+        elif not is_real_gfm:
+            try:
+                usable = max(0, int(gfm(dev)) - reserve_bytes)
+                dev_known = True
+            except Exception:
+                usable = fallback_free
+                dev_known = False
         elif dev.type == "cuda":
             if cuda_ready:
                 try:
-                    raw_free = int(comfy.model_management.get_free_memory(dev))
+                    usable = max(0, int(gfm(dev)) - reserve_bytes)
+                    dev_known = True
                 except Exception:
-                    raw_free = fallback_free
-                    known = False
-            else:
-                # Never initialize CUDA in offline / CPU-only contexts.
-                raw_free = fallback_free
-                known = False
+                    usable = fallback_free
+                    dev_known = False
         else:
             try:
-                raw_free = int(comfy.model_management.get_free_memory(dev))
+                usable = max(0, int(gfm(dev)) - reserve_bytes)
+                dev_known = True
             except Exception:
-                raw_free = fallback_free
-                known = False
-        budgets.append(max(0, raw_free - reserve_bytes))
-    return budgets, known
+                usable = fallback_free
+                dev_known = False
+
+        if cap is not None:
+            any_explicit_cap = True
+            usable = min(usable, cap) if dev_known else cap
+            dev_known = True
+
+        budgets.append(usable)
+        if dev_known:
+            any_known = True
+            device_budgets[dev] = usable
+        else:
+            all_known = False
+
+    known = bool(any_known and (all_known or any_explicit_cap))
+    return budgets, device_budgets, known
 
 
 def build_te_pp_plan(
@@ -395,6 +446,8 @@ def build_te_pp_plan(
     *,
     reserve_bytes: int | None = DEFAULT_RESERVE_BYTES,
     free_memory_fn: Callable[[torch.device], int] | None = None,
+    max_vram_per_gpu_bytes: Any = None,
+    cpu_offload_mode: str = "auto",
 ):
     """Build a byte-weighted Pipeline Parallel shard plan for a standalone LLM Text Encoder.
 
@@ -508,7 +561,13 @@ def build_te_pp_plan(
     total_model_bytes = prelude_bytes + sum(block_bytes) + epilogue_bytes
 
     eff_reserve = DEFAULT_RESERVE_BYTES if reserve_bytes is None else max(0, int(reserve_bytes))
-    free_budgets, known_budgets = _query_free_budgets(devices, total_model_bytes, eff_reserve, free_memory_fn)
+    free_budgets, device_budgets, known_budgets = _query_free_budgets(
+        devices,
+        total_model_bytes,
+        eff_reserve,
+        free_memory_fn,
+        max_vram_per_gpu_bytes=max_vram_per_gpu_bytes,
+    )
 
     plan_cls, partition_fn = _resolve_pp_primitives()
     stage_ranges = partition_fn(
@@ -520,8 +579,11 @@ def build_te_pp_plan(
     )
 
     device_bytes: dict[torch.device, int] = {d: 0 for d in devices}
+    stage_bytes: list[int] = [0] * len(devices)
     device_bytes[d_0] += prelude_bytes
     device_bytes[d_last] += epilogue_bytes
+    stage_bytes[0] += prelude_bytes
+    stage_bytes[-1] += epilogue_bytes
 
     for stage_idx, (start, end) in enumerate(stage_ranges):
         dev = devices[stage_idx]
@@ -532,8 +594,16 @@ def build_te_pp_plan(
             if "layer_scalar" in getattr(layer_mod, "_buffers", {}):
                 module_device_map[f"{lpath}.layer_scalar"] = dev
             device_bytes[dev] += block_bytes[layer_idx]
+            stage_bytes[stage_idx] += block_bytes[layer_idx]
 
-    hybrid_vbar = bool(known_budgets and sum(free_budgets) > 0 and total_model_bytes > sum(free_budgets))
+    per_stage_overflow = any(stage_bytes[k] > free_budgets[k] for k in range(len(devices)))
+    eff_offload = str(cpu_offload_mode or "auto").strip().lower()
+    if eff_offload == "off":
+        hybrid_vbar = False
+    elif eff_offload == "force_hybrid":
+        hybrid_vbar = True
+    else:
+        hybrid_vbar = bool(known_budgets and (total_model_bytes > sum(free_budgets) or per_stage_overflow))
 
     return _construct_plan(
         plan_cls,
@@ -545,6 +615,8 @@ def build_te_pp_plan(
         prelude_modules=prelude_modules,
         epilogue_modules=epilogue_modules,
         hybrid_vbar=hybrid_vbar,
+        device_budgets=device_budgets,
+        stage_budgets=list(free_budgets) if known_budgets else [],
     )
 
 
@@ -613,6 +685,8 @@ def apply_te_pipeline_parallel(
     reserve_bytes: int | None = None,
     family: Any = None,
     free_memory_fn: Callable[[torch.device], int] | None = None,
+    max_vram_per_gpu_bytes: Any = None,
+    cpu_offload_mode: str | None = None,
 ):
     """Apply Tier 2 Pipeline Parallelism to a standalone LLM Text Encoder CLIP wrapper.
 
@@ -656,11 +730,30 @@ def apply_te_pipeline_parallel(
     else:
         eff_reserve = max(0, int(reserve_bytes))
 
+    eff_caps = max_vram_per_gpu_bytes
+    if eff_caps is None:
+        try:
+            from modules_forge import multigpu
+            eff_caps = multigpu.resolve_max_vram_per_gpu_list(devices)
+        except Exception:
+            eff_caps = None
+
+    if cpu_offload_mode is None:
+        try:
+            from modules_forge import multigpu
+            eff_offload = multigpu.resolve_cpu_offload_mode()
+        except Exception:
+            eff_offload = "auto"
+    else:
+        eff_offload = str(cpu_offload_mode).strip().lower()
+
     plan = build_te_pp_plan(
         new_clip,
         devices,
         reserve_bytes=eff_reserve,
         free_memory_fn=free_memory_fn,
+        max_vram_per_gpu_bytes=eff_caps,
+        cpu_offload_mode=eff_offload,
     )
 
     patcher = getattr(new_clip, "patcher", None)
