@@ -538,6 +538,9 @@ def _multigpu_mp_load(self, device_to=None, lowvram_model_memory=0, force_patch_
             self.model._loaded_tp_wrapper = None
             self.model._loaded_tp_plan = None
         if tp_wrapper is not None:
+            claim_fn = getattr(tp_wrapper, "claim_session", None)
+            if callable(claim_fn):
+                claim_fn(self)
             install_fn = getattr(tp_wrapper, "install_target", None)
             if callable(install_fn):
                 install_fn()
@@ -1350,6 +1353,8 @@ def _install_model_patcher() -> None:
         else:
             n.tp_wrapper = None
             n.tp_plan = None
+        if hasattr(self, "attention_kernel"):
+            n.attention_kernel = self.attention_kernel
         return n
 
     MP.clone = _mp_clone
@@ -1516,13 +1521,19 @@ def _install_model_patcher() -> None:
         self.eject_model()
         tp_wrapper = getattr(self, "tp_wrapper", None)
         if tp_wrapper is not None:
-            stop_fn = getattr(tp_wrapper, "stop_pool", None)
-            if callable(stop_fn):
-                stop_fn()
-            if not unpatch_all:
-                restore_fn = getattr(tp_wrapper, "restore_target", None)
-                if callable(restore_fn):
-                    restore_fn()
+            is_owner = (
+                unpatch_all
+                or not callable(getattr(tp_wrapper, "is_session_owner", None))
+                or tp_wrapper.is_session_owner(self)
+            )
+            if is_owner:
+                stop_fn = getattr(tp_wrapper, "stop_pool", None)
+                if callable(stop_fn):
+                    stop_fn()
+                if not unpatch_all:
+                    restore_fn = getattr(tp_wrapper, "restore_target", None)
+                    if callable(restore_fn):
+                        restore_fn()
         if mp.CallbacksMP is not None:
             return _ORIG_MP_DETACH(self, unpatch_all=unpatch_all)
         self.model_patches_to(self.offload_device)

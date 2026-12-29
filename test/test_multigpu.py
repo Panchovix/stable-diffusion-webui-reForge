@@ -1419,6 +1419,79 @@ def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
             assert initialize_util.reload_model_for_te_shard_change() is None
 
 
+def check_multigpu_compile_intent_attention_and_session_ownership():
+    """Verify resolve_attention_kernel precedence, _has_compile_intent across wrapper types, and weak-free session tokens."""
+    import gc
+    import weakref
+    from modules import shared
+    from modules_forge import multigpu, pipeline_parallel, torch_compile as tc, tp_sharding
+
+    # 1. resolve_attention_kernel precedence: sd_model > unet > sharded > parent > non-Automatic Settings
+    p_parent = _fake_patcher("cpu")
+    p_parent.attention_kernel = "sage"
+    p_child = _fake_patcher("cpu")
+    p_child.parent = p_parent
+    sd_none = types.SimpleNamespace()
+    sd_flash = types.SimpleNamespace(attention_kernel="flash")
+    with mock.patch.dict(shared.opts.data, {"attention_kernel": "Automatic"}):
+        assert tc.resolve_attention_kernel(sd_model=sd_flash, unet=p_child) == "flash"
+        assert tc.resolve_attention_kernel(sd_model=sd_none, unet=p_child) == "sage"
+        assert tc.resolve_attention_kernel(sd_model=sd_none, unet=_fake_patcher("cpu")) is None
+    with mock.patch.dict(shared.opts.data, {"attention_kernel": "sage"}):
+        assert tc.resolve_attention_kernel(sd_model=sd_none, unet=_fake_patcher("cpu")) == "sage"
+        # Explicit fallback recorded on patcher must take precedence over Settings
+        p_fb = _fake_patcher("cpu")
+        p_fb.attention_kernel = "pytorch"
+        assert tc.resolve_attention_kernel(sd_model=sd_none, unet=p_fb) == "pytorch"
+
+    # 2. _has_compile_intent recognizes CompiledApplyModel, CompiledPPStages, CompiledTPRanks, and capable+wanted
+    u_plain = _fake_patcher("cpu")
+    u_pp = _fake_patcher("cpu")
+    u_pp.model_options = {tc._PP_COMPILE_META_KEY: tc.CompiledPPStages(None, False)}
+    u_tp = _fake_patcher("cpu")
+    u_tp.model_options = {tc._TP_COMPILE_META_KEY: tc.CompiledTPRanks(None, False)}
+    with mock.patch.dict(shared.opts.data, {"torch_compile": "Command line"}):
+        assert multigpu._has_compile_intent(None, u_plain) is False
+        assert multigpu._has_compile_intent(None, u_pp) is True
+        assert multigpu._has_compile_intent(None, u_tp) is True
+        assert multigpu._has_compile_intent(None, u_plain, prev_state={"patcher": u_tp}) is True
+        assert multigpu._has_compile_intent(types.SimpleNamespace(run_eager=True), u_tp) is False
+    with mock.patch.dict(shared.opts.data, {"torch_compile": "off"}):
+        assert multigpu._has_compile_intent(None, u_tp) is False
+    tc.mark(u_plain, True)
+    with mock.patch.dict(shared.opts.data, {"torch_compile": "on"}):
+        assert multigpu._has_compile_intent(None, u_plain) is True
+
+    # 3. Session ownership tokens on PPExecutor / TPModelWrapper never pin retired patchers
+    dummy_plan = types.SimpleNamespace(stage_devices=[torch.device("cpu")], stage_ranges=[(0, 1)], family="flux")
+    ex = pipeline_parallel.PPExecutor(dummy_plan, types.SimpleNamespace())
+    dummy_tp = tp_sharding.TPModelWrapper(
+        torch.nn.Linear(2, 2),
+        [torch.nn.Linear(2, 2)],
+        types.SimpleNamespace(devices=[torch.device("cpu")], world_size=1),
+        types.SimpleNamespace(family="flux", device_bytes={}),
+    )
+
+    class _DummyPatcher:
+        pass
+
+    p1 = _DummyPatcher()
+    p2 = _DummyPatcher()
+    wr1 = weakref.ref(p1)
+    assert ex.is_session_owner(p1) is True  # unclaimed (gen==0)
+    ex.claim_session(p1)
+    dummy_tp.claim_session(p1)
+    assert ex.is_session_owner(p1) is True and ex.is_session_owner(p2) is False
+    assert dummy_tp.is_session_owner(p1) is True and dummy_tp.is_session_owner(p2) is False
+    ex.claim_session(p2)
+    dummy_tp.claim_session(p2)
+    assert ex.is_session_owner(p1) is False and ex.is_session_owner(p2) is True
+    assert dummy_tp.is_session_owner(p1) is False and dummy_tp.is_session_owner(p2) is True
+    del p1
+    gc.collect()
+    assert wr1() is None
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -1442,6 +1515,7 @@ CHECKS = [
     check_retarget_clears_dual_expert_and_anima38b_cache,
     check_cublas_ops_guards,
     check_te_shard_load_settings_and_reload_on_devices_and_ratio_change,
+    check_multigpu_compile_intent_attention_and_session_ownership,
 ]
 
 

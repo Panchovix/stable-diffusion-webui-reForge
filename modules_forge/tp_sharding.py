@@ -28,6 +28,7 @@ import copy
 import dataclasses
 import functools
 import importlib
+import itertools
 import logging
 import math
 import queue
@@ -2748,6 +2749,7 @@ class TPModelWrapper(nn.Module):
     """
 
     _is_tp_wrapper: bool = True
+    _instance_id_counter = itertools.count(1)
 
     def __init__(
         self,
@@ -2776,6 +2778,8 @@ class TPModelWrapper(nn.Module):
         object.__setattr__(self, "_use_multigpu_pool", False)
         object.__setattr__(self, "_pool_started", False)
         object.__setattr__(self, "_pool_lock", threading.RLock())
+        object.__setattr__(self, "_instance_id", next(TPModelWrapper._instance_id_counter))
+        object.__setattr__(self, "_session_gen", 0)
         object.__setattr__(self, "_loaded_bytes_by_device", dict(tp_plan.device_bytes))
         object.__setattr__(self, "step_submit_count", 0)
 
@@ -2844,6 +2848,36 @@ class TPModelWrapper(nn.Module):
             loaded_bytes.clear()
         object.__setattr__(self, "_target_owner", None)
         object.__setattr__(self, "_target_attr", "")
+
+    def claim_session(self, patcher: Any) -> int:
+        """Transfer active session ownership of this shared TP wrapper to *patcher*."""
+        with self._pool_lock:
+            gen = int(self._session_gen) + 1
+            object.__setattr__(self, "_session_gen", gen)
+        if patcher is not None:
+            tokens = getattr(patcher, "_tp_session_tokens", None)
+            if not isinstance(tokens, dict):
+                tokens = {}
+                try:
+                    patcher._tp_session_tokens = tokens
+                except Exception:
+                    pass
+            if isinstance(tokens, dict):
+                tokens[self._instance_id] = gen
+        return gen
+
+    def is_session_owner(self, patcher: Any) -> bool:
+        """Return True iff *patcher* owns the currently active session of this TP wrapper."""
+        with self._pool_lock:
+            cur_gen = int(self._session_gen)
+        if cur_gen == 0:
+            return True
+        if patcher is None:
+            return False
+        tokens = getattr(patcher, "_tp_session_tokens", None)
+        if not isinstance(tokens, dict):
+            return False
+        return tokens.get(self._instance_id) == cur_gen
 
     def install_target(self) -> None:
         owner = self._target_owner
@@ -3609,11 +3643,15 @@ def _extract_sdnq_sidechannel(patcher: Any) -> dict[str, list[tuple]]:
 def _attach_tp_lifecycle_callbacks(patcher: Any, wrapper: TPModelWrapper) -> None:
     def _on_pre_run(cur_patcher: Any) -> None:
         w = getattr(cur_patcher, "tp_wrapper", None) or (getattr(cur_patcher, "model_options", None) or {}).get("tp_wrapper") or wrapper
+        if callable(getattr(w, "claim_session", None)):
+            w.claim_session(cur_patcher)
         w.install_target()
         w.start_pool()
 
     def _on_cleanup(cur_patcher: Any) -> None:
         w = getattr(cur_patcher, "tp_wrapper", None) or (getattr(cur_patcher, "model_options", None) or {}).get("tp_wrapper") or wrapper
+        if callable(getattr(w, "is_session_owner", None)) and not w.is_session_owner(cur_patcher):
+            return
         try:
             plan = getattr(cur_patcher, "tp_plan", None) or getattr(w, "plan", None)
             active_devs = None
@@ -3629,8 +3667,10 @@ def _attach_tp_lifecycle_callbacks(patcher: Any, wrapper: TPModelWrapper) -> Non
             pass
         w.stop_pool()
 
-    def _on_detach(cur_patcher: Any, _unpatch_all: bool = True) -> None:
+    def _on_detach(cur_patcher: Any, unpatch_all: bool = True) -> None:
         w = getattr(cur_patcher, "tp_wrapper", None) or (getattr(cur_patcher, "model_options", None) or {}).get("tp_wrapper") or wrapper
+        if not unpatch_all and callable(getattr(w, "is_session_owner", None)) and not w.is_session_owner(cur_patcher):
+            return
         w.stop_pool()
         w.restore_target()
 
@@ -3686,6 +3726,8 @@ def apply_tensor_parallel(
         target_patcher = multigpu.ensure_classic_patcher_for_sharding(patcher)
 
     cloned = target_patcher.clone() if callable(getattr(target_patcher, "clone", None)) else copy.copy(target_patcher)
+    if hasattr(target_patcher, "attention_kernel"):
+        cloned.attention_kernel = target_patcher.attention_kernel
     dm = _extract_diffusion_model(cloned)
     if dm is None:
         return None
@@ -3727,6 +3769,7 @@ def apply_tensor_parallel(
     cloned.tp_plan = plan
     cloned.shard_plan = None
     cloned.load_device = norm_devices[0]
+    wrapper.claim_session(cloned)
     if isinstance(getattr(cloned, "model_options", None), dict):
         cloned.model_options["tp_wrapper"] = wrapper
         cloned.model_options["tp_plan"] = plan
@@ -3882,6 +3925,7 @@ def apply_te_tensor_parallel(
         patcher.tp_plan = plan
         patcher.shard_plan = None
         patcher.load_device = norm_devices[0]
+        wrapper.claim_session(patcher)
         if isinstance(getattr(patcher, "model_options", None), dict):
             patcher.model_options["tp_wrapper"] = wrapper
             patcher.model_options["tp_plan"] = plan

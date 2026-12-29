@@ -336,6 +336,7 @@ class CompiledPPStages:
 
     def new_batch(self):
         self.compiled_calls = 0
+        self.eager_reason = None
         self.eager_reasons = []
 
     def clear(self):
@@ -362,6 +363,7 @@ class CompiledTPRanks:
 
     def new_batch(self):
         self.compiled_calls = 0
+        self.eager_reason = None
         self.eager_reasons = []
 
     def clear(self):
@@ -1174,56 +1176,92 @@ def clear_active_sharded_compile(patcher) -> bool:
     return cleared
 
 
-def reconcile(sd_model, cmd_args):
-    """Brings the compile wrapper of the base patcher in line with the settings, before the LoRA clone of the generation"""
-    unet = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
-    if unet is None or not hasattr(unet, "get_wrappers"):
-        return
-    family = getattr(sd_model, "family", None)
-    attn_kernel = getattr(sd_model, "attention_kernel", None) or getattr(unet, "attention_kernel", None)
-    if not wanted(family, cmd_args):
-        state = "off"
-    elif not capable(unet):
-        state = "unsupported"
-    else:
-        state = (settings_key(cmd_args, family), attn_kernel)
-    # each message once per change of state, not per generation
-    if getattr(sd_model, "compile_state", None) == state:
-        if state == "off":
-            clear_active_sharded_compile(unet)
-            for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
-                other = getattr(objects, "unet", None)
-                if other is not None and other is not unet:
-                    _clear_patcher_sharded_compile(other)
-        return
-    sd_model.compile_state = state
-    wrapper = patcher_wrapper(unet)
-    if state == "off":
-        sharded_cleared = clear_active_sharded_compile(unet)
-        if wrapper is not None:
-            unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
-            if isinstance(wrapper, (CompiledPPStages, CompiledTPRanks)):
-                wrapper.clear()
-        if wrapper is not None or sharded_cleared:
-            print("torch.compile: off in Settings, the model runs eager")
-    elif state == "unsupported":
-        clear_active_sharded_compile(unet)
-        print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
-    elif wrapper is None or wrapper.mode != effective_mode(cmd_args) or wrapper.settings != state[0] or getattr(wrapper, "_attention_kernel", attn_kernel) != attn_kernel:
-        if family is not None and not family.compile_verified:
-            print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
-        apply(unet, cmd_args, family)
-        built = patcher_wrapper(unet)
-        if built is not None:
-            built._attention_kernel = attn_kernel
-        if built is None:
-            clear_active_sharded_compile(unet)
-            if wrapper is not None:
-                print("torch.compile: the model runs eager from the next step")
-        elif built is not wrapper:
-            print(f"torch.compile: {built.mode} from the next step")
+def resolve_attention_kernel(sd_model=None, unet=None, sharded=None):
+    """Resolve the active attention kernel from sd_model, base/sharded patchers, parent chain, or explicit Settings."""
+    for obj in (sd_model, unet, sharded):
+        if obj is not None:
+            k = getattr(obj, "attention_kernel", None)
+            if k:
+                return k
+    cur = getattr(unet, "parent", None) if unet is not None else None
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        k = getattr(cur, "attention_kernel", None)
+        if k:
+            return k
+        cur = getattr(cur, "parent", None)
+    if sd_model is not None:
+        for attr in ("forge_objects_original", "forge_objects_after_applying_lora", "forge_objects"):
+            cand = getattr(getattr(sd_model, attr, None), "unet", None)
+            if cand is not None:
+                k = getattr(cand, "attention_kernel", None)
+                if k:
+                    return k
+    try:
+        from modules_forge import attention_kernel
+
+        opt = attention_kernel.option()
+        if opt and opt != "Automatic":
+            return opt
+    except Exception:
+        pass
+    return None
+
+
+def _sharded_tracker_intact(tracker, patcher, expected_settings, expected_mode, expected_attn) -> bool:
+    """Return True iff *tracker* matches the live PP/TP runtime on *patcher* with all compiled runners populated."""
+    if patcher is None:
+        return False
+    opts = getattr(patcher, "model_options", None) or {}
+    if isinstance(tracker, CompiledPPStages):
+        executor = opts.get("pipeline_parallel_executor")
+        if executor is None or tracker.executor is not executor:
+            return False
+        if tracker.settings != expected_settings or tracker.mode != expected_mode:
+            return False
+        if getattr(tracker, "_attention_kernel", expected_attn) != expected_attn:
+            return False
+        stages = getattr(executor, "stages", None) or ()
+        compiled_stages = getattr(executor, "compiled_stages", None) or {}
+        return bool(stages) and all(compiled_stages.get(idx) is not None for idx in range(len(stages)))
+    if isinstance(tracker, CompiledTPRanks):
+        tp_wrapper = getattr(patcher, "tp_wrapper", None) or opts.get("tp_wrapper")
+        if tp_wrapper is None:
+            dm = getattr(getattr(patcher, "model", None), "diffusion_model", None)
+            if getattr(dm, "_is_tp_wrapper", False):
+                tp_wrapper = dm
+        if tp_wrapper is None or tracker.tp_wrapper is not tp_wrapper:
+            return False
+        if tracker.settings != expected_settings or tracker.mode != expected_mode:
+            return False
+        if getattr(tracker, "_attention_kernel", expected_attn) != expected_attn:
+            return False
+        shards = getattr(tp_wrapper, "shards", None) or ()
+        compiled_runners = getattr(tp_wrapper, "compiled_runners", None) or ()
+        return bool(shards) and len(compiled_runners) >= len(shards) and all(compiled_runners[r] is not None for r in range(len(shards)))
+    return False
+
+
+def _active_sharded_patcher(unet):
+    if unet is None:
+        return None, None
+    try:
+        from modules_forge import multigpu
+
+        state = multigpu._get_active_shard_state(unet)
+        if isinstance(state, dict):
+            eff_tier = state.get("eff_tier")
+            cached = state.get("patcher")
+            if eff_tier in ("tier2", "tier3") and cached is not None:
+                return eff_tier, cached
+    except Exception:
+        pass
+    return None, None
+
+
+def _sync_other_patchers(sd_model, unet, target) -> None:
     # a LoRA clone kept from an earlier generation (the LoRA did not change) does not see the base patcher again
-    target = patcher_wrapper(unet)
     for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
         other = getattr(objects, "unet", None)
         if other is None or other is unet or not hasattr(other, "get_wrappers"):
@@ -1250,10 +1288,194 @@ def reconcile(sd_model, cmd_args):
             other.add_wrapper_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY, target)
 
 
-def new_batch(sd_model):
-    wrapper = compiled_wrapper(sd_model)
-    if wrapper is not None:
+def _sync_sharded_tracker_to_active_clones(sd_model, unet, eff_tier: str, tracker) -> None:
+    meta_key = _PP_COMPILE_META_KEY if eff_tier == "tier2" else _TP_COMPILE_META_KEY
+    other_key = _TP_COMPILE_META_KEY if eff_tier == "tier2" else _PP_COMPILE_META_KEY
+    for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
+        other = getattr(objects, "unet", None)
+        if other is None or other is unet:
+            continue
+        opts = getattr(other, "model_options", None)
+        if not isinstance(opts, dict):
+            continue
+        if eff_tier == "tier2" and opts.get("pipeline_parallel_executor") is getattr(tracker, "executor", None):
+            opts[meta_key] = tracker
+            opts.pop(other_key, None)
+            if callable(getattr(other, "remove_wrappers_with_key", None)):
+                other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+        elif eff_tier == "tier3":
+            other_tp = getattr(other, "tp_wrapper", None) or opts.get("tp_wrapper")
+            if other_tp is getattr(tracker, "tp_wrapper", None):
+                opts[meta_key] = tracker
+                opts.pop(other_key, None)
+                if callable(getattr(other, "remove_wrappers_with_key", None)):
+                    other.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+
+
+def reconcile(sd_model, cmd_args):
+    """Brings the compile wrapper of the base patcher in line with the settings, before the LoRA clone of the generation"""
+    unet = getattr(getattr(sd_model, "forge_objects_original", None), "unet", None)
+    if unet is None or not hasattr(unet, "get_wrappers"):
+        return
+    family = getattr(sd_model, "family", None)
+    attn_kernel = resolve_attention_kernel(sd_model=sd_model, unet=unet)
+    if not wanted(family, cmd_args):
+        state = "off"
+    elif not capable(unet):
+        state = "unsupported"
+    else:
+        state = (settings_key(cmd_args, family), attn_kernel)
+    # each message once per change of state, not per generation
+    if getattr(sd_model, "compile_state", None) == state:
+        if state == "off":
+            clear_active_sharded_compile(unet)
+            for objects in (getattr(sd_model, "forge_objects_after_applying_lora", None), getattr(sd_model, "forge_objects", None)):
+                other = getattr(objects, "unet", None)
+                if other is not None and other is not unet:
+                    _clear_patcher_sharded_compile(other)
+            return
+        if state == "unsupported" or getattr(sd_model, "_compile_declined_state", None) == state:
+            return
+        expected_settings, expected_attn = state
+        expected_mode = effective_mode(cmd_args)
+        eff_tier, cached = _active_sharded_patcher(unet)
+        if eff_tier in ("tier2", "tier3") and cached is not None:
+            meta_key = _PP_COMPILE_META_KEY if eff_tier == "tier2" else _TP_COMPILE_META_KEY
+            cached_tracker = (getattr(cached, "model_options", None) or {}).get(meta_key)
+            if _sharded_tracker_intact(cached_tracker, cached, expected_settings, expected_mode, expected_attn):
+                return
+            if expected_attn is not None:
+                cached.attention_kernel = expected_attn
+            built = apply_pp_stages(cached, cmd_args, family=family) if eff_tier == "tier2" else apply_tp_ranks(cached, cmd_args, family=family)
+            if built is not None:
+                built._attention_kernel = expected_attn
+                _sync_sharded_tracker_to_active_clones(sd_model, unet, eff_tier, built)
+            else:
+                sd_model._compile_declined_state = state
+                clear_active_sharded_compile(unet)
+            return
+        wrapper = patcher_wrapper(unet)
+        wrapper_ok = (
+            wrapper is not None
+            and wrapper.mode == expected_mode
+            and wrapper.settings == expected_settings
+            and getattr(wrapper, "_attention_kernel", expected_attn) == expected_attn
+            and (
+                not isinstance(wrapper, (CompiledPPStages, CompiledTPRanks))
+                or _sharded_tracker_intact(wrapper, unet, expected_settings, expected_mode, expected_attn)
+            )
+        )
+        if wrapper_ok:
+            return
+        if isinstance(wrapper, (CompiledPPStages, CompiledTPRanks)):
+            _clear_patcher_sharded_compile(unet)
+        if expected_attn is not None and getattr(unet, "attention_kernel", None) is None:
+            unet.attention_kernel = expected_attn
+        apply(unet, cmd_args, family)
+        built = patcher_wrapper(unet)
+        if built is not None:
+            built._attention_kernel = expected_attn
+        else:
+            sd_model._compile_declined_state = state
+            clear_active_sharded_compile(unet)
+        _sync_other_patchers(sd_model, unet, built)
+        return
+    sd_model._compile_declined_state = None
+    sd_model.compile_state = state
+    wrapper = patcher_wrapper(unet)
+    if state == "off":
+        sharded_cleared = clear_active_sharded_compile(unet)
+        if wrapper is not None:
+            unet.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, COMPILE_KEY)
+            if isinstance(wrapper, (CompiledPPStages, CompiledTPRanks)):
+                wrapper.clear()
+        if wrapper is not None or sharded_cleared:
+            print("torch.compile: off in Settings, the model runs eager")
+    elif state == "unsupported":
+        clear_active_sharded_compile(unet)
+        print("torch.compile is on in Settings but this model was loaded without compile support (dynamic VRAM or weights built for eager): reload it to compile")
+    else:
+        expected_settings, expected_attn = state
+        expected_mode = effective_mode(cmd_args)
+        needs_compile = (
+            wrapper is None
+            or wrapper.mode != expected_mode
+            or wrapper.settings != expected_settings
+            or getattr(wrapper, "_attention_kernel", expected_attn) != expected_attn
+            or (
+                isinstance(wrapper, (CompiledPPStages, CompiledTPRanks))
+                and not _sharded_tracker_intact(wrapper, unet, expected_settings, expected_mode, expected_attn)
+            )
+        )
+        if needs_compile:
+            if family is not None and not family.compile_verified:
+                print(f'Notice: {family.label or family.name} compiles without a verified compile window, report problems with torch.compile on this family')
+            if expected_attn is not None and getattr(unet, "attention_kernel", None) is None:
+                unet.attention_kernel = expected_attn
+            apply(unet, cmd_args, family)
+            built = patcher_wrapper(unet)
+            if built is not None:
+                built._attention_kernel = expected_attn
+            if built is None:
+                sd_model._compile_declined_state = state
+                clear_active_sharded_compile(unet)
+                if wrapper is not None:
+                    print("torch.compile: the model runs eager from the next step")
+            elif built is not wrapper:
+                print(f"torch.compile: {built.mode} from the next step")
+    _sync_other_patchers(sd_model, unet, patcher_wrapper(unet))
+
+
+def _reset_patcher_batch_trackers(patcher, seen: set[int]) -> None:
+    if patcher is None:
+        return
+    wrapper = patcher_wrapper(patcher)
+    if wrapper is not None and id(wrapper) not in seen:
+        seen.add(id(wrapper))
         wrapper.new_batch()
+    opts = getattr(patcher, "model_options", None)
+    if isinstance(opts, dict):
+        for meta_key in (_TP_COMPILE_META_KEY, _PP_COMPILE_META_KEY):
+            tracker = opts.get(meta_key)
+            if isinstance(tracker, (CompiledPPStages, CompiledTPRanks)) and id(tracker) not in seen:
+                seen.add(id(tracker))
+                tracker.new_batch()
+
+
+def new_batch(sd_model):
+    if sd_model is None:
+        return
+    patchers = []
+    seen_patchers: set[int] = set()
+
+    def _add_patcher(p):
+        if p is not None and id(p) not in seen_patchers:
+            seen_patchers.add(id(p))
+            patchers.append(p)
+
+    if (
+        hasattr(sd_model, "forge_objects")
+        or hasattr(sd_model, "forge_objects_original")
+        or hasattr(sd_model, "forge_objects_after_applying_lora")
+    ):
+        for attr in ("forge_objects", "forge_objects_after_applying_lora", "forge_objects_original"):
+            objs = getattr(sd_model, attr, None)
+            _add_patcher(getattr(objs, "unet", None))
+    else:
+        _add_patcher(sd_model)
+
+    seen_wrappers: set[int] = set()
+    for p in patchers:
+        _reset_patcher_batch_trackers(p, seen_wrappers)
+        try:
+            from modules_forge import multigpu
+
+            state = multigpu._get_active_shard_state(p)
+            cached = state.get("patcher") if isinstance(state, dict) else None
+            if cached is not None:
+                _reset_patcher_batch_trackers(cached, seen_wrappers)
+        except Exception:
+            pass
 
 
 def infotext(sd_model):

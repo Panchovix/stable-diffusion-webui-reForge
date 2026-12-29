@@ -1349,33 +1349,33 @@ def _is_legacy_3arg_apply(apply_fn, modern_param_names: tuple[str, ...]) -> bool
     )
 
 
-def _apply_tier1_vram_pool(p, unet, shard_devices):
+def _apply_tier1_vram_pool(p, unet, shard_devices, *, want_compile: bool | None = None):
     display_name = "Virtual VRAM Pool (Tier 1)"
     try:
         mod = importlib.import_module("modules_forge.vram_pool")
     except ImportError:
         logger.info("MultiGPU: %s backend (modules_forge.vram_pool) is not yet available; continuing without sharding.", display_name)
-        return unet
+        return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
     apply_fn = next((getattr(mod, fn, None) for fn in ("apply_vram_pool", "apply") if callable(getattr(mod, fn, None))), None)
     if apply_fn is None:
         logger.info("MultiGPU: %s backend (modules_forge.vram_pool) has no apply entrypoint; continuing without sharding.", display_name)
-        return unet
+        return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
 
     if _is_legacy_3arg_apply(apply_fn, ("reserve_bytes", "pool_devices", "patcher")):
         sharded = apply_fn(p, unet, shard_devices)
         if sharded is None:
-            return unet
+            return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
         if p is not None and getattr(p, "extra_generation_params", None) is not None:
             p.extra_generation_params["MultiGPU sharding"] = f"{display_name} ({len(shard_devices)} GPUs)"
-        return sharded
+        return _ensure_monolithic_compile_if_wanted(p, sharded, want_compile, source_unet=unet)
 
     primary = getattr(unet, "load_device", None)
     pool_devices = [d for d in shard_devices if d != primary] if primary is not None else list(shard_devices[1:])
     if not pool_devices:
-        return unet
+        return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
     sharded = apply_fn(unet, pool_devices, reserve_bytes=vram_pool_reserve_bytes(), p=p)
     if sharded is None:
-        return unet
+        return _ensure_monolithic_compile_if_wanted(p, unet, want_compile)
     plan = getattr(sharded, "peer_offload_plan", None)
     overflow = getattr(plan, "overflow_blocks", None) if plan is not None else None
     if plan is not None and overflow:
@@ -1388,7 +1388,7 @@ def _apply_tier1_vram_pool(p, unet, shard_devices):
         n_gpus = len(active_devs) if active_devs else len(shard_devices)
         if p is not None and getattr(p, "extra_generation_params", None) is not None:
             p.extra_generation_params["MultiGPU sharding"] = f"{display_name} ({n_gpus} GPUs)"
-    return sharded
+    return _ensure_monolithic_compile_if_wanted(p, sharded, want_compile, source_unet=unet)
 
 
 def _resolve_pp_microbatch_mode(p=None) -> str:
@@ -1486,6 +1486,21 @@ def _clear_active_diffusion_sharding(unet):
     if not any(t is unet for t in targets):
         targets.append(unet)
 
+    dead_tp_wrappers = []
+    dead_pp_executors = []
+    for target in targets:
+        opts = getattr(target, "model_options", None)
+        tp_w = getattr(target, "tp_wrapper", None) or (opts.get("tp_wrapper") if isinstance(opts, dict) else None)
+        if tp_w is not None and not any(w is tp_w for w in dead_tp_wrappers):
+            dead_tp_wrappers.append(tp_w)
+        pp_e = opts.get("pipeline_parallel_executor") if isinstance(opts, dict) else None
+        if pp_e is not None and not any(e is pp_e for e in dead_pp_executors):
+            dead_pp_executors.append(pp_e)
+        for anchor in _shard_state_anchors(target):
+            dm = getattr(anchor, "diffusion_model", None)
+            if dm is not None and getattr(dm, "_is_tp_wrapper", False) and not any(w is dm for w in dead_tp_wrappers):
+                dead_tp_wrappers.append(dm)
+
     for target in targets:
         try:
             from modules_forge import torch_compile
@@ -1514,6 +1529,29 @@ def _clear_active_diffusion_sharding(unet):
                 vram_pool.unshard_vram_pool(target)
             except Exception as exc:
                 logger.debug("MultiGPU: unshard_vram_pool cleanup skipped (%s).", exc)
+
+    # Clear any stale sharded compile trackers left on ancestor patchers (e.g. base patcher when
+    # unet is a clone) pointing to the torn-down TP wrapper or PP executor, without removing
+    # a live monolithic CompiledApplyModel wrapper.
+    if dead_tp_wrappers or dead_pp_executors:
+        try:
+            from modules_forge import torch_compile
+
+            cur = getattr(unet, "parent", None)
+            seen_anc: set[int] = set()
+            while cur is not None and id(cur) not in seen_anc:
+                seen_anc.add(id(cur))
+                cur_opts = getattr(cur, "model_options", None)
+                if isinstance(cur_opts, dict):
+                    tp_tr = cur_opts.get(torch_compile._TP_COMPILE_META_KEY)
+                    if isinstance(tp_tr, torch_compile.CompiledTPRanks) and any(tp_tr.tp_wrapper is w for w in dead_tp_wrappers):
+                        cur_opts.pop(torch_compile._TP_COMPILE_META_KEY, None)
+                    pp_tr = cur_opts.get(torch_compile._PP_COMPILE_META_KEY)
+                    if isinstance(pp_tr, torch_compile.CompiledPPStages) and any(pp_tr.executor is e for e in dead_pp_executors):
+                        cur_opts.pop(torch_compile._PP_COMPILE_META_KEY, None)
+                cur = getattr(cur, "parent", None)
+        except Exception:
+            pass
 
     # Also ensure BaseModel.diffusion_model is not left pointing at a TP wrapper even if patcher was re-cloned.
     for target in targets:
@@ -1553,13 +1591,13 @@ def _clear_active_diffusion_sharding(unet):
     return unet
 
 
-def _apply_tier2_pipeline_parallel(p, unet, shard_devices):
+def _apply_tier2_pipeline_parallel(p, unet, shard_devices, *, want_compile: bool | None = None):
     display_name = "Pipeline Parallel (Tier 2)"
     try:
         mod = importlib.import_module("modules_forge.pipeline_parallel")
     except ImportError:
         logger.info("MultiGPU: %s backend (modules_forge.pipeline_parallel) is not yet available; downgrading to Tier 1.", display_name)
-        return _apply_tier1_vram_pool(p, unet, shard_devices)
+        return _apply_tier1_vram_pool(p, unet, shard_devices, want_compile=want_compile)
 
     supports_fn = getattr(mod, "supports_pp_diffusion", None) or getattr(mod, "supports_model", None)
     if callable(supports_fn):
@@ -1569,12 +1607,12 @@ def _apply_tier2_pipeline_parallel(p, unet, shard_devices):
             supported = False
         if not supported:
             logger.warning("MultiGPU: Pipeline Parallel (Tier 2) does not support this model; downgrading to Virtual VRAM Pool (Tier 1).")
-            return _apply_tier1_vram_pool(p, unet, shard_devices)
+            return _apply_tier1_vram_pool(p, unet, shard_devices, want_compile=want_compile)
 
     apply_fn = next((getattr(mod, fn, None) for fn in ("apply_pipeline_parallel", "apply") if callable(getattr(mod, fn, None))), None)
     if apply_fn is None:
         logger.info("MultiGPU: %s backend (modules_forge.pipeline_parallel) has no apply entrypoint; downgrading to Tier 1.", display_name)
-        return _apply_tier1_vram_pool(p, unet, shard_devices)
+        return _apply_tier1_vram_pool(p, unet, shard_devices, want_compile=want_compile)
 
     if _is_legacy_3arg_apply(apply_fn, ("reserve_bytes", "stage_devices", "patcher", "microbatch_mode")):
         target_unet = ensure_classic_patcher_for_sharding(unet)
@@ -1591,27 +1629,43 @@ def _apply_tier2_pipeline_parallel(p, unet, shard_devices):
 
     if sharded is None:
         logger.warning("MultiGPU: Pipeline Parallel (Tier 2) declined to shard; downgrading to Virtual VRAM Pool (Tier 1).")
-        return _apply_tier1_vram_pool(p, unet, shard_devices)
+        return _apply_tier1_vram_pool(p, unet, shard_devices, want_compile=want_compile)
 
     plan = getattr(sharded, "shard_plan", None)
-    # If torch.compile attached a monolithic CompiledApplyModel during reconcile(),
-    # replace it with per-shard PipelineStageModule compilation now that PP is active.
+    # Upgrade or apply per-stage PP torch.compile independently of whether the previous
+    # patcher held CompiledApplyModel, CompiledTPRanks, or CompiledPPStages.
     try:
         from comfy.patcher_extension import WrappersMP
         from modules_forge import args_parser, torch_compile
-        prev_compile = torch_compile.patcher_wrapper(sharded) or torch_compile.patcher_wrapper(unet)
+        sd_model = getattr(p, "sd_model", None) if p is not None else None
+        expected_attn = torch_compile.resolve_attention_kernel(sd_model=sd_model, unet=unet, sharded=sharded)
+        if expected_attn is not None:
+            sharded.attention_kernel = expected_attn
         if _request_disables_compile(p, torch_compile):
             if callable(getattr(sharded, "remove_wrappers_with_key", None)):
                 sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
             torch_compile._clear_patcher_sharded_compile(sharded)
-        elif isinstance(prev_compile, torch_compile.CompiledApplyModel):
-            fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
-            upgraded = torch_compile.apply_pp_stages(sharded, args_parser.args, family=fam)
-            if isinstance(upgraded, torch_compile.CompiledPPStages):
-                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
-                upgraded._attention_kernel = expected_attn
-            elif callable(getattr(sharded, "remove_wrappers_with_key", None)):
-                sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+        else:
+            should_compile = (
+                bool(want_compile)
+                if want_compile is not None
+                else (
+                    _has_compile_intent(p, unet, torch_compile_mod=torch_compile)
+                    or isinstance(
+                        torch_compile.patcher_wrapper(sharded),
+                        (torch_compile.CompiledApplyModel, torch_compile.CompiledPPStages, torch_compile.CompiledTPRanks),
+                    )
+                )
+            )
+            if should_compile:
+                fam = getattr(sd_model, "family", None) if sd_model is not None else None
+                upgraded = torch_compile.apply_pp_stages(sharded, args_parser.args, family=fam)
+                if isinstance(upgraded, torch_compile.CompiledPPStages):
+                    upgraded._attention_kernel = expected_attn
+                    if isinstance(getattr(sharded, "model_options", None), dict):
+                        sharded.model_options.pop(torch_compile._TP_COMPILE_META_KEY, None)
+                elif callable(getattr(sharded, "remove_wrappers_with_key", None)):
+                    sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
     except Exception as exc:
         logger.debug("MultiGPU: per-stage torch.compile upgrade skipped (%s).", exc)
     active_devs = None
@@ -1626,14 +1680,14 @@ def _apply_tier2_pipeline_parallel(p, unet, shard_devices):
     return sharded
 
 
-def _apply_tier3_tensor_parallel(p, unet, shard_devices):
+def _apply_tier3_tensor_parallel(p, unet, shard_devices, *, want_compile: bool | None = None):
     mod_name = "modules_forge.tp_sharding"
     display_name = "Tensor Parallel (Tier 3)"
     try:
         mod = importlib.import_module(mod_name)
     except ImportError:
         logger.info("MultiGPU: %s backend (%s) is not yet available; downgrading to Tier 2.", display_name, mod_name)
-        return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
 
     supports_fn = getattr(mod, "supports_model", None) or getattr(mod, "supports_tp_diffusion", None)
     if callable(supports_fn):
@@ -1643,12 +1697,12 @@ def _apply_tier3_tensor_parallel(p, unet, shard_devices):
             supported = False
         if not supported:
             logger.warning("MultiGPU: Tensor Parallel (Tier 3) does not support this model; downgrading to Pipeline Parallel (Tier 2).")
-            return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+            return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
 
     apply_fn = next((getattr(mod, fn, None) for fn in ("apply_tensor_parallel", "apply") if callable(getattr(mod, fn, None))), None)
     if apply_fn is None:
         logger.info("MultiGPU: %s backend (%s) has no apply entrypoint; downgrading to Tier 2.", display_name, mod_name)
-        return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
 
     if _is_legacy_3arg_apply(apply_fn, ("balance_mode", "device_weights", "force_comm_backend", "patcher", "devices")):
         target_unet = ensure_classic_patcher_for_sharding(unet)
@@ -1674,26 +1728,42 @@ def _apply_tier3_tensor_parallel(p, unet, shard_devices):
 
     if sharded is None:
         logger.warning("MultiGPU: Tensor Parallel (Tier 3) declined to shard; downgrading to Pipeline Parallel (Tier 2).")
-        return _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+        return _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=want_compile)
 
-    # If torch.compile attached a monolithic CompiledApplyModel during reconcile(),
-    # replace it with per-rank TP compilation now that TP is active.
+    # Upgrade or apply per-rank TP torch.compile independently of whether the previous
+    # patcher held CompiledApplyModel, CompiledTPRanks, or CompiledPPStages.
     try:
         from comfy.patcher_extension import WrappersMP
         from modules_forge import args_parser, torch_compile
-        prev_compile = torch_compile.patcher_wrapper(sharded) or torch_compile.patcher_wrapper(unet)
+        sd_model = getattr(p, "sd_model", None) if p is not None else None
+        expected_attn = torch_compile.resolve_attention_kernel(sd_model=sd_model, unet=unet, sharded=sharded)
+        if expected_attn is not None:
+            sharded.attention_kernel = expected_attn
         if _request_disables_compile(p, torch_compile):
             if callable(getattr(sharded, "remove_wrappers_with_key", None)):
                 sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
             torch_compile._clear_patcher_sharded_compile(sharded)
-        elif isinstance(prev_compile, torch_compile.CompiledApplyModel):
-            fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
-            upgraded = torch_compile.apply_tp_ranks(sharded, args_parser.args, family=fam)
-            if isinstance(upgraded, torch_compile.CompiledTPRanks):
-                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
-                upgraded._attention_kernel = expected_attn
-            elif callable(getattr(sharded, "remove_wrappers_with_key", None)):
-                sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
+        else:
+            should_compile = (
+                bool(want_compile)
+                if want_compile is not None
+                else (
+                    _has_compile_intent(p, unet, torch_compile_mod=torch_compile)
+                    or isinstance(
+                        torch_compile.patcher_wrapper(sharded),
+                        (torch_compile.CompiledApplyModel, torch_compile.CompiledPPStages, torch_compile.CompiledTPRanks),
+                    )
+                )
+            )
+            if should_compile:
+                fam = getattr(sd_model, "family", None) if sd_model is not None else None
+                upgraded = torch_compile.apply_tp_ranks(sharded, args_parser.args, family=fam)
+                if isinstance(upgraded, torch_compile.CompiledTPRanks):
+                    upgraded._attention_kernel = expected_attn
+                    if isinstance(getattr(sharded, "model_options", None), dict):
+                        sharded.model_options.pop(torch_compile._PP_COMPILE_META_KEY, None)
+                elif callable(getattr(sharded, "remove_wrappers_with_key", None)):
+                    sharded.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
     except Exception as exc:
         logger.debug("MultiGPU: per-rank TP torch.compile upgrade skipped (%s).", exc)
 
@@ -1805,6 +1875,71 @@ def _request_disables_compile(p, torch_compile_mod) -> bool:
     return False
 
 
+def _has_compile_intent(p, unet, prev_state=None, torch_compile_mod=None) -> bool:
+    """Return True when torch.compile is intended for *unet* regardless of prior wrapper/tracker type."""
+    if torch_compile_mod is None:
+        from modules_forge import torch_compile as torch_compile_mod
+    if _request_disables_compile(p, torch_compile_mod):
+        return False
+    compile_types = (
+        torch_compile_mod.CompiledApplyModel,
+        torch_compile_mod.CompiledPPStages,
+        torch_compile_mod.CompiledTPRanks,
+    )
+    candidates = [unet]
+    if isinstance(prev_state, dict):
+        cached = prev_state.get("patcher")
+        if cached is not None:
+            candidates.append(cached)
+    sd_model = getattr(p, "sd_model", None) if p is not None else None
+    if sd_model is not None:
+        for attr in ("forge_objects_original", "forge_objects_after_applying_lora", "forge_objects"):
+            cand = getattr(getattr(sd_model, attr, None), "unet", None)
+            if cand is not None:
+                candidates.append(cand)
+    for cand in candidates:
+        if isinstance(torch_compile_mod.patcher_wrapper(cand), compile_types):
+            return True
+    try:
+        from modules_forge import args_parser
+
+        fam = getattr(sd_model, "family", None) if sd_model is not None else None
+        if torch_compile_mod.wanted(fam, args_parser.args) and torch_compile_mod.capable(unet):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _ensure_monolithic_compile_if_wanted(p, patcher, want_compile: bool | None, source_unet=None):
+    """Restore monolithic CompiledApplyModel on unsharded/Tier-1 patchers if compile intent was carried across teardown."""
+    if not want_compile or patcher is None:
+        return patcher
+    try:
+        from modules_forge import args_parser, torch_compile
+
+        if _request_disables_compile(p, torch_compile):
+            return patcher
+        if torch_compile.patcher_wrapper(patcher) is not None:
+            return patcher
+        sd_model = getattr(p, "sd_model", None) if p is not None else None
+        expected_attn = torch_compile.resolve_attention_kernel(
+            sd_model=sd_model,
+            unet=source_unet if source_unet is not None else patcher,
+            sharded=patcher,
+        )
+        if expected_attn is not None and getattr(patcher, "attention_kernel", None) is None:
+            patcher.attention_kernel = expected_attn
+        fam = getattr(sd_model, "family", None) if sd_model is not None else None
+        torch_compile.apply(patcher, args_parser.args, family=fam)
+        built = torch_compile.patcher_wrapper(patcher)
+        if built is not None:
+            built._attention_kernel = expected_attn
+    except Exception as exc:
+        logger.debug("MultiGPU: monolithic torch.compile restore skipped (%s).", exc)
+    return patcher
+
+
 def _pp_tracker_reusable(tracker, executor, expected_settings, expected_mode, expected_attn, torch_compile_mod) -> bool:
     if not isinstance(tracker, torch_compile_mod.CompiledPPStages):
         return False
@@ -1843,6 +1978,8 @@ def _make_sharded_cache_template(sharded, eff_tier: str):
     # Shared model/backup/hook_backup dicts remain directly aliased on tpl via clone().
     if hasattr(tpl, "parent"):
         tpl.parent = None
+    if hasattr(sharded, "attention_kernel"):
+        tpl.attention_kernel = sharded.attention_kernel
     tier_key = _SHARD_TIER_CALLBACK_KEYS.get(eff_tier)
     keep_opt_keys = _SHARD_TIER_MODEL_OPTION_KEYS.get(eff_tier, ())
 
@@ -1945,6 +2082,16 @@ def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
             reused.model_options[k] = cached_opts[k]
     if eff_tier == "tier2":
         reused.model_options["pipeline_parallel_microbatch"] = _resolve_pp_microbatch_mode(p)
+        executor = reused.model_options.get("pipeline_parallel_executor")
+        if executor is not None and callable(getattr(executor, "claim_session", None)):
+            executor.claim_session(reused)
+    elif eff_tier == "tier3":
+        tp_wrapper = getattr(reused, "tp_wrapper", None) or reused.model_options.get("tp_wrapper")
+        if tp_wrapper is not None:
+            if callable(getattr(tp_wrapper, "claim_session", None)):
+                tp_wrapper.claim_session(reused)
+            if callable(getattr(tp_wrapper, "install_target", None)):
+                tp_wrapper.install_target()
 
     if isinstance(getattr(reused, "wrappers", None), dict):
         new_wrappers = {}
@@ -2026,21 +2173,22 @@ def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
     try:
         from modules_forge import args_parser, torch_compile
 
+        sd_model = getattr(p, "sd_model", None) if p is not None else None
+        expected_attn = torch_compile.resolve_attention_kernel(sd_model=sd_model, unet=unet, sharded=reused)
+        if expected_attn is not None:
+            reused.attention_kernel = expected_attn
+            cached.attention_kernel = expected_attn
         disabled = _request_disables_compile(p, torch_compile)
         unet_compile = None if disabled else torch_compile.patcher_wrapper(unet)
         want_sharded_compile = (
             not disabled
-            and isinstance(
-                unet_compile,
-                (torch_compile.CompiledApplyModel, torch_compile.CompiledPPStages, torch_compile.CompiledTPRanks),
-            )
+            and _has_compile_intent(p, unet, prev_state={"patcher": cached}, torch_compile_mod=torch_compile)
         )
         if eff_tier == "tier2":
             if want_sharded_compile:
-                fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+                fam = getattr(sd_model, "family", None) if sd_model is not None else None
                 expected_settings = torch_compile.settings_key(args_parser.args, fam)
                 expected_mode = torch_compile.effective_mode(args_parser.args)
-                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
                 executor = reused.model_options.get("pipeline_parallel_executor")
                 cached_tracker = cached_opts.get(torch_compile._PP_COMPILE_META_KEY)
                 reusable_tracker = None
@@ -2077,10 +2225,9 @@ def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
                     reused.remove_wrappers_with_key(WrappersMP.APPLY_MODEL, torch_compile.COMPILE_KEY)
         elif eff_tier == "tier3":
             if want_sharded_compile:
-                fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+                fam = getattr(sd_model, "family", None) if sd_model is not None else None
                 expected_settings = torch_compile.settings_key(args_parser.args, fam)
                 expected_mode = torch_compile.effective_mode(args_parser.args)
-                expected_attn = getattr(getattr(p, "sd_model", None), "attention_kernel", None) or getattr(unet, "attention_kernel", None)
                 tp_wrapper = getattr(reused, "tp_wrapper", None) or reused.model_options.get("tp_wrapper")
                 cached_tracker = cached_opts.get(torch_compile._TP_COMPILE_META_KEY)
                 reusable_tracker = None
@@ -2132,11 +2279,13 @@ def apply_multigpu(p, unet):
         unet = apply_cfg_split(p, unet)
 
     tier, shard_devices = resolve_effective_shard_mode(p, unet)
+    prev_state = _get_active_shard_state(unet)
     if tier == "off" or len(shard_devices) < 2:
-        return _clear_active_diffusion_sharding(unet)
+        compile_intent = _has_compile_intent(p, unet, prev_state=prev_state)
+        cleared = _clear_active_diffusion_sharding(unet)
+        return _ensure_monolithic_compile_if_wanted(p, cleared, compile_intent, source_unet=unet)
 
     sig = _desired_shard_signature(p, unet, tier, shard_devices)
-    prev_state = _get_active_shard_state(unet)
     if prev_state is not None and prev_state.get("sig") == sig and _cached_sharded_patcher_valid(prev_state, unet):
         reused = _reuse_cached_sharded_patcher(prev_state["patcher"], unet, prev_state["eff_tier"], p)
         label = prev_state.get("infotext_label")
@@ -2144,16 +2293,17 @@ def apply_multigpu(p, unet):
             p.extra_generation_params["MultiGPU sharding"] = label
         return reused
 
+    compile_intent = _has_compile_intent(p, unet, prev_state=prev_state)
     if prev_state is not None or getattr(unet, "tp_wrapper", None) is not None or getattr(unet, "shard_plan", None) is not None or getattr(unet, "peer_offload_plan", None) is not None:
         unet = _clear_active_diffusion_sharding(unet)
 
     orig_unet = unet
     if tier == "tier1":
-        sharded = _apply_tier1_vram_pool(p, unet, shard_devices)
+        sharded = _apply_tier1_vram_pool(p, unet, shard_devices, want_compile=compile_intent)
     elif tier == "tier2":
-        sharded = _apply_tier2_pipeline_parallel(p, unet, shard_devices)
+        sharded = _apply_tier2_pipeline_parallel(p, unet, shard_devices, want_compile=compile_intent)
     else:
-        sharded = _apply_tier3_tensor_parallel(p, unet, shard_devices)
+        sharded = _apply_tier3_tensor_parallel(p, unet, shard_devices, want_compile=compile_intent)
 
     eff_tier = None
     if getattr(sharded, "tp_wrapper", None) is not None:

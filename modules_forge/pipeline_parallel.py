@@ -11,6 +11,7 @@ import collections
 import contextlib
 import dataclasses
 import inspect
+import itertools
 import logging
 import queue
 import threading
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_RESERVE_BYTES: int = 512 * 1024 * 1024
 PP_CALLBACK_KEY: str = "pipeline_parallel_tier2"
+_PP_EXECUTOR_ID_COUNTER = itertools.count(1)
 
 _WAN_SUPPORTED_CLASSES: frozenset[str] = frozenset({
     "WanModel",
@@ -4726,6 +4728,8 @@ class PPExecutor:
         self.p2p_streams: dict[int, Any] = {}
         self._pool_lock = threading.Lock()
         self._exec_lock = threading.Lock()
+        self._instance_id: int = next(_PP_EXECUTOR_ID_COUNTER)
+        self._session_gen: int = 0
 
         num_stages = len(plan.stage_devices)
         self.stages: list[PipelineStageModule] = []
@@ -4749,6 +4753,36 @@ class PPExecutor:
                     is_last=(k == num_stages - 1),
                 )
             )
+
+    def claim_session(self, patcher: Any) -> int:
+        """Transfer active session ownership of this shared executor to *patcher*."""
+        with self._pool_lock:
+            self._session_gen += 1
+            gen = self._session_gen
+        if patcher is not None:
+            tokens = getattr(patcher, "_pp_session_tokens", None)
+            if not isinstance(tokens, dict):
+                tokens = {}
+                try:
+                    patcher._pp_session_tokens = tokens
+                except Exception:
+                    pass
+            if isinstance(tokens, dict):
+                tokens[self._instance_id] = gen
+        return gen
+
+    def is_session_owner(self, patcher: Any) -> bool:
+        """Return True iff *patcher* owns the currently active session of this executor."""
+        with self._pool_lock:
+            cur_gen = self._session_gen
+        if cur_gen == 0:
+            return True
+        if patcher is None:
+            return False
+        tokens = getattr(patcher, "_pp_session_tokens", None)
+        if not isinstance(tokens, dict):
+            return False
+        return tokens.get(self._instance_id) == cur_gen
 
     def start_pool(self, existing_pool: Any = None) -> None:
         """Start (or attach) persistent per-stage worker threads and CUDA P2P streams (idempotent)."""
@@ -6028,9 +6062,12 @@ def apply_pipeline_parallel(
             plan.hybrid_vbar = True
 
     cloned = target_patcher.clone()
+    if hasattr(target_patcher, "attention_kernel"):
+        cloned.attention_kernel = target_patcher.attention_kernel
     dm = _extract_diffusion_model(cloned)
     adapter = build_stage_adapter(dm, plan)
     executor = PPExecutor(plan, adapter)
+    executor.claim_session(cloned)
 
     cloned.shard_plan = plan
     cloned.model_options["pipeline_parallel_plan"] = plan
@@ -6043,11 +6080,16 @@ def apply_pipeline_parallel(
         cur_exec = cur_patcher.model_options.get("pipeline_parallel_executor") or executor
         cur_plan = getattr(cur_patcher, "shard_plan", None) or plan
         cur_dm = _extract_diffusion_model(cur_patcher)
+        if callable(getattr(cur_exec, "claim_session", None)):
+            cur_exec.claim_session(cur_patcher)
         if cur_dm is not None:
             _install_direct_forward_wrappers(cur_dm, cur_plan, cur_exec)
         cur_exec.start_pool()
 
     def _on_cleanup(cur_patcher: Any) -> None:
+        cur_exec = cur_patcher.model_options.get("pipeline_parallel_executor") or executor
+        if callable(getattr(cur_exec, "is_session_owner", None)) and not cur_exec.is_session_owner(cur_patcher):
+            return
         try:
             cur_plan = getattr(cur_patcher, "shard_plan", None) or plan
             active_devs = (
@@ -6061,11 +6103,12 @@ def apply_pipeline_parallel(
                 _mg._log_multigpu_vram_summary("post_sample", active_devs)
         except Exception:
             pass
-        cur_exec = cur_patcher.model_options.get("pipeline_parallel_executor") or executor
         cur_exec.stop_pool()
 
-    def _on_detach(cur_patcher: Any, _unpatch_all: bool = True) -> None:
+    def _on_detach(cur_patcher: Any, unpatch_all: bool = True) -> None:
         cur_exec = cur_patcher.model_options.get("pipeline_parallel_executor") or executor
+        if not unpatch_all and callable(getattr(cur_exec, "is_session_owner", None)) and not cur_exec.is_session_owner(cur_patcher):
+            return
         cur_exec.stop_pool()
 
     if callable(getattr(cloned, "remove_callbacks_with_key", None)):
