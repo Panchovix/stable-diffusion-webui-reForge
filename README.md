@@ -32,11 +32,6 @@ Because Gradio 6 changes Svelte 5 DOM structure, removes legacy `gr.Box` / `.sty
 | ![Depth & Geometry in Extras tab](docs/showcase/extras_depth_geometry.webp) | ![Hunyuan3D in 3D tab](docs/showcase/hunyuan3d_3d.webp) |
 | `depth_anything_3_mono_large` · Depth Anything 3 · `depth_colored` · Resolution 504 | `hunyuan3d-dit-v2-mini_fp16` · Surface Nets · Octree 128 · 15 steps · CFG 5.5 |
 
-| `txt2media` — Ideogram 4.6 (4 MP) |
-| :---: |
-| ![Ideogram 4.6 4 MP in txt2media](docs/showcase/ideogram46_4mp.webp) |
-| `ideogram_4.6_int8_convrot` · 2048×2048 (4 MP) · DPM++ 2M / Automatic · 12 steps · CFG 1 · Magic Prompt |
-
 More examples (`SDXL v-pred`, `SDXL Rectified Flow`, `Krea 2`, `MiniMax H3 Image`, Family accordions, Video HTML5 player, Audio controls, and Presets editor): [docs/examples/README.md](docs/examples/README.md).
 
 # Installing reForge
@@ -68,6 +63,33 @@ Optional: with the `nvidia-vfx` package (0.2.0.0 or later, a CUDA 13 torch, an R
 
 Optional: with [Disty0/sdnq](https://github.com/Disty0/sdnq) (`0.3.2+`, GPL-3.0, pure Python + Triton) installed in the venv (`pip install --no-deps git+https://github.com/Disty0/sdnq.git`), `sdnq` becomes available for on-the-fly diffusion and text encoder weight quantization (`Settings -> SDNQ Quantization`, `sd_unet_dtype`/`sd_text_encoder_dtype = sdnq`) and Triton quantized FlashAttention (`attention_kernel = sdnq`). See [docs/sdnq.md](docs/sdnq.md).
 
+# MultiGPU: Use multiple GPUs to load bigger models, Pipeline Parallelism and Tensor Parallelism
+
+reForge includes built-in, in-process MultiGPU support to **aggregate VRAM across 2 or more GPUs** (identical or mismatched VRAM) and **accelerate generation** without multi-process launchers. Load diffusion models and large LLM text encoders bigger than a single GPU's VRAM directly into combined GPU memory instead of paging over system RAM, or split compute across GPUs for higher throughput.
+
+### Quick start
+
+Launch with your target GPUs visible (avoid restricting to a single card with `--cuda-device 0`; use `--default-device 0` to choose the primary GPU while keeping the rest visible, or `--cuda-device 0,1` for a specific subset). Configure everything in **Settings -> Offloading / MultiGPU / Devices** (or enable **Show Offloading / MultiGPU / Devices bar at top of UI** for a collapsible quick bar above the tabs):
+
+| Setting | What it does |
+|---|---|
+| **MultiGPU VRAM sharding mode** (`multigpu_shard_mode`) | **`Auto (Overflow Only)`** keeps single-GPU speed when a model fits and automatically shards on overflow; **`Auto (Overflow + Speed)`** always uses multiple GPUs. You can also select **`Virtual VRAM Pool (Tier 1)`** (bit-exact peer overflow offload), **`Pipeline Parallel (Tier 2)`** (byte-weighted layer split + 1F1B microbatching across CFG/batch/tiles), or **`Tensor Parallel (Tier 3)`** (intra-layer head/FFN sharding with automatic proportional asymmetric splitting, e.g. `2:1`). |
+| **MultiGPU Text Encoder sharding** (`multigpu_te_shard_mode`) | Shards large standalone LLM text encoders (`Qwen3` / `Qwen3-VL` up to 32B, `Qwen3.5`, `Gemma 4`, `Mistral`, `Llama`, `MuseGlimmer`) across GPUs via **`Auto`**, **`Pipeline Parallel`**, or **`Tensor Parallel`**. |
+| **MultiGPU CFG Split** (`multigpu_cfg_split`) | Replicates the diffusion model across `2..N` GPUs to evaluate `CFG > 1`, batches, and `AND` prompts concurrently when each GPU can hold the model. |
+| **Per-component placement** (`sd_primary_gpu`, `sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`) | Assign Diffusion model, Text Encoder, and VAE independently to separate GPUs or `CPU`, and switch **Primary GPU** at runtime. |
+
+### Verified highlights
+
+- **Exceeding single-GPU VRAM (`RTX 5080 16 GB` + `RTX 5090 32 GB`, natural overflow):**
+  - `Krea 2 BF16` (**24.5 GiB**, OOMs resident on 16 GB) runs fully resident across both GPUs (`8.76 GiB` + `16.37 GiB`) via `Auto (Overflow Only)` (Tier 3 TP) at **1.90 it/s (4.40 s)** vs **0.93 it/s (9.54 s)** with single-GPU DynamicVRAM (**+105% it/s, -54% wall time**).
+  - `Ideogram 4.6 BF16` (**17.3 GiB**, OOMs resident on 16 GB) jumps from **1.25 it/s (10.20 s)** on 16 GB DynamicVRAM to **2.64 it/s (5.16 s)** (**+111% it/s, -49% wall time**), and keeps **27.3 GiB** combined resident with `Qwen3-VL 8B INT8` TE sharding.
+  - `MiniMax H3 Image (W4A8)` + `Qwen3-VL 32B (INT8)` keeps **37.0–38.9 GiB** combined resident across `RTX 5090 + RTX 5080` (exceeding a single 32 GB GPU).
+- **Symmetric 2-GPU scaling (`2× RTX PRO 6000 Blackwell Max-Q 96 GB`):** `Krea 2 BF16` Tier 3 TP reaches **+39.9% it/s** (`3.82` vs `2.73 it/s`; **+37.7%** with `torch.compile(lite)`), `Ideogram 4.6 BF16` Tier 3 TP + TE TP reaches **+26.3% it/s** (`5.52` vs `4.37 it/s`), `Anima` Tier 2 PP reaches **+21.9% it/s** (`10.98` vs `9.01 it/s`), `MOSS-Image + Qwen 9B` Tier 3 TP + TE TP reaches **+19.4% it/s** (`3.75` vs `3.14 it/s`), and `MiniMax H3 + Qwen3-VL 32B` Tier 3 TP + TE TP reaches **+12.4% it/s** (`11.48` vs `10.21 it/s`).
+- **Asymmetric GPU balance (`RTX 5090 32 GB` + `RTX 5080 16 GB`):** Proportional `Auto` (`2:1`) Tensor Parallel head/FFN splitting is **1.30× faster** (`22.73` vs `29.45 ms/step`, `-22.8%`) than uniform `1:1` TP.
+- **Zero single-GPU regression:** Setting MultiGPU to `Off` runs the verbatim single-GPU path (`7/7` image and audio families bit-identical at `PSNR = inf`, `SSIM = 1.0000`, audio `r = 1.00000`, speed delta `-0.7%` to `+3.6%`).
+
+Full setup guide, Auto mode rules, model family support matrix, compatibility (`torch.compile`, EasyCache, LoRAs, DynamicVRAM), troubleshooting, and complete benchmark tables: **[docs/multigpu.md](docs/multigpu.md)**.
+
 # Backend: comfy/
 
 reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are synced from ComfyUI at the commit named in `comfy_upstream.txt`, under the GPL-3.0 (full text in `LICENSE-ComfyUI`, also listed in `html/licenses.html`), plus a small tracked series of performance patches in `patches/comfy/`.
@@ -76,7 +98,7 @@ reForge runs on the ComfyUI backend. `comfy/` and `node_helpers.py` are synced f
 - `ldm_patched.*` is kept only as a compatibility alias for third-party extensions (`modules_forge/compat/ldm_patched_alias.py`). It returns the same `comfy` module objects, logs a warning once per module and will be removed.
 - What third-party extensions read to recognize reForge, the A1111 hooks each sampling route fires and the file name LoRA patches carry: [docs/extensions_contract.md](docs/extensions_contract.md).
 - The backend is synced with ComfyUI from the repository side, in periodic reviews. How, and the few runtime patches reForge applies on the `comfy` namespace: [docs/backend_sync.md](docs/backend_sync.md).
-- MultiGPU / Offloading / Devices controls on Gradio 6.33.0 keep CPU offloading (`sd_unet_device`, `sd_text_encoder_device`, `sd_vae_device`) active whenever at least one GPU is visible (the collapsible `Offloading / MultiGPU / Devices` top bar is hidden by default via `multigpu_show_bar=False`, can be enabled in Settings, and has a persistent `Hide bar` button), while 2+-GPU controls (`sd_primary_gpu`, `multigpu_cfg_split`) only appear when two or more GPUs are visible (`--default-device` picks the primary GPU without hiding the rest; `--always-cpu` / 0-GPU launches hide the section completely).
+- MultiGPU runtime hooks live in `modules_forge/` (leaving nearly all of `comfy/` verbatim upstream, with zero overhead on single-GPU runs); see [docs/multigpu.md](docs/multigpu.md) for settings, CPU offloading, and multi-GPU sharding.
 
 # Model families
 
