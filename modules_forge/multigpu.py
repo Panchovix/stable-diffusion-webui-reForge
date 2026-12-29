@@ -447,6 +447,45 @@ def normalize_tp_balance(raw) -> str:
     return "auto"
 
 
+def normalize_shard_devices_option(raw) -> str:
+    """Normalize MultiGPU shard devices setting into 'auto' or deduplicated 'gpu:N,...' tokens."""
+    if raw is None or isinstance(raw, bool):
+        return "auto"
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(item).strip() for item in raw if item is not None and str(item).strip()]
+        if not tokens:
+            return "auto"
+    else:
+        s = str(raw).strip()
+        low = s.lower()
+        if low in ("", "auto", "auto (all gpus)", "all", "default", "automatic"):
+            return "auto"
+        tokens = [tok.strip() for tok in s.split(",") if tok.strip()]
+    out: list[str] = []
+    for tok in tokens:
+        canon = normalize_device_option(tok)
+        if canon not in out:
+            out.append(canon)
+    return ",".join(out) if out else "auto"
+
+
+def normalize_tp_balance_setting(raw) -> str:
+    """Normalize MultiGPU TP balance setting, preserving explicit custom ratios like '2:1'."""
+    if raw is None or isinstance(raw, bool):
+        return "auto"
+    if isinstance(raw, str):
+        s = raw.strip()
+        parts = [tok.strip() for tok in re.split(r"[:,\s/]+", s) if tok.strip()]
+        if len(parts) >= 2:
+            try:
+                weights = [float(tok) for tok in parts]
+            except ValueError:
+                weights = []
+            if len(weights) >= 2 and all(w > 0 for w in weights):
+                return ":".join(f"{w:g}" for w in weights)
+    return normalize_tp_balance(raw)
+
+
 def vram_pool_reserve_bytes() -> int:
     """Return Virtual VRAM peer headroom reserve in bytes (default 512 MiB)."""
     mb = 512
@@ -1474,10 +1513,16 @@ def _clear_active_diffusion_sharding(unet):
     if cached is not None and cached is not unet:
         try:
             import comfy.model_management as _mm
+            cached_inner = getattr(cached, "model", None)
             removed_any = False
             for lm in list(_mm.current_loaded_models):
                 lm_model = getattr(lm, "model", None)
-                if lm_model is cached or (lm_model is not None and lm_model == cached):
+                same_sharded = (
+                    lm_model is cached
+                    or (lm_model is not None and lm_model == cached)
+                    or (cached_inner is not None and getattr(lm_model, "model", None) is cached_inner)
+                )
+                if same_sharded and lm_model is not unet:
                     lm.model_unload()
                     if lm in _mm.current_loaded_models:
                         _mm.current_loaded_models.remove(lm)
@@ -1691,6 +1736,181 @@ def _log_multigpu_vram_summary(label: str, devices) -> None:
         print(msg, flush=True)
 
 
+_SHARD_TIER_CALLBACK_KEYS = {
+    "tier1": "vram_pool_tier1",
+    "tier2": "pipeline_parallel_tier2",
+    "tier3": "tensor_parallel_tier3",
+}
+
+_SHARD_TIER_MODEL_OPTION_KEYS = {
+    "tier1": (),
+    "tier2": ("pipeline_parallel_plan", "pipeline_parallel_executor", "pipeline_parallel_microbatch"),
+    "tier3": ("tp_wrapper", "tp_plan"),
+}
+
+
+def _make_sharded_cache_template(sharded, eff_tier: str):
+    """Clone *sharded* keeping only persistent MultiGPU state so cached entries never retain request-scoped state."""
+    if sharded is None or not callable(getattr(sharded, "clone", None)):
+        return sharded
+    tpl = sharded.clone()
+    tier_key = _SHARD_TIER_CALLBACK_KEYS.get(eff_tier)
+    keep_opt_keys = _SHARD_TIER_MODEL_OPTION_KEYS.get(eff_tier, ())
+
+    src_opts = getattr(sharded, "model_options", None) or {}
+    clean_opts = {"transformer_options": {}}
+    for k in keep_opt_keys:
+        if k in src_opts:
+            clean_opts[k] = src_opts[k]
+    try:
+        from modules_forge import torch_compile
+
+        mfw = src_opts.get("model_function_wrapper")
+        if isinstance(mfw, (torch_compile.CompiledPPStages, torch_compile.CompiledTPRanks)):
+            clean_opts["model_function_wrapper"] = mfw
+    except Exception:
+        pass
+    tpl.model_options = clean_opts
+
+    if isinstance(getattr(tpl, "wrappers", None), dict):
+        src_wrappers = getattr(sharded, "wrappers", None) or {}
+        tpl.wrappers = (
+            {
+                wtype: {tier_key: list(wmap[tier_key])}
+                for wtype, wmap in src_wrappers.items()
+                if isinstance(wmap, dict) and tier_key in wmap
+            }
+            if tier_key
+            else {}
+        )
+    if isinstance(getattr(tpl, "callbacks", None), dict):
+        src_callbacks = getattr(sharded, "callbacks", None) or {}
+        tpl.callbacks = (
+            {
+                ctype: {tier_key: list(cmap[tier_key])}
+                for ctype, cmap in src_callbacks.items()
+                if isinstance(cmap, dict) and tier_key in cmap
+            }
+            if tier_key
+            else {}
+        )
+    if isinstance(getattr(tpl, "attachments", None), dict):
+        tpl.attachments = {}
+    if isinstance(getattr(tpl, "additional_models", None), dict):
+        tpl.additional_models = {}
+    if isinstance(getattr(tpl, "injections", None), dict):
+        tpl.injections = {}
+    if hasattr(tpl, "current_hooks"):
+        tpl.current_hooks = None
+    if hasattr(tpl, "forced_hooks"):
+        tpl.forced_hooks = None
+    return tpl
+
+
+def _reuse_cached_sharded_patcher(cached, unet, eff_tier: str, p):
+    """Build a fresh per-request clone from *cached* with *unet*'s request-scoped options, wrappers, and hooks."""
+    import comfy.utils
+
+    reused = cached.clone()
+    tier_key = _SHARD_TIER_CALLBACK_KEYS.get(eff_tier)
+    keep_opt_keys = _SHARD_TIER_MODEL_OPTION_KEYS.get(eff_tier, ())
+
+    reused.model_options = comfy.utils.deepcopy_list_dict(getattr(unet, "model_options", None) or {})
+    reused.model_options.setdefault("transformer_options", {})
+    cached_opts = getattr(cached, "model_options", None) or {}
+    for k in keep_opt_keys:
+        if k in cached_opts:
+            reused.model_options[k] = cached_opts[k]
+    if eff_tier == "tier2":
+        reused.model_options["pipeline_parallel_microbatch"] = _resolve_pp_microbatch_mode(p)
+
+    try:
+        from modules_forge import args_parser, torch_compile
+
+        unet_compile = torch_compile.patcher_wrapper(unet)
+        if isinstance(unet_compile, torch_compile.CompiledApplyModel):
+            cached_mfw = cached_opts.get("model_function_wrapper")
+            if eff_tier == "tier2":
+                if isinstance(cached_mfw, torch_compile.CompiledPPStages):
+                    reused.model_options["model_function_wrapper"] = cached_mfw
+                else:
+                    fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+                    torch_compile.apply_pp_stages(reused, args_parser.args, family=fam)
+                    upgraded = reused.model_options.get("model_function_wrapper")
+                    if isinstance(upgraded, torch_compile.CompiledPPStages):
+                        cached.model_options["model_function_wrapper"] = upgraded
+            elif eff_tier == "tier3":
+                if isinstance(cached_mfw, torch_compile.CompiledTPRanks):
+                    reused.model_options["model_function_wrapper"] = cached_mfw
+                else:
+                    fam = getattr(getattr(p, "sd_model", None), "family", None) if p is not None else None
+                    torch_compile.apply_tp_ranks(reused, args_parser.args, family=fam)
+                    upgraded = reused.model_options.get("model_function_wrapper")
+                    if isinstance(upgraded, torch_compile.CompiledTPRanks):
+                        cached.model_options["model_function_wrapper"] = upgraded
+    except Exception as exc:
+        logger.debug("MultiGPU: cached torch.compile wrapper sync skipped (%s).", exc)
+
+    if isinstance(getattr(reused, "wrappers", None), dict):
+        new_wrappers = {}
+        for wtype, wmap in (getattr(unet, "wrappers", None) or {}).items():
+            if isinstance(wmap, dict):
+                new_wrappers[wtype] = {wk: list(wv) for wk, wv in wmap.items()}
+        if tier_key:
+            for wtype, wmap in (getattr(cached, "wrappers", None) or {}).items():
+                if isinstance(wmap, dict) and tier_key in wmap:
+                    new_wrappers.setdefault(wtype, {})[tier_key] = list(wmap[tier_key])
+        reused.wrappers = new_wrappers
+
+    if isinstance(getattr(reused, "callbacks", None), dict):
+        new_callbacks = {}
+        for ctype, cmap in (getattr(unet, "callbacks", None) or {}).items():
+            if isinstance(cmap, dict):
+                new_callbacks[ctype] = {ck: list(cv) for ck, cv in cmap.items()}
+        if tier_key:
+            for ctype, cmap in (getattr(cached, "callbacks", None) or {}).items():
+                if isinstance(cmap, dict) and tier_key in cmap:
+                    new_callbacks.setdefault(ctype, {})[tier_key] = list(cmap[tier_key])
+        reused.callbacks = new_callbacks
+
+    if isinstance(getattr(reused, "object_patches", None), dict):
+        new_obj_patches = dict(getattr(unet, "object_patches", None) or {})
+        if eff_tier == "tier3":
+            cached_obj_patches = getattr(cached, "object_patches", None) or {}
+            if "diffusion_model" in cached_obj_patches:
+                new_obj_patches["diffusion_model"] = cached_obj_patches["diffusion_model"]
+        reused.object_patches = new_obj_patches
+
+    if isinstance(getattr(reused, "weight_wrapper_patches", None), dict):
+        reused.weight_wrapper_patches = dict(getattr(unet, "weight_wrapper_patches", None) or {})
+
+    if isinstance(getattr(reused, "attachments", None), dict):
+        new_attachments = {}
+        for k, val in (getattr(unet, "attachments", None) or {}).items():
+            new_attachments[k] = val.on_model_patcher_clone() if hasattr(val, "on_model_patcher_clone") else val
+        reused.attachments = new_attachments
+
+    if isinstance(getattr(reused, "additional_models", None), dict):
+        new_add_models = {}
+        for k, models_list in (getattr(unet, "additional_models", None) or {}).items():
+            new_add_models[k] = [m.clone() if callable(getattr(m, "clone", None)) else m for m in models_list]
+        reused.additional_models = new_add_models
+
+    if isinstance(getattr(reused, "injections", None), dict):
+        reused.injections = {
+            k: list(v) for k, v in (getattr(unet, "injections", None) or {}).items()
+        }
+
+    if hasattr(reused, "current_hooks") and hasattr(unet, "current_hooks"):
+        ch = unet.current_hooks
+        reused.current_hooks = ch.clone() if ch is not None and callable(getattr(ch, "clone", None)) else ch
+    if hasattr(reused, "forced_hooks") and hasattr(unet, "forced_hooks"):
+        fh = unet.forced_hooks
+        reused.forced_hooks = fh.clone() if fh is not None and callable(getattr(fh, "clone", None)) else fh
+
+    return reused
+
+
 def apply_multigpu(p, unet):
     """Unified MultiGPU diffusion entrypoint: applies CFG Split first, then VRAM sharding."""
     if unet is None:
@@ -1705,11 +1925,11 @@ def apply_multigpu(p, unet):
     sig = _desired_shard_signature(p, unet, tier, shard_devices)
     prev_state = _get_active_shard_state(unet)
     if prev_state is not None and prev_state.get("sig") == sig and _cached_sharded_patcher_valid(prev_state, unet):
-        cached = prev_state["patcher"]
+        reused = _reuse_cached_sharded_patcher(prev_state["patcher"], unet, prev_state["eff_tier"], p)
         label = prev_state.get("infotext_label")
         if label and p is not None and getattr(p, "extra_generation_params", None) is not None:
             p.extra_generation_params["MultiGPU sharding"] = label
-        return cached
+        return reused
 
     if prev_state is not None or getattr(unet, "tp_wrapper", None) is not None or getattr(unet, "shard_plan", None) is not None or getattr(unet, "peer_offload_plan", None) is not None:
         unet = _clear_active_diffusion_sharding(unet)
@@ -1734,9 +1954,10 @@ def apply_multigpu(p, unet):
         label = None
         if p is not None and isinstance(getattr(p, "extra_generation_params", None), dict):
             label = p.extra_generation_params.get("MultiGPU sharding")
+        cached_template = _make_sharded_cache_template(sharded, eff_tier)
         _set_active_shard_state(orig_unet, {
             "sig": sig,
-            "patcher": sharded,
+            "patcher": cached_template,
             "eff_tier": eff_tier,
             "infotext_label": label,
         }, extra_anchor=sharded)
@@ -1807,7 +2028,10 @@ def apply_te_sharding(clip, family=None):
                 if cand == "pp" and ("reserve_bytes" in sig.parameters or has_var_kw):
                     call_kwargs["reserve_bytes"] = vram_pool_reserve_bytes()
                 if cand == "tp" and ("balance_mode" in sig.parameters or has_var_kw):
-                    call_kwargs["balance_mode"] = _resolve_tp_balance_mode()
+                    b_mode, c_weights = _resolve_tp_balance_and_weights(num_devices=len(devices))
+                    call_kwargs["balance_mode"] = b_mode
+                    if c_weights is not None and ("device_weights" in sig.parameters or has_var_kw):
+                        call_kwargs["device_weights"] = c_weights
             except (TypeError, ValueError):
                 pass
             if cand == "tp":
@@ -1882,6 +2106,13 @@ def load_settings() -> dict[str, str]:
         te_shard_mode = normalize_te_shard_mode(getattr(shared.opts, "multigpu_te_shard_mode", "Off"))
         if te_shard_mode != "off":
             out["multigpu_te_shard_mode"] = te_shard_mode
+            out["multigpu_shard_devices"] = normalize_shard_devices_option(
+                getattr(shared.opts, "multigpu_shard_devices", "Auto (All GPUs)")
+            )
+            if te_shard_mode in ("tp", "auto"):
+                out["multigpu_tp_balance"] = normalize_tp_balance_setting(
+                    getattr(shared.opts, "multigpu_tp_balance", "Auto (Proportional / Asymmetric)")
+                )
     return out
 
 

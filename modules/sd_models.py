@@ -1502,6 +1502,16 @@ def load_settings_changed(model):
         cur_te_shard = multigpu.normalize_te_shard_mode(getattr(shared.opts, 'multigpu_te_shard_mode', 'Off'))
         if rec_te_shard != cur_te_shard:
             return f"it was loaded with multigpu_te_shard_mode {rec_te_shard}, the setting is now {cur_te_shard}"
+        if cur_te_shard != "off":
+            rec_devs = multigpu.normalize_shard_devices_option(recorded.get('multigpu_shard_devices', 'Auto (All GPUs)'))
+            cur_devs = multigpu.normalize_shard_devices_option(getattr(shared.opts, 'multigpu_shard_devices', 'Auto (All GPUs)'))
+            if rec_devs != cur_devs:
+                return f"it was loaded with multigpu_shard_devices {rec_devs}, the setting is now {cur_devs}"
+            if cur_te_shard in ("tp", "auto"):
+                rec_bal = multigpu.normalize_tp_balance_setting(recorded.get('multigpu_tp_balance', 'Auto (Proportional / Asymmetric)'))
+                cur_bal = multigpu.normalize_tp_balance_setting(getattr(shared.opts, 'multigpu_tp_balance', 'Auto (Proportional / Asymmetric)'))
+                if rec_bal != cur_bal:
+                    return f"it was loaded with multigpu_tp_balance {rec_bal}, the setting is now {cur_bal}"
     dtype = forge_loader.unet_dtype_option()
     if recorded['sd_unet_dtype'] != dtype:
         return f"it was loaded with sd_unet_dtype {recorded['sd_unet_dtype']}, the setting is now {dtype}"

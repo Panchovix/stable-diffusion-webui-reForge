@@ -1289,6 +1289,85 @@ def check_cublas_ops_guards():
             assert hgemm_calls == [(w1, x1)]
 
 
+def check_te_shard_load_settings_and_reload_on_devices_and_ratio_change():
+    """Changing multigpu_shard_devices or multigpu_tp_balance while TE sharding is active must trigger reload."""
+    from modules import initialize_util, script_callbacks, sd_models, shared, ui_tempdir
+    from modules_forge import attention_kernel, forge_loader, multigpu, role_loader, unlocked_fp32_linear, vae_nan
+
+    m = types.SimpleNamespace(filename="test.safetensors")
+
+    def _snapshot():
+        return dict(
+            multigpu.load_settings(),
+            sd_unet_dtype=forge_loader.unet_dtype_option(),
+            sd_text_encoder=getattr(shared.opts, "sd_text_encoder", "Automatic"),
+            sd_text_encoder_dtype=forge_loader.text_encoder_dtype_option(),
+            sd_vae_dtype=forge_loader.vae_dtype_option(),
+            attention_kernel=attention_kernel.option(),
+        )
+
+    # Verify configure_opts_onchange registers all three TE shard setting keys.
+    registered_keys = []
+    with mock.patch.object(shared.opts, "onchange", side_effect=lambda k, *_a, **_kw: registered_keys.append(k)), \
+         mock.patch.object(vae_nan, "sync_disable_mmap", return_value=None), \
+         mock.patch.object(vae_nan, "sync_upcast_attn", return_value=None), \
+         mock.patch.object(unlocked_fp32_linear, "sync_from_opts", return_value=None), \
+         mock.patch.object(script_callbacks, "on_app_started", return_value=None), \
+         mock.patch.object(ui_tempdir, "on_tmpdir_changed", return_value=None):
+        initialize_util.configure_opts_onchange()
+    for key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance"):
+        assert key in registered_keys, f"{key} missing from configure_opts_onchange registrations"
+
+    with mock.patch.object(multigpu, "has_gpu", return_value=True), \
+         mock.patch.object(multigpu, "is_available", return_value=True), \
+         mock.patch.object(multigpu, "active_primary_device", return_value=torch.device("meta:0")), \
+         mock.patch.object(role_loader, "native_diffusion_model", return_value=None), \
+         mock.patch.object(sd_models.model_data, "sd_model", m), \
+         mock.patch.object(role_loader, "is_incomplete_multi_te_selection", return_value=False), \
+         mock.patch.object(initialize_util, "reload_loaded_model_weights", return_value="reloaded"):
+        with mock.patch.dict(
+            shared.opts.data,
+            dict(
+                multigpu_te_shard_mode="Pipeline Parallel",
+                multigpu_shard_devices="gpu:0,gpu:1",
+                multigpu_tp_balance="2:1",
+            ),
+        ):
+            m.load_settings = _snapshot()
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+
+            # Changing shard devices while TE PP is active must invalidate & trigger reload.
+            shared.opts.data["multigpu_shard_devices"] = "gpu:0,gpu:2"
+            assert _snapshot() != m.load_settings
+            reason_dev = sd_models.load_settings_changed(m)
+            assert reason_dev is not None and "multigpu_shard_devices" in reason_dev
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+
+            # Switching TE PP -> TP must invalidate & trigger reload.
+            shared.opts.data["multigpu_te_shard_mode"] = "Tensor Parallel"
+            reason_mode = sd_models.load_settings_changed(m)
+            assert reason_mode is not None and "multigpu_te_shard_mode" in reason_mode
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+
+            # Changing TP ratio while TE TP is active must invalidate & trigger reload.
+            m.load_settings = _snapshot()
+            assert sd_models.load_settings_changed(m) is None
+            shared.opts.data["multigpu_tp_balance"] = "1:2"
+            assert _snapshot() != m.load_settings
+            reason_bal = sd_models.load_settings_changed(m)
+            assert reason_bal is not None and "multigpu_tp_balance" in reason_bal
+            assert initialize_util.reload_model_for_te_shard_change() == "reloaded"
+
+            # When TE sharding is Off, changing shard devices / TP ratio must NOT reload the checkpoint.
+            shared.opts.data["multigpu_te_shard_mode"] = "Off"
+            m.load_settings = _snapshot()
+            shared.opts.data["multigpu_shard_devices"] = "gpu:0,gpu:1"
+            shared.opts.data["multigpu_tp_balance"] = "2:1"
+            assert sd_models.load_settings_changed(m) is None
+            assert initialize_util.reload_model_for_te_shard_change() is None
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -1311,6 +1390,7 @@ CHECKS = [
     check_inference_mode_preserves_classic_and_ordinary_models,
     check_retarget_clears_dual_expert_and_anima38b_cache,
     check_cublas_ops_guards,
+    check_te_shard_load_settings_and_reload_on_devices_and_ratio_change,
 ]
 
 

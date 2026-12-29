@@ -235,7 +235,7 @@ def reload_model_for_sdnq_attn_change():
     return reload_loaded_model_weights()
 
 def reload_model_for_te_shard_change():
-    """Reload the active model when MultiGPU Text Encoder sharding mode changes while >=2 GPUs are visible."""
+    """Reload the active model when MultiGPU Text Encoder sharding settings change while >=2 GPUs are visible."""
     from modules import sd_models, shared
     from modules_forge import multigpu
     model = sd_models.model_data.sd_model
@@ -244,9 +244,19 @@ def reload_model_for_te_shard_change():
     recorded = getattr(model, 'load_settings', None) or {}
     rec_te_shard = multigpu.normalize_te_shard_mode(recorded.get('multigpu_te_shard_mode', 'Off'))
     cur_te_shard = multigpu.normalize_te_shard_mode(getattr(shared.opts, 'multigpu_te_shard_mode', 'Off'))
-    if rec_te_shard == cur_te_shard:
-        return None
-    return reload_loaded_model_weights()
+    if rec_te_shard != cur_te_shard:
+        return reload_loaded_model_weights()
+    if cur_te_shard != "off":
+        rec_devs = multigpu.normalize_shard_devices_option(recorded.get('multigpu_shard_devices', 'Auto (All GPUs)'))
+        cur_devs = multigpu.normalize_shard_devices_option(getattr(shared.opts, 'multigpu_shard_devices', 'Auto (All GPUs)'))
+        if rec_devs != cur_devs:
+            return reload_loaded_model_weights()
+        if cur_te_shard in ("tp", "auto"):
+            rec_bal = multigpu.normalize_tp_balance_setting(recorded.get('multigpu_tp_balance', 'Auto (Proportional / Asymmetric)'))
+            cur_bal = multigpu.normalize_tp_balance_setting(getattr(shared.opts, 'multigpu_tp_balance', 'Auto (Proportional / Asymmetric)'))
+            if rec_bal != cur_bal:
+                return reload_loaded_model_weights()
+    return None
 
 def configure_opts_onchange():
     from modules import shared, sd_models, sd_vae, ui_tempdir, sd_hijack, script_callbacks
@@ -312,7 +322,8 @@ def configure_opts_onchange():
     shared.opts.onchange("sd_checkpoint_load_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(_on_checkpoint_load_mode_change)), call=False)
     for _k in ("sd_unet_device", "sd_text_encoder_device", "sd_vae_device"):
         shared.opts.onchange(_k, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(multigpu.on_component_device_change))), call=False)
-    shared.opts.onchange("multigpu_te_shard_mode", wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_te_shard_change))), call=False)
+    for _te_shard_key in ("multigpu_te_shard_mode", "multigpu_shard_devices", "multigpu_tp_balance"):
+        shared.opts.onchange(_te_shard_key, wrap_queued_call(lambda: main_thread.run_and_wait_result(_unless_deferred(reload_model_for_te_shard_change))), call=False)
     startup_timer.record("opts onchange")
 
 

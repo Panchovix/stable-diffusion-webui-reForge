@@ -1384,7 +1384,8 @@ def test_apply_multigpu_live_mode_switching_and_o1_reuse() -> None:
     assert sh_t3_a.tp_plan.partition.head_splits == [3, 3]
     assert "Tensor Parallel (Tier 3)" in req_a.extra_generation_params.get("MultiGPU sharding", "")
     sh_t3_b, req_b = _run_apply("tier3", "Uniform")
-    assert sh_t3_b is sh_t3_a and sh_t3_b.tp_wrapper is sh_t3_a.tp_wrapper
+    assert sh_t3_b is not sh_t3_a
+    assert sh_t3_b.model is sh_t3_a.model and sh_t3_b.tp_wrapper is sh_t3_a.tp_wrapper
     assert "Tensor Parallel (Tier 3)" in req_b.extra_generation_params.get("MultiGPU sharding", "")
 
     # 2. Switch live to Tier 3 Asymmetric "2:1" without manual unshard
@@ -1398,12 +1399,14 @@ def test_apply_multigpu_live_mode_switching_and_o1_reuse() -> None:
     finally:
         sh_t3_asym.tp_wrapper.stop_pool()
 
-    # 3. Switch live to Tier 2 PP without manual unshard -> consecutive Tier 2 PP reuses executor
+    # 3. Switch live to Tier 2 PP without manual unshard -> consecutive Tier 2 PP reuses executor on fresh clone
     sh_t2_a, _ = _run_apply("tier2")
     assert base_p.model.diffusion_model is dm
     assert sh_t2_a.shard_plan is not None
     sh_t2_b, _ = _run_apply("tier2")
-    assert sh_t2_b is sh_t2_a
+    assert sh_t2_b is not sh_t2_a
+    assert sh_t2_b.model is sh_t2_a.model and sh_t2_b.shard_plan is sh_t2_a.shard_plan
+    assert sh_t2_b.model_options["pipeline_parallel_executor"] is sh_t2_a.model_options["pipeline_parallel_executor"]
 
     # 4. Switch live back to Off -> restores pristine diffusion_model with bitwise exact output
     sh_off, _ = _run_apply("off")
@@ -1462,13 +1465,14 @@ def test_apply_multigpu_dynamic_delegate_anchoring_and_o1_reuse() -> None:
              mock.patch.object(multigpu, "resolve_effective_shard_mode", return_value=(tier_name, devs2 if tier_name != "off" else [])):
             return multigpu.apply_multigpu(p_req, child_patcher), p_req
 
-    # 1. Tier 3 on DynamicModelPatcher delegates to non_dynamic_delegate_model and reuses in O(1)
+    # 1. Tier 3 on DynamicModelPatcher delegates to non_dynamic_delegate_model and reuses shards in O(1)
     sh_t3_a, _ = _run_apply("tier3")
     assert sh_t3_a.model is del_patcher.model
     assert sh_t3_a.model is not dyn_patcher.model
     assert sh_t3_a.tp_wrapper is not None
     sh_t3_b, _ = _run_apply("tier3")
-    assert sh_t3_b is sh_t3_a
+    assert sh_t3_b is not sh_t3_a
+    assert sh_t3_b.model is sh_t3_a.model and sh_t3_b.tp_wrapper is sh_t3_a.tp_wrapper
 
     # Register a fake LoadedModel entry for sh_t3_a to verify eviction on switch to Tier 2
     unloaded = []
@@ -1480,7 +1484,9 @@ def test_apply_multigpu_dynamic_delegate_anchoring_and_o1_reuse() -> None:
         assert fake_lm not in mm.current_loaded_models
         assert sh_t2_a.shard_plan is not None
         sh_t2_b, _ = _run_apply("tier2")
-        assert sh_t2_b is sh_t2_a
+        assert sh_t2_b is not sh_t2_a
+        assert sh_t2_b.model is sh_t2_a.model and sh_t2_b.shard_plan is sh_t2_a.shard_plan
+        assert sh_t2_b.model_options["pipeline_parallel_executor"] is sh_t2_a.model_options["pipeline_parallel_executor"]
 
         fake_lm2 = types.SimpleNamespace(model=sh_t2_a, model_unload=lambda: unloaded.append("t2"))
         mm.current_loaded_models.append(fake_lm2)
@@ -2121,6 +2127,117 @@ def test_qwen3vl_32b_te_pp_and_te_tp_parity() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 6c. Cross-Audit Regressions: Cached Request Isolation, TE TP Weights, TE Reloads
+# ---------------------------------------------------------------------------
+
+
+def test_apply_multigpu_cached_reuse_preserves_request_easycache_transitions() -> None:
+    """Cached PP/TP sharding must preserve persistent shards without recycling stale per-request EasyCache state."""
+    from unittest import mock
+    from comfy.ldm.flux.model import Flux
+    from modules_forge import easycache_option, multigpu
+
+    cpu = torch.device("cpu")
+    devs2 = [cpu, cpu]
+
+    def _cache_thresholds(patcher):
+        topts = (getattr(patcher, "model_options", None) or {}).get("transformer_options") or {}
+        return {k: getattr(v, "reuse_threshold", None) for k, v in topts.items() if "cache" in k.lower()}
+
+    transitions = [
+        (("Off", 0.2), ("EasyCache", 0.2)),
+        (("EasyCache", 0.2), ("Off", 0.2)),
+        (("EasyCache", 0.2), ("EasyCache", 0.8)),
+    ]
+    for tier in ("tier2", "tier3"):
+        for first, second in transitions:
+            dm = Flux(
+                in_channels=4, out_channels=4, vec_in_dim=16, context_in_dim=32, hidden_size=96,
+                mlp_ratio=2.0, num_heads=6, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+                theta=10000, patch_size=2, qkv_bias=True, guidance_embed=False, txt_ids_dims=[],
+                dtype=torch.float32, device="cpu", operations=comfy.ops.manual_cast,
+            )
+            _init_weights(dm, seed=701)
+            dm.eval()
+            base = _make_patcher(dm)
+            try:
+                results = []
+                for mode, threshold in (first, second):
+                    p = types.SimpleNamespace(
+                        multigpu_cfg_split="Off",
+                        multigpu_tp_balance="Uniform",
+                        multigpu_pp_microbatch="Auto (1F1B CFG/Batch/Tiles)",
+                        extra_generation_params={},
+                        easycache_mode=mode,
+                        easycache_reuse_threshold=threshold,
+                    )
+                    candidate = easycache_option.apply_to_unet(p, base)
+                    expected = _cache_thresholds(candidate)
+                    with mock.patch.object(multigpu, "cfg_split_max_gpus", return_value=1), \
+                         mock.patch.object(multigpu, "resolve_effective_shard_mode", return_value=(tier, devs2)):
+                        res = multigpu.apply_multigpu(p, candidate)
+                    assert _cache_thresholds(res) == expected, (
+                        f"{tier} {first}->{second} ({mode},{threshold}): expected {expected}, got {_cache_thresholds(res)}"
+                    )
+                    results.append(res)
+                r0, r1 = results
+                assert r1 is not r0
+                assert r1.model is r0.model
+                if tier == "tier2":
+                    assert r1.shard_plan is r0.shard_plan
+                    assert r1.model_options["pipeline_parallel_executor"] is r0.model_options["pipeline_parallel_executor"]
+                else:
+                    assert r1.tp_wrapper is r0.tp_wrapper
+                    assert r1.tp_plan is r0.tp_plan
+                # Stored template must not pin stale request-scoped EasyCache holders.
+                state = multigpu._get_active_shard_state(base)
+                assert state is not None
+                assert _cache_thresholds(state["patcher"]) == {}
+            finally:
+                multigpu._clear_active_diffusion_sharding(base)
+
+
+def test_apply_te_sharding_forwards_custom_tp_device_weights() -> None:
+    """multigpu.apply_te_sharding must forward parsed custom TP balance weights (e.g. '2:1') to apply_te_tensor_parallel."""
+    from unittest import mock
+    from comfy.text_encoders.llama import BaseGenerate, BaseLlama, Llama2_, Llama2Config
+    from modules import shared
+    from modules_forge import multigpu
+
+    cpu = torch.device("cpu")
+    devs2 = [cpu, cpu]
+
+    class _MiniLlama6(BaseLlama, BaseGenerate, nn.Module):
+        def __init__(self):
+            super().__init__()
+            cfg = Llama2Config(
+                vocab_size=64, hidden_size=96, intermediate_size=192, num_hidden_layers=2,
+                num_attention_heads=6, num_key_value_heads=6, rms_norm_eps=1e-6,
+                rope_theta=10000.0, transformer_type="llama", final_norm=True, lm_head=True,
+            )
+            cfg.head_dim = 16
+            self.num_layers = cfg.num_hidden_layers
+            self.model = Llama2_(cfg, device="cpu", dtype=torch.float32, ops=OPS)
+            self.dtype = torch.float32
+
+    wrap = _MiniLlama6()
+    _init_weights(wrap, seed=509)
+    wrap.eval()
+    clip = _FakeCLIP(wrap)
+    clip.patcher.load_device = torch.device("meta:0")
+    opts = types.SimpleNamespace(multigpu_te_shard_mode="Tensor Parallel", multigpu_tp_balance="2:1")
+    with mock.patch.object(shared, "opts", opts), \
+         mock.patch.object(multigpu, "is_available", return_value=True), \
+         mock.patch.object(multigpu, "resolve_shard_devices", return_value=devs2):
+        sharded = multigpu.apply_te_sharding(clip)
+    try:
+        assert sharded is not None and getattr(sharded.patcher, "tp_plan", None) is not None
+        assert sharded.patcher.tp_plan.partition.head_splits == [4, 2]
+    finally:
+        tp_sharding.unshard_tp_model(sharded)
+
+
+# ---------------------------------------------------------------------------
 # 7. Zero-CUDA-Init Invariant
 # ---------------------------------------------------------------------------
 
@@ -2150,6 +2267,8 @@ def _run_all() -> None:
         test_tier3_tp_minimax_h3_asym_w4a8_swiglu_and_chunked_mlp,
         test_ace_music_flash_tier3_fallback_to_tier2_and_vram_pool_audit,
         test_qwen3vl_32b_te_pp_and_te_tp_parity,
+        test_apply_multigpu_cached_reuse_preserves_request_easycache_transitions,
+        test_apply_te_sharding_forwards_custom_tp_device_weights,
         test_zero_cuda_init_invariant,
     ]
     for fn in tests:
