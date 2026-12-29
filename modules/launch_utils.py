@@ -1187,8 +1187,53 @@ def configure_forge_reference_checkout(a1111_home: Path):
         sys.argv.append(str(target_path))
 
 
+_SECRET_LAUNCH_FLAGS = (
+    "--gradio-auth",
+    "--gradio-auth-path",
+    "--api-auth",
+    "--ngrok",
+    "--ngrok-options",
+    "--tls-keyfile",
+    "--tls-keyfile-password",
+)
+
+
+def redact_launch_args(argv):
+    redacted = []
+    hide_next = False
+    stop_flags = False
+
+    def _is_secret_flag(arg):
+        return len(arg) > len("--api") and any(flag.startswith(arg) for flag in _SECRET_LAUNCH_FLAGS)
+
+    for item in argv:
+        if hide_next:
+            redacted.append("<hidden>")
+            hide_next = False
+            continue
+        if stop_flags:
+            redacted.append(item)
+            continue
+        if item == "--":
+            stop_flags = True
+            redacted.append(item)
+            continue
+        if _is_secret_flag(item):
+            redacted.append(item)
+            hide_next = True
+            continue
+        if "=" in item:
+            flag, _val = item.split("=", 1)
+            if _is_secret_flag(flag):
+                redacted.append(f"{flag}=<hidden>")
+                continue
+        redacted.append(item)
+
+    return redacted
+
+
 def start():
-    print(f"Launching {'API server' if '--nowebui' in sys.argv else 'Web UI'} with arguments: {shlex.join(sys.argv[1:])}")
+    print(f"Launching {'API server' if '--nowebui' in sys.argv else 'Web UI'} with arguments: {shlex.join(redact_launch_args(sys.argv[1:]))}")
     # find_spec and not import: importing comfy_kitchen loads torch and the CUDA libraries before the backend sets the device
     if importlib.util.find_spec("comfy_kitchen") is None:
         with open(os.path.join(script_path, "requirements_versions.txt"), encoding="utf8") as file:

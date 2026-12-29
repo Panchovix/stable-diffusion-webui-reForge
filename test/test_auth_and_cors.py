@@ -331,6 +331,266 @@ def run_checks() -> dict[str, bool]:
         listed_ext == ["real_ext"] and listed_builtin == ["real_builtin"]
     )
 
+    # 8. ngrok.connect preserves caller/parser options immutability, keeps SDK kwargs intact, hides secrets from stdout/stderr and OpenAPI
+    import argparse
+    import types
+    from modules import cmd_args, shared_cmd_options
+    from modules.api import models as api_models
+
+    tok_bare = "ngtok_bare_987654"
+    tok_comp = "ngtok_comp_123456"
+    usr_comp = "ngusr_7788"
+    pwd_comp = "ngpwd_9900"
+    tok_opt = "ngtok_opt_5544"
+    tok_env = "ngtok_env_3322"
+    tok_none = "ngtok_none_1100"
+
+    sdk_calls = []
+    sdk_mode = {"fail": False}
+
+    def _fake_sdk_connect(addr, **kwargs):
+        sdk_calls.append((addr, dict(kwargs)))
+        if sdk_mode["fail"]:
+            raise RuntimeError(f"upstream auth rejected for {kwargs.get('authtoken')} / {kwargs.get('basic_auth')}")
+        return types.SimpleNamespace(url=lambda: "https://synthetic.ngrok.example")
+
+    fake_ngrok_sdk = types.ModuleType("ngrok")
+    fake_ngrok_sdk.connect = _fake_sdk_connect
+
+    ngrok_opt_action = cmd_args.parser._option_string_actions["--ngrok-options"]
+    orig_parser_default = ngrok_opt_action.default
+    assert isinstance(orig_parser_default, dict) and orig_parser_default == {}
+
+    prev_ngrok_mod = sys.modules.pop("modules.ngrok", None)
+    try:
+        with mock.patch.dict(sys.modules, {"ngrok": fake_ngrok_sdk}):
+            import modules.ngrok as mod_ngrok
+
+            # 8a. Bare token + SDK failure using parser default dict directly
+            sdk_calls.clear()
+            sdk_mode["fail"] = True
+            out_a, err_a = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_a), contextlib.redirect_stderr(err_a):
+                mod_ngrok.connect(tok_bare, 7860, orig_parser_default)
+            text_a = out_a.getvalue() + err_a.getvalue()
+            ok_8a = (
+                orig_parser_default == {}
+                and sdk_calls == [("127.0.0.1:7860", {"authtoken": tok_bare, "session_metadata": "stable-diffusion-webui"})]
+                and "RuntimeError" in text_a
+                and tok_bare not in text_a
+                and "upstream auth rejected" not in text_a
+            )
+
+            # 8b. Composite token:user:pass + SDK success using parser default dict directly
+            sdk_calls.clear()
+            sdk_mode["fail"] = False
+            out_b, err_b = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_b), contextlib.redirect_stderr(err_b):
+                mod_ngrok.connect(f"{tok_comp}:{usr_comp}:{pwd_comp}", 7861, orig_parser_default)
+            text_b = out_b.getvalue() + err_b.getvalue()
+            ok_8b = (
+                orig_parser_default == {}
+                and sdk_calls == [(
+                    "127.0.0.1:7861",
+                    {
+                        "authtoken": tok_comp,
+                        "basic_auth": f"{usr_comp}:{pwd_comp}",
+                        "session_metadata": "stable-diffusion-webui",
+                    },
+                )]
+                and all(s not in text_b for s in (tok_comp, usr_comp, pwd_comp))
+            )
+
+            # 8c. Explicit --ngrok-options JSON dict stays unmutated
+            sdk_calls.clear()
+            explicit_opts = {"region": "us", "session_metadata": "custom-meta"}
+            out_c, err_c = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_c), contextlib.redirect_stderr(err_c):
+                mod_ngrok.connect(tok_opt, 7862, explicit_opts)
+            text_c = out_c.getvalue() + err_c.getvalue()
+            ok_8c = (
+                explicit_opts == {"region": "us", "session_metadata": "custom-meta"}
+                and sdk_calls == [(
+                    "127.0.0.1:7862",
+                    {"region": "us", "session_metadata": "custom-meta", "authtoken": tok_opt},
+                )]
+                and tok_opt not in text_c
+            )
+
+            # 8d. authtoken_from_env=True skips authtoken injection and preserves caller dict
+            sdk_calls.clear()
+            env_opts = {"authtoken_from_env": True}
+            out_d, err_d = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_d), contextlib.redirect_stderr(err_d):
+                mod_ngrok.connect(tok_env, 7863, env_opts)
+            text_d = out_d.getvalue() + err_d.getvalue()
+            ok_8d = (
+                env_opts == {"authtoken_from_env": True}
+                and sdk_calls == [(
+                    "127.0.0.1:7863",
+                    {"authtoken_from_env": True, "session_metadata": "stable-diffusion-webui"},
+                )]
+                and "authtoken" not in sdk_calls[0][1]
+                and tok_env not in text_d
+            )
+
+            # 8e. options=None is handled without TypeError
+            sdk_calls.clear()
+            out_e, err_e = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_e), contextlib.redirect_stderr(err_e):
+                mod_ngrok.connect(tok_none, 7864, None)
+            text_e = out_e.getvalue() + err_e.getvalue()
+            ok_8e = (
+                sdk_calls == [("127.0.0.1:7864", {"authtoken": tok_none, "session_metadata": "stable-diffusion-webui"})]
+                and tok_none not in text_e
+            )
+    finally:
+        sys.modules.pop("modules.ngrok", None)
+        if prev_ngrok_mod is not None:
+            sys.modules["modules.ngrok"] = prev_ngrok_mod
+
+    # 8f. OpenAPI /openapi.json (anonymous) never leaks ngrok secrets while /sdapi/v1/cmd-flags stays protected & redacted
+    demo8, app8 = _build_app(auth_pairs=None, with_api_middleware=True)
+    rebuilt_flags_model = api_models._build_flags_model(cmd_args.parser)
+    with mock.patch.object(shared.cmd_opts, "api_auth", "apiu:apip", create=True), \
+         mock.patch.object(shared.cmd_opts, "ngrok", f"{tok_comp}:{usr_comp}:{pwd_comp}", create=True), \
+         mock.patch.object(shared.cmd_opts, "ngrok_options", {"region": "us", "basic_auth": f"{usr_comp}:{pwd_comp}"}, create=True):
+        api_stub = object.__new__(api_mod.Api)
+        api_stub.credentials = {"apiu": "apip"}
+        api_stub.app = app8
+        api_stub.add_api_route("/sdapi/v1/cmd-flags", api_stub.get_cmd_flags, methods=["GET"], response_model=rebuilt_flags_model)
+        client8 = TestClient(app8)
+        r8_schema = client8.get("/openapi.json")
+        r8_flags_anon = client8.get("/sdapi/v1/cmd-flags")
+        api_hdr8 = "Basic " + base64.b64encode(b"apiu:apip").decode("ascii")
+        r8_flags_auth = client8.get("/sdapi/v1/cmd-flags", headers={"Authorization": api_hdr8})
+
+    schema8_text = r8_schema.text
+    schema8_json = r8_schema.json()
+    flags_default_prop = (
+        schema8_json.get("components", {})
+        .get("schemas", {})
+        .get("Flags", {})
+        .get("properties", {})
+        .get("ngrok_options", {})
+        .get("default")
+    )
+    all_ngrok_markers = (tok_bare, tok_comp, usr_comp, pwd_comp, tok_opt, tok_env, tok_none)
+    ok_8f = (
+        r8_schema.status_code == 200
+        and flags_default_prop == {}
+        and all(m not in schema8_text for m in all_ngrok_markers)
+        and r8_flags_anon.status_code == 401
+        and r8_flags_auth.status_code == 200
+        and r8_flags_auth.json().get("ngrok") == "***"
+        and r8_flags_auth.json().get("ngrok_options") == {"region": "***", "basic_auth": "***"}
+        and all(m not in r8_flags_auth.text for m in all_ngrok_markers)
+    )
+    checks["ngrok.connect keeps options immutable, sanitizes logs, preserves SDK kwargs, and never leaks secrets into OpenAPI"] = (
+        ok_8a and ok_8b and ok_8c and ok_8d and ok_8e and ok_8f
+    )
+
+    # 9. Defense in depth: shared_cmd_options.detach_mutable_defaults and api.models._build_flags_model isolate mutable defaults
+    mini_parser = argparse.ArgumentParser()
+    mini_parser.add_argument("--ext-dict", type=json.loads, default=dict())
+    mini_parser.add_argument("--ext-list", action="append", default=[])
+    mini_ns = shared_cmd_options.detach_mutable_defaults(mini_parser, mini_parser.parse_args([]))
+    mini_flags_cls = api_models._build_flags_model(mini_parser)
+    mini_ns.ext_dict["secret"] = "ns_mutated_leak"
+    mini_ns.ext_list.append("ns_list_leak")
+    mini_parser._option_string_actions["--ext-dict"].default["late"] = "late_default_leak"
+    mini_schema_text = json.dumps(mini_flags_cls.model_json_schema())
+    checks["shared_cmd_options.detach_mutable_defaults and _build_flags_model isolate mutable CLI defaults from OpenAPI"] = (
+        shared.cmd_opts.ngrok_options is not cmd_args.parser._option_string_actions["--ngrok-options"].default
+        and "secret" not in mini_parser._option_string_actions["--ext-dict"].default
+        and mini_parser._option_string_actions["--ext-list"].default == []
+        and "ns_mutated_leak" not in mini_schema_text
+        and "ns_list_leak" not in mini_schema_text
+        and "late_default_leak" not in mini_schema_text
+    )
+
+    # 10. launch_utils.redact_launch_args redacts startup CLI secrets without altering non-secret flags
+    raw_launch_argv = [
+        "--api",
+        "--listen",
+        "--ngrok",
+        "live_ng_tok_1",
+        "--ngrok=live_ng_tok_2",
+        "--ngrok-options",
+        '{"authtoken":"live_ng_tok_3","basic_auth":"u:p_secret"}',
+        "--ngrok-o={\"basic_auth\":\"u2:p2_secret\"}",
+        "--ngrok-region",
+        "us",
+        "--api-auth",
+        "api_u:api_pass_1",
+        "--api-au=api_u2:api_pass_2",
+        "--gradio-auth",
+        "g_u:g_pass_1",
+        "--gradio-auth-path",
+        "/secret/auth.txt",
+        "--gradio-auth-p=/secret/auth2.txt",
+        "--gradio-debug",
+        "--tls-keyfile",
+        "/secret/priv.key",
+        "--tls-key=/secret/priv2.key",
+        "--tls-keyfile-password",
+        "tls_pw_1",
+        "--tls-certfile",
+        "/public/cert.pem",
+        "--",
+        "positional_arg",
+    ]
+    redacted_launch = launch_utils.redact_launch_args(raw_launch_argv)
+    redacted_launch_str = " ".join(redacted_launch)
+    launch_secrets = (
+        "live_ng_tok_1",
+        "live_ng_tok_2",
+        "live_ng_tok_3",
+        "p_secret",
+        "p2_secret",
+        "api_pass_1",
+        "api_pass_2",
+        "g_pass_1",
+        "/secret/auth.txt",
+        "/secret/auth2.txt",
+        "/secret/priv.key",
+        "/secret/priv2.key",
+        "tls_pw_1",
+    )
+    checks["launch_utils.redact_launch_args redacts secret CLI flags (space, =value, abbreviations) and keeps public flags"] = (
+        redacted_launch == [
+            "--api",
+            "--listen",
+            "--ngrok",
+            "<hidden>",
+            "--ngrok=<hidden>",
+            "--ngrok-options",
+            "<hidden>",
+            "--ngrok-o=<hidden>",
+            "--ngrok-region",
+            "us",
+            "--api-auth",
+            "<hidden>",
+            "--api-au=<hidden>",
+            "--gradio-auth",
+            "<hidden>",
+            "--gradio-auth-path",
+            "<hidden>",
+            "--gradio-auth-p=<hidden>",
+            "--gradio-debug",
+            "--tls-keyfile",
+            "<hidden>",
+            "--tls-key=<hidden>",
+            "--tls-keyfile-password",
+            "<hidden>",
+            "--tls-certfile",
+            "/public/cert.pem",
+            "--",
+            "positional_arg",
+        ]
+        and all(s not in redacted_launch_str for s in launch_secrets)
+    )
+
     return checks
 
 

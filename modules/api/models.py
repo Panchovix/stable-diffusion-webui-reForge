@@ -1,4 +1,5 @@
 import argparse
+import copy
 import enum
 import inspect
 from pathlib import Path
@@ -337,7 +338,8 @@ def _build_flags_model(arg_parser):
     flags = {}
     for flag in vars(arg_parser)['_option_string_actions'].values():
         if flag.dest != 'help':
-            flags[flag.dest] = (_flag_field_type(flag), Field(default=flag.default, description=flag.help))
+            default = copy.deepcopy(flag.default) if isinstance(flag.default, (dict, list, set)) else flag.default
+            flags[flag.dest] = (_flag_field_type(flag), Field(default=default, description=flag.help))
     return create_model("Flags", **flags)
 
 
