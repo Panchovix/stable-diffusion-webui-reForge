@@ -175,7 +175,7 @@ def fetch_cover_images(page: str = "", item: str = "", index: int = 0):
             try:
                 disk_meta = sd_models.read_metadata_from_safetensors(filename)
                 raw_covers = disk_meta.get('ssmd_cover_images')
-            except OSError:
+            except (OSError, ValueError):
                 raw_covers = None
 
     if not raw_covers:

@@ -1239,6 +1239,51 @@ def core_memory_checks():
         order_vision_ok and order_loaded_ok and order_specific_ok
     )
 
+    # Verify read_metadata_from_safetensors raises InvalidSafetensorsError (both ValueError and AssertionError)
+    # on non-safetensors files, and fetch_cover_images returns HTTP 404 on corrupt .safetensors files.
+    from fastapi import HTTPException
+    from modules import ui_extra_networks
+
+    with tempfile.TemporaryDirectory() as st_dir:
+        pt_path = os.path.join(st_dir, "face_yolov8n.pt")
+        with open(pt_path, "wb") as fh:
+            fh.write(b"PK\x03\x04not_a_safetensors_file")
+
+        pt_err = None
+        try:
+            sd_models.read_metadata_from_safetensors(pt_path)
+        except Exception as exc:
+            pt_err = exc
+
+        pt_compat_ok = (
+            pt_err is not None
+            and isinstance(pt_err, sd_models.InvalidSafetensorsError)
+            and isinstance(pt_err, ValueError)
+            and isinstance(pt_err, AssertionError)
+        )
+
+        corrupt_st = os.path.join(st_dir, "corrupt_cover.safetensors")
+        with open(corrupt_st, "wb") as fh:
+            fh.write(b"not_valid_safetensors_bytes")
+
+        fake_page = types.SimpleNamespace(
+            name="lora",
+            metadata={"corrupt_cover": {"_has_ssmd_cover_images": True}},
+            items={"corrupt_cover": {"filename": corrupt_st}},
+        )
+        cover_status = None
+        with mock.patch.object(ui_extra_networks, "extra_pages", [fake_page]):
+            try:
+                ui_extra_networks.fetch_cover_images(page="lora", item="corrupt_cover", index=0)
+            except HTTPException as exc:
+                cover_status = exc.status_code
+
+        corrupt_cover_404_ok = cover_status == 404
+
+    checks["read_metadata_from_safetensors raises ValueError+AssertionError and fetch_cover_images returns 404 on corrupt safetensors"] = (
+        pt_compat_ok and corrupt_cover_404_ok
+    )
+
     return checks
 
 

@@ -964,6 +964,10 @@ def get_state_dict_from_checkpoint(pl_sd):
     return pl_sd
 
 
+class InvalidSafetensorsError(ValueError, AssertionError):
+    """Raised when a file is not a valid safetensors file; inherits AssertionError for A1111 extension compatibility."""
+
+
 def read_metadata_from_safetensors(filename, *, include_tensor_headers=False):
     import json
 
@@ -973,7 +977,7 @@ def read_metadata_from_safetensors(filename, *, include_tensor_headers=False):
         prefix = file.read(9)
         metadata_len = int.from_bytes(prefix[:8], "little")
         if not 2 <= metadata_len <= 100_000_000 or prefix[8:] != b'{':
-            raise ValueError(f"{filename} is not a safetensors file")
+            raise InvalidSafetensorsError(f"{filename} is not a safetensors file")
 
         try:
             json_data = prefix[8:] + file.read(metadata_len - 1)
