@@ -1152,6 +1152,7 @@ def test_cast_to_empty_quantized_like_on_device_avoids_params_clone():
     """Verify cast_to allocates empty QuantizedTensor fields on target device without qt._params.clone()."""
     from unittest.mock import patch
     import comfy.model_management as mm
+    from modules_forge import comfy_multigpu_patcher
 
     cpu = torch.device("cpu")
     target_dev = torch.device("meta")
@@ -1178,7 +1179,7 @@ def test_cast_to_empty_quantized_like_on_device_avoids_params_clone():
     )
 
     with patch.object(type(qt._params), "clone", side_effect=AssertionError("qt._params.clone() must NOT be called")):
-        dst = mm._empty_quantized_like_on_device(qt, target_dev, dtype=torch.float32)
+        dst = comfy_multigpu_patcher.empty_quantized_like_on_device(qt, dtype=torch.float32, device=target_dev)
         assert isinstance(dst, QuantizedTensor)
         assert dst._layout_cls == "AsymW4A8Int8Layout"
         assert dst._qdata.device == target_dev and dst._qdata.shape == qdata.shape and dst._qdata.dtype == qdata.dtype
@@ -1189,7 +1190,7 @@ def test_cast_to_empty_quantized_like_on_device_avoids_params_clone():
         assert dst._params.orig_dtype == torch.float32
 
         # Exercise cast_to cross-device path (force weight.device != target via CPU copy with patched empty_like)
-        dst_cpu = mm._empty_quantized_like_on_device(qt, cpu, dtype=torch.float32)
+        dst_cpu = comfy_multigpu_patcher.empty_quantized_like_on_device(qt, dtype=torch.float32, device=cpu)
         assert dst_cpu._params.decode_lut is None
         # Clear source decode_lut for clean cpu->cpu value copy check (no CUDA .to() needed)
         qt_nolut = QuantizedTensor(
@@ -1255,6 +1256,84 @@ def test_tp_rank_module_minimax_h3_strips_positional_wrapper():
     assert WrappersMP.DIFFUSION_MODEL in orig_topts["wrappers"]
 
 
+def test_control_lora_pre_run_sharded_vs_unsharded():
+    """Verify ControlLora.pre_run takes upstream fast path on unsharded base and manual_cast+selective move on sharded base."""
+    from unittest.mock import patch
+    import comfy.cldm.cldm
+    import comfy.controlnet as cn
+    import comfy.model_management as mm
+    import comfy.ops
+    from modules_forge import comfy_multigpu_patcher
+
+    comfy_multigpu_patcher.install()
+
+    class _FakeControlNet(nn.Module):
+        def __init__(self, *, operations, dtype, hint_channels, **_kwargs):
+            super().__init__()
+            self.ops_cls = operations
+            self.init_dtype = dtype
+            self.hint_channels = hint_channels
+            self.proj = operations.Linear(4, 4, bias=False, dtype=dtype)
+            self.plain_param = nn.Parameter(torch.zeros(4, dtype=dtype))
+            self.input_hint_block = nn.ModuleList([operations.Linear(hint_channels, 4, bias=False, dtype=dtype)])
+
+    class _FakeDiffusion(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = nn.Linear(4, 4, bias=False)
+            self.plain_param = nn.Parameter(torch.ones(4, dtype=torch.float32) * 3.0)
+
+    def _make_model(patcher_obj, manual_cast_dtype=None):
+        dm = _FakeDiffusion()
+        return types.SimpleNamespace(
+            model_config=types.SimpleNamespace(unet_config={"out_channels": 4}),
+            model_sampling=object(),
+            manual_cast_dtype=manual_cast_dtype,
+            get_dtype=lambda: torch.float32,
+            diffusion_model=dm,
+            current_patcher=patcher_obj,
+        )
+
+    control_weights = {
+        "input_hint_block.0.weight": torch.full((4, 3), 2.0, dtype=torch.float32),
+        "lora_controlnet": torch.zeros(1),
+    }
+
+    with (
+        patch.object(comfy.cldm.cldm, "ControlNet", _FakeControlNet),
+        patch.object(mm, "get_torch_device", return_value=torch.device("cpu")),
+    ):
+        # 1. Unsharded base on default device (cpu) with manual_cast_dtype=None -> disable_weight_init fast path
+        unsharded_patcher = types.SimpleNamespace(shard_plan=None, load_device=torch.device("cpu"))
+        model_unsharded = _make_model(unsharded_patcher, manual_cast_dtype=None)
+        cl_plain = cn.ControlLora(control_weights)
+        cl_plain.pre_run(model_unsharded, lambda p: p)
+        assert issubclass(cl_plain.control_model.ops_cls, comfy.ops.disable_weight_init)
+        assert not issubclass(cl_plain.control_model.ops_cls, comfy.ops.manual_cast)
+        assert cl_plain.control_model.hint_channels == 3
+        torch.testing.assert_close(cl_plain.control_model.proj.weight, model_unsharded.diffusion_model.proj.weight)
+        torch.testing.assert_close(cl_plain.control_model.input_hint_block[0].weight, control_weights["input_hint_block.0.weight"])
+
+        # 2. Sharded base (shard_plan set) with manual_cast_dtype=None -> manual_cast ops selected, dtype preserved
+        sharded_patcher = types.SimpleNamespace(shard_plan=types.SimpleNamespace(stage_devices=[]), load_device=torch.device("cpu"))
+        model_sharded = _make_model(sharded_patcher, manual_cast_dtype=None)
+        cl_sharded = cn.ControlLora(control_weights)
+        cl_sharded.pre_run(model_sharded, lambda p: p)
+        assert issubclass(cl_sharded.control_model.ops_cls, comfy.ops.manual_cast)
+        assert cl_sharded.control_model.init_dtype == torch.float32
+
+        # 3. Cross-device sharded base (base weights on cpu, target_device=meta):
+        #    CastWeightBiasOp owner keeps source weight on cpu; non-CastWeightBiasOp moves to target_device (meta).
+        cross_patcher = types.SimpleNamespace(shard_plan=types.SimpleNamespace(stage_devices=[]), load_device=torch.device("meta"))
+        model_cross = _make_model(cross_patcher, manual_cast_dtype=None)
+        cl_cross = cn.ControlLora(control_weights)
+        cl_cross.pre_run(model_cross, lambda p: p)
+        assert issubclass(cl_cross.control_model.ops_cls, comfy.ops.manual_cast)
+        assert cl_cross.control_model.proj.weight.device == torch.device("cpu")
+        assert cl_cross.control_model.plain_param.device == torch.device("meta")
+        assert cl_cross.control_model.input_hint_block[0].weight.device == torch.device("meta")
+
+
 def _run_all() -> None:
     tests = [
         test_discover_ordered_blocks_architectures,
@@ -1269,6 +1348,7 @@ def _run_all() -> None:
         test_prestage_sdnq_sidechannel_and_apply_vram_pool_and_release_all_rings,
         test_cast_to_empty_quantized_like_on_device_avoids_params_clone,
         test_tp_rank_module_minimax_h3_strips_positional_wrapper,
+        test_control_lora_pre_run_sharded_vs_unsharded,
     ]
     for fn in tests:
         fn()

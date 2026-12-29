@@ -1261,6 +1261,10 @@ def apply_cfg_split(p, unet):
         return unet
     if getattr(getattr(unet, "load_device", None), "type", None) == "cpu":
         return unet
+    from modules_forge import comfy_multigpu_patcher, multigpu_prefetch
+
+    comfy_multigpu_patcher.install()
+    multigpu_prefetch.install()
     try:
         cloned = comfy.multigpu.create_multigpu_deepclones(unet, max_gpus, reuse_loaded=True)
     except RuntimeError as e:

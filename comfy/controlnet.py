@@ -443,54 +443,23 @@ class ControlLora(ControlNet):
         controlnet_config["hint_channels"] = self.control_weights["input_hint_block.0.weight"].shape[1]
         self.manual_cast_dtype = model.manual_cast_dtype
         dtype = model.get_dtype()
-
-        patcher = getattr(model, "current_patcher", None)
-        base_shard_plan = getattr(patcher, "shard_plan", None) if patcher is not None else None
-        target_device = (
-            getattr(self, "load_device", None)
-            or (getattr(patcher, "load_device", None) if patcher is not None else None)
-            or comfy.model_management.get_torch_device()
-        )
-        diffusion_model = model.diffusion_model
-        sd = diffusion_model.state_dict()
-        base_devices = {
-            v.device for v in sd.values()
-            if isinstance(v, torch.Tensor) and not getattr(v, "is_meta", False)
-        }
-        is_sharded_base = (
-            base_shard_plan is not None
-            or len(base_devices) > 1
-            or any(d != target_device for d in base_devices)
-        )
-
-        if self.manual_cast_dtype is None and not is_sharded_base:
+        if self.manual_cast_dtype is None:
             class control_lora_ops(ControlLoraOps, comfy.ops.disable_weight_init):
                 pass
         else:
             class control_lora_ops(ControlLoraOps, comfy.ops.manual_cast):
                 pass
-            if self.manual_cast_dtype is not None:
-                dtype = self.manual_cast_dtype
+            dtype = self.manual_cast_dtype
 
         controlnet_config["operations"] = control_lora_ops
         controlnet_config["dtype"] = dtype
         self.control_model = comfy.cldm.cldm.ControlNet(**controlnet_config)
-        self.control_model.to(target_device)
+        self.control_model.to(comfy.model_management.get_torch_device())
+        diffusion_model = model.diffusion_model
+        sd = diffusion_model.state_dict()
 
         for k in sd:
             weight = sd[k]
-            if (
-                is_sharded_base
-                and isinstance(weight, torch.Tensor)
-                and not getattr(weight, "is_meta", False)
-                and weight.device != target_device
-            ):
-                try:
-                    owner, _ = comfy.utils.resolve_attr(self.control_model, k)
-                except Exception:
-                    owner = None
-                if not isinstance(owner, comfy.ops.CastWeightBiasOp):
-                    weight = weight.to(target_device)
             try:
                 comfy.utils.set_attr_param(self.control_model, k, weight)
             except:
@@ -499,7 +468,7 @@ class ControlLora(ControlNet):
         for k in self.control_weights:
             if (k not in {"lora_controlnet"}):
                 if (k.endswith(".up") or k.endswith(".down") or k.endswith(".weight") or k.endswith(".bias")) and ("__" not in k):
-                    comfy.utils.set_attr_param(self.control_model, k, self.control_weights[k].to(dtype).to(target_device))
+                    comfy.utils.set_attr_param(self.control_model, k, self.control_weights[k].to(dtype).to(comfy.model_management.get_torch_device()))
 
     def copy(self):
         c = ControlLora(self.control_weights, global_average_pooling=self.global_average_pooling)

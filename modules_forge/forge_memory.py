@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import gc
 import weakref
 
 import torch
@@ -345,22 +346,139 @@ def _collect_patcher_models(patcher, modules, _seen=None):
             _collect_patcher_models(extra, modules, _seen)
 
 
+def _teardown_multigpu_patchers(target, _seen=None) -> bool:
+    """Lazily unshard any active MultiGPU state (TP/PP/Tier1) on *target* and its patcher graph.
+
+    Zero imports and O(1) attribute checks on single-GPU. Returns True if any MultiGPU
+    teardown ran so callers can collect garbage and flush cached allocator blocks.
+    """
+    if target is None:
+        return False
+    if _seen is None:
+        _seen = set()
+    tid = id(target)
+    if tid in _seen:
+        return False
+    _seen.add(tid)
+
+    did_teardown = False
+    patcher = getattr(target, "patcher", None)
+    if patcher is None:
+        patcher = target
+    else:
+        pid = id(patcher)
+        if pid in _seen:
+            return False
+        _seen.add(pid)
+
+    opts = getattr(patcher, "model_options", None)
+    opts_dict = opts if isinstance(opts, dict) else None
+    inner_model = getattr(patcher, "model", None)
+
+    # Check active diffusion shard state stashed on BaseModel (may hold a retired/active sharded clone).
+    for state_host in (inner_model, patcher):
+        if state_host is None:
+            continue
+        active_state = getattr(state_host, "_active_multigpu_shard_state", None)
+        if isinstance(active_state, dict):
+            cached_patcher = active_state.get("patcher")
+            if cached_patcher is not None and cached_patcher is not patcher:
+                did_teardown |= _teardown_multigpu_patchers(cached_patcher, _seen)
+            try:
+                delattr(state_host, "_active_multigpu_shard_state")
+            except Exception:
+                pass
+
+    # 1. Tier 3 Tensor Parallel (diffusion or text encoder)
+    tp_wrapper = getattr(patcher, "tp_wrapper", None)
+    if tp_wrapper is None and opts_dict is not None:
+        tp_wrapper = opts_dict.get("tp_wrapper")
+    if tp_wrapper is None and inner_model is not None:
+        tp_wrapper = getattr(inner_model, "_loaded_tp_wrapper", None)
+    if tp_wrapper is None:
+        tp_wrapper = getattr(patcher, "_loaded_tp_wrapper", None)
+    if tp_wrapper is None and getattr(patcher, "_is_tp_wrapper", False):
+        tp_wrapper = patcher
+    if tp_wrapper is not None:
+        from modules_forge import tp_sharding
+
+        tp_sharding.unshard_tp_model(target)
+        if patcher is not target and getattr(patcher, "tp_wrapper", None) is not None:
+            tp_sharding.unshard_tp_model(patcher)
+        if getattr(tp_wrapper, "shards", None) or getattr(tp_wrapper, "_target_owner", None) is not None:
+            tp_sharding.unshard_tp_model(tp_wrapper)
+        did_teardown = True
+
+    # 2. Tier 2 Pipeline Parallel (diffusion or text encoder)
+    shard_plan = getattr(patcher, "shard_plan", None)
+    has_pp_exec = opts_dict is not None and opts_dict.get("pipeline_parallel_executor") is not None
+    has_pp_plan = opts_dict is not None and opts_dict.get("pipeline_parallel_plan") is not None
+    if shard_plan is not None or has_pp_exec or has_pp_plan:
+        is_te = not has_pp_exec and (
+            hasattr(target, "cond_stage_model")
+            or (inner_model is not None and getattr(inner_model, "diffusion_model", None) is None)
+        )
+        if is_te:
+            from modules_forge import pp_text_encoders
+
+            pp_text_encoders.unshard_te_pipeline_parallel(target)
+        else:
+            from modules_forge import pipeline_parallel
+
+            pipeline_parallel.unshard_diffusion_model(patcher)
+        did_teardown = True
+
+    # 3. Tier 1 Virtual VRAM Pool
+    has_peer = (
+        getattr(patcher, "peer_offload_plan", None) is not None
+        or bool(getattr(patcher, "peer_backup", None))
+        or (opts_dict is not None and opts_dict.get("vram_pool_ring") is not None)
+    )
+    if has_peer:
+        from modules_forge import vram_pool
+
+        vram_pool.unshard_vram_pool(patcher)
+        did_teardown = True
+
+    # 4. Recurse into classic delegate and CFG-split multigpu clones
+    delegate = getattr(patcher, "non_dynamic_delegate_model", None)
+    if isinstance(delegate, (tuple, list)) and delegate:
+        did_teardown |= _teardown_multigpu_patchers(delegate[0], _seen)
+    if hasattr(patcher, "get_additional_models_with_key"):
+        for extra in patcher.get_additional_models_with_key("multigpu"):
+            did_teardown |= _teardown_multigpu_patchers(extra, _seen)
+
+    return did_teardown
+
+
 def unload_patcher(patcher):
+    orig_target = patcher
     patcher = getattr(patcher, "patcher", patcher)
     if not isinstance(patcher, ModelPatcher):
+        if _teardown_multigpu_patchers(orig_target):
+            gc.collect()
+            model_management.soft_empty_cache()
         return
     modules = set()
     _collect_patcher_models(patcher, modules)
     keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) not in modules]
     if len(keep) == len(model_management.current_loaded_models):
+        teardown = _teardown_multigpu_patchers(orig_target)
         release_dynamic_pins(patcher)
+        if teardown:
+            gc.collect()
+            model_management.soft_empty_cache()
         return
     try:
         for device in model_management.get_all_torch_devices():
             model_management.free_memory(1e30, device, keep)
     finally:
         drop_unloaded_models()
+        teardown = _teardown_multigpu_patchers(orig_target)
         release_dynamic_pins(patcher)
+        if teardown:
+            gc.collect()
+            model_management.soft_empty_cache()
 
 
 def unload_models_of(sd_model):
@@ -374,24 +492,38 @@ def unload_models_of(sd_model):
         _collect_patcher_models(cached[1], modules)
     keep = [m for m in model_management.current_loaded_models if m.model is None or id(m.model.model) not in modules]
     if len(keep) == len(model_management.current_loaded_models):
+        seen_mg = set()
+        teardown = False
         for objects in (getattr(sd_model, name, None) for name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora")):
             for obj in vars(objects).values() if objects is not None else ():
+                teardown |= _teardown_multigpu_patchers(obj, seen_mg)
                 release_dynamic_pins(obj)
         if cached is not None:
+            teardown |= _teardown_multigpu_patchers(cached[1], seen_mg)
             release_dynamic_pins(cached[1])
             sd_model._dual_expert_cache = None
+        if teardown:
+            gc.collect()
+            model_management.soft_empty_cache()
         return
     try:
         for device in model_management.get_all_torch_devices():
             model_management.free_memory(1e30, device, keep)
     finally:
         drop_unloaded_models()
+        seen_mg = set()
+        teardown = False
         for objects in (getattr(sd_model, name, None) for name in ("forge_objects", "forge_objects_original", "forge_objects_after_applying_lora")):
             for obj in vars(objects).values() if objects is not None else ():
+                teardown |= _teardown_multigpu_patchers(obj, seen_mg)
                 release_dynamic_pins(obj)
         if cached is not None:
+            teardown |= _teardown_multigpu_patchers(cached[1], seen_mg)
             release_dynamic_pins(cached[1])
             sd_model._dual_expert_cache = None
+        if teardown:
+            gc.collect()
+            model_management.soft_empty_cache()
 
 
 def unload_delegate_of(root):
@@ -406,6 +538,10 @@ def unload_delegate_of(root):
                 model_management.free_memory(1e30, device, keep)
     finally:
         drop_unloaded_models()
+        teardown = _teardown_multigpu_patchers(delegate[0])
         release_dynamic_pins(delegate[0])
         root.non_dynamic_delegate_model = None
         root._non_dynamic_root_patcher = None
+        if teardown:
+            gc.collect()
+            model_management.soft_empty_cache()

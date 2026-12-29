@@ -263,17 +263,29 @@ def _unwrap_root_module(clip_or_model: Any) -> nn.Module | None:
     return None
 
 
+def _is_unsupported_te_backbone(mod: nn.Module) -> bool:
+    """Return True for custom-looped or composite TE backbones (e.g. ACE Music FlashLM) incompatible with TE PP."""
+    return type(mod).__name__ in ("FlashLM", "AceMusicFlashTextEncoder") or callable(getattr(mod, "generate_stage", None))
+
+
 def _find_te_backbone(clip_or_model: Any) -> tuple[nn.Module | None, str, nn.Module | None]:
     """Locate the first supported standalone LLM TE backbone inside *clip_or_model*."""
     root = _unwrap_root_module(clip_or_model)
     if root is None:
         return (None, "", None)
+    if _is_unsupported_te_backbone(root):
+        return (root, "", None)
     classes = _te_backbone_classes()
     if not classes:
         return (root, "", None)
+    found: tuple[str, nn.Module] | None = None
     for name, mod in root.named_modules():
-        if isinstance(mod, classes) and isinstance(getattr(mod, "layers", None), nn.ModuleList) and len(mod.layers) > 0:
-            return (root, name, mod)
+        if _is_unsupported_te_backbone(mod):
+            return (root, "", None)
+        if found is None and isinstance(mod, classes) and isinstance(getattr(mod, "layers", None), nn.ModuleList) and len(mod.layers) > 0:
+            found = (name, mod)
+    if found is not None:
+        return (root, found[0], found[1])
     return (root, "", None)
 
 
@@ -324,13 +336,17 @@ def detect_te_family(clip_or_model: Any) -> str | None:
         return "gemma4"
     if cls_name == "MuseGlimmerModel":
         return "muse_glimmer"
-    return "llama"
+    layers = getattr(backbone, "layers", None)
+    if isinstance(layers, nn.ModuleList) and len(layers) > 0 and all(
+        hasattr(layer, "self_attn") and hasattr(layer, "mlp") for layer in layers
+    ):
+        return "llama"
+    return None
 
 
 def supports_pp_text_encoder(clip_or_model: Any) -> bool:
     """Return True if *clip_or_model* wraps a supported standalone LLM Text Encoder backbone."""
-    _root, _prefix, backbone = _find_te_backbone(clip_or_model)
-    return backbone is not None and len(getattr(backbone, "layers", ())) >= 1
+    return detect_te_family(clip_or_model) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -610,8 +626,18 @@ def apply_te_pipeline_parallel(
     if len(devices) < 2:
         return None
     _root, _prefix, orig_backbone = _find_te_backbone(clip)
-    if orig_backbone is None or len(getattr(orig_backbone, "layers", ())) < 2:
+    if orig_backbone is None or detect_te_family(clip) is None or len(getattr(orig_backbone, "layers", ())) < 2:
         return None
+
+    # Lazily install MultiGPU runtime hooks when TE PP activates.
+    for _mod_name in ("modules_forge.comfy_multigpu_patcher", "modules_forge.multigpu_prefetch"):
+        try:
+            _mod = importlib.import_module(_mod_name)
+            _install = getattr(_mod, "install", None)
+            if callable(_install):
+                _install()
+        except ImportError:
+            pass
 
     # Clone CLIP wrapper cleanly so caller's original wrapper is not mutated directly.
     if callable(getattr(clip, "clone", None)):
@@ -655,10 +681,15 @@ def apply_te_pipeline_parallel(
         return None
 
     layer_devices = _layer_devices_from_plan(len(backbone.layers), plan)
-    backbone._pp_layer_devices = layer_devices
-    backbone._pp_plan = plan
-    backbone._pp_entry_device = plan.stage_devices[0]
-    backbone._pp_epilogue_device = plan.stage_devices[-1]
+    from modules_forge import pp_te_runtime
+
+    pp_te_runtime.attach_te_pp_runtime(
+        new_clip,
+        layer_devices,
+        entry_device=plan.stage_devices[0],
+        epilogue_device=plan.stage_devices[-1],
+        plan=plan,
+    )
 
     if patcher is not None:
         patcher.shard_plan = plan
@@ -693,9 +724,9 @@ def unshard_te_pipeline_parallel(clip: Any) -> None:
 
     _root, _prefix, backbone = _find_te_backbone(clip)
     if backbone is not None:
-        for attr in ("_pp_layer_devices", "_pp_plan", "_pp_entry_device", "_pp_epilogue_device", "_pp_kv_shared_by_dev"):
-            if hasattr(backbone, attr):
-                delattr(backbone, attr)
+        from modules_forge import pp_te_runtime
+
+        pp_te_runtime.detach_te_pp_runtime(clip)
 
     patcher = getattr(clip, "patcher", None)
     if patcher is None and hasattr(clip, "shard_plan") and hasattr(clip, "model_options"):

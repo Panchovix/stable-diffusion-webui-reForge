@@ -43,6 +43,11 @@ def _ensure_cpu_comfy_args() -> None:
 
 _ensure_cpu_comfy_args()
 
+from modules_forge import comfy_multigpu_patcher, multigpu_prefetch  # noqa: E402
+
+comfy_multigpu_patcher.install()
+multigpu_prefetch.install()
+
 
 class _DummyPatcher:
     def __init__(self, device_str="cuda:0", *, dynamic=False, model_bytes=4 * 1024 ** 3, family_cls=None):
@@ -1055,6 +1060,315 @@ with tempfile.TemporaryDirectory() as data:
     assert res.returncode == 0 and res.stdout.strip().splitlines()[-1:] == ["OK"], res.stdout + "\n" + res.stderr
 
 
+def test_bootstrap_install_order_before_forge_memory_and_target_device_forwarding():
+    """Verify bootstrap installs comfy_multigpu_patcher BEFORE forge_memory so match_inference_mode wraps model_unload."""
+    code = f"""
+import sys, tempfile, types, torch
+from unittest import mock
+sys.path.insert(0, {ROOT!r})
+with tempfile.TemporaryDirectory() as data:
+    sys.argv = ["webui", "--always-cpu", "--skip-torch-cuda-test", "--data-dir", data]
+    from modules_forge import bootstrap, comfy_multigpu_patcher
+    bootstrap.initialize()
+    import comfy.model_management as mm
+    from comfy.ldm.ace.music_flash import AceMusicFlashDiT
+    from comfy.model_patcher import ModelPatcher
+
+    # 1. forge_memory's inference guard must be the OUTER wrapper on LoadedModel.model_unload and mm.load_models_gpu,
+    #    with comfy_multigpu_patcher's wrappers underneath as _orig_*.
+    assert getattr(mm.LoadedModel.model_unload, "_reforge_inference_guard", False) is True
+    assert hasattr(mm.LoadedModel, "_orig_model_unload")
+    assert mm.LoadedModel._orig_model_unload.__wrapped__ is comfy_multigpu_patcher._ORIG_LM_MODEL_UNLOAD
+    assert getattr(mm.load_models_gpu, "_reforge_inference_guard", False) is True
+    assert hasattr(mm, "_orig_load_models_gpu")
+    assert mm._orig_load_models_gpu.__wrapped__ is comfy_multigpu_patcher._ORIG_MM_LOAD_MODELS_GPU
+
+    # 2. AceMusicFlashDiT wrapper hook must be installed by bootstrap.
+    assert hasattr(AceMusicFlashDiT, "_forward")
+
+    # 3. LoadedModel.model_unload(..., target_device=dev1) must forward target_device AND run inside match_inference_mode.
+    dev0 = torch.device("cuda", 0)
+    dev1 = torch.device("cuda", 1)
+    mod = torch.nn.Linear(4, 4, bias=False)  # ordinary (non-inference) parameter
+    patcher = ModelPatcher(mod, dev0, torch.device("cpu"))
+    mod.model_loaded_weight_memory = 128
+    mod.model_loaded_weight_memory_per_device = {{dev0: 64, dev1: 64}}
+    lm = mm.LoadedModel(patcher)
+
+    seen = []
+    def spy_partial_unload_device(dev, mem):
+        seen.append((dev, mem, torch.is_inference_mode_enabled()))
+        return mem
+
+    with mock.patch.object(patcher, "partially_unload_device", side_effect=spy_partial_unload_device):
+        with torch.inference_mode(True):
+            res = lm.model_unload(memory_to_free=64, target_device=dev1)
+
+    assert res is False
+    assert seen == [(dev1, 64, False)], seen
+    print("OK")
+"""
+    res = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", code],
+        cwd=ROOT,
+        env=dict(os.environ, CUDA_VISIBLE_DEVICES=""),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0 and res.stdout.strip().splitlines()[-1:] == ["OK"], res.stdout + "\n" + res.stderr
+
+
+def test_throw_exception_if_processing_interrupted_tp_lockstep_guard():
+    """Verify throw_exception_if_processing_interrupted suppresses interrupts inside tp_lockstep_context and raises outside."""
+    import comfy.model_management as mm
+    import modules_forge.tp_comm as tp_comm
+
+    fake_group = types.SimpleNamespace(group_id=999)
+    saved = mm.interrupt_processing
+    try:
+        # 1. Not interrupted -> fast return without touching tp_comm.is_in_tp_lockstep
+        mm.interrupt_processing = False
+        with mock.patch.object(tp_comm, "is_in_tp_lockstep", side_effect=AssertionError("must not poll when not interrupted")):
+            mm.throw_exception_if_processing_interrupted()
+
+        # 2. Interrupted inside tp_lockstep_context -> suppressed without clearing interrupt flag
+        mm.interrupt_processing = True
+        with tp_comm.tp_lockstep_context(fake_group, rank=0):
+            assert tp_comm.is_in_tp_lockstep() is True
+            mm.throw_exception_if_processing_interrupted()
+            assert mm.interrupt_processing is True
+
+        # 3. Interrupted outside tp_lockstep_context -> raises InterruptProcessingException and clears flag
+        assert tp_comm.is_in_tp_lockstep() is False
+        raised = False
+        try:
+            mm.throw_exception_if_processing_interrupted()
+        except mm.InterruptProcessingException:
+            raised = True
+        assert raised is True
+        assert mm.interrupt_processing is False
+    finally:
+        mm.interrupt_processing = saved
+
+
+def test_load_models_gpu_does_not_self_evict_loaded_multidevice_model():
+    """Verify load_models_gpu([p]) and load_models_gpu([p.clone()]) do NOT self-evict p on secondary devices."""
+    import comfy.model_management as mm
+    from comfy.model_patcher import ModelPatcher
+
+    dev0 = torch.device("cuda", 0)
+    dev1 = torch.device("cuda", 1)
+    w0 = 256 * 1024 * 1024
+    w1 = 256 * 1024 * 1024
+
+    mod = torch.nn.Linear(4, 4, bias=False)
+    patcher = ModelPatcher(mod, dev0, torch.device("cpu"))
+    patcher.shard_plan = types.SimpleNamespace(
+        stage_devices=[dev0, dev1],
+        device_bytes={dev0: w0, dev1: w1},
+    )
+    mod.model_loaded_weight_memory = w0 + w1
+    mod.model_loaded_weight_memory_per_device = {dev0: w0, dev1: w1}
+
+    other_mod = torch.nn.Linear(4, 4, bias=False)
+    other_patcher = ModelPatcher(other_mod, dev1, torch.device("cpu"))
+    other_mod.model_loaded_weight_memory = 128 * 1024 * 1024
+
+    lm = mm.LoadedModel(patcher)
+    lm.real_model = mock.Mock(return_value=mod)
+    lm.model_finalizer = mock.Mock()
+
+    other_lm = mm.LoadedModel(other_patcher)
+    other_lm.real_model = mock.Mock(return_value=other_mod)
+    other_lm.model_finalizer = mock.Mock()
+
+    saved_loaded = list(mm.current_loaded_models)
+    try:
+        # 1. Reloading [patcher] under tight free memory on dev1 must NOT self-evict patcher,
+        #    while still evicting unrelated other_lm on dev1.
+        mm.current_loaded_models[:] = [other_lm, lm]
+        unload_spy = mock.Mock(side_effect=lm.model_unload)
+        other_unload_spy = mock.Mock(return_value=True)
+        with (
+            mock.patch.object(lm, "model_unload", unload_spy),
+            mock.patch.object(other_lm, "model_unload", other_unload_spy),
+            mock.patch.object(mm, "cleanup_models_gc"),
+            mock.patch.object(mm, "get_free_memory", side_effect=lambda d, torch_free_too=False: (0, 0) if torch_free_too else 0),
+            mock.patch.object(mm, "soft_empty_cache"),
+            mock.patch.object(mm, "ensure_pin_budget"),
+            mock.patch.object(mm, "ensure_pin_registerable"),
+            mock.patch.object(patcher, "model_patches_to"),
+            mock.patch.object(patcher, "partially_load", return_value=0),
+        ):
+            mm.load_models_gpu([patcher])
+
+        assert unload_spy.call_count == 0, f"load_models_gpu([p]) self-evicted p {unload_spy.call_count} time(s)"
+        assert other_unload_spy.call_count >= 1
+        assert lm in mm.current_loaded_models
+
+        # 2. Loading [patcher.clone()] under tight free memory on dev1 must also NOT self-evict lm on dev1.
+        clone_patcher = patcher.clone()
+        mm.current_loaded_models[:] = [lm]
+        lm.real_model = mock.Mock(return_value=mod)
+        lm.model_finalizer = mock.Mock()
+        unload_spy2 = mock.Mock(side_effect=lm.model_unload)
+        with (
+            mock.patch.object(lm, "model_unload", unload_spy2),
+            mock.patch.object(mm, "cleanup_models_gc"),
+            mock.patch.object(mm, "get_free_memory", side_effect=lambda d, torch_free_too=False: (0, 0) if torch_free_too else 0),
+            mock.patch.object(mm, "soft_empty_cache"),
+            mock.patch.object(mm, "ensure_pin_budget"),
+            mock.patch.object(mm, "ensure_pin_registerable"),
+            mock.patch.object(patcher, "detach", return_value=mod),
+            mock.patch.object(clone_patcher, "model_patches_to"),
+            mock.patch.object(clone_patcher, "partially_load", return_value=0),
+        ):
+            mm.load_models_gpu([clone_patcher])
+
+        assert unload_spy2.call_count == 0, f"load_models_gpu([p.clone()]) self-evicted p {unload_spy2.call_count} time(s)"
+    finally:
+        mm.current_loaded_models[:] = saved_loaded
+
+
+def test_forge_memory_unload_tears_down_unloaded_te_tp_wrapper_and_releases_shards():
+    """Verify unload_models_of and unload_patcher tear down TE TP wrappers even when not in current_loaded_models."""
+    import weakref
+    import comfy.model_management as mm
+    from comfy.model_patcher import ModelPatcher
+    from comfy.patcher_extension import CallbacksMP
+    from modules_forge import forge_memory, tp_comm, tp_sharding
+
+    class _FakeBackbone(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 4, bias=False)
+
+    class _FakeTEParent(torch.nn.Module):
+        def __init__(self, backbone):
+            super().__init__()
+            self.model = backbone
+
+        def init_kv_cache(self, batch, max_cache_len, device, execution_dtype):
+            return ("orig_kv", batch, max_cache_len)
+
+    def _build_te_tp_clip():
+        orig_backbone = _FakeBackbone()
+        parent = _FakeTEParent(orig_backbone)
+        shard0 = _FakeBackbone()
+        shard1 = _FakeBackbone()
+        devs = [torch.device("cpu"), torch.device("cpu")]
+        tp_group = tp_comm.create_tp_group(devs, force_backend="cpu_thread")
+        part = types.SimpleNamespace(head_splits=[2, 2], kv_splits=[2, 2], ffn_splits=[4, 4])
+        plan = tp_sharding.TPPlan(
+            devices=devs,
+            world_size=2,
+            family="qwen35",
+            partition=part,
+            device_bytes={devs[0]: 128},
+            balance_mode="auto",
+            backend="cpu_thread",
+        )
+        wrapper = tp_sharding.TPTextEncoderWrapper(
+            orig_backbone,
+            [shard0, shard1],
+            tp_group,
+            plan,
+            target_owner=parent,
+            target_attr="model",
+            wrapper_parent=parent,
+        )
+        orig_init_kv = parent.init_kv_cache
+        object.__setattr__(wrapper, "_had_inst_parent_init_kv_cache", False)
+        object.__setattr__(wrapper, "_orig_parent_init_kv_cache", orig_init_kv)
+
+        def _bound_init_kv(self_p, *a, **kw):
+            return ("tp_kv", wrapper.world_size)
+
+        bound = types.MethodType(_bound_init_kv, parent)
+        object.__setattr__(wrapper, "_tp_parent_init_kv_bound", bound)
+        parent.init_kv_cache = bound
+        parent.model = wrapper
+
+        patcher = ModelPatcher(parent, torch.device("cpu"), torch.device("cpu"))
+        patcher.add_object_patch("model", wrapper)
+        patcher.object_patches_backup["model"] = orig_backbone
+        patcher.tp_wrapper = wrapper
+        patcher.tp_plan = plan
+        patcher.model_options["tp_wrapper"] = wrapper
+        patcher.model_options["tp_plan"] = plan
+        tp_sharding._attach_tp_lifecycle_callbacks(patcher, wrapper)
+
+        clip = types.SimpleNamespace(patcher=patcher, cond_stage_model=parent)
+        refs = (weakref.ref(shard0), weakref.ref(shard1))
+        del shard0, shard1
+        return clip, parent, orig_backbone, wrapper, refs
+
+    saved_loaded = list(mm.current_loaded_models)
+    try:
+        # 1. Verify offload_shards keeps shards intact (lowvram offload/reload path)
+        clip_off, _parent_off, _orig_off, wrapper_off, _refs_off = _build_te_tp_clip()
+        wrapper_off.offload_shards(torch.device("cpu"))
+        assert len(wrapper_off.shards) == 2
+        tp_sharding.unshard_tp_model(clip_off)
+        assert wrapper_off.shards == []
+
+        # 2. Live smoke scenario: TE TP loaded into sd_model.forge_objects.clip,
+        #    NOT yet in mm.current_loaded_models -> unload_models_of(sd_model) must tear it down completely.
+        mm.current_loaded_models.clear()
+        clip1, parent1, orig1, wrapper1, (s0_ref, s1_ref) = _build_te_tp_clip()
+        # Hold strong refs to _TPRankModule instances (simulating a Dynamo compiled frame cache).
+        saved_rms = list(wrapper1.rank_modules)
+        assert all(rm._modules.get("shard") is not None for rm in saved_rms)
+        sd_model = types.SimpleNamespace(
+            forge_objects=types.SimpleNamespace(clip=clip1),
+            forge_objects_original=None,
+            forge_objects_after_applying_lora=None,
+        )
+        soft_cache_spy = mock.Mock()
+        with mock.patch.object(mm, "soft_empty_cache", soft_cache_spy):
+            forge_memory.unload_models_of(sd_model)
+
+        assert wrapper1.shards == []
+        assert wrapper1.rank_modules == []
+        assert all(rm._modules.get("shard") is None for rm in saved_rms)
+        assert wrapper1.compiled_runners == []
+        assert wrapper1._loaded_bytes_by_device == {}
+        assert wrapper1._target_owner is None
+        assert wrapper1._wrapper_parent is None
+        assert wrapper1._orig_parent_init_kv_cache is None
+        assert wrapper1._tp_parent_init_kv_bound is None
+        assert wrapper1.tp_group.is_shutdown is True
+        assert parent1.model is orig1
+        assert "init_kv_cache" not in parent1.__dict__
+        assert parent1.init_kv_cache(1, 8, torch.device("cpu"), torch.float32) == ("orig_kv", 1, 8)
+        assert clip1.patcher.tp_wrapper is None
+        assert clip1.patcher.tp_plan is None
+        assert "tp_wrapper" not in clip1.patcher.model_options
+        assert "tp_plan" not in clip1.patcher.model_options
+        assert "model" not in clip1.patcher.object_patches
+        assert clip1.patcher.get_callbacks(CallbacksMP.ON_CLEANUP, tp_sharding.TP_CALLBACK_KEY) == []
+        assert s0_ref() is None and s1_ref() is None
+        assert soft_cache_spy.call_count >= 1
+
+        # 3. Direct unload_patcher(clip) when clip.patcher is NOT in current_loaded_models
+        mm.current_loaded_models.clear()
+        clip2, parent2, orig2, wrapper2, (s0_ref2, s1_ref2) = _build_te_tp_clip()
+        soft_cache_spy2 = mock.Mock()
+        with mock.patch.object(mm, "soft_empty_cache", soft_cache_spy2):
+            forge_memory.unload_patcher(clip2)
+
+        assert wrapper2.shards == []
+        assert wrapper2.rank_modules == []
+        assert wrapper2.tp_group.is_shutdown is True
+        assert parent2.model is orig2
+        assert "init_kv_cache" not in parent2.__dict__
+        assert clip2.patcher.tp_wrapper is None
+        assert s0_ref2() is None and s1_ref2() is None
+        assert soft_cache_spy2.call_count >= 1
+    finally:
+        mm.current_loaded_models[:] = saved_loaded
+
+
 ALL_TESTS = [
     test_current_stream_passes_device_to_cuda_and_xpu,
     test_model_patcher_phase0_attrs_clone_and_loaded_devices,
@@ -1072,6 +1386,10 @@ ALL_TESTS = [
     test_classic_patcher_helpers_and_apply_entrypoints,
     test_shared_options_registration_and_quick_bar_non_device_dropdown_safety,
     test_shared_options_hidden_on_single_gpu,
+    test_bootstrap_install_order_before_forge_memory_and_target_device_forwarding,
+    test_throw_exception_if_processing_interrupted_tp_lockstep_guard,
+    test_load_models_gpu_does_not_self_evict_loaded_multidevice_model,
+    test_forge_memory_unload_tears_down_unloaded_te_tp_wrapper_and_releases_shards,
 ]
 
 

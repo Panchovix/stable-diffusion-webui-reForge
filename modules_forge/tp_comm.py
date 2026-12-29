@@ -1237,6 +1237,10 @@ def tp_lockstep_context(group: TPGroup, rank: int):
     Nesting-safe via a per-thread depth counter/stack so inner contexts cleanly
     restore the enclosing ``(group, rank)`` and only clear lockstep on outermost exit.
     """
+    from modules_forge import multigpu_prefetch
+    from modules_forge.multigpu_prefetch import disable_malloc_graph_on_thread
+
+    multigpu_prefetch.install()
     stack = getattr(_TP_THREAD_STATE, "context_stack", None)
     if stack is None:
         stack = []
@@ -1247,7 +1251,8 @@ def tp_lockstep_context(group: TPGroup, rank: int):
     _TP_THREAD_STATE.lockstep_depth = depth + 1
     _TP_THREAD_STATE.in_tp_lockstep = True
     try:
-        yield (group, int(rank))
+        with disable_malloc_graph_on_thread():
+            yield (group, int(rank))
     finally:
         stack.pop()
         new_depth = max(0, int(getattr(_TP_THREAD_STATE, "lockstep_depth", 1)) - 1)

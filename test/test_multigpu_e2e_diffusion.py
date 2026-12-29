@@ -537,7 +537,9 @@ def test_tier2_pp_calc_cond_batch_1f1b_and_cache_gates_parity() -> None:
                 mono_opts = {"transformer_options": {}}
                 ref_outs = comfy.samplers.calc_cond_batch(mono_p.model, conds, x_in, sigma, mono_opts)
                 pp_opts = {
-                    "transformer_options": {},
+                    "transformer_options": {
+                        "wrappers": comfy.patcher_extension.copy_nested_dicts(pp_p.wrappers),
+                    },
                     "pipeline_parallel_executor": pp_exec,
                     "pipeline_parallel_plan": pp_p.shard_plan,
                     "pp_microbatch_mode": "auto",
@@ -568,12 +570,23 @@ def test_tier2_pp_calc_cond_batch_1f1b_and_cache_gates_parity() -> None:
         ec_pp.prepare_timesteps(pp_p.model.model_sampling)
 
         mono_ec_opts = {
-            "transformer_options": {"easycache": ec_mono, "wrappers": {comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"easycache": [easycache_forward_wrapper]}}},
-            "wrappers": {comfy.patcher_extension.WrappersMP.CALC_COND_BATCH: {"easycache": [easycache_calc_cond_batch_wrapper]}},
+            "transformer_options": {
+                "easycache": ec_mono,
+                "wrappers": {
+                    comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"easycache": [easycache_forward_wrapper]},
+                    comfy.patcher_extension.WrappersMP.CALC_COND_BATCH: {"easycache": [easycache_calc_cond_batch_wrapper]},
+                },
+            },
         }
+        pp_ec_wrappers = comfy.patcher_extension.merge_nested_dicts(
+            comfy.patcher_extension.copy_nested_dicts(pp_p.wrappers),
+            {
+                comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"easycache": [easycache_forward_wrapper]},
+                comfy.patcher_extension.WrappersMP.CALC_COND_BATCH: {"easycache": [easycache_calc_cond_batch_wrapper]},
+            },
+        )
         pp_ec_opts = {
-            "transformer_options": {"easycache": ec_pp, "wrappers": {comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"easycache": [easycache_forward_wrapper]}}},
-            "wrappers": {comfy.patcher_extension.WrappersMP.CALC_COND_BATCH: {"easycache": [easycache_calc_cond_batch_wrapper]}},
+            "transformer_options": {"easycache": ec_pp, "wrappers": pp_ec_wrappers},
             "pipeline_parallel_executor": pp_exec,
             "pipeline_parallel_plan": pp_p.shard_plan,
             "pp_microbatch_mode": "auto",
@@ -598,8 +611,12 @@ def test_tier2_pp_calc_cond_batch_1f1b_and_cache_gates_parity() -> None:
         mono_fc_opts = {
             "transformer_options": {"forecast_cache": fc_mono, "wrappers": {comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"forecast_cache": [forecast_forward_wrapper]}}},
         }
+        pp_fc_wrappers = comfy.patcher_extension.merge_nested_dicts(
+            comfy.patcher_extension.copy_nested_dicts(pp_p.wrappers),
+            {comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"forecast_cache": [forecast_forward_wrapper]}},
+        )
         pp_fc_opts = {
-            "transformer_options": {"forecast_cache": fc_pp, "wrappers": {comfy.patcher_extension.WrappersMP.DIFFUSION_MODEL: {"forecast_cache": [forecast_forward_wrapper]}}},
+            "transformer_options": {"forecast_cache": fc_pp, "wrappers": pp_fc_wrappers},
             "pipeline_parallel_executor": pp_exec,
             "pipeline_parallel_plan": pp_p.shard_plan,
             "pp_microbatch_mode": "auto",
@@ -625,7 +642,10 @@ def test_tier2_pp_calc_cond_batch_1f1b_and_cache_gates_parity() -> None:
         }
         pp_sp_opts = {
             "model_function_wrapper": spec_pp_p.model_options["model_function_wrapper"],
-            "transformer_options": {"sample_sigmas": sigmas_fc},
+            "transformer_options": {
+                "sample_sigmas": sigmas_fc,
+                "wrappers": comfy.patcher_extension.copy_nested_dicts(pp_p.wrappers),
+            },
             "pipeline_parallel_executor": pp_exec,
             "pipeline_parallel_plan": pp_p.shard_plan,
             "pp_microbatch_mode": "auto",

@@ -95,7 +95,15 @@ from comfy.text_encoders.muse_glimmer import (  # noqa: E402
     MuseGlimmerModel,
     MuseRingKV,
 )
+from modules_forge import pp_te_runtime  # noqa: E402
 from modules_forge import pp_text_encoders  # noqa: E402
+from modules_forge.pp_te_runtime import (  # noqa: E402
+    _PPKVCacheModel,
+    _VerifyTreeDeviceView,
+    attach_te_pp_runtime,
+    detach_te_pp_runtime,
+    verify_tree_for_device,
+)
 from modules_forge.pp_text_encoders import (  # noqa: E402
     apply_te_pipeline_parallel,
     build_te_pp_plan,
@@ -489,14 +497,17 @@ def test_llama2_pp_forward_intermediate_deepstack_logits_and_kv_parity():
         ref_x_all, ref_inter_all = wrap_ref.model(tokens, attention_mask=attn_mask, intermediate_output="all", final_layer_norm_intermediate=True)
         ref_x_single, ref_inter_single = wrap_ref.model(tokens, attention_mask=attn_mask, intermediate_output=-4, final_layer_norm_intermediate=True)
         ref_logits_qwen = wrap_ref.logits(ref_x_list)
-        ref_logits_base = BaseGenerate._logits(wrap_ref, ref_x_list[:, -1:])
+        ref_logits_base = wrap_ref._logits(ref_x_list[:, -1:])
 
     # Configure PP on 3 stages with transfer hook + spy on optimized_attention_for_device
     rec = _TransferRecorder()
-    wrap_pp.model._pp_layer_devices = [dev0, dev0, dev1, dev1, dev2, dev2]
-    wrap_pp.model._pp_entry_device = dev0
-    wrap_pp.model._pp_epilogue_device = dev2
-    wrap_pp.model._pp_transfer_hook = rec
+    attach_te_pp_runtime(
+        wrap_pp,
+        [dev0, dev0, dev1, dev1, dev2, dev2],
+        entry_device=dev0,
+        epilogue_device=dev2,
+        transfer_hook=rec,
+    )
 
     resolved_attn_devs: list[torch.device] = []
     orig_opt_attn = llama_mod.optimized_attention_for_device
@@ -531,7 +542,7 @@ def test_llama2_pp_forward_intermediate_deepstack_logits_and_kv_parity():
             pp_logits_qwen = wrap_pp.logits(pp_x_list)
             assert any(tag == "logits_input_embed" and dev == dev0 for tag, dev, _ in rec.events)
             rec.clear()
-            pp_logits_base = BaseGenerate._logits(wrap_pp, pp_x_list[:, -1:])
+            pp_logits_base = wrap_pp._logits(pp_x_list[:, -1:])
             assert any(tag == "logits_input_embed" and dev == dev0 for tag, dev, _ in rec.events)
     finally:
         llama_mod.optimized_attention_for_device = orig_opt_attn
@@ -556,13 +567,16 @@ def test_llama2_pp_forward_intermediate_deepstack_logits_and_kv_parity():
     with torch.no_grad():
         ref_vl_x, _ = vl_ref.model(tokens, attention_mask=attn_mask, deepstack_embeds=deepstack, visual_pos_masks=vpm)
         ref_vl_logits = vl_ref.logits(ref_vl_x)
-        ref_vl_base_logits = BaseGenerate._logits(vl_ref, ref_vl_x[:, -1:])
+        ref_vl_base_logits = vl_ref._logits(ref_vl_x[:, -1:])
 
     rec_vl = _TransferRecorder()
-    vl_pp.model._pp_layer_devices = [dev0, dev1, dev1, dev1]
-    vl_pp.model._pp_entry_device = dev0
-    vl_pp.model._pp_epilogue_device = dev1
-    vl_pp.model._pp_transfer_hook = rec_vl
+    attach_te_pp_runtime(
+        vl_pp,
+        [dev0, dev1, dev1, dev1],
+        entry_device=dev0,
+        epilogue_device=dev1,
+        transfer_hook=rec_vl,
+    )
     with torch.no_grad():
         pp_vl_x, _ = vl_pp.model(tokens, attention_mask=attn_mask, deepstack_embeds=deepstack, visual_pos_masks=vpm)
         assert len(rec_vl.by_tag("visual_pos_masks")) == 1 and rec_vl.by_tag("visual_pos_masks")[0][1] == dev1
@@ -572,7 +586,7 @@ def test_llama2_pp_forward_intermediate_deepstack_logits_and_kv_parity():
         pp_vl_logits = vl_pp.logits(pp_vl_x)
         assert any(tag == "logits_input_lm_head" and dev == dev1 for tag, dev, _ in rec_vl.events)
         assert any(tag == "logits_output" and dev == dev0 for tag, dev, _ in rec_vl.events)
-        pp_vl_base_logits = BaseGenerate._logits(vl_pp, pp_vl_x[:, -1:])
+        pp_vl_base_logits = vl_pp._logits(pp_vl_x[:, -1:])
 
     torch.testing.assert_close(pp_vl_x, ref_vl_x, atol=1e-6, rtol=1e-6)
     torch.testing.assert_close(pp_vl_logits, ref_vl_logits, atol=1e-6, rtol=1e-6)
@@ -589,10 +603,13 @@ def test_llama2_pp_forward_intermediate_deepstack_logits_and_kv_parity():
     _seed_module_params(m48_ref, seed=303)
     m48_pp = copy.deepcopy(m48_ref)
     rec48 = _TransferRecorder()
-    m48_pp._pp_layer_devices = [dev0] * 24 + [dev1] * 24
-    m48_pp._pp_entry_device = dev0
-    m48_pp._pp_epilogue_device = dev1
-    m48_pp._pp_transfer_hook = rec48
+    attach_te_pp_runtime(
+        m48_pp,
+        [dev0] * 24 + [dev1] * 24,
+        entry_device=dev0,
+        epilogue_device=dev1,
+        transfer_hook=rec48,
+    )
     tok4 = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
     with torch.no_grad():
         r48_x, r48_inter = m48_ref(tok4, intermediate_output="all", final_layer_norm_intermediate=False)
@@ -603,11 +620,30 @@ def test_llama2_pp_forward_intermediate_deepstack_logits_and_kv_parity():
     torch.testing.assert_close(p48_x, r48_x, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(p48_inter, r48_inter, atol=1e-5, rtol=1e-5)
 
-    # 2d. Llama2_.init_kv_cache creates per-shard FixedKVState.shared and keeps prefill+decode exact
+    # 2d. Llama2_.init_kv_cache creates per-shard FixedKVState.shared, preserves exact type(kv) is FixedKV,
+    #     and keeps prefill+decode exact
     kv_ref = vl_ref.model.init_kv_cache(1, 16, torch.device("cpu"), torch.float32)
     kv_pp = vl_pp.model.init_kv_cache(1, 16, torch.device("cpu"), torch.float32)
     assert set(vl_pp.model._pp_kv_shared_by_dev.keys()) == {dev0, dev1}
     assert vl_pp.model._pp_kv_shared_by_dev[dev0][2] is not vl_pp.model._pp_kv_shared_by_dev[dev1][2]
+    # Verify exact type(kv) is FixedKV when fixed_kv + flash_attention_decode_is_available is enabled
+    import comfy_kitchen as _ck
+
+    orig_flash_avail = getattr(_ck, "flash_attention_decode_is_available", None)
+    orig_fixed_kv = vl_pp.model.fixed_kv
+    vl_pp.model.fixed_kv = True
+    _ck.flash_attention_decode_is_available = lambda _d: True
+    try:
+        fixed_kv_pp = vl_pp.model.init_kv_cache(1, 16, torch.device("cpu"), torch.float32)
+        assert all(type(kv) is FixedKV for kv in fixed_kv_pp)
+        assert fixed_kv_pp[0].position is not fixed_kv_pp[1].position
+        assert fixed_kv_pp[1].position is fixed_kv_pp[2].position is fixed_kv_pp[3].position
+    finally:
+        vl_pp.model.fixed_kv = orig_fixed_kv
+        if orig_flash_avail is not None:
+            _ck.flash_attention_decode_is_available = orig_flash_avail
+        else:
+            delattr(_ck, "flash_attention_decode_is_available")
     with torch.no_grad():
         rx0, _, kv_ref = vl_ref.model(tokens[:, :4], past_key_values=kv_ref)
         rx1, _, kv_ref = vl_ref.model(tokens[:, 4:5], past_key_values=kv_ref)
@@ -653,10 +689,13 @@ def test_qwen35_pp_forward_kv_trackers_and_verify_tree():
         ref_logits = q_ref.logits(ref_x)
 
     rec = _TransferRecorder()
-    q_pp.model._pp_layer_devices = [dev0, dev0, dev0, dev0, dev1, dev1, dev1, dev1]
-    q_pp.model._pp_entry_device = dev0
-    q_pp.model._pp_epilogue_device = dev1
-    q_pp.model._pp_transfer_hook = rec
+    attach_te_pp_runtime(
+        q_pp,
+        [dev0, dev0, dev0, dev0, dev1, dev1, dev1, dev1],
+        entry_device=dev0,
+        epilogue_device=dev1,
+        transfer_hook=rec,
+    )
 
     with torch.no_grad():
         pp_x, pp_inter = q_pp.model(tokens, attention_mask=attn_mask, intermediate_output=[0, 3, 5, 8], final_layer_norm_intermediate=False)
@@ -670,32 +709,33 @@ def test_qwen35_pp_forward_kv_trackers_and_verify_tree():
     torch.testing.assert_close(pp_inter, ref_inter, atol=1e-6, rtol=1e-6)
     torch.testing.assert_close(pp_logits, ref_logits, atol=1e-6, rtol=1e-6)
 
-    # Per-shard LinearKV.deferred_tracker and GatedAttention shared trackers
+    # Per-shard LinearKV.deferred_tracker and GatedAttention shared trackers (preserving exact types)
     kv_model = q_pp.init_kv_cache(1, 32, torch.device("cpu"), torch.float32, mtp=True)
+    assert isinstance(kv_model, KVCacheModel) and isinstance(kv_model, _PPKVCacheModel)
     caches = kv_model.caches
     assert len(caches) == 8
     # Layers 0,1,2 (linear on dev0) share one ctl_tracker; layers 4,5,6 (linear on dev1) share another!
-    assert isinstance(caches[0], LinearKV) and isinstance(caches[4], LinearKV)
+    assert type(caches[0]) is LinearKV and type(caches[4]) is LinearKV
     assert caches[0].ctl_tracker is caches[1].ctl_tracker is caches[2].ctl_tracker
     assert caches[4].ctl_tracker is caches[5].ctl_tracker is caches[6].ctl_tracker
     assert caches[0].ctl_tracker is not caches[4].ctl_tracker
     assert caches[0]._pp_device == dev0 and caches[4]._pp_device == dev1
-    # Full attention layers 3 (dev0) and 7 (dev1) have distinct shared trackers!
-    assert not isinstance(caches[3], LinearKV) and not isinstance(caches[7], LinearKV)
+    # Full attention layers 3 (dev0) and 7 (dev1) have distinct shared trackers and exact FixedKVCache type!
+    assert type(caches[3]) is llama_mod.FixedKVCache and type(caches[7]) is llama_mod.FixedKVCache
     assert caches[3].tracker is not caches[7].tracker
     assert caches[3]._pp_device == dev0 and caches[7]._pp_device == dev1
 
-    # VerifyTree.for_device + KVCacheModel.set_verification_tree + update sync
+    # verify_tree_for_device + _PPKVCacheModel.set_verification_tree + update sync
     tree = VerifyTree([[[]]], 4, torch.device("cpu"))
-    assert tree.for_device(torch.device("cpu")) is tree
+    assert verify_tree_for_device(tree, torch.device("cpu")) is tree
     kv_model.set_verification_tree(tree)
     assert caches[0].ctl_tracker["tree"] is tree
     assert caches[4].ctl_tracker["tree"] is tree
     assert caches[3].tracker["tree"] is tree
     assert caches[7].tracker["tree"] is tree
     # Verify _VerifyTreeDeviceView stays in sync on tree.update(spec)
-    view = llama_mod._VerifyTreeDeviceView(tree, torch.device("cpu"))
-    tree._device_views[torch.device("meta")] = view
+    view = _VerifyTreeDeviceView(tree, torch.device("cpu"))
+    tree._pp_device_views[torch.device("meta")] = view
     tree.update([[], []])
     torch.testing.assert_close(view.mask, tree.mask)
     torch.testing.assert_close(view.positions, tree.positions)
@@ -752,10 +792,13 @@ def test_gemma4_pp_per_layer_inputs_kv_sharing_decode_and_logits_parity():
         ref_logits = g_ref.logits(ref_x)
 
     rec = _TransferRecorder()
-    g_pp.model._pp_layer_devices = [dev0, dev0, dev0, dev1, dev1, dev1]
-    g_pp.model._pp_entry_device = dev0
-    g_pp.model._pp_epilogue_device = dev1
-    g_pp.model._pp_transfer_hook = rec
+    attach_te_pp_runtime(
+        g_pp,
+        [dev0, dev0, dev0, dev1, dev1, dev1],
+        entry_device=dev0,
+        epilogue_device=dev1,
+        transfer_hook=rec,
+    )
 
     with torch.no_grad():
         pp_x, pp_inter = g_pp.model(
@@ -801,12 +844,16 @@ def test_gemma4_pp_per_layer_inputs_kv_sharing_decode_and_logits_parity():
     # 4b. Prefill + autoregressive decode parity with KV sharing across shard cut + per-device init_kv_cache trackers
     # Also test a cut inside the non-shared layers (0 on dev0, 1..2 on dev1) to verify tracker keying by (layer_dev, cache_cls, length)
     g_pp_split = copy.deepcopy(g_ref)
-    g_pp_split.model._pp_layer_devices = [dev0, dev1, dev1, dev1, dev1, dev1]
-    g_pp_split.model._pp_transfer_hook = _TransferRecorder()
+    attach_te_pp_runtime(
+        g_pp_split,
+        [dev0, dev1, dev1, dev1, dev1, dev1],
+        transfer_hook=_TransferRecorder(),
+    )
     caches_split = g_pp_split.init_kv_cache(1, 32, torch.device("cpu"), torch.float32)
     # Layer 0 (RingKV on dev0) and Layer 2 (RingKV on dev1) have the SAME cache_cls and length,
-    # so they MUST have DISTINCT position/seqlen tracker tensors!
-    assert isinstance(caches_split[0], RingKV) and isinstance(caches_split[2], RingKV)
+    # so they MUST have DISTINCT position/seqlen tracker tensors! Exact types preserved.
+    assert type(caches_split[0]) is RingKV and type(caches_split[2]) is RingKV
+    assert type(caches_split[1]) is FixedKV
     assert caches_split[0].position is not caches_split[2].position
     assert caches_split[0]._pp_device == dev0 and caches_split[2]._pp_device == dev1
 
@@ -874,10 +921,13 @@ def test_muse_glimmer_pp_forward_intermediate_kv_and_logits_parity():
         ref_logits = m_ref.logits(ref_x)
 
     rec = _TransferRecorder()
-    m_pp.model._pp_layer_devices = [dev0, dev0, dev0, dev0, dev1, dev1, dev1, dev1]
-    m_pp.model._pp_entry_device = dev0
-    m_pp.model._pp_epilogue_device = dev1
-    m_pp.model._pp_transfer_hook = rec
+    attach_te_pp_runtime(
+        m_pp,
+        [dev0, dev0, dev0, dev0, dev1, dev1, dev1, dev1],
+        entry_device=dev0,
+        epilogue_device=dev1,
+        transfer_hook=rec,
+    )
 
     with torch.no_grad():
         pp_x, pp_inter = m_pp.model(tokens, attention_mask=attn_mask, intermediate_output=[0, 3, 6, 8], final_layer_norm_intermediate=False)
@@ -904,8 +954,10 @@ def test_muse_glimmer_pp_forward_intermediate_kv_and_logits_parity():
     # Layers 0,1,2 are MuseRingKV on dev0 (share tracker); layers 4,5,6 are MuseRingKV on dev1 (distinct tracker!);
     # Layer 3 is FixedKVCache on dev0; Layer 7 is FixedKVCache on dev1 (distinct tracker!).
     kv_model = m_pp.init_kv_cache(1, 64, torch.device("cpu"), torch.float32)
+    assert isinstance(kv_model, KVCacheModel) and isinstance(kv_model, _PPKVCacheModel)
     caches = kv_model.caches
-    assert isinstance(caches[0], MuseRingKV) and isinstance(caches[4], MuseRingKV)
+    assert type(caches[0]) is MuseRingKV and type(caches[4]) is MuseRingKV
+    assert type(caches[3]) is llama_mod.FixedKVCache and type(caches[7]) is llama_mod.FixedKVCache
     assert caches[0].tracker is caches[1].tracker is caches[2].tracker
     assert caches[4].tracker is caches[5].tracker is caches[6].tracker
     assert caches[0].tracker is not caches[4].tracker
@@ -931,6 +983,46 @@ def test_apply_unshard_lifecycle_and_unsupported_fallback():
     assert apply_te_pipeline_parallel(unsupported_clip, [dev0, dev1]) is None
     assert apply_te_pipeline_parallel(None, [dev0, dev1]) is None
 
+    # ACE Music FlashLM (subclasses Qwen35Transformer with custom step()/generate_stage()) and composite
+    # AceMusicFlashTextEncoder (containing FlashLM + prompt_encoder/lyrics_encoder) must be rejected cleanly!
+    class FlashLM(Qwen35Transformer):
+        def generate_stage(self, *args, **kwargs):
+            return []
+
+    class _FakeAceMusicFlashTE(nn.Module):
+        def __init__(self, cfg):
+            super().__init__()
+            self.lm = FlashLM(cfg, device="cpu", dtype=torch.float32, ops=comfy.ops.manual_cast)
+            self.prompt_encoder = Qwen35Transformer(cfg, device="cpu", dtype=torch.float32, ops=comfy.ops.manual_cast)
+            self.lyrics_encoder = Qwen35Transformer(cfg, device="cpu", dtype=torch.float32, ops=comfy.ops.manual_cast)
+
+    flash_cfg = _mini_qwen35_config(num_layers=4, lm_head=False, mtp=False)
+    flash_lm = FlashLM(flash_cfg, device="cpu", dtype=torch.float32, ops=comfy.ops.manual_cast)
+    assert detect_te_family(flash_lm) is None
+    assert not supports_pp_text_encoder(flash_lm)
+    assert apply_te_pipeline_parallel(_FakeCLIP(flash_lm), [dev0, dev1]) is None
+    assert "forward" not in flash_lm.__dict__
+    try:
+        attach_te_pp_runtime(flash_lm, [dev0, dev0, dev1, dev1])
+        raise AssertionError("attach_te_pp_runtime should reject FlashLM")
+    except ValueError:
+        pass
+
+    ace_te = _FakeAceMusicFlashTE(flash_cfg)
+    assert detect_te_family(ace_te) is None
+    assert not supports_pp_text_encoder(ace_te)
+    assert apply_te_pipeline_parallel(_FakeCLIP(ace_te), [dev0, dev1]) is None
+    assert "forward" not in ace_te.lm.__dict__ and "forward" not in ace_te.prompt_encoder.__dict__
+
+    # Also reject arbitrary custom Qwen35Transformer subclasses (whose layers lack self_attn on linear blocks)
+    class _CustomHybridSub(Qwen35Transformer):
+        pass
+
+    custom_sub = _CustomHybridSub(flash_cfg, device="cpu", dtype=torch.float32, ops=comfy.ops.manual_cast)
+    assert detect_te_family(custom_sub) is None
+    assert not supports_pp_text_encoder(custom_sub)
+    assert apply_te_pipeline_parallel(_FakeCLIP(custom_sub), [dev0, dev1]) is None
+
     # Single device or 1-layer TE cannot be pipeline-sharded -> returns None
     one_layer_wrap = _MiniLlamaWrapper(_mini_llama_config(num_layers=1))
     assert supports_pp_text_encoder(one_layer_wrap)
@@ -939,9 +1031,11 @@ def test_apply_unshard_lifecycle_and_unsupported_fallback():
     wrap = _MiniLlamaWrapper(_mini_llama_config(num_layers=6))
     _seed_module_params(wrap, seed=707)
     clip = _FakeCLIP(wrap)
+    orig_model_dict_keys = set(wrap.model.__dict__.keys())
+    orig_wrap_dict_keys = set(wrap.__dict__.keys())
     assert apply_te_pipeline_parallel(clip, [dev0]) is None
 
-    # 6b. Supported CLIP wrapper: clones clip, attaches shard_plan + _pp_layer_devices + ON_LOAD hook
+    # 6b. Supported CLIP wrapper: clones clip, attaches shard_plan + runtime wrappers + ON_LOAD hook
     sharded = apply_te_pipeline_parallel(
         clip,
         [dev0, dev1],
@@ -956,13 +1050,16 @@ def test_apply_unshard_lifecycle_and_unsupported_fallback():
     assert sharded.patcher.model_options.get("pipeline_parallel_plan") is sharded.patcher.shard_plan
     assert len(wrap.model._pp_layer_devices) == 6
     assert wrap.model._pp_plan is sharded.patcher.shard_plan
+    assert wrap.model.graph_dynamic_vbar_blocks is False
+    assert wrap.model.prefetch_dynamic_vbars is False
+    assert "forward" in wrap.model.__dict__ and "_logits" in wrap.__dict__
     on_load_cbs = sharded.patcher.get_all_callbacks(CallbacksMP.ON_LOAD)
     assert isinstance(sharded.patcher.callbacks[CallbacksMP.ON_LOAD], dict)
     assert any(getattr(cb, "_is_te_pp_buffer_sync", False) for cb in on_load_cbs)
     # Triggering ON_LOAD callback on CPU without CUDA must be a safe no-op
     for cb in on_load_cbs:
         cb(sharded.patcher, dev0, 0, False, True)
-    # Calling apply_te_pipeline_parallel twice must replace callback idempotently (never duplicate)
+    # Calling apply_te_pipeline_parallel twice must be idempotent (no stacked wrappers or duplicate callbacks)
     sharded_again = apply_te_pipeline_parallel(
         sharded,
         [dev0, dev1],
@@ -970,6 +1067,25 @@ def test_apply_unshard_lifecycle_and_unsupported_fallback():
         free_memory_fn=lambda _d: 8 * GIB,
     )
     assert len(sharded_again.patcher.get_all_callbacks(CallbacksMP.ON_LOAD)) == 1
+    assert hasattr(wrap.model, "_pp_restore_state")
+    # Also verify graph_dynamic_vbar_blocks & prefetch_dynamic_vbars disable + get_dynamic_vram__units preservation + restore
+    muse_wrap = _MiniMuseGlimmerWrapper(_mini_muse_config(num_layers=4))
+    assert muse_wrap.model.graph_dynamic_vbar_blocks is True
+    assert muse_wrap.model.prefetch_dynamic_vbars is True
+    muse_base_clip = _FakeCLIP(muse_wrap)
+    orig_muse_model_keys = set(muse_wrap.model.__dict__.keys())
+    orig_muse_wrap_keys = set(muse_wrap.__dict__.keys())
+    muse_clip = apply_te_pipeline_parallel(muse_base_clip, [dev0, dev1], reserve_bytes=0, free_memory_fn=lambda _d: 8 * GIB)
+    assert muse_clip is not None
+    assert muse_wrap.model.graph_dynamic_vbar_blocks is False
+    assert muse_wrap.model.prefetch_dynamic_vbars is False
+    dyn_units, _ = muse_wrap.model.get_dynamic_vram__units()
+    assert len(dyn_units) == 4
+    unshard_te_pipeline_parallel(muse_clip)
+    assert muse_wrap.model.graph_dynamic_vbar_blocks is True
+    assert muse_wrap.model.prefetch_dynamic_vbars is True
+    assert set(muse_wrap.model.__dict__.keys()) == orig_muse_model_keys
+    assert set(muse_wrap.__dict__.keys()) == orig_muse_wrap_keys
     # Verify real ModelPatcher.load(cpu, full_load=True) fires ON_LOAD callbacks cleanly with our dict structure
     load_wrap = _MiniLlamaWrapper(_mini_llama_config(num_layers=4))
     _seed_module_params(load_wrap, seed=808)
@@ -1015,12 +1131,17 @@ def test_apply_unshard_lifecycle_and_unsupported_fallback():
     assert sharded_dyn.patcher.shard_plan is not None
     unshard_te_pipeline_parallel(sharded_dyn)
 
-    # 6d. unshard_te_pipeline_parallel cleanly restores unsharded state (ZERO PP hooks left!)
+    # 6d. unshard_te_pipeline_parallel cleanly restores unsharded state (ZERO PP hooks or __dict__ leaks!)
     unshard_te_pipeline_parallel(sharded)
     assert sharded.patcher.shard_plan is None
     assert "pipeline_parallel_plan" not in sharded.patcher.model_options
     assert not hasattr(wrap.model, "_pp_layer_devices")
     assert not hasattr(wrap.model, "_pp_plan")
+    assert not hasattr(wrap.model, "_pp_restore_state")
+    assert set(wrap.model.__dict__.keys()) == orig_model_dict_keys
+    assert (set(wrap.__dict__.keys()) - {"model_loaded_weight_memory_per_device"}) == (
+        orig_wrap_dict_keys - {"model_loaded_weight_memory_per_device"}
+    )
     assert not any(
         getattr(cb, "_is_te_pp_buffer_sync", False)
         for cb in sharded.patcher.get_all_callbacks(CallbacksMP.ON_LOAD)
@@ -1072,20 +1193,23 @@ def test_te_pp_cuda_device_context_switching() -> None:
                 _ = mod(input_ids)
             assert entered == [], f"{name}: unexpected cuda_device_context calls when PP off: {entered}"
 
-            # 2. pp_devices set with simulated CUDA devices -> enters dev0, dev1 for layers + dev1 for epilogue!
+            # 2. pp_devices set via attach_te_pp_runtime -> enters dev0, dev1 for layers + dev1 for epilogue!
             entered.clear()
             recorder.clear()
-            mod._pp_layer_devices = [dev0, dev0, dev1, dev1]
-            mod._pp_entry_device = dev0
-            mod._pp_epilogue_device = dev1
-            mod._pp_transfer_hook = recorder
+            orig_keys = set(mod.__dict__.keys())
+            attach_te_pp_runtime(
+                mod,
+                [dev0, dev0, dev1, dev1],
+                entry_device=dev0,
+                epilogue_device=dev1,
+                transfer_hook=recorder,
+            )
             try:
                 with torch.no_grad():
                     _ = mod(input_ids)
             finally:
-                for attr in ("_pp_layer_devices", "_pp_entry_device", "_pp_epilogue_device", "_pp_transfer_hook"):
-                    if hasattr(mod, attr):
-                        delattr(mod, attr)
+                detach_te_pp_runtime(mod)
+            assert set(mod.__dict__.keys()) == orig_keys, f"{name}: leaked __dict__ keys after detach"
 
             assert dev0 in entered, f"{name}: missing dev0 cuda_device_context enter: {entered}"
             assert dev1 in entered, f"{name}: missing dev1 cuda_device_context enter: {entered}"
@@ -1100,11 +1224,331 @@ def test_te_pp_cuda_device_context_switching() -> None:
     assert not torch.cuda.is_initialized()
 
 
+def test_qwen35_pp_resumed_prefill_multi_row_chunking() -> None:
+    """Verify Qwen35.prefill resumed multi-row chunking (index > 0) across simulated PP stages."""
+    from comfy.model_state import ModelState
+
+    torch.manual_seed(314)
+    dev0 = torch.device("cuda:0")
+    dev1 = torch.device("cuda:1")
+
+    cfg = _mini_qwen35_config(num_layers=8, lm_head=False, mtp=False)
+    q_ref = _MiniQwen35Wrapper(cfg, dtype=torch.float32, device="cpu")
+    _seed_module_params(q_ref, seed=910)
+    q_pp = copy.deepcopy(q_ref)
+
+    rec = _TransferRecorder()
+    attach_te_pp_runtime(
+        q_pp,
+        [dev0, dev0, dev0, dev0, dev1, dev1, dev1, dev1],
+        entry_device=dev0,
+        epilogue_device=dev1,
+        transfer_hook=rec,
+    )
+
+    turn1_ids = torch.tensor([[1, 4, 9, 12]], dtype=torch.long)
+    # Use SPEC_ROWS + 5 tokens on turn 2 so Qwen35.prefill exercises SPEC_ROWS, 4, and 1 chunk sizes!
+    resumed_len = llama_mod.SPEC_ROWS + 5
+    turn2_ids = torch.arange(2, 2 + resumed_len, dtype=torch.long).unsqueeze(0) % cfg.vocab_size
+    pos1 = torch.arange(0, turn1_ids.shape[1], dtype=torch.long).unsqueeze(0)
+    pos2 = torch.arange(turn1_ids.shape[1], turn1_ids.shape[1] + resumed_len, dtype=torch.long).unsqueeze(0)
+
+    ms_ref = ModelState()
+    ms_pp = ModelState()
+    try:
+        with torch.no_grad():
+            emb1 = q_ref.model.embed_tokens(turn1_ids, out_dtype=torch.float32)
+            emb2 = q_ref.model.embed_tokens(turn2_ids, out_dtype=torch.float32)
+
+            cap = turn1_ids.shape[1] + resumed_len + 8
+            cache_ref = q_ref.init_kv_cache(1, cap, torch.device("cpu"), torch.float32).load(ms_ref, torch.device("cpu"))
+            cache_pp = q_pp.init_kv_cache(1, cap, torch.device("cpu"), torch.float32).load(ms_pp, torch.device("cpu"))
+
+            # Turn 1 initial prefill (index == 0)
+            rx1, _, _ = q_ref.prefill(emb1.clone(), cache_ref.caches, position_ids=pos1)
+            px1, _, _ = q_pp.prefill(emb1.clone(), cache_pp.caches, position_ids=pos1)
+            torch.testing.assert_close(px1, rx1, atol=1e-5, rtol=1e-5)
+            assert cache_pp.caches[0].index == turn1_ids.shape[1]
+
+            # Turn 2 resumed multi-row prefill (index > 0): chunks of SPEC_ROWS, 4, 1
+            rec.clear()
+            seen_tree_calls: list[tuple[int, torch.device]] = []
+            orig_vtf = pp_te_runtime.verify_tree_for_device
+
+            def _spy_vtf(tree, dev):
+                seen_tree_calls.append((tree.rows, torch.device(dev)))
+                return orig_vtf(tree, dev)
+
+            pp_te_runtime.verify_tree_for_device = _spy_vtf
+            try:
+                rx2, _, _ = q_ref.prefill(emb2.clone(), cache_ref.caches, position_ids=pos2)
+                px2, _, _ = q_pp.prefill(emb2.clone(), cache_pp.caches, position_ids=pos2)
+            finally:
+                pp_te_runtime.verify_tree_for_device = orig_vtf
+
+            torch.testing.assert_close(px2, rx2, atol=1e-5, rtol=1e-5)
+            assert cache_pp.caches[0].index == turn1_ids.shape[1] + resumed_len
+            # 3 chunks (SPEC_ROWS, 4, 1) -> 3 stage hops of x to dev1
+            assert [e[1] for e in rec.by_tag("x")] == [dev1, dev1, dev1]
+            # Multi-row chunks (SPEC_ROWS and 4) routed VerifyTree through verify_tree_for_device for all 8 KVs
+            assert seen_tree_calls.count((llama_mod.SPEC_ROWS, torch.device("cpu"))) == 8
+            assert seen_tree_calls.count((4, torch.device("cpu"))) == 8
+            # Verification tree is cleanly cleared after resumed prefill completes
+            for kv in cache_pp.caches:
+                if isinstance(kv, LinearKV):
+                    assert kv.ctl_tracker["tree"] is None
+                else:
+                    assert kv.tracker["tree"] is None
+    finally:
+        ms_ref.release()
+        ms_pp.release()
+        detach_te_pp_runtime(q_pp)
+
+
+def test_qwen35_pp_generate_mtp_stage_routing() -> None:
+    """Verify Qwen35._generate_mtp runs upstream unduplicated with mtp.forward + kv.cast PP routing."""
+    import contextlib
+    from comfy.model_state import ModelState
+
+    torch.manual_seed(271)
+    dev0 = torch.device("cuda:0")
+    dev1 = torch.device("cuda:1")
+
+    for lm_head in (False, True):
+        cfg = _mini_qwen35_config(num_layers=8, lm_head=lm_head, mtp=True)
+        q_ref = _MiniQwen35Wrapper(cfg, dtype=torch.float32, device="cpu")
+        _seed_module_params(q_ref, seed=920 + int(lm_head))
+        q_pp = copy.deepcopy(q_ref)
+
+        orig_mtp_keys = set(q_pp.mtp.__dict__.keys())
+        rec = _TransferRecorder()
+        attach_te_pp_runtime(
+            q_pp,
+            [dev0, dev0, dev0, dev0, dev1, dev1, dev1, dev1],
+            entry_device=dev0,
+            epilogue_device=dev1,
+            transfer_hook=rec,
+        )
+
+        # Verify ZERO duplication of upstream 290-line Qwen35._generate_mtp!
+        assert "_generate_mtp" not in q_pp.__dict__
+        assert q_pp._generate_mtp.__func__ is Qwen35._generate_mtp
+        assert q_pp.model.graph_dynamic_vbar_blocks is False
+        assert q_pp.model.prefetch_dynamic_vbars is False
+
+        tokens = torch.tensor([[2, 6, 10, 14]], dtype=torch.long)
+        ms_ref = ModelState()
+        ms_pp = ModelState()
+
+        entered_ctx: list[torch.device] = []
+        orig_ctx = comfy.model_management.cuda_device_context
+        orig_init = torch.cuda.is_initialized
+        orig_avail = torch.cuda.is_available
+
+        @contextlib.contextmanager
+        def _spy_cuda_ctx(dev):
+            entered_ctx.append(torch.device(dev))
+            yield
+
+        try:
+            with torch.no_grad():
+                emb = q_ref.model.embed_tokens(tokens, out_dtype=torch.float32)
+                gen_ref = q_ref._generate_mtp(
+                    emb.clone(), max_length=4, stop_tokens=[-1], mtp="2", model_state=ms_ref
+                )
+
+                comfy.model_management.cuda_device_context = _spy_cuda_ctx
+                torch.cuda.is_initialized = lambda: True
+                torch.cuda.is_available = lambda: True
+                try:
+                    gen_pp = q_pp._generate_mtp(
+                        emb.clone(), max_length=4, stop_tokens=[-1], mtp="2", model_state=ms_pp
+                    )
+                finally:
+                    comfy.model_management.cuda_device_context = orig_ctx
+                    torch.cuda.is_initialized = orig_init
+                    torch.cuda.is_available = orig_avail
+
+            assert gen_pp == gen_ref, f"lm_head={lm_head}: MTP parity mismatch {gen_pp} != {gen_ref}"
+            # Verify mtp.forward transferred emb/hidden/freqs to epilogue dev1 and returned r1 to entry dev0
+            assert any(dev == dev1 for _, dev, _ in rec.by_tag("mtp_emb"))
+            assert any(dev == dev1 for _, dev, _ in rec.by_tag("mtp_hidden"))
+            assert any(dev == dev1 for _, dev, _ in rec.by_tag("mtp_freqs"))
+            assert any(dev == dev0 for _, dev, _ in rec.by_tag("mtp_hidden_out"))
+            # Verify _pp_cuda_ctx entered both dev0 and dev1 during _generate_mtp
+            assert dev0 in entered_ctx and dev1 in entered_ctx
+
+            # Verify _PPKVCacheModel.load() preserves set_verification_tree even when ModelState returns
+            # a pre-existing plain KVCacheModel (turn-2 reuse)
+            plain_kv = KVCacheModel(q_ref.init_kv_cache(1, 32, torch.device("cpu"), torch.float32, mtp=True).caches)
+
+            class _ReusingState:
+                def load(self, _model, _device):
+                    return plain_kv
+
+            pp_kv_model = q_pp.init_kv_cache(1, 32, torch.device("cpu"), torch.float32, mtp=False)
+            loaded = pp_kv_model.load(_ReusingState(), torch.device("cpu"))
+            assert loaded is plain_kv
+            assert "set_verification_tree" in loaded.__dict__
+            loaded.set_verification_tree(VerifyTree([[]], 2, torch.device("cpu")))
+            assert loaded.caches[0].ctl_tracker["tree"] is not None
+            loaded.set_verification_tree(None)
+            assert loaded.caches[0].ctl_tracker["tree"] is None
+        finally:
+            ms_ref.release()
+            ms_pp.release()
+            detach_te_pp_runtime(q_pp)
+        assert set(q_pp.mtp.__dict__.keys()) == orig_mtp_keys
+
+    # Also directly verify _wrap_pp_kv_cast routes kv.cast(req_dev) -> kv._pp_alloc_device under _pp_cuda_ctx
+    # without leaking current_device across ExitStack of multi-stage KVs
+    cast_log: list[tuple[str, torch.device]] = []
+
+    class _FakeWritableWeight:
+        def __init__(self, label: str, tensor: torch.Tensor):
+            self.label = label
+            self.tensor = tensor
+
+        @contextlib.contextmanager
+        def access(self, dev):
+            cast_log.append((f"enter:{self.label}", torch.device(dev)))
+            try:
+                yield self.tensor, None
+            finally:
+                cast_log.append((f"exit:{self.label}", torch.device(dev)))
+
+    t0 = torch.zeros(1, 2, 4, 4)
+    t1 = torch.zeros(1, 2, 4, 4)
+    kv0 = FixedKV(t0, t0, 0, torch.zeros(1, dtype=torch.int64), torch.zeros(1, dtype=torch.int32))
+    kv1 = FixedKV(t1, t1, 0, torch.zeros(1, dtype=torch.int64), torch.zeros(1, dtype=torch.int32))
+    kv0.storage = {"key": _FakeWritableWeight("kv0_k", t0), "value": _FakeWritableWeight("kv0_v", t0)}
+    kv1.storage = {"key": _FakeWritableWeight("kv1_k", t1), "value": _FakeWritableWeight("kv1_v", t1)}
+    pp_te_runtime._wrap_pp_kv_cast(kv0, dev0, dev0)
+    pp_te_runtime._wrap_pp_kv_cast(kv1, dev1, dev1)
+    assert type(kv0) is FixedKV and type(kv1) is FixedKV
+
+    active_ctx_stack: list[torch.device] = []
+    ctx_events: list[tuple[str, torch.device]] = []
+    orig_ctx = comfy.model_management.cuda_device_context
+    orig_init = torch.cuda.is_initialized
+    orig_avail = torch.cuda.is_available
+
+    @contextlib.contextmanager
+    def _track_ctx(dev):
+        d = torch.device(dev)
+        active_ctx_stack.append(d)
+        ctx_events.append(("push", d))
+        try:
+            yield
+        finally:
+            active_ctx_stack.pop()
+            ctx_events.append(("pop", d))
+
+    comfy.model_management.cuda_device_context = _track_ctx
+    torch.cuda.is_initialized = lambda: True
+    torch.cuda.is_available = lambda: True
+    try:
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(kv0.cast(torch.device("cpu")))
+            stack.enter_context(kv1.cast(torch.device("cpu")))
+            # While both KVs are open in ExitStack, NO cuda_device_context must be leaked open!
+            assert active_ctx_stack == [], f"cuda_device_context leaked open in ExitStack: {active_ctx_stack}"
+    finally:
+        comfy.model_management.cuda_device_context = orig_ctx
+        torch.cuda.is_initialized = orig_init
+        torch.cuda.is_available = orig_avail
+
+    assert ("enter:kv0_k", dev0) in cast_log and ("exit:kv0_k", dev0) in cast_log
+    assert ("enter:kv1_k", dev1) in cast_log and ("exit:kv1_k", dev1) in cast_log
+    assert ("push", dev0) in ctx_events and ("push", dev1) in ctx_events
+    assert not torch.cuda.is_initialized()
+
+
+def test_base_qwen3_pp_logits_lm_head_enters_cuda_ctx() -> None:
+    """Verify BaseQwen3.logits with lm_head=True (and tied False) enters _pp_cuda_ctx on the right stage device."""
+    import contextlib
+
+    torch.manual_seed(512)
+    dev0 = torch.device("cuda:0")
+    dev1 = torch.device("cuda:1")
+    entered: list[torch.device] = []
+    orig_ctx = comfy.model_management.cuda_device_context
+    orig_init = torch.cuda.is_initialized
+    orig_avail = torch.cuda.is_available
+
+    @contextlib.contextmanager
+    def _spy_cuda_ctx(dev):
+        entered.append(torch.device(dev))
+        yield
+
+    hidden = torch.randn(1, 5, 32)
+
+    for lm_head, expected_dev, expected_tag in (
+        (True, dev1, "logits_input_lm_head"),
+        (False, dev0, "logits_input_embed"),
+    ):
+        cfg = _mini_llama_config(num_layers=4, lm_head=lm_head)
+        w_ref = _MiniQwen3Wrapper(cfg, dtype=torch.float32, device="cpu")
+        _seed_module_params(w_ref, seed=930 + int(lm_head))
+        w_pp = copy.deepcopy(w_ref)
+        orig_keys = set(w_pp.__dict__.keys())
+
+        with torch.no_grad():
+            ref_logits = w_ref.logits(hidden)
+
+        rec = _TransferRecorder()
+        attach_te_pp_runtime(
+            w_pp,
+            [dev0, dev0, dev1, dev1],
+            entry_device=dev0,
+            epilogue_device=dev1,
+            transfer_hook=rec,
+        )
+
+        comfy.model_management.cuda_device_context = _spy_cuda_ctx
+        torch.cuda.is_initialized = lambda: True
+        torch.cuda.is_available = lambda: True
+        try:
+            entered.clear()
+            with torch.no_grad():
+                pp_logits = w_pp.logits(hidden)
+        finally:
+            comfy.model_management.cuda_device_context = orig_ctx
+            torch.cuda.is_initialized = orig_init
+            torch.cuda.is_available = orig_avail
+
+        torch.testing.assert_close(pp_logits, ref_logits, atol=1e-6, rtol=1e-6)
+        assert entered == [expected_dev], f"lm_head={lm_head}: expected cuda_device_context({expected_dev}), got {entered}"
+        assert any(tag == expected_tag and dev == expected_dev for tag, dev, _ in rec.events)
+        assert any(tag == "logits_output" and dev == dev0 for tag, dev, _ in rec.events)
+
+        # After detach, __dict__ is clean and logits makes zero cuda_device_context calls
+        detach_te_pp_runtime(w_pp)
+        assert set(w_pp.__dict__.keys()) == orig_keys
+
+        comfy.model_management.cuda_device_context = _spy_cuda_ctx
+        torch.cuda.is_initialized = lambda: True
+        torch.cuda.is_available = lambda: True
+        try:
+            entered.clear()
+            with torch.no_grad():
+                post_logits = w_pp.logits(hidden)
+        finally:
+            comfy.model_management.cuda_device_context = orig_ctx
+            torch.cuda.is_initialized = orig_init
+            torch.cuda.is_available = orig_avail
+        assert entered == []
+        torch.testing.assert_close(post_logits, ref_logits, atol=1e-6, rtol=1e-6)
+    assert not torch.cuda.is_initialized()
+
+
 def test_cfg_guider_propagates_and_cleans_prefetch_peer_pool() -> None:
-    """Verify CFGGuider.outer_sample propagates prefetch_peer_pool set in pre_run() and pops it in finally."""
+    """Verify vram_pool's WrappersMP.SAMPLER_SAMPLE wrapper + _on_cleanup propagate & clean prefetch_peer_pool."""
     import comfy.sampler_helpers
     import comfy.samplers as samplers_mod
+    from comfy.patcher_extension import WrappersMP
     from modules_forge import multigpu as multigpu_mod
+    from modules_forge import vram_pool as vram_pool_mod
 
     sentinel_ring = object()
     logged_calls: list[tuple[str, list[torch.device]]] = []
@@ -1113,77 +1557,127 @@ def test_cfg_guider_propagates_and_cleans_prefetch_peer_pool() -> None:
         def active_devices(self):
             return [torch.device("cpu"), torch.device("cpu")]
 
+    class _FakeInnerModel:
+        def process_latent_in(self, x):
+            return x
+
+        def process_latent_out(self, x):
+            return x
+
+        def get_writable_model(self, *args, **kwargs):
+            return None
+
     class _FakePatcher:
         def __init__(self):
             self.load_device = torch.device("cpu")
+            self.model = _FakeInnerModel()
             self.model_options = {}
+            self.wrappers = {}
             self.peer_offload_plan = _FakePlan()
             self.cleaned = False
 
         def model_dtype(self):
             return torch.float32
 
+        def get_additional_models_with_key(self, _key):
+            return []
+
+        def add_wrapper_with_key(self, wrapper_type, key, wrapper):
+            self.wrappers.setdefault(wrapper_type, {}).setdefault(key, []).append(wrapper)
+
+        def remove_wrappers_with_key(self, wrapper_type, key):
+            w = self.wrappers.get(wrapper_type)
+            if isinstance(w, dict):
+                w.pop(key, None)
+
         def pre_run(self):
             self.model_options.setdefault("transformer_options", {})["prefetch_peer_pool"] = sentinel_ring
 
         def cleanup(self):
+            vram_pool_mod._log_post_sample_vram(self)
+            vram_pool_mod._cleanup_patcher_runtime(self)
             self.cleaned = True
 
     orig_prepare = comfy.sampler_helpers.prepare_sampling
     orig_clones = comfy.sampler_helpers.prepare_model_patcher_multigpu_clones
     orig_cleanup = comfy.sampler_helpers.cleanup_models
+    orig_process_conds = samplers_mod.process_conds
     orig_log = multigpu_mod._log_multigpu_vram_summary
 
-    comfy.sampler_helpers.prepare_sampling = lambda mp, shape, conds, opts: (object(), conds, [])
+    def _fake_prepare(mp, shape, conds, opts):
+        # Mirror prepare_model_patcher merging patcher.wrappers into model_options["transformer_options"]["wrappers"]
+        to = opts.setdefault("transformer_options", {})
+        to["wrappers"] = copy.deepcopy(mp.wrappers)
+        return mp.model, conds, []
+
+    comfy.sampler_helpers.prepare_sampling = _fake_prepare
     comfy.sampler_helpers.prepare_model_patcher_multigpu_clones = lambda mp, loaded, opts: []
     comfy.sampler_helpers.cleanup_models = lambda conds, loaded: None
+    samplers_mod.process_conds = lambda inner, noise, conds, *a, **kw: conds
     multigpu_mod._log_multigpu_vram_summary = lambda label, devs: logged_calls.append((label, list(devs)))
     try:
-        # Case 1: normal return
+        # Case 1: normal return through real CFGGuider.outer_sample -> inner_sample -> SAMPLER_SAMPLE wrapper
+        patcher1 = _FakePatcher()
+        vram_pool_mod.register_prefetch_peer_pool_wrapper(patcher1)
+        assert WrappersMP.SAMPLER_SAMPLE in patcher1.wrappers
+
         guider = object.__new__(samplers_mod.CFGGuider)
-        guider.model_patcher = _FakePatcher()
+        guider.model_patcher = patcher1
         guider.model_options = {"transformer_options": {"existing": 1}}
         guider.conds = {}
         seen_pool = []
+        captured_extra_args = []
 
-        def _fake_inner(noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=None):
-            seen_pool.append(guider.model_options.get("transformer_options", {}).get("prefetch_peer_pool"))
-            return latent_image
+        class _OkSampler:
+            def sample(self, model_wrap, sigmas, extra_args, callback, noise, latent_image=None, denoise_mask=None, disable_pbar=False):
+                captured_extra_args.append(extra_args)
+                seen_pool.append(extra_args["model_options"]["transformer_options"].get("prefetch_peer_pool"))
+                assert extra_args["model_options"]["transformer_options"]["existing"] == 1
+                return latent_image
 
-        guider.inner_sample = _fake_inner
         z = torch.zeros(1, 4, 2, 2)
-        out = guider.outer_sample(z, z, None, torch.tensor([1.0, 0.0]), disable_pbar=True, seed=0)
+        out = guider.outer_sample(z, z, _OkSampler(), torch.tensor([1.0, 0.0]), disable_pbar=True, seed=0)
         assert out is not None
         assert seen_pool == [sentinel_ring]
+        # SAMPLER_SAMPLE wrapper popped prefetch_peer_pool from extra_args; _on_cleanup popped it from patcher
+        assert "prefetch_peer_pool" not in captured_extra_args[0]["model_options"]["transformer_options"]
         assert "prefetch_peer_pool" not in guider.model_options["transformer_options"]
+        assert "prefetch_peer_pool" not in patcher1.model_options["transformer_options"]
         assert guider.model_options["transformer_options"]["existing"] == 1
-        assert guider.model_patcher.cleaned is True
+        assert patcher1.cleaned is True
         assert logged_calls and logged_calls[-1][0] == "post_sample" and len(logged_calls[-1][1]) == 2
 
-        # Case 2: exception inside inner_sample still pops prefetch_peer_pool in finally
+        # Case 2: exception inside sampler.sample still pops prefetch_peer_pool in SAMPLER_SAMPLE finally + _on_cleanup
         logged_calls.clear()
+        patcher2 = _FakePatcher()
+        vram_pool_mod.register_prefetch_peer_pool_wrapper(patcher2)
         guider2 = object.__new__(samplers_mod.CFGGuider)
-        guider2.model_patcher = _FakePatcher()
+        guider2.model_patcher = patcher2
         guider2.model_options = {}
         guider2.conds = {}
+        captured_boom_args = []
 
-        def _boom_inner(*args, **kwargs):
-            assert guider2.model_options["transformer_options"]["prefetch_peer_pool"] is sentinel_ring
-            raise RuntimeError("boom")
+        class _BoomSampler:
+            def sample(self, model_wrap, sigmas, extra_args, callback, noise, latent_image=None, denoise_mask=None, disable_pbar=False):
+                captured_boom_args.append(extra_args)
+                assert extra_args["model_options"]["transformer_options"]["prefetch_peer_pool"] is sentinel_ring
+                raise RuntimeError("boom")
 
-        guider2.inner_sample = _boom_inner
         try:
-            guider2.outer_sample(z, z, None, torch.tensor([1.0, 0.0]), disable_pbar=True, seed=0)
+            guider2.outer_sample(z, z, _BoomSampler(), torch.tensor([1.0, 0.0]), disable_pbar=True, seed=0)
             raise AssertionError("expected RuntimeError")
         except RuntimeError as exc:
             assert "boom" in str(exc)
+        assert "prefetch_peer_pool" not in captured_boom_args[0]["model_options"]["transformer_options"]
         assert "prefetch_peer_pool" not in guider2.model_options.get("transformer_options", {})
-        assert guider2.model_patcher.cleaned is True
+        assert "prefetch_peer_pool" not in patcher2.model_options.get("transformer_options", {})
+        assert patcher2.cleaned is True
         assert logged_calls and logged_calls[-1][0] == "post_sample"
     finally:
         comfy.sampler_helpers.prepare_sampling = orig_prepare
         comfy.sampler_helpers.prepare_model_patcher_multigpu_clones = orig_clones
         comfy.sampler_helpers.cleanup_models = orig_cleanup
+        samplers_mod.process_conds = orig_process_conds
         multigpu_mod._log_multigpu_vram_summary = orig_log
     assert not torch.cuda.is_initialized()
 
@@ -1197,6 +1691,9 @@ def _run_all() -> None:
         test_muse_glimmer_pp_forward_intermediate_kv_and_logits_parity,
         test_apply_unshard_lifecycle_and_unsupported_fallback,
         test_te_pp_cuda_device_context_switching,
+        test_qwen35_pp_resumed_prefill_multi_row_chunking,
+        test_qwen35_pp_generate_mtp_stage_routing,
+        test_base_qwen3_pp_logits_lm_head_enters_cuda_ctx,
         test_cfg_guider_propagates_and_cleans_prefetch_peer_pool,
     ]
     for fn in tests:

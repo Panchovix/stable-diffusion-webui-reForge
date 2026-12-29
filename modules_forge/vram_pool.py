@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import functools
 import logging
 import os
 import threading
@@ -27,7 +28,7 @@ import comfy.model_management
 import comfy.model_patcher
 import comfy.ops
 import comfy.utils
-from comfy.patcher_extension import CallbacksMP
+from comfy.patcher_extension import CallbacksMP, WrappersMP
 from comfy.quant_ops import QuantizedTensor
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,116 @@ _DimensionBackup = collections.namedtuple("Dimension", ["weight", "inplace_updat
 
 _ACTIVE_RINGS_LOCK = threading.Lock()
 _ACTIVE_RINGS: "weakref.WeakSet[PeerPrefetchRing]" = weakref.WeakSet()
+
+_PEER_OPS_HOOKS_LOCK = threading.Lock()
+_PEER_OPS_HOOKS_INSTALLED: bool = False
+_ORIG_CAST_BIAS_WEIGHT = None
+_ORIG_COMBINED_LINEAR_PREPARE = None
+
+
+def install_peer_ops_hooks() -> None:
+    """Lazily wrap ``comfy.ops.cast_bias_weight`` and ``comfy.ops.CombinedLinear.prepare`` for Tier 1."""
+    global _PEER_OPS_HOOKS_INSTALLED
+    global _ORIG_CAST_BIAS_WEIGHT
+    global _ORIG_COMBINED_LINEAR_PREPARE
+
+    if _PEER_OPS_HOOKS_INSTALLED:
+        return
+    with _PEER_OPS_HOOKS_LOCK:
+        if _PEER_OPS_HOOKS_INSTALLED:
+            return
+
+        orig_cast = comfy.ops.cast_bias_weight
+        orig_prepare = comfy.ops.CombinedLinear.prepare
+        _ORIG_CAST_BIAS_WEIGHT = orig_cast
+        _ORIG_COMBINED_LINEAR_PREPARE = orig_prepare
+
+        @functools.wraps(orig_cast)
+        def _peer_cast_bias_weight(
+            s,
+            input=None,
+            dtype=None,
+            device=None,
+            bias_dtype=None,
+            offloadable=False,
+            compute_dtype=None,
+            want_requant=False,
+        ):
+            peer_prefetched = getattr(s, "_peer_prefetched", None)
+            if peer_prefetched is not None and not hasattr(s, "_v"):
+                eff_dtype = dtype
+                eff_bias_dtype = bias_dtype
+                eff_device = device
+                if input is not None:
+                    if eff_dtype is None:
+                        eff_dtype = input.dtype
+                    if eff_bias_dtype is None:
+                        eff_bias_dtype = eff_dtype
+                    if eff_device is None:
+                        eff_device = input.device
+                if eff_device is None or peer_prefetched[0] is None or peer_prefetched[0].device == eff_device:
+                    non_blocking = comfy.model_management.device_supports_non_blocking(eff_device)
+                    weight, bias = peer_prefetched
+                    weight_has_function = len(s.weight_function) > 0
+                    bias_has_function = len(s.bias_function) > 0
+                    if bias is None and s.bias is not None:
+                        bias = (
+                            s.bias
+                            if (eff_device is None or s.bias.device == eff_device)
+                            else comfy.model_management.cast_to(
+                                s.bias,
+                                None,
+                                eff_device,
+                                non_blocking=non_blocking,
+                                copy=bias_has_function,
+                            )
+                        )
+                    if bias is not None:
+                        bias = bias.to(dtype=eff_bias_dtype, copy=bias_has_function)
+                        for f in s.bias_function:
+                            bias = f(bias)
+                    if weight is not None and (weight_has_function or weight.dtype != eff_dtype):
+                        weight = (
+                            weight.to(dtype=eff_dtype)
+                            if isinstance(weight, QuantizedTensor)
+                            else weight.to(dtype=eff_dtype, copy=weight_has_function)
+                        )
+                        if isinstance(weight, QuantizedTensor):
+                            weight = weight.dequantize()
+                        for f in s.weight_function:
+                            weight = f(weight)
+                    return (weight, bias, (None, None, None)) if offloadable else (weight, bias)
+            return orig_cast(
+                s,
+                input=input,
+                dtype=dtype,
+                device=device,
+                bias_dtype=bias_dtype,
+                offloadable=offloadable,
+                compute_dtype=compute_dtype,
+                want_requant=want_requant,
+            )
+
+        @functools.wraps(orig_prepare)
+        def _peer_combined_linear_prepare(self, device):
+            if any(
+                getattr(m, "_peer_source_device", None) is not None or not hasattr(m, "_v")
+                for m in self.linears
+            ):
+                return
+            return orig_prepare(self, device)
+
+        comfy.ops.cast_bias_weight = _peer_cast_bias_weight
+        comfy.ops.CombinedLinear.prepare = _peer_combined_linear_prepare
+        _PEER_OPS_HOOKS_INSTALLED = True
+
+
+def _ensure_tier1_hooks() -> None:
+    from modules_forge import comfy_multigpu_patcher, multigpu_prefetch
+
+    comfy_multigpu_patcher.install()
+    multigpu_prefetch.install()
+    install_peer_ops_hooks()
 
 _NORM_TYPES: tuple[type[nn.Module], ...] = tuple(
     t
@@ -914,6 +1025,7 @@ class PeerPrefetchRing:
         *,
         slot_bytes: int | None = None,
     ) -> None:
+        _ensure_tier1_hooks()
         self.plan = plan
         self.compute_device = _normalize_device(compute_device) if compute_device is not None else plan.compute_device
         self.slot_bytes = int(slot_bytes) if slot_bytes is not None else int(plan.ring_slot_bytes)
@@ -1409,6 +1521,7 @@ def park_module_on_peer(
     on *compute_device*, clears VBAR handles and `AsymW4A8Int8Layout.decode_lut`, records
     originals in `patcher.peer_backup`, and updates `model_loaded_weight_memory_per_device`.
     """
+    _ensure_tier1_hooks()
     model = patcher.model
     if getattr(model, "comfy_writable", False) or isinstance(module, comfy.ops.WritableWeight):
         return 0
@@ -1466,7 +1579,9 @@ def park_module_on_peer(
         # Idempotent backup handling: always preserve the pristine pre-park orig_weight.
         prev_backup = patcher.peer_backup.get(key)
         if prev_backup is not None:
-            orig_weight, old_dev, old_bytes = comfy.model_patcher._unpack_peer_backup_entry(prev_backup)
+            from modules_forge.comfy_multigpu_patcher import _unpack_peer_backup_entry
+
+            orig_weight, old_dev, old_bytes = _unpack_peer_backup_entry(prev_backup)
             if old_dev is not None and old_bytes:
                 per_dev[old_dev] = max(0, per_dev.get(old_dev, 0) - int(old_bytes))
         else:
@@ -1675,6 +1790,61 @@ def prestage_sdnq_sidechannel(
 # ---------------------------------------------------------------------------
 
 
+def _prefetch_peer_pool_sampler_wrapper(executor, *args, **kwargs):
+    """WrappersMP.SAMPLER_SAMPLE wrapper propagating prefetch_peer_pool into sampling extra_args."""
+    guider = args[0] if len(args) >= 1 else kwargs.get("model_wrap")
+    extra_args = args[2] if len(args) >= 3 else kwargs.get("extra_args")
+    patcher = getattr(guider, "model_patcher", None)
+    patcher_opts = getattr(patcher, "model_options", None)
+    patcher_to = patcher_opts.get("transformer_options") if isinstance(patcher_opts, dict) else None
+    ring = patcher_to.get("prefetch_peer_pool") if isinstance(patcher_to, dict) else None
+    if ring is None or not isinstance(extra_args, dict):
+        return executor(*args, **kwargs)
+
+    model_options = extra_args.get("model_options")
+    if not isinstance(model_options, dict):
+        return executor(*args, **kwargs)
+    to_opts = model_options.setdefault("transformer_options", {})
+    had_prev = "prefetch_peer_pool" in to_opts
+    prev_val = to_opts.get("prefetch_peer_pool")
+    to_opts["prefetch_peer_pool"] = ring
+    try:
+        return executor(*args, **kwargs)
+    finally:
+        if had_prev:
+            to_opts["prefetch_peer_pool"] = prev_val
+        else:
+            to_opts.pop("prefetch_peer_pool", None)
+
+
+def register_prefetch_peer_pool_wrapper(patcher: Any) -> None:
+    """Register the WrappersMP.SAMPLER_SAMPLE wrapper propagating prefetch_peer_pool during sampling."""
+    if patcher is None:
+        return
+    if callable(getattr(patcher, "remove_wrappers_with_key", None)):
+        patcher.remove_wrappers_with_key(WrappersMP.SAMPLER_SAMPLE, VRAM_POOL_CALLBACK_KEY)
+    if callable(getattr(patcher, "add_wrapper_with_key", None)):
+        patcher.add_wrapper_with_key(
+            WrappersMP.SAMPLER_SAMPLE,
+            VRAM_POOL_CALLBACK_KEY,
+            _prefetch_peer_pool_sampler_wrapper,
+        )
+
+
+def _log_post_sample_vram(cur_patcher: Any, fallback_plan: Any = None) -> None:
+    try:
+        active_plan = getattr(cur_patcher, "peer_offload_plan", None) or fallback_plan
+        active_devs = None
+        if active_plan is not None and callable(getattr(active_plan, "active_devices", None)):
+            active_devs = active_plan.active_devices()
+        if active_devs and len(active_devs) >= 2:
+            from modules_forge import multigpu as _mg
+
+            _mg._log_multigpu_vram_summary("post_sample", active_devs)
+    except Exception:
+        pass
+
+
 def _cleanup_patcher_runtime(cur_patcher: Any) -> None:
     runtime = getattr(cur_patcher, "_vram_pool_runtime", None)
     if runtime is not None:
@@ -1700,6 +1870,8 @@ def unshard_vram_pool(patcher: Any) -> None:
         patcher.remove_callbacks_with_key(CallbacksMP.ON_PRE_RUN, VRAM_POOL_CALLBACK_KEY)
         patcher.remove_callbacks_with_key(CallbacksMP.ON_CLEANUP, VRAM_POOL_CALLBACK_KEY)
         patcher.remove_callbacks_with_key(CallbacksMP.ON_DETACH, VRAM_POOL_CALLBACK_KEY)
+    if callable(getattr(patcher, "remove_wrappers_with_key", None)):
+        patcher.remove_wrappers_with_key(WrappersMP.SAMPLER_SAMPLE, VRAM_POOL_CALLBACK_KEY)
     if callable(getattr(patcher, "restore_peer_backups", None)):
         patcher.restore_peer_backups()
     if hasattr(patcher, "peer_offload_plan"):
@@ -1722,6 +1894,9 @@ def apply_vram_pool(
     del p  # Reserved for caller context / future hints.
     if patcher is None:
         return None
+    from modules_forge import comfy_multigpu_patcher
+
+    comfy_multigpu_patcher.install()
 
     compute_device = _normalize_device(getattr(patcher, "load_device", None))
     if compute_device is None:
@@ -1795,6 +1970,8 @@ def apply_vram_pool(
     if not plan.overflow_blocks:
         return patcher
 
+    _ensure_tier1_hooks()
+
     cloned = patcher.clone()
     cloned.peer_offload_plan = plan
 
@@ -1816,6 +1993,7 @@ def apply_vram_pool(
         prestage_sdnq_sidechannel(cur_patcher, active_plan.compute_device)
 
     def _on_cleanup(cur_patcher: Any) -> None:
+        _log_post_sample_vram(cur_patcher, plan)
         _cleanup_patcher_runtime(cur_patcher)
 
     def _on_detach(cur_patcher: Any, _unpatch_all: bool = True) -> None:
@@ -1829,6 +2007,7 @@ def apply_vram_pool(
     cloned.add_callback_with_key(CallbacksMP.ON_PRE_RUN, VRAM_POOL_CALLBACK_KEY, _on_pre_run)
     cloned.add_callback_with_key(CallbacksMP.ON_CLEANUP, VRAM_POOL_CALLBACK_KEY, _on_cleanup)
     cloned.add_callback_with_key(CallbacksMP.ON_DETACH, VRAM_POOL_CALLBACK_KEY, _on_detach)
+    register_prefetch_peer_pool_wrapper(cloned)
 
     logger.info(
         "Virtual VRAM Pool (Tier 1): primary=%s budget=%.1f MiB, overflow_blocks=%d across %s, ring_slot=%.1f MiB",
@@ -1866,8 +2045,11 @@ __all__ = [
     "InterGPUOffloadPlanner",
     "PeerPrefetchRing",
     "PeerBlockPrefetchController",
+    "install_peer_ops_hooks",
+    "register_prefetch_peer_pool_wrapper",
     "park_module_on_peer",
     "prestage_sdnq_sidechannel",
     "apply_vram_pool",
+    "unshard_vram_pool",
     "release_all_rings",
 ]

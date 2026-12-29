@@ -33,55 +33,14 @@ def get_graph_owner(module, graph_owners):
     return owner
 
 
-class _VerifyTreeDeviceView:
-    """Per-device mirror of VerifyTree.mask / positions for PP-sharded KV caches."""
-
-    def __init__(self, root, device):
-        self._root = root
-        self.device = torch.device(device) if isinstance(device, str) else device
-        self.mask = None
-        self.positions = None
-        self.sync_from(root)
-
-    def sync_from(self, root):
-        self.rows = root.rows
-        self.parent = root.parent
-        self.children = root.children
-        self.depth = root.depth
-        self.chain = root.chain
-        self.fanout = root.fanout
-        self.ctl = root.ctl
-        mask = root.mask.to(self.device) if root.mask.device != self.device else root.mask
-        if self.mask is None:
-            self.mask = mask.clone() if mask is root.mask else mask
-        else:
-            self.mask.copy_(mask)
-        positions = root.positions.to(self.device) if root.positions.device != self.device else root.positions
-        if self.positions is None:
-            self.positions = positions.clone() if positions is root.positions else positions
-        else:
-            self.positions.copy_(positions)
-
-
 class VerifyTree:
     """Verification rows and their root-to-row attention paths."""
 
     def __init__(self, spec, capacity, device):
-        self.device = torch.device(device) if isinstance(device, str) else device
+        self.device = device
         self.rows = capacity
         self.mask = self.positions = None
-        self._device_views = {}
         self.update(spec)
-
-    def for_device(self, device):
-        target = torch.device(device) if isinstance(device, str) else device
-        if target == self.device:
-            return self
-        view = self._device_views.get(target)
-        if view is None:
-            view = _VerifyTreeDeviceView(self, target)
-            self._device_views[target] = view
-        return view
 
     def update(self, spec):
         # Equal-row topology changes retain the addresses captured by CUDA graphs.
@@ -131,8 +90,6 @@ class VerifyTree:
             self.positions = positions
         else:
             self.positions.copy_(positions)
-        for view in self._device_views.values():
-            view.sync_from(self)
 
 
 @dataclass
@@ -367,15 +324,7 @@ class KVCacheModel(nn.Module):
 
     def set_verification_tree(self, tree):
         for cache in self.caches:
-            if tree is None:
-                cache.set_verification_tree(None)
-                continue
-            dev = None
-            if hasattr(cache, "position") and torch.is_tensor(cache.position):
-                dev = cache.position.device
-            elif hasattr(cache, "ctl") and torch.is_tensor(cache.ctl):
-                dev = cache.ctl.device
-            cache.set_verification_tree(tree.for_device(dev) if (dev is not None and hasattr(tree, "for_device")) else tree)
+            cache.set_verification_tree(tree)
 
 @dataclass
 class Llama2Config:
@@ -1163,131 +1112,6 @@ def _make_scaled_embedding(ops, vocab_size, hidden_size, scale, device, dtype):
     return ScaledEmbedding(vocab_size, hidden_size, device=device, dtype=dtype)
 
 
-def _pp_cuda_ctx(device, pp_active):
-    if (
-        pp_active
-        and isinstance(device, torch.device)
-        and device.type == "cuda"
-        and torch.cuda.is_initialized()
-        and torch.cuda.is_available()
-    ):
-        return comfy.model_management.cuda_device_context(device)
-    return contextlib.nullcontext()
-
-
-def _pp_get_layer_devices(model):
-    devs = getattr(model, "_pp_layer_devices", None)
-    return devs if devs else None
-
-
-def _pp_transfer(model, tensor, target_device, *, non_blocking=True, tag=None):
-    if tensor is None:
-        return None
-    hook = getattr(model, "_pp_transfer_hook", None)
-    if hook is not None:
-        return hook(tensor, target_device, tag)
-    if tensor.device == target_device:
-        return tensor
-    return tensor.to(target_device, non_blocking=non_blocking)
-
-
-def _pp_move_freqs_cis(model, freqs_cis, target_device, cache=None):
-    if freqs_cis is None:
-        return None
-    if cache is not None and target_device in cache:
-        return cache[target_device]
-    if torch.is_tensor(freqs_cis):
-        moved = _pp_transfer(model, freqs_cis, target_device, tag="freqs_cis")
-    elif isinstance(freqs_cis, tuple):
-        moved = tuple(
-            _pp_transfer(model, t, target_device, tag="freqs_cis") if torch.is_tensor(t) else t
-            for t in freqs_cis
-        )
-    elif isinstance(freqs_cis, list):
-        moved = [_pp_move_freqs_cis(model, item, target_device) for item in freqs_cis]
-    else:
-        moved = freqs_cis
-    if cache is not None:
-        cache[target_device] = moved
-    return moved
-
-
-def _pp_gather_device(num_layers, is_all_layers, epilogue_dev):
-    # For "all" on 48+ layers, gather taps onto pinned CPU to prevent 2x VRAM peak on d_{K-1}.
-    if is_all_layers and num_layers >= 48:
-        return torch.device("cpu")
-    return epilogue_dev
-
-
-def _pp_move_to_gather(model, tensor, gather_dev):
-    if tensor is None:
-        return None
-    hook = getattr(model, "_pp_transfer_hook", None)
-    if hook is not None:
-        return hook(tensor, gather_dev, "intermediate_gather")
-    if tensor.device == gather_dev:
-        return tensor
-    if gather_dev.type == "cpu" and tensor.device.type == "cuda":
-        try:
-            pinned = torch.empty(tensor.shape, dtype=tensor.dtype, device="cpu", pin_memory=True)
-            pinned.copy_(tensor, non_blocking=True)
-            return pinned
-        except RuntimeError:
-            pass
-    return tensor.to(gather_dev, non_blocking=True)
-
-
-def _pp_apply_norm_on_epilogue(model, norm, tensor, epilogue_dev):
-    if norm is None or tensor is None:
-        return tensor
-    hook = getattr(model, "_pp_transfer_hook", None)
-    if hook is not None:
-        t = _pp_transfer(model, tensor, epilogue_dev, tag="intermediate_norm_in")
-        return norm(t)
-    if tensor.device == epilogue_dev:
-        return norm(tensor)
-    if tensor.device.type == "cpu" and tensor.ndim == 4 and epilogue_dev.type != "cpu":
-        out = torch.empty_like(tensor)
-        for idx in range(tensor.shape[1]):
-            sl = tensor[:, idx].to(epilogue_dev, non_blocking=True)
-            out[:, idx].copy_(norm(sl).to("cpu", non_blocking=True))
-        return out
-    return norm(tensor.to(epilogue_dev, non_blocking=True))
-
-
-def _pp_prepare_logits_input(model, module, inp, *, is_epilogue):
-    entry_dev = getattr(model, "_pp_entry_device", None)
-    epilogue_dev = getattr(model, "_pp_epilogue_device", None)
-    pp_devs = _pp_get_layer_devices(model)
-    if entry_dev is None and pp_devs:
-        entry_dev = pp_devs[0]
-    if epilogue_dev is None and pp_devs:
-        epilogue_dev = pp_devs[-1]
-    hook = getattr(model, "_pp_transfer_hook", None)
-    if hook is not None:
-        target_dev = epilogue_dev if is_epilogue else entry_dev
-        if target_dev is not None:
-            inp = hook(inp, target_dev, "logits_input_lm_head" if is_epilogue else "logits_input_embed")
-        return inp, entry_dev
-
-    weight = getattr(module, "weight", None)
-    target_dev = weight.device if isinstance(weight, torch.Tensor) else None
-    if target_dev is not None and target_dev.type not in ("meta", "cpu") and inp.device != target_dev:
-        inp = inp.to(target_dev, non_blocking=True)
-    return inp, (entry_dev if entry_dev is not None else inp.device)
-
-
-def _pp_finish_logits_output(model, logits, return_dev):
-    if return_dev is None:
-        return logits
-    hook = getattr(model, "_pp_transfer_hook", None)
-    if hook is not None:
-        return hook(logits, return_dev, "logits_output")
-    if logits.device != return_dev and return_dev.type != "meta":
-        return logits.to(return_dev, non_blocking=True)
-    return logits
-
-
 class Llama2_(nn.Module):
     fixed_kv = False
     graph_dynamic_vbar_blocks = False
@@ -1328,52 +1152,20 @@ class Llama2_(nn.Module):
         return first.index if isinstance(first, FixedKV) else first[2]
 
     def init_kv_cache(self, batch, capacity, device, dtype):
-        pp_devices = _pp_get_layer_devices(self)
-        if pp_devices is None:
-            caches = []
-            flash = getattr(comfy_kitchen, "flash_attention_decode_is_available", None)
-            flash_kv = self.fixed_kv and flash is not None and flash(device)
-            if flash_kv:
-                pos = torch.empty((batch,), device=device, dtype=torch.int64)
-                seqlen = torch.zeros((batch,), device=device, dtype=torch.int32)
-            for _ in range(self.config.num_hidden_layers):
-                if flash_kv:
-                    key = torch.empty((batch, capacity, self.config.num_key_value_heads, self.config.head_dim), device=device, dtype=dtype)
-                    value = torch.empty_like(key)
-                    caches.append(FixedKV(key, value, 0, pos, seqlen))
-                else:
-                    key = torch.empty((batch, self.config.num_key_value_heads, capacity, self.config.head_dim), device=device, dtype=dtype)
-                    caches.append((key, torch.empty_like(key), 0))
-            return caches
-
         caches = []
         flash = getattr(comfy_kitchen, "flash_attention_decode_is_available", None)
-        use_mock = getattr(self, "_pp_transfer_hook", None) is not None
-        shared_by_dev = {}
-        flash_state_by_dev = {}
-        for i in range(self.config.num_hidden_layers):
-            layer_dev = pp_devices[i]
-            alloc_dev = device if use_mock else layer_dev
-            if layer_dev not in shared_by_dev:
-                shared_by_dev[layer_dev] = FixedKVState.shared(batch, alloc_dev)
-            flash_kv = self.fixed_kv and flash is not None and flash(alloc_dev)
+        flash_kv = self.fixed_kv and flash is not None and flash(device)
+        if flash_kv:
+            pos = torch.empty((batch,), device=device, dtype=torch.int64)
+            seqlen = torch.zeros((batch,), device=device, dtype=torch.int32)
+        for _ in range(self.config.num_hidden_layers):
             if flash_kv:
-                state = flash_state_by_dev.get(layer_dev)
-                if state is None:
-                    pos = torch.empty((batch,), device=alloc_dev, dtype=torch.int64)
-                    seqlen = torch.zeros((batch,), device=alloc_dev, dtype=torch.int32)
-                    state = (pos, seqlen)
-                    flash_state_by_dev[layer_dev] = state
-                pos, seqlen = state
-                key = torch.empty((batch, capacity, self.config.num_key_value_heads, self.config.head_dim), device=alloc_dev, dtype=dtype)
+                key = torch.empty((batch, capacity, self.config.num_key_value_heads, self.config.head_dim), device=device, dtype=dtype)
                 value = torch.empty_like(key)
-                kv = FixedKV(key, value, 0, pos, seqlen)
-                kv._pp_device = layer_dev
-                caches.append(kv)
+                caches.append(FixedKV(key, value, 0, pos, seqlen))
             else:
-                key = torch.empty((batch, self.config.num_key_value_heads, capacity, self.config.head_dim), device=alloc_dev, dtype=dtype)
+                key = torch.empty((batch, self.config.num_key_value_heads, capacity, self.config.head_dim), device=device, dtype=dtype)
                 caches.append((key, torch.empty_like(key), 0))
-        self._pp_kv_shared_by_dev = shared_by_dev
         return caches
 
     def init_decode_buffers(self, batch, device, dtype):
@@ -1424,15 +1216,9 @@ class Llama2_(nn.Module):
             else:
                 mask = causal_mask
 
-        pp_devices = _pp_get_layer_devices(self)
-        transfer_hook = getattr(self, "_pp_transfer_hook", None) if pp_devices is not None else None
-        entry_device = (getattr(self, "_pp_entry_device", None) or pp_devices[0]) if pp_devices is not None else x.device
-        epilogue_device = (getattr(self, "_pp_epilogue_device", None) or pp_devices[-1]) if pp_devices is not None else x.device
-        cur_stage_dev = pp_devices[0] if (pp_devices is not None and transfer_hook is not None) else x.device
+        optimized_attention = optimized_attention_for_device(x.device, mask=mask is not None, small_input=True)
 
-        optimized_attention = optimized_attention_for_device(cur_stage_dev, mask=mask is not None, small_input=True)
-
-        enable_graph = self.graph_dynamic_vbar_blocks and (fixed_kv_decode or spec_decode) and pp_devices is None
+        enable_graph = self.graph_dynamic_vbar_blocks and (fixed_kv_decode or spec_decode)
         if enable_graph:
             if decode_buffers is None:
                 x = x.clone()
@@ -1456,39 +1242,15 @@ class Llama2_(nn.Module):
             elif intermediate_output < 0:
                 intermediate_output = len(self.layers) + intermediate_output
 
-        freqs_cis_cache = {cur_stage_dev: freqs_cis} if pp_devices is not None else None
-        mask_cache = {cur_stage_dev: mask} if (pp_devices is not None and mask is not None) else None
-        visual_pos_masks_cache = {cur_stage_dev: visual_pos_masks} if (pp_devices is not None and visual_pos_masks is not None) else None
-        gather_dev = _pp_gather_device(len(self.layers), only_layers is None, epilogue_device) if pp_devices is not None else None
-        prepared_fixed_kv = set()
-
         prefetch_modules = [(layer, kv.storage) if kv.storage is not None else layer for layer, kv in zip(self.layers, past_key_values)] if fixed_kv else list(self.layers)
-        prefetch_queue = comfy.model_prefetch.make_prefetch_queue(prefetch_modules, x.device, {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None and pp_devices is None})
+        prefetch_queue = comfy.model_prefetch.make_prefetch_queue(prefetch_modules, x.device, {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None})
         next_key_values = list(past_key_values) if past_key_values is not None else []
         for i, layer in enumerate(self.layers):
-            if pp_devices is not None:
-                layer_dev = pp_devices[i]
-                need_hop = (layer_dev != cur_stage_dev) or (transfer_hook is None and x.device != layer_dev)
-                if need_hop:
-                    x = _pp_transfer(self, x, layer_dev, tag="x")
-                    if mask is not None:
-                        if layer_dev not in mask_cache:
-                            base_mask = mask_cache[entry_device] if entry_device in mask_cache else mask
-                            mask_cache[layer_dev] = _pp_transfer(self, base_mask, layer_dev, tag="mask")
-                        mask = mask_cache[layer_dev]
-                    base_freqs = freqs_cis_cache[entry_device] if entry_device in freqs_cis_cache else freqs_cis
-                    freqs_cis = _pp_move_freqs_cis(self, base_freqs, layer_dev, cache=freqs_cis_cache)
-                    optimized_attention = optimized_attention_for_device(layer_dev, mask=mask is not None, small_input=True)
-                    cur_stage_dev = layer_dev
-
             if all_intermediate is not None:
                 if only_layers is None or (i in only_layers):
                     # Snapshots outlive the current block's allocation scope.
                     with comfy.model_prefetch.pause_malloc_graph():
-                        tap = x.unsqueeze(1).clone()
-                        if pp_devices is not None:
-                            tap = _pp_move_to_gather(self, tap, gather_dev)
-                        all_intermediate.append(tap)
+                        all_intermediate.append(x.unsqueeze(1).clone())
 
             past_kv = None
             if past_key_values is not None:
@@ -1499,19 +1261,17 @@ class Llama2_(nn.Module):
 
             def core():
                 nonlocal x
-                # Plain FixedKV shares GPU counters per shard device; prepare once per distinct position buffer.
-                if type(past_kv) is FixedKV and id(past_kv.position) not in prepared_fixed_kv:
+                # Plain FixedKV shares GPU counters; prepare once, eager or graph-replayed.
+                if i == 0 and type(past_kv) is FixedKV:
                     past_kv.prepare(seq_len)
-                    prepared_fixed_kv.add(id(past_kv.position))
-                with _pp_cuda_ctx(cur_stage_dev, pp_devices is not None):
-                    with past_kv.cast(x.device) if fixed_kv else contextlib.nullcontext():
-                        output, current_kv = layer(
-                            x=x,
-                            attention_mask=mask,
-                            freqs_cis=freqs_cis,
-                            optimized_attention=optimized_attention,
-                            past_key_value=past_kv,
-                        )
+                with past_kv.cast(x.device) if fixed_kv else contextlib.nullcontext():
+                    output, current_kv = layer(
+                        x=x,
+                        attention_mask=mask,
+                        freqs_cis=freqs_cis,
+                        optimized_attention=optimized_attention,
+                        past_key_value=past_kv,
+                    )
                 if enable_graph:
                     x.copy_(output)
                 else:
@@ -1528,16 +1288,7 @@ class Llama2_(nn.Module):
 
             # DeepStack: add per-layer visual features into the first len() decoder layers at image positions (Qwen3-VL)
             if deepstack_embeds is not None and i < len(deepstack_embeds):
-                if pp_devices is not None:
-                    if cur_stage_dev not in visual_pos_masks_cache:
-                        visual_pos_masks_cache[cur_stage_dev] = _pp_transfer(self, visual_pos_masks, cur_stage_dev, tag="visual_pos_masks")
-                    vpm = visual_pos_masks_cache[cur_stage_dev]
-                    ds_i = deepstack_embeds[i]
-                    if cur_stage_dev != entry_device or (transfer_hook is None and ds_i.device != cur_stage_dev):
-                        ds_i = _pp_transfer(self, ds_i, cur_stage_dev, tag="deepstack_embeds")
-                    x[vpm] = x[vpm] + ds_i.to(x)
-                else:
-                    x[visual_pos_masks] = x[visual_pos_masks] + deepstack_embeds[i].to(x)
+                x[visual_pos_masks] = x[visual_pos_masks] + deepstack_embeds[i].to(x)
 
             if i == intermediate_output:
                 intermediate = x.clone()
@@ -1547,42 +1298,20 @@ class Llama2_(nn.Module):
             malloc_scope="block"
         )
 
-        if pp_devices is not None and (epilogue_device != cur_stage_dev or (transfer_hook is None and x.device != epilogue_device)):
-            x = _pp_transfer(self, x, epilogue_device, tag="epilogue_x")
-            cur_stage_dev = epilogue_device
-
         if only_layers is not None and (i + 1) in only_layers:  # explicit layer taps read the raw last layer output
-            tap = x.unsqueeze(1).clone()
-            if pp_devices is not None:
-                tap = _pp_move_to_gather(self, tap, gather_dev)
-            all_intermediate.append(tap)
+            all_intermediate.append(x.unsqueeze(1).clone())
 
         if self.norm is not None:
-            with _pp_cuda_ctx(epilogue_device, pp_devices is not None):
-                x = self.norm(x)
+            x = self.norm(x)
 
         if all_intermediate is not None and only_layers is None:  # "all" follows transformers' hidden_states: the last one is normalized
-            tap = x.unsqueeze(1).clone()
-            if pp_devices is not None:
-                tap = _pp_move_to_gather(self, tap, gather_dev)
-            all_intermediate.append(tap)
+            all_intermediate.append(x.unsqueeze(1).clone())
 
         if all_intermediate is not None:
             intermediate = torch.cat(all_intermediate, dim=1)
-            all_intermediate = None
 
         if intermediate is not None and final_layer_norm_intermediate and self.norm is not None:
-            with _pp_cuda_ctx(epilogue_device, pp_devices is not None):
-                if pp_devices is not None:
-                    intermediate = _pp_apply_norm_on_epilogue(self, self.norm, intermediate, epilogue_device)
-                else:
-                    intermediate = self.norm(intermediate)
-
-        if pp_devices is not None:
-            if entry_device != cur_stage_dev or (transfer_hook is None and x.device != entry_device):
-                x = _pp_transfer(self, x, entry_device, tag="return_x")
-            if intermediate is not None and (transfer_hook is not None or intermediate.device != entry_device):
-                intermediate = _pp_transfer(self, intermediate, entry_device, tag="return_intermediate")
+            intermediate = self.norm(intermediate)
 
         if next_key_values:
             return x, intermediate, next_key_values
@@ -1656,27 +1385,15 @@ class BaseGenerate:
         return self._logits(x[:, -1:])
 
     def _logits(self, input):
-        has_lm_head = hasattr(self.model, "lm_head")
-        if has_lm_head:
+        if hasattr(self.model, "lm_head"):
             module = self.model.lm_head
         else:
             module = self.model.embed_tokens
 
-        pp_devices = _pp_get_layer_devices(self.model)
-        return_dev = None
-        if pp_devices is not None:
-            input, return_dev = _pp_prepare_logits_input(self.model, module, input, is_epilogue=has_lm_head)
-
-        with _pp_cuda_ctx(input.device, pp_devices is not None):
-            if not module.comfy_cast_weights:
-                out = torch.nn.functional.linear(input, module.weight.to(input), None)
-            else:
-                with comfy.ops.CastBiasWeightContext(module, input, offloadable=True) as (weight, _bias):
-                    out = torch.nn.functional.linear(input, weight, None)
-
-        if return_dev is not None:
-            out = _pp_finish_logits_output(self.model, out, return_dev)
-        return out
+        if not module.comfy_cast_weights:
+            return torch.nn.functional.linear(input, module.weight.to(input), None)
+        with comfy.ops.CastBiasWeightContext(module, input, offloadable=True) as (weight, _bias):
+            return torch.nn.functional.linear(input, weight, None)
 
     def init_kv_cache(self, batch, max_cache_len, device, execution_dtype):
         return self.model.init_kv_cache(batch, max_cache_len, device, execution_dtype)
@@ -1733,7 +1450,7 @@ class BaseGenerate:
         # MRoPE: prefill uses explicit 3D position_ids, decode continues from the last position
         next_pos = int(position_ids[:, -1].max()) + 1 if position_ids is not None else None
 
-        compile_allocations = self.model.graph_dynamic_vbar_blocks and comfy.model_prefetch.malloc_graph_enabled(device) and _pp_get_layer_devices(self.model) is None
+        compile_allocations = self.model.graph_dynamic_vbar_blocks and comfy.model_prefetch.malloc_graph_enabled(device)
         decode_buffers = None
         if compile_allocations and not comfy.model_management.args.disable_cuda_graphs:
             init_decode_buffers = getattr(self.model, "init_decode_buffers", None)
@@ -1863,31 +1580,21 @@ class BaseGenerate:
 class BaseQwen3:
     def logits(self, x):
         input = x[:, -1:]
-        pp_devices = _pp_get_layer_devices(self.model)
         if self.model.config.lm_head:
-            if pp_devices is not None:
-                input, return_dev = _pp_prepare_logits_input(self.model, self.model.lm_head, input, is_epilogue=True)
-                out = self.model.lm_head(input)
-                return _pp_finish_logits_output(self.model, out, return_dev)
             return self.model.lm_head(input)
 
         module = self.model.embed_tokens
-        return_dev = None
-        if pp_devices is not None:
-            input, return_dev = _pp_prepare_logits_input(self.model, module, input, is_epilogue=False)
 
         offload_stream = None
         if module.comfy_cast_weights:
             weight, _, offload_stream = comfy.ops.cast_bias_weight(module, input, offloadable=True)
         else:
-            weight = self.model.embed_tokens.weight.to(input)
+            weight = self.model.embed_tokens.weight.to(x)
 
-        out = torch.nn.functional.linear(input, weight, None)
+        x = torch.nn.functional.linear(input, weight, None)
 
         comfy.ops.uncast_bias_weight(module, weight, None, offload_stream)
-        if return_dev is not None:
-            out = _pp_finish_logits_output(self.model, out, return_dev)
-        return out
+        return x
 
 class Llama2(BaseLlama, torch.nn.Module):
     def __init__(self, config_dict, dtype, device, operations):

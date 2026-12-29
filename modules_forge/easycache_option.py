@@ -127,6 +127,11 @@ def _wrap_easycache_holder(holder):
 def _patch_easycache_unet(unet):
     if unet is None:
         return unet
+    dm = getattr(getattr(unet, "model", None), "diffusion_model", None)
+    if dm is not None and type(dm).__name__ == "AceMusicFlashDiT":
+        from modules_forge import comfy_multigpu_patcher
+
+        comfy_multigpu_patcher.ensure_ace_music_flash_wrapper_hook()
     topts = getattr(unet, "model_options", None) or {}
     holder = (topts.get("transformer_options") or {}).get("easycache")
     if holder is not None:

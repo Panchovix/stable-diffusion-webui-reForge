@@ -1156,6 +1156,139 @@ def check_retarget_clears_dual_expert_and_anima38b_cache():
     assert sd_model._dual_expert_cache is keep_dual
 
 
+def check_cublas_ops_guards():
+    import contextlib
+    import inspect
+    from modules_forge import bootstrap
+
+    assert not torch.cuda.is_initialized()
+
+    # 1. Missing cublas_ops no-ops cleanly without initializing CUDA.
+    with mock.patch.dict(sys.modules, {"cublas_ops": None}):
+        assert bootstrap.install_cublas_ops_guards() is False
+    assert not torch.cuda.is_initialized()
+
+    shapes = [
+        ((1, 320), (1280, 320)),     # SDXL time_embed.0 (in % 256 != 0)
+        ((1, 128), (62, 128)),       # in < 256 and out % 4 == 2
+        ((1, 1, 320), (1283, 320)),  # 3D and out % 4 == 3
+    ]
+
+    # 2. If real cublas_ops is installed in this venv, verify bootstrap already guarded it.
+    try:
+        import cublas_ops as real_cublas_ops
+    except (ImportError, OSError):
+        real_cublas_ops = None
+
+    if real_cublas_ops is not None:
+        assert getattr(real_cublas_ops.hgemv_simt, "_reforge_cublas_guard", False) is True
+        assert getattr(real_cublas_ops._simt_hgemv, "_reforge_cublas_guard", False) is True
+        assert getattr(real_cublas_ops._cublas_hgemm_axbT, "_reforge_cublas_guard", False) is True
+        before = (
+            real_cublas_ops.hgemv_simt,
+            real_cublas_ops._simt_hgemv,
+            real_cublas_ops._cublas_hgemm_axbT,
+        )
+        assert bootstrap.install_cublas_ops_guards() is True
+        assert (
+            real_cublas_ops.hgemv_simt,
+            real_cublas_ops._simt_hgemv,
+            real_cublas_ops._cublas_hgemm_axbT,
+        ) == before
+        assert not torch.cuda.is_initialized()
+
+        gen = torch.Generator().manual_seed(1234)
+        for vec_shape, mat_shape in shapes:
+            vec = torch.randn(vec_shape, generator=gen, dtype=torch.float32)
+            mat = torch.randn(mat_shape, generator=gen, dtype=torch.float32)
+            ref = torch.nn.functional.linear(vec, mat, None)
+            assert torch.equal(real_cublas_ops.hgemv_simt(vec, mat), ref)
+            assert torch.equal(real_cublas_ops.hgemv_simt(vec, mat, block_dim_x=32), ref)
+            assert torch.equal(real_cublas_ops._simt_hgemv(mat, vec.reshape(-1, 1)), ref.reshape(-1, 1))
+
+    # 3. Synthetic cublas_ops module: verify idempotency, exact F.linear parity,
+    #    non-invocation of broken _simt_hgemv, and _cublas_hgemm_axbT CUDAGuard behavior.
+    fake_mod = types.ModuleType("cublas_ops")
+    broken_simt_calls = []
+
+    def broken_simt_hgemv(mat, vec, block_dim_x=32, block_dim_y=4):
+        broken_simt_calls.append((mat.shape, vec.shape))
+        raise AssertionError("original broken _simt_hgemv must not be invoked")
+
+    def orig_hgemv_simt(vec, mat, block_dim_x=32):
+        prev_dims = vec.shape[:-1]
+        return fake_mod._simt_hgemv(mat, vec.view(-1, 1), block_dim_x=block_dim_x).view(*prev_dims, -1)
+
+    hgemm_calls = []
+
+    def orig_hgemm_axbT(a, b):
+        hgemm_calls.append((a, b))
+        return "hgemm-ok"
+
+    fake_mod._simt_hgemv = broken_simt_hgemv
+    fake_mod.hgemv_simt = orig_hgemv_simt
+    fake_mod._cublas_hgemm_axbT = orig_hgemm_axbT
+
+    with mock.patch.dict(sys.modules, {"cublas_ops": fake_mod}):
+        assert bootstrap.install_cublas_ops_guards() is True
+        patched_triplet = (fake_mod.hgemv_simt, fake_mod._simt_hgemv, fake_mod._cublas_hgemm_axbT)
+        assert bootstrap.install_cublas_ops_guards() is True
+        assert (fake_mod.hgemv_simt, fake_mod._simt_hgemv, fake_mod._cublas_hgemm_axbT) == patched_triplet
+        assert not torch.cuda.is_initialized()
+
+        sig = inspect.signature(fake_mod.hgemv_simt)
+        assert list(sig.parameters.keys()) == ["vec", "mat", "block_dim_x"]
+        assert sig.parameters["block_dim_x"].default == 32
+
+        gen = torch.Generator().manual_seed(4321)
+        for vec_shape, mat_shape in shapes:
+            vec = torch.randn(vec_shape, generator=gen, dtype=torch.float32)
+            mat = torch.randn(mat_shape, generator=gen, dtype=torch.float32)
+            ref = torch.nn.functional.linear(vec, mat, None)
+            assert torch.equal(fake_mod.hgemv_simt(vec, mat), ref)
+            assert torch.equal(fake_mod.hgemv_simt(vec, mat, block_dim_x=32), ref)
+            assert torch.equal(fake_mod._simt_hgemv(mat, vec.reshape(-1, 1)), ref.reshape(-1, 1))
+            # Direct torch.ops.cublas_ops_ext.hgemv_simt dispatch hits orig_hgemv_simt -> fake_mod._simt_hgemv.
+            assert torch.equal(orig_hgemv_simt(vec, mat), ref)
+        assert broken_simt_calls == []
+
+        entered_devices = []
+
+        @contextlib.contextmanager
+        def fake_cuda_device(dev):
+            entered_devices.append(dev)
+            yield
+
+        dev0 = torch.device("cuda", 0)
+        dev1 = torch.device("cuda", 1)
+        w1 = types.SimpleNamespace(device=dev1)
+        x1 = types.SimpleNamespace(device=dev1)
+        w0 = types.SimpleNamespace(device=dev0)
+        x0 = types.SimpleNamespace(device=dev0)
+
+        with mock.patch.object(torch.cuda, "is_initialized", return_value=True), \
+             mock.patch.object(torch.cuda, "current_device", return_value=0), \
+             mock.patch.object(torch.cuda, "device", side_effect=fake_cuda_device):
+            assert fake_mod._cublas_hgemm_axbT(w1, x1) == "hgemm-ok"
+            assert entered_devices == [dev1]
+            assert hgemm_calls == [(w1, x1)]
+
+            entered_devices.clear()
+            hgemm_calls.clear()
+            assert fake_mod._cublas_hgemm_axbT(w0, x0) == "hgemm-ok"
+            assert entered_devices == []
+            assert hgemm_calls == [(w0, x0)]
+
+        entered_devices.clear()
+        hgemm_calls.clear()
+        with mock.patch.object(torch.cuda, "is_initialized", return_value=False), \
+             mock.patch.object(torch.cuda, "current_device", side_effect=AssertionError("must not query current_device when uninitialized")), \
+             mock.patch.object(torch.cuda, "device", side_effect=fake_cuda_device):
+            assert fake_mod._cublas_hgemm_axbT(w1, x1) == "hgemm-ok"
+            assert entered_devices == []
+            assert hgemm_calls == [(w1, x1)]
+
+
 CHECKS = [
     check_args_parser,
     check_bootstrap_translate_and_precedence,
@@ -1177,6 +1310,7 @@ CHECKS = [
     check_native_model_retarget_syncs_and_drops_refs,
     check_inference_mode_preserves_classic_and_ordinary_models,
     check_retarget_clears_dual_expert_and_anima38b_cache,
+    check_cublas_ops_guards,
 ]
 
 

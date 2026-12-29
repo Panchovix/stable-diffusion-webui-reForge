@@ -357,6 +357,69 @@ def apply_startup_settings(args):
     return args
 
 
+def install_cublas_ops_guards():
+    """Guard cublas_ops 0.0.5 against simt_hgemv.cu bugs and missing CUDAGuard in cublas_hgemm_axbT.
+
+    Protects all batch==1 calls where cublas_half_matmul dispatches to hgemv_simt
+    (in_features % 256 != 0 silent truncation, in_features < 256 crash,
+    out_features % 4 != 0 OOB/dropped rows, hardcoded stream 0), and wraps
+    _cublas_hgemm_axbT with torch.cuda.device(dev) on cross-device mismatch.
+    Idempotent and safe on CPU-only runs (does not initialize CUDA).
+    """
+    try:
+        import cublas_ops
+    except (ImportError, OSError):
+        return False
+
+    import torch
+    from torch.nn import functional as F
+
+    cur_hgemv_simt = getattr(cublas_ops, "hgemv_simt", None)
+    if cur_hgemv_simt is not None and not getattr(cur_hgemv_simt, "_reforge_cublas_guard", False):
+        @torch.no_grad()
+        def _safe_hgemv_simt(vec, mat, block_dim_x=32):
+            return F.linear(vec, mat, None)
+
+        _safe_hgemv_simt._reforge_cublas_guard = True
+        _safe_hgemv_simt._reforge_orig = cur_hgemv_simt
+        cublas_ops.hgemv_simt = _safe_hgemv_simt
+
+    cur_simt_hgemv = getattr(cublas_ops, "_simt_hgemv", None)
+    if cur_simt_hgemv is not None and not getattr(cur_simt_hgemv, "_reforge_cublas_guard", False):
+        @torch.no_grad()
+        def _safe_simt_hgemv(mat, vec, block_dim_x=32, block_dim_y=4):
+            return F.linear(vec.reshape(1, -1), mat, None).reshape(-1, 1)
+
+        _safe_simt_hgemv._reforge_cublas_guard = True
+        _safe_simt_hgemv._reforge_orig = cur_simt_hgemv
+        cublas_ops._simt_hgemv = _safe_simt_hgemv
+
+    cur_hgemm_axbT = getattr(cublas_ops, "_cublas_hgemm_axbT", None)
+    if callable(cur_hgemm_axbT) and not getattr(cur_hgemm_axbT, "_reforge_cublas_guard", False):
+        orig_hgemm_axbT = cur_hgemm_axbT
+
+        def _guarded_cublas_hgemm_axbT(a, b, *args, **kwargs):
+            dev = getattr(b, "device", None)
+            if dev is None or getattr(dev, "type", None) != "cuda":
+                dev = getattr(a, "device", None)
+            if (
+                dev is not None
+                and getattr(dev, "type", None) == "cuda"
+                and torch.cuda.is_initialized()
+                and dev.index is not None
+                and dev.index != torch.cuda.current_device()
+            ):
+                with torch.cuda.device(dev):
+                    return orig_hgemm_axbT(a, b, *args, **kwargs)
+            return orig_hgemm_axbT(a, b, *args, **kwargs)
+
+        _guarded_cublas_hgemm_axbT._reforge_cublas_guard = True
+        _guarded_cublas_hgemm_axbT._reforge_orig = orig_hgemm_axbT
+        cublas_ops._cublas_hgemm_axbT = _guarded_cublas_hgemm_axbT
+
+    return True
+
+
 def initialize():
     # adds the A1111 flags to the parser and COMMANDLINE_ARGS to sys.argv, as launch.py does before webui.py
     import modules.cmd_args  # noqa: F401
@@ -435,7 +498,7 @@ def initialize():
     # Must run BEFORE importing modules_forge.{forge_memory,multigpu,vae_strips}, which transitively
     # import comfy.ldm.modules.attention and lock optimized_attention at import time.
     enable_mslk_xformers(args, model_management)
-    from modules_forge import forge_memory, multigpu, vae_strips
+    from modules_forge import comfy_multigpu_patcher, forge_memory, multigpu, vae_strips
     if not cpu_mode:
         if startup_primary_idx is not None:
             dev_type = "xpu" if model_management.is_intel_xpu() else "cuda"
@@ -445,6 +508,8 @@ def initialize():
             multigpu.set_startup_primary_device(gpus[0] if gpus else model_management.get_torch_device())
     else:
         multigpu.set_startup_primary_device(model_management.get_torch_device())
+    comfy_multigpu_patcher.install()
+    install_cublas_ops_guards()
     forge_memory.install_cleanup_models_gc(model_management)
     vae_strips.install_strip_decode_hook()
     from modules_forge import clip_cache

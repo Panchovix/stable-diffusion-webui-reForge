@@ -1485,6 +1485,149 @@ def test_patch_slicer_sdnq_sidechannel_diff_set_loha_lokr():
     assert not torch.cuda.is_initialized()
 
 
+def test_lazy_tp_linear_input_act_hook_and_dynamo_fullgraph():
+    """Verify lazy comfy.ops.linear_input_act hook dispatches TP layers and traces cleanly with torch.compile(fullgraph=True)."""
+    import comfy.ops
+    from modules_forge import tp_sharding
+
+    base_col = comfy.ops.disable_weight_init.Linear(16, 8, bias=True, dtype=torch.float32)
+    with torch.no_grad():
+        base_col.weight.copy_(_randn((8, 16), seed=2101))
+        base_col.bias.copy_(_randn((8,), seed=2102))
+
+    base_row = comfy.ops.disable_weight_init.Linear(8, 16, bias=True, dtype=torch.float32)
+    with torch.no_grad():
+        base_row.weight.copy_(_randn((16, 8), seed=2103))
+        base_row.bias.copy_(_randn((16,), seed=2104))
+
+    plain_lin = comfy.ops.disable_weight_init.Linear(16, 8, bias=True, dtype=torch.float32)
+    with torch.no_grad():
+        plain_lin.weight.copy_(base_col.weight)
+        plain_lin.bias.copy_(base_col.bias)
+
+    # Constructing _TPParallelLinearBase lazily installs the comfy.ops.linear_input_act hook.
+    col_tp = tp_sharding.ColumnParallelLinear(base_col, group_id=0, rank=0, world_size=2, slice_start=0, slice_end=8)
+    row_tp = tp_sharding.RowParallelLinear(
+        base_row, group_id=0, rank=0, world_size=2, slice_start=0, slice_end=8, skip_all_reduce=True
+    )
+    assert getattr(comfy.ops.linear_input_act, "_tp_wrapped", False) is True
+    # Idempotent re-install preserves exact wrapper object.
+    wrapped_fn = comfy.ops.linear_input_act
+    tp_sharding._install_tp_linear_input_act()
+    assert comfy.ops.linear_input_act is wrapped_fn
+
+    x = _randn((2, 4, 16), seed=2105)
+    residual = _randn((2, 4, 16), seed=2106)
+    res_scale = torch.full((1,), 0.5, dtype=torch.float32)
+
+    # Eager parity for TP ColumnParallelLinear, TP RowParallelLinear (skip_all_reduce), and plain Linear
+    out_col = comfy.ops.linear_input_act(col_tp, x, "gelu_tanh")
+    out_plain = comfy.ops.linear_input_act(plain_lin, x, "gelu_tanh")
+    ref_col = F.linear(F.gelu(x, approximate="tanh"), base_col.weight, base_col.bias)
+    torch.testing.assert_close(out_col, ref_col, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(out_plain, ref_col, atol=1e-5, rtol=1e-5)
+
+    out_row = comfy.ops.linear_input_act(row_tp, out_col, "gelu_tanh", residual=residual, residual_scale=res_scale)
+    ref_row = residual + F.linear(F.gelu(out_col, approximate="tanh"), base_row.weight, base_row.bias) * res_scale
+    torch.testing.assert_close(out_row, ref_row, atol=1e-5, rtol=1e-5)
+
+    # TorchDynamo fullgraph=True trace on CPU (backend="eager") must succeed with zero graph breaks!
+    class _FusedTPModule(torch.nn.Module):
+        def __init__(self, col_m, row_m, plain_m):
+            super().__init__()
+            self.col_m = col_m
+            self.row_m = row_m
+            self.plain_m = plain_m
+
+        def forward(self, inp, res, scale):
+            h = comfy.ops.linear_input_act(self.col_m, inp, "gelu_tanh")
+            h_plain = comfy.ops.linear_input_act(self.plain_m, inp, "gelu_tanh")
+            return comfy.ops.linear_input_act(self.row_m, h + h_plain, "gelu_tanh", residual=res, residual_scale=scale)
+
+    mod = _FusedTPModule(col_tp, row_tp, plain_lin)
+    ref_mod = mod(x, residual, res_scale)
+    compiled = torch.compile(mod, backend="eager", fullgraph=True)
+    out_compiled = compiled(x, residual, res_scale)
+    torch.testing.assert_close(out_compiled, ref_mod, atol=1e-5, rtol=1e-5)
+    assert not torch.cuda.is_initialized()
+
+
+def test_detect_tp_te_family_rejects_flash_lm_and_hybrid_subclasses():
+    """Verify FlashLM and unknown hybrid Qwen35Transformer subclasses are rejected cleanly by TP TE detection."""
+    import types
+    from comfy.text_encoders.llama import Llama2_
+    from comfy.text_encoders.qwen35 import Qwen35Transformer
+    from modules_forge import tp_sharding
+
+    class _LinearAttnBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear_attn = torch.nn.Linear(4, 4, bias=False)
+            self.mlp = torch.nn.Linear(4, 4, bias=False)
+
+    class _StdLlamaBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.self_attn = torch.nn.Linear(4, 4, bias=False)
+            self.mlp = torch.nn.Linear(4, 4, bias=False)
+
+    class FlashLM(Qwen35Transformer):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.layers = torch.nn.ModuleList([_LinearAttnBlock(), _StdLlamaBlock()])
+
+        def generate_stage(self, *args, **kwargs):
+            return []
+
+    class _HybridUnnamedSubclass(Qwen35Transformer):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.layers = torch.nn.ModuleList([_LinearAttnBlock(), _StdLlamaBlock()])
+
+    def _make_real_qwen35():
+        q = Qwen35Transformer.__new__(Qwen35Transformer)
+        torch.nn.Module.__init__(q)
+        q.layers = torch.nn.ModuleList([_LinearAttnBlock()])
+        return q
+
+    class _PlainLlama(Llama2_):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.layers = torch.nn.ModuleList([_StdLlamaBlock(), _StdLlamaBlock()])
+
+    class _CompositeAceTE(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lm = FlashLM()
+            # Even with a real Qwen35Transformer sibling sub-tower, composite FlashLM TE must be rejected.
+            self.prompt_encoder = _make_real_qwen35()
+
+    devs = [torch.device("cpu"), torch.device("cpu")]
+
+    # 1. Direct FlashLM subclass of Qwen35Transformer -> rejected cleanly (None, no AttributeError)
+    flash_clip = types.SimpleNamespace(cond_stage_model=FlashLM(), patcher=None)
+    assert tp_sharding.detect_tp_te_family(flash_clip) is None
+    assert tp_sharding.supports_tp_text_encoder(flash_clip) is False
+    assert tp_sharding.apply_te_tensor_parallel(flash_clip, devs, force_comm_backend="cpu_thread") is None
+
+    # 2. Composite AceMusicFlashTextEncoder-like module with FlashLM + real Qwen35Transformer -> rejected cleanly
+    comp_clip = types.SimpleNamespace(cond_stage_model=_CompositeAceTE(), patcher=None)
+    assert tp_sharding.detect_tp_te_family(comp_clip) is None
+    assert tp_sharding.apply_te_tensor_parallel(comp_clip, devs, force_comm_backend="cpu_thread") is None
+
+    # 3. Unknown hybrid subclass without generate_stage -> must NOT fall through to "llama"
+    hybrid_clip = types.SimpleNamespace(cond_stage_model=_HybridUnnamedSubclass(), patcher=None)
+    assert tp_sharding.detect_tp_te_family(hybrid_clip) is None
+    assert tp_sharding.apply_te_tensor_parallel(hybrid_clip, devs, force_comm_backend="cpu_thread") is None
+
+    # 4. Standalone real Qwen35Transformer and standard Llama2_ subclass -> still detected cleanly
+    qwen35_clip = types.SimpleNamespace(cond_stage_model=_make_real_qwen35(), patcher=None)
+    assert tp_sharding.detect_tp_te_family(qwen35_clip) == "qwen35"
+    llama_clip = types.SimpleNamespace(cond_stage_model=_PlainLlama(), patcher=None)
+    assert tp_sharding.detect_tp_te_family(llama_clip) == "llama"
+    assert not torch.cuda.is_initialized()
+
+
 # ---------------------------------------------------------------------------
 # Direct runner for Python 3.12 (without pytest)
 # ---------------------------------------------------------------------------
@@ -1506,6 +1649,8 @@ _ALL_TESTS = [
     test_patch_slicer_lora_col_row_and_fused_offsets,
     test_patch_slicer_dora_col_and_row_global_norm,
     test_patch_slicer_sdnq_sidechannel_diff_set_loha_lokr,
+    test_lazy_tp_linear_input_act_hook_and_dynamo_fullgraph,
+    test_detect_tp_te_family_rejects_flash_lm_and_hybrid_subclasses,
 ]
 
 

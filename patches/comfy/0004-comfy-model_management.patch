@@ -1,15 +1,41 @@
-# Skip redundant GC/cache flushes during hot sampling transitions
-# Target: comfy/model_management.py (ComfyUI dd235f0d0f)
+# Fast-path interrupt check, TP lockstep interrupt guard, and cross-device QuantizedTensor allocation in cast_to
+# Target: comfy/model_management.py (ComfyUI 3640a9fa3d)
 
 diff --git a/comfy/model_management.py b/comfy/model_management.py
-index f20a0e1..19c6f50 100644
+index f20a0e1..5ca6bb9 100644
 --- a/comfy/model_management.py
 +++ b/comfy/model_management.py
-@@ -2318,6 +2318,8 @@ def processing_interrupted():
+@@ -1651,17 +1651,20 @@ def cast_to(weight, dtype=None, device=None, non_blocking=False, copy=False, str
+         return weight.to(dtype=dtype, copy=copy)
+ 
+ 
++    alloc = torch.empty_like
++    if r is None and isinstance(weight, comfy.quant_ops.QuantizedTensor):
++        from modules_forge.comfy_multigpu_patcher import empty_quantized_like_on_device as alloc
+     if stream is not None:
+         wf_context = stream
+         if hasattr(wf_context, "as_context"):
+             wf_context = wf_context.as_context(stream)
+         with wf_context:
+             if r is None:
+-                r = torch.empty_like(weight, dtype=dtype, device=device)
++                r = alloc(weight, dtype=dtype, device=device)
+             r.copy_(weight, non_blocking=non_blocking)
+     else:
+         if r is None:
+-            r = torch.empty_like(weight, dtype=dtype, device=device)
++            r = alloc(weight, dtype=dtype, device=device)
+         r.copy_(weight, non_blocking=non_blocking)
+     return r
+ 
+@@ -2318,6 +2321,11 @@ def processing_interrupted():
  def throw_exception_if_processing_interrupted():
      global interrupt_processing
      global interrupt_processing_mutex
 +    if not interrupt_processing:
++        return
++    tp_comm = sys.modules.get("modules_forge.tp_comm")
++    if tp_comm is not None and tp_comm.is_in_tp_lockstep():
 +        return
      with interrupt_processing_mutex:
          if interrupt_processing:

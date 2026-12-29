@@ -28,8 +28,6 @@ def easycache_forward_wrapper(executor, *args, **kwargs):
         transformer_options = kwargs.get("transformer_options")
         if not transformer_options:
             transformer_options = args[-2]
-    if transformer_options.get("_pp_cache_handled_easycache"):
-        return executor(*args, **kwargs)
     easycache: EasyCacheHolder = transformer_options["easycache"]
     x, ax = _extract_tensor(args[0], easycache.output_channels)
     sigmas = transformer_options["sigmas"]
@@ -365,101 +363,6 @@ class EasyCacheHolder:
     def clone(self):
         return EasyCacheHolder(self.reuse_threshold, self.start_percent, self.end_percent, self.subsample_factor, self.offload_cache_diff, self.verbose, output_channels=self.output_channels)
 
-    def pp_check_microbatch(self, x_input, transformer_options: dict):
-        """Main-thread PP gate check (must be called with cond microbatch first).
-
-        Returns `(hit, cached_output, commit_state)`:
-        - If `hit` is True, `cached_output` is ready on `d_0` and the microbatch skips the 1F1B wave.
-        - If `hit` is False, dispatch the microbatch in the 1F1B wave and then call `pp_commit_microbatch(output, commit_state)` on the main thread.
-        """
-        x, ax = _extract_tensor(x_input, self.output_channels)
-        sigmas = transformer_options["sigmas"]
-        uuids = transformer_options["uuids"]
-        if sigmas is not None and self.is_past_end_timestep(sigmas):
-            return False, None, {"bypass": True}
-        has_first_cond_uuid = self.has_first_cond_uuid(uuids)
-        next_x_prev = x
-        input_change = None
-        do_easycache = self.should_do_easycache(sigmas)
-        if do_easycache:
-            self.check_metadata(x)
-            can_apply_cache_diff = self.can_apply_cache_diff(uuids)
-            if self.skip_current_step and can_apply_cache_diff:
-                if self.verbose:
-                    logging.info(f"EasyCache [verbose] - was marked to skip this step by {self.first_cond_uuid}. Present uuids: {uuids}")
-                result = self.apply_cache_diff(x.clone(), uuids)
-                if ax is not None:
-                    result_audio = self.apply_cache_diff(ax.clone(), uuids, is_audio=True)
-                    return True, [result, result_audio], None
-                return True, result, None
-            if self.initial_step:
-                self.first_cond_uuid = uuids[0]
-                has_first_cond_uuid = self.has_first_cond_uuid(uuids)
-                self.initial_step = False
-            if has_first_cond_uuid:
-                if self.has_x_prev_subsampled():
-                    input_change = (self.subsample(x, uuids, clone=False) - self.x_prev_subsampled).flatten().abs().mean()
-                if self.has_output_prev_norm() and self.has_relative_transformation_rate():
-                    approx_output_change_rate = (self.relative_transformation_rate * input_change) / self.output_prev_norm
-                    self.cumulative_change_rate += approx_output_change_rate
-                    if self.cumulative_change_rate < self.reuse_threshold and can_apply_cache_diff:
-                        if self.verbose:
-                            logging.info(f"EasyCache [verbose] - skipping step; cumulative_change_rate: {self.cumulative_change_rate}, reuse_threshold: {self.reuse_threshold}")
-                        self.skip_current_step = True
-                        result = self.apply_cache_diff(x.clone(), uuids)
-                        if ax is not None:
-                            result_audio = self.apply_cache_diff(ax.clone(), uuids, is_audio=True)
-                            return True, [result, result_audio], None
-                        return True, result, None
-                    else:
-                        if self.verbose:
-                            logging.info(f"EasyCache [verbose] - NOT skipping step; cumulative_change_rate: {self.cumulative_change_rate}, reuse_threshold: {self.reuse_threshold}")
-                        self.cumulative_change_rate = 0.0
-        state = {
-            "bypass": False,
-            "has_first_cond_uuid": has_first_cond_uuid,
-            "next_x_prev": next_x_prev,
-            "ax": ax,
-            "input_change": input_change,
-            "uuids": list(uuids),
-        }
-        return False, None, state
-
-    def pp_commit_microbatch(self, full_output, state):
-        """Main-thread post-wave EasyCache state update for a computed microbatch."""
-        if state is None or state.get("bypass"):
-            return full_output
-        uuids = state["uuids"]
-        has_first_cond_uuid = state["has_first_cond_uuid"]
-        next_x_prev = state["next_x_prev"]
-        ax = state["ax"]
-        input_change = state["input_change"]
-        output, audio_output = _extract_tensor(full_output, self.output_channels)
-        if has_first_cond_uuid and self.has_output_prev_norm():
-            output_change = (self.subsample(output, uuids, clone=False) - self.output_prev_subsampled).flatten().abs().mean()
-            if self.verbose:
-                output_change_rate = output_change / self.output_prev_norm
-                self.output_change_rates.append(output_change_rate.item())
-            if self.has_relative_transformation_rate():
-                approx_output_change_rate = (self.relative_transformation_rate * input_change) / self.output_prev_norm
-                self.approx_output_change_rates.append(approx_output_change_rate.item())
-                if self.verbose:
-                    logging.info(f"EasyCache [verbose] - approx_output_change_rate: {approx_output_change_rate}")
-            if input_change is not None:
-                self.relative_transformation_rate = output_change / input_change
-            if self.verbose:
-                logging.info(f"EasyCache [verbose] - output_change_rate: {output_change_rate}")
-        self.update_cache_diff(output, next_x_prev, uuids)
-        if audio_output is not None:
-            self.update_cache_diff(audio_output, ax, uuids, is_audio=True)
-        if has_first_cond_uuid:
-            self.x_prev_subsampled = self.subsample(next_x_prev, uuids)
-            self.output_prev_subsampled = self.subsample(output, uuids)
-            self.output_prev_norm = output.flatten().abs().mean()
-            if self.verbose:
-                logging.info(f"EasyCache [verbose] - x_prev_subsampled: {self.x_prev_subsampled.shape}")
-        return full_output
-
 
 
 # EasyCacheNode.execute
@@ -601,8 +504,6 @@ def forecast_forward_wrapper(executor, *args, **kwargs):
         transformer_options = kwargs.get("transformer_options")
         if not transformer_options:
             transformer_options = args[-2]
-    if transformer_options.get("_pp_cache_handled_forecast_cache"):
-        return executor(*args, **kwargs)
     cache: ForecastCacheHolder = transformer_options["forecast_cache"]
     step = cache.step_position(transformer_options["sigmas"][0].item())
     window = transformer_options.get("context_window")
@@ -783,41 +684,6 @@ class ForecastCacheHolder:
 
     def clone(self):
         return ForecastCacheHolder(self.reuse_threshold, self.start_percent, self.end_percent, self.max_skip)
-
-    def pp_check_microbatch(self, x_input, transformer_options: dict):
-        """Main-thread PP gate check for ForecastCache (must evaluate cond/ref_key first).
-
-        Returns `(hit, forecast_output, commit_state)`:
-        - If `hit` is True, `forecast_output` is produced on `d_0` and skips the 1F1B wave.
-        - If `hit` is False, run the microbatch in the 1F1B wave and call `pp_commit_microbatch(output, commit_state)` on the main thread.
-        """
-        step = self.step_position(transformer_options["sigmas"][0].item())
-        window = transformer_options.get("context_window")
-        keys = [self.pass_key((uuid, None if window is None else tuple(window.index_list))) for uuid in transformer_options["uuids"]]
-        streams = x_input if isinstance(x_input, list) else [x_input]
-        rows = list(zip(*(s.chunk(len(keys)) for s in streams)))
-        full = self.is_full_step(step, keys, rows)
-        if full or not all(self.is_fresh(k) for k in keys):
-            return False, None, {"step": step, "keys": keys, "rows": rows, "full": full}
-        self.forecast_calls += 1
-        forecast = [torch.cat(d) for d in zip(*(self.forecast(k, step, x) for k, x in zip(keys, rows)))]
-        return True, (forecast if len(forecast) > 1 else forecast[0]), None
-
-    def pp_commit_microbatch(self, output, state):
-        """Main-thread post-wave ForecastCache state update for a computed microbatch."""
-        if state is None:
-            return output
-        self.real_calls += 1
-        if state["full"]:
-            step = state["step"]
-            keys = state["keys"]
-            rows = state["rows"]
-            self.begin_full_step(int(step + 1e-4))
-            outputs = output if isinstance(output, list) else [output]
-            for k, d, x in zip(keys, zip(*(o.chunk(len(keys)) for o in outputs)), rows):
-                self.observe(k, step, d, x)
-            self.update_rate(keys)
-        return output
 
 
 # ForecastCacheNode.execute

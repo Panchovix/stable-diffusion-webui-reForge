@@ -26,6 +26,7 @@ import collections
 import contextlib
 import copy
 import dataclasses
+import functools
 import importlib
 import logging
 import math
@@ -276,16 +277,25 @@ def _te_backbone_classes() -> tuple[type, ...]:
     return tuple(classes)
 
 
+def _is_unsupported_te_backbone(mod: Any) -> bool:
+    cls_name = type(mod).__name__
+    return cls_name in ("FlashLM", "AceMusicFlashTextEncoder") or hasattr(mod, "generate_stage")
+
+
 def _find_te_backbone(clip_or_model: Any) -> tuple[nn.Module | None, str, nn.Module | None]:
     """Locate the first supported standalone LLM TE backbone inside *clip_or_model*."""
     root = _unwrap_te_root(clip_or_model)
     if root is None:
         return (None, "", None)
+    if _is_unsupported_te_backbone(root):
+        return (root, "", None)
     classes = _te_backbone_classes()
     if not classes:
         return (root, "", None)
     for name, mod in root.named_modules():
         target = mod.orig_model if getattr(mod, "_is_tp_wrapper", False) else mod
+        if _is_unsupported_te_backbone(target):
+            return (root, "", None)
         if isinstance(target, classes) and isinstance(getattr(target, "layers", None), nn.ModuleList) and len(target.layers) > 0:
             return (root, name, target)
     return (root, "", None)
@@ -373,6 +383,46 @@ def _apply_sdnq_sidechannel_delta(
 # ---------------------------------------------------------------------------
 
 
+_TP_LINEAR_INPUT_ACT_INSTALLED: bool = False
+
+
+def _install_tp_linear_input_act() -> None:
+    """Lazily wrap comfy.ops.linear_input_act once when Tier 3 TP activates."""
+    global _TP_LINEAR_INPUT_ACT_INSTALLED
+    if _TP_LINEAR_INPUT_ACT_INSTALLED:
+        return
+    orig = comfy.ops.linear_input_act
+    if getattr(orig, "_tp_wrapped", False):
+        _TP_LINEAR_INPUT_ACT_INSTALLED = True
+        return
+
+    @functools.wraps(orig)
+    def _tp_linear_input_act(
+        linear,
+        x,
+        input_act,
+        act_weight=None,
+        act_eps=0.0,
+        residual=None,
+        residual_scale=None,
+    ):
+        if getattr(linear, "_tp_linear_input_act", False):
+            return linear.linear_input_act(x, input_act, act_weight, act_eps, residual, residual_scale)
+        return orig(linear, x, input_act, act_weight, act_eps, residual, residual_scale)
+
+    _tp_linear_input_act._tp_wrapped = True
+    comfy.ops.linear_input_act = _tp_linear_input_act
+    _TP_LINEAR_INPUT_ACT_INSTALLED = True
+
+
+def _ensure_tp_runtime_hooks() -> None:
+    from modules_forge import comfy_multigpu_patcher, multigpu_prefetch
+
+    comfy_multigpu_patcher.install()
+    multigpu_prefetch.install()
+    _install_tp_linear_input_act()
+
+
 class _TPParallelLinearBase(nn.Module):
     """Shared attribute/cast delegation base for ``ColumnParallelLinear`` & ``RowParallelLinear``."""
 
@@ -391,6 +441,8 @@ class _TPParallelLinearBase(nn.Module):
         sdnq_sidechannel: list[tuple[torch.Tensor, torch.Tensor, float]] | None = None,
     ):
         super().__init__()
+        if not _TP_LINEAR_INPUT_ACT_INSTALLED:
+            _install_tp_linear_input_act()
         self.linear = linear
         self.group_id = int(group_id)
         self.rank = int(rank)
@@ -731,7 +783,7 @@ def detect_tp_diffusion_family(model_or_patcher: Any) -> str | None:
 def detect_tp_te_family(clip_or_model: Any) -> str | None:
     """Return canonical standalone LLM TE family ('qwen35' | 'gemma4' | 'muse_glimmer' | 'llama') or None."""
     _root, _prefix, backbone = _find_te_backbone(clip_or_model)
-    if backbone is None:
+    if backbone is None or _is_unsupported_te_backbone(backbone):
         return None
     cls_name = type(backbone).__name__
     if cls_name == "Qwen35Transformer":
@@ -740,7 +792,10 @@ def detect_tp_te_family(clip_or_model: Any) -> str | None:
         return "gemma4"
     if cls_name == "MuseGlimmerModel":
         return "muse_glimmer"
-    return "llama"
+    layers = getattr(backbone, "layers", None)
+    if layers and all(hasattr(layer, "self_attn") and hasattr(layer, "mlp") for layer in layers):
+        return "llama"
+    return None
 
 
 def supports_tp_diffusion(model_or_patcher: Any) -> bool:
@@ -2757,8 +2812,38 @@ class TPModelWrapper(nn.Module):
         self.compiled_runners[int(rank)] = runner
 
     def clear_compiled_ranks(self) -> None:
-        for r in range(self.world_size):
+        for r in range(len(self.compiled_runners)):
             self.compiled_runners[r] = None
+
+    def release_shards(self) -> None:
+        """Permanently drop GPU shard references and break wrapper cycles on unshard/teardown.
+
+        Called only from ``unshard_tp_model`` (never from ``offload_shards`` or ``detach``),
+        preserving offload/reload while guaranteeing full GPU VRAM release on teardown.
+        """
+        self.stop_pool()
+        self.clear_compiled_ranks()
+        self.restore_target()
+        shards = self.__dict__.get("shards")
+        if isinstance(shards, list):
+            shards.clear()
+        rank_modules = self.__dict__.get("rank_modules")
+        if isinstance(rank_modules, list):
+            for rm in rank_modules:
+                rm_mods = rm.__dict__.get("_modules") if hasattr(rm, "__dict__") else None
+                if isinstance(rm_mods, dict):
+                    rm_mods.pop("shard", None)
+                if hasattr(rm, "__dict__"):
+                    rm.__dict__.pop("shard", None)
+            rank_modules.clear()
+        compiled_runners = self.__dict__.get("compiled_runners")
+        if isinstance(compiled_runners, list):
+            compiled_runners.clear()
+        loaded_bytes = self.__dict__.get("_loaded_bytes_by_device")
+        if isinstance(loaded_bytes, dict):
+            loaded_bytes.clear()
+        object.__setattr__(self, "_target_owner", None)
+        object.__setattr__(self, "_target_attr", "")
 
     def install_target(self) -> None:
         owner = self._target_owner
@@ -2898,8 +2983,9 @@ class TPModelWrapper(nn.Module):
 
         def _worker_task(rank: int):
             try:
-                mg_ctx = getattr(comfy.model_prefetch, "disable_malloc_graph_on_thread", contextlib.nullcontext)()
-                with _match_grad_mode(inf_enabled, grad_enabled), mg_ctx:
+                from modules_forge.multigpu_prefetch import disable_malloc_graph_on_thread
+
+                with _match_grad_mode(inf_enabled, grad_enabled), disable_malloc_graph_on_thread():
                     with tp_comm.tp_lockstep_context(self.tp_group, rank):
                         return fn_per_rank(rank)
             except BaseException:
@@ -3139,6 +3225,13 @@ class TPTextEncoderWrapper(TPModelWrapper):
                 parent.init_kv_cache = self._orig_parent_init_kv_cache
             elif "init_kv_cache" in parent.__dict__:
                 del parent.__dict__["init_kv_cache"]
+
+    def release_shards(self) -> None:
+        super().release_shards()
+        object.__setattr__(self, "_wrapper_parent", None)
+        object.__setattr__(self, "_orig_parent_init_kv_cache", None)
+        object.__setattr__(self, "_had_inst_parent_init_kv_cache", False)
+        object.__setattr__(self, "_tp_parent_init_kv_bound", None)
 
     def forward(self, *args, **kwargs):
         raw_pkv = kwargs.get("past_key_values", None)
@@ -3521,6 +3614,19 @@ def _attach_tp_lifecycle_callbacks(patcher: Any, wrapper: TPModelWrapper) -> Non
 
     def _on_cleanup(cur_patcher: Any) -> None:
         w = getattr(cur_patcher, "tp_wrapper", None) or (getattr(cur_patcher, "model_options", None) or {}).get("tp_wrapper") or wrapper
+        try:
+            plan = getattr(cur_patcher, "tp_plan", None) or getattr(w, "plan", None)
+            active_devs = None
+            if plan is not None and callable(getattr(plan, "active_devices", None)):
+                active_devs = plan.active_devices()
+            if not active_devs:
+                active_devs = getattr(w, "devices", None)
+            if active_devs and len(active_devs) >= 2:
+                from modules_forge import multigpu as _mg
+
+                _mg._log_multigpu_vram_summary("post_sample", active_devs)
+        except Exception:
+            pass
         w.stop_pool()
 
     def _on_detach(cur_patcher: Any, _unpatch_all: bool = True) -> None:
@@ -3562,6 +3668,7 @@ def apply_tensor_parallel(
     family = detect_tp_diffusion_family(patcher)
     if family is None:
         return None
+    _ensure_tp_runtime_hooks()
 
     eff_balance = balance_mode
     if p is not None and getattr(p, "multigpu_tp_balance", None) is not None:
@@ -3671,6 +3778,7 @@ def apply_te_tensor_parallel(
     te_family = detect_tp_te_family(clip)
     if te_family is None:
         return None
+    _ensure_tp_runtime_hooks()
 
     if callable(getattr(clip, "clone", None)):
         new_clip = clip.clone()
@@ -3809,6 +3917,13 @@ def unshard_tp_model(patcher: Any) -> None:
         wrapper = opts.get("tp_wrapper")
     if wrapper is None and getattr(target, "_is_tp_wrapper", False):
         wrapper = target
+    if wrapper is None:
+        obj_patches_probe = getattr(target, "object_patches", None)
+        if isinstance(obj_patches_probe, dict):
+            for val in obj_patches_probe.values():
+                if getattr(val, "_is_tp_wrapper", False):
+                    wrapper = val
+                    break
 
     if wrapper is not None:
         wrapper.stop_pool()
@@ -3817,8 +3932,11 @@ def unshard_tp_model(patcher: Any) -> None:
                 wrapper.tp_group.shutdown()
             except Exception:
                 pass
-        wrapper.clear_compiled_ranks()
-        wrapper.restore_target()
+        if callable(getattr(wrapper, "release_shards", None)):
+            wrapper.release_shards()
+        else:
+            wrapper.clear_compiled_ranks()
+            wrapper.restore_target()
 
     if isinstance(opts, dict):
         opts.pop("tp_wrapper", None)
@@ -3835,7 +3953,7 @@ def unshard_tp_model(patcher: Any) -> None:
     obj_patches = getattr(target, "object_patches", None)
     obj_backup = getattr(target, "object_patches_backup", None)
     if isinstance(obj_patches, dict) and wrapper is not None:
-        for k in [key for key, val in obj_patches.items() if val is wrapper]:
+        for k in [key for key, val in obj_patches.items() if val is wrapper or getattr(val, "_is_tp_wrapper", False)]:
             obj_patches.pop(k, None)
             if isinstance(obj_backup, dict):
                 obj_backup.pop(k, None)
@@ -3844,6 +3962,11 @@ def unshard_tp_model(patcher: Any) -> None:
         target.tp_wrapper = None
     if hasattr(target, "tp_plan"):
         target.tp_plan = None
+    if patcher is not target:
+        if hasattr(patcher, "tp_wrapper"):
+            patcher.tp_wrapper = None
+        if hasattr(patcher, "tp_plan"):
+            patcher.tp_plan = None
 
     inner_model = getattr(target, "model", None)
     if inner_model is not None:
