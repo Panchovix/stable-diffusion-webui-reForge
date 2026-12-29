@@ -35,7 +35,7 @@ import piexif
 import piexif.helper
 from contextlib import closing
 from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
-from modules_forge import family_controls, media, sdnq_quant
+from modules_forge import family_controls, main_thread, media, sdnq_quant
 
 CHECKPOINT_LOAD_OPTIONS = frozenset((
     *processing.role_options,
@@ -806,10 +806,10 @@ class Api:
                     start_task(task_id)
                     if selectable_scripts is not None:
                         p.script_args = script_args
-                        processed = scripts.scripts_txt2img.run(p, *p.script_args) # Need to pass args as list here
+                        processed = main_thread.run_and_wait_result(scripts.scripts_txt2img.run, p, *p.script_args) # Need to pass args as list here
                     else:
                         p.script_args = tuple(script_args) # Need to pass args as tuple here
-                        processed = process_images(p)
+                        processed = main_thread.run_and_wait_result(process_images, p)
                     finish_task(task_id)
                 finally:
                     shared.state.end()
@@ -880,10 +880,10 @@ class Api:
                     start_task(task_id)
                     if selectable_scripts is not None:
                         p.script_args = script_args
-                        processed = scripts.scripts_img2img.run(p, *p.script_args) # Need to pass args as list here
+                        processed = main_thread.run_and_wait_result(scripts.scripts_img2img.run, p, *p.script_args) # Need to pass args as list here
                     else:
                         p.script_args = tuple(script_args) # Need to pass args as tuple here
-                        processed = process_images(p)
+                        processed = main_thread.run_and_wait_result(process_images, p)
                     finish_task(task_id)
                 finally:
                     shared.state.end()
