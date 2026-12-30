@@ -336,9 +336,13 @@ class DictWithShape(dict):
 
     def advanced_indexing(self, item):
         result = {}
+        index = item
+        if isinstance(item, list) and item and item[0] >= 0 and item == list(range(item[0], item[0] + len(item))):
+            # A list index is copied to the GPU, which waits for all queued work. Consecutive rows can be a slice.
+            index = slice(item[0], item[0] + len(item))
         for k in self.keys():
             if isinstance(self[k], torch.Tensor):
-                result[k] = self[k][item]
+                result[k] = self[k][index]
         out = DictWithShape(result)
         orig_lens = getattr(self, "_orig_seq_lens", None)
         if orig_lens is not None and isinstance(item, (list, tuple)):

@@ -1,3 +1,4 @@
+import collections
 import math
 
 from scipy import integrate
@@ -112,6 +113,48 @@ class BrownianTreeNoiseSampler:
     def __call__(self, sigma, sigma_next):
         t0, t1 = self.transform(torch.as_tensor(sigma)), self.transform(torch.as_tensor(sigma_next))
         return self.tree(t0, t1) / (t1 - t0).abs().sqrt()
+
+
+class StepSync:
+    """Keeps a sampling loop from waiting for the GPU at every step.
+
+    Reading a sigma that lives on the GPU (`sigmas[i + 1] == 0`, the Brownian tree
+    query times) blocks until every queued operation is done. On CUDA the
+    schedule is read once and those values come from the CPU copy, while the
+    arithmetic keeps using the GPU tensors, so results are bit identical.
+    `step_done` lets the CPU run one step ahead at most: progress and interrupt stay accurate.
+    Other devices behave as before.
+    """
+
+    def __init__(self, x, sigmas, noise_sampler=None):
+        self.sigmas = sigmas
+        self.noise_sampler = noise_sampler
+        self.cuda = x.device.type == 'cuda'
+        self.host_sigmas = sigmas.cpu() if self.cuda else sigmas
+        self.events = collections.deque()
+        # A subclass or another callable may compute its noise differently
+        self.tree = noise_sampler.tree if self.cuda and type(noise_sampler) is BrownianTreeNoiseSampler else None
+        if self.tree is not None:
+            self.times = noise_sampler.transform(sigmas)
+            self.host_times = self.times.cpu()
+
+    def is_last(self, i):
+        return self.host_sigmas[i + 1] == 0
+
+    def noise(self, i):
+        """Same as noise_sampler(sigmas[i], sigmas[i + 1])"""
+        if self.tree is None:
+            return self.noise_sampler(self.sigmas[i], self.sigmas[i + 1])
+        return self.tree(self.host_times[i], self.host_times[i + 1]) / (self.times[i + 1] - self.times[i]).abs().sqrt()
+
+    def step_done(self):
+        if not self.cuda:
+            return
+        event = torch.cuda.Event()
+        event.record()
+        self.events.append(event)
+        if len(self.events) > 1:
+            self.events.popleft().synchronize()
 
 
 @torch.no_grad()
@@ -589,6 +632,7 @@ def sample_dpmpp_2m(model, x, sigmas, extra_args=None, callback=None, disable=No
     sigma_fn = lambda t: t.neg().exp()
     t_fn = lambda sigma: sigma.log().neg()
     old_denoised = None
+    sync = StepSync(x, sigmas)
 
     for i in trange(len(sigmas) - 1, disable=disable):
         denoised = model(x, sigmas[i] * s_in, **extra_args)
@@ -596,7 +640,7 @@ def sample_dpmpp_2m(model, x, sigmas, extra_args=None, callback=None, disable=No
             callback({'x': x, 'i': i, 'sigma': sigmas[i], 'sigma_hat': sigmas[i], 'denoised': denoised})
         t, t_next = t_fn(sigmas[i]), t_fn(sigmas[i + 1])
         h = t_next - t
-        if old_denoised is None or sigmas[i + 1] == 0:
+        if old_denoised is None or sync.is_last(i):
             x = (sigma_fn(t_next) / sigma_fn(t)) * x - (-h).expm1() * denoised
         else:
             h_last = t - t_fn(sigmas[i - 1])
@@ -604,6 +648,7 @@ def sample_dpmpp_2m(model, x, sigmas, extra_args=None, callback=None, disable=No
             denoised_d = (1 + 1 / (2 * r)) * denoised - (1 / (2 * r)) * old_denoised
             x = (sigma_fn(t_next) / sigma_fn(t)) * x - (-h).expm1() * denoised_d
         old_denoised = denoised
+        sync.step_done()
     return x
 
 
@@ -618,6 +663,7 @@ def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max) if noise_sampler is None else noise_sampler
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
+    sync = StepSync(x, sigmas, noise_sampler)
 
     old_denoised = None
     h_last = None
@@ -626,7 +672,7 @@ def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
         denoised = model(x, sigmas[i] * s_in, **extra_args)
         if callback is not None:
             callback({'x': x, 'i': i, 'sigma': sigmas[i], 'sigma_hat': sigmas[i], 'denoised': denoised})
-        if sigmas[i + 1] == 0:
+        if sync.is_last(i):
             # Denoising step
             x = denoised
         else:
@@ -645,11 +691,12 @@ def sample_dpmpp_2m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
                     x = x + 0.5 * (-h - eta_h).expm1().neg() * (1 / r) * (denoised - old_denoised)
 
             if eta:
-                x = x + noise_sampler(sigmas[i], sigmas[i + 1]) * sigmas[i + 1] * (-2 * eta_h).expm1().neg().sqrt() * s_noise
+                x = x + sync.noise(i) * sigmas[i + 1] * (-2 * eta_h).expm1().neg().sqrt() * s_noise
 
             h_last = h
 
         old_denoised = denoised
+        sync.step_done()
     return x
 
 
@@ -661,6 +708,7 @@ def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
     noise_sampler = BrownianTreeNoiseSampler(x, sigma_min, sigma_max) if noise_sampler is None else noise_sampler
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
+    sync = StepSync(x, sigmas, noise_sampler)
 
     denoised_1, denoised_2 = None, None
     h_1, h_2 = None, None
@@ -669,7 +717,7 @@ def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
         denoised = model(x, sigmas[i] * s_in, **extra_args)
         if callback is not None:
             callback({'x': x, 'i': i, 'sigma': sigmas[i], 'sigma_hat': sigmas[i], 'denoised': denoised})
-        if sigmas[i + 1] == 0:
+        if sync.is_last(i):
             # Denoising step
             x = denoised
         else:
@@ -696,9 +744,10 @@ def sample_dpmpp_3m_sde(model, x, sigmas, extra_args=None, callback=None, disabl
                 x = x + phi_2 * d
 
             if eta:
-                x = x + noise_sampler(sigmas[i], sigmas[i + 1]) * sigmas[i + 1] * (-2 * h * eta).expm1().neg().sqrt() * s_noise
+                x = x + sync.noise(i) * sigmas[i + 1] * (-2 * h * eta).expm1().neg().sqrt() * s_noise
 
             h_1, h_2 = h, h_1
 
         denoised_1, denoised_2 = denoised, denoised_1
+        sync.step_done()
     return x
