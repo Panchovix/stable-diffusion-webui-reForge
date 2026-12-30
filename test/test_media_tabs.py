@@ -28,8 +28,19 @@ def family_checks(checks):
 
     txt2img = scripts.scripts_txt2img.script("Family").family
     kinds = [type(x).__name__ for x in txt2img.inputs]
-    checks["Family script: the default sections give the inputs of before, in their order"] = kinds == ["Dropdown", "Slider", "Checkbox", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider", "Dropdown", "Slider", "Checkbox", "Slider", "Dropdown", "Dropdown", "Slider", "Textbox", "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox", "Checkbox", "Number", "Number", "Number", "Image", "Image", "Image"]
-    checks["Family script: the default sections give the paste fields of before"] = [x.api for x in txt2img.paste_fields] == ["variant", "shift", None, "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg", None, None, None, None, None, None, None, None, "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics", None, None, None, None]
+    checks["Family script: default input types and order"] = kinds == [
+        "Dropdown", "Slider", "Checkbox", "Checkbox", "Dropdown", "Dropdown", "Slider", "Slider",
+        "Dropdown", "Slider", "Checkbox", "Slider",  # Anima connector
+        "Dropdown", "Dropdown", "Slider", "Slider", "Textbox",  # MOSS-TARD includes length compensation
+        "Number", "Number", "Image", "Image", "Dropdown", "Slider", "Number", "Textbox",
+        "Checkbox", "Number", "Number", "Number", "Image", "Image", "Image",
+    ] and txt2img.inputs[15] is txt2img.mosstard_length_comp
+    checks["Family script: default paste fields and order"] = [x.api for x in txt2img.paste_fields] == [
+        "variant", "shift", None, "low_noise_expert", "expert_split", "expert_boundary", "low_noise_cfg",
+        None, None, None, None,  # Anima connector
+        None, None, None, None, None,  # MOSS-TARD
+        "frames", "fps", "video_upscaler", "video_upscale_by", "duration", "lyrics", None, None, None, None,
+    ] and txt2img.paste_fields[14].component is txt2img.mosstard_length_comp
 
     made = {}
     with gr.Blocks():
