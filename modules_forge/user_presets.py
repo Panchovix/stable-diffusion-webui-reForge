@@ -1,6 +1,7 @@
 import copy
 import html
 import json
+import math
 import os
 import shutil
 import sys
@@ -15,11 +16,21 @@ SCHEMA_VERSION = 1
 NONE_CHOICE = "None"
 
 MODEL_STR_FIELDS = ("checkpoint", "sd_text_encoder", "sd_vae")
-SAMPLING_STR_FIELDS = ("sampler_name", "scheduler", "hr_upscaler", "hr_sampler_name", "hr_scheduler")
+SAMPLING_STR_FIELDS = ("sampler_name", "scheduler", "hr_upscaler", "hr_sampler_name", "hr_scheduler", "hr_checkpoint_name")
 PROMPT_PREFIX_FIELDS = ("prompt_prefix", "negative_prompt_prefix")
 POSITIVE_INT_FIELDS = ("steps", "width", "height", "batch_size")
 NONNEG_INT_FIELDS = ("hr_second_pass_steps", "hr_resize_x", "hr_resize_y")
-NONNEG_FLOAT_FIELDS = ("cfg_scale", "denoising_strength", "shift", "hr_scale", "hr_cfg")
+NONNEG_FLOAT_FIELDS = ("cfg_scale", "shift", "hr_scale", "hr_cfg", "hr_shift")
+DENOISE_FIELDS = ("denoising_strength", "img2img_denoising_strength", "hr_denoising_strength")
+HR_MODES = ("hr_mu_by_resolution", "hr_ztsnr")
+HR_PROMPTS = ("hr_prompt", "hr_negative_prompt")
+HR_SELECTORS = {
+    "hr_checkpoint_name": "Use same checkpoint",
+    "hr_sampler_name": "Use same sampler",
+    "hr_scheduler": "Use same scheduler",
+}
+HR_ROWS = {"hr_sampler_container": HR_SELECTORS, "hr_prompts_container": HR_PROMPTS}
+CAPTURE_EXCLUDED = ("prompt", "negative_prompt", *HR_ROWS)
 BOOL_FIELDS = ("enable_hr", "mu_by_resolution", "ztsnr")
 
 HIRES_FIELDS = (
@@ -30,8 +41,11 @@ HIRES_FIELDS = (
     "hr_resize_x",
     "hr_resize_y",
     "hr_cfg",
-    "hr_sampler_name",
-    "hr_scheduler",
+    "hr_denoising_strength",
+    "hr_shift",
+    *HR_MODES,
+    *HR_SELECTORS,
+    *HR_PROMPTS,
 )
 
 SHARED_TAB_FIELDS = (
@@ -42,7 +56,6 @@ SHARED_TAB_FIELDS = (
     "width",
     "height",
     "batch_size",
-    "denoising_strength",
     "shift",
     "mu_by_resolution",
     "ztsnr",
@@ -288,8 +301,29 @@ def normalize_preset(payload):
 
     for key in NONNEG_FLOAT_FIELDS:
         parsed = _parse_float(mapped.get(key), minimum=0.0)
+        if parsed is not None and math.isfinite(parsed):
+            out[key] = parsed
+
+    for key in DENOISE_FIELDS:
+        value = _parse_float(mapped.get(key))
+        if value is not None and value <= 1:
+            out[key] = value
+
+    for key in HR_MODES:
+        value = mapped.get(key)
+        parsed = _parse_bool(value)
         if parsed is not None:
             out[key] = parsed
+        elif value == "Use same":
+            out[key] = value
+
+    for key in HR_PROMPTS:
+        if isinstance(mapped.get(key), str):
+            out[key] = mapped[key]
+
+    hint = mapped.get("model_type")
+    if isinstance(hint, str) and hint and hint != "Auto":
+        out["model_type"] = hint
 
     for key in BOOL_FIELDS:
         parsed = _parse_bool(mapped.get(key))
@@ -371,44 +405,65 @@ def _normalize_preset_recipes(raw_recipes):
     return cleaned
 
 
-def preset_sampling_capabilities(checkpoint_name=None):
-    """Return dynamic schedule capability descriptor for `checkpoint_name` without loading weights."""
+def model_type_choices():
+    """A hint for presets that do not select a specific checkpoint."""
+    import comfy.supported_models
+    from modules_forge import families, family_hints
+
+    # Most image and video classes infer their kind from the latent format.
+    native = []
+    for cls in comfy.supported_models.models:
+        spec = family_hints.HINTS.get(cls.__name__)
+        if spec is None:
+            continue
+        kind = spec.get("kind") or families.KINDS.get(cls.latent_format.latent_dimensions)
+        if kind == "image":
+            native.append((spec.get("label") or cls.__name__, cls.__name__))
+    native.sort()
+    return [("Auto", "Auto"), ("SD / SDXL (epsilon)", "eps"), ("SD / SDXL (v-pred)", "v"),
+            ("SD / SDXL (flow)", "flow"), *native]
+
+
+def preset_sampling_capabilities(checkpoint_name=None, model_type=None):
+    """Prefer the checkpoint over a fallback model type. Never use the preset name."""
+    from modules_forge import family_controls
+
     clean = (checkpoint_name or "").strip()
-    if not clean or clean == NONE_CHOICE:
-        return {
-            "known": False,
-            "mode": None,
-            "family": None,
-            "variant": "None",
-            "prediction": None,
-            "shift_label": "Shift",
-            "shift_default": None,
-            "supports_shift": True,
-            "supports_mu_by_resolution": False,
-            "supports_ztsnr": False,
-            "ztsnr_default": None,
-            "sigmas_recipes": (),
-        }
-    try:
-        from modules_forge import family_controls
-        resolved_title, ok = resolve_checkpoint(clean)
-        lookup = resolved_title if (ok and resolved_title) else clean
-        return family_controls.checkpoint_sampling_profile(lookup)
-    except Exception:
-        return {
-            "known": False,
-            "mode": None,
-            "family": None,
-            "variant": "None",
-            "prediction": None,
-            "shift_label": "Shift",
-            "shift_default": None,
-            "supports_shift": True,
-            "supports_mu_by_resolution": False,
-            "supports_ztsnr": False,
-            "ztsnr_default": None,
-            "sigmas_recipes": (),
-        }
+    if clean and clean != NONE_CHOICE:
+        try:
+            resolved_title, ok = resolve_checkpoint(clean)
+            caps = family_controls.checkpoint_sampling_profile(resolved_title if ok and resolved_title else clean)
+            if caps["known"]:
+                if caps["family"] is not None and caps["variant"] != "None":
+                    # Some variants of a family have no resolution-based Mu.
+                    caps["supports_mu_by_resolution"] = family_controls.mu_default(caps["family"], caps["variant"]) is not None
+                return caps
+        except (OSError, ValueError, AttributeError, KeyError):
+            pass
+
+    if model_type in ("eps", "v", "flow"):
+        return dict(family_controls.checkpoint_sampling_profile(), known=True, mode="a1111",
+                    prediction=model_type, supports_shift=model_type == "flow",
+                    shift_label="Shift (flow)" if model_type == "flow" else None,
+                    supports_ztsnr=model_type == "v")
+    if model_type and model_type != "Auto":
+        return family_controls.checkpoint_sampling_profile(model_type, family_hint=True)
+    return dict(family_controls.checkpoint_sampling_profile(), supports_shift=True, shift_label="Shift")
+
+
+def hires_capabilities(caps, hr_checkpoint):
+    # Native Hires uses the base model even when a second checkpoint is set.
+    if caps.get("mode") == "native" or not hr_checkpoint or hr_checkpoint == HR_SELECTORS["hr_checkpoint_name"]:
+        return caps
+    return preset_sampling_capabilities(hr_checkpoint)
+
+
+def _prune_hires(payload, caps):
+    if not caps.get("known"):
+        return
+    for key in ("shift", "mu_by_resolution", "ztsnr"):
+        if not caps.get("supports_" + key):
+            payload.pop("hr_" + key, None)
 
 
 def prune_incompatible_schedule_fields(payload, checkpoint_name=None):
@@ -416,7 +471,8 @@ def prune_incompatible_schedule_fields(payload, checkpoint_name=None):
     if not isinstance(payload, dict):
         return {}
     ckpt = checkpoint_name if checkpoint_name is not None else (payload.get("checkpoint") or payload.get("sd_model_checkpoint"))
-    caps = preset_sampling_capabilities(ckpt)
+    caps = preset_sampling_capabilities(ckpt, payload.get("model_type"))
+    _prune_hires(payload, hires_capabilities(caps, payload.get("hr_checkpoint_name")))
     if not caps.get("known"):
         return payload
     if not caps.get("supports_shift"):
@@ -449,10 +505,10 @@ def _bool_from_tri_mode(mode):
     return None
 
 
-def schedule_widget_updates(checkpoint_name=None, preset=None, keep_values=False):
+def schedule_widget_updates(checkpoint_name=None, preset=None, keep_values=False, *, caps=None):
     """Build Gradio updates for `[shift, mu_by_resolution, ztsnr, *sigmas_recipe_fields]`."""
     p = preset or {}
-    caps = preset_sampling_capabilities(checkpoint_name)
+    caps = caps or preset_sampling_capabilities(checkpoint_name, p.get("model_type"))
     known = bool(caps.get("known"))
 
     shift_vis = bool(caps.get("supports_shift")) if known else True
@@ -874,9 +930,14 @@ def capture_from_ui(
             if isinstance(active_vae, str) and active_vae.strip():
                 merged["sd_vae"] = active_vae.strip()
     else:
-        for model_key in ("checkpoint", "sd_model_checkpoint", "sd_text_encoder", "text_encoders", "sd_vae", "vae"):
+        for model_key in ("checkpoint", "sd_model_checkpoint", "sd_text_encoder", "text_encoders", "sd_vae", "vae", "hr_checkpoint_name"):
             merged.pop(model_key, None)
 
+    # Both generation tabs call their slider denoising_strength. A capture
+    # must only restore the originating tab's slider.
+    if "denoising_strength" in merged:
+        key = "hr_denoising_strength" if include_hires else "img2img_denoising_strength"
+        merged[key] = merged.pop("denoising_strength")
     if not include_hires:
         for key in HIRES_FIELDS:
             merged.pop(key, None)
@@ -886,14 +947,10 @@ def capture_from_ui(
             for key in HIRES_FIELDS:
                 if key != "enable_hr":
                     merged.pop(key, None)
-        elif hr_flag is True:
-            for zero_omit in ("hr_resize_x", "hr_resize_y", "hr_cfg"):
-                val = _parse_float(merged.get(zero_omit), minimum=0.0)
-                if val is not None and val == 0.0:
-                    merged.pop(zero_omit, None)
 
     if not include_shift:
         merged.pop("shift", None)
+        merged.pop("hr_shift", None)
     else:
         shift_val = _parse_float(merged.get("shift"), minimum=0.0)
         if shift_val is None or shift_val == 0.0:
@@ -1041,9 +1098,14 @@ def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_co
                 shared.opts.save(shared.config_filename)
 
     updates = {}
-    for field in (*SHARED_TAB_FIELDS, *HIRES_FIELDS):
+    for field in (*SHARED_TAB_FIELDS, *HIRES_FIELDS, "denoising_strength", "img2img_denoising_strength"):
         if field in preset:
             updates[field] = preset[field]
+
+    if any(key in updates for key in ("hr_shift", *HR_MODES)):
+        base = preset.get("checkpoint") or getattr(shared.opts, "sd_model_checkpoint", None)
+        caps = preset_sampling_capabilities(base, preset.get("model_type"))
+        _prune_hires(updates, hires_capabilities(caps, preset.get("hr_checkpoint_name")))
 
     extra_recipe_keys = []
     if isinstance(preset.get("recipes"), dict):
@@ -1082,8 +1144,14 @@ def apply_preset(name, current_tab=None, data_dir=None, apply_opts=True, save_co
                     tab_dict[field] = new_prompt
                     if current_tab == tabname or field not in updates:
                         updates[field] = new_prompt
-            elif field in updates:
+            elif field in updates and field != "hr_denoising_strength":
                 tab_dict[field] = updates[field]
+        if tabname in ("txt2img", "img2img"):
+            # Old presets used one value for both tabs.
+            key = "hr_denoising_strength" if tabname == "txt2img" else "img2img_denoising_strength"
+            denoise = updates.get(key, updates.get("denoising_strength"))
+            if denoise is not None:
+                tab_dict["denoising_strength"] = denoise
         if tab_dict:
             tab_updates[tabname] = tab_dict
 
@@ -1186,6 +1254,182 @@ def _inline_summary_html(preset, name=None):
     return f'<span class="preset-inline-summary"><b>Active fields in {html.escape(str(name))}:</b> {keys}. Clear any field to remove it.</span>'
 
 
+# The two editors keep their existing field order, followed by the shared
+# extension fields and finally the target tabs. The manager already had the
+# resize and sampler controls.
+EXTRA_EDITOR_FIELDS = ("model_type", "hr_denoising_strength", "hr_checkpoint_name", "hr_shift",
+                       *HR_MODES, *HR_PROMPTS, "hr_same_prompts")
+INLINE_EXTRA_FIELDS = (*EXTRA_EDITOR_FIELDS, "hr_resize_x", "hr_resize_y", "hr_sampler_name", "hr_scheduler")
+
+
+def _hr_choices(caps, selected=None):
+    from modules import sd_models, sd_schedulers
+    from modules_forge import family_controls
+
+    selected = selected or {}
+    samplers, schedulers = family_controls.sampler_choices(caps.get("family"))
+    schedulers = sd_schedulers.visible_scheduler_labels(schedulers, selected.get("hr_scheduler"))
+    choices = {
+        "hr_checkpoint_name": sd_models.checkpoint_tiles(use_short=True),
+        "hr_sampler_name": samplers,
+        "hr_scheduler": schedulers,
+    }
+    for key, items in choices.items():
+        choices[key] = list(dict.fromkeys(["", HR_SELECTORS[key], *items]))
+        current = selected.get(key)
+        if current and current not in choices[key]:
+            choices[key].append(current)
+    return choices
+
+
+def _hr_cap_updates(checkpoint, model_type, hr_checkpoint, *, preset=None, keep_values=False):
+    """Keep base and second-pass sampling independent, including explicit inheritance."""
+    p = preset or {}
+    auto = preset_sampling_capabilities(checkpoint)
+    base = auto if auto["known"] else preset_sampling_capabilities(None, model_type)
+    caps = hires_capabilities(base, hr_checkpoint)
+    choices = _hr_choices(caps, p)
+    updates = {
+        "model_type": gr.update(visible=not auto["known"]),
+        "hr_checkpoint_name": gr.update(choices=choices["hr_checkpoint_name"], visible=base["mode"] != "native"),
+        "hr_sampler_name": gr.update(choices=choices["hr_sampler_name"]),
+        "hr_scheduler": gr.update(choices=choices["hr_scheduler"]),
+        "hr_shift": gr.update(visible=bool(caps.get("supports_shift")), label="HR " + (caps.get("shift_label") or "Shift")),
+    }
+    for key in HR_MODES:
+        visible = caps.get("supports_" + key[3:]) if caps["known"] else (key in p)
+        updates[key] = gr.update(visible=bool(visible))
+
+    if auto["known"] or not keep_values:
+        updates["model_type"]["value"] = "Auto" if auto["known"] else model_type or "Auto"
+    if not keep_values:
+        for key in HR_SELECTORS:
+            updates[key]["value"] = p.get(key, "")
+        updates["hr_shift"]["value"] = str(p["hr_shift"]) if "hr_shift" in p and updates["hr_shift"]["visible"] else ""
+        for key in HR_MODES:
+            value = p.get(key) if updates[key]["visible"] else None
+            updates[key]["value"] = value if value == "Use same" else _tri_mode_from_bool(value)
+    return updates
+
+
+def extra_editor_values(p):
+    updates = _hr_cap_updates(p.get("checkpoint"), p.get("model_type"), p.get("hr_checkpoint_name"), preset=p)
+    denoise = p.get("hr_denoising_strength", p.get("denoising_strength"))
+    updates["hr_denoising_strength"] = "" if denoise is None else str(denoise)
+    for key in ("hr_resize_x", "hr_resize_y"):
+        updates[key] = str(p[key]) if key in p else ""
+    same = all(p.get(key) == "" for key in HR_PROMPTS)
+    updates["hr_same_prompts"] = same
+    for key in HR_PROMPTS:
+        updates[key] = gr.update(value=p.get(key, ""), interactive=not same)
+    return updates
+
+
+def split_editor_tail(values, *, inline):
+    if not values:
+        return {}, None
+    keys = INLINE_EXTRA_FIELDS if inline else EXTRA_EDITOR_FIELDS
+    # Legacy callers provide just the final target-tabs field.
+    return (dict(zip(keys, values[:-1], strict=True)) if len(values) > 1 else {}), values[-1]
+
+
+def _parse_denoise(value, label):
+    return _inline_parse_float(value, label, maximum=1.0)
+
+
+def read_hires_fields(payload, extra, checkpoint):
+    if not extra:
+        return
+    auto = preset_sampling_capabilities(checkpoint)
+    model_type = extra.get("model_type")
+    if not auto["known"] and model_type and model_type != "Auto":
+        payload["model_type"] = model_type
+    base = auto if auto["known"] else preset_sampling_capabilities(None, model_type)
+    if base["mode"] != "native" or extra.get("hr_checkpoint_name") == HR_SELECTORS["hr_checkpoint_name"]:
+        payload["hr_checkpoint_name"] = extra.get("hr_checkpoint_name")
+    caps = hires_capabilities(base, payload.get("hr_checkpoint_name"))
+    payload["hr_denoising_strength"] = _parse_denoise(extra.get("hr_denoising_strength"), "Hires denoising strength")
+    if caps.get("supports_shift") or not caps["known"]:
+        payload["hr_shift"] = _inline_parse_float(extra.get("hr_shift"), "Hires shift", maximum=100)
+    for key in HR_MODES:
+        if not caps["known"] or caps.get("supports_" + key[3:]):
+            payload[key] = extra.get(key)
+    if extra.get("hr_same_prompts"):
+        payload.update(dict.fromkeys(HR_PROMPTS, ""))
+    elif any((extra.get(k) or "").strip() for k in HR_PROMPTS):
+        for key in HR_PROMPTS:
+            payload[key] = extra.get(key) or ""
+    for key in ("hr_resize_x", "hr_resize_y"):
+        if key in extra:
+            payload[key] = _inline_parse_int(extra[key], key)
+    for key in ("hr_sampler_name", "hr_scheduler"):
+        if key in extra:
+            payload[key] = extra[key]
+
+
+def create_hires_fields(*, inline, upscalers):
+    """The gear, Settings and Presets tab expose the same second-pass controls."""
+    prefix = "reforge_preset_inline_" if inline else "presets_editor_"
+    choices = _hr_choices({})
+    controls = {}
+
+    def row(suffix):
+        return gr.Row(elem_id=prefix + suffix, elem_classes=["preset-popup-grid"] if inline else [], equal_height=False)
+
+    def number(key, label, suffix=None, placeholder="Unchanged"):
+        controls[key] = gr.Textbox(label=label, placeholder=placeholder, max_lines=1, min_width=105, elem_id=prefix + (suffix or key))
+
+    def dropdown(key, label, items, suffix=None, default="", **kwargs):
+        controls[key] = gr.Dropdown(label=label, choices=items, value=default, min_width=150, elem_id=prefix + (suffix or key), **kwargs)
+
+    with row("hires"):
+        dropdown("enable_hr", "Hires. fix", ["Unchanged", "Enabled", "Disabled"], "hr_mode" if inline else "enable_hr", "Unchanged")
+        dropdown("hr_upscaler", "Hires upscaler", upscalers, allow_custom_value=True)
+        number("hr_scale", "HR scale")
+        number("hr_second_pass_steps", "HR steps", "hr_steps")
+        number("hr_denoising_strength", "HR denoise", "hr_denoise")
+    with row("hires_size"):
+        number("hr_resize_x", "Resize width to")
+        number("hr_resize_y", "Resize height to")
+        dropdown("hr_sampler_name", "HR sampler", choices["hr_sampler_name"], "hr_sampler", allow_custom_value=True)
+        dropdown("hr_scheduler", "HR scheduler", choices["hr_scheduler"], allow_custom_value=True)
+    with row("hires_sampling"):
+        number("hr_cfg", "HR CFG", placeholder="Unchanged (0 = same)")
+        number("hr_shift", "HR Shift", placeholder="Unchanged (0 = same)")
+        modes = ["Unchanged", "Use same", "Enabled", "Disabled"]
+        dropdown("hr_mu_by_resolution", "HR Mu by resolution", modes, default="Unchanged", visible=False)
+        dropdown("hr_ztsnr", "HR Zero Terminal SNR", modes, default="Unchanged", visible=False)
+        dropdown("hr_checkpoint_name", "HR checkpoint", choices["hr_checkpoint_name"], "hr_checkpoint", allow_custom_value=True)
+    with gr.Accordion("Hires prompts", open=False):
+        controls["hr_same_prompts"] = gr.Checkbox(label="Use first pass prompts", value=False, elem_id=prefix + "hr_same_prompts")
+        with row("hires_prompts"):
+            for key, label in zip(HR_PROMPTS, ("HR prompt", "HR negative prompt")):
+                controls[key] = gr.Textbox(label=label, placeholder="Unchanged", lines=2, elem_id=prefix + key)
+        controls["hr_same_prompts"].input(
+            fn=lambda same: [gr.update(interactive=not same) for _ in HR_PROMPTS],
+            inputs=[controls["hr_same_prompts"]], outputs=[controls[key] for key in HR_PROMPTS], show_progress=False,
+        )
+    return controls
+
+
+HR_DYNAMIC_KEYS = ("model_type", *HR_SELECTORS, "hr_shift", *HR_MODES)
+
+
+def bind_schedule_fields(checkpoint, cfg, neg_prompt, base_controls, fields):
+    """Update both editors from the same profile when choosing a checkpoint or a hint."""
+    def update(ckpt, cfg_value, model_type="Auto", hr_checkpoint=""):
+        caps = preset_sampling_capabilities(ckpt, model_type)
+        base = schedule_widget_updates(ckpt, keep_values=True, caps=caps)
+        hires = _hr_cap_updates(ckpt, model_type, hr_checkpoint, keep_values=True)
+        return [gr.update(visible=_preset_accepts_negative(ckpt, cfg_value)), *base,
+                *(hires[key] for key in HR_DYNAMIC_KEYS)]
+
+    inputs = [checkpoint, cfg, fields["model_type"], fields["hr_checkpoint_name"]]
+    outputs = [neg_prompt, *base_controls, *(fields[key] for key in HR_DYNAMIC_KEYS)]
+    for component in (checkpoint, fields["model_type"], fields["hr_checkpoint_name"]):
+        component.input(fn=update, inputs=inputs, outputs=outputs, show_progress=False)
+
+
 def _inline_values_from_preset(preset, name="", with_choices=False):
     p = preset or {}
     hr_val = p.get("enable_hr")
@@ -1210,6 +1454,8 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
         sched_u = p.get("scheduler", "")
         hr_up_u = p.get("hr_upscaler", "")
     sched_updates = schedule_widget_updates(p.get("checkpoint", ""), preset=p, keep_values=False)
+    extra = extra_editor_values(p)
+    denoise = p.get("img2img_denoising_strength", p.get("denoising_strength"))
     return [
         "" if name == NONE_CHOICE else str(name or ""),
         ckpt_u,
@@ -1220,7 +1466,7 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
         "" if p.get("steps") is None else str(p.get("steps")),
         "" if p.get("cfg_scale") is None else str(p.get("cfg_scale")),
         sched_updates[0],
-        "" if p.get("denoising_strength") is None else str(p.get("denoising_strength")),
+        "" if denoise is None else str(denoise),
         "" if p.get("width") is None else str(p.get("width")),
         "" if p.get("height") is None else str(p.get("height")),
         "" if p.get("batch_size") is None else str(p.get("batch_size")),
@@ -1235,6 +1481,7 @@ def _inline_values_from_preset(preset, name="", with_choices=False):
             visible=_preset_accepts_negative(p.get("checkpoint") or "", p.get("cfg_scale")),
         ),
         *sched_updates[1:],
+        *(extra[key] for key in INLINE_EXTRA_FIELDS),
         target_tabs_to_ui_labels(p),
         _inline_summary_html(p, name),
     ]
@@ -1256,7 +1503,7 @@ def _inline_parse_int(raw, label, minimum=0):
     return val
 
 
-def _inline_parse_float(raw, label, minimum=0.0):
+def _inline_parse_float(raw, label, minimum=0.0, maximum=None):
     text = str(raw).strip() if raw is not None else ""
     if not text:
         return None
@@ -1264,16 +1511,17 @@ def _inline_parse_float(raw, label, minimum=0.0):
         val = float(text)
     except ValueError as exc:
         raise gr.Error(f"Invalid number for {label}: {text!r}") from exc
-    if val < minimum:
-        raise gr.Error(f"{label} must be >= {minimum}")
+    if not math.isfinite(val) or val < minimum or (maximum is not None and val > maximum):
+        bounds = f"between {minimum:g} and {maximum:g}" if maximum is not None else f"at least {minimum:g}"
+        raise gr.Error(f"{label} must be {bounds}")
     return val
 
 
 _INLINE_MANAGED_KEYS = (
     "checkpoint", "sd_text_encoder", "text_encoders", "sd_vae",
     "sampler_name", "scheduler", "steps", "cfg_scale", "shift", "mu_by_resolution", "ztsnr",
-    "denoising_strength", "width", "height", "batch_size", "enable_hr", "hr_upscaler", "hr_scale",
-    "hr_second_pass_steps", "hr_cfg", "prompt_prefix", "negative_prompt_prefix", "target_tabs",
+    *DENOISE_FIELDS, "width", "height", "batch_size", *HIRES_FIELDS,
+    "model_type", "prompt_prefix", "negative_prompt_prefix", "target_tabs",
 )
 
 
@@ -1339,9 +1587,9 @@ def _preset_accepts_negative(checkpoint_name=None, cfg_raw=None):
     return True
 
 
-def _parse_sigmas_recipe_form_fields(existing_recipes, checkpoint_name, sigma_raw_vals):
+def _parse_sigmas_recipe_form_fields(existing_recipes, checkpoint_name, sigma_raw_vals, *, caps=None):
     specs = sigmas_recipe_field_specs()
-    caps = preset_sampling_capabilities(checkpoint_name)
+    caps = caps or preset_sampling_capabilities(checkpoint_name)
     known = bool(caps.get("known"))
     allowed = set(caps.get("sigmas_recipes") or ())
     managed_recipes = {r_name for r_name, _ in specs}
@@ -1387,10 +1635,8 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
 
     n_sigmas = len(sigmas_recipe_field_specs())
     sigma_raw_vals = extra_inline_vals[:n_sigmas]
-    has_target_tabs = len(extra_inline_vals) > n_sigmas
-    target_tabs_raw = extra_inline_vals[n_sigmas] if has_target_tabs else None
-
-    caps = preset_sampling_capabilities(checkpoint)
+    extra, target_tabs_raw = split_editor_tail(extra_inline_vals[n_sigmas:], inline=True)
+    caps = preset_sampling_capabilities(checkpoint, extra.get("model_type"))
     known = bool(caps.get("known"))
     parsed_shift = _inline_parse_float(shift, "Shift", minimum=0.0) if (not known or caps.get("supports_shift")) else None
 
@@ -1402,7 +1648,7 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         "steps": _inline_parse_int(steps, "Steps", minimum=1),
         "cfg_scale": _inline_parse_float(cfg_scale, "CFG Scale", minimum=0.0),
         "shift": parsed_shift,
-        "denoising_strength": _inline_parse_float(denoising_strength, "Denoising", minimum=0.0),
+        "img2img_denoising_strength": _parse_denoise(denoising_strength, "img2img denoising strength"),
         "width": _inline_parse_int(width, "Width", minimum=1),
         "height": _inline_parse_int(height, "Height", minimum=1),
         "batch_size": _inline_parse_int(batch_size, "Batch", minimum=1),
@@ -1412,6 +1658,7 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         "hr_cfg": _inline_parse_float(hr_cfg, "HR CFG", minimum=0.0),
     }
     payload.update(updates)
+    read_hires_fields(payload, extra, checkpoint)
     if not known or caps.get("supports_mu_by_resolution"):
         mu_bool = _bool_from_tri_mode(mu_res_mode)
         if mu_bool is not None:
@@ -1420,7 +1667,7 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         z_bool = _bool_from_tri_mode(ztsnr_mode)
         if z_bool is not None:
             payload["ztsnr"] = z_bool
-    rec_map = _parse_sigmas_recipe_form_fields(prev_recipes, checkpoint, sigma_raw_vals)
+    rec_map = _parse_sigmas_recipe_form_fields(prev_recipes, checkpoint, sigma_raw_vals, caps=caps)
     if rec_map:
         payload["recipes"] = rec_map
     te_text = str(te or "").strip()
@@ -1442,7 +1689,7 @@ def _inline_form_to_payload(existing, checkpoint, te, vae, sampler_name, schedul
         payload["enable_hr"] = True
     elif hr_mode == "Disabled":
         payload["enable_hr"] = False
-    if has_target_tabs:
+    if target_tabs_raw is not None:
         norm_tabs = ui_labels_to_target_tabs(target_tabs_raw)
         if norm_tabs is not None:
             payload["target_tabs"] = norm_tabs
@@ -1548,6 +1795,8 @@ def create_quick_editor():
                 gr.HTML('<div class="preset-popup-section-title">Models</div>')
                 inline_clear_models_btn = gr.Button("Clear", size="sm", scale=0, min_width=64, elem_classes=["preset-popup-clear-btn"], elem_id="reforge_preset_inline_clear_models")
             with gr.Row(elem_id="reforge_preset_inline_models", elem_classes=["preset-popup-grid"], equal_height=False):
+                inline_type = gr.Dropdown(label="Model type (optional)", choices=model_type_choices(), value="Auto",
+                                          elem_id="reforge_preset_inline_model_type", min_width=120)
                 inline_checkpoint = gr.Dropdown(label="Checkpoint", choices=ckpts, value="", allow_custom_value=True, scale=1, min_width=160, elem_id="reforge_preset_inline_checkpoint")
                 inline_te = gr.Dropdown(label="Text Encoder", choices=tes, value="", allow_custom_value=True, scale=1, min_width=160, elem_id="reforge_preset_inline_te")
                 inline_vae = gr.Dropdown(label="SD VAE", choices=vaes, value="", allow_custom_value=True, scale=1, min_width=160, elem_id="reforge_preset_inline_vae")
@@ -1564,7 +1813,7 @@ def create_quick_editor():
                 inline_width = gr.Textbox(label="Width", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_width")
                 inline_height = gr.Textbox(label="Height", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_height")
                 inline_batch = gr.Textbox(label="Batch", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_batch")
-                inline_denoise = gr.Textbox(label="Denoise", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_denoise")
+                inline_denoise = gr.Textbox(label="img2img denoise", placeholder="Unchanged", max_lines=1, scale=1, min_width=120, elem_id="reforge_preset_inline_denoise")
             with gr.Row(elem_id="reforge_preset_inline_schedule", elem_classes=["preset-popup-grid", "preset-popup-schedule-grid"], equal_height=False):
                 inline_shift = gr.Textbox(label="Shift", placeholder="Unchanged", max_lines=1, scale=1, min_width=140, elem_id="reforge_preset_inline_shift")
                 inline_mu_res = gr.Dropdown(label="Mu by resolution", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, scale=1, min_width=140, elem_id="reforge_preset_inline_mu_by_resolution")
@@ -1578,12 +1827,8 @@ def create_quick_editor():
             with gr.Row(elem_classes=["preset-popup-section-header"], equal_height=False):
                 gr.HTML('<div class="preset-popup-section-title">Hires. fix</div>')
                 inline_clear_hires_btn = gr.Button("Clear", size="sm", scale=0, min_width=64, elem_classes=["preset-popup-clear-btn"], elem_id="reforge_preset_inline_clear_hires")
-            with gr.Row(elem_id="reforge_preset_inline_hires", elem_classes=["preset-popup-grid"], equal_height=False):
-                inline_hr_mode = gr.Dropdown(label="Hires. fix", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", allow_custom_value=False, scale=1, min_width=120, elem_id="reforge_preset_inline_hr_mode")
-                inline_hr_upscaler = gr.Dropdown(label="Hires upscaler", choices=upscalers, value="", allow_custom_value=True, scale=1, min_width=150, elem_id="reforge_preset_inline_hr_upscaler")
-                inline_hr_scale = gr.Textbox(label="HR scale", placeholder="Unchanged", max_lines=1, scale=1, min_width=105, elem_id="reforge_preset_inline_hr_scale")
-                inline_hr_steps = gr.Textbox(label="HR steps", placeholder="Unchanged", max_lines=1, scale=1, min_width=105, elem_id="reforge_preset_inline_hr_steps")
-                inline_hr_cfg = gr.Textbox(label="HR CFG", placeholder="Unchanged", max_lines=1, scale=1, min_width=105, elem_id="reforge_preset_inline_hr_cfg")
+            hires = create_hires_fields(inline=True, upscalers=upscalers)
+            extra_fields = {"model_type": inline_type, **hires}
 
         with gr.Column(elem_classes=["preset-popup-section"]):
             with gr.Row(elem_classes=["preset-popup-section-header"], equal_height=False):
@@ -1622,16 +1867,17 @@ def create_quick_editor():
         inline_width,
         inline_height,
         inline_batch,
-        inline_hr_mode,
-        inline_hr_upscaler,
-        inline_hr_scale,
-        inline_hr_steps,
-        inline_hr_cfg,
+        hires["enable_hr"],
+        hires["hr_upscaler"],
+        hires["hr_scale"],
+        hires["hr_second_pass_steps"],
+        hires["hr_cfg"],
         inline_prompt,
         inline_neg_prompt,
         inline_mu_res,
         inline_ztsnr,
         *inline_sigma_comps,
+        *(extra_fields[key] for key in INLINE_EXTRA_FIELDS),
         inline_target_tabs,
         inline_summary,
     ]
@@ -1654,6 +1900,7 @@ def create_quick_editor():
         inline_select=inline_select,
         inline_name=inline_name,
         inline_checkpoint=inline_checkpoint,
+        extra_fields=extra_fields,
         inline_cfg=inline_cfg,
         inline_shift=inline_shift,
         inline_mu_res=inline_mu_res,
@@ -1672,7 +1919,7 @@ def create_quick_editor():
         inline_clear_prompts_btn=inline_clear_prompts_btn,
         baseline=gr.State(None),
         inline_fields=inline_fields,
-        inline_choice_fields=[inline_checkpoint, inline_te, inline_vae, inline_sampler, inline_scheduler, inline_hr_upscaler],
+        inline_choice_fields=[inline_checkpoint, inline_te, inline_vae, inline_sampler, inline_scheduler, hires["hr_upscaler"]],
         inline_summary=inline_summary,
     )
     return quickbar
@@ -1799,7 +2046,14 @@ def bind_demo(demo, settings, load_hooks=None):
         updates = []
         for tabname, field, component in tab_targets:
             tab_map = res["tab_updates"].get(tabname, {})
-            if field in tab_map and field in ("scheduler", "hr_scheduler"):
+            if field in HR_ROWS:
+                reveal = any(key in tab_map and tab_map[key] not in ("", HR_SELECTORS.get(key))
+                             for key in HR_ROWS[field])
+                updates.append(gr.update(visible=True) if reveal else gr.update())
+            elif field in tab_map and field in HR_MODES:
+                mode = tab_map[field]
+                updates.append(gr.update(value=mode if mode == "Use same" else _tri_mode_from_bool(mode)))
+            elif field in tab_map and field in ("scheduler", "hr_scheduler"):
                 updates.append(family_controls.scheduler_update(component, tab_map[field]))
             elif field in tab_map:
                 updates.append(gr.update(value=tab_map[field]))
@@ -1912,7 +2166,7 @@ def bind_demo(demo, settings, load_hooks=None):
             show_progress=False,
         )
 
-        capture_fields = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items() if field not in ("prompt", "negative_prompt")]
+        capture_fields = [(tabname, field, comp) for tabname, comp_map in tabs.items() for field, comp in comp_map.items() if field not in CAPTURE_EXCLUDED]
         capture_comps = [comp for _, _, comp in capture_fields]
         save_inputs = [quickbar.save_name, quickbar.inline_select, quickbar.active_tab, *capture_comps]
         save_outputs = [*sync_dropdowns, quickbar.save_name, *draft_outputs, *capture_comps, *status_targets]
@@ -1942,8 +2196,19 @@ def bind_demo(demo, settings, load_hooks=None):
                 include_hires=(active_tab == "txt2img"),
                 include_shift=True,
             )
-            if existing and "target_tabs" in existing:
-                preset_data["target_tabs"] = existing["target_tabs"]
+            # Keep the other tab's independent denoise or Hires settings on recapture.
+            if existing:
+                if "target_tabs" in existing:
+                    preset_data["target_tabs"] = existing["target_tabs"]
+                if active_tab == "txt2img":
+                    img = existing.get("img2img_denoising_strength", existing.get("denoising_strength"))
+                    if img is not None:
+                        preset_data["img2img_denoising_strength"] = img
+                elif active_tab == "img2img":
+                    preset_data.update({k: existing[k] for k in HIRES_FIELDS if k in existing})
+                    if "denoising_strength" in existing:
+                        preset_data.setdefault("hr_denoising_strength", existing["denoising_strength"])
+                    prune_incompatible_schedule_fields(preset_data)
             try:
                 saved = upsert_preset(target, preset_data)
             except (RuntimeError, OSError) as exc:
@@ -1957,7 +2222,7 @@ def bind_demo(demo, settings, load_hooks=None):
                 tab_updates = res.get("tab_updates") or {}
                 synced_set = set()
                 for idx, (tabname, field, comp) in enumerate(capture_fields):
-                    if tabname == active_tab:
+                    if tabname == active_tab or field in HIRES_FIELDS or field == "denoising_strength":
                         continue
                     tab_map = tab_updates.get(tabname)
                     if not tab_map or field not in tab_map:
@@ -2016,24 +2281,11 @@ def bind_demo(demo, settings, load_hooks=None):
             def sync_neg_prompt_visibility(ckpt_name, cfg_raw):
                 return gr.update(visible=_preset_accepts_negative(ckpt_name, cfg_raw))
 
-            def sync_inline_checkpoint_capabilities(ckpt_name, cfg_raw):
-                neg_u = gr.update(visible=_preset_accepts_negative(ckpt_name, cfg_raw))
-                sched_u = schedule_widget_updates(ckpt_name, keep_values=True)
-                return [neg_u, *sched_u]
-
-            inline_ckpt_outputs = [
-                quickbar.inline_neg_prompt,
-                quickbar.inline_shift,
-                quickbar.inline_mu_res,
-                quickbar.inline_ztsnr,
-                *quickbar.inline_sigma_comps,
-            ]
-            quickbar.inline_checkpoint.change(
-                fn=sync_inline_checkpoint_capabilities,
-                inputs=[quickbar.inline_checkpoint, quickbar.inline_cfg],
-                outputs=inline_ckpt_outputs,
-                show_progress=False,
-            )
+            base_controls = [quickbar.inline_shift, quickbar.inline_mu_res,
+                             quickbar.inline_ztsnr, *quickbar.inline_sigma_comps]
+            extras = quickbar.extra_fields
+            bind_schedule_fields(quickbar.inline_checkpoint, quickbar.inline_cfg,
+                                 quickbar.inline_neg_prompt, base_controls, extras)
             quickbar.inline_cfg.change(
                 fn=sync_neg_prompt_visibility,
                 inputs=[quickbar.inline_checkpoint, quickbar.inline_cfg],
@@ -2049,22 +2301,31 @@ def bind_demo(demo, settings, load_hooks=None):
                 show_progress=False,
             )
 
-            def clear_inline_models(cfg_raw):
+            def clear_inline_models(cfg_raw, hr_checkpoint):
                 neg_u = gr.update(visible=_preset_accepts_negative("", cfg_raw))
-                sched_u = schedule_widget_updates("", keep_values=True)
-                return ["", "", "", neg_u, *sched_u]
+                schedules = schedule_widget_updates("", keep_values=True)
+                hires = _hr_cap_updates("", "Auto", hr_checkpoint, keep_values=True)
+                hires["model_type"]["value"] = "Auto"
+                return ["", "", "", neg_u, *schedules, *(hires[key] for key in HR_DYNAMIC_KEYS)]
 
             quickbar.inline_clear_models_btn.click(
                 fn=clear_inline_models,
-                inputs=[quickbar.inline_cfg],
-                outputs=[*inline_fields[1:4], *inline_ckpt_outputs],
+                inputs=[quickbar.inline_cfg, extras["hr_checkpoint_name"]],
+                outputs=[*inline_fields[1:4], quickbar.inline_neg_prompt, *base_controls,
+                         *(extras[key] for key in HR_DYNAMIC_KEYS)],
                 show_progress=False,
             )
 
+            def clear_inline_hires(checkpoint, model_type):
+                empty = extra_editor_values({"checkpoint": checkpoint, "model_type": model_type})
+                empty["enable_hr"] = "Unchanged"
+                return [empty.get(key, "") for key in hires_keys]
+
+            hires_keys = [key for key in extras if key != "model_type"]
             quickbar.inline_clear_hires_btn.click(
-                fn=lambda: ["Unchanged", "", "", "", ""],
-                inputs=[],
-                outputs=inline_fields[13:18],
+                fn=clear_inline_hires,
+                inputs=[quickbar.inline_checkpoint, extras["model_type"]],
+                outputs=[extras[key] for key in hires_keys],
                 show_progress=False,
             )
 

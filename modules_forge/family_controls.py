@@ -325,7 +325,7 @@ def classic_info_sampling(model, info):
     return None
 
 
-def checkpoint_sampling_profile(checkpoint=None):
+def checkpoint_sampling_profile(checkpoint=None, *, family_hint=False):
     """Resolve schedule capabilities for a checkpoint name or CheckpointInfo without loading weights."""
     empty = {
         'known': False,
@@ -351,9 +351,11 @@ def checkpoint_sampling_profile(checkpoint=None):
         raw_name = checkpoint.strip()
         if not raw_name or raw_name == 'None':
             return empty
-        info = sd_models.checkpoint_aliases.get(raw_name)
-        if info is None and sd_models.checkpoints_list:
-            info = sd_models.get_closet_checkpoint_match(raw_name)
+        # An editor family hint must never fuzzy-match an unrelated local file.
+        if not family_hint:
+            info = sd_models.checkpoint_aliases.get(raw_name)
+            if info is None and sd_models.checkpoints_list:
+                info = sd_models.get_closet_checkpoint_match(raw_name)
     else:
         info = checkpoint
         raw_name = getattr(info, 'title', None) or getattr(info, 'name', None) or getattr(info, 'filename', None) or ''

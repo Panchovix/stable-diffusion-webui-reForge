@@ -105,6 +105,21 @@ controls and **Save & Apply** does both. **Refresh** reloads the selected profil
 the source under **Capture from**. Enter a name to save a copy or leave the name blank to overwrite
 the edited profile. Saving a copy leaves the active selection unchanged.
 
+**HR denoise** in **Hires. fix** sets the second pass in txt2media. **img2img denoise** in
+**Sampling & dimensions** sets img2img separately. Both accept values from 0 to 1. Blank fields
+leave the corresponding control unchanged. Older presets with a single denoise value still apply
+it to both tabs until you edit them.
+
+The checkpoint determines which Shift, Mu and Zero Terminal SNR controls appear. With no recognized
+checkpoint, **Model type** lets you display these controls without selecting or loading weights.
+The preset name is independent of the model. Native Hires uses the base checkpoint. Classic models
+can select another checkpoint for the second pass.
+
+Choose **Use same** to inherit the first pass explicitly. Zero for HR steps, CFG or Shift also
+inherits the first pass. Set both resize dimensions to zero to use HR scale. **Hires prompts**
+lets you override the second pass or explicitly reuse the first pass prompts. Capturing txt2media
+with Hires enabled includes its second-pass prompts in the local preset file.
+
 The **Presets** tab can browse, edit, duplicate, rename, and delete any saved preset independently
 of the active one. Use **Apply to UI** there to activate the selected preset.
 

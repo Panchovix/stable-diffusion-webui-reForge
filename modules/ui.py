@@ -730,6 +730,10 @@ def create_ui():
                 hr_upscaler=hr_upscaler, hr_second_pass_steps=hr_second_pass_steps,
                 hr_scale=hr_scale, hr_resize_x=hr_resize_x, hr_resize_y=hr_resize_y,
                 hr_cfg=hr_cfg, hr_sampler_name=hr_sampler_name, hr_scheduler=hr_scheduler,
+                hr_checkpoint_name=hr_checkpoint_name, hr_shift=hr_shift,
+                hr_mu_by_resolution=hr_mu_by_resolution, hr_ztsnr=hr_ztsnr,
+                hr_prompt=hr_prompt, hr_negative_prompt=hr_negative_prompt,
+                hr_sampler_container=hr_sampler_container, hr_prompts_container=hr_prompts_container,
             )
 
             txt2img_preview_params = [

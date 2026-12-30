@@ -15,34 +15,7 @@ from modules import (
 from modules_forge import user_presets
 
 def _empty_field_values():
-    sched_u = user_presets.schedule_widget_updates("", preset=None, keep_values=False)
-    return [
-        "",           # checkpoint
-        "",           # text_encoder
-        "",           # vae
-        "",           # sampler_name
-        "",           # scheduler
-        "",           # steps
-        "",           # cfg_scale
-        "",           # width
-        "",           # height
-        "",           # batch_size
-        "",           # denoising_strength
-        sched_u[0],   # shift
-        "Unchanged",  # enable_hr_mode
-        "",           # hr_upscaler
-        "",           # hr_second_pass_steps
-        "",           # hr_scale
-        "",           # hr_resize_x
-        "",           # hr_resize_y
-        "",           # hr_cfg
-        "",           # hr_sampler_name
-        "",           # hr_scheduler
-        "",           # prompt_prefix
-        gr.update(value="", visible=True),  # negative_prompt_prefix
-        *sched_u[1:],  # mu_by_resolution, ztsnr, *sigmas_recipe_fields
-        list(user_presets.PRESET_TAB_UI_CHOICES),  # target_tabs
-    ]
+    return _dict_to_form({})[:-1]
 
 
 def _num_str(val):
@@ -62,8 +35,8 @@ def _format_te_field(preset):
 
 def _dict_to_form(preset):
     """Map a preset dict (or None) into editor widget values plus formatted JSON preview."""
-    if not preset:
-        return [*_empty_field_values(), "{}"]
+    preset = preset or {}
+    extra = user_presets.extra_editor_values(preset)
 
     hr_val = preset.get("enable_hr")
     if hr_val is True:
@@ -88,7 +61,7 @@ def _dict_to_form(preset):
         _num_str(preset.get("width")),
         _num_str(preset.get("height")),
         _num_str(preset.get("batch_size")),
-        _num_str(preset.get("denoising_strength")),
+        _num_str(preset.get("img2img_denoising_strength", preset.get("denoising_strength"))),
         sched_u[0],
         hr_mode,
         preset.get("hr_upscaler", ""),
@@ -97,43 +70,15 @@ def _dict_to_form(preset):
         _num_str(preset.get("hr_resize_x")),
         _num_str(preset.get("hr_resize_y")),
         _num_str(preset.get("hr_cfg")),
-        preset.get("hr_sampler_name", ""),
-        preset.get("hr_scheduler", ""),
+        extra["hr_sampler_name"],
+        extra["hr_scheduler"],
         preset.get("prompt_prefix", ""),
         gr.update(value=preset.get("negative_prompt_prefix", ""), visible=neg_vis),
         *sched_u[1:],
+        *(extra[key] for key in user_presets.EXTRA_EDITOR_FIELDS),
         user_presets.target_tabs_to_ui_labels(preset),
     ]
     return [*values, json.dumps(preset, indent=2, ensure_ascii=False)]
-
-
-def _parse_optional_int(raw, label, minimum=0):
-    text = str(raw).strip() if raw is not None else ""
-    if not text:
-        return None
-    try:
-        num = float(text)
-    except ValueError as exc:
-        raise gr.Error(f"Invalid integer for {label}: {text!r}") from exc
-    if not num.is_integer():
-        raise gr.Error(f"Invalid integer for {label}: {text!r}")
-    val = int(num)
-    if val < minimum:
-        raise gr.Error(f"{label} must be >= {minimum}")
-    return val
-
-
-def _parse_optional_float(raw, label, minimum=0.0):
-    text = str(raw).strip() if raw is not None else ""
-    if not text:
-        return None
-    try:
-        val = float(text)
-    except ValueError as exc:
-        raise gr.Error(f"Invalid number for {label}: {text!r}") from exc
-    if val < minimum:
-        raise gr.Error(f"{label} must be >= {minimum}")
-    return val
 
 
 def _form_to_dict(*values, existing=None):
@@ -169,12 +114,10 @@ def _form_to_dict(*values, existing=None):
     mu_res_mode = extra_vals[0] if len(extra_vals) >= 1 else "Unchanged"
     ztsnr_mode = extra_vals[1] if len(extra_vals) >= 2 else "Unchanged"
     sigma_raw_vals = extra_vals[2 : 2 + n_sigmas] if len(extra_vals) > 2 else ()
-    has_target_tabs = len(extra_vals) > 2 + n_sigmas
-    target_tabs_raw = extra_vals[2 + n_sigmas] if has_target_tabs else None
-
-    caps = user_presets.preset_sampling_capabilities(checkpoint)
+    extra, target_tabs_raw = user_presets.split_editor_tail(extra_vals[2 + n_sigmas:], inline=False)
+    caps = user_presets.preset_sampling_capabilities(checkpoint, extra.get("model_type"))
     known = bool(caps.get("known"))
-    parsed_shift = _parse_optional_float(shift, "Shift", minimum=0.0) if (not known or caps.get("supports_shift")) else None
+    parsed_shift = user_presets._inline_parse_float(shift, "Shift", minimum=0.0) if (not known or caps.get("supports_shift")) else None
     prev_neg_prefix = (existing or {}).get("negative_prompt_prefix")
     prev_recipes = (existing or {}).get("recipes") if isinstance((existing or {}).get("recipes"), dict) else {}
 
@@ -183,24 +126,25 @@ def _form_to_dict(*values, existing=None):
         "sd_vae": vae,
         "sampler_name": sampler_name,
         "scheduler": scheduler,
-        "steps": _parse_optional_int(steps, "Steps", minimum=1),
-        "cfg_scale": _parse_optional_float(cfg_scale, "CFG Scale", minimum=0.0),
-        "width": _parse_optional_int(width, "Width", minimum=1),
-        "height": _parse_optional_int(height, "Height", minimum=1),
-        "batch_size": _parse_optional_int(batch_size, "Batch size", minimum=1),
-        "denoising_strength": _parse_optional_float(denoising_strength, "Denoising strength", minimum=0.0),
+        "steps": user_presets._inline_parse_int(steps, "Steps", minimum=1),
+        "cfg_scale": user_presets._inline_parse_float(cfg_scale, "CFG Scale", minimum=0.0),
+        "width": user_presets._inline_parse_int(width, "Width", minimum=1),
+        "height": user_presets._inline_parse_int(height, "Height", minimum=1),
+        "batch_size": user_presets._inline_parse_int(batch_size, "Batch size", minimum=1),
+        "img2img_denoising_strength": user_presets._parse_denoise(denoising_strength, "img2img denoising strength"),
         "shift": parsed_shift,
         "hr_upscaler": hr_upscaler,
-        "hr_second_pass_steps": _parse_optional_int(hr_second_pass_steps, "Hires steps", minimum=0),
-        "hr_scale": _parse_optional_float(hr_scale, "Upscale by", minimum=0.0),
-        "hr_resize_x": _parse_optional_int(hr_resize_x, "Resize width to", minimum=0),
-        "hr_resize_y": _parse_optional_int(hr_resize_y, "Resize height to", minimum=0),
-        "hr_cfg": _parse_optional_float(hr_cfg, "Hires CFG Scale", minimum=0.0),
+        "hr_second_pass_steps": user_presets._inline_parse_int(hr_second_pass_steps, "Hires steps", minimum=0),
+        "hr_scale": user_presets._inline_parse_float(hr_scale, "Upscale by", minimum=0.0),
+        "hr_resize_x": user_presets._inline_parse_int(hr_resize_x, "Resize width to", minimum=0),
+        "hr_resize_y": user_presets._inline_parse_int(hr_resize_y, "Resize height to", minimum=0),
+        "hr_cfg": user_presets._inline_parse_float(hr_cfg, "Hires CFG Scale", minimum=0.0),
         "hr_sampler_name": hr_sampler_name,
         "hr_scheduler": hr_scheduler,
         "prompt_prefix": prompt_prefix,
     }
 
+    user_presets.read_hires_fields(payload, extra, checkpoint)
     if user_presets._preset_accepts_negative(checkpoint, cfg_scale):
         payload["negative_prompt_prefix"] = negative_prompt_prefix
     elif isinstance(prev_neg_prefix, str) and prev_neg_prefix.strip():
@@ -214,7 +158,7 @@ def _form_to_dict(*values, existing=None):
         z_bool = user_presets._bool_from_tri_mode(ztsnr_mode)
         if z_bool is not None:
             payload["ztsnr"] = z_bool
-    rec_map = user_presets._parse_sigmas_recipe_form_fields(prev_recipes, checkpoint, sigma_raw_vals)
+    rec_map = user_presets._parse_sigmas_recipe_form_fields(prev_recipes, checkpoint, sigma_raw_vals, caps=caps)
     if rec_map:
         payload["recipes"] = rec_map
 
@@ -230,7 +174,7 @@ def _form_to_dict(*values, existing=None):
     elif hr_mode == "Disabled":
         payload["enable_hr"] = False
 
-    if has_target_tabs:
+    if target_tabs_raw is not None:
         norm_tabs = user_presets.ui_labels_to_target_tabs(target_tabs_raw)
         if norm_tabs is not None:
             payload["target_tabs"] = norm_tabs
@@ -292,8 +236,6 @@ class PresetsEditorUI:
         sampler_choices = [""] + [x.name for x in sd_samplers.visible_samplers()]
         scheduler_choices = [""] + sd_schedulers.visible_scheduler_labels()
         upscaler_choices = ["", *shared.latent_upscale_modes, *[x.name for x in shared.sd_upscalers]]
-        hr_sampler_choices = ["", "Use same sampler", *sd_samplers.visible_sampler_names()]
-        hr_scheduler_choices = ["", "Use same scheduler", *sd_schedulers.visible_scheduler_labels()]
         preset_choices = user_presets.list_preset_choices()
 
         with gr.Blocks(analytics_enabled=False) as interface:
@@ -355,6 +297,8 @@ class PresetsEditorUI:
 
                 with gr.Accordion("Model options", open=True):
                     with gr.Row():
+                        model_type = gr.Dropdown(label="Model type (optional)", choices=user_presets.model_type_choices(),
+                                                 value="Auto", elem_id="presets_editor_model_type")
                         self.checkpoint_comp = gr.Dropdown(
                             label="Checkpoint",
                             choices=ckpts,
@@ -387,7 +331,7 @@ class PresetsEditorUI:
                         width = gr.Textbox(label="Width", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_width")
                         height = gr.Textbox(label="Height", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_height")
                         batch_size = gr.Textbox(label="Batch size", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_batch_size")
-                        denoising_strength = gr.Textbox(label="Denoising strength", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_denoising")
+                        denoising_strength = gr.Textbox(label="img2img denoise", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_denoising")
                         shift = gr.Textbox(label="Shift", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_shift")
                     with gr.Row():
                         mu_by_resolution = gr.Dropdown(label="Mu by resolution", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", visible=False, allow_custom_value=False, elem_id="presets_editor_mu_by_resolution")
@@ -398,17 +342,8 @@ class PresetsEditorUI:
                         ]
 
                 with gr.Accordion("Hires. fix", open=False):
-                    with gr.Row():
-                        hr_mode = gr.Radio(label="Hires. fix", choices=["Unchanged", "Enabled", "Disabled"], value="Unchanged", elem_id="presets_editor_enable_hr")
-                        hr_upscaler = gr.Dropdown(label="Hires upscaler", choices=upscaler_choices, value="", allow_custom_value=True, elem_id="presets_editor_hr_upscaler")
-                        hr_second_pass_steps = gr.Textbox(label="Hires steps", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_steps")
-                        hr_scale = gr.Textbox(label="Upscale by", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_scale")
-                    with gr.Row():
-                        hr_resize_x = gr.Textbox(label="Resize width to", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_resize_x")
-                        hr_resize_y = gr.Textbox(label="Resize height to", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_resize_y")
-                        hr_cfg = gr.Textbox(label="Hires CFG Scale", placeholder="Unchanged", max_lines=1, elem_id="presets_editor_hr_cfg")
-                        hr_sampler_name = gr.Dropdown(label="Hires sampler", choices=hr_sampler_choices, value="", allow_custom_value=True, elem_id="presets_editor_hr_sampler")
-                        hr_scheduler = gr.Dropdown(label="Hires scheduler", choices=hr_scheduler_choices, value="", allow_custom_value=True, elem_id="presets_editor_hr_scheduler")
+                    hires = user_presets.create_hires_fields(inline=False, upscalers=upscaler_choices)
+                    extra_fields = {"model_type": model_type, **hires}
 
                 with gr.Accordion("Prompt prefixes", open=False):
                     with gr.Row():
@@ -431,20 +366,21 @@ class PresetsEditorUI:
                 batch_size,
                 denoising_strength,
                 shift,
-                hr_mode,
-                hr_upscaler,
-                hr_second_pass_steps,
-                hr_scale,
-                hr_resize_x,
-                hr_resize_y,
-                hr_cfg,
-                hr_sampler_name,
-                hr_scheduler,
+                hires["enable_hr"],
+                hires["hr_upscaler"],
+                hires["hr_second_pass_steps"],
+                hires["hr_scale"],
+                hires["hr_resize_x"],
+                hires["hr_resize_y"],
+                hires["hr_cfg"],
+                hires["hr_sampler_name"],
+                hires["hr_scheduler"],
                 prompt_prefix,
                 negative_prompt_prefix,
                 mu_by_resolution,
                 ztsnr,
                 *sigma_comps,
+                *(extra_fields[key] for key in user_presets.EXTRA_EDITOR_FIELDS),
                 self.target_tabs_comp,
             ]
 
@@ -492,18 +428,8 @@ class PresetsEditorUI:
                 show_progress=False,
             )
 
-            def _sync_ckpt_caps(ckpt_val, cfg_val):
-                neg_u = gr.update(visible=user_presets._preset_accepts_negative(ckpt_val, cfg_val))
-                sched_u = user_presets.schedule_widget_updates(ckpt_val, keep_values=True)
-                return [neg_u, *sched_u]
-
-            ckpt_cap_outputs = [negative_prompt_prefix, shift, mu_by_resolution, ztsnr, *sigma_comps]
-            self.checkpoint_comp.change(
-                fn=_sync_ckpt_caps,
-                inputs=[self.checkpoint_comp, cfg_scale],
-                outputs=ckpt_cap_outputs,
-                show_progress=False,
-            )
+            base_controls = [shift, mu_by_resolution, ztsnr, *sigma_comps]
+            user_presets.bind_schedule_fields(self.checkpoint_comp, cfg_scale, negative_prompt_prefix, base_controls, extra_fields)
             cfg_scale.change(
                 fn=lambda ckpt_val, cfg_val: gr.update(visible=user_presets._preset_accepts_negative(ckpt_val, cfg_val)),
                 inputs=[self.checkpoint_comp, cfg_scale],
@@ -511,23 +437,27 @@ class PresetsEditorUI:
                 show_progress=False,
             )
 
-            def _capture_active_models(cfg_val):
+            def _capture_active_models(cfg_val, hr_checkpoint):
                 ckpt_cur = getattr(shared.opts, "sd_model_checkpoint", "") or ""
                 neg_u = gr.update(visible=user_presets._preset_accepts_negative(ckpt_cur, cfg_val))
                 sched_u = user_presets.schedule_widget_updates(ckpt_cur, keep_values=True)
+                hr_u = user_presets._hr_cap_updates(ckpt_cur, "Auto", hr_checkpoint, keep_values=True)
+                hr_u["model_type"]["value"] = "Auto"
                 return [
                     ckpt_cur,
                     getattr(shared.opts, "sd_text_encoder", "") or "",
                     getattr(shared.opts, "sd_vae", "") or "",
                     neg_u,
                     *sched_u,
+                    *(hr_u[key] for key in user_presets.HR_DYNAMIC_KEYS),
                     user_presets._format_status("Captured current model options"),
                 ]
 
             self.capture_models_btn.click(
                 fn=_capture_active_models,
-                inputs=[cfg_scale],
-                outputs=[self.checkpoint_comp, self.te_comp, self.vae_comp, *ckpt_cap_outputs, self.status],
+                inputs=[cfg_scale, hires["hr_checkpoint_name"]],
+                outputs=[self.checkpoint_comp, self.te_comp, self.vae_comp, negative_prompt_prefix,
+                         *base_controls, *(extra_fields[key] for key in user_presets.HR_DYNAMIC_KEYS), self.status],
                 show_progress=False,
             )
 
@@ -695,7 +625,7 @@ class PresetsEditorUI:
             ("audio", self.capture_aud_btn),
         ):
             tab_map = tabs.get(tabname) or {}
-            capture_items = [(field, comp) for field, comp in tab_map.items() if field not in ("prompt", "negative_prompt")]
+            capture_items = [(field, comp) for field, comp in tab_map.items() if field not in user_presets.CAPTURE_EXCLUDED]
             if capture_items:
                 def _capture(current_tabs_val, *vals, _tab=tabname, _items=capture_items):
                     raw = {field: val for (field, _), val in zip(_items, vals, strict=True)}

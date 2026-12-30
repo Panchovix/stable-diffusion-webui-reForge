@@ -1699,7 +1699,7 @@ div.gradio-group.popup-dialog.preset-editor-popup, .popup-dialog.preset-editor-p
 }
 
 #reforge_preset_inline_models .form {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)) !important;
 }
 
 #reforge_preset_inline_sampling .form,
@@ -1709,7 +1709,23 @@ div.gradio-group.popup-dialog.preset-editor-popup, .popup-dialog.preset-editor-p
 }
 
 #reforge_preset_inline_hires .form {
-    grid-template-columns: 1fr 1.45fr 1fr 1fr 1fr !important;
+    grid-template-columns: 1fr 1.6fr 1fr 1fr 1fr !important;
+}
+
+#reforge_preset_inline_hires_size .form {
+    grid-template-columns: 1fr 1fr 1.35fr 1.35fr !important;
+}
+
+#reforge_preset_inline_hires_sampling .form,
+#reforge_preset_inline_hires_prompts .form {
+    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)) !important;
+}
+
+@media (max-width: 850px) {
+    #reforge_preset_inline_hires .form,
+    #reforge_preset_inline_hires_size .form {
+        grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)) !important;
+    }
 }
 
 #reforge_preset_inline_prompts .form {
@@ -1750,7 +1766,7 @@ div.gradio-group.popup-dialog.preset-editor-popup, .popup-dialog.preset-editor-p
 }
 
 .preset-editor-popup .gradio-textbox:not(#reforge_preset_inline_prompt):not(#reforge_preset_inline_neg_prompt) input,
-.preset-editor-popup .gradio-textbox:not(#reforge_preset_inline_prompt):not(#reforge_preset_inline_neg_prompt) textarea {
+.preset-editor-popup .gradio-textbox:not(#reforge_preset_inline_prompt, #reforge_preset_inline_neg_prompt, #reforge_preset_inline_hr_prompt, #reforge_preset_inline_hr_negative_prompt) textarea {
     height: 40px !important;
     min-height: 40px !important;
     max-height: 40px !important;

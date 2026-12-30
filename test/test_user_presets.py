@@ -270,7 +270,7 @@ def run_checks():
             and captured_with_hr["hr_upscaler"] == "4x-UltraSharp"
             and captured_with_hr["hr_second_pass_steps"] == 12
             and captured_with_hr["hr_scale"] == 1.5
-            and "hr_resize_x" not in captured_with_hr
+            and captured_with_hr["hr_resize_x"] == 0 and captured_with_hr["hr_cfg"] == 0
         )
 
     # 6. Corrupt / empty / bare-dict presets.json handling
@@ -563,6 +563,88 @@ def run_checks():
             and output_for(refresh, refreshed, qb.inline_fields[6]) == "35"
             and qb.baseline._id in save_deps[0]["outputs"]
         )
+
+        # Hires fields travel through the popup, manager, Apply and both capture paths.
+        hires_data = {
+            "checkpoint": "Anima", "enable_hr": True, "hr_upscaler": "Latent", "hr_scale": 1.25,
+            "hr_second_pass_steps": 6, "hr_resize_x": 0, "hr_resize_y": 0, "hr_cfg": 0.0,
+            "hr_sampler_name": "Euler", "hr_scheduler": "Simple",
+            "hr_denoising_strength": 0.28, "img2img_denoising_strength": 0.73,
+            "shift": 3.0, "hr_shift": 4.25, "hr_prompt": "night sky", "hr_negative_prompt": "rain",
+        }
+        saved_hr = user_presets.upsert_preset("Independent", hires_data)
+        hr_form = demo_full.fns[event_for(qb.inline_select, "change")["id"]].fn("Independent")
+        hr_args = hr_form[-1][2]
+        inline = user_presets._inline_form_to_payload(saved_hr, *hr_args[1:])
+        hr_manager = demo_full.fns[manager_select["id"]].fn("Independent")
+        manager = fn_ed_save("Independent", hr_manager[-1], "", *hr_manager[-1][2])
+        checks["gear and Presets round-trip independent denoise, Hires sampling, resize, prompts and shift"] = (
+            hires_data == saved_hr == inline == user_presets.get_preset("Independent")
+            and len(manager) == len(ed_save_deps[0]["outputs"])
+        )
+        applied_hr = fn_step3("Independent", *([""] * (len(apply_step3[0]["inputs"]) - 1)))
+
+        def applied(tab, field):
+            return output_for(apply_step3[0], applied_hr, user_presets.tabs[tab][field])
+
+        checks["Hires overrides reach txt2media, reveal the affected rows and keep independent img2img denoise"] = (
+            applied("txt2img", "denoising_strength")["value"] == 0.28
+            and applied("img2img", "denoising_strength")["value"] == 0.73
+            and applied("txt2img", "hr_shift")["value"] == 4.25
+            and applied("txt2img", "hr_sampler_container")["visible"]
+            and applied("txt2img", "hr_prompts_container")["visible"]
+            and applied("txt2img", "hr_scheduler")["value"] == "Simple"
+            and applied("txt2img", "hr_prompt")["value"] == "night sky"
+        )
+        user_presets.upsert_preset("PartialHR", {"hr_denoising_strength": 0})
+        user_presets.upsert_preset("PartialImg", {"img2img_denoising_strength": 1})
+        user_presets.upsert_preset("LegacyStrength", {"denoising_strength": 0.48})
+        def applied_tabs(name):
+            return user_presets.apply_preset(name, apply_opts=False)["tab_updates"]
+
+        checks["independent denoise accepts 0 and 1 and legacy presets keep both sliders"] = (
+            applied_tabs("PartialHR") == {"txt2img": {"denoising_strength": 0.0}}
+            and applied_tabs("PartialImg") == {"img2img": {"denoising_strength": 1.0}}
+            and all(applied_tabs("LegacyStrength")[t]["denoising_strength"] == 0.48 for t in ("img2img", "txt2img"))
+            and user_presets.normalize_preset({"hr_denoising_strength": 1.01, "img2img_denoising_strength": -1}) == {}
+        )
+        invalid = []
+        for value in ("-0.01", "1.001", "nan", "inf", "abc"):
+            bad = list(hr_args)
+            bad[qb.inline_fields.index(qb.extra_fields["hr_denoising_strength"])] = value
+            try:
+                user_presets._inline_form_to_payload(None, *bad[1:])
+            except gr.Error:
+                invalid.append(value)
+        checks["Hires denoise rejects non-finite and out-of-range edits"] = len(invalid) == 5
+
+        # Use real component positions, not positions inferred from a fixed order.
+        capture = [None] * n_cap
+        with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": "Anima"}):
+            for field, value in {**hires_data, "denoising_strength": 0.39}.items():
+                if field in user_presets.tabs["txt2img"]:
+                    cid = user_presets.tabs["txt2img"][field]._id
+                    capture[save_deps[0]["inputs"].index(cid) - 3] = value
+            fn_save("", "Independent", "txt2img", *capture)
+            stored = user_presets.get_preset("Independent")
+        checks["Save from tab keeps the other denoise and captures explicit zero inheritance and Hires fields"] = (
+            stored["hr_denoising_strength"] == 0.39 and stored["img2img_denoising_strength"] == 0.73
+            and stored["hr_shift"] == 4.25 and stored["hr_resize_x"] == 0 and stored["hr_cfg"] == 0
+            and stored["hr_prompt"] == "night sky"
+        )
+        def hr_mode_update(model_type, key, value):
+            user_presets.upsert_preset("HRMode", {"model_type": model_type, key: value})
+            out = fn_step3("HRMode", *([""] * (len(apply_step3[0]["inputs"]) - 1)))
+            return output_for(apply_step3[0], out, user_presets.tabs["txt2img"][key])["value"]
+
+        checks["Hires Mu and zero terminal SNR respect explicit settings and Use same"] = (
+            hr_mode_update("Krea2", "hr_mu_by_resolution", True) == "Enabled"
+            and hr_mode_update("Krea2", "hr_mu_by_resolution", False) == "Disabled"
+            and hr_mode_update("v", "hr_ztsnr", "Use same") == "Use same"
+            and hr_mode_update("v", "hr_ztsnr", False) == "Disabled"
+        )
+        for name in ("Independent", "PartialHR", "PartialImg", "LegacyStrength", "HRMode"):
+            user_presets.delete_preset(name)
 
         # Quick Save syncs other target_tabs when updating the active preset (gated by preset_quick_save_sync_tabs)
         with mock.patch.dict(shared.opts.data, {
@@ -872,6 +954,8 @@ with tempfile.TemporaryDirectory() as data:
             "sdxl_vpred_noztsnr.safetensors": types.SimpleNamespace(title="sdxl_vpred_noztsnr.safetensors", filename=st_v_off, name="sdxl_vpred_noztsnr.safetensors"),
             "sdxl_rectified_flow.safetensors": types.SimpleNamespace(title="sdxl_rectified_flow.safetensors", filename=st_flow, name="sdxl_rectified_flow.safetensors"),
         }
+        for entry in alias_entries.values():
+            entry.short_title = entry.title
         with mock.patch.dict(sd_models.checkpoint_aliases, alias_entries), \
              mock.patch.dict(sd_models.checkpoints_list, alias_entries):
             cap_eps = user_presets.preset_sampling_capabilities("sdxl_normal_eps.safetensors")
@@ -951,6 +1035,29 @@ with tempfile.TemporaryDirectory() as data:
                 and "shift" not in pruned_tab and "mu_by_resolution" not in pruned_tab and "ztsnr" not in pruned_tab and "recipes" not in pruned_tab
                 and saved_vpred.get("ztsnr") is False and "shift" not in saved_vpred and "mu_by_resolution" not in saved_vpred and "recipes" not in saved_vpred
                 and saved_i46.get("recipes") == {"ideogram4_scheduler": {"mu": 1.5, "std": 2.0, "alpha": 0.3}} and "shift" not in saved_i46 and "ztsnr" not in saved_i46
+            )
+
+            def roundtrip_hr(ckpt, hint="Auto", **overrides):
+                p = {"checkpoint": ckpt, "model_type": hint, "enable_hr": True,
+                     "hr_shift": 2.5, "hr_mu_by_resolution": False, "hr_ztsnr": True, **overrides}
+                inline_vals = user_presets._field_values(user_presets._inline_values_from_preset(p)[1:-1])
+                inline = user_presets._inline_form_to_payload(None, *inline_vals)
+                tab = _pe_mod._form_to_dict(*user_presets._field_values(_pe_mod._dict_to_form(p)[:-1]))
+                assert inline == tab, (inline, tab)
+                return tab
+
+            hint = roundtrip_hr("", "Krea2")
+            vp = roundtrip_hr("sdxl_vpred_ztsnr.safetensors", "Anima", hr_ztsnr="Use same")
+            mixed = roundtrip_hr("sdxl_normal_eps.safetensors", hr_checkpoint_name="sdxl_vpred_noztsnr.safetensors")
+            no_shift = roundtrip_hr("Ideogram46")
+            native = roundtrip_hr("Anima", hr_checkpoint_name="sdxl_vpred_noztsnr.safetensors")
+            checks["Hires type hints never select a checkpoint and only applicable second-pass fields survive"] = (
+                hint == {"enable_hr": True, "model_type": "Krea2", "hr_shift": 2.5, "hr_mu_by_resolution": False}
+                and vp == {"checkpoint": "sdxl_vpred_ztsnr.safetensors", "hr_ztsnr": "Use same", "enable_hr": True}
+                and mixed["hr_ztsnr"] is True and "hr_shift" not in mixed
+                and mixed["hr_checkpoint_name"] == "sdxl_vpred_noztsnr.safetensors"
+                and no_shift == {"checkpoint": "Ideogram46", "enable_hr": True}
+                and native == {"checkpoint": "Anima", "enable_hr": True, "hr_shift": 2.5}
             )
 
             # Verify apply_preset distributes ztsnr, mu_by_resolution, and sigmas recipe args into tab updates

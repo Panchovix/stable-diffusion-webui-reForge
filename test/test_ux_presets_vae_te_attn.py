@@ -332,7 +332,12 @@ def _check_inline_preset_editor_and_starters(demo, tmpdir):
     krea_vis = demo.fns[ckpt_vis_dep[0]["id"]].fn("Krea2", "1.0")
     assert krea_vis[0]["visible"] is False and krea_vis[1]["visible"] is True and krea_vis[1]["label"] == "Mu (flux)" and krea_vis[2]["visible"] is True
     i46_vis = demo.fns[ckpt_vis_dep[0]["id"]].fn("Ideogram46", "1.0")
-    assert i46_vis[1]["visible"] is False and i46_vis[2]["visible"] is False and i46_vis[3]["visible"] is False and all(u["visible"] is True for u in i46_vis[4:])
+    assert all(not update["visible"] for update in i46_vis[1:4])
+    assert all(update["visible"] for update in i46_vis[4:4 + len(qb.inline_sigma_comps)])
+    by_key = dict(zip(user_presets.HR_DYNAMIC_KEYS, i46_vis[4 + len(qb.inline_sigma_comps):], strict=True))
+    assert not any(by_key[k]["visible"] for k in ("hr_shift", "hr_mu_by_resolution", "hr_ztsnr"))
+    assert anima_vis[-3]["label"] == "HR Shift (flow)" and anima_vis[-3]["visible"]
+    assert krea_vis[-3]["label"] == "HR Mu (flux)" and krea_vis[-2]["visible"]
 
     # Invoke inline starters -> ensure no prompts on starters -> open Anima vs Krea2
     res_starters = demo.fns[starters_dep[0]["id"]].fn()
