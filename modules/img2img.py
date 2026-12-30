@@ -1,4 +1,5 @@
 import json
+from math import isfinite
 import os
 from contextlib import closing
 from pathlib import Path
@@ -82,8 +83,7 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
     cfg_scale = p.cfg_scale
     sampler_name = p.sampler_name
     steps = p.steps
-    override_settings = p.override_settings
-    sd_model_checkpoint_override = get_closet_checkpoint_match(override_settings.get("sd_model_checkpoint", None))
+    sd_model_checkpoint_override = get_closet_checkpoint_match(p.override_settings.get("sd_model_checkpoint"))
     batch_results = None
     discard_further_results = False
     for i, image in enumerate(batch_images):
@@ -142,18 +142,27 @@ def process_batch(p, input, output_dir, inpaint_mask_dir, args, to_scale=False, 
             except Exception:
                 parsed_parameters = {}
 
+            def _parse_number(key, default, convert):
+                try:
+                    value = parsed_parameters[key]
+                    if isinstance(value, bool):
+                        return default
+                    return convert(value)
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    return default
+
             p.prompt = prompt + (" " + parsed_parameters["Prompt"] if "Prompt" in parsed_parameters else "")
             p.negative_prompt = negative_prompt + (" " + parsed_parameters["Negative prompt"] if "Negative prompt" in parsed_parameters else "")
-            p.seed = int(parsed_parameters.get("Seed", seed))
-            p.cfg_scale = float(parsed_parameters.get("CFG scale", cfg_scale))
+            p.seed = _parse_number("Seed", seed, int)
+            metadata_cfg = _parse_number("CFG scale", cfg_scale, float)
+            p.cfg_scale = metadata_cfg if isfinite(metadata_cfg) else cfg_scale
             p.sampler_name = parsed_parameters.get("Sampler", sampler_name)
-            p.steps = int(parsed_parameters.get("Steps", steps))
+            metadata_steps = _parse_number("Steps", steps, int)
+            p.steps = metadata_steps if metadata_steps > 0 else steps
 
-            model_info = get_closet_checkpoint_match(parsed_parameters.get("Model hash", None))
+            model_info = get_closet_checkpoint_match(parsed_parameters.get("Model hash")) or sd_model_checkpoint_override
             if model_info is not None:
                 p.override_settings['sd_model_checkpoint'] = model_info.name
-            elif sd_model_checkpoint_override:
-                p.override_settings['sd_model_checkpoint'] = sd_model_checkpoint_override
             else:
                 p.override_settings.pop("sd_model_checkpoint", None)
 

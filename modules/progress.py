@@ -43,8 +43,16 @@ def create_task_id(task_type):
     string.digits, k=N))
     return f"task({task_type}-{res})"
 
+def _copy_results(res):
+    # Gradio mutates update dicts in-place when sending a response, so each response needs its own copy.
+    return tuple(dict(x) if isinstance(x, dict) else x for x in res)
+
+
 def record_results(id_task, res):
-    recorded_results.append((id_task, res))
+    if not id_task or not isinstance(res, (list, tuple)) or len(res) not in (4, 7):
+        return
+
+    recorded_results.append((id_task, _copy_results(res)))
     if len(recorded_results) > recorded_results_limit:
         recorded_results.pop(0)
 
@@ -142,11 +150,12 @@ def progressapi(req: ProgressRequest):
 
 
 def restore_progress(id_task):
-    while id_task == current_task or id_task in pending_tasks:
+    while id_task and (id_task == current_task or id_task in pending_tasks):
         time.sleep(0.1)
 
-    res = next(iter([x[1] for x in recorded_results if id_task == x[0]]), None)
-    if res is not None:
-        return res
+    if id_task:
+        for task, res in recorded_results:
+            if task == id_task:
+                return _copy_results(res)
 
-    return gr.update(), gr.update(), gr.update(), f"Couldn't restore progress for {id_task}: results either have been discarded or never were obtained"
+    return gr.skip(), gr.skip(), gr.skip(), f"Couldn't restore progress for {id_task}: results either have been discarded or never were obtained"

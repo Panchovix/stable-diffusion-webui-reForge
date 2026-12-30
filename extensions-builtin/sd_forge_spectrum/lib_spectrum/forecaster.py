@@ -180,6 +180,21 @@ class FastChebyshevForecaster:
         self.time_buf.clear()
 
 
+def _patches_replace_key(opts):
+    patches_replace = opts.get("patches_replace")
+    if not isinstance(patches_replace, dict) or not patches_replace:
+        return ()
+    items = []
+    for name in sorted(patches_replace, key=str):
+        blocks = patches_replace[name]
+        if isinstance(blocks, dict):
+            if blocks:
+                items.append((name, tuple(sorted(blocks.keys(), key=repr))))
+        elif blocks:
+            items.append((name, repr(blocks)))
+    return tuple(items)
+
+
 class SpectrumNode:
     @staticmethod
     def patch(model, steps, w, m, lam, window_size, flex_window, warmup_steps, stop_caching_step, *, hires=None, counts=None):
@@ -189,6 +204,40 @@ class SpectrumNode:
         histories = OrderedDict()
         counts = counts if counts is not None else {"full": 0, "predicted": 0}
         max_histories = [8]
+        grid_cache = [None, None]
+
+        def _grid_step_index(grid, t):
+            if not isinstance(grid, torch.Tensor) or grid.ndim != 1 or grid.numel() < 2:
+                return None
+            if grid is grid_cache[0]:
+                vals = grid_cache[1]
+            else:
+                vals = grid.detach().to("cpu", dtype=torch.float64).tolist()
+                grid_cache[0] = grid
+                grid_cache[1] = vals
+            n_steps = len(vals) - 1
+            if vals[0] <= vals[-1]:
+                return None
+            for i in range(n_steps):
+                hi, lo = vals[i], vals[i + 1]
+                if t >= lo:
+                    span = hi - lo
+                    frac = max(hi - t, 0.0) / span if span > 1e-12 else 0.0
+                    return min(max(int(i + frac + 1e-4), 0), n_steps - 1)
+            return n_steps - 1
+
+        def _make_key(model_function, hr_steps, args, opts, x, n):
+            return (
+                id(getattr(model_function, "__self__", model_function)),
+                hr_steps is not None,
+                tuple(args.get("cond_or_uncond") or ()),
+                tuple(opts.get("uuids") or ()),
+                _patches_replace_key(opts),
+                x.shape,
+                x.device,
+                x.dtype,
+                n,
+            )
 
         def _trim_histories():
             cap = max(8, max_histories[0])
@@ -196,7 +245,7 @@ class SpectrumNode:
                 histories.popitem(last=False)
 
         def pp_set_active_microbatches(num_microbatches: int):
-            max_histories[0] = max(8, int(num_microbatches))
+            max_histories[0] = max(8, int(num_microbatches) * 2)
 
         def pp_check_microbatch(model_function, args, *, active_microbatches=None):
             """Main-thread PP gate check for Spectrum.
@@ -218,17 +267,17 @@ class SpectrumNode:
             if stop <= max(1, warmup_steps) or (window_size == 1 and not flex_window):
                 return False, None, {"bypass": True}
 
-            key = (id(getattr(model_function, "__self__", model_function)), hr_steps is not None,
-                   tuple(args.get("cond_or_uncond") or ()), tuple(opts.get("uuids") or ()),
-                   x.shape, x.device, x.dtype, n)
+            key = _make_key(model_function, hr_steps, args, opts, x, n)
             t = float(sigma.reshape(-1)[0]) if isinstance(sigma, torch.Tensor) else float(sigma)
+            grid_step = _grid_step_index(grid, t)
             state = histories.pop(key, None)
             if state is None or t >= state[0]:
                 count, cached, window = 0, 0, float(window_size)
                 fit = FastChebyshevForecaster(m=m, lam=lam, steps=n)
             else:
                 _, count, cached, window, fit = state
-            if count >= stop:
+            step_for_stop = max(count, grid_step) if grid_step is not None else count
+            if step_for_stop >= stop:
                 return False, None, {
                     "bypass": False,
                     "key": key,
@@ -300,19 +349,20 @@ class SpectrumNode:
             if stop <= max(1, warmup_steps) or (window_size == 1 and not flex_window):
                 return full()
 
-            # Batch splitting, composable prompts, refiners and experts must
-            # never predict from another branch's output, even at the same size.
-            key = (id(getattr(model_function, "__self__", model_function)), hr_steps is not None,
-                   tuple(args.get("cond_or_uncond") or ()), tuple(opts.get("uuids") or ()),
-                   x.shape, x.device, x.dtype, n)
+            # Batch splitting, composable prompts, SLG/PAG block overrides, refiners
+            # and experts must never predict from another branch's output, even at
+            # the same size.
+            key = _make_key(model_function, hr_steps, args, opts, x, n)
             t = float(sigma.reshape(-1)[0]) if isinstance(sigma, torch.Tensor) else float(sigma)
+            grid_step = _grid_step_index(grid, t)
             state = histories.pop(key, None)
             if state is None or t >= state[0]:
                 count, cached, window = 0, 0, float(window_size)
                 fit = FastChebyshevForecaster(m=m, lam=lam, steps=n)
             else:
                 _, count, cached, window, fit = state
-            if count >= stop:
+            step_for_stop = max(count, grid_step) if grid_step is not None else count
+            if step_for_stop >= stop:
                 # Keep just the position until the next pass, release cached tensors.
                 fit = None
                 output = full()
