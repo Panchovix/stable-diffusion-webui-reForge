@@ -127,6 +127,32 @@ def run_checks(data):
         assert page.create_item("sdxl") is not None
         assert page.create_item("sd1") is None
 
+    # With deferred loading, the selected and loaded families change at
+    # different times. Only changes that affect card visibility need a redraw.
+    moss_model = SimpleNamespace(family=families.describe(comfy.supported_models.MOSSImage))
+    with mock.patch.dict(shared.opts.data, lora_show_all=False, lora_preset_filter=False,
+                         lora_hide_unknown_for_versions=[], sd_model_checkpoint="moss"), \
+            mock.patch.object(sd_models.model_data, "sd_model", None), \
+            mock.patch.object(sd_models, "load_model", side_effect=AssertionError("unexpected load")):
+        initial = page.cards_revision
+        sd_models.model_data.sd_model = moss_model
+        moss = page.cards_revision
+        assert moss != initial and page.create_item("anima") is None
+        shared.opts.data["sd_model_checkpoint"] = "anima"
+        assert page.cards_revision == moss
+        sd_models.model_data.sd_model = anima_model
+        anima = page.cards_revision
+        assert anima != moss and page.create_item("anima") is not None
+        shared.opts.data["lora_hide_unknown_for_versions"] = ["Anima"]
+        assert page.cards_revision != anima and page.create_item("ambiguous") is None
+        shared.opts.data["lora_hide_unknown_for_versions"] = []
+        sd_models.model_data.sd_model = moss_model
+        assert page.cards_revision == moss
+        shared.opts.data["lora_show_all"] = True
+        assert page.cards_revision == initial and page.create_item("anima") is not None
+        sd_models.model_data.sd_model = sdxl_model
+        assert page.cards_revision == initial
+
     # A cache write can fail after the file has already been read.
     def unavailable_cache(subsection, title, filename, read):
         read()

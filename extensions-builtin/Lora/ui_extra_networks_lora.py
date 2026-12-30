@@ -45,12 +45,18 @@ class ExtraNetworksPageLora(ui_extra_networks.ExtraNetworksPage):
 
     @property
     def cards_revision(self):
-        if not getattr(shared.opts, "lora_preset_filter", False):
-            return None
-        model = _filter_model()
-        return (shared.opts.sd_model_checkpoint, getattr(getattr(model, "family", None), "name", None),
-                getattr(model, "is_sd1", False), getattr(model, "is_sd2", False), getattr(model, "is_sdxl", False),
-                shared.opts.lora_show_all, tuple(shared.opts.lora_hide_unknown_for_versions or ()))
+        # The lazy page must track the same model as create_item. In deferred
+        # mode the loaded family can change without another options event.
+        model = None if shared.opts.lora_show_all else _filter_model()
+        if model is None:
+            return ("all",)
+        family = getattr(model, "family", None)
+        return (
+            getattr(family, "name", None), getattr(family, "label", None),
+            getattr(family, "cls", None), getattr(family, "sampling_mode", None),
+            getattr(model, "is_sd1", False), getattr(model, "is_sd2", False),
+            getattr(model, "is_sdxl", False), tuple(shared.opts.lora_hide_unknown_for_versions or ()),
+        )
 
     def refresh(self):
         model_dirs.invalidate_probe_cache()

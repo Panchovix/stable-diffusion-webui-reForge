@@ -693,17 +693,36 @@ onUiLoaded(scheduleAfterScriptsCallbacks);
 
 uiAfterScriptsCallbacks.push(setupExtraNetworks);
 
-// A deferred checkpoint change can happen while the LoRA browser is already open.
+// Returning to a generation tab does not reselect its open LoRA subtab.
+const pendingLoraTabs = new Set();
+
+function syncVisibleLoraCards(markChanged = true) {
+    const app = gradioApp();
+    if (markChanged) {
+        for (const tab of generationTabs) pendingLoraTabs.add(tab);
+    }
+    for (const tab of pendingLoraTabs) {
+        const cards = app.getElementById(tab + "_lora_cards");
+        const sync = app.getElementById(tab + "_sync_lora");
+        if (sync && cards?.getClientRects().length) {
+            pendingLoraTabs.delete(tab);
+            sync.click();
+        }
+    }
+}
+
+if (typeof onUiTabChange === "function") {
+    onUiTabChange(() => requestAnimationFrame(() => syncVisibleLoraCards(false)));
+}
+
 (function() {
     let previous;
     onOptionsChanged(() => {
-        const current = opts.lora_preset_filter ? JSON.stringify([opts.sd_model_checkpoint, opts.lora_show_all, opts.lora_hide_unknown_for_versions]) : null;
+        const current = opts.lora_show_all ? "all" : JSON.stringify([
+            opts.sd_model_checkpoint, opts.lora_preset_filter, opts.lora_hide_unknown_for_versions
+        ]);
         const changed = previous !== undefined && previous !== current;
         previous = current;
-        if (!changed) return;
-        for (const tab of generationTabs) {
-            const cards = gradioApp().getElementById(tab + "_lora_cards");
-            if (cards?.getClientRects().length) gradioApp().getElementById(tab + "_sync_lora")?.click();
-        }
+        if (changed) syncVisibleLoraCards();
     });
 })();

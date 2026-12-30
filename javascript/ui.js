@@ -288,6 +288,9 @@ function submit_tab(tabname, args, outputCount) {
                 localRemove(tabname + "_task_id");
             }
             showRestoreProgressButton(tabname, false);
+            if (typeof syncVisibleLoraCards === "function" && !opts.lora_show_all) {
+                syncVisibleLoraCards();
+            }
             if (typeof recalculate_unknown_prompt_tokens === 'function') {
                 recalculate_unknown_prompt_tokens();
             }
@@ -374,6 +377,9 @@ function restoreProgressTab(tabname) {
             localRemove(tabname + "_task_id");
             if (activeTasks.size === 0 && !_tabSubmitPending[tabname]) {
                 showSubmitButtons(tabname, true);
+                if (typeof syncVisibleLoraCards === "function" && !opts.lora_show_all) {
+                    syncVisibleLoraCards();
+                }
             }
         }, null, 0);
     }

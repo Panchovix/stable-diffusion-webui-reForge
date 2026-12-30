@@ -43,9 +43,11 @@ const app = {
     },
 };
 
+let optionsChanged, tabChanged;
 const ctx = {
     generationTabs: tabs, gradioApp: () => app, window: {addEventListener() {}, setupAllResizeHandles() {}},
-    onUiLoaded() {}, onOptionsChanged() {}, onElementMounted() {},
+    onUiTabChange(fn) { tabChanged = fn; }, requestAnimationFrame(fn) { fn(); },
+    onUiLoaded() {}, onOptionsChanged(fn) { optionsChanged = fn; }, onElementMounted() {},
     setTimeout(fn) { fn(); },
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../javascript/extraNetworks.js"), "utf8"), ctx);
@@ -65,3 +67,32 @@ const toggle = key => toggled.push(key);
 app.getElementById = id => id.endsWith("_pane") ? {classList: {toggle}} : null;
 ctx.extraNetworksControlTreeViewOnClick({currentTarget: {classList: {toggle}}}, "txt2img", "lora");
 assert.deepEqual(toggled, ["extra-network-control--enabled", "extra-network-dirs-hidden"]);
+
+// LoRA visibility can change even when the selected-checkpoint filter is off.
+clicked.length = 0;
+ctx.opts = {lora_preset_filter: false, lora_show_all: false, sd_model_checkpoint: "moss"};
+const visible = new Set(["video_lora_cards"]);
+app.getElementById = id => ({
+    getClientRects: () => visible.has(id) ? [{}] : [],
+    click: () => clicked.push(id),
+});
+optionsChanged();
+optionsChanged();
+assert.deepEqual(clicked, []);
+ctx.opts.sd_model_checkpoint = "anima";
+optionsChanged();
+ctx.opts.lora_show_all = true;
+optionsChanged();
+ctx.opts.sd_model_checkpoint = "moss";
+optionsChanged();
+assert.deepEqual(clicked, ["video_sync_lora", "video_sync_lora"]);
+visible.clear();
+ctx.opts.lora_show_all = false;
+optionsChanged();
+assert.equal(clicked.length, 2);
+
+// An already open LoRA subtab in a background view must catch up exactly once.
+visible.add("txt2img_lora_cards");
+tabChanged();
+tabChanged();
+assert.deepEqual(clicked, ["video_sync_lora", "video_sync_lora", "txt2img_sync_lora"]);
