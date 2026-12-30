@@ -10,11 +10,12 @@ from ui_edit_user_metadata import LoraUserMetadataEditor, normalize_sd_version
 
 
 def _filter_model():
-    if not getattr(shared.opts, "lora_preset_filter", False):
-        return shared.sd_model
     from modules import sd_models
 
+    # Listing cards, including after a sidecar edit, must never trigger a model load.
     loaded = sd_models.model_data.sd_model
+    if not getattr(shared.opts, "lora_preset_filter", False):
+        return loaded
     selected = shared.opts.sd_model_checkpoint
     if not selected:
         return loaded

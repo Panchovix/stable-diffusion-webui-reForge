@@ -1,6 +1,6 @@
 import gradio as gr
 
-from modules import ui_extra_networks_user_metadata, sd_vae, shared, shared_items
+from modules import ui_extra_networks_user_metadata, sd_models, sd_vae, shared_items
 from modules.ui_common import create_refresh_button
 
 
@@ -11,15 +11,14 @@ class CheckpointUserMetadataEditor(ui_extra_networks_user_metadata.UserMetadataE
         self.select_vae = None
 
     def save_user_metadata(self, name, desc, notes, vae):
-        user_metadata = self.get_user_metadata(name)
-        user_metadata["description"] = desc
-        user_metadata["notes"] = notes
+        user_metadata = self.metadata_with_edits(name, desc, notes)
         user_metadata["vae"] = vae
 
         self.write_user_metadata(name, user_metadata)
 
     def update_vae(self, name):
-        if name == shared.sd_model.sd_checkpoint_info.name_for_extra:
+        info = getattr(sd_models.model_data.sd_model, "sd_checkpoint_info", None)
+        if info is not None and name == info.name_for_extra:
             sd_vae.reload_vae_weights()
 
     def put_values_into_components(self, name):

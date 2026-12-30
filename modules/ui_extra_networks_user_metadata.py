@@ -5,7 +5,8 @@ import os.path
 
 import gradio as gr
 
-from modules import infotext_utils, images, sysinfo, errors, ui_extra_networks
+from modules import infotext_utils, images, sysinfo, errors, shared, ui_extra_networks
+from modules.extra_networks_description import editor_fields, update_editor_fields
 
 
 class UserMetadataEditor:
@@ -126,7 +127,8 @@ class UserMetadataEditor:
 
         table = '<table class="file-metadata">' + "".join(f"<tr><th>{html.escape(str(k))}</th><td>{html.escape(str(v))}</td></tr>" for k, v in params if v is not None) + '</table>'
 
-        return html.escape(name), user_metadata.get('description', ''), table, self.get_card_html(name), user_metadata.get('notes', '')
+        description, notes = editor_fields(user_metadata, allow_html=shared.opts.extra_networks_card_description_is_html)
+        return html.escape(name), description, table, self.get_card_html(name), notes
 
     def write_user_metadata(self, name, metadata):
         item = self.page.items.get(name, {})
@@ -138,12 +140,13 @@ class UserMetadataEditor:
             json.dump(metadata, file, indent=4, ensure_ascii=False)
         self.page.lister.update_file_entry(metadata_path)
 
-    def save_user_metadata(self, name, desc, notes):
+    def metadata_with_edits(self, name, desc, notes):
         user_metadata = self.get_user_metadata(name)
-        user_metadata["description"] = desc
-        user_metadata["notes"] = notes
+        update_editor_fields(user_metadata, desc, notes, allow_html=shared.opts.extra_networks_card_description_is_html)
+        return user_metadata
 
-        self.write_user_metadata(name, user_metadata)
+    def save_user_metadata(self, name, desc, notes):
+        self.write_user_metadata(name, self.metadata_with_edits(name, desc, notes))
 
     def setup_save_handler(self, button, func, components):
         button\

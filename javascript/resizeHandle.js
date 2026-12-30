@@ -63,6 +63,8 @@
         const leftCol = parent.firstElementChild;
         const rightCol = parent.lastElementChild;
 
+        // Refreshed card panes replace their resize rows and all their cards.
+        parents = parents.filter(row => row.isConnected);
         parents.push(parent);
 
         parent.style.display = 'grid';

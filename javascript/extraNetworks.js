@@ -56,7 +56,7 @@ function setupExtraNetworksForTab(tabname) {
 
         var applyFilter = function(force) {
             var searchTerm = search.value.toLowerCase();
-            gradioApp().querySelectorAll('#' + tabname + '_extra_tabs div.card').forEach(function(elem) {
+            gradioApp().querySelectorAll('#' + tabname_full + ' div.card').forEach(function(elem) {
                 var searchOnly = elem.querySelector('.search_only');
                 var text = Array.prototype.map.call(elem.querySelectorAll('.search_terms, .description'), function(t) {
                     return t.textContent.toLowerCase();
@@ -407,6 +407,8 @@ function extraNetworksControlTreeViewOnClick(event, tabname, extra_networks_tabn
     pane.classList.toggle("extra-network-dirs-hidden");
 
     var tree = gradioApp().getElementById(tabname + "_" + extra_networks_tabname + "_tree");
+    // Dirs mode uses the pane class alone and has no tree or resize handle.
+    if (!tree) return;
     var cards = gradioApp().getElementById(tabname + "_" + extra_networks_tabname + "_cards");
     var resizeHandle = pane.querySelector('.resize-handle');
 
@@ -421,6 +423,34 @@ function extraNetworksControlTreeViewOnClick(event, tabname, extra_networks_tabn
         cards.style.width = 'auto';
         if (resizeHandle) resizeHandle.style.display = 'block';
     }
+}
+
+// Extensions can refresh previews without selecting tabs or running a full model rescan.
+function extraNetworksSyncCards() {
+    const app = gradioApp();
+    for (const tab of generationTabs) {
+        // Leave unopened views on the lazy path. Hidden views can already have cards.
+        if (app.querySelector(`#${tab}_extra_tabs .extra-network-cards > :is(.card, .nocards)`)) {
+            app.getElementById(tab + "_sync_cards")?.click();
+        }
+    }
+}
+
+function extraNetworksCardsSynced(tab) {
+    // A rendered pane includes a new set of controls. Keep the existing toolbar
+    // (with the user's search and sort settings) and reapply it only to changed panes.
+    setTimeout(() => {
+        gradioApp().querySelectorAll(`#${tab}_extra_tabs .extra-page .extra-network-control`).forEach(controls => {
+            const page = controls.id.slice(0, -"_controls".length);
+            const toggle = gradioApp().getElementById(page + "_extra_tree_view");
+            const pane = gradioApp().getElementById(page + "_pane");
+            if (toggle && pane) {
+                pane.classList.toggle("extra-network-dirs-hidden", !toggle.classList.contains("extra-network-control--enabled"));
+            }
+            applyExtraNetworkFilter(page);
+        });
+        window.setupAllResizeHandles();
+    }, 1);
 }
 
 function extraNetworksControlRefreshOnClick(event, tabname, extra_networks_tabname) {

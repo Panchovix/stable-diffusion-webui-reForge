@@ -1432,6 +1432,10 @@ footer {
 }
 
 .extra-network-pane .card .actions{
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: 100%;
     position: absolute;
     bottom: 0;
     left: 0;
@@ -1453,14 +1457,16 @@ footer {
 }
 
 .extra-network-pane .card .actions .description {
-    display: block;
-    max-height: 3em;
+    display: none;
+    max-height: 7.7em;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
     white-space: pre-wrap;
     line-height: 1.1;
 }
 
-.extra-network-pane .card .actions .description:hover {
-    max-height: none;
+.extra-network-pane .card:is(:hover, :focus-visible, :has(:focus-visible)) .actions .description:not(:empty) {
+    display: block;
 }
 
 .extra-network-pane .card .actions:hover .additional{

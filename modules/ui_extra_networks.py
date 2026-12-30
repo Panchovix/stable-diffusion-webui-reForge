@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 
 from modules import catalog_scan, model_dirs, shared, ui_extra_networks_user_metadata, errors, extra_networks, util, sd_models
+from modules.extra_networks_description import card_description
 from modules.images import read_info_from_image, save_image_with_geninfo
 import gradio as gr
 import json
@@ -265,6 +266,8 @@ class ExtraNetworksPage:
         self.metadata = {}
         self.items = {}
         self.lister = util.MassFileLister()
+        self.metadata_revision = 0
+        self._dirs_html = {}
         # HTML Templates
         self.pane_tpl = shared.html("extra-networks-pane.html")
         self.pane_content_tree_tpl = shared.html("extra-networks-pane-tree.html")
@@ -282,6 +285,8 @@ class ExtraNetworksPage:
         filename = item.get("filename", None)
         metadata = extra_networks.get_user_metadata(filename, lister=self.lister if use_cache else None)
 
+        if not isinstance(metadata, dict):
+            metadata = {}
         desc = metadata.get("description", None)
         if desc is not None:
             item["description"] = desc
@@ -392,9 +397,9 @@ class ExtraNetworksPage:
                 }
             )
 
-        description = (item.get("description", "") or "" if shared.opts.extra_networks_card_show_desc else "")
-        if not shared.opts.extra_networks_card_description_is_html:
-            description = html.escape(description)
+        description = ""
+        if shared.opts.extra_networks_card_show_desc:
+            description = card_description(item, shared.opts.extra_networks_card_description_is_html)
 
         # Some items here might not be used depending on HTML template used.
         args = {
@@ -669,6 +674,10 @@ class ExtraNetworksPage:
         Returns:
             HTML formatted string.
         """
+        self._load_items(empty=empty)
+        return self._render_html(tabname, empty=empty)
+
+    def _load_items(self, *, empty=False):
         self.lister.reset()
         scope = f"extra_networks_page:{self.name}"
         build_seq = catalog_scan.begin_catalog_build(scope)
@@ -692,6 +701,7 @@ class ExtraNetworksPage:
 
         catalog_scan.publish_catalog_if_latest(scope, build_seq, _publish)
 
+    def _render_html(self, tabname, *, empty=False, reuse_dirs=False):
         show_tree = shared.opts.extra_networks_tree_view_default_enabled
 
         page_params = {
@@ -711,7 +721,9 @@ class ExtraNetworksPage:
         if shared.opts.extra_networks_tree_view_style == "Tree":
             pane_content = self.pane_content_tree_tpl.format(**page_params, tree_html=self.create_tree_view_html(tabname))
         else:
-            pane_content = self.pane_content_dirs_tpl.format(**page_params, dirs_html=self.create_dirs_view_html(tabname))
+            if not reuse_dirs or tabname not in self._dirs_html:
+                self._dirs_html[tabname] = self.create_dirs_view_html(tabname)
+            pane_content = self.pane_content_dirs_tpl.format(**page_params, dirs_html=self._dirs_html[tabname])
 
         return self.pane_tpl.format(**page_params, pane_content=pane_content)
 
@@ -788,6 +800,21 @@ class ExtraNetworksPage:
 
     def create_user_metadata_editor(self, ui, tabname):
         return ui_extra_networks_user_metadata.UserMetadataEditor(ui, tabname, self)
+
+
+def refresh_card_metadata(page_names, *, moved_loras=False):
+    """Reload previews and sidecars once per page from the existing model catalogs."""
+    for page in list(extra_pages):
+        if page.extra_networks_tabname not in page_names:
+            continue
+        try:
+            if moved_loras and page.extra_networks_tabname == "lora":
+                page.refresh()
+                page._dirs_html.clear()
+            page._load_items()
+            page.metadata_revision += 1
+        except Exception as exc:
+            errors.display(exc, f"refreshing {page.name} card metadata")
 
 
 def initialize():
@@ -885,7 +912,8 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
         button_refresh.click(fn=refresh, inputs=[], outputs=ui.pages).then(fn=None, _js=f"function(){{ applyExtraNetworkFilter('{tabname}_{page.extra_networks_tabname}'); setupAllResizeHandles(); }}", inputs=[], outputs=[], show_progress=False)
 
     def revisions():
-        return tuple(getattr(pg, "cards_revision", None) for pg in ui.stored_extra_pages)
+        return tuple((getattr(pg, "cards_revision", None), getattr(pg, "metadata_revision", 0))
+                     for pg in ui.stored_extra_pages)
 
     def create_html():
         ui.page_revisions = revisions()
@@ -903,6 +931,19 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
     with related_tabs[0] if related_tabs else nullcontext():
         filled = gr.State(None)
 
+    # Gradio only mounts the contents of a related tab once it is selected.
+    # The generation tab is available even if the first card tab was never opened.
+    with unrelated_tabs[0] if unrelated_tabs else nullcontext():
+        sync_cards = gr.Button(visible="hidden", elem_id=f"{tabname}_sync_cards")
+
+    def updated_page(pg, rev, old, content):
+        if rev == old:
+            return content
+        if rev[0] == old[0]:
+            # The extension already rebuilt the items. Only the tab-specific HTML differs.
+            return pg._render_html(ui.tabname, reuse_dirs=True)
+        return pg.create_html(ui.tabname)
+
     def pages_once(done):
         # A deferred load can publish embeddings after the tabs were built.
         # Refresh only the changed cards, including for an already open client.
@@ -910,12 +951,15 @@ def create_ui(interface: gr.Blocks, unrelated_tabs, tabname, lazy=False):
         pages_html()
         if current != ui.page_revisions:
             ui.pages_contents = [
-                pg.create_html(ui.tabname) if rev != old else content
+                updated_page(pg, rev, old, content)
                 for pg, rev, old, content in zip(ui.stored_extra_pages, current, ui.page_revisions, ui.pages_contents)
             ]
             ui.page_revisions = current
         return [current, *[gr.skip() if done is not None and done[i] == rev else ui.pages_contents[i]
                            for i, rev in enumerate(current)]]
+
+    sync_cards.click(fn=pages_once, inputs=[filled], outputs=[filled, *ui.pages], queue=False, show_progress=False).then(
+        fn=None, _js=f"() => extraNetworksCardsSynced('{tabname}')", inputs=[], outputs=[], queue=False, show_progress=False)
 
     for page, tab in zip(ui.stored_extra_pages, related_tabs):
         triggers = [tab.select]

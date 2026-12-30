@@ -68,13 +68,11 @@ class LoraUserMetadataEditor(ui_extra_networks_user_metadata.UserMetadataEditor)
         self.edit_notes = None
 
     def save_lora_user_metadata(self, name, desc, sd_version, activation_text, preferred_weight, negative_text, notes):
-        user_metadata = self.get_user_metadata(name)
-        user_metadata["description"] = desc
+        user_metadata = self.metadata_with_edits(name, desc, notes)
         user_metadata["sd version"] = sd_version
         user_metadata["activation text"] = activation_text
         user_metadata["preferred weight"] = preferred_weight
         user_metadata["negative text"] = negative_text
-        user_metadata["notes"] = notes
 
         self.write_user_metadata(name, user_metadata)
 
