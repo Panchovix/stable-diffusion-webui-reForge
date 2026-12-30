@@ -39,7 +39,7 @@ def run_checks(data):
     from PIL import Image
     from modules import call_queue, processing, shared
     from modules.api import api
-    from modules_forge import families, media, native_pipeline
+    from modules_forge import families, main_thread, media, native_pipeline
 
     checks = {}
     by_name = {cls.__name__: cls for cls in comfy.supported_models.models}
@@ -82,6 +82,8 @@ def run_checks(data):
     app = FastAPI()
     api.Api(app, call_queue.queue_lock)
     original, api.process_images = api.process_images, fabricated
+    inline = mock.patch.object(main_thread, "run_and_wait_result", lambda fn, *a, **kw: fn(*a, **kw))
+    inline.start()
     client = TestClient(app)
 
     def post(kind, endpoint="txt2img", **extra):
@@ -160,6 +162,7 @@ def run_checks(data):
         checks["API: duration and lyrics are typed fields that reach p, also pasted from an infotext, a duration of 0 or less is a 422"] = (
             fields == [(200, None, ""), (200, 12.5, "la la\nla"), (200, 30.5, "la, la")] and refused == [422, 422])
     finally:
+        inline.stop()
         api.process_images = original
     checks.update(output_checks(data, by_name, video, audio, text))
     checks.update(review_checks(data, video, audio, text))

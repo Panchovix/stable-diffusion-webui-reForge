@@ -809,7 +809,7 @@ def _run_ui_api_xyz_prompt_checks(checks):
     import threading
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from modules_forge import feature_gate, native_pipeline
+    from modules_forge import feature_gate, main_thread, native_pipeline
 
     app_hr = FastAPI()
     api.Api(app_hr, threading.Lock())
@@ -865,7 +865,8 @@ def _run_ui_api_xyz_prompt_checks(checks):
     )
     hr_api_ok = True
     try:
-        with TestClient(app_hr) as client_hr, mock.patch.object(api, "process_images", _visit_hr_p):
+        with TestClient(app_hr) as client_hr, mock.patch.object(api, "process_images", _visit_hr_p), \
+                mock.patch.object(main_thread, "run_and_wait_result", lambda fn, *a, **kw: fn(*a, **kw)):
             for fam_name in ("Krea2", "Anima"):
                 fam_obj = families.describe(next(c for c in comfy.supported_models.models if c.__name__ == fam_name))
                 sd_models.model_data.sd_model = types.SimpleNamespace(
@@ -913,7 +914,8 @@ def _run_ui_api_xyz_prompt_checks(checks):
         hr_api_ok and len(hr_probe_records) == 2 * len(hr_cases)
     )
 
-    with TestClient(app_hr) as client, mock.patch.object(api, "process_images", _visit_hr_p):
+    with TestClient(app_hr) as client, mock.patch.object(api, "process_images", _visit_hr_p), \
+            mock.patch.object(main_thread, "run_and_wait_result", lambda fn, *a, **kw: fn(*a, **kw)):
         sd_models.model_data.sd_model = anima_stub
         try:
             schedulers = client.get("/sdapi/v1/schedulers").json()
