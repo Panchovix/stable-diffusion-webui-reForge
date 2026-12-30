@@ -44,7 +44,7 @@ def run_checks():
         "txt2img": (api.Api.text2imgapi, lambda: models.StableDiffusionTxt2ImgProcessingAPI(prompt="x", steps=1)),
         "img2img": (api.Api.img2imgapi, lambda: models.StableDiffusionImg2ImgProcessingAPI(prompt="x", steps=1, init_images=[IMAGE])),
     }
-    offloaded, small, threads = [], [], []
+    offloaded, small, threads, lifecycle = [], [], [], []
     fail = []
 
     def generate(p, *args):
@@ -69,7 +69,8 @@ def run_checks():
             results.setdefault((name, selectable), []).append(route(api_inst, body()))
         except ValueError as e:
             errors.setdefault((name, selectable), []).append(e)
-        idle.set()
+        finally:
+            idle.set()
         # a request worker stays in the pool with its arena
         stop.wait()
 
@@ -81,26 +82,34 @@ def run_checks():
     memory = []
 
     def client():
-        for name in routes:
-            send(name)
-            send(name, selectable=True)
-        fail.append(True)
-        send("txt2img")
-        fail.clear()
-        for _ in range(12):
+        try:
+            for name in routes:
+                send(name)
+                send(name, selectable=True)
+            fail.append(True)
             send("txt2img")
-            gc.collect()
-            memory.append(anonymous_rss())
-        stop.set()
-        main_thread.async_run(sys.exit)
+            fail.clear()
+            for _ in range(12):
+                send("txt2img")
+                gc.collect()
+                memory.append(anonymous_rss())
+        finally:
+            stop.set()
+            main_thread.async_run(sys.exit)
+
+    def new_p(**kwargs):
+        lifecycle.append(threading.current_thread())
+        p = mock.MagicMock()
+        p.close = lambda: lifecycle.append(threading.current_thread())
+        return p
 
     patches = [
         mock.patch.object(api, "process_images", generate),
         mock.patch.object(scripts, "scripts_txt2img", runner),
         mock.patch.object(scripts, "scripts_img2img", runner),
         mock.patch.object(shared, "state", mock.MagicMock()),
-        mock.patch.object(api, "StableDiffusionProcessingTxt2Img", lambda **kwargs: mock.MagicMock()),
-        mock.patch.object(api, "StableDiffusionProcessingImg2Img", lambda **kwargs: mock.MagicMock()),
+        mock.patch.object(api, "StableDiffusionProcessingTxt2Img", new_p),
+        mock.patch.object(api, "StableDiffusionProcessingImg2Img", new_p),
     ]
     for patch in patches:
         patch.start()
@@ -112,12 +121,13 @@ def run_checks():
     for patch in patches:
         patch.stop()
 
-    growth = None if memory[0] is None else (memory[-1] - memory[0]) / (WEIGHTS * WEIGHT_BYTES)
+    growth = None if not memory or memory[0] is None else (memory[-1] - memory[0]) / (WEIGHTS * WEIGHT_BYTES)
     if growth is not None:
         print(f"RAM kept after 12 offloads: +{growth:.2f} times the weights")
     return {
         "txt2img and img2img answer, with and without a selectable script": len(results) == 4 and set(errors) <= {("txt2img", False)},
         "every generation runs on the main thread": len(threads) == 17 and all(t is threading.main_thread() for t in threads),
+        "the model is read and p is closed on the main thread too": len(lifecycle) == 34 and all(t is threading.main_thread() for t in lifecycle),
         "the original error reaches the request": [str(e) for e in errors.get(("txt2img", False), [])] == ["boom"],
         "offloaded weights do not pile up in RAM": growth is None or growth < 1,
     }
@@ -140,7 +150,7 @@ def main():
 
 
 def test_api_main_thread():
-    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, "-I", "-B", __file__], cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""), capture_output=True, text=True, check=False, timeout=120)
     assert result.returncode == 0 and result.stdout.strip().splitlines()[-1:] == ["OK"], result.stdout + result.stderr
 
 

@@ -237,7 +237,7 @@ def generation_checks(checks):
     from PIL import Image
     from modules import call_queue, processing, scripts, sd_models, shared, ui_media_tabs
     from modules.api import api
-    from modules_forge import media
+    from modules_forge import main_thread, media
 
     seen = {}
 
@@ -250,6 +250,8 @@ def generation_checks(checks):
     client = TestClient(app)
     originals = api.process_images, processing.process_images
     api.process_images = processing.process_images = fabricated
+    inline = mock.patch.object(main_thread, "run_and_wait_result", lambda fn, *a, **kw: fn(*a, **kw))
+    inline.start()
     buffer = io.BytesIO()
     Image.new("RGB", (40, 24), (200, 30, 90)).save(buffer, format="PNG")
     png = buffer.getvalue()
@@ -578,6 +580,7 @@ def generation_checks(checks):
             and status_af == 200 and tab_af is not None and differ(tab_af, ref_af) == []
             and tab_af.recipes == {"ace_flash_encode": {"use_abc": True, "plan": "bpm: 140\nlanguage: ja", "abc": "X:1\nK:A\nABcd", "loop_depth": 4}})
     finally:
+        inline.stop()
         api.process_images, processing.process_images = originals
         sd_models.model_data.sd_model = None
 

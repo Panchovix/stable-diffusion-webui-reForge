@@ -792,9 +792,7 @@ class Api:
         args.pop('save_images', None)
         args.update(decode_family_images(args))
 
-        add_task_to_queue(task_id)
-
-        with self.queue_lock:
+        def generate():
             with closing(StableDiffusionProcessingTxt2Img(sd_model=shared.sd_model, **args)) as p:
                 p.is_api = True
                 p.scripts = script_runner
@@ -806,14 +804,20 @@ class Api:
                     start_task(task_id)
                     if selectable_scripts is not None:
                         p.script_args = script_args
-                        processed = main_thread.run_and_wait_result(scripts.scripts_txt2img.run, p, *p.script_args) # Need to pass args as list here
+                        processed = scripts.scripts_txt2img.run(p, *p.script_args) # Need to pass args as list here
                     else:
                         p.script_args = tuple(script_args) # Need to pass args as tuple here
-                        processed = main_thread.run_and_wait_result(process_images, p)
+                        processed = process_images(p)
                     finish_task(task_id)
+                    return processed
                 finally:
                     shared.state.end()
                     shared.total_tqdm.clear()
+
+        add_task_to_queue(task_id)
+
+        with self.queue_lock:
+            processed = main_thread.run_and_wait_result(generate)
 
         b64images = list(map(encode_pil_to_base64, processed.images + api_extra_images(processed))) if send_images else []
 
@@ -865,11 +869,11 @@ class Api:
         args.pop('save_images', None)
         args.update(decode_family_images(args))
 
-        add_task_to_queue(task_id)
+        init_images = [decode_base64_to_image(x) for x in init_images]
 
-        with self.queue_lock:
+        def generate():
             with closing(StableDiffusionProcessingImg2Img(sd_model=shared.sd_model, **args)) as p:
-                p.init_images = [decode_base64_to_image(x) for x in init_images]
+                p.init_images = init_images
                 p.is_api = True
                 p.scripts = script_runner
                 p.outpath_grids = opts.outdir_img2img_grids
@@ -880,14 +884,20 @@ class Api:
                     start_task(task_id)
                     if selectable_scripts is not None:
                         p.script_args = script_args
-                        processed = main_thread.run_and_wait_result(scripts.scripts_img2img.run, p, *p.script_args) # Need to pass args as list here
+                        processed = scripts.scripts_img2img.run(p, *p.script_args) # Need to pass args as list here
                     else:
                         p.script_args = tuple(script_args) # Need to pass args as tuple here
-                        processed = main_thread.run_and_wait_result(process_images, p)
+                        processed = process_images(p)
                     finish_task(task_id)
+                    return processed
                 finally:
                     shared.state.end()
                     shared.total_tqdm.clear()
+
+        add_task_to_queue(task_id)
+
+        with self.queue_lock:
+            processed = main_thread.run_and_wait_result(generate)
 
         b64images = list(map(encode_pil_to_base64, processed.images + api_extra_images(processed))) if send_images else []
 
