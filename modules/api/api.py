@@ -34,7 +34,7 @@ import types
 import piexif
 import piexif.helper
 from contextlib import closing
-from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task
+from modules.progress import create_task_id, add_task_to_queue, start_task, finish_task, current_task, pending_tasks
 from modules_forge import family_controls, main_thread, media, sdnq_quant
 
 CHECKPOINT_LOAD_OPTIONS = frozenset((
@@ -808,16 +808,21 @@ class Api:
                     else:
                         p.script_args = tuple(script_args) # Need to pass args as tuple here
                         processed = process_images(p)
-                    finish_task(task_id)
                     return processed
                 finally:
+                    finish_task(task_id)
                     shared.state.end()
                     shared.total_tqdm.clear()
 
         add_task_to_queue(task_id)
 
-        with self.queue_lock:
-            processed = main_thread.run_and_wait_result(generate)
+        try:
+            with self.queue_lock:
+                processed = main_thread.run_and_wait_result(generate)
+        except Exception:
+            # decoding or building p can fail before start_task takes the task out of the queue
+            pending_tasks.pop(task_id, None)
+            raise
 
         b64images = list(map(encode_pil_to_base64, processed.images + api_extra_images(processed))) if send_images else []
 
@@ -869,11 +874,9 @@ class Api:
         args.pop('save_images', None)
         args.update(decode_family_images(args))
 
-        init_images = [decode_base64_to_image(x) for x in init_images]
-
-        def generate():
+        def generate(decoded_images):
             with closing(StableDiffusionProcessingImg2Img(sd_model=shared.sd_model, **args)) as p:
-                p.init_images = init_images
+                p.init_images = decoded_images
                 p.is_api = True
                 p.scripts = script_runner
                 p.outpath_grids = opts.outdir_img2img_grids
@@ -888,16 +891,22 @@ class Api:
                     else:
                         p.script_args = tuple(script_args) # Need to pass args as tuple here
                         processed = process_images(p)
-                    finish_task(task_id)
                     return processed
                 finally:
+                    finish_task(task_id)
                     shared.state.end()
                     shared.total_tqdm.clear()
 
         add_task_to_queue(task_id)
 
-        with self.queue_lock:
-            processed = main_thread.run_and_wait_result(generate)
+        try:
+            with self.queue_lock:
+                # decoded under the lock: queued requests must not all keep their images in RAM
+                processed = main_thread.run_and_wait_result(generate, [decode_base64_to_image(x) for x in init_images])
+        except Exception:
+            # decoding or building p can fail before start_task takes the task out of the queue
+            pending_tasks.pop(task_id, None)
+            raise
 
         b64images = list(map(encode_pil_to_base64, processed.images + api_extra_images(processed))) if send_images else []
 
