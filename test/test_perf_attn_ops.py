@@ -370,6 +370,34 @@ def run_checks():
         and out_s3_c.shape == k_orig.shape and out_s3_nc.shape == k_noncontig.shape
     )
 
+    # 11b. attention_sage3 fine-grained compile path: out-of-place k mean, pad_128, slice back, kill-switch
+    s3_fine_seen = []
+
+    def fake_s3_group_mean(qp):
+        b_, h_, l_, d_ = qp.shape
+        qm_ = qp.view(b_, h_, l_ // 128, 128, d_).mean(dim=3)
+        return qp - qm_.repeat_interleave(128, dim=2), qm_
+
+    def fake_s3_core(q_p, k_p, v_p, ds, kl, is_causal, per_block_mean):
+        s3_fine_seen.append((tuple(q_p.shape), tuple(k_p.shape), tuple(ds.shape), kl, is_causal, per_block_mean))
+        return torch.nn.functional.scaled_dot_product_attention(q_p, k_p[:, :, :kl, :], v_p[:, :, :kl, :], is_causal=is_causal).contiguous()
+
+    k_fine = torch.randn(1, 2, 130, 64, dtype=torch.bfloat16)
+    k_fine_snap = k_fine.clone()
+    with mock.patch.dict(attention_sage3._SAGE3_API, {"triton_group_mean": fake_s3_group_mean}), \
+         mock.patch.object(torch.ops.reforge, "sage3_fp4_core", side_effect=fake_s3_core), \
+         mock.patch.object(attention_sage3, "_fine_compile_ready", return_value=True), \
+         mock.patch.object(torch.compiler, "is_compiling", return_value=True):
+        out_s3_fine = attention_sage3._sageattn3_blackwell(k_fine, k_fine, k_fine, is_causal=False)
+    with mock.patch.dict(os.environ, {"REFORGE_SAGE3_FINE_COMPILE": "0"}):
+        s3_ks_off = attention_sage3._fine_compile_enabled()
+    checks["sage3 fine compile path pads to 128, slices back to ql, leaves caller k untouched, and honors kill-switch"] = (
+        torch.equal(k_fine, k_fine_snap)
+        and out_s3_fine.shape == (1, 2, 130, 64)
+        and s3_fine_seen == [((1, 2, 256, 64), (1, 2, 256, 64), (1, 2, 2, 256), 130, False, True)]
+        and s3_ks_off is False
+    )
+
     # 12. attention_ck_reforge & guarded_attention forward .container_function and preserve early-free VRAM
     container_calls = []
     tensor_freed_during_kernel = []
