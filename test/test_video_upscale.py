@@ -2,7 +2,6 @@ import contextlib
 import enum
 import importlib
 import importlib.metadata
-import importlib.util
 import io
 import os
 import subprocess
@@ -297,11 +296,6 @@ def run_checks():
         and (image_p.video_upscaler, image_p.video_upscale_by) == (None, None))
 
     from modules import modelloader, rtx_vsr_model
-    absent = importlib.util.find_spec("nvvfx") is None
-    modelloader.load_upscalers()
-    listed = [x.name for x in shared.sd_upscalers]
-    checks["RTX VSR: without nvvfx it has no scalers and load_upscalers lists none"] = (
-        absent and rtx_vsr_model.UpscalerRTXVSR().scalers == [] and "Lanczos" in listed and not any(name.startswith("RTX VSR") for name in listed))
     fake = types.ModuleType("nvvfx")
     fake.QualityLevel = enum.Enum("QualityLevel", ["BICUBIC", "LOW", "ULTRA", "DENOISE_LOW", "DEBLUR_HIGH", "HIGHBITRATE_LOW", "STREAMING_MEDIUM"])
     fake.ImageEncoding = types.SimpleNamespace(RGB8="RGB8")
@@ -329,7 +323,21 @@ def run_checks():
     real_version = importlib.metadata.version
 
     def installed(found):
-        return mock.patch("importlib.metadata.version", lambda name: found if name == "nvidia-vfx" else real_version(name))
+        def version(name):
+            if name != "nvidia-vfx":
+                return real_version(name)
+            if found is None:
+                raise importlib.metadata.PackageNotFoundError(name)
+            return found
+        return mock.patch("importlib.metadata.version", version)
+
+    with mock.patch.dict(sys.modules, {"nvvfx": fake}), cuda, installed(None):
+        checks["RTX VSR: without nvidia-vfx metadata it has no scalers"] = rtx_vsr_model.UpscalerRTXVSR().scalers == []
+    with mock.patch.dict(sys.modules, {"nvvfx": None}), cuda, installed("0.2.0.0"):
+        modelloader.load_upscalers()
+        listed = [x.name for x in shared.sd_upscalers]
+        checks["RTX VSR: without nvvfx it has no scalers and load_upscalers lists none"] = (
+            rtx_vsr_model.UpscalerRTXVSR().scalers == [] and "Lanczos" in listed and not any(name.startswith("RTX VSR") for name in listed))
     with mock.patch.dict(sys.modules, {"nvvfx": fake}), cuda, mock.patch.object(rtx_vsr_model, "warned_version", False), \
             mock.patch.object(rtx_vsr_model.logger, "warning") as warning:
         with installed("0.1.0.1"):

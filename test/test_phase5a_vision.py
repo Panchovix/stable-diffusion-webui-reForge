@@ -45,7 +45,7 @@ def _pil_b64(img: Image.Image) -> str:
 
 def run_checks() -> dict[str, bool]:
     import comfy.cli_args
-    comfy.cli_args.args.cpu = True
+    assert comfy.cli_args.args.cpu, "Vision tests must initialize the backend in CPU mode"
 
     from comfy.ldm.sam3d_body.model.model import SAM3DBody
     from comfy_extras.mediapipe.face_landmarker import FaceLandmarker
@@ -409,7 +409,7 @@ def run_checks() -> dict[str, bool]:
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as td:
-        sys.argv = [sys.argv[0], "--data-dir", td]
+        sys.argv = [sys.argv[0], "--always-cpu", "--data-dir", td]
         if ROOT not in sys.path:
             sys.path.insert(0, ROOT)
         from modules_forge import bootstrap

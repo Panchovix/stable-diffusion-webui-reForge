@@ -1,3 +1,4 @@
+import ast
 import os
 import subprocess
 import sys
@@ -779,8 +780,17 @@ with tempfile.TemporaryDirectory() as data:
     )
     import inspect as _inspect
     init_src = _inspect.getsource(sys.modules["modules_forge.bootstrap"].initialize)
-    pos_xformers = init_src.find("enable_mslk_xformers(")
-    pos_forge_mem = init_src.find("from modules_forge import forge_memory")
+    statements = ast.parse(init_src).body[0].body
+    pos_xformers = next((
+        stmt.lineno for stmt in statements
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "enable_mslk_xformers"
+    ), -1)
+    pos_forge_mem = next((
+        stmt.lineno for stmt in statements
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "modules_forge"
+        and any(alias.name == "forge_memory" for alias in stmt.names)
+    ), -1)
     checks["bootstrap --xformers enables mslk before attention import and selects attention_xformers (VAE stays pytorch)"] = (
         res_xf.returncode == 0
         and res_xf.stdout.strip().splitlines()[-1:] == ["XFORMERS_OK"]
