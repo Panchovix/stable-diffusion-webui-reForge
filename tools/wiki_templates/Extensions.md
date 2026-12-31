@@ -1,4 +1,4 @@
-**reForge on Gradio 6.33.0** · [Ported extensions](#ported-extensions) · [Built-in features](#built-in-features) · [Third-party compatibility](#tested-third-party-upstream-extensions) · [Development guide](@wiki/Extension-development)
+[Ported extensions](#ported-extensions) · [Built-in features](#built-in-features) · [Third-party compatibility](#tested-third-party-upstream-extensions) · [Development guide](@wiki/Extension-development)
 
 ## Install a port
 
@@ -6,7 +6,7 @@
 2. In reForge, open **Extensions → Install from URL**, paste the URL and install. The default branch already points to the reForge port.
 3. Disable the original extension if you have both copies, then restart the WebUI. Open the relevant tab to load its controls.
 
-Use [discussion #510](@repo/discussions/510) for port requests and compatibility reports. Include the extension name, branch and steps that reproduce the issue.
+When reporting a compatibility issue, include the extension name, branch and steps that reproduce it.
 
 ### Recent integrations
 

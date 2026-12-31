@@ -1,5 +1,3 @@
-Use more than one GPU to fit a model, place its components on separate cards or split the work of each step. reForge runs these modes in one WebUI process. You can use cards with different amounts of VRAM.
-
 ## Quick start
 
 1. Launch with all target GPUs visible. Use `--default-device 0` to choose a primary card or `--cuda-device 0,1` to expose a pair. `--cuda-device 0` hides the other cards.

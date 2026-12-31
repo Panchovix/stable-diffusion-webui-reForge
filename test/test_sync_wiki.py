@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from tools import sync_wiki as wiki
 
 
@@ -59,6 +61,15 @@ class WikiSyncTests(unittest.TestCase):
         self.assertEqual(self.sync(), {wiki.STATE} | new_pages)
         self.assertEqual(files, self.snapshot())
         self.assertFalse(self.sync())
+
+    def test_introductions_reach_their_primary_pages(self):
+        self.sync()
+        for source, name in wiki.GUIDES.items():
+            path = self.docs / source
+            title, body = path.read_text(encoding="utf-8").split("\n", 1)
+            path.write_text(f"{title}\n\nFresh note for {name}.\n{body}", encoding="utf-8")
+            self.assertEqual(self.sync(), {name + ".md", wiki.STATE})
+            self.assertIn(f"Fresh note for {name}.", self.page(name))
 
     def test_source_change_updates_only_its_page(self):
         self.sync()

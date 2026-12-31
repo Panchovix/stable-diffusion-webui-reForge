@@ -5,6 +5,8 @@ together with .docs-sync.json in the wiki. Edit docs/ or tools/wiki_templates/
 in the main repository. The initial import only adopts byte-identical pages.
 To reconcile a conflict, preserve the wiki edits in the source or template,
 then restore the last generated version of that page and rerun the command.
+New Markdown guides get their own Wiki page. Add prominent ones to the Wiki
+sidebar by hand. Renames and deletions need manual review in the Wiki repo.
 """
 
 import argparse
@@ -71,10 +73,7 @@ def split_at(text, heading):
 
 def families(text):
     intro, rows = split_at(text, "| Family | Files by role | Variants | What works | Recipes | Known limits |")
-    _, marker, body = intro.partition("- **Files by role.**")
-    if not marker:
-        raise ValueError("Missing Files by role in model_families.md")
-    body = (marker + body).replace("the file the family names in the table", "the file listed for that family below")
+    body = intro.replace("the file the family names in the table", "the file listed for that family below")
     for label, title in SECTIONS.items():
         bullet = f"- **{label}.**"
         body = body.replace(bullet, f"\n## {title}\n\n{bullet}", 1)
@@ -109,10 +108,9 @@ def layout(name, text):
         text = text.removeprefix("What the launcher (`modules/launch_utils.py`) installs and how to change it. For the basic install, see the README.")
         text = text.replace("`main` / `dev` since 12-07-26", "`main` / `dev` on the ComfyUI backend")
     elif name == "MultiGPU":
-        _, text = split_at(text, "## Requirements & Hardware")
         guide, results = split_at(text, "## Verified Benchmarks")
         yield "MultiGPU-benchmarks", results
-        text = "## Requirements & Hardware\n\n" + guide.removesuffix("---")
+        text = guide.removesuffix("---")
     elif name == "Model-families":
         text = families(text)
     elif name == "Supported-models":
@@ -120,7 +118,7 @@ def layout(name, text):
         text = text.replace("`comfy_upstream.txt`", f"[`comfy_upstream.txt`]({REPO}/blob/main/comfy_upstream.txt)", 1)
     elif name == "Extensions":
         heading = "## What changed for extensions in Gradio 6"
-        _, text = split_at(text, heading)
+        text = text.removeprefix(heading).strip()
         changes, ports = split_at(text, "## Ported extensions for reForge & Gradio 6")
         ports = ports.replace("## Built-in extensions (verified on Gradio 6)", "## Built-in features")
         ports = ports.replace(
@@ -215,6 +213,20 @@ def render(root=ROOT):
         text = path.read_text(encoding="utf-8").strip()
         if source in GUIDES:
             text = re.sub(r"\A# [^\n]*(?:\n|$)", "", text).strip()
+        # Keep source introductions ahead of the quick starts on rearranged pages.
+        # Changes above the first section must reach the Wiki too.
+        intro = ""
+        first_section = {
+            "MultiGPU": "## Requirements & Hardware",
+            "Model-families": "- **Files by role.**",
+            "Extensions": "## What changed for extensions in Gradio 6",
+        }.get(name)
+        if first_section:
+            intro, section, rest = text.partition(first_section)
+            if not section:
+                raise ValueError(f"Missing {first_section!r} in {source}")
+            intro = intro.strip().removesuffix("---").strip()
+            text = section + rest
         anchors = {}
         pages[source] = name, anchors
         for slug, body in layout(name, text):
@@ -226,6 +238,8 @@ def render(root=ROOT):
                 if wrapper.count("<!-- content -->") != 1:
                     raise ValueError(f"Expected a single content marker in template {slug}")
                 body = wrapper.replace("<!-- content -->", body)
+            if intro and slug == name:
+                body = f"{intro}\n\n{body}"
             if not body.strip():
                 raise ValueError(f"Empty Wiki page {slug} from {source}")
             if slug != name:
