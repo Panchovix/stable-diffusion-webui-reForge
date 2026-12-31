@@ -1065,6 +1065,10 @@ def read_info_from_image(image: Image.Image) -> tuple[str | None, dict]:
     if geninfo is None:
         geninfo = stealth_infotext.read_info_from_image_stealth(image)
 
+    if ("workflow" in items or "prompt" in items or "sui_image_params" in items
+            or isinstance(geninfo, str) and "sui_image_params" in geninfo):
+        from modules import png_infotext
+        return png_infotext.normalize(geninfo, items, image.size)
     return geninfo, items
 
 

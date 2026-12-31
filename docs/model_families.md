@@ -51,6 +51,14 @@ MOSS-Image, Anima, MiniMax H3 (video with audio, and MiniMax H3 Image), LTX 2.5 
 
 The other model classes the backend knows, with their status: [supported_models.md](supported_models.md).
 
+## Importing SwarmUI and ComfyUI PNGs
+
+Open **PNG Info**, upload the original PNG and select **Send to txt2media**. Check **Import notes** for unavailable files or sampling options. You can expand the original metadata to inspect the source. The same conversion is available at `POST /sdapi/v1/png-info`. Its `info` field contains the reForge infotext, `parameters` contains the parsed values and `items` retains the original metadata.
+
+* **SwarmUI.** reForge reads `sui_image_params` and uses the base conditioning when available. It keeps local segment prompts out of the main prompt. A compatible upscale and refiner pass becomes Hires. fix. Hires steps count the steps actually run. For example, starting at step 20 of 25 with denoise 0.2 gives 5 Hires steps.
+* **ComfyUI.** reForge follows a single supported sampling branch from a saved image, preferring the executed `prompt` graph to the editor `workflow`. Linked values take precedence over stale widgets. Bypassed LoRA stacks are ignored. If the graph cannot supply the latent dimensions, the importer uses the PNG dimensions. Custom workflows, masks and multi-stage edits may require manual setup.
+* **Local settings.** The importer uses installed samplers and schedulers. For example, Beta 57 requires RES4LYF. An unavailable Hires upscaler falls back to Latent. A missing LoRA can leave a tag in the prompt for you to replace. Checkpoint and module overrides respect the options in **Settings → Infotext**, including **Disregard checkpoint information from pasted infotext**. Importing a PNG does not download weights or run the original workflow.
+
 ## Gallery upscale variants
 
 The ✨ button processes one selected image by default. Turn off **Limit gallery upscale [✨] to one image** in **Settings → Gallery** to request **Batch count × Batch size** variants. The button shows the requested count when it exceeds one. For example, two batches of two request four upscales of the same image. More images per batch use more memory.

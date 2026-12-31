@@ -18,22 +18,21 @@ def run_pnginfo(image):
         return '', '', ''
 
     geninfo, items = images.read_info_from_image(image)
-    items = {**{'parameters': geninfo}, **items}
+    if geninfo:
+        items = {'parameters': geninfo, **items}
 
     info = ''
     for key, text in items.items():
-        info += f"""
-<div class="infotext">
-<p><b>{plaintext_to_html(str(key))}</b></p>
-<p>{plaintext_to_html(str(text))}</p>
-</div>
-""".strip()+"\n"
+        if isinstance(geninfo, str) and "PNG source:" in geninfo and key in ("Original parameters", "prompt", "workflow"):
+            info += f'<details class="infotext"><summary>{key}</summary>{plaintext_to_html(str(text))}</details>\n'
+        else:
+            info += f'<div class="infotext"><b>{plaintext_to_html(str(key))}</b>{plaintext_to_html(str(text))}</div>\n'
 
     if len(info) == 0:
         message = "Nothing found in the image."
         info = f"<div><p>{message}<p></div>"
 
-    return '', geninfo, info
+    return '', geninfo or '', info
 
 
 def create_config(ckpt_result, config_source, a, b, c):

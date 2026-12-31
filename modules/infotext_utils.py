@@ -547,7 +547,7 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
     if "RNG" not in res:
         res["RNG"] = "GPU"
 
-    if "Schedule type" not in res:
+    if "Schedule type" not in res and "PNG source" not in res:
         res["Schedule type"] = "Automatic"
 
     if "Schedule max sigma" not in res:
@@ -596,6 +596,9 @@ Steps: 20, Sampler: Euler a, CFG scale: 7, Seed: 965400086, Size: 512x512, Model
 
     infotext_versions.backcompat(res)
 
+    if "PNG source" in res and "Model" in skip_fields:
+        # An imported checkpoint may have been resolved from its name.
+        res.pop("Model hash", None)
     for key in skip_fields:
         res.pop(key, None)
 
@@ -615,6 +618,16 @@ infotext_to_setting_name_mapping = [
     ('Schedule type', 'k_sched_type'),
 ]
 """
+
+
+def _cast_override(setting_name, value):
+    # A fresh deferred session has no checkpoint yet, so Options.cast_value
+    # cannot infer its type. Keep exact catalog titles through both paste steps.
+    if setting_name == "sd_model_checkpoint" and isinstance(value, str):
+        from modules import sd_models
+        if value in sd_models.checkpoints_list:
+            return value
+    return shared.opts.cast_value(setting_name, value)
 
 
 def create_override_settings_dict(text_pairs):
@@ -643,7 +656,7 @@ def create_override_settings_dict(text_pairs):
         if value is None:
             continue
 
-        res[setting_name] = shared.opts.cast_value(setting_name, value)
+        res[setting_name] = _cast_override(setting_name, value)
 
     return res
 
@@ -681,7 +694,7 @@ def get_override_settings(params, *, skip_fields=None):
         if setting_name in ("sd_text_encoder", "sd_vae") and getattr(shared.opts, "disable_modules_auto_swap", False):
             continue
 
-        v = shared.opts.cast_value(setting_name, v)
+        v = _cast_override(setting_name, v)
         current_value = getattr(shared.opts, setting_name, None)
 
         if v == current_value:
@@ -694,6 +707,10 @@ def get_override_settings(params, *, skip_fields=None):
 
 def connect_paste(button, paste_fields, input_comp, override_settings_component, tabname):
     def paste_func(prompt):
+        if not prompt and getattr(input_comp, "elem_id", None) == "pnginfo_generation_info":
+            # An unsupported graph must never restore params.txt from a previous job.
+            gr.Warning("No generation parameters could be read from this image.")
+            return [gr.skip()] * len(paste_fields)
         if not prompt and not shared.cmd_opts.hide_ui_dir_config and not shared.cmd_opts.no_prompt_history:
             filename = os.path.join(data_path, "params.txt")
             try:

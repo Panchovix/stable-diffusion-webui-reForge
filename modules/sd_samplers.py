@@ -76,14 +76,22 @@ def visible_samplers():
 
 
 def get_sampler_from_infotext(d: dict):
+    if "PNG source" in d and "Sampler" not in d:
+        return None
     return get_sampler_and_scheduler(d.get("Sampler"), d.get("Schedule type"))[0]
 
 
 def get_scheduler_from_infotext(d: dict):
+    # PNG import already resolves registered labels. Keep explicit schedules
+    # (even a sampler's default) and skip unavailable or disregarded ones.
+    if "PNG source" in d:
+        return d.get("Schedule type")
     return get_sampler_and_scheduler(d.get("Sampler"), d.get("Schedule type"))[1]
 
 
 def get_hr_sampler_and_scheduler(d: dict):
+    if "PNG source" in d:
+        return d.get("Hires sampler", "Use same sampler"), d.get("Hires schedule type", "Use same scheduler")
     hr_sampler = d.get("Hires sampler", "Use same sampler")
     sampler = d.get("Sampler") if hr_sampler == "Use same sampler" else hr_sampler
 
