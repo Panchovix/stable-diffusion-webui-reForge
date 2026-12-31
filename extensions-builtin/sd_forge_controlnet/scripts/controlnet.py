@@ -863,9 +863,8 @@ class ControlNetForForgeOfficial(scripts.Script):
     @staticmethod
     def bound_check_params(unit: ControlNetUnit) -> None:
         """
-        Checks and corrects negative parameters in ControlNetUnit 'unit'.
-        Parameters 'processor_res', 'threshold_a', 'threshold_b' are reset to
-        their default values if negative.
+        Restore the preprocessor defaults for missing or subpixel resolution
+        and for negative thresholds. Zero remains a valid threshold.
 
         Args:
             unit (ControlNetUnit): The ControlNetUnit instance to check.
@@ -877,9 +876,7 @@ class ControlNetForForgeOfficial(scripts.Script):
         if preprocessor is None:
             return
 
-        if unit.processor_res < 0:
-            res_val = preprocessor.slider_resolution.gradio_update_kwargs.get('value', 512)
-            unit.processor_res = int(512 if res_val is None else res_val)
+        unit.processor_res = global_state.resolve_resolution(preprocessor, unit.processor_res)
 
         if unit.threshold_a < 0:
             unit.threshold_a = ControlNetForForgeOfficial._slider_default(preprocessor.slider_1, 1.0)

@@ -196,7 +196,9 @@ def pixel_perfect_resolution(
     logger.debug(f"target_W = {target_W}")
     logger.debug(f"estimation = {estimation}")
 
-    return int(np.round(estimation))
+    # Outer Fit may shrink the short side below half a pixel. Keep the
+    # computed size instead of triggering the manual resolution fallback.
+    return max(1, int(np.round(estimation)))
 
 
 class GradioImageMaskPair(TypedDict):
@@ -332,6 +334,10 @@ class ControlNetUnit:
         """Create ControlNetUnit from dict. This is primarily used to convert
         API json dict to ControlNetUnit."""
         data = dict(d)
+        # Older infotexts can contain the literal "Processor Res: None".
+        # Leave the default sentinel in place before hydrating a numeric slider.
+        if data.get("processor_res") in (None, "None"):
+            data.pop("processor_res", None)
         if data.get("image") is None and data.get("input_image") is not None:
             data["image"] = data["input_image"]
         if data.get("mask_image") is None and data.get("mask") is not None:

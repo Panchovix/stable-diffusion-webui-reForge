@@ -1085,7 +1085,83 @@ def run_checks() -> dict[str, bool]:
         and (u_tile.threshold_a, type(u_tile.threshold_a)) == (8.0, float)
     )
 
+    check_resolution_controls(checks, cn_mod)
     return checks
+
+
+def check_resolution_controls(checks, cn_mod):
+    import base64
+
+    import numpy as np
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from PIL import Image
+
+    importlib.import_module("scripts.legacy_preprocessors")
+    from lib_controlnet import api, external_code, global_state, infotext
+    from lib_controlnet.controlnet_ui.controlnet_ui_group import ControlNetUiGroup
+
+    group = mock.MagicMock()
+    group.openpose_editor.outputs.return_value = []
+    group.openpose_editor.update.return_value = []
+    ControlNetUiGroup.register_build_sliders(group)
+    build = group.module.change.call_args.args[0]
+    ControlNetUiGroup.register_run_annotator(group)
+    preview = group.trigger_preprocessor.click.call_args.kwargs["fn"]
+    standard = "lineart_standard (from white bg & black line)"
+    resized = (
+        "lineart_anime", "lineart_anime_denoise", "lineart_coarse", "lineart_realistic", standard,
+        "scribble_pidinet", "softedge_pidinet", "softedge_pidisafe", "t2ia_sketch_pidi",
+        "depth_anything", "depth_anything_v2", "depth_zoe", "instant_id_face_embedding",
+        "instant_id_face_keypoints", "openpose_face", "openpose_faceonly", "openpose_hand",
+        "seg_ofade20k", "seg_ofcoco", "shuffle",
+    )
+    for name in resized:
+        slider = build(name, False)[0]
+        assert slider["visible"] and slider["value"] == 512 and slider["step"] == 8, name
+        assert build(name, True)[0]["visible"] is False, name
+        for stale in (None, -1, 0, 0.5, 384):
+            unit = external_code.ControlNetUnit(module=name, processor_res=stale)
+            cn_mod.ControlNetForForgeOfficial.bound_check_params(unit)
+            assert unit.processor_res == (384 if stale == 384 else 512), (name, stale)
+    checks["resolution controls and unit defaults for legacy image preprocessors"] = True
+    hidden = ("invert (from white bg & black line)", "inpaint_only+lama_variant",
+              "reference_only_variant", "recolor_intensity_variant", "tile_resample_variant")
+    checks["fixed-size and resolution-independent modules keep the slider hidden"] = all(
+        not build(name, False)[0]["visible"] for name in hidden
+    )
+
+    restored = infotext.parse_unit("Module: lineart_anime, Processor Res: None")
+    assert restored.processor_res == -1
+    cn_mod.ControlNetForForgeOfficial.bound_check_params(restored)
+    checks["missing preset resolution is resolved before processing"] = restored.processor_res == 512
+    assert global_state.resolve_resolution(global_state.get_preprocessor(standard), 96) == 96
+
+    # This preprocessor executes real resize and filtering without downloading weights.
+    image = np.random.default_rng(0).integers(0, 256, (64, 96, 3), dtype=np.uint8)
+    mode = external_code.ResizeMode.INNER_FIT
+    for res, pixel_perfect, expected in [(0.5, False, 512), (96, False, 96), (0.5, True, 128)]:
+        output = preview(image, None, standard, res, 1, 1, 192, 128, pixel_perfect, mode.value)[1]
+        assert output.shape == (expected, expected * 3 // 2, 3)
+    checks["preview uses a valid resolution and still respects Pixel Perfect"] = True
+    checks["Pixel Perfect handles extreme Outer Fit aspect ratios without zero or default-size fallback"] = (
+        external_code.pixel_perfect_resolution(np.zeros((1, 512, 3)), 128, 192, external_code.ResizeMode.OUTER_FIT) == 1
+    )
+
+    buffer = io.BytesIO()
+    Image.fromarray(image).save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+    app = FastAPI()
+    api.controlnet_api(None, app)
+    with TestClient(app) as client:
+        for res, expected in [(0, 512), (-1, 512), (96, 96)]:
+            result = client.post("/controlnet/detect", json={
+                "controlnet_module": standard, "controlnet_input_images": [encoded], "controlnet_processor_res": res,
+            })
+            assert result.status_code == 200
+            with Image.open(io.BytesIO(base64.b64decode(result.json()["images"][0]))) as output:
+                assert output.size == (expected * 3 // 2, expected)
+    checks["detect API defaults invalid resolutions and preserves explicit sizes"] = True
 
 
 def main() -> int:

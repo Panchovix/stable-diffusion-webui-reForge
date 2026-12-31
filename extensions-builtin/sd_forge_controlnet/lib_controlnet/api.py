@@ -11,6 +11,7 @@ from .global_state import (
     get_all_preprocessor_names,
     get_all_controlnet_names,
     get_preprocessor,
+    resolve_resolution,
     get_all_preprocessor_tags,
     select_control_type,
 )
@@ -118,7 +119,7 @@ def controlnet_api(_: gr.Blocks, app: FastAPI):
             results.append(
                 processor_module(
                     img,
-                    resolution=controlnet_processor_res,
+                    resolution=resolve_resolution(processor_module, controlnet_processor_res),
                     slider_1=controlnet_threshold_a,
                     slider_2=controlnet_threshold_b,
                     json_pose_callback=json_acceptor.accept,

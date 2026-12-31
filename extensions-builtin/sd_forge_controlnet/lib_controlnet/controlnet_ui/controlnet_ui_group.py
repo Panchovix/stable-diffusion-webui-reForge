@@ -1038,6 +1038,7 @@ class ControlNetUiGroup(object):
 
             json_acceptor = JsonAcceptor()
 
+            pres = global_state.resolve_resolution(preprocessor, pres)
             logger.info(f"Preview Resolution = {pres}")
 
             def is_openpose(module: str):

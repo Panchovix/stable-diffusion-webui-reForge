@@ -88,6 +88,15 @@ controlnet_names = ['None']
 def get_preprocessor(name):
     return supported_preprocessors.get(name, None)
 
+
+def resolve_resolution(preprocessor, value):
+    """Old hidden sliders can supply 0.5, which gives a zero-pixel side after rounding."""
+    if value is not None and value >= 1:
+        return value
+    default = preprocessor.slider_resolution.gradio_update_kwargs.get("value")
+    return int(default) if default is not None and default >= 1 else 512
+
+
 def get_default_preprocessor(tag):
     ps = get_filtered_preprocessor_names(tag)
     assert len(ps) > 0
