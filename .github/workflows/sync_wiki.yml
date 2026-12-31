@@ -1,0 +1,53 @@
+name: Sync documentation to Wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'tools/sync_wiki.py'
+      - 'tools/wiki_templates/**'
+      - '.github/workflows/sync_wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reforge-wiki
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Panchovix/stable-diffusion-webui-reForge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the latest main and Wiki
+        run: |
+          set -euo pipefail
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git clone --quiet --depth 1 --single-branch --branch main "$url.git" source
+          git clone --quiet --depth 1 --single-branch "$url.wiki.git" wiki
+      - name: Check and render the guides
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest test.test_sync_wiki
+          python3 -B tools/sync_wiki.py --wiki-dir ../wiki
+      - name: Publish changed pages
+        working-directory: wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add -- .docs-sync.json '*.md'
+          if git diff --cached --quiet; then
+            echo "Wiki is up to date."
+            exit 0
+          fi
+          git diff --cached --stat
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Sync guides from $(git -C ../source rev-parse --short HEAD)"
+          git -c credential.helper='!gh auth git-credential' push origin HEAD
