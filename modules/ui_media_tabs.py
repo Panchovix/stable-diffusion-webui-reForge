@@ -179,9 +179,10 @@ def model_banner_update(tabname, info=None, family=None):
         notes = []
         if info is not None:
             name = getattr(info, 'name_for_extra', None) or getattr(info, 'title', 'the checkpoint')
-            if sd_models.is_deferred_load_mode() and not sd_models.selected_checkpoint_is_loaded():
+            loaded = sd_models.selected_checkpoint_is_loaded()
+            if sd_models.is_deferred_load_mode() and not loaded:
                 notes.append(f"Pending load (Load on Generation): weights for {name} will load when you press Generate.")
-            elif sd_models.selected_checkpoint_is_loaded() and sd_models.model_data.sd_model is not None:
+            elif loaded and sd_models.model_data.sd_model is not None:
                 loaded_model = sd_models.model_data.sd_model
                 te_note = getattr(loaded_model, '_te_fallback_notice', None)
                 vae_note = getattr(getattr(loaded_model, 'forge_objects', None), '_vae_fallback_notice', None)
@@ -344,9 +345,6 @@ def bind_settings(demo, settings, load_hooks=None):
             outputs=tab_select_outputs,
             show_progress="full",
         )
-
-        for ev in getattr(tab, 'submit_events', ()):
-            ev.then(fn=sync_models, inputs=[], outputs=sync_outputs, show_progress=False)
 
     def _norm_choices(choices):
         return [tuple(c) if isinstance(c, (tuple, list)) and len(c) == 2 else (str(c), c) for c in (choices or ())]
@@ -527,13 +525,21 @@ def create_tab(tabname):
                 toprow.submit.click(**generate_args),
             ]
 
-            toprow.restore_progress_button.click(
+            restore_event = toprow.restore_progress_button.click(
                 fn=restore_progress,
                 _js=f"restoreProgress{tabname.capitalize()}",
                 inputs=[dummy_component],
                 outputs=tab.outputs,
                 show_progress=False,
             )
+
+            # Register inside the tab so Blocks.render() remaps each .then() with its parent.
+            # Read the current selection after the job without rewriting the model dropdowns.
+            def refresh_banner():
+                return model_banner_update(tabname)
+
+            for event in (*tab.submit_events, restore_event):
+                event.then(fn=refresh_banner, inputs=[], outputs=[model_banner], show_progress=False)
 
             paste_fields = [
                 PasteField(toprow.prompt, "Prompt", api="prompt"),

@@ -698,6 +698,35 @@ def model_selector_checks(checks, demo):
                 banner_sdxl_ok and banner_av_ok and banner_audio_ok and banner_empty_ok
             )
 
+        # Check the final Blocks graph, where Gradio has renumbered each nested tab's events.
+        ids = {c["props"].get("elem_id"): c["id"] for c in cfg["components"]}
+        for tab, name, other in ((video_tab, "MiniMaxH3", "WAN22_T2V"), (audio_tab, "ACEStep15", "StableAudio3")):
+            targets = {(ids[f"{tab.tabname}_{suffix}"], event) for suffix, event in (
+                ("prompt", "submit"), ("generate", "click"), ("restore_progress", "click"))}
+            jobs = [d for d in deps if targets.intersection(d["targets"]) and d["outputs"] == [c._id for c in tab.outputs]]
+            followups = [d for d in deps if d.get("trigger_after") is not None and tab.model_banner._id in d["outputs"]]
+            wired = (
+                len(jobs) == len(followups) == 3
+                and {d["trigger_after"] for d in followups} == {d["id"] for d in jobs}
+                and all(d["outputs"] == [tab.model_banner._id] and not d.get("trigger_only_on_success") for d in followups)
+            )
+            checks[f"{tab.tabname}: prompt, Generate and restore refresh only their banner, including after errors"] = wired
+            if not wired:
+                continue
+
+            with mock.patch.dict(shared.opts.data, {"sd_checkpoint_load_mode": sd_models.LOAD_MODE_DEFERRED, "sd_model_checkpoint": infos[name].title}), \
+                    mock.patch.object(model_index, "index", return_value=entries):
+                callbacks = [demo.fns[d["id"]].fn for d in followups]
+                sd_models.model_data.sd_model = None
+                pending = all("Pending load" in fn()["value"] for fn in callbacks)
+                sd_models.model_data.sd_model = stub(name)
+                cleared = all(fn()["visible"] is False for fn in callbacks)
+                sd_models.model_data.sd_model._te_fallback_notice = "Using built-in encoder"
+                fallback = all("Using built-in encoder" in fn()["value"] for fn in callbacks)
+                shared.opts.data["sd_model_checkpoint"] = infos[other].title
+                changed = all("Pending load" in fn()["value"] for fn in callbacks)
+                checks[f"{tab.tabname}: completion reflects the current selection, loaded weights and fallback notices"] = pending and cleared and fallback and changed
+
         # Verify select_model yields a loading banner when active and loads once only when selection changes
         called = []
         with mock.patch.dict(shared.opts.data, {"sd_model_checkpoint": infos["MiniMaxH3"].title, "sd_checkpoint_load_mode": sd_models.LOAD_MODE_INSTANT}):
