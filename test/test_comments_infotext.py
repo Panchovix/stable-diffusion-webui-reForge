@@ -22,6 +22,7 @@ def comments_infotext_checks():
     class DummyRunner:
         def __init__(self, alwayson):
             self.alwayson_scripts = alwayson
+            self.scripts = []
 
         def process(self, p):
             for s in self.alwayson_scripts:

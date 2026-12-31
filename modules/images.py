@@ -29,7 +29,7 @@ import json
 import hashlib
 from uuid import uuid4
 
-from modules import sd_samplers, shared, script_callbacks, errors, stealth_infotext, model_dirs
+from modules import shared, script_callbacks, errors, stealth_infotext, model_dirs
 from modules.paths_internal import roboto_ttf_file
 from modules.shared import opts
 
@@ -451,6 +451,7 @@ def sanitize_filename_part(text, replace_spaces=True):
 def get_scheduler_str(sampler_name, scheduler_name):
     """Returns {Scheduler} if the scheduler is applicable to the sampler"""
     if scheduler_name == 'Automatic':
+        from modules import sd_samplers
         config = sd_samplers.find_sampler_config(sampler_name)
         scheduler_name = config.options.get('scheduler', 'Automatic')
     return scheduler_name.capitalize()
@@ -1048,6 +1049,7 @@ def read_info_from_image(image: Image.Image) -> tuple[str | None, dict]:
 
         if items.get("Software", None) == "NovelAI":
             try:
+                from modules import sd_samplers
                 json_info = json.loads(items["Comment"])
                 sampler = sd_samplers.samplers_map.get(json_info["sampler"], "Euler a")
 

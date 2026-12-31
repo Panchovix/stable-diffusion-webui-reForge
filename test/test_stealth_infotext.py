@@ -89,7 +89,11 @@ def check_alpha_exports(folder):
                     path, _ = images.save_image(im, folder, "", extension=ext, info=INFO,
                                                 forced_filename=f"plain-{setting is None}-{mode}-{ext}", save_to_dirs=False)
                     with Image.open(path) as saved:
-                        assert saved.mode == mode and saved.tobytes() == raw, (setting, mode, ext)
+                        if saved.mode == "P" and ext == "png":
+                            # LastPNG may index the same pixels, including palette alpha.
+                            assert saved.convert("RGBA").tobytes() == im.convert("RGBA").tobytes(), (setting, mode)
+                        else:
+                            assert saved.mode == mode and saved.tobytes() == raw, (setting, mode, ext)
                         assert not stealth_infotext.read_info_from_image_stealth(saved)
                         assert images.read_info_from_image(saved)[0] == INFO
                     assert im.tobytes() == raw
@@ -104,6 +108,9 @@ def check_alpha_exports(folder):
                 with patch.dict(shared.opts.data, {"alpha_threshold": threshold}):
                     images.save_image_with_geninfo(source, INFO, str(filename), existing_pnginfo=dict(source.info))
                 with Image.open(filename) as result:
+                    # Binary alpha may also be encoded as RGB plus a tRNS key.
+                    if ext == "png" and (result.mode == "P" or "transparency" in result.info):
+                        result = result.convert("RGBA")
                     assert result.mode == "RGBA", (threshold, ext, result.mode)
                     assert [result.getpixel((x, 0)) for x in range(len(alphas))] == expected, (threshold, ext)
                     assert images.read_info_from_image(result)[0] == INFO, (threshold, ext)

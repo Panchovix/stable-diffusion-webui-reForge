@@ -47,7 +47,8 @@ def check_save_path(root):
     assert Path(text) == expected.with_suffix(".txt")
     assert Path(text).read_text(encoding="utf8") == "generation\n"
     with Image.open(expected) as saved:
-        assert saved.getpixel((0, 0)) == (0, 0, 255)
+        # LastPNG can encode a lossless flat colour as a palette index.
+        assert saved.convert("RGBA").getpixel((0, 0)) == (0, 0, 255, 255)
         assert saved.info["parameters"] == "generation"
     with Image.open(expected.with_suffix(".jpg")) as exported:
         assert exported.size == (16, 16)
@@ -65,7 +66,7 @@ def check_save_path(root):
         path, _ = images.save_image(source, root, "", forced_filename="renamed", save_to_dirs=False)
     assert path == str(original)
     with Image.open(original) as replaced:
-        assert replaced.getpixel((0, 0)) == (0, 0, 255)
+        assert replaced.convert("RGBA").getpixel((0, 0)) == (0, 0, 255, 255)
 
 
 def check_batch(root):
@@ -93,7 +94,7 @@ def check_batch(root):
                 if shared.opts.alpha_threshold:
                     assert image.getpixel((0, 0)) == (0, 0, 255, 15)
                     with Image.open(filename) as exported:
-                        assert exported.getpixel((0, 0)) == (0, 0, 0, 0)
+                        assert exported.convert("RGBA").getpixel((0, 0)) == (0, 0, 0, 0)
                         assert exported.info["parameters"] == "batch"
                 saved.append(image)
         return SimpleNamespace(images=saved, infotexts=["batch"] * len(saved))
