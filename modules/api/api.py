@@ -457,6 +457,8 @@ class Api:
 
         self.router = APIRouter()
         self.app = app
+        # Registered before on_app_started. Absence means the API is disabled.
+        app.state.reforge_api_dependencies = self._route_dependencies()
         self.queue_lock = queue_lock
         self.default_script_arg_txt2img = []
         self.default_script_arg_img2img = []
@@ -525,9 +527,11 @@ class Api:
 
 
     def add_api_route(self, path: str, endpoint, **kwargs):
-        if shared.cmd_opts.api_auth:
-            return self.app.add_api_route(path, endpoint, dependencies=[Depends(self.auth)], **kwargs)
-        return self.app.add_api_route(path, endpoint, **kwargs)
+        deps = self._route_dependencies() + tuple(kwargs.pop("dependencies", None) or ())
+        return self.app.add_api_route(path, endpoint, dependencies=deps, **kwargs)
+
+    def _route_dependencies(self):
+        return (Depends(self.auth),) if shared.cmd_opts.api_auth else ()
 
     def auth(self, credentials: HTTPBasicCredentials = Depends(HTTPBasic())):
         if credentials.username in self.credentials:

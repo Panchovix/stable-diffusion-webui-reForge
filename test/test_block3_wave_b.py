@@ -282,6 +282,33 @@ def test_multidiffusion_passes_and_gallery():
         run(mode, native=False, hr=True)
 
 
+def test_sampling_hook_rejects_invalid_requests():
+    from unittest.mock import Mock, patch
+
+    from starlette.exceptions import HTTPException
+    from modules import scripts
+
+    job = types.SimpleNamespace(script_args=())
+    reject = HTTPException(status_code=422, detail="Conflicting references")
+    first = types.SimpleNamespace(filename="sample.py", args_from=0, args_to=0, supports_native_gallery=True,
+                                  process_before_every_sampling=Mock(side_effect=reject))
+    last = types.SimpleNamespace(args_from=0, args_to=0, process_before_every_sampling=Mock())
+    runner = types.SimpleNamespace(ordered_scripts=lambda _: [first, last])
+    for gallery in (True, False):
+        try:
+            scripts.ScriptRunner.process_before_every_sampling(runner, job, native_gallery=gallery)
+        except HTTPException as exc:
+            assert exc is reject
+        else:
+            raise AssertionError("An explicit rejection must stop sampling")
+    last.process_before_every_sampling.assert_not_called()
+    first.process_before_every_sampling.side_effect = ValueError("ordinary extension failure")
+    with patch.object(scripts.errors, "report") as report:
+        scripts.ScriptRunner.process_before_every_sampling(runner, job)
+        report.assert_called_once()
+    last.process_before_every_sampling.assert_called_once_with(job)
+
+
 def test_anima_global_positions():
     from comfy.ldm.anima.model import Anima
     from comfy.ldm.cosmos.position_embedding import VideoRopePosition3DEmb
@@ -541,6 +568,7 @@ def main():
             test_spot_diffusion_without_store_sigmas,
             test_controlnet_fallback_wrapper_chaining_and_script_ui,
             test_multidiffusion_passes_and_gallery,
+            test_sampling_hook_rejects_invalid_requests,
             test_anima_global_positions,
             test_tiled_diffusion_easycache_and_forecast_cache_isolation,
             test_feature_gate_spatial_2d_and_cads,

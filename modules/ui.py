@@ -1520,6 +1520,9 @@ def setup_ui_api(app):
     def _auth_dep(request: Request):
         return require_webui_auth(request)
 
+    # Browser helpers follow the WebUI session even when the REST API is off.
+    app.state.reforge_ui_dependencies = (Depends(_auth_dep),)
+
     class QuicksettingsHint(BaseModel):
         name: str = Field(title="Name of the quicksettings field")
         label: str = Field(title="Label of the quicksettings field")

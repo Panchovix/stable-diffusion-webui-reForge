@@ -993,6 +993,7 @@ class ScriptRunner:
                 errors.report(f"Error running process_before_every_step: {script.filename}", exc_info=True)
 
     def process_before_every_sampling(self, p, **kwargs):
+        from starlette.exceptions import HTTPException as StarletteHTTPException
         for script in self.ordered_scripts('process_before_every_sampling'):
             # Native gallery upscale has no base noise or conditioning. Only run
             # scripts that can install their patches without those inputs.
@@ -1001,6 +1002,8 @@ class ScriptRunner:
             try:
                 script_args = p.script_args[script.args_from:script.args_to]
                 script.process_before_every_sampling(p, *script_args, **kwargs)
+            except StarletteHTTPException:
+                raise
             except Exception:
                 errors.report(f"Error running process_before_every_sampling: {script.filename}", exc_info=True)
 

@@ -509,6 +509,24 @@ def run_checks() -> dict[str, bool]:
         and "late_default_leak" not in mini_schema_text
     )
 
+    # Extension routes use the same API check as built-in routes. UI sessions are separate.
+    def sample():
+        return {"ok": True}
+
+    with mock.patch.object(shared.cmd_opts, "api_auth", "apiu:apip"), \
+         mock.patch.object(shared.cmd_opts, "gradio_auth", "alice:s3cret"):
+        app8.add_api_route("/sdapi/v1/example", sample, dependencies=api_stub._route_dependencies())
+        app8.add_api_route("/internal/example", sample, dependencies=app8.state.reforge_ui_dependencies)
+        probe = TestClient(app8, base_url="http://lan-rig.local:7860")
+        checks["extension API and WebUI dependencies follow separate credentials"] = (
+            getattr(app1.state, "reforge_api_dependencies", None) is None
+            and probe.get("/sdapi/v1/example").status_code == 401
+            and probe.get("/sdapi/v1/example", auth=("alice", "s3cret")).status_code == 401
+            and probe.get("/sdapi/v1/example", auth=("apiu", "apip")).status_code == 200
+            and probe.get("/internal/example").status_code == 401
+            and probe.get("/internal/example", auth=("alice", "s3cret")).status_code == 200
+        )
+
     # 10. launch_utils.redact_launch_args redacts startup CLI secrets without altering non-secret flags
     raw_launch_argv = [
         "--api",
