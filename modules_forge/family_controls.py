@@ -146,7 +146,13 @@ def _infer_native_class_sampling(cls_name):
     ms = None
     try:
         ms = cls({'disable_unet_model_creation': True}).get_model({}).model_sampling
-    except Exception:
+    except Exception as exc:
+        # H3 Image starts as FLOW but replaces it with the checkpoint's PDD grid.
+        # A probe without weights cannot build the grid. Inferring FLOW from the
+        # constructor here would expose Shift and forward another model's value.
+        if isinstance(exc, KeyError) and exc.args == ('pdd_sigmas',):
+            _class_sampling_cache[cls_name] = None
+            return None
         try:
             src = inspect.getsource(cls.get_model)
             if 'pdd_sigmas' not in src and 'ModelSamplingPDD' not in src:
@@ -201,36 +207,22 @@ def family_supports_mu_by_resolution(family):
     return any((spec or {}).get('mu_by_resolution') is not None for spec in (getattr(family, 'variants', None) or {}).values())
 
 
-def _read_yaml_parameterization(filename):
-    base, _ = os.path.splitext(filename)
-    yaml_path = base + '.yaml'
-    if not os.path.isfile(yaml_path):
-        return None
-    try:
-        import yaml
-        with open(yaml_path, 'r', encoding='utf-8') as f:
-            cfg = yaml.safe_load(f) or {}
-        params = ((cfg.get('model') or {}).get('params') or {})
-        if params.get('parameterization') in ('v', 'flow', 'eps'):
-            return params['parameterization']
-        denoiser_params = ((params.get('denoiser_config') or {}).get('params') or {})
-        scaling_target = str((denoiser_params.get('scaling_config') or {}).get('target') or '')
-        if scaling_target.endswith('.VScaling'):
-            return 'v'
-    except Exception:
-        return None
-    return None
-
-
 def classic_header_sampling_info(filename):
     """Inspect a classic checkpoint's safetensors/YAML header without loading tensor weights."""
+    from modules import sd_models_config
     from modules_forge import forge_loader
     if not filename or not os.path.isfile(filename):
         return {'prediction': 'eps', 'ztsnr': False, 'shift': None, 'source': 'default', 'advanced_needed': False}
     real = os.path.realpath(filename)
     try:
         st = os.stat(real)
-        cache_key = (real, st.st_mtime_ns, st.st_size)
+        # File names and sidecars are specific to a logical path, even for symlinks.
+        try:
+            sidecar = os.stat(os.path.splitext(filename)[0] + '.yaml')
+            yaml_revision = (sidecar.st_ino, sidecar.st_mtime_ns, sidecar.st_size)
+        except OSError:
+            yaml_revision = None
+        cache_key = (os.path.abspath(filename), real, st.st_ino, st.st_mtime_ns, st.st_size, yaml_revision)
     except OSError:
         return {'prediction': 'eps', 'ztsnr': False, 'shift': None, 'source': 'default', 'advanced_needed': False}
     cached = _header_sampling_cache.get(cache_key)
@@ -254,13 +246,15 @@ def classic_header_sampling_info(filename):
                             meta = hdr.get('__metadata__')
                             if isinstance(meta, dict):
                                 metadata = meta
-                            for sentinel in ('v_pred', 'ztsnr'):
-                                if sentinel in hdr:
-                                    keys_map[sentinel] = True
+                            keys_map = hdr
         except Exception:
             pass
-    yaml_param = _read_yaml_parameterization(filename)
-    info = forge_loader.detect_sampling_info(keys_map, metadata, yaml_parameterization=yaml_param)
+    try:
+        yaml_param = sd_models_config.find_parameterization(types.SimpleNamespace(filename=filename))
+    except Exception:
+        # The actual loader reports invalid YAML. Keep the selector usable.
+        yaml_param = None
+    info = forge_loader.detect_sampling_info(keys_map, metadata, yaml_parameterization=yaml_param, filename=filename)
     _header_sampling_cache[cache_key] = dict(info)
     return info
 
@@ -402,19 +396,14 @@ def checkpoint_sampling_profile(checkpoint=None, *, family_hint=False):
         if isinstance(s_def, tuple):
             s_def = s_def[0]
         if not has_default_sigmas_recipe:
-            if is_loaded:
-                _, _, live_sampling = loaded()
-                if live_sampling is not None:
-                    s_label = shift_label(live_sampling)
-                    if s_def is None and s_label is not None:
-                        s_def = getattr(live_sampling, 'shift', None)
-            if s_label is None:
-                inferred_ms = _infer_native_class_sampling(getattr(fam, 'cls', None) or getattr(fam, 'name', None))
-                if inferred_ms is not None:
-                    s_label = shift_label(inferred_ms)
-                    if s_def is None and s_label is not None:
-                        s_def = getattr(inferred_ms, 'shift', None)
-            if s_label is None:
+            live = loaded()[2] if is_loaded else None
+            # A loaded sampler with its own sigma grid is authoritative, even
+            # when the generic class would otherwise offer a Shift control.
+            sampling = live if live is not None else _infer_native_class_sampling(getattr(fam, 'cls', None) or getattr(fam, 'name', None))
+            s_label = shift_label(sampling)
+            if s_label is not None and s_def is None:
+                s_def = getattr(sampling, 'shift', None)
+            if s_label is None and live is None:
                 s_kind = getattr(fam, 'shift_kind', None)
                 if s_kind is None and 'shift' in defaults:
                     s_kind = 'flow'
@@ -1232,16 +1221,14 @@ def setup_values(p, values, checkpoint=None, controls=None):
 
 
 def apply_defaults(variant, negative, controls=None):
-    from modules import sd_models
-    model, family, sampling = loaded()
+    model, active_info, family, sampling = _resolve_active_checkpoint()
     extra_comps = []
     if controls is not None:
         if controls.ztsnr is not None:
             extra_comps.append(controls.ztsnr)
         extra_comps.extend(recipe_ui.output_components(controls.sigmas_recipes))
     if family is None:
-        raw_model = model if model is not None else getattr(sd_models.model_data, 'sd_model', None)
-        classic = classic_loaded_sampling(raw_model)
+        classic = classic_info_sampling(model, active_info)
         base_out = [gr.update(), gr.update(), gr.update(), gr.update()]
         if classic is not None and classic['kind'] == 'flow':
             base_out[3] = gr.update(value=classic['shift_default'])
@@ -1378,7 +1365,7 @@ def _resolve_active_checkpoint():
             model = None
             active_info = eff_info
             family = eff_family
-            sampling = eff_sampling if eff_sampling is not None else (_infer_native_class_sampling(getattr(family, 'cls', None)) if family is not None else None)
+            sampling = eff_sampling
     return model, active_info, family, sampling
 
 

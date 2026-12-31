@@ -295,8 +295,10 @@ def create_override_settings_dropdown(tabname, row):
 
 
 def sampling_info_html():
-    model = sd_models.model_data.sd_model
-    info = getattr(model, "sampling_info", None) if model is not None else None
+    model, selected, family, _ = family_controls._resolve_active_checkpoint()
+    info = getattr(model, "sampling_info", None)
+    if model is None and family is None and selected is not None:
+        info = family_controls.classic_header_sampling_info(getattr(selected, "filename", None))
     if not isinstance(info, dict) or not info.get("advanced_needed"):
         return gr.update(value="", visible=False)
     pred = info.get("prediction", "eps")
@@ -316,7 +318,7 @@ def sampling_info_html():
     markup = (
         f"<div class='sd-sampling-info' style='padding:4px 8px;margin:4px 0;'>"
         f"<strong>Detected sampling ({source}):</strong> {summary} "
-        f"&mdash; adjust or override in <em>Forge / Model Sampling (Advanced)</em> if needed."
+        f"&middot; Adjust next to CFG Scale or override in <em>CFG &amp; Guidance &rarr; Advanced Model Sampling</em>."
         f"</div>"
     )
     return gr.update(value=markup, visible=True)

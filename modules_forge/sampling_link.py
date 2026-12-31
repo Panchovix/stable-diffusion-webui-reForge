@@ -430,14 +430,14 @@ def patch_unet(p, is_refiner=False, hooks=True):
                 model_wrap = getattr(getattr(p, 'sampler', None), 'model_wrap', None)
                 if getattr(model_wrap, 'model_patcher', None) is not None:
                     model_wrap.model_patcher = patched_flow
-                if hasattr(p, 'extra_generation_params') and isinstance(p.extra_generation_params, dict):
-                    if hr_shift_val is not None:
-                        p.extra_generation_params['Hires Shift'] = hr_shift_val
-                    elif not is_hr or 'Shift' not in p.extra_generation_params:
-                        p.extra_generation_params['Shift'] = active_shift
-            elif hr_shift_val is not None and hasattr(p, 'extra_generation_params') and isinstance(p.extra_generation_params, dict):
-                if base_shift_val is not None and hr_shift_val != base_shift_val:
-                    p.extra_generation_params['Hires Shift'] = hr_shift_val
+            # A detected default needs no patch, but its value still belongs
+            # in the infotext when the UI supplied it for this checkpoint.
+            params = getattr(p, 'extra_generation_params', None)
+            if isinstance(params, dict):
+                if hr_shift_val is not None:
+                    params['Hires Shift'] = hr_shift_val
+                elif not is_hr or 'Shift' not in params:
+                    params['Shift'] = active_shift
     hook_specs = getattr(p, '_lora_hook_specs', None)
     if hook_specs and hooks:
         from modules_forge import lora_hooks

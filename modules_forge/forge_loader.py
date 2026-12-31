@@ -3,6 +3,7 @@ import contextlib
 import functools
 import math
 import os
+import re
 import json
 import collections
 import threading
@@ -468,18 +469,64 @@ def _parse_meta_float(val):
     return num if math.isfinite(num) else None
 
 
-def detect_sampling_info(state_dict, metadata, unet_model=None, yaml_parameterization=None, family=None):
+_SDXL_SHAPES = (
+    'model.diffusion_model.input_blocks.0.0.weight',
+    'model.diffusion_model.out.2.weight',
+    'model.diffusion_model.label_emb.0.0.weight',
+    'model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight',
+)
+_SAMPLING_MARKERS = (*_SDXL_SHAPES, 'v_pred', 'ztsnr', 'edm_mean', 'edm_std', 'edm_vpred.sigma_max')
+_RF_TAG = re.compile(r'(?<![a-z0-9])rf(?![a-z0-9])', re.I)
+_RECTIFIED_FLOW = re.compile(r'(?<![a-z0-9])rectified[. _-]*flow(?![a-z0-9])', re.I)
+_MUGEN = re.compile(r'(?<![a-z0-9])(?:sloppah)?mugen(?![a-z0-9])', re.I)
+
+
+def _sdxl_channels(sd):
+    """Check SDXL base geometry in a safetensors header or a loaded state dict."""
+    def shape(key):
+        value = sd.get(key)
+        dims = value.get('shape') if isinstance(value, dict) else getattr(value, 'shape', None)
+        return tuple(dims) if isinstance(dims, (tuple, list)) else ()
+
+    first, last, adm, context = map(shape, _SDXL_SHAPES)
+    if adm == (1280, 2816) and context == (640, 2048):
+        for channels in (4, 32):
+            if first == (320, channels, 3, 3) and last == (channels, 320, 3, 3):
+                return channels
+    return None
+
+
+def _sdxl_flow_source(channels, meta, filename):
+    # Some RF releases still carry the exporter's modelspec.prediction_type=epsilon.
+    # The 32-channel Flux2 VAE alone says nothing about the prediction method.
+    title = str(meta.get('modelspec.title') or '')
+    stem = os.path.splitext(os.path.basename(filename or ''))[0]
+    if _RF_TAG.search(title) or _RECTIFIED_FLOW.search(title) or (channels == 32 and _MUGEN.search(title)):
+        return 'model title'
+    # A bare RF suffix on an arbitrary file is ambiguous. Known releases use
+    # the short form as well as the full Rectified Flow name.
+    if (_RECTIFIED_FLOW.search(stem)
+            or (_RF_TAG.search(stem) and re.search(r'(?<![a-z0-9])(?:chenkin(?:noob)?|noobai)(?![a-z0-9])', stem, re.I))
+            or (channels == 32 and _MUGEN.search(stem))):
+        return 'filename'
+    return None
+
+
+def detect_sampling_info(state_dict, metadata, unet_model=None, yaml_parameterization=None, family=None, *, filename=None):
     sd = state_dict or {}
     meta = _metadata_map(metadata)
     model_type = getattr(unet_model, 'model_type', None)
 
     meta_pred = None
-    for key in ('modelspec.prediction_type', 'prediction_type', 'parameterization', 'ss_v_parameterization'):
-        if key in meta:
-            parsed = _parse_meta_prediction(key, meta[key])
-            if parsed is not None:
-                meta_pred = parsed
-                break
+    explicit_prediction = False
+    for key in ('modelspec.prediction_type', 'modelspec.predict_key', 'prediction_type', 'parameterization', 'ss_v_parameterization'):
+        parsed = _parse_meta_prediction(key, meta.get(key))
+        if parsed is None:
+            continue
+        meta_pred = parsed
+        if parsed != 'eps' or not key.startswith('modelspec.'):
+            explicit_prediction = True
+            break
 
     meta_ztsnr = False
     ztsnr_from_meta = False
@@ -495,7 +542,7 @@ def detect_sampling_info(state_dict, metadata, unet_model=None, yaml_parameteriz
     for key in ('ss_discrete_flow_shift', 'flow_shift', 'discrete_flow_shift', 'modelspec.shift'):
         if key in meta:
             parsed = _parse_meta_float(meta[key])
-            if parsed is not None:
+            if parsed is not None and parsed > 0:
                 shift = parsed
                 break
 
@@ -526,6 +573,16 @@ def detect_sampling_info(state_dict, metadata, unet_model=None, yaml_parameteriz
 
     ztsnr = bool(('ztsnr' in sd) or meta_ztsnr)
     is_classic = family is None or getattr(family, 'sampling_mode', 'a1111') != 'native'
+    channels = _sdxl_channels(sd) if is_classic else None
+    if channels:
+        if (prediction == 'eps' and yaml_parameterization is None and not ztsnr
+                and not explicit_prediction and model_type in (None, ModelType.EPS)
+                and not any(k in sd for k in ('edm_mean', 'edm_std', 'edm_vpred.sigma_max'))):
+            hint = _sdxl_flow_source(channels, meta, filename)
+            if hint:
+                prediction, source = 'flow', hint
+        if prediction == 'flow' and shift is None:
+            shift = 4.5 if channels == 32 else 3.0
     advanced_needed = bool(is_classic and (prediction in ('v', 'flow') or ztsnr))
     return {
         'prediction': prediction,
@@ -748,7 +805,23 @@ def _load_checkpoint_clip_sdnq(sd, metadata, te_model_options=None, filename="",
     return clip
 
 
-def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False):
+def _set_classic_sampling(base, prediction, shift):
+    """Apply the same schedule on first load and on a non-dynamic delegate."""
+    if prediction == 'flow':
+        sampling = model_sampling(base.model_config, ModelType.FLOW)
+        if shift is not None:
+            sampling.set_parameters(shift=shift, multiplier=sampling.multiplier)
+        base.model_sampling = sampling
+        base.model_type = ModelType.FLOW
+    elif prediction is True:  # Existing cached patchers use True for v-prediction.
+        base.model_sampling = model_sampling(base.model_config, ModelType.V_PREDICTION)
+    elif prediction == 'eps' and base.model_type == ModelType.V_PREDICTION:
+        # A YAML override can explicitly select EPS for a file marked v_pred.
+        base.model_sampling = model_sampling(base.model_config, ModelType.EPS)
+        base.model_type = ModelType.EPS
+
+
+def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable_dynamic=False, *, flow_shift=None):
     import comfy.model_detection
     from modules import model_dirs
     from modules_forge import int8_convrot, sdnq_ops, sdnq_quant, vae_nan
@@ -792,10 +865,7 @@ def _reload_checkpoint_unet(filename, model_options, v_prediction=False, disable
             cast_to_archived_model_dtypes(out[0].model)
             out[0].size = 0
             out[0].model_size()
-        if v_prediction == 'flow':
-            out[0].model.model_sampling = model_sampling(out[0].model.model_config, ModelType.FLOW)
-        elif v_prediction:
-            out[0].model.model_sampling = model_sampling(out[0].model.model_config, ModelType.V_PREDICTION)
+        _set_classic_sampling(out[0].model, v_prediction, flow_shift)
         return out[0]
 
 
@@ -1049,11 +1119,10 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         if key in state_dict:
             raise RuntimeError(f'{name} checkpoints are not supported')
     yaml_parameterization = find_parameterization(checkpoint_info)
-    pre_sampling_info = detect_sampling_info(state_dict, metadata, yaml_parameterization=yaml_parameterization)
-    ztsnr = pre_sampling_info['ztsnr']
+    # Comfy may consume the state dict during loading. Retain only the detection
+    # keys and their shapes, never additional references to the weights.
+    sampling_header = {k: {'shape': getattr(state_dict[k], 'shape', ())} for k in _SAMPLING_MARKERS if k in state_dict}
     timer.record("forge solving config")
-    
-    parameterization = yaml_parameterization
     
     timer.record("forge instantiate config")
     
@@ -1166,14 +1235,14 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
         return sd_model
     texts, sizes = family.texts, family.sizes
     sampling_info = detect_sampling_info(
-        state_dict,
+        sampling_header,
         metadata,
         unet_model=forge_objects.unet.model,
         yaml_parameterization=yaml_parameterization,
         family=family,
+        filename=checkpoint_info.filename,
     )
-    if parameterization is None:
-        parameterization = 'v' if (sampling_info['prediction'] == 'v' or forge_objects.unet.model.model_type == ModelType.V_PREDICTION) else 'eps'
+    parameterization = sampling_info['prediction']
     forge_objects = maybe_override_text_encoder(forge_objects, checkpoint_info)
     if forge_objects.clip is None:
         raise RuntimeError(f'No text encoder for {checkpoint_info.filename}: the checkpoint has no CLIP weights and no separate text encoder was loaded')
@@ -1190,10 +1259,12 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     sd_model.first_stage_model = getattr(forge_objects.vae, 'first_stage_model', None)
     sd_model.model.diffusion_model = forge_objects.unet.model.diffusion_model
     sd_model.forge_objects = forge_objects
-    if parameterization == 'v':
-        forge_objects.unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), True))
-    elif sampling_info['prediction'] == 'flow':
-        forge_objects.unet.cached_patcher_init = (_reload_checkpoint_unet, (checkpoint_info.filename, dict(model_options), 'flow'))
+    prediction = True if parameterization == 'v' else parameterization
+    if prediction != 'eps' or yaml_parameterization == 'eps':
+        factory = _reload_checkpoint_unet
+        if prediction == 'flow':
+            factory = functools.partial(factory, flow_shift=sampling_info['shift'])
+        forge_objects.unet.cached_patcher_init = (factory, (checkpoint_info.filename, dict(model_options), prediction))
     sd_model.forge_objects_original = forge_objects.shallow_copy()
     sd_model.forge_objects_after_applying_lora = forge_objects.shallow_copy()
     
@@ -1211,14 +1282,8 @@ def load_model_for_a1111(timer, checkpoint_info=None, state_dict=None, metadata=
     sd_model_hash = checkpoint_info.calculate_shorthash()
     timer.record("calculate hash")
 
-    if parameterization == 'v':
-        sd_model.forge_objects.unet.model.model_sampling = model_sampling(sd_model.forge_objects.unet.model.model_config, ModelType.V_PREDICTION)
-    elif sampling_info['prediction'] == 'flow':
-        flow_sampling = model_sampling(sd_model.forge_objects.unet.model.model_config, ModelType.FLOW)
-        if sampling_info['shift'] is not None and hasattr(flow_sampling, 'set_parameters'):
-            flow_sampling.set_parameters(shift=sampling_info['shift'])
-        sd_model.forge_objects.unet.model.model_sampling = flow_sampling
-    
+    _set_classic_sampling(sd_model.forge_objects.unet.model, prediction, sampling_info['shift'])
+
     sd_model.ztsnr = sampling_info['ztsnr']
     sd_model.sampling_info = sampling_info
     sd_model.weights_info = weights_info(forge_objects.unet.model, selected_dtype, load_device)

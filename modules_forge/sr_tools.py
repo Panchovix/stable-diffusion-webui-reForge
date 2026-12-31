@@ -920,7 +920,7 @@ def _is_supir_compatible_sdxl(fp: str, entries: dict) -> bool:
     try:
         from modules_forge import forge_loader
 
-        sampling_info = forge_loader.detect_sampling_info(keys_dict, metadata, yaml_parameterization=yaml_param)
+        sampling_info = forge_loader.detect_sampling_info(keys_dict, metadata, yaml_parameterization=yaml_param, filename=fp)
         if sampling_info.get("prediction") in ("v", "flow"):
             return False
     except Exception:
