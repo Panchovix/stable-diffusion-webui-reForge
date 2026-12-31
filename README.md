@@ -31,7 +31,7 @@ To update, run `git pull` inside the reForge folder and restart the launcher. Cu
 | Install or develop extensions | [Gradio 6 compatibility](https://github.com/Panchovix/stable-diffusion-webui-reForge/wiki/Extensions) · [Extension development](https://github.com/Panchovix/stable-diffusion-webui-reForge/wiki/Extension-development) |
 | Understand the backend | [ComfyUI integration](https://github.com/Panchovix/stable-diffusion-webui-reForge/wiki/Backend) · [Backend sync](https://github.com/Panchovix/stable-diffusion-webui-reForge/wiki/Backend-sync) |
 
-For documentation matching a specific checkout, see the [guides in this repository](docs).
+Edit the [versioned guides](docs) in this repository. Changes on `main` [sync to the Wiki](https://github.com/Panchovix/stable-diffusion-webui-reForge/actions/workflows/sync_wiki.yml) automatically.
 
 ## Showcase
 
@@ -43,7 +43,7 @@ For documentation matching a specific checkout, see the [guides in this reposito
 | `Video` tab — MiniMax H3 | `Audio` tab — MiniMax Music 3 |
 | :---: | :---: |
 | ![MiniMax H3 in Video tab](docs/showcase/minimax_h3_video.webp) | ![MiniMax Music 3 in Audio tab](docs/showcase/minimax_music3_audio.webp) |
-| `minimax_h3_fl2va_pruned_bf16` · 768×448 · 39 frames @ 24 fps · DPM++ 2M · 20 steps · Shift 12 | `minimax_music3_dit_fp16` · 20 s FLAC + waveform · Euler / Simple · 30 steps · CFG 1.7 |
+| `minimax_h3_fl2va_pruned_bf16` · 768×448 · 39 frames @ 24 fps · DPM++ 2M · 20 steps · Shift 12 | `minimax_music3_dit_fp16` · 12 s FLAC + waveform · Euler / Simple · 30 steps · CFG 1.7 |
 
 | `Extras` tab — Depth & Geometry | `3D` tab — Hunyuan3D |
 | :---: | :---: |
