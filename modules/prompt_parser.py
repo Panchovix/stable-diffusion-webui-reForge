@@ -336,9 +336,15 @@ class DictWithShape(dict):
 
     def advanced_indexing(self, item):
         result = {}
-        for k in self.keys():
-            if isinstance(self[k], torch.Tensor):
-                result[k] = self[k][item]
+        consecutive = (isinstance(item, list) and item and type(item[0]) is int and item[0] >= 0
+                       and all(type(row) is int and row == item[0] + offset for offset, row in enumerate(item)))
+        for k, value in self.items():
+            if isinstance(value, torch.Tensor):
+                if consecutive and value.ndim and item[-1] < value.shape[0]:
+                    # Preserve independent storage without copying a list of indices to the GPU.
+                    result[k] = value[item[0]:item[-1] + 1].clone(memory_format=torch.contiguous_format)
+                else:
+                    result[k] = value[item]
         out = DictWithShape(result)
         orig_lens = getattr(self, "_orig_seq_lens", None)
         if orig_lens is not None and isinstance(item, (list, tuple)):
