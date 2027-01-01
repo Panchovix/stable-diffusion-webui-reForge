@@ -90,6 +90,10 @@ class BatchedBrownianTree:
         return w if self.batched else w[0]
 
 
+def _identity_sigma(sigma):
+    return sigma
+
+
 class BrownianTreeNoiseSampler:
     """A noise sampler backed by a torchsde.BrownianTree.
 
@@ -105,7 +109,7 @@ class BrownianTreeNoiseSampler:
             internal timestep.
     """
 
-    def __init__(self, x, sigma_min, sigma_max, seed=None, transform=lambda x: x):
+    def __init__(self, x, sigma_min, sigma_max, seed=None, transform=_identity_sigma):
         self.transform = transform
         t0, t1 = self.transform(torch.as_tensor(sigma_min)), self.transform(torch.as_tensor(sigma_max))
         self.tree = BatchedBrownianTree(x, t0, t1, seed)
@@ -132,11 +136,11 @@ class StepSync:
         self.cuda = x.device.type == 'cuda'
         self.host_sigmas = sigmas.cpu() if self.cuda else sigmas
         self.events = collections.deque()
-        # A subclass or another callable may compute its noise differently
-        self.tree = noise_sampler.tree if self.cuda and type(noise_sampler) is BrownianTreeNoiseSampler else None
-        if self.tree is not None:
-            self.times = noise_sampler.transform(sigmas)
-            self.host_times = self.times.cpu()
+        # A custom transform can require a scalar, reject zero or be stateful.
+        # Only the default identity mapping can safely reuse the host schedule.
+        self.tree = None
+        if self.cuda and type(noise_sampler) is BrownianTreeNoiseSampler and noise_sampler.transform is _identity_sigma:
+            self.tree = noise_sampler.tree
 
     def is_last(self, i):
         return self.host_sigmas[i + 1] == 0
@@ -145,7 +149,7 @@ class StepSync:
         """Same as noise_sampler(sigmas[i], sigmas[i + 1])"""
         if self.tree is None:
             return self.noise_sampler(self.sigmas[i], self.sigmas[i + 1])
-        return self.tree(self.host_times[i], self.host_times[i + 1]) / (self.times[i + 1] - self.times[i]).abs().sqrt()
+        return self.tree(self.host_sigmas[i], self.host_sigmas[i + 1]) / (self.sigmas[i + 1] - self.sigmas[i]).abs().sqrt()
 
     def step_done(self):
         if not self.cuda:

@@ -35,6 +35,13 @@ def run_checks():
     _, transform_ok = same_noise(brownian(transform=torch.sqrt), brownian(transform=torch.sqrt))
     subclass, subclass_ok = same_noise(brownian(Doubled), brownian(Doubled))
 
+    def scalar_time(sigma):
+        if sigma <= 0:
+            raise ValueError("Brownian time requires a positive sigma")
+        return -sigma.log()
+
+    scalar, scalar_ok = same_noise(brownian(transform=scalar_time), brownian(transform=scalar_time))
+
     order = []
 
     class Event:
@@ -60,7 +67,23 @@ def run_checks():
         out = cond.advanced_indexing(item)
         return all(torch.equal(out[k], cond[k][item]) for k in cond) and out._orig_seq_lens == [cond._orig_seq_lens[i] for i in item]
 
+    def preserves_indexing():
+        selected = cond.advanced_indexing([1, 2])
+        previous = cond["vector"].clone()
+        selected["vector"].zero_()
+        two = DictWithShape({"vector": previous[:2]})
+        mask = [False, True]
+        if not torch.equal(previous, cond["vector"]) or not torch.equal(two.advanced_indexing(mask)["vector"], previous[:2][mask]):
+            return False
+        try:
+            cond.advanced_indexing([3, 4])
+        except IndexError:
+            return True
+        return False
+
     return {
+        "custom transforms only receive scalar noise times": scalar.tree is None and scalar_ok,
+        "cond rows preserve mask, bounds and independent storage": preserves_indexing(),
         "the last step is the one that ends at sigma 0": [bool(plain.is_last(i)) for i in steps] == [bool(sigmas[i + 1] == 0) for i in steps],
         "Brownian noise is bit identical, with and without a transform": plain.tree is not None and plain_ok and transform_ok,
         "a subclass of the noise sampler is called as before": subclass.tree is None and subclass_ok,
