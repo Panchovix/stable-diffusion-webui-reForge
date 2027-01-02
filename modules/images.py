@@ -1047,18 +1047,6 @@ def read_info_from_image(image: Image.Image) -> tuple[str | None, dict]:
         for field in IGNORED_INFO_KEYS:
             items.pop(field, None)
 
-        if items.get("Software", None) == "NovelAI":
-            try:
-                from modules import sd_samplers
-                json_info = json.loads(items["Comment"])
-                sampler = sd_samplers.samplers_map.get(json_info["sampler"], "Euler a")
-
-                geninfo = f"""{items["Description"]}
-    Negative prompt: {json_info["uc"]}
-    Steps: {json_info["steps"]}, Sampler: {sampler}, CFG scale: {json_info["scale"]}, Seed: {json_info["seed"]}, Size: {image.width}x{image.height}, Clip skip: 2, ENSD: 31337"""
-            except Exception:
-                errors.report("Error parsing NovelAI image generation parameters", exc_info=True)
-
         return geninfo, items
     
     geninfo, items = read_standard()
@@ -1066,7 +1054,8 @@ def read_info_from_image(image: Image.Image) -> tuple[str | None, dict]:
         geninfo = stealth_infotext.read_info_from_image_stealth(image)
 
     if ("workflow" in items or "prompt" in items or "sui_image_params" in items
-            or isinstance(geninfo, str) and "sui_image_params" in geninfo):
+            or items.get("Software") == "NovelAI"
+            or isinstance(geninfo, str) and ("sui_image_params" in geninfo or '"NovelAI"' in geninfo)):
         from modules import png_infotext
         return png_infotext.normalize(geninfo, items, image.size)
     return geninfo, items

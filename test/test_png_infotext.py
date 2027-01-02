@@ -129,6 +129,71 @@ def run_checks():
         with Image.open(io.BytesIO(png(**meta))) as img:
             assert images.read_info_from_image(img)[0] == legacy
     assert read(png(prompt={"1": node("Dummy")}, workflow="{bad"))[0].get("Prompt", "") == ""
+
+    # NovelAI standard PNG chunks, stealth PNG/WebP, and hybrid parameters+NovelAI metadata.
+    from modules import stealth_infotext
+
+    nai_comment = {
+        "prompt": "bedroom, 3::dark, dark room::, artist:kagto (alterna)",
+        "uc": "lowres, 1.2::bad hands::",
+        "steps": 28, "width": 1216, "height": 832, "scale": 5.0, "seed": 3075157236,
+        "sampler": "k_euler_ancestral", "noise_schedule": "karras",
+        "v4_prompt": {
+            "caption": {
+                "base_caption": "bedroom, 3::dark, dark room::, artist:kagto (alterna)",
+                "char_captions": [{"char_caption": "girl, rover (game), -1::slippers::", "centers": [{"x": 0.5, "y": 0.5}]}],
+            },
+            "use_coords": False,
+        },
+        "v4_negative_prompt": {
+            "caption": {"base_caption": "lowres, 1.2::bad hands::", "char_captions": [{"char_caption": "pov", "centers": [{"x": 0.5, "y": 0.5}]}]},
+            "use_coords": False,
+        },
+    }
+    nai_meta = {
+        "Description": nai_comment["prompt"],
+        "Software": "NovelAI",
+        "Source": "NovelAI Diffusion V5 0ADF9AB7",
+        "Comment": json.dumps(nai_comment),
+    }
+
+    def check_nai(params, items, html):
+        assert params["PNG source"] == "NovelAI"
+        assert params["Prompt"] == "bedroom, (dark, dark room:3), artist:kagto \\(alterna\\)\ngirl, rover \\(game\\), (slippers:-1)"
+        assert params["Negative prompt"] == "lowres, (bad hands:1.2)\npov"
+        assert (params["Steps"], params["Seed"], params["CFG scale"]) == ("28", "3075157236", "5.0")
+        assert (params["Size-1"], params["Size-2"]) == ("1216", "832")
+        assert sd_samplers.get_sampler_from_infotext(params) == "Euler a"
+        assert sd_samplers.get_scheduler_from_infotext(params) == "Karras"
+        assert items["Software"] == "NovelAI" and items["Comment"] == nai_meta["Comment"]
+        assert "<details" in html and "<summary>Comment</summary>" in html
+
+    check_nai(*read(png(**nai_meta)))
+
+    def stealth_image(payload_text):
+        im = Image.new("RGBA", (256, 256), (40, 80, 120, 255))
+        stealth_infotext.add_data(SimpleNamespace(image=im, pnginfo={"parameters": payload_text}), "Alpha", True)
+        return im
+
+    for ext in ("PNG", "WEBP"):
+        stealth_img = stealth_image(json.dumps(nai_meta))
+        buf = io.BytesIO()
+        save_kwargs = {"lossless": True} if ext == "WEBP" else {}
+        stealth_img.save(buf, format=ext, **save_kwargs)
+        check_nai(*read(buf.getvalue()))
+
+    # Hybrid A1111 + NovelAI metadata (both standard chunks and stealth-only) keeps the A1111 parameters intact.
+    hybrid_params = "river\nNegative prompt: fog\nSteps: 22, Sampler: Euler a, CFG scale: 6, Seed: 51, Size: 832x1216, NAI enable: True"
+    with Image.open(io.BytesIO(png(parameters=hybrid_params, **nai_meta))) as img:
+        gi, it_items = images.read_info_from_image(img)
+        assert gi == hybrid_params and it_items["Software"] == "NovelAI"
+    hybrid_stealth_img = stealth_image(json.dumps({"parameters": hybrid_params, **nai_meta}))
+    buf = io.BytesIO()
+    hybrid_stealth_img.save(buf, format="PNG")
+    with Image.open(io.BytesIO(buf.getvalue())) as img:
+        gi, it_items = images.read_info_from_image(img)
+        assert gi == hybrid_params and it_items["Software"] == "NovelAI" and it_items["parameters"] == hybrid_params
+
     print("PASS native and foreign PNG metadata, API, dynamic schedulers, overrides and missing assets")
 
 

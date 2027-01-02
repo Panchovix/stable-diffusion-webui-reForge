@@ -23,7 +23,7 @@ def run_pnginfo(image):
 
     info = ''
     for key, text in items.items():
-        if isinstance(geninfo, str) and "PNG source:" in geninfo and key in ("Original parameters", "prompt", "workflow"):
+        if isinstance(geninfo, str) and "PNG source:" in geninfo and key in ("Original parameters", "prompt", "workflow", "Comment"):
             info += f'<details class="infotext"><summary>{key}</summary>{plaintext_to_html(str(text))}</details>\n'
         else:
             info += f'<div class="infotext"><b>{plaintext_to_html(str(key))}</b>{plaintext_to_html(str(text))}</div>\n'

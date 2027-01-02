@@ -5,6 +5,7 @@ import re
 import sys
 
 from modules.comfy_infotext import extract_comfy
+from modules.novelai_infotext import extract_novelai
 from modules.swarm_infotext import extract_swarm
 
 
@@ -214,10 +215,18 @@ def normalize(geninfo, items, size):
     swarm = _object(geninfo) if isinstance(geninfo, str) and "sui_image_params" in geninfo else None
     if not swarm and "sui_image_params" in items:
         swarm = {"sui_image_params": _object(items["sui_image_params"])}
+    nai_stealth = _object(geninfo) if not swarm and isinstance(geninfo, str) and '"NovelAI"' in geninfo else None
+    if nai_stealth and nai_stealth.get("Software") != "NovelAI":
+        nai_stealth = None
+    if nai_stealth:
+        items = {**{k: v for k, v in nai_stealth.items() if isinstance(v, str)}, **items}
+        if isinstance(nai_stealth.get("parameters"), str) and nai_stealth["parameters"]:
+            return nai_stealth["parameters"], items
+    nai = items if not swarm and items.get("Software") == "NovelAI" else None
     if geninfo is not None and not isinstance(geninfo, str):
         return geninfo, items
     # Only known ComfyUI exporters may supersede an existing infotext.
-    if not swarm and geninfo and not re.search(r"\b(?:engine|version):\s*ComfyUI\b", geninfo.splitlines()[-1], re.IGNORECASE):
+    if not swarm and not nai_stealth and geninfo and not re.search(r"\b(?:engine|version):\s*ComfyUI\b", geninfo.splitlines()[-1], re.IGNORECASE):
         return geninfo, items
 
     graph = _object(items.get("prompt"))
@@ -225,6 +234,9 @@ def normalize(geninfo, items, size):
     if swarm:
         source = "SwarmUI"
         fields = extract_swarm(swarm, graph)
+    elif nai:
+        source = "NovelAI"
+        fields = extract_novelai(nai)
     else:
         source = "ComfyUI"
         fields = extract_comfy(graph, _object(items.get("workflow")))
@@ -236,6 +248,6 @@ def normalize(geninfo, items, size):
     extra = {}
     if notes:
         extra["Import notes"] = "\n".join(notes)
-    if geninfo:
+    if geninfo and not nai_stealth:
         extra["Original parameters"] = geninfo
     return text, {**extra, **items}
